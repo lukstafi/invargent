@@ -61,7 +61,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import csv
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -109,14 +108,6 @@ KNOWN_NON_EQ_KINDS = frozenset(
 # ---------------------------------------------------------------------------
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def canonical_json(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -142,6 +133,39 @@ def expr_subst(e: tuple, mapping: dict[int, tuple]) -> tuple:
     if e[0] == "var":
         return mapping.get(e[1], e)
     return ("app", e[1], tuple(expr_subst(a, mapping) for a in e[2]))
+
+
+def ground_expr(e: tuple, base_const: tuple) -> tuple:
+    """Replace every variable leaf in an Expr with base_const."""
+    if e[0] == "var":
+        return base_const
+    return ("app", e[1], tuple(ground_expr(a, base_const) for a in e[2]))
+
+
+class ExprDagInterner:
+    """Bottom-up deduplicating interner from ranked Expr trees to shared DAG nodes."""
+
+    def __init__(self) -> None:
+        self.nodes: list[dict] = []
+        self._intern: dict[tuple, int] = {}
+
+    def intern(self, e: tuple) -> int:
+        if e[0] == "var":
+            key = ("var", e[1])
+            if key not in self._intern:
+                nid = len(self.nodes)
+                self._intern[key] = nid
+                self.nodes.append({"id": nid, "k": "var", "var": e[1]})
+            return self._intern[key]
+        child_ids = tuple(self.intern(a) for a in e[2])
+        key = ("app", e[1], child_ids)
+        if key not in self._intern:
+            nid = len(self.nodes)
+            self._intern[key] = nid
+            self.nodes.append(
+                {"id": nid, "k": "app", "symbol": e[1], "args": list(child_ids)}
+            )
+        return self._intern[key]
 
 
 def expr_to_unify_term(e: tuple) -> dict:
@@ -191,27 +215,9 @@ def render_expr(
 
 def intern_strategy_dag(bodies: list[tuple]) -> tuple[list[dict], list[int]]:
     """Intern all n strategy bodies bottom-up into one shared DAG with n roots."""
-    nodes: list[dict] = []
-    intern: dict[tuple, int] = {}
-
-    def go(e: tuple) -> int:
-        if e[0] == "var":
-            key = ("var", e[1])
-            if key not in intern:
-                nid = len(nodes)
-                intern[key] = nid
-                nodes.append({"id": nid, "k": "var", "var": e[1]})
-            return intern[key]
-        child_ids = tuple(go(a) for a in e[2])
-        key = ("app", e[1], child_ids)
-        if key not in intern:
-            nid = len(nodes)
-            intern[key] = nid
-            nodes.append({"id": nid, "k": "app", "symbol": e[1], "args": list(child_ids)})
-        return intern[key]
-
-    roots = [go(b) for b in bodies]
-    return nodes, roots
+    interner = ExprDagInterner()
+    roots = [interner.intern(b) for b in bodies]
+    return interner.nodes, roots
 
 
 def unfold_dag(nodes: list[dict], n_vars: int, arities: list[int]) -> list[tuple]:
@@ -294,7 +300,7 @@ def load_and_reconcile_e1(
                 f"manifest Git blob mismatch: {blob} != {provenance.get('manifest_git_blob')}"
             )
 
-    jsonl_sha256 = sha256_file(jsonl_path)
+    jsonl_sha256 = evaluate.file_sha256(str(jsonl_path))
     if expected_jsonl_sha256 is not None and jsonl_sha256 != expected_jsonl_sha256:
         raise ValueError(
             f"E1 JSONL SHA-256 mismatch: {jsonl_sha256} != pinned {expected_jsonl_sha256}"
@@ -1109,18 +1115,13 @@ def propose_unify_and_ground(tr: dict[str, Any]) -> list[tuple] | None:
     base_const = ("app", tr["first_nullary_sid"], ())
     n = tr["n_vars"]
 
-    def ground_term(e: tuple) -> tuple:
-        if e[0] == "var":
-            return base_const
-        return ("app", e[1], tuple(ground_term(a) for a in e[2]))
-
     bodies: list[tuple] = []
     for i in range(n):
         if universal[i]:
             bodies.append(("var", i))
         else:
             t = mgu.get(i, ("var", i))
-            bodies.append(ground_term(t))
+            bodies.append(ground_expr(t, base_const))
     return bodies
 
 
@@ -1186,12 +1187,7 @@ def validate_witness_original(
         return {"ok": False, "errors": errors}
 
     # Build explicit ground consistency witness eta and verify pooled premise holds at eta.
-    def ground_at(e: tuple) -> tuple:
-        if e[0] == "var":
-            return base_const
-        return ("app", e[1], tuple(ground_at(a) for a in e[2]))
-
-    eta = {i: ground_at(joint_mgu.get(i, ("var", i))) for i in range(n)}
+    eta = {i: ground_expr(joint_mgu.get(i, ("var", i)), base_const) for i in range(n)}
     for lhs, rhs in pooled_prem_sub:
         if expr_subst(lhs, eta) != expr_subst(rhs, eta):
             errors.append("internal check failed: ground witness eta does not satisfy D[B]")
@@ -1873,24 +1869,7 @@ def make_synthetic_translated(
 ) -> dict[str, Any]:
     """Build a translated problem dictionary directly from synthetic equations."""
     n = len(universal)
-    nodes: list[dict] = []
-    intern: dict[tuple, int] = {}
-
-    def add_expr(e: tuple) -> int:
-        if e[0] == "var":
-            key = ("var", e[1])
-            if key not in intern:
-                nid = len(nodes)
-                intern[key] = nid
-                nodes.append({"id": nid, "k": "var", "var": e[1]})
-            return intern[key]
-        cids = tuple(add_expr(a) for a in e[2])
-        key = ("app", e[1], cids)
-        if key not in intern:
-            nid = len(nodes)
-            intern[key] = nid
-            nodes.append({"id": nid, "k": "app", "symbol": e[1], "args": list(cids)})
-        return intern[key]
+    interner = ExprDagInterner()
 
     rows_edges: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = []
     pooled_prem_edges: list[tuple[int, int]] = []
@@ -1898,13 +1877,14 @@ def make_synthetic_translated(
     pooled_prem_exprs: list[tuple[tuple, tuple]] = []
     pooled_concl_exprs: list[tuple[tuple, tuple]] = []
     for p_ex, c_ex in rows_exprs:
-        pe = [(add_expr(l), add_expr(r)) for l, r in p_ex]
-        ce = [(add_expr(l), add_expr(r)) for l, r in c_ex]
+        pe = [(interner.intern(l), interner.intern(r)) for l, r in p_ex]
+        ce = [(interner.intern(l), interner.intern(r)) for l, r in c_ex]
         rows_edges.append((pe, ce))
         pooled_prem_edges.extend(pe)
         pooled_concl_edges.extend(ce)
         pooled_prem_exprs.extend(p_ex)
         pooled_concl_exprs.extend(c_ex)
+    nodes = interner.nodes
 
     first_nullary = next((i for i, a in enumerate(arities) if a == 0), None)
     names = sym_names or [f"s{i}" for i in range(len(arities))]
@@ -2777,20 +2757,77 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
     two_row = summary["two_row_family_stats"]
     ctrl_sum = summary["controls"]
 
+    one_witness_ids = set(one_imp.get("witness_ids", []))
+    one_limit_ids = list(one_imp.get("limit_ids", []))
+    two_witness_ids = set(two_row.get("witness_ids", []))
+    two_limit_ids = list(two_row.get("limit_ids", []))
+
     lean_note = (
-        f"confirmed by both `JCA.Decision.Syntax.Problem.solve` and `JCA.DAG.check` on E1's original `term_graph`"
+        "confirmed by both `JCA.Decision.Syntax.Problem.solve` and `JCA.DAG.check` on E1's original `term_graph`"
         if provenance["lean_replayed"] and one_imp["all_lean_dag_checked"]
-        else "validated in Python (Lean replay not run in this invocation)"
+        else "validated in Python (Lean replay not run or incomplete in this invocation)"
     )
     two_lean_note = (
-        "verified by `JCA.DAG.Family.verify` directly on E1's shared two-row graph and confirmed by `Problem.solve` on the folded problem"
+        "verified by `JCA.DAG.Family.verify` directly on E1's shared two-row graph and confirmed by `JCA.Decision.Syntax.Problem.solve` on the folded problem"
         if provenance["lean_replayed"] and two_row["all_lean_family_verified"]
-        else "validated in Python against both original branches (Lean replay not run in this invocation)"
+        else "validated in Python against both original branches (Lean replay not run or incomplete in this invocation)"
     )
     stub_note = (
         f"`ShapeProbe.exe` confirmed all {provenance['stubs_verified_count']} omitted instantiation stubs use the exact same `pred_u` ID applied to a fresh existential variable (`src/Infer.ml` `constr_gen_letrec`, corroborated by `revert_uni` in `src/search/TermAbd.ml`)."
         if provenance["stubs_verified"]
         else "Omitted instantiation-stub verification via `ShapeProbe.exe` was not enabled in this invocation (`--verify-stubs`)."
+    )
+
+    # Derive named findings strictly from actual witness/limit IDs so a budget stop
+    # never produces a false certificate claim.
+    expected_two_row_ids = {
+        "liquid_simplex_step_2::item15:snd::cond2",
+        "liquid_simplex_step_2a::item15:snd::cond2",
+        "mutual_recursion_eval::item18:snd::cond2",
+        "mutual_recursion_eval_docs::item18:snd::cond2",
+        "mutual_simple_recursion_eval::item10:snd::cond2",
+        "non_outsidein_rx::item3:rx::cond2",
+    }
+    if two_witness_ids == expected_two_row_ids and not two_limit_ids:
+        two_row_named = (
+            "five copies of `snd` plus `non_outsidein_rx::item3:rx::cond2`, "
+            "the only qualifying corpus rows with non-empty pattern-match premises "
+            "and universal variables in the $\\exists^*\\forall^*$ fragment of "
+            "`JCA.Decision.Active.blocks_iff`"
+        )
+    else:
+        parts_tr: list[str] = []
+        if two_witness_ids:
+            parts_tr.append(
+                "witnessed: " + ", ".join(f"`{rid}`" for rid in sorted(two_witness_ids))
+            )
+        if two_limit_ids:
+            parts_tr.append(
+                "budget-stopped (`limit`): "
+                + ", ".join(f"`{rid}`" for rid in sorted(two_limit_ids))
+            )
+        two_row_named = "; ".join(parts_tr) if parts_tr else "no witnesses recorded"
+
+    if "diverging_result::item1:diverge::def" in one_witness_ids:
+        diverge_note = (
+            " Note that `diverging_result::item1:diverge::def` has a checked finite-tree "
+            "JCAQP certificate even though InvarGenT rejects the program post-solve by "
+            "the ML value restriction, which lies outside the first-order constraint language."
+        )
+    elif "diverging_result::item1:diverge::def" in one_limit_ids:
+        diverge_note = (
+            " `diverging_result::item1:diverge::def` hit the per-instance budget (`limit`) "
+            "in this run and therefore remains undecided."
+        )
+    else:
+        diverge_note = ""
+
+    one_limit_note = (
+        f" ({len(one_limit_ids)} budget-stopped: "
+        + ", ".join(f"`{rid}`" for rid in sorted(one_limit_ids))
+        + ")"
+        if one_limit_ids
+        else ""
     )
 
     lines = [
@@ -2816,10 +2853,11 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
         "",
         "## Comparison of `one.tex` with `lean/JCA/Decision/` and `lean/JCA/DAG/`",
         "",
-        "- **Same semantic predicate (`HasPrefixAnswer`):** `lem:strategy`, `prop:certificate`, and `prop:three-block` in `jca/paper/sections/one.tex` match `JCA.Decision.Syntax.Problem.solve_correct` / `answer_iff` (`lean/JCA/Decision/Interface.lean`), `JCA.Decision.run_iff` (`Inputs.lean`), `JCA.Decision.one_iff` (`One.lean`), and `JCA.DAG.certificate` (`lean/JCA/DAG/Certificate.lean`).",
-        "- **Representation:** `JCA.Decision` operates on unfolded `Expr` terms with pivot-based tree unification (`Solve.unify`, `Solve.identities`, `One.verify_iff`). `prop:certificate` and `JCA.DAG.check` (`DAG/Check.lean`) operate directly on shared pointer DAGs (`Problem`, `Plan`) via $N^2$-pair saturation without unfolding.",
-        "- **Dispatch and certificate bound:** `Decision.run` dispatches on `Active.inputTest U D` to `Active.solve` (`Active.attempt`, complete for three-block $\\exists^*\\forall^*\\exists^*$ via `Two.blocks_iff` and monadic via `Two.monadic_iff`, then `Active.guess`), and otherwise to height-bounded search `Decision.one` up to `depthBound n m = (2n + m)(n + 1)`. Every one-implication witness is verified against #683's exact bound `K = M + n + (Mr + n)(M + n + 1)` (`L = (2n + m)(n + 1)`, `M = 2nL + m`) with `m = len(term_graph)` matching `JCA.DAG.certificate` (`Certificate.lean:30-33`) and `r` the maximum arity of the full signature.",
-        "- **Two-row common-witness verification:** For the six pure type-only single-case matches, E1 exports one shared `term_graph` covering both `⊤ ⇒ C₀` and `D ⇒ C₁`. Lean's `JCA.DAG.Family.verify` (`Common.lean:57`) verifies one shared `Plan` against the unfolded two-row `Family`, establishing `Common` (`Family.certificate`, `Common.lean:78`) and hence `HasPrefixAnswer` (`Common.ordinary`, `Certificate/Common.lean:26`).",
+        "- **Same semantic predicate (`JCA.HasPrefixAnswer`):** `lem:strategy`, `prop:certificate`, and `prop:three-block` in `jca/paper/sections/one.tex` match `JCA.Decision.Syntax.Problem.solve_correct` / `answer_iff` (`lean/JCA/Decision/Interface.lean`), `JCA.Decision.run_iff` (`Inputs.lean`), `JCA.Decision.one_iff` (`One.lean`), and `JCA.DAG.certificate` (`lean/JCA/DAG/Certificate.lean`).",
+        "- **Representation:** `JCA.Decision` operates on unfolded `Expr` terms with pivot-based tree unification (`JCA.Decision.unify`, `JCA.Decision.identities`, `JCA.Decision.verify_iff`). `prop:certificate` and `JCA.DAG.check` (`lean/JCA/DAG/Check.lean`) operate directly on shared pointer DAGs (`JCA.DAG.Problem`, `JCA.DAG.Plan`) via $N^2$-pair saturation without unfolding.",
+        "- **Dispatch and certificate bound:** `JCA.Decision.run` dispatches on `JCA.Decision.Active.inputTest U D` to `JCA.Decision.Active.solve` (`JCA.Decision.Active.attempt`, complete for three-block $\\exists^*\\forall^*\\exists^*$ via `JCA.Decision.Active.blocks_iff` and monadic signatures via `JCA.Decision.Active.monadic_iff`, then `JCA.Decision.Active.guess`), and otherwise to height-bounded search `JCA.Decision.one` up to `depthBound n m = (2n + m)(n + 1)`. Every one-implication witness is verified against #683's exact bound `K = M + n + (Mr + n)(M + n + 1)` (`L = (2n + m)(n + 1)`, `M = 2nL + m`) with `m = len(term_graph)` matching `JCA.DAG.certificate` (`lean/JCA/DAG/Certificate.lean:30-33`) and `r` the maximum arity of the full signature.",
+        "- **Two-row common-witness verification:** For the pure type-only single-case matches, E1 exports one shared `term_graph` of `m` nodes covering both `⊤ ⇒ C₀` and `D ⇒ C₁`, yielding a `JCA.DAG.Family rank n m 2` representing the two-row family (`F.Represents D C`) over a nontrivial finite signature (`Alphabet rank`) with full-signature arity bound `∀ g, rank g ≤ r`. Accepting `JCA.DAG.Family.verify u F B = true` (`lean/JCA/DAG/Common.lean:57`) for a plan of `k` nodes satisfies the reverse implication of `JCA.DAG.Family.certificate` (`Common.lean:78-80`) with bound `K' = max k (n * volume r (jointDepth n m 2))`, establishing `JCA.Common (universal u) D C` and hence `JCA.HasPrefixAnswer (universal u) D C` via `JCA.Common.ordinary` (`lean/JCA/Certificate/Common.lean:26`), with no new Lean proof and no one-implication `prop:certificate` size claim.",
+        "- **Semantic bridge for anchor-stripped positive witnesses:** On an unannotated non-recursive item (`src/Infer.ml` `constr_gen_letrec`), stripping the single outermost bare-variable predicate anchor $\\chi(t_0)$ moves $t_0$ into the leading existential block as a datum. Given a checked term strategy $(d, B)$ whose ground value for $t_0$ is $d_0$, interpreting the non-recursive predicate $\\chi$ as the singleton $\\{d_0\\}$ (equivalently the scheme constraint $t_0 \\doteq d_0$) satisfies the omitted existential instantiation stub $\\exists a.\\ \\chi(a)$ at $a := d_0$. On each guarded branch $\\forall t_0.\\ \\chi(t_0) \\imp Q_{\\mathrm{rest}}.(D_i \\imp C_i)$, $\\chi(t_0)$ fixes $t_0 = d_0$: the strategy's consistency witness activates $\\chi(t_0)$ and $D_i[d, B]$ together, and every assignment satisfying $\\chi(t_0) \\land D_i[d, B]$ satisfies $C_i[d, B]$ by relevance of $(d, B)$.",
         "",
         "## Reconciliation to E1 (189 records)",
         "",
@@ -2834,13 +2872,13 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
         "### Key findings",
         "",
         f"- **One-implication rows (`direct_strict`: {e2c.get('direct_strict', 0)}, `anchor_stripped`: {e2c.get('anchor_stripped', 0)}):** "
-        f"{one_imp['count']} checked witnesses ({one_imp['total_coordinates']} coordinates, {one_imp['total_conclusion_equations']} conclusion equations across {one_imp['distinct_programs']} programs), "
+        f"{one_imp['count']} checked witnesses{one_limit_note} ({one_imp['total_coordinates']} coordinates, {one_imp['total_conclusion_equations']} conclusion equations across {one_imp['distinct_programs']} programs), "
         f"all empty-premise $\\exists^*$ instances solved by unifying the conclusion equations and grounding residuals, {lean_note}, "
         f"with shared strategy DAG sizes `k` in `{one_imp['k_min']}..{one_imp['k_max']}` versus `prop:certificate` bounds `K` in `{one_imp['K_min']}..{one_imp['K_max']}` (`all_within_K = {one_imp['all_within_K']}`).",
         f"- **Two-row data-shape single-case matches (`two_row_data_shape`: {e2c.get('two_row_data_shape', 0)}):** "
-        f"{two_row['count']} checked witnesses across {two_row['distinct_programs']} programs (five copies of `snd` plus `non_outsidein_rx::item3:rx::cond2`, the only qualifying corpus rows with non-empty pattern-match premises and universal variables in the $\\exists^*\\forall^*$ fragment of `Two.blocks_iff`), "
+        f"{two_row['count']} checked witnesses across {two_row['distinct_programs']} programs ({two_row_named}), "
         f"{two_lean_note} (`k` in `{two_row['k_min']}..{two_row['k_max']}`).",
-        f"- **Anchor-strip semantics and omitted stubs:** {stub_note} Note that `diverging_result::item1:diverge::def` has a valid JCAQP certificate even though InvarGenT rejects the program post-solve by the ML value restriction, which lies outside the first-order constraint language.",
+        f"- **Anchor-strip semantics and omitted stubs:** {stub_note}{diverge_note}",
         f"- **Excluded rows ({e2c.get('excluded', 0)}):** 163 multi-sort/alien records (157 `alien_atom`/`non_type_sort_vars`, 6 `alien_subterm` without `alien_atom`, 2 `non_type_equality`, including both `component` records) plus 8 pure-type records with non-JCAQP obligations (2 recursive `PredVarU` conclusions, 2 negative `CFalse` + empty-conclusion branches, 4 `Extype` existential packages).",
         "",
         "## Controls (separate from corpus totals)",
@@ -2997,10 +3035,20 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         for r in result_rows
         if r["verdict"] == "witness" and not r["is_family"]
     ]
+    one_imp_limit_ids = [
+        r["id"]
+        for r in result_rows
+        if r["verdict"] == "limit" and not r.get("is_family", False)
+    ]
     two_row_rows = [
         r
         for r in result_rows
         if r["verdict"] == "witness" and r["is_family"]
+    ]
+    two_row_limit_ids = [
+        r["id"]
+        for r in result_rows
+        if r["verdict"] == "limit" and r.get("is_family", False)
     ]
 
     summary = {
@@ -3019,6 +3067,8 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         "exclusion_reason_counts": dict(sorted(excl_reason_counts.items())),
         "one_implication_certificate_stats": {
             "count": len(one_imp_rows),
+            "witness_ids": [r["id"] for r in one_imp_rows],
+            "limit_ids": one_imp_limit_ids,
             "total_coordinates": sum(r["dimensions"]["n"] for r in one_imp_rows),
             "total_conclusion_equations": sum(
                 r["witness"]["original_eq_validation"]["row_checks"][0]["conclusion_eqs"]
@@ -3059,6 +3109,8 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         },
         "two_row_family_stats": {
             "count": len(two_row_rows),
+            "witness_ids": [r["id"] for r in two_row_rows],
+            "limit_ids": two_row_limit_ids,
             "distinct_programs": len({r["program"] for r in two_row_rows}),
             "k_min": min(
                 (r["witness"]["k_strategy_nodes"] for r in two_row_rows), default=0

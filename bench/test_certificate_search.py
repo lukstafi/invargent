@@ -116,46 +116,102 @@ class ArtifactReconciliationTests(unittest.TestCase):
                 e2.DEFAULT_OUT_DIR, out_copy, copy_function=shutil.copyfile
             )
             rpath = out_copy / "results.jsonl"
+            spath = out_copy / "summary.json"
             orig_rows = [
                 json.loads(line)
                 for line in rpath.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
+            orig_summary = json.loads(spath.read_text(encoding="utf-8"))
             excl_idx = next(
                 i for i, r in enumerate(orig_rows) if r["verdict"] == "excluded"
             )
+            wit_idx = next(
+                i for i, r in enumerate(orig_rows) if r["verdict"] == "witness"
+            )
 
-            # 1. Unknown verdict string -> must raise ValueError.
+            # Remove summary.json for the three per-row verdict controls so summary
+            # reconciliation cannot mask the per-row guard under test.
+            spath.unlink()
+
+            # 1. Unknown verdict string -> must trigger the unknown-verdict guard.
             bad1 = copy.deepcopy(orig_rows)
             bad1[excl_idx]["verdict"] = "bogus"
             rpath.write_text(
                 "".join(e2.canonical_json(r) + "\n" for r in bad1), encoding="utf-8"
             )
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "unknown saved verdict"):
                 e2.replay_saved_results(out_dir=out_copy, use_lean=False)
 
-            # 2. Unqualified row marked negative -> must raise ValueError.
+            # 2. Unqualified row marked negative -> must trigger the unqualified-verdict guard.
             bad2 = copy.deepcopy(orig_rows)
             bad2[excl_idx]["verdict"] = "negative"
             bad2[excl_idx]["decisive_check"] = "JCA.Decision.Syntax.Problem.solve == .no"
             rpath.write_text(
                 "".join(e2.canonical_json(r) + "\n" for r in bad2), encoding="utf-8"
             )
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(
+                ValueError, "unqualified record has non-excluded verdict"
+            ):
                 e2.replay_saved_results(out_dir=out_copy, use_lean=False)
 
-            # 3. Qualified row marked negative without decisive_check -> must raise ValueError.
-            wit_idx = next(
-                i for i, r in enumerate(orig_rows) if r["verdict"] == "witness"
-            )
+            # 3. Qualified row marked negative without decisive_check -> must trigger decisive_check guard.
             bad3 = copy.deepcopy(orig_rows)
             bad3[wit_idx]["verdict"] = "negative"
             bad3[wit_idx].pop("witness", None)
             rpath.write_text(
                 "".join(e2.canonical_json(r) + "\n" for r in bad3), encoding="utf-8"
             )
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(
+                ValueError, "negative verdict lacks Lean Problem.solve == .no decisive_check"
+            ):
                 e2.replay_saved_results(out_dir=out_copy, use_lean=False)
+
+            # 4. Dedicated summary.json verdict-count mismatch guard (with valid rows).
+            rpath.write_text(
+                "".join(e2.canonical_json(r) + "\n" for r in orig_rows), encoding="utf-8"
+            )
+            bad_sum = copy.deepcopy(orig_summary)
+            bad_sum["verdicts"]["witness"] -= 1
+            bad_sum["verdicts"]["limit"] += 1
+            spath.write_text(json.dumps(bad_sum), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "summary.json verdicts"):
+                e2.replay_saved_results(out_dir=out_copy, use_lean=False)
+
+    def test_render_readme_respects_budget_stops(self) -> None:
+        out_dir = e2.DEFAULT_OUT_DIR
+        summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+        provenance = json.loads((out_dir / "provenance.json").read_text(encoding="utf-8"))
+        controls = json.loads((out_dir / "controls.json").read_text(encoding="utf-8"))
+
+        # Simulate one budget-stopped row in the one-implication group (diverge)
+        # and one in the two-row family group (rx).
+        mod = copy.deepcopy(summary)
+        mod["verdicts"]["witness"] -= 2
+        mod["verdicts"]["limit"] += 2
+        mod["verdicts_by_qualification"]["anchor_stripped"]["witness"] -= 1
+        mod["verdicts_by_qualification"]["anchor_stripped"]["limit"] = 1
+        mod["verdicts_by_qualification"]["two_row_data_shape"]["witness"] -= 1
+        mod["verdicts_by_qualification"]["two_row_data_shape"]["limit"] = 1
+
+        one_s = mod["one_implication_certificate_stats"]
+        one_s["count"] -= 1
+        one_s["witness_ids"].remove("diverging_result::item1:diverge::def")
+        one_s["limit_ids"] = ["diverging_result::item1:diverge::def"]
+
+        two_s = mod["two_row_family_stats"]
+        two_s["count"] -= 1
+        two_s["witness_ids"].remove("non_outsidein_rx::item3:rx::cond2")
+        two_s["limit_ids"] = ["non_outsidein_rx::item3:rx::cond2"]
+
+        md = e2.render_readme(mod, provenance, controls)
+        self.assertNotIn("has a checked finite-tree JCAQP certificate", md)
+        self.assertIn(
+            "`diverging_result::item1:diverge::def` hit the per-instance budget (`limit`)",
+            md,
+        )
+        self.assertNotIn("five copies of `snd` plus `non_outsidein_rx::item3:rx::cond2`", md)
+        self.assertIn("budget-stopped (`limit`): `non_outsidein_rx::item3:rx::cond2`", md)
 
 
 class QualificationAndTranslationTests(unittest.TestCase):
@@ -255,15 +311,34 @@ class QualificationAndTranslationTests(unittest.TestCase):
         m2["instance_prefix_effective"][0]["vars"] = [0, 1, 2]
         self.assertFalse(e2.classify_and_translate(m2)["qualified"])
 
-        # 3. Altered anchor position (anchor moved after inner exists).
+        # 3. Altered anchor position: place anchor (orig_id=1) in a SECOND forall block
+        # after an unused outer forall block (orig_id=999), and update projected raw and
+        # effective prefixes consistently so ONLY the outermost-anchor guard fires.
         m3 = copy.deepcopy(base)
         m3["full_prefix_blocks"] = [
-            {"quant": "exists", "vars": [2]},
-            {"quant": "exists", "vars": [3]},
+            {"quant": "forall", "vars": [999]},
+            {"quant": "exists", "vars": [2, 3]},
             {"quant": "forall", "vars": [1]},
             {"quant": "exists", "vars": [5]},
         ]
-        self.assertFalse(e2.classify_and_translate(m3)["qualified"])
+        m3["instance_prefix_raw"] = [
+            {"quant": "exists", "vars": [1, 2]},
+            {"quant": "forall", "vars": [0]},
+            {"quant": "exists", "vars": [3]},
+        ]
+        m3["instance_prefix_effective"] = [
+            {"quant": "exists", "vars": [0, 1, 2, 3]},
+        ]
+        tr3 = e2.classify_and_translate(m3)
+        self.assertFalse(tr3["qualified"])
+        self.assertTrue(
+            any("is not in outermost forall block" in e for e in tr3["structural_errors"]),
+            f"expected outermost-anchor diagnostic, got: {tr3['structural_errors']}",
+        )
+        self.assertFalse(
+            any("instance_prefix_raw mismatch" in e for e in tr3["structural_errors"]),
+            f"raw prefix should stay consistent: {tr3['structural_errors']}",
+        )
 
         # 4. Arity mismatch in term_graph.
         m4 = copy.deepcopy(base)
@@ -345,23 +420,56 @@ class QualificationAndTranslationTests(unittest.TestCase):
             e1_copy = tmp / "e1"
             shutil.copytree(e2.DEFAULT_E1_DIR, e1_copy, copy_function=shutil.copyfile)
 
-            # Duplicate ID must raise ValueError.
+            # Duplicate ID: also update programs.csv and summary.json counts so that
+            # reconciliation cannot mask the duplicate-ID guard under test.
             jsonl = e1_copy / "e2_one_implication.jsonl"
             lines = jsonl.read_text(encoding="utf-8").splitlines()
+            dup_rec = json.loads(lines[0])
             jsonl.write_text("\n".join(lines + [lines[0]]) + "\n", encoding="utf-8")
-            with self.assertRaises(ValueError):
+
+            csv_p = e1_copy / "programs.csv"
+            csv_lines = csv_p.read_text(encoding="utf-8").splitlines()
+            header = csv_lines[0].split(",")
+            scope_col = {
+                "definition": "e2_def_exports",
+                "one_conditional_with_shape": "e2_cond_shape_exports",
+                "component": "e2_comp_exports",
+            }[dup_rec["scope"]]
+            new_csv = [csv_lines[0]]
+            for row_line in csv_lines[1:]:
+                cols = row_line.split(",")
+                if cols[0] == dup_rec["program"]:
+                    idx_s = header.index(scope_col)
+                    cols[idx_s] = str(int(cols[idx_s]) + 1)
+                    if dup_rec["eligibility"] == "eligible_direct_strict":
+                        idx_e = header.index("e2_eligible_strict")
+                        cols[idx_e] = str(int(cols[idx_e]) + 1)
+                    elif dup_rec["eligibility"] == "eligible_after_anchor_strip":
+                        idx_e = header.index("e2_eligible_anchor_strip")
+                        cols[idx_e] = str(int(cols[idx_e]) + 1)
+                new_csv.append(",".join(cols))
+            csv_p.write_text("\n".join(new_csv) + "\n", encoding="utf-8")
+
+            sum_p = e1_copy / "summary.json"
+            sum_obj = json.loads(sum_p.read_text(encoding="utf-8"))
+            sum_obj["e2_export"]["total_records"] += 1
+            sum_obj["e2_export"]["by_scope"][dup_rec["scope"]] += 1
+            sum_obj["e2_export"]["by_eligibility"][dup_rec["eligibility"]] += 1
+            sum_p.write_text(json.dumps(sum_obj), encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "duplicate E1 id"):
                 e2.load_and_reconcile_e1(
                     e1_dir=e1_copy, expected_jsonl_sha256=None
                 )
 
-            # Tampered manifest hash must raise ValueError.
+            # Tampered manifest hash must trigger the manifest SHA-256 guard.
             shutil.rmtree(e1_copy)
             shutil.copytree(e2.DEFAULT_E1_DIR, e1_copy, copy_function=shutil.copyfile)
             prov_p = e1_copy / "provenance.json"
             prov = json.loads(prov_p.read_text(encoding="utf-8"))
             prov["manifest_sha256"] = "0" * 64
             prov_p.write_text(json.dumps(prov), encoding="utf-8")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "manifest SHA-256 mismatch"):
                 e2.load_and_reconcile_e1(e1_dir=e1_copy)
 
 

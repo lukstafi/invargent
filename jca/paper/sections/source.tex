@@ -463,19 +463,30 @@ equations, accepted by \code{JCA.DAG.check} directly on E1's term graph, and
 matched by \code{Problem.solve}, with shared strategy graphs of $1$ to $6$ nodes
 against the \cref{prop:certificate} bounds $K$ of $15\,929$ to
 $344\,885\,694$ (using the graph table size $m$ and full-signature maximum arity
-$r$, up to $r = 4$). One anchor-stripped item
-(\code{diverging\_result::item1:diverge::def}) admits a checked finite-tree
+$r$, up to $r = 4$). For each anchor-stripped witness, interpreting the
+non-recursive predicate $\chi$ as the singleton containing the strategy's ground
+anchor value $d_0$ (the scheme constraint $t_0 \doteq d_0$) satisfies the
+omitted stub $\exists a.\,\chi(a)$ at $a := d_0$; on every guarded branch,
+$\chi(t_0)$ fixes $t_0 = d_0$, so the strategy's witness activates $\chi(t_0)$
+and the branch premise together while relevance transfers from the checked
+strategy. One anchor-stripped item
+(\code{diverging\_result::item1:diverge::def}) admits such a finite-tree
 certificate even though InvarGenT rejects the program afterwards under the ML
 value restriction, which lies outside the first-order constraint language.
 Six further pure type-only single-case matches (five \code{snd} definitions and
 \code{non\_outsidein\_rx::item3:rx::cond2}, which keep E1's
 \code{requires\_translation} tag) have non-empty pattern-match premises over an
 $\exists^*\forall^*$ prefix in the three-block input-only fragment of
-\code{Two.blocks\_iff} and an unconditional shape branch mentioning only initial
-data. Checked directly as two-row families on E1's shared term graph via
-\code{JCA.DAG.Family.verify} (which implies \code{HasPrefixAnswer} through
-\code{Family.certificate} and \code{Common.ordinary}), all 6 yield checked
-5-node witnesses matched by \code{Problem.solve} on the folded constraints.
+\code{JCA.Decision.Active.blocks\_iff} and an unconditional shape branch
+mentioning only initial data. Represented as a two-row \code{JCA.DAG.Family}
+over E1's shared term graph of $m$ nodes with nontrivial signature and
+full-signature arity bound $r$, all 6 pass \code{JCA.DAG.Family.verify} with
+5-node witnesses (which implies \code{JCA.Common} via the reverse direction of
+\code{JCA.DAG.Family.certificate} for any bound $K' \ge \max(k,\, n \cdot
+\mathrm{volume}(r, \mathrm{jointDepth}(n, m, 2)))$, and hence
+\code{JCA.HasPrefixAnswer} via \code{JCA.Common.ordinary}, without claiming the
+one-implication bound of \cref{prop:certificate}), and match
+\code{Problem.solve} on the folded constraints.
 The remaining 171 records are excluded (163 with multi-sort or alien terms,
 including both component exports, and 8 pure-type items with recursive predicate
 conclusions, \code{assert false} branches, or existential packages), leaving 0

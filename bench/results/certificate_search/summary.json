@@ -42,8 +42,23 @@
     "distinct_programs": 10,
     "k_max": 6,
     "k_min": 1,
+    "limit_ids": [],
     "total_conclusion_equations": 54,
-    "total_coordinates": 63
+    "total_coordinates": 63,
+    "witness_ids": [
+      "compact_array::item10:of_bytes::def",
+      "compact_array::item11:of_array::def",
+      "compare_term_indices::item10:unequal::def",
+      "compare_term_indices::item13:checked::def",
+      "diverging_result::item1:diverge::def",
+      "guard_overflow::item9:checked::def",
+      "impossible_maximum::item4:at_live::def",
+      "non_pointwise_fd_comp2::item5:o::def",
+      "non_pointwise_zip1_modified::item8:apply::def",
+      "non_pointwise_zip1_simpler2::item10:zip1::def",
+      "toplevel_pattern_hidden::item10:y::def",
+      "unreachable_payload::item22:saved::def"
+    ]
   },
   "total_records": 189,
   "two_row_family_stats": {
@@ -51,7 +66,16 @@
     "count": 6,
     "distinct_programs": 6,
     "k_max": 5,
-    "k_min": 5
+    "k_min": 5,
+    "limit_ids": [],
+    "witness_ids": [
+      "liquid_simplex_step_2::item15:snd::cond2",
+      "liquid_simplex_step_2a::item15:snd::cond2",
+      "mutual_recursion_eval::item18:snd::cond2",
+      "mutual_recursion_eval_docs::item18:snd::cond2",
+      "mutual_simple_recursion_eval::item10:snd::cond2",
+      "non_outsidein_rx::item3:rx::cond2"
+    ]
   },
   "verdicts": {
     "excluded": 171,
