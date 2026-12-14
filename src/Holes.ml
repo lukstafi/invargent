@@ -70,13 +70,26 @@ and split_arm =
   | Open of report
     (** The arm is reachable and holds a hole report for its body. *)
 
+and split_site =
+  | Whole of loc
+    (** Whole-scrutinee split at [match e with ?], [ematch e with ?],
+        [function ?], or [efunction ?]. *)
+  | Field of {
+      binder : string;
+      var_loc : loc;
+      arm : loc;
+      pat : pat;
+      guards : (uexpr * uexpr) list;
+    }
+    (** Nested field split at [?[binder]] inside a match arm (#679). *)
+
 and split = {
   scrutinee : typ;
-  whole : loc;
+  site : split_site;
   arms : (pat * split_arm) list;
   reason : string option;
-  (** Present when [arms] is empty, explaining why the scrutinee was not
-      split. *)
+  (** Present when [arms] is empty or when the replacement edit is withheld,
+      explaining why. *)
 }
 
 and report = {
@@ -132,17 +145,35 @@ let goal_str r = match r.status, r.goal with
   | Goal, Some ty -> one_line pr_ty ty
   | Goal, None -> "unknown"
 
-let arm_line (pat, arm) =
+let arm_display_pat site inner_pat =
+  match site with
+  | Whole _ -> inner_pat
+  | Field { binder; var_loc; pat; _ } ->
+    replace_pat_var var_loc (PAnd (inner_pat, PVar (binder, var_loc), var_loc)) pat
+
+let guard_suffix = function
+  | Whole _ | Field { guards = []; _ } -> ""
+  | Field { guards; _ } ->
+    let pairs = List.map (fun (e1, e2) ->
+        one_line pr_uexpr e1 ^ " <= " ^ one_line pr_uexpr e2) guards in
+    " when " ^ String.concat " && " pairs
+
+let arm_line ?(site = Whole dummy_loc) (inner_pat, arm) =
+  let pat = arm_display_pat site inner_pat in
   let rhs = match arm with Impossible -> "assert false" | Open _ -> "?" in
-  "| " ^ one_line pr_pat pat ^ " -> " ^ rhs
+  "| " ^ one_line pr_pat pat ^ guard_suffix site ^ " -> " ^ rhs
 
 let ends_with_space s =
   let n = String.length s in
   n > 0 && match s.[n - 1] with ' ' | '\t' | '\n' | '\r' -> true | _ -> false
 
+let is_ident_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' -> true
+  | _ -> false
+
 let split_replacement_checked ?source r =
   match r.split, source with
-  | Some { whole; arms = (_ :: _ as arms); reason = None; _ }, Some src ->
+  | Some { site = Whole whole; arms = (_ :: _ as arms); reason = None; _ }, Some src ->
     let beg = whole.beg_pos.Lexing.pos_cnum in
     let q_beg = r.loc.beg_pos.Lexing.pos_cnum in
     if 0 <= beg && beg <= q_beg && q_beg <= String.length src then
@@ -158,16 +189,40 @@ let split_replacement_checked ?source r =
           rep_text = "(" ^ prefix ^ sep ^ arms_text ^ ")";
         })
     else Ok None
+  | Some { site = Field { binder; var_loc; arm; _ }; arms = (_ :: _ as arms); reason = None; _ },
+    Some src ->
+    let arm_beg = arm.beg_pos.Lexing.pos_cnum in
+    let arm_end = arm.end_pos.Lexing.pos_cnum in
+    let var_beg = var_loc.beg_pos.Lexing.pos_cnum in
+    let var_end = var_loc.end_pos.Lexing.pos_cnum in
+    let q_beg = r.loc.beg_pos.Lexing.pos_cnum in
+    let q_end = r.loc.end_pos.Lexing.pos_cnum in
+    if 0 <= arm_beg && arm_beg <= var_beg && var_beg <= var_end
+       && var_end <= q_beg && q_beg <= q_end && q_end = arm_end
+       && arm_end <= String.length src
+       && String.sub src var_beg (var_end - var_beg) = binder then
+      let prefix = String.sub src arm_beg (var_beg - arm_beg) in
+      let middle = String.sub src var_end (q_beg - var_end) in
+      if not (String.is_valid_utf_8 prefix && String.is_valid_utf_8 middle) then
+        Error "the split source span contains non-UTF-8 bytes and cannot be embedded in JSON"
+      else
+        let render_arm (inner_pat, arm_kind) =
+          let alias = "(" ^ one_line pr_pat inner_pat ^ " as " ^ binder ^ ")" in
+          let rhs = match arm_kind with Impossible -> "assert false" | Open _ -> "?" in
+          prefix ^ alias ^ middle ^ rhs in
+        let rep_text = String.concat "\n| " (List.map render_arm arms) in
+        Ok (Some {
+          rep_start = arm.beg_pos;
+          rep_end = arm.end_pos;
+          rep_text;
+        })
+    else Ok None
   | _ -> Ok None
 
 let split_replacement ?source r =
   match split_replacement_checked ?source r with
   | Ok rep -> rep
   | Error _ -> None
-
-let is_ident_char = function
-  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' -> true
-  | _ -> false
 
 let guard_replacement_checked ?source r =
   match r.guard with
@@ -224,7 +279,7 @@ let pr_split ppf s =
      | None -> fprintf ppf "  split on %s:@\n" scrut
      | Some msg -> fprintf ppf "  split on %s (replacement withheld: %s):@\n" scrut msg);
     List.iter (fun (pat, arm) ->
-        fprintf ppf "    %s@\n" (arm_line (pat, arm));
+        fprintf ppf "    %s@\n" (arm_line ~site:s.site (pat, arm));
         match arm with
         | Impossible -> ()
         | Open arm_r -> pr_body ~indent:"      " ppf arm_r)
@@ -350,7 +405,8 @@ let json_body_fields ~show_outer r = [
   "variables", json_bindings ~show_outer r.bindings;
 ]
 
-let json_arm (pat, arm) =
+let json_arm site (inner_pat, arm) =
+  let pat = arm_display_pat site inner_pat in
   let base = ["pattern", json_string (one_line pr_pat pat)] in
   match arm with
   | Impossible -> json_object (base @ ["assert_false", "true"])
@@ -374,7 +430,7 @@ let json_split ?source r s =
   json_object [
     "scrutinee", json_string (one_line pr_ty s.scrutinee);
     "reason", (match reason with None -> "null" | Some msg -> json_string msg);
-    "arms", json_list (List.map json_arm s.arms);
+    "arms", json_list (List.map (json_arm s.site) s.arms);
     "replacement", json_replacement rep;
   ]
 

@@ -46,6 +46,12 @@ type pat =
 val pat_loc : pat -> lc
 (** The variable names bound by a pattern, prepended to [acc]. *)
 val pat_vars : string list -> pat -> string list
+(** Validate a [?[name]] field-split selection against the arm's pattern:
+    [name] must appear once, beneath a constructor or tuple, and not on the
+    right-hand side of [as]. Returns the binder's token location (#679). *)
+val resolve_field_split_var : string -> pat -> (lc, string) result
+(** Replace the [PVar] at [target_loc] inside a pattern (#679). *)
+val replace_pat_var : lc -> pat -> pat -> pat
 
 (** Which syntactic guard position a guard hole occupies (#432). *)
 type guard_hole_kind =
@@ -55,11 +61,14 @@ type guard_hole_kind =
 
 (** What a hole [?] asks for (#432): a fill at an expression position, a
     case split at [match e with ?], [ematch e with ?], [function ?], or
-    [efunction ?] (carrying the span of the whole split expression), or a
-    guard hole at [if ?], [eif ?], or [when ?]. *)
+    [efunction ?] (carrying the span of the whole split expression), a
+    nested field split at [?[name]] inside a match arm (carrying the binder
+    name, its pattern token location, and the enclosing arm span; #679), or
+    a guard hole at [if ?], [eif ?], or [when ?]. *)
 type hole_request =
 | Fill
 | Cases of lc
+| Field_split of string * lc * lc
 | Guard of guard_hole_kind
 
 (** [string option] at [Letrec] and [Letin] are documentation

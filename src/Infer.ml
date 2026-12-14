@@ -1567,7 +1567,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         | Some recorded when not !detached_mode ->
           let locals, outer = split_gamma gamma in
           let hole_cases = match req, cases with
-            | Cases _, Some _ -> cases
+            | (Cases _ | Field_split _), Some _ -> cases
             | _ -> None in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -1947,7 +1947,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       | AssertFalse _ -> guards <> []
       | _ -> false in
     let cases = match p, guards, e with
-      | One _, [], Hole (Cases whole, _) -> Some (t1, whole)
+      | One _, [], Hole (Cases whole, _) -> Some (t1, Holes.Whole whole)
+      | _, _, Hole (Field_split (binder, var_loc, arm), _) ->
+        (match List.assoc_opt binder env with
+         | Some field_ty ->
+           Some (field_ty, Holes.Field { binder; var_loc; arm; pat = p; guards })
+         | None -> None)
       | _ -> None in
     let (concl, e), body_oe = aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?call gamma' t2 e in
     let neg_prem =
@@ -3632,7 +3637,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     | None ->
     match h.hole_cases, raw_scrut_opt, scrut_shown_opt with
     | None, _, _ -> outer_report
-    | Some (scrut_var, whole), Some raw_scrut, Some scrut_shown ->
+    | Some (scrut_var, site), Some raw_scrut, Some scrut_shown ->
       let used = List.map fst h.hole_gamma @ List.map fst h.hole_outer in
       let local_preconds =
         resolve (List.concat_map (fun o ->
@@ -3708,9 +3713,15 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                       ~requires:base_requires ~extra_scrut:None in
                   r) in
               pat, Holes.Open arm_r in
-          List.map build_arm specs, None in
+          let guard_hole_reason = match site with
+            | Holes.Field { guards; _ }
+              when List.exists (fun (e1, e2) ->
+                  expr_holes e1 <> [] || expr_holes e2 <> []) guards ->
+              Some "cannot expand an arm whose when guard contains an unresolved hole"
+            | _ -> None in
+          List.map build_arm specs, guard_hole_reason in
       { outer_report with
-        Holes.split = Some { Holes.scrutinee = scrut_shown; whole; arms; reason } }
+        Holes.split = Some { Holes.scrutinee = scrut_shown; site; arms; reason } }
     | _ -> outer_report in
   let seen = Hashtbl.create 8 in
   List.filter_map (fun h ->
@@ -6725,7 +6736,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       let reports_split =
         on_holes <> None &&
         Terms.struct_item_holes
-          ~filter:(function Cases _ | Guard _ -> true | Fill -> false) (snd source) <> [] in
+          ~filter:(function Cases _ | Field_split _ | Guard _ -> true | Fill -> false) (snd source) <> [] in
       let checks_written =
         if rigid_without_chi then item_has_rigid_written source
         else item_has_written source in

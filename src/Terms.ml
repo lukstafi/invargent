@@ -101,6 +101,40 @@ let rec pat_vars acc = function
   | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
   | PCons (_, args, _) -> List.fold_left pat_vars acc args
 
+let resolve_field_split_var name pat =
+  let hits = ref [] in
+  let rec walk ~in_cns ~in_as_rhs = function
+    | Zero | One _ -> ()
+    | PVar (x, loc) ->
+      if x = name then hits := (loc, in_cns, in_as_rhs) :: !hits
+    | PAnd (p1, p2, _) ->
+      walk ~in_cns ~in_as_rhs p1;
+      walk ~in_cns ~in_as_rhs:true p2
+    | PCons (_, args, _) ->
+      List.iter (walk ~in_cns:true ~in_as_rhs) args in
+  walk ~in_cns:false ~in_as_rhs:false pat;
+  match !hits with
+  | [] ->
+    Error ("cannot split field " ^ name ^ ": binder is not bound by this arm's pattern")
+  | _ :: _ :: _ ->
+    Error ("cannot split field " ^ name ^ ": binder appears more than once in this arm's pattern")
+  | [(loc, in_cns, in_as_rhs)] ->
+    if in_as_rhs then
+      Error ("cannot split field " ^ name ^ ": binder is on the right-hand side of an as-pattern")
+    else if not in_cns then
+      Error ("cannot split field " ^ name
+             ^ ": binder is at the root of the pattern; use match ... with ? or function ? to split the whole scrutinee")
+    else Ok loc
+
+let rec replace_pat_var target_loc replacement = function
+  | PVar (_, loc) when loc = target_loc -> replacement
+  | (Zero | One _ | PVar _) as p -> p
+  | PAnd (p1, p2, loc) ->
+    PAnd (replace_pat_var target_loc replacement p1,
+          replace_pat_var target_loc replacement p2, loc)
+  | PCons (k, args, loc) ->
+    PCons (k, List.map (replace_pat_var target_loc replacement) args, loc)
+
 type guard_hole_kind =
 | Guard_if
 | Guard_eif
@@ -108,7 +142,8 @@ type guard_hole_kind =
 
 type hole_request =
 | Fill
-| Cases of loc
+| Cases of lc
+| Field_split of string * lc * lc
 | Guard of guard_hole_kind
 
 type ('a, 'b) expr =
@@ -1241,17 +1276,17 @@ let pattern_printers ?(export_pat_type = fun _ -> None) name =
     | PVar (x, _) -> fprintf ppf "%s" x
     | PAnd (pat1, pat2, _) ->
         fprintf ppf "@[<2>%a@ as@ %a@]"
-        pr_pat pat1 pr_more_pat pat2
+        pr_more_pat pat1 pr_more_pat pat2
     | PCons (CNam "Tuple", pats, _) ->
       fprintf ppf "@[<2>(%a)@]"
-        (pr_sep_list "," ~pr_hd:pr_pat pr_more_pat) pats
+        (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
     | PCons (x, pats, _) as p ->
       let pr_bare ppf = match pats with
         | [] -> fprintf ppf "%s" (name x)
         | [pat] -> fprintf ppf "@[<2>%s@ %a@]" (name x) pr_one_pat pat
         | pats ->
           fprintf ppf "@[<2>%s@ (%a)@]" (name x)
-            (pr_sep_list "," ~pr_hd:pr_pat pr_more_pat) pats in
+            (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats in
       (match export_pat_type p with
        | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
        | None -> pr_bare ppf)
@@ -1267,7 +1302,7 @@ let pattern_printers ?(export_pat_type = fun _ -> None) name =
     | PVar (x, _) -> fprintf ppf "%s" x
     | PCons (CNam "Tuple", pats, _) ->
       fprintf ppf "@[<2>(%a)@]"
-        (pr_sep_list "," ~pr_hd:pr_pat pr_more_pat) pats
+        (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
     | PCons (_, [], _) as p -> pr_pat ppf p
     | PCons _ as p when export_pat_type p <> None -> pr_pat ppf p
     | p -> fprintf ppf "(%a)" pr_pat p in
@@ -1283,9 +1318,14 @@ let export_cns bools = function
 let pr_export_pat ?export_pat_type bools =
   let print, _, _ = pattern_printers ?export_pat_type (export_cns bools) in print
 
+let is_field_split_hole = function
+  | Hole (Field_split _, _) -> true
+  | _ -> false
+
 let collect_lambdas e =
   let rec aux pats = function
     | Lam (_, [One _, [], Hole (Cases _, _)], _) as expr -> List.rev pats, expr
+    | Lam (_, [_, [], body], _) as expr when is_field_split_hole body -> List.rev pats, expr
     | Lam (_, [pat, [], exp], _) -> aux (pat::pats) exp
     | expr -> List.rev pats, expr in
   aux [] e
@@ -1411,6 +1451,11 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
        | None -> pr_bare ppf)
     | Lam (_, [One _, [], Hole (Cases _, _)], _) ->
       fprintf ppf "@[<2>(function@ ?)@]"
+    | Lam (ann, ([_, [], body] as cs), _) when is_field_split_hole body ->
+      fprintf ppf "@[<2>%a(function@ %a)%a@]"
+        pr_ann (LamOpen ann)
+        (pr_pre_sep_list "| " (pr_clause aux)) cs
+        pr_ann (LamNode ann)
     | Lam (_, [_, [], _], _) as exp ->
       let pats, expr = collect_lambdas exp in
       fprintf ppf "@[<2>(fun@ %a@ ->@ %a)@]"
@@ -1445,7 +1490,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
       let fargs = collect_apps exp in
       fprintf ppf "@[<2>%a@]"
         (pr_sep_list "" (pr_one_expr pr_ann)) fargs
-    | App (Lam (ann, [(v,[],body)], _), def, _) ->
+    | App (Lam (ann, [(v,[],body)], _), def, _) when not (is_field_split_hole body) ->
       fprintf ppf "@[<0>let@ @[<4>%a%a%a@] =@ @[<2>%a@]@ in@ @[<0>%a@]@]"
         pr_ann (LetInOpen ann)
         pr_more_pat v pr_ann (LetInNode ann)
@@ -1495,6 +1540,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         pr_pat pat aux exp
         aux range
     | AssertFalse _ -> fprintf ppf "assert false"
+    | Hole (Field_split (name, _, _), _) -> fprintf ppf "?[%s]" name
     | Hole _ -> fprintf ppf "?"
     | RuntimeFailure (s, _) ->
       (match export_runtime_failure with
