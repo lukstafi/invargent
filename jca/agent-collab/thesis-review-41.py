@@ -123,6 +123,229 @@ def boundaries(driver):
     print(f"{len(problems)} boundary problems passed. {different} distinguish the sorts.",flush=True)
 
 
+def denominator_clearing_cases():
+    """Minimal rational strict rows where clearing denominators before rounding changes the answer.
+
+    Each tuple carries (label, fields, expected, mutant_expected, z3_pre, z3_obs, z3_domains).
+    All cases share postcondition ``k <= -1`` and baseline admission ``k = -1``.
+    """
+    cases = [
+        # Family 1: isolated variable-row integer open endpoint p0 = 0 (a = +-2/3, c = 0).
+        # With closed opposite bound +-3/2, the maximum slack is d_max = (2/3)*(3/2) = 1
+        # (an exact integer), so no slack-only row fails in the mutant; only +-2/3 p < 0 does.
+        ("isolated-upper-strict [-3/2, 0)",
+         ["3 l", "i=l ∧ -1≤2 l ∧ l≤0", "k≤ -1", "k= -1", "k=0 ∧ 2 i=0"],
+         ("sat", "sat"), ("sat", "unsat"),
+         z3.And(i == l, -1 <= 2 * l, l <= 0), 3 * l,
+         [k == -1, z3.And(k == 0, 2 * i == 0)]),
+        ("isolated-upper-closed [-3/2, 0]",
+         ["3 l", "i=l ∧ -1≤2 l ∧ l≤0", "k≤ -1", "k= -1"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, -1 <= 2 * l, l <= 0), 3 * l,
+         [k == -1]),
+        ("isolated-upper-endpoint {0} strict",
+         ["3 l", "i=l ∧ l=0", "k≤ -1", "k= -1", "k=0 ∧ 2 i=0"],
+         ("unsat", "unsat"), ("unsat", "unsat"),
+         z3.And(i == l, l == 0), 3 * l,
+         [k == -1, z3.And(k == 0, 2 * i == 0)]),
+        ("isolated-upper-endpoint {0} closed",
+         ["3 l", "i=l ∧ l=0", "k≤ -1", "k= -1"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, l == 0), 3 * l,
+         [k == -1]),
+        ("isolated-upper-open-both (-1, 0)",
+         ["3 l", "i=l ∧ -1≤3 l ∧ l≤0", "k≤ -1", "k= -1", "k=0 ∧ 2 i=0", "k=0 ∧ 3 i= -1"],
+         ("sat", "unsat"), ("sat", "unsat"),
+         z3.And(i == l, -1 <= 3 * l, l <= 0), 3 * l,
+         [k == -1, z3.And(k == 0, 2 * i == 0), z3.And(k == 0, 3 * i == -1)]),
+        ("isolated-upper-control [-2, 0)",
+         ["3 l", "i=l ∧ -2≤3 l ∧ l≤0", "k≤ -1", "k= -1", "k=0 ∧ 2 i=0"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, -2 <= 3 * l, l <= 0), 3 * l,
+         [k == -1, z3.And(k == 0, 2 * i == 0)]),
+
+        ("isolated-lower-strict (0, 3/2]",
+         ["3 l", "i=l ∧ 0≤l ∧ 2 l≤1", "k≤ -1", "k= -1", "k=0 ∧ 2 i=0"],
+         ("sat", "sat"), ("sat", "unsat"),
+         z3.And(i == l, 0 <= l, 2 * l <= 1), 3 * l,
+         [k == -1, z3.And(k == 0, 2 * i == 0)]),
+        ("isolated-lower-closed [0, 3/2]",
+         ["3 l", "i=l ∧ 0≤l ∧ 2 l≤1", "k≤ -1", "k= -1"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, 0 <= l, 2 * l <= 1), 3 * l,
+         [k == -1]),
+        ("isolated-lower-open-both (0, 1)",
+         ["3 l", "i=l ∧ 0≤l ∧ 3 l≤1", "k≤ -1", "k= -1", "k=0 ∧ 2 i=0", "k=0 ∧ 3 i=1"],
+         ("sat", "unsat"), ("sat", "unsat"),
+         z3.And(i == l, 0 <= l, 3 * l <= 1), 3 * l,
+         [k == -1, z3.And(k == 0, 2 * i == 0), z3.And(k == 0, 3 * i == 1)]),
+        ("isolated-lower-control (0, 2]",
+         ["3 l", "i=l ∧ 0≤l ∧ 3 l≤2", "k≤ -1", "k= -1", "k=0 ∧ 2 i=0"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, 0 <= l, 3 * l <= 2), 3 * l,
+         [k == -1, z3.And(k == 0, 2 * i == 0)]),
+
+        # Family 2: minimal denominator-2 integer open endpoint p0 = 0 (a = +-1/2, c = 0),
+        # using only integer coefficients in the input formulas.
+        ("min-den2-upper-strict [-1, 0)",
+         ["2 l", "i=l ∧ -1≤2 l ∧ 2 l≤0", "k≤ -1", "k= -1", "k=0 ∧ i=0"],
+         ("sat", "sat"), ("sat", "unsat"),
+         z3.And(i == l, -1 <= 2 * l, 2 * l <= 0), 2 * l,
+         [k == -1, z3.And(k == 0, i == 0)]),
+        ("min-den2-upper-closed [-1, 0]",
+         ["2 l", "i=l ∧ -1≤2 l ∧ 2 l≤0", "k≤ -1", "k= -1"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, -1 <= 2 * l, 2 * l <= 0), 2 * l,
+         [k == -1]),
+        ("min-den2-upper-open-both (-1, 0)",
+         ["2 l", "i=l ∧ -1≤2 l ∧ 2 l≤0", "k≤ -1", "k= -1", "k=0 ∧ i=0", "k=0 ∧ 2 i= -1"],
+         ("sat", "unsat"), ("sat", "unsat"),
+         z3.And(i == l, -1 <= 2 * l, 2 * l <= 0), 2 * l,
+         [k == -1, z3.And(k == 0, i == 0), z3.And(k == 0, 2 * i == -1)]),
+        ("min-den2-upper-control [-2, 0)",
+         ["2 l", "i=l ∧ -2≤2 l ∧ 2 l≤0", "k≤ -1", "k= -1", "k=0 ∧ i=0"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, -2 <= 2 * l, 2 * l <= 0), 2 * l,
+         [k == -1, z3.And(k == 0, i == 0)]),
+
+        ("min-den2-lower-strict (0, 1]",
+         ["2 l", "i=l ∧ 0≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1", "k=0 ∧ i=0"],
+         ("sat", "sat"), ("sat", "unsat"),
+         z3.And(i == l, 0 <= 2 * l, 2 * l <= 1), 2 * l,
+         [k == -1, z3.And(k == 0, i == 0)]),
+        ("min-den2-lower-closed [0, 1]",
+         ["2 l", "i=l ∧ 0≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, 0 <= 2 * l, 2 * l <= 1), 2 * l,
+         [k == -1]),
+        ("min-den2-lower-open-both (0, 1)",
+         ["2 l", "i=l ∧ 0≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1", "k=0 ∧ i=0", "k=0 ∧ 2 i=1"],
+         ("sat", "unsat"), ("sat", "unsat"),
+         z3.And(i == l, 0 <= 2 * l, 2 * l <= 1), 2 * l,
+         [k == -1, z3.And(k == 0, i == 0), z3.And(k == 0, 2 * i == 1)]),
+        ("min-den2-lower-control (0, 2]",
+         ["2 l", "i=l ∧ 0≤2 l ∧ 2 l≤2", "k≤ -1", "k= -1", "k=0 ∧ i=0"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, 0 <= 2 * l, 2 * l <= 2), 2 * l,
+         [k == -1, z3.And(k == 0, i == 0)]),
+
+        # Family 3: nonzero integer open endpoint p0 = 1 where both a = +-1/2 and c = -+1/2
+        # have denominator 2.
+        ("nonzero-upper-strict [0, 1)",
+         ["2 l", "i=l ∧ 0≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1", "k=0 ∧ i=1/2"],
+         ("sat", "sat"), ("sat", "unsat"),
+         z3.And(i == l, 0 <= 2 * l, 2 * l <= 1), 2 * l,
+         [k == -1, z3.And(k == 0, i == z3.Q(1, 2))]),
+        ("nonzero-upper-endpoint {1} strict",
+         ["2 l", "i=l ∧ 2 l=1", "k≤ -1", "k= -1", "k=0 ∧ i=1/2"],
+         ("unsat", "unsat"), ("unsat", "unsat"),
+         z3.And(i == l, 2 * l == 1), 2 * l,
+         [k == -1, z3.And(k == 0, i == z3.Q(1, 2))]),
+        ("nonzero-upper-endpoint {1} closed",
+         ["2 l", "i=l ∧ 2 l=1", "k≤ -1", "k= -1"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, 2 * l == 1), 2 * l,
+         [k == -1]),
+        ("nonzero-upper-control [-1, 1)",
+         ["2 l", "i=l ∧ -1≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1", "k=0 ∧ i=1/2"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, -1 <= 2 * l, 2 * l <= 1), 2 * l,
+         [k == -1, z3.And(k == 0, i == z3.Q(1, 2))]),
+
+        ("nonzero-lower-strict (1, 2]",
+         ["2 l", "i=l ∧ 1≤2 l ∧ 2 l≤2", "k≤ -1", "k= -1", "k=0 ∧ i=1/2"],
+         ("sat", "sat"), ("sat", "unsat"),
+         z3.And(i == l, 1 <= 2 * l, 2 * l <= 2), 2 * l,
+         [k == -1, z3.And(k == 0, i == z3.Q(1, 2))]),
+        ("nonzero-lower-control (1, 3]",
+         ["2 l", "i=l ∧ 1≤2 l ∧ 2 l≤3", "k≤ -1", "k= -1", "k=0 ∧ i=1/2"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, 1 <= 2 * l, 2 * l <= 3), 2 * l,
+         [k == -1, z3.And(k == 0, i == z3.Q(1, 2))]),
+
+        # Family 4: isolated constant-denominator row (a = +-1, c = -1/2, d_max = 1).
+        # Catches even a partial mutant that clears only the variable coefficient a.
+        ("const-den-upper-strict [-1/2, 1/2)",
+         ["l", "i=l ∧ -1≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1", "k=0 ∧ i=1/2"],
+         ("sat", "sat"), ("sat", "unsat"),
+         z3.And(i == l, -1 <= 2 * l, 2 * l <= 1), l,
+         [k == -1, z3.And(k == 0, i == z3.Q(1, 2))]),
+        ("const-den-upper-closed [-1/2, 1/2]",
+         ["l", "i=l ∧ -1≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, -1 <= 2 * l, 2 * l <= 1), l,
+         [k == -1]),
+        ("const-den-upper-endpoint {1/2} strict",
+         ["l", "i=l ∧ 2 l=1", "k≤ -1", "k= -1", "k=0 ∧ i=1/2"],
+         ("unsat", "unsat"), ("unsat", "unsat"),
+         z3.And(i == l, 2 * l == 1), l,
+         [k == -1, z3.And(k == 0, i == z3.Q(1, 2))]),
+        ("const-den-upper-endpoint {1/2} closed",
+         ["l", "i=l ∧ 2 l=1", "k≤ -1", "k= -1"],
+         ("sat", "unsat"), ("sat", "unsat"),
+         z3.And(i == l, 2 * l == 1), l,
+         [k == -1]),
+        ("const-den-upper-control [-3/2, 1/2)",
+         ["l", "i=l ∧ -3≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1", "k=0 ∧ i=1/2"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, -3 <= 2 * l, 2 * l <= 1), l,
+         [k == -1, z3.And(k == 0, i == z3.Q(1, 2))]),
+
+        ("const-den-lower-strict (-1/2, 1/2]",
+         ["l", "i=l ∧ -1≤2 l ∧ 2 l≤1", "k≤ -1", "k= -1", "k=0 ∧ i= -1/2"],
+         ("sat", "sat"), ("sat", "unsat"),
+         z3.And(i == l, -1 <= 2 * l, 2 * l <= 1), l,
+         [k == -1, z3.And(k == 0, i == z3.Q(-1, 2))]),
+        ("const-den-lower-control (-1/2, 3/2]",
+         ["l", "i=l ∧ -1≤2 l ∧ 2 l≤3", "k≤ -1", "k= -1", "k=0 ∧ i= -1/2"],
+         ("sat", "sat"), ("sat", "sat"),
+         z3.And(i == l, -1 <= 2 * l, 2 * l <= 3), l,
+         [k == -1, z3.And(k == 0, i == z3.Q(-1, 2))]),
+    ]
+    return cases
+
+
+def verify_denominator_clearing_spec():
+    cases = denominator_clearing_cases()
+    for label, _, expected, mutant_expected, z3_pre, z3_obs, z3_domains in cases:
+        admits = z3.Or(*z3_domains)
+        all_keys = eliminate(z3.ForAll([k], z3.Implies(admits, k <= -1)))
+        derived = (verdict(z3_pre, all_keys), verdict(z3_pre, all_keys, z3.IsInt(z3_obs)))
+        assert derived == expected, (label, derived, expected)
+        if mutant_expected != expected:
+            assert expected == ("sat", "sat") and mutant_expected == ("sat", "unsat"), (
+                label, expected, mutant_expected)
+    diffs = sum(exp != mut for _, _, exp, mut, _, _, _ in cases)
+    print(f"Independently verified {len(cases)} denominator-clearing cases in Z3 "
+          f"({diffs} mutant-sensitive, {len(cases) - diffs} controls).", flush=True)
+    return cases
+
+
+def denominator_clearing(driver, mutant_driver=None):
+    cases = denominator_clearing_cases()
+    batch(driver, [(fields, expected) for _, fields, expected, _, _, _, _ in cases])
+    diffs = sum(exp != mut for _, _, exp, mut, _, _, _ in cases)
+    print(f"{len(cases)} denominator-clearing checks passed on reference driver "
+          f"({diffs} target strict rows, {len(cases) - diffs} controls).", flush=True)
+    if mutant_driver is not None:
+        lines = ["\t".join(fields) for _, fields, _, _, _, _, _ in cases]
+        result = subprocess.run([mutant_driver], input="\n".join(lines) + "\n", text=True,
+                                capture_output=True, check=True)
+        actual = [tuple(row.split()) for row in result.stdout.splitlines()]
+        assert len(actual) == len(cases)
+        disagreed, agreed = 0, 0
+        for (label, _, expected, mutant_expected, _, _, _), got in zip(cases, actual):
+            assert got == mutant_expected, (label, got, mutant_expected, expected)
+            if expected != mutant_expected:
+                assert expected == ("sat", "sat") and got == ("sat", "unsat"), (label, expected, got)
+                disagreed += 1
+            else:
+                agreed += 1
+        assert disagreed == diffs and agreed == len(cases) - diffs
+        print(f"Mutant driver disagreed on all {disagreed} targeted strict rows "
+              f"(sat/unsat instead of sat/sat) and passed all {agreed} controls.", flush=True)
+
+
 def compact_family(driver):
     cases = []
     def case(pre, keys, q, z):
@@ -244,6 +467,8 @@ def programs(compiler, before):
 if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--driver",type=Path)
+    cli.add_argument("--mutant-driver",type=Path,
+                     help="driver built without denominator clearing; verified to fail only the targeted strict rows")
     cli.add_argument("--compiler",type=Path)
     cli.add_argument("--before",type=Path)
     cli.add_argument("--stress",action="store_true",
@@ -253,14 +478,19 @@ if __name__=="__main__":
     args = cli.parse_args()
     if args.before and not args.compiler:
         cli.error("--before requires --compiler")
+    if args.mutant_driver and not args.driver:
+        cli.error("--mutant-driver requires --driver")
     if args.stress and not args.driver:
         cli.error("--stress requires --driver")
     if args.case_timeout is not None and (not args.stress or args.case_timeout <= 0):
         cli.error("--case-timeout requires --stress and a positive duration")
     synthesize()
+    verify_denominator_clearing_spec()
     if args.driver:
         driver = args.driver.resolve(strict=True)
+        mutant_driver = args.mutant_driver.resolve(strict=True) if args.mutant_driver else None
         boundaries(driver)
+        denominator_clearing(driver, mutant_driver)
         compact_family(driver)
     if args.compiler:
         programs(args.compiler.resolve(strict=True),args.before and args.before.resolve(strict=True))
