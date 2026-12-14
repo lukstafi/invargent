@@ -61,7 +61,7 @@ An index-only report gives a condition without a source edit. A failed `else` ch
 
 An `unavailable` site's `unavailable_reason` column carries the hole report's explanation as a JSON string. The field is empty on other rows. The `# unavailable reasons` line counts sites by exact explanation.
 
-On `minix-amd-linux`, after #675 lowered target-free non-operator unshadowed `;` sequencing to `Oe_seq` (on base `0014e1ea`), 237 of 250 originals passed. Inference failed on 12 and one was untranslated. Of the 237, 114 had a numeric guard. Relative to #668's recount at `ed198cef` (`8a4d241a`), `liquid_bsearch2_harder4` moved from `inference_failed` to `accepted` (already at base `0014e1ea`), adding one `eif` site (`failed`). On the 287 shared sites, #675 changed 55, all from the 58-site invoked-local-closure group: 48 to `failed`, 4 to `no_guard_needed`, 1 to `undecided`, and 2 to `unresolved branch`.
+On `minix-amd-linux`, after #675 lowered target-free non-callee unshadowed `;` sequencing to `Oe_seq` (on base `0014e1ea`), 237 of 250 originals passed. Inference failed on 12 and one was untranslated. Of the 237, 114 had a numeric guard. Relative to #668's recount at `ed198cef` (`8a4d241a`), `liquid_bsearch2_harder4` moved from `inference_failed` to `accepted` (already at base `0014e1ea`), adding one `eif` site (`failed`). On the 287 shared sites, #675 changed 55, all from the 58-site invoked-local-closure group: 48 to `failed`, 4 to `no_guard_needed`, 1 to `undecided`, and 2 to `unresolved branch`.
 
 | Guard | Eligible sites | Edits offered | Edits accepted | Index only | Undecided |
 |---|---:|---:|---:|---:|---:|

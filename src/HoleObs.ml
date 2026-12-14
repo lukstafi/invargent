@@ -90,7 +90,7 @@ end) = struct
   (* Lightweight evaluation graph built alongside constraint generation when
      holes are present (#470, #543, #675).
      - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
-       non-operator saturated unshadowed sequencing ([e1; e2]) whose operands
+       non-callee saturated unshadowed sequencing ([e1; e2]) whose operands
        hold no syntactic attachment targets (which lowers to [Oe_seq] in [Infer]
        without pushing an empty [Oe_arg_scope] frame because [builtin_progseq]
        carries no precondition), tail-position unconditional first guards,
@@ -115,8 +115,8 @@ end) = struct
        outside the attachment that emitted their constraints, holes reached
        through invoked local closures inside [App] or non-tuple [Cons] arguments
        ([Oe_arg_scope], including shadowed, partially applied, direct-target, or
-       operator-position [(e1; f) x] [builtin_progseq]; recovering arbitrary
-       calls would need a value domain), and step-budget exhaustion.
+       callee-position [(e1; f) x] / [(let _ = ... in (e1; f)) x]
+       [builtin_progseq]; recovering arbitrary calls would need a value domain), and step-budget exhaustion.
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner
