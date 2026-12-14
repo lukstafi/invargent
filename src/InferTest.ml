@@ -717,7 +717,7 @@ let tests = "Infer" >::: [
         ILetRecVal (None, "outer",
                     Letrec (None, (inner_p, false, Written),
                             "inner", Var ("x", loc2), Var ("x", loc2), loc2),
-                    outer_p, [], { opened = []; packages = []; uses = [] }, Written, loc1) in
+                    outer_p, [], no_choices, Written, loc1) in
       match Contract.check_item src_item [ann_item] with
       | [inner_v; _outer_v] ->
         assert_equal ~printer:Fun.id "inner" inner_v.Contract.name;

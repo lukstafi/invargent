@@ -518,13 +518,17 @@ let abstract_choices (ovs, ophi, oty) (avs, aphi, aty) orig_e abs_e
   (* Numeric call witnesses can name variables eliminated during numeric
      abstraction, while order and lattice variables and constraints survive intact. *)
   let is_index_sort s = s = Order_sort || s = Lattice_sort in
-  let uses = List.filter (fun (_, (ws, refs)) ->
-      ws <> [] &&
-      List.for_all (fun {wvar; _} -> is_index_sort (var_sort wvar)) ws &&
-      List.for_all (function
-          | _, WScope v -> is_index_sort (var_sort v)
-          | _, (WScheme _ | WOpened _) -> true) refs) choices.uses in
-  {choices with packages; uses}
+  let keep_index_witnesses ~allow_scheme entries =
+    List.filter (fun (_, (ws, refs)) ->
+        ws <> [] &&
+        List.for_all (fun {wvar; _} -> is_index_sort (var_sort wvar)) ws &&
+        List.for_all (function
+            | _, WScope v -> is_index_sort (var_sort v)
+            | _, WOpened _ -> true
+            | _, WScheme _ -> allow_scheme) refs) entries in
+  let uses = keep_index_witnesses ~allow_scheme:true choices.uses in
+  let definitions = keep_index_witnesses ~allow_scheme:false choices.definitions in
+  {choices with packages; uses; definitions}
 
 (** The program with its inferred numeric constraints abstracted, and the
     roots. Definitions and existential types marked [Written] came from the

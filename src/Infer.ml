@@ -5661,24 +5661,26 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
   [layer1; layer2; layer3; layer4; layer5]
 
 (* Derive single-term order witnesses and lattice-term witnesses at [Var] and
-   [Cons] sites from solved typing equations and instantiation maps, so the
-   checker can discharge them without bare SMT existentials. Order and lattice
-   witnesses at the same [(key, loc)] site are merged into one [(ws, refs)]
-   record.
+   [Cons] use sites and at local [Letrec] definition sites from solved typing
+   equations and instantiation maps, so the checker can discharge them without
+   bare SMT existentials. Order and lattice witnesses at the same [(key, loc)]
+   site are merged into one [(ws, refs)] record under [uses] or [definitions].
 
    How it works:
    - Generates exact typing constraints and instantiation maps over the solved
      annotated item ([e] and [tests]) against the same published schemes,
      normalized [IValConstr] constructors (via [Terms.constructor_parameters]),
-     and package openings ([elim_extypes], [pkg_ws]) that [Checker.gen] checks.
+     guarded clauses, local [Letrec] inhabitation obligations, and package
+     openings ([elim_extypes], [pkg_ws]) that [Checker.gen] checks.
    - Runs one-point unification per existential scope (mirroring
-     [Checker.simplify]), propagating child constraints on outer existentials
-     across [Letin]/[Lam] scopes, and solves connected components of surviving
-     [Order_sort] and [Lattice_sort] variables jointly via
-     [OrderLogic.find_witness] and [SearchConfig.find_lattice_witness].
+     [Checker.simplify]), prunes unreachable numeric guard arms via bounded
+     [NumLogic.satisfiable_sorted], propagates child constraints on outer
+     existentials across [Letin]/[Lam]/[Letrec] scopes, and solves connected
+     components of surviving [Order_sort] and [Lattice_sort] variables jointly
+     via [OrderLogic.find_witness] and [SearchConfig.find_lattice_witness].
    - Emits only references accepted by [Checker.resolve_refs]: [WScope] for
      variables in [st.ren], [WOpened] for enclosing opened package bindings,
-     and [WScheme] for unwitnessed parameters of a single-site component.
+     and [WScheme] for unwitnessed parameters of a single-owner use site.
 
    Boundary (fail closed and loud):
    - Witnessing [Checker]'s private [constructor_parameters] variable for a
@@ -5738,8 +5740,13 @@ let program_has_index_sorts (prog : program) =
         Option.fold ~none:false ~some:(fun w -> has_idx_sch w.scheme) sch_opt
         || has_idx_expr e || List.exists has_idx_expr tests) prog
 
+type witness_site_kind =
+  | Use_site
+  | Def_site
+
 type witness_site = {
   ws_id : int;
+  ws_kind : witness_site_kind;
   ws_key : string;
   ws_loc : loc;
   ws_orig_vs : var_name list;
@@ -5798,11 +5805,6 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
   let typ_of_lattice = function
     | LatticeDefs.LVar v -> TVar v
     | t -> Alien (Lattice_term t) in
-  let bare_var = function
-    | TVar v -> Some v
-    | Alien (Order_term (OrderDefs.OVar v)) -> Some v
-    | Alien (Lattice_term (LatticeDefs.LVar v)) -> Some v
-    | _ -> None in
   let cns_cache = Hashtbl.create 16 in
   let lookup_cns k loc =
     match Hashtbl.find_opt cns_cache k with
@@ -5906,7 +5908,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
          let ty' = hvsubst_typ sb ty in
          let sites =
            if scheme_has_idx sch then
-             [{ ws_id = fresh_site_id (); ws_key = x; ws_loc = loc; ws_orig_vs = vs;
+             [{ ws_id = fresh_site_id (); ws_kind = Use_site; ws_key = x; ws_loc = loc;
+                ws_orig_vs = vs;
                 ws_orig_params = VarSet.inter (vars_of_list vs) (fvs_typ ty);
                 ws_inst_sb = sb; ws_phi = phi' }]
            else [] in
@@ -5944,7 +5947,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
          let has_idx = List.exists (fun v -> is_idx_sort (var_sort v)) orig_vs in
          let sites =
            if has_idx then
-             [{ ws_id = fresh_site_id (); ws_key = cns_str k; ws_loc = loc; ws_orig_vs = orig_vs;
+             [{ ws_id = fresh_site_id (); ws_kind = Use_site; ws_key = cns_str k; ws_loc = loc;
+                ws_orig_vs = orig_vs;
                 ws_orig_params = orig_params; ws_inst_sb = sb; ws_phi = phi' }]
            else [] in
          WEx (ws, sites,
@@ -5980,18 +5984,46 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                   gen ren opened_envs env e1 (TVar a1);
                   gen ren opened_envs env e2 (TVar a2);
                   gen ren opened_envs env e3 t])
-    | Letrec (_, (sch0, _, _), x, e1, e2, _) ->
-      let { lr_witnesses = witnesses; lr_ren_e2 = ren_e2; lr_ren_def = ren_def;
+    | Letrec (_, (sch0, _, _), x, e1, e2, loc) ->
+      let { lr_witnesses = witnesses; lr_witness_sb = witness_sb;
+            lr_ren_e2 = ren_e2; lr_ren_def = ren_def;
             lr_sch = sch; lr_ws = ws; lr_phi_def = phi_def; lr_ty_def = ty_def } =
         letrec_bind ~renaming ren sch0 in
       let env' = (x, WPoly sch) :: env in
+      let def_sites =
+        let idx_orig_vs =
+          VarMap.fold (fun orig_v _ acc ->
+              if is_idx_sort (var_sort orig_v) then orig_v :: acc else acc)
+            witness_sb [] in
+        if idx_orig_vs = [] then []
+        else
+          [{ ws_id = fresh_site_id (); ws_kind = Def_site; ws_key = x; ws_loc = loc;
+             ws_orig_vs = List.rev idx_orig_vs; ws_orig_params = VarSet.empty;
+             ws_inst_sb = witness_sb; ws_phi = [] }] in
+      (* Include a fresh copy of [sch]'s inhabitation obligation so any
+         order or lattice witness introduced here satisfies [inhabited],
+         including index equalities represented as [Eqty]. *)
+      let inhab_wf =
+        let sch_vs, sch_phi, _ = sch in
+        let has_idx_phi = List.exists (function
+            | Terms.A (Order_atom _ | Lattice_atom _) -> true
+            | Eqty (t1, t2, _) ->
+              (typ_is_order t1 && typ_is_order t2)
+              || (typ_is_lattice t1 && typ_is_lattice t2)
+            | _ -> false) sch_phi in
+        if not has_idx_phi then []
+        else
+          let ws_inh, sb_inh = renaming sch_vs in
+          let phi_inh = replace_loc loc (hvsubst_formula sb_inh sch_phi) in
+          [WAll ([], [], None, WEx (ws_inh, [], WAtoms phi_inh))] in
       let body =
-        WConj [WScope_frame (ren_def,
+        WConj (WScope_frame (ren_def,
                              WAll (ws, phi_def, None,
-                                   gen ren_def opened_envs env' e1 ty_def));
-               gen ren_e2 opened_envs env' e2 t] in
+                                   gen ren_def opened_envs env' e1 ty_def))
+               :: inhab_wf
+               @ [gen ren_e2 opened_envs env' e2 t]) in
       let framed = if witnesses = [] then body else WScope_frame (ren_e2, body) in
-      WEx (witnesses, [], framed)
+      WEx (witnesses, def_sites, framed)
     | Letin (_, p, e1, e2, loc) ->
       let opened = match List.assq_opt p elim_extypes with
         | Some (Some i) -> Some i
@@ -6020,16 +6052,18 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       | Some oe -> oe :: opened_envs
       | None -> opened_envs in
     let env' = List.map (fun (x, ty) -> x, WMono ty) penv @ env in
-    let gvs, g_fs = List.fold_right (fun (e1, e2) (gvs, fs) ->
+    let gvs, g_fs, conds = List.fold_right (fun (e1, e2) (gvs, fs, conds) ->
         let a1 = fresh Int_sort and a2 = fresh Int_sort in
         a1 :: a2 :: gvs,
         gen ren opened_envs' env' e1 (num_var a1)
-        :: gen ren opened_envs' env' e2 (num_var a2) :: fs)
-        guards ([], []) in
+        :: gen ren opened_envs' env' e2 (num_var a2) :: fs,
+        Terms.A (Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, a1),
+                                        NumDefs.Lin (1, 1, a2), expr_loc e1))) :: conds)
+        guards ([], [], []) in
     let body = gen ren opened_envs' env' e t2 in
     let inner =
       if gvs = [] && g_fs = [] then body
-      else WEx (gvs, [], WConj (g_fs @ [body])) in
+      else WEx (gvs, [], WConj (g_fs @ [WAll ([], conds, None, body)])) in
     if bs = [] && prem = [] && opened_opt = None then
       WConj [fits; inner]
     else
@@ -6056,40 +6090,95 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       VarSet.diff (VarSet.union (fvs_formula prem) (fvs_wf f)) (vars_of_list bs)
     | WScope_frame (_, f) -> fvs_wf f in
 
+  let is_int_overflow = function
+    | Failure msg when msg = "int_of_big_int" -> true
+    | _ -> false in
+
+  let drop_num_bindings sb =
+    VarMap.fold (fun v (t, loc) (sb', eqs) ->
+        if is_numeric_sort (var_sort v) then
+          let eqs = match num_term_of t with
+            | Some n -> Terms.A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, v), n, loc))) :: eqs
+            | None -> eqs in
+          sb', eqs
+        else VarMap.add v (t, loc) sb', eqs) sb (VarMap.empty, []) in
+
+  let apply_sb_safe sb sites children rem_atoms =
+    try sb, List.map (subst_site sb) sites, List.map (subst_wf sb) children, rem_atoms
+    with e when is_int_overflow e ->
+      let sb', restored = drop_num_bindings sb in
+      sb', List.map (subst_site sb') sites, List.map (subst_wf sb') children, restored @ rem_atoms in
+
   let compose_sb outer inner =
     if VarMap.is_empty inner then outer
     else if VarMap.is_empty outer then inner
     else
-      let outer' = VarMap.map (fun (u, l) -> subst_typ inner u, l) outer in
-      VarMap.union (fun _ b _ -> Some b) inner outer' in
+      let outer', inner' =
+        try VarMap.map (fun (u, l) -> subst_typ inner u, l) outer, inner
+        with e when is_int_overflow e ->
+          let inner' = fst (drop_num_bindings inner) in
+          let outer' =
+            try VarMap.map (fun (u, l) -> subst_typ inner' u, l) outer
+            with e2 when is_int_overflow e2 -> fst (drop_num_bindings outer) in
+          outer', inner' in
+      VarMap.union (fun _ b _ -> Some b) inner' outer' in
 
   let one_point ~priority flex atoms =
-    let flex = ref flex and sb = ref VarMap.empty and residual = ref [] in
+    let flex = ref flex and sb = ref VarMap.empty
+    and blocked = ref VarSet.empty and residual = ref [] in
     let bindable v t =
-      (var_sort v = Type_sort || is_idx_sort (var_sort v))
-      && var_sort v = typ_sort t
+      (((var_sort v = Type_sort || is_idx_sort (var_sort v)) && var_sort v = typ_sort t)
+       || (is_numeric_sort (var_sort v) && subsort (typ_sort t) (var_sort v)))
       && VarSet.mem v !flex
+      && not (VarSet.mem v !blocked)
       && not (VarSet.mem v (fvs_typ t)) in
+    let back_out_nums () =
+      let sb', restored = drop_num_bindings !sb in
+      VarMap.iter (fun v _ ->
+          if is_numeric_sort (var_sort v) then begin
+            flex := VarSet.add v !flex;
+            blocked := VarSet.add v !blocked
+          end) !sb;
+      sb := sb';
+      residual := restored @ !residual in
     let eliminate v t loc =
       let one = VarMap.singleton v (t, loc) in
-      sb := VarMap.add v (t, loc)
-          (VarMap.map (fun (u, l) -> subst_typ one u, l) !sb);
-      flex := VarSet.remove v !flex in
+      match
+        try Some (VarMap.add v (t, loc)
+                    (VarMap.map (fun (u, l) -> subst_typ one u, l) !sb))
+        with e when is_int_overflow e -> None
+      with
+      | Some sb' ->
+        sb := sb';
+        flex := VarSet.remove v !flex;
+        true
+      | None ->
+        if is_numeric_sort (var_sort v) then blocked := VarSet.add v !blocked;
+        false in
+    let subst_typ_safe t =
+      try subst_typ !sb t
+      with e when is_int_overflow e ->
+        back_out_nums ();
+        subst_typ !sb t in
     let rec eq loc t1 t2 =
-      let t1 = subst_typ !sb t1 and t2 = subst_typ !sb t2 in
+      let t1 = subst_typ_safe t1 and t2 = subst_typ_safe t2 in
       if t1 = t2 then () else
-      match bare_var t1, bare_var t2 with
+      match var_of_typ t1, var_of_typ t2 with
       | Some v1, Some v2 ->
         let b1 = bindable v1 (TVar v2) and b2 = bindable v2 (TVar v1) in
-        if b1 && b2 then
-          let p1 = priority v1 and p2 = priority v2 in
-          if p1 < p2 || (p1 = p2 && compare v1 v2 > 0) then eliminate v1 (TVar v2) loc
-          else eliminate v2 (TVar v1) loc
-        else if b1 then eliminate v1 (TVar v2) loc
-        else if b2 then eliminate v2 (TVar v1) loc
-        else keep_eq loc t1 t2
-      | Some v, None when bindable v t2 -> eliminate v t2 loc
-      | None, Some v when bindable v t1 -> eliminate v t1 loc
+        let eliminated =
+          if b1 && b2 then
+            let p1 = priority v1 and p2 = priority v2 in
+            if p1 < p2 || (p1 = p2 && compare v1 v2 > 0) then eliminate v1 (TVar v2) loc
+            else eliminate v2 (TVar v1) loc
+          else if b1 then eliminate v1 (TVar v2) loc
+          else if b2 then eliminate v2 (TVar v1) loc
+          else false in
+        if not eliminated then keep_eq loc t1 t2
+      | Some v, None when bindable v t2 ->
+        if not (eliminate v t2 loc) then keep_eq loc t1 t2
+      | None, Some v when bindable v t1 ->
+        if not (eliminate v t1 loc) then keep_eq loc t1 t2
       | _ ->
         match t1, t2 with
         | TCons (c1, a1), TCons (c2, a2)
@@ -6104,6 +6193,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       else if typ_is_lattice t1 && typ_is_lattice t2 then
         residual := Terms.A (Lattice_atom (LatticeDefs.Eq (
             lattice_unbox ~t2 loc t1, lattice_unbox ~t2:t1 loc t2, loc))) :: !residual
+      else if typ_is_numeric t1 && typ_is_numeric t2 then
+        (match num_term_of t1, num_term_of t2 with
+         | Some a, Some b ->
+           residual := Terms.A (Num_atom (NumDefs.Eq (a, b, loc))) :: !residual
+         | _ -> ())
       else if typ_is_type t1 && typ_is_type t2 then
         residual := Eqty (t1, t2, loc) :: !residual
     in
@@ -6112,18 +6206,33 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       residual := [];
       List.iter (function
           | Eqty (t1, t2, loc) -> eq loc t1 t2
+          | Terms.A (Num_atom (NumDefs.Eq (a, b, loc))) ->
+            eq loc (Alien (Num_term a)) (Alien (Num_term b))
           | Terms.A (Order_atom (OrderDefs.Eq (a, b, loc))) ->
             eq loc (typ_of_order a) (typ_of_order b)
           | Terms.A (Lattice_atom (LatticeDefs.Eq (a, b, loc))) ->
             eq loc (typ_of_lattice a) (typ_of_lattice b)
-          | (Terms.A (Order_atom _ | Lattice_atom _)) as a ->
+          | (Terms.A (Num_atom _ | Order_atom _ | Lattice_atom _)) as a ->
             residual := a :: !residual
           | _ -> ()) ls;
-      let next = List.rev_map (subst_atom !sb) !residual in
+      let next =
+        try List.rev_map (subst_atom !sb) !residual
+        with e when is_int_overflow e ->
+          back_out_nums ();
+          List.rev_map (subst_atom !sb) !residual in
       if VarSet.cardinal !flex < before then pass next else next in
     let rem = pass atoms in
     !flex, !sb, rem in
 
+  let num_sat cnj =
+    cnj = [] ||
+    (try NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows cnj
+     with NumDefs.Projection_limit _ | Failure _ -> true) in
+  let extend_num prem_num extra =
+    if extra = [] then prem_num
+    else
+      let combined = extra @ prem_num in
+      if num_sat combined then combined else prem_num in
   let order_atoms phi = map_some (function
       | Terms.A (Order_atom a) -> Some a
       | Eqty (t1, t2, lc) when typ_is_order t1 && typ_is_order t2 ->
@@ -6146,15 +6255,16 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     try
       let solved = solve ~use_quants:false q_bs prem in
       let ty_sb = VarMap.filter (fun v _ -> VarSet.mem v bs_set) solved.cnj_typ in
-      if not subst_idx then Some (ty_sb, solved.cnj_ord, solved.cnj_lat)
+      if not subst_idx then Some (ty_sb, solved.cnj_num, solved.cnj_ord, solved.cnj_lat)
       else
         let idx_bs = VarSet.filter (fun v -> is_idx_sort (var_sort v)) bs_set in
-        if VarSet.is_empty idx_bs then Some (ty_sb, solved.cnj_ord, solved.cnj_lat)
+        if VarSet.is_empty idx_bs then
+          Some (ty_sb, solved.cnj_num, solved.cnj_ord, solved.cnj_lat)
         else
           let idx_atoms =
             OrderLogic.formula_of_sort solved.cnj_ord @ LatticeLogic.formula_of_sort solved.cnj_lat in
           let _, idx_sb, rem = one_point ~priority:(fun _ -> 0) idx_bs idx_atoms in
-          Some (compose_sb ty_sb idx_sb, order_atoms rem, lattice_atoms rem)
+          Some (compose_sb ty_sb idx_sb, solved.cnj_num, order_atoms rem, lattice_atoms rem)
     with Contradiction _ -> None in
 
   let rec flatten_ex vs sites atoms children = function
@@ -6167,17 +6277,18 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     | (WAll _ | WScope_frame _) as child ->
       vs, sites, atoms, child :: children in
 
-  let iter_live_children ~prem_ord ~prem_lat f children =
+  let iter_live_children ~prem_num ~prem_ord ~prem_lat f children =
     List.iter (function
         | WAll (bs, prem, _, body) ->
           (match decompose_prem ~subst_idx:true bs prem with
            | None -> ()
-           | Some (ty_sb, o_p, l_p) ->
-             let o_p = o_p @ prem_ord and l_p = l_p @ prem_lat in
-             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) o_p)
+           | Some (ty_sb, n_p, o_p, l_p) ->
+             let n_p = n_p @ prem_num and o_p = o_p @ prem_ord and l_p = l_p @ prem_lat in
+             if num_sat n_p
+                && is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) o_p)
                 && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) l_p) then
-               f o_p l_p (subst_wf ty_sb body))
-        | WScope_frame (_, body) -> f prem_ord prem_lat body
+               f n_p o_p l_p (subst_wf ty_sb body))
+        | WScope_frame (_, body) -> f prem_num prem_ord prem_lat body
         | _ -> ()) children in
 
   let rec match_forced_eqs loc t1 t2 =
@@ -6208,36 +6319,36 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       TVar v
     | t -> TVar (fresh (typ_sort t)) in
 
-  let probe_shapes flex_ty flex_idx children =
+  let probe_shapes ~prem_num ~prem_ord ~prem_lat flex_ty flex_idx children =
     let skel_idx = ref VarSet.empty in
     let skel_sb = ref VarMap.empty in
-    let rec probe prem_ord prem_lat f =
+    let rec probe prem_num prem_ord prem_lat f =
       let vs, _, atoms, sub = flatten_ex [] [] [] [] f in
       let inner_vs = vars_of_list vs in
       let all_flex = VarSet.union inner_vs (VarSet.union flex_ty flex_idx) in
       let prio v = if VarSet.mem v inner_vs then 0 else 1 in
-      let _, sb, _ = one_point ~priority:prio all_flex atoms in
+      let _, sb, rem = one_point ~priority:prio all_flex atoms in
+      let _, _, sub', rem = apply_sb_safe sb [] sub rem in
       VarSet.iter (fun a ->
           if not (VarMap.mem a !skel_sb) then
             match VarMap.find_opt a sb with
             | Some ((TCons _ | Fun _ as shape), loc) ->
               skel_sb := VarMap.add a (skeleton_of skel_idx shape, loc) !skel_sb
             | _ -> ()) flex_ty;
-      iter_live_children ~prem_ord ~prem_lat probe (List.map (subst_wf sb) sub) in
-    iter_live_children ~prem_ord:[] ~prem_lat:[] probe children;
+      let eff_num = extend_num prem_num (numeric_guard rem) in
+      iter_live_children ~prem_num:eff_num ~prem_ord ~prem_lat probe sub' in
+    iter_live_children ~prem_num ~prem_ord ~prem_lat probe children;
     !skel_sb, !skel_idx in
 
-  let probe_child_reqs ~outer_allowed probe_idx prem_ord prem_lat children =
+  let probe_child_reqs ~outer_allowed probe_idx prem_num prem_ord prem_lat children =
     let guarded_ord = ref [] and guarded_lat = ref [] in
-    let ok_fvs fvs =
-      VarSet.subset fvs outer_allowed
-      && not (VarSet.is_empty (VarSet.inter fvs probe_idx)) in
-    let rec probe branch_o branch_l f =
+    let rec probe branch_univ cur_num branch_o branch_l f =
       let vs, _, atoms, sub = flatten_ex [] [] [] [] f in
       let inner_vs = vars_of_list vs in
       let all_flex = VarSet.union inner_vs probe_idx in
       let prio v = if VarSet.mem v inner_vs then 0 else 1 in
       let _, sb, rem = one_point ~priority:prio all_flex atoms in
+      let _, _, sub', rem = apply_sb_safe sb [] sub rem in
       let local_ord = ref (order_atoms rem) and local_lat = ref (lattice_atoms rem) in
       VarSet.iter (fun v ->
           match VarMap.find_opt v sb with
@@ -6247,51 +6358,67 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
             else if var_sort v = Lattice_sort then
               local_lat := LatticeDefs.Eq (LatticeDefs.LVar v, lattice_unbox ~t2:(TVar v) loc t, loc) :: !local_lat
           | None -> ()) probe_idx;
-      (* Project child-local indices before filtering to [outer_allowed], so
-         transitive requirements through a child's hidden variables (e.g.
-         [B ≤ f ∧ f ≤ e]) reach the outer witness search as [B ≤ e]. *)
+      let allowed = VarSet.union outer_allowed branch_univ in
+      let ord_bp_fvs = OrderDefs.fvs_formula branch_o in
+      let ord_bp_touches_probe = not (VarSet.is_empty (VarSet.inter ord_bp_fvs probe_idx)) in
+      let ok_ord_fvs fvs =
+        VarSet.subset fvs allowed
+        && (ord_bp_touches_probe || not (VarSet.is_empty (VarSet.inter fvs probe_idx))) in
+      let lat_bp_fvs = LatticeDefs.fvs_formula branch_l in
+      let lat_bp_touches_probe = not (VarSet.is_empty (VarSet.inter lat_bp_fvs probe_idx)) in
+      let ok_lat_fvs fvs =
+        VarSet.subset fvs allowed
+        && (lat_bp_touches_probe || not (VarSet.is_empty (VarSet.inter fvs probe_idx))) in
+      (* Project only child-local existential indices ([inner_vs]) before
+         filtering to [allowed], so enclosing GADT pattern variables and
+         child universal binders are never projected away as existentials. *)
       let proj_ord =
         let elim = VarSet.filter (fun v ->
-            var_sort v = Order_sort && not (VarSet.mem v outer_allowed))
+            var_sort v = Order_sort && VarSet.mem v inner_vs && not (VarSet.mem v allowed))
             (OrderDefs.fvs_formula !local_ord) in
         let projected =
           if VarSet.is_empty elim then !local_ord
           else
             try OrderLogic.project_exists (OrderDefs.current_order ()) ~vars:elim !local_ord
             with Contradiction _ -> !local_ord in
-        List.filter (fun a -> ok_fvs (OrderDefs.fvs_atom a)) projected in
+        List.filter (fun a -> ok_ord_fvs (OrderDefs.fvs_atom a)) projected in
       let proj_lat =
         let elim = VarSet.filter (fun v ->
-            var_sort v = Lattice_sort && not (VarSet.mem v outer_allowed))
+            var_sort v = Lattice_sort && VarSet.mem v inner_vs && not (VarSet.mem v allowed))
             (LatticeDefs.fvs_formula !local_lat) in
         let projected =
           if VarSet.is_empty elim then !local_lat
           else
             try LatticeLogic.project_consequences (LatticeDefs.current_lattice ()) ~vars:elim !local_lat
             with Contradiction _ -> !local_lat in
-        List.filter (fun a -> ok_fvs (LatticeDefs.fvs_atom a)) projected in
+        List.filter (fun a -> ok_lat_fvs (LatticeDefs.fvs_atom a)) projected in
       if proj_ord <> [] then guarded_ord := (branch_o, proj_ord) :: !guarded_ord;
       if proj_lat <> [] then guarded_lat := (branch_l, proj_lat) :: !guarded_lat;
+      let eff_num = extend_num cur_num (numeric_guard rem) in
       List.iter (function
           | WAll (bs, prem, _, body) ->
             (match decompose_prem ~subst_idx:true bs prem with
              | None -> ()
-             | Some (ty_sb, o_p, l_p) ->
+             | Some (ty_sb, n_p, o_p, l_p) ->
+               let cur_num' = n_p @ eff_num in
                let branch_o' = o_p @ branch_o and branch_l' = l_p @ branch_l in
-               if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) (branch_o' @ prem_ord))
+               if num_sat cur_num'
+                  && is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) (branch_o' @ prem_ord))
                   && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) (branch_l' @ prem_lat)) then
-                 probe branch_o' branch_l' (subst_wf ty_sb body))
-          | WScope_frame (_, body) -> probe branch_o branch_l body
-          | _ -> ()) (List.map (subst_wf sb) sub) in
+                 probe (add_vars bs branch_univ) cur_num' branch_o' branch_l' (subst_wf ty_sb body))
+          | WScope_frame (_, body) -> probe branch_univ eff_num branch_o branch_l body
+          | _ -> ()) sub' in
     List.iter (function
         | WAll (bs, prem, _, body) ->
           (match decompose_prem ~subst_idx:true bs prem with
            | None -> ()
-           | Some (ty_sb, o_p, l_p) ->
-             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) (o_p @ prem_ord))
+           | Some (ty_sb, n_p, o_p, l_p) ->
+             let cur_num' = n_p @ prem_num in
+             if num_sat cur_num'
+                && is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) (o_p @ prem_ord))
                 && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) (l_p @ prem_lat)) then
-               probe o_p l_p (subst_wf ty_sb body))
-        | WScope_frame (_, body) -> probe [] [] body
+               probe (vars_of_list bs) cur_num' o_p l_p (subst_wf ty_sb body))
+        | WScope_frame (_, body) -> probe VarSet.empty prem_num [] [] body
         | _ -> ()) children;
     !guarded_ord, !guarded_lat in
 
@@ -6317,14 +6444,19 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           acc penv)
       VarMap.empty opened_envs in
 
-  let connected_components ~atom_fvs hidden_vars req branches =
+  let connected_components ~atom_fvs ~formula_fvs hidden_vars req branches =
     let hidden_set = vars_of_list hidden_vars in
     let rel_uncond = List.filter (fun a ->
         not (VarSet.is_empty (VarSet.inter hidden_set (atom_fvs a)))) req in
     let rel_branches = List.filter_map (fun (bp, br) ->
-        let br' = List.filter (fun a ->
-            not (VarSet.is_empty (VarSet.inter hidden_set (atom_fvs a)))) br in
-        if br' = [] then None else Some (bp, br')) branches in
+        let bp_fvs = formula_fvs bp in
+        let bp_h = VarSet.inter hidden_set bp_fvs in
+        let br' =
+          if not (VarSet.is_empty bp_h) then br
+          else
+            List.filter (fun a ->
+                not (VarSet.is_empty (VarSet.inter hidden_set (atom_fvs a)))) br in
+        if br' = [] then None else Some (bp_h, bp, br')) branches in
     let merge groups avs add_u add_b =
       let joined, apart = List.partition (fun (gvs, _, _) ->
           not (VarSet.is_empty (VarSet.inter gvs avs))) groups in
@@ -6333,10 +6465,10 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       (gvs, gu, gb) :: apart in
     let groups = List.fold_left (fun groups a ->
         merge groups (VarSet.inter hidden_set (atom_fvs a)) [a] []) [] rel_uncond in
-    let groups = List.fold_left (fun groups ((_, br) as b) ->
+    let groups = List.fold_left (fun groups (bp_h, bp, br) ->
         let avs = List.fold_left (fun acc a ->
-            VarSet.union acc (VarSet.inter hidden_set (atom_fvs a))) VarSet.empty br in
-        merge groups avs [] [b]) groups rel_branches in
+            VarSet.union acc (VarSet.inter hidden_set (atom_fvs a))) bp_h br in
+        merge groups avs [] [(bp, br)]) groups rel_branches in
     let covered = List.fold_left (fun acc (gvs, _, _) -> VarSet.union acc gvs)
         VarSet.empty groups in
     let isolated = List.filter_map (fun v ->
@@ -6344,47 +6476,99 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         hidden_vars in
     groups @ isolated in
 
-  let search_guarded ~step_limit ~subst_atom ~sat ~implies ~candidates
-      ~premise ~uncond ~branches comp_vars =
+  let search_guarded ~step_limit ?(reorder=false) ?(seed_assignments=[]) ~atom_fvs ~formula_fvs
+      ~subst_atom ~sat ~implies ~candidates ~premise ~uncond ~branches comp_vars =
+    let comp_set = vars_of_list comp_vars in
     let base_st = match sat premise with
       | Right st -> Some st
       | Left _ -> None in
-    let branch_sts = List.filter_map (fun (bp, br) ->
+    let static_branches, dynamic_branches =
+      List.partition (fun (bp, _) ->
+          VarSet.is_empty (VarSet.inter comp_set (formula_fvs bp))) branches in
+    let static_sts = List.filter_map (fun (bp, br) ->
         match sat (bp @ premise) with
         | Right st -> Some (st, br)
-        | Left _ -> None) branches in
-    let check_all sb =
+        | Left _ -> None) static_branches in
+    (* Keep the original [comp_vars] order by default so the first pass
+       dominates the unpruned search. When [reorder] is enabled on fallback,
+       assign dynamic-premise variables first so branch premises instantiate
+       early and prune failing partial assignments. *)
+    let ordered_vars =
+      if not reorder then comp_vars
+      else
+        let dyn_bp_vars = List.fold_left (fun acc (bp, _) ->
+            VarSet.union acc (VarSet.inter comp_set (formula_fvs bp)))
+            VarSet.empty dynamic_branches in
+        let bp_first, bp_rest = List.partition (fun v -> VarSet.mem v dyn_bp_vars) comp_vars in
+        bp_first @ bp_rest in
+    let vars = Array.of_list ordered_vars in
+    let n = Array.length vars in
+    let ready_at assigned fvs =
+      VarSet.subset (VarSet.inter comp_set fvs) assigned in
+    let check_partial assigned sb =
       let ok_base = match base_st with
         | None -> true
-        | Some st -> implies st (List.map (subst_atom sb) uncond) in
-      ok_base && List.for_all (fun (st, br) ->
-          implies st (List.map (subst_atom sb) br)) branch_sts in
-    let vars = Array.of_list comp_vars in
-    let n = Array.length vars in
+        | Some st ->
+          let ready = List.filter (fun a -> ready_at assigned (atom_fvs a)) uncond in
+          ready = [] || implies st (List.map (subst_atom sb) ready) in
+      ok_base
+      && List.for_all (fun (st, br) ->
+          let ready = List.filter (fun a -> ready_at assigned (atom_fvs a)) br in
+          ready = [] || implies st (List.map (subst_atom sb) ready)) static_sts
+      && List.for_all (fun (bp, br) ->
+          if not (ready_at assigned (formula_fvs bp)) then true
+          else
+            match sat (List.map (subst_atom sb) bp @ premise) with
+            | Left _ -> true
+            | Right st ->
+              let ready = List.filter (fun a -> ready_at assigned (atom_fvs a)) br in
+              ready = [] || implies st (List.map (subst_atom sb) ready)) dynamic_branches in
     let steps = ref 0 in
-    let rec go i sb =
+    let rec go i assigned sb =
       if i = n then (
         incr steps;
-        if check_all sb then Some sb else None)
+        if check_partial assigned sb then Some sb else None)
       else if !steps >= step_limit then None
       else
         let v = vars.(i) in
+        let assigned' = VarSet.add v assigned in
         let rec try_cands = function
           | [] -> None
           | _ when !steps >= step_limit -> None
           | t :: rest ->
-            match go (i + 1) (VarMap.add v (t, dummy_loc) sb) with
+            let sb' = VarMap.add v (t, dummy_loc) sb in
+            let next =
+              if i + 1 < n && not (check_partial assigned' sb') then (
+                incr steps;
+                None)
+              else go (i + 1) assigned' sb' in
+            match next with
             | Some _ as ans -> ans
             | None -> try_cands rest in
         try_cands candidates in
+    let check_seed defs =
+      let sb = List.fold_left (fun acc (v, t) ->
+          if VarSet.mem v comp_set then VarMap.add v (t, dummy_loc) acc else acc)
+          VarMap.empty defs in
+      if List.for_all (fun v -> VarMap.mem v sb) comp_vars
+         && check_partial comp_set sb
+      then Some sb
+      else None in
+    let found =
+      match List.find_map check_seed seed_assignments with
+      | Some _ as ans -> ans
+      | None -> go 0 VarSet.empty VarMap.empty in
     Option.map (fun sb ->
         List.map (fun v -> v, fst (VarMap.find v sb)) comp_vars)
-      (go 0 VarMap.empty) in
+      found in
 
   let uses = ref [] in
+  let definitions = ref [] in
 
-  let rec solve_wf ~ren ~opened_envs ~prem_ord ~prem_lat ~sb_outer ~forced_ty f =
+  let rec solve_wf ~ren ~opened_envs ~univ_vars ~prem_num ~prem_ord ~prem_lat
+      ~sb_outer ~forced_ty f =
     let vs, sites, atoms, children = flatten_ex [] [] [] [] f in
+    if sites = [] && children = [] then () else begin
     let owner = Hashtbl.create 16 in
     let hidden_site_vars = ref VarSet.empty in
     List.iter (fun s ->
@@ -6403,9 +6587,10 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       else 3 in
     let flex0 = vars_of_list vs in
     let flex_rem, sb_local, rem_atoms = one_point ~priority flex0 atoms in
+    let sb_local, sites, children, rem_atoms =
+      apply_sb_safe sb_local sites children rem_atoms in
     let sb_all = compose_sb sb_outer sb_local in
-    let sites = List.map (subst_site sb_local) sites in
-    let children = List.map (subst_wf sb_local) children in
+    let eff_num = extend_num prem_num (numeric_guard rem_atoms) in
 
     (* Extract index requirements from [forced_ty] without eliminating local
        index variables via [one_point]. *)
@@ -6427,7 +6612,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
        outer [flex_idx] / skeleton index variables. *)
     let skel_sb, skel_idx =
       if children <> [] && not (VarSet.is_empty flex_ty) then
-        probe_shapes flex_ty flex_idx children
+        probe_shapes ~prem_num:eff_num ~prem_ord ~prem_lat flex_ty flex_idx children
       else VarMap.empty, VarSet.empty in
     let probe_idx = VarSet.union flex_idx skel_idx in
     let guarded_child_ord, guarded_child_lat =
@@ -6444,8 +6629,10 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
               (VarMap.fold (fun v _ acc -> VarSet.add v acc) opened_l VarSet.empty) in
           let prem_vs = VarSet.union (OrderDefs.fvs_formula prem_ord)
               (LatticeDefs.fvs_formula prem_lat) in
-          VarSet.union probe_idx (VarSet.union ren_vs (VarSet.union opened_vs prem_vs)) in
-        probe_child_reqs ~outer_allowed probe_idx prem_ord prem_lat children_for_probe
+          VarSet.union probe_idx
+            (VarSet.union univ_vars
+               (VarSet.union ren_vs (VarSet.union opened_vs prem_vs))) in
+        probe_child_reqs ~outer_allowed probe_idx eff_num prem_ord prem_lat children_for_probe
       else [], [] in
     let uncond_ord, branch_ord =
       List.fold_left (fun (u, b) (bp, br) ->
@@ -6523,6 +6710,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         | v :: rest ->
           match Hashtbl.find_opt owner v with
           | None -> None
+          | Some (s, _) when s.ws_kind <> Use_site -> None
           | Some (s, _) ->
             match found with
             | None -> check (Some s) rest
@@ -6551,12 +6739,23 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
               let poset = OrderDefs.current_order () in
               let scope_terms = List.map (fun v -> OrderDefs.OVar v) (VarSet.elements search_scope) in
               let const_terms = List.init (OrderDefs.poset_size poset) (OrderDefs.poset_term_of_id poset) in
-              search_guarded ~step_limit:4096
-                ~subst_atom:OrderDefs.osubst_atom
-                ~sat:(OrderLogic.satisfiable poset)
-                ~implies:(OrderLogic.implies_cnj poset)
-                ~candidates:(scope_terms @ const_terms)
-                ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
+              let run_ord ~reorder =
+                search_guarded ~step_limit:4096 ~reorder
+                  ~atom_fvs:OrderDefs.fvs_atom
+                  ~formula_fvs:OrderDefs.fvs_formula
+                  ~subst_atom:OrderDefs.osubst_atom
+                  ~sat:(OrderLogic.satisfiable poset)
+                  ~implies:(OrderLogic.implies_cnj poset)
+                  ~candidates:(scope_terms @ const_terms)
+                  ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
+              match run_ord ~reorder:false with
+              | Some _ as ans -> ans
+              | None ->
+                if List.exists (fun (bp, _) ->
+                    not (VarSet.is_empty (VarSet.inter comp_set (OrderDefs.fvs_formula bp))))
+                    comp_branches
+                then run_ord ~reorder:true
+                else None in
           match result with
           | None -> ()
           | Some defs ->
@@ -6565,7 +6764,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                 match Hashtbl.find_opt owner v with
                 | Some (s, orig_v) -> add_site_w site_ord_ws s (orig_v, t, ref_map)
                 | None -> ()) defs)
-        (connected_components ~atom_fvs:OrderDefs.fvs_atom need_ord all_req_ord branch_ord)
+        (connected_components ~atom_fvs:OrderDefs.fvs_atom
+           ~formula_fvs:OrderDefs.fvs_formula need_ord all_req_ord branch_ord)
     end;
 
     (* Solve lattice components. *)
@@ -6592,27 +6792,76 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
               let const_terms =
                 LatticeDefs.Bot :: LatticeDefs.Top
                 :: List.init k (fun i -> LatticeDefs.Const (LatticeDefs.poset_name_of_id poset (i + 1))) in
-              let seed_terms =
-                let from_uncond = match SearchConfig.find_lattice_witness ~poset ~premise:comp_prem
-                                          ~scope:search_scope ~hidden:comp_vars comp_req with
-                  | Some defs -> List.map snd defs
-                  | None -> [] in
-                let from_b1 = match comp_branches with
-                  | (bp1, br1) :: _ ->
-                    (match SearchConfig.find_lattice_witness ~poset ~premise:(bp1 @ comp_prem)
-                             ~scope:search_scope ~hidden:comp_vars (comp_req @ br1) with
-                     | Some defs -> List.map snd defs
-                     | None -> [])
-                  | [] -> [] in
-                from_uncond @ from_b1 in
-              let candidates =
-                List.sort_uniq Stdlib.compare (scope_terms @ seed_terms @ const_terms) in
-              search_guarded ~step_limit:4096
-                ~subst_atom:LatticeDefs.lsubst_atom
-                ~sat:(LatticeLogic.satisfiable poset)
-                ~implies:(LatticeLogic.implies_cnj poset)
-                ~candidates
-                ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
+              let run_search ?(step_limit=4096) ?(seed_assignments=[]) ~reorder candidates =
+                search_guarded ~step_limit ~reorder ~seed_assignments
+                  ~atom_fvs:LatticeDefs.fvs_atom
+                  ~formula_fvs:LatticeDefs.fvs_formula
+                  ~subst_atom:LatticeDefs.lsubst_atom
+                  ~sat:(LatticeLogic.satisfiable poset)
+                  ~implies:(LatticeLogic.implies_cnj poset)
+                  ~candidates
+                  ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
+              let from_uncond_defs = SearchConfig.find_lattice_witness ~poset ~premise:comp_prem
+                  ~scope:search_scope ~hidden:comp_vars comp_req in
+              let from_b1_defs = match comp_branches with
+                | (bp1, br1) :: _ ->
+                  SearchConfig.find_lattice_witness ~poset ~premise:(bp1 @ comp_prem)
+                    ~scope:search_scope ~hidden:comp_vars (comp_req @ br1)
+                | [] -> None in
+              let terms_of = function Some defs -> List.map snd defs | None -> [] in
+              (* Stage 1 matches the base variable order and first-branch
+                 candidate pool with substituted-premise validation and
+                 monotone partial pruning. Stages 2-3 are bounded 4,096-step
+                 fallbacks for complete branch-solver assignments,
+                 dynamic-premise reordering, multi-branch solving, and scoped
+                 subterm seeds; components needing more than 4,096 steps per
+                 stage exhaust and leave the existential unwitnessed. *)
+              let orig_candidates =
+                List.sort_uniq Stdlib.compare
+                  (scope_terms @ terms_of from_uncond_defs @ terms_of from_b1_defs @ const_terms) in
+              match run_search ~reorder:false orig_candidates with
+              | Some _ as ans -> ans
+              | None ->
+                let scope_and_comp = VarSet.union comp_set search_scope in
+                let extra_solved_defs = List.filter_map (fun (bp, br) ->
+                    let static_bp = List.filter (fun a ->
+                        VarSet.is_empty (VarSet.inter comp_set (LatticeDefs.fvs_atom a))) bp in
+                    let br_prem = static_bp @ comp_prem in
+                    let full_req = comp_req @ br in
+                    match SearchConfig.find_lattice_witness ~poset ~premise:br_prem
+                            ~scope:search_scope ~hidden:comp_vars full_req with
+                    | Some _ as ans -> ans
+                    | None ->
+                      let scoped_req = List.filter (fun a ->
+                          VarSet.subset (LatticeDefs.fvs_atom a) scope_and_comp) full_req in
+                      if scoped_req = [] || List.length scoped_req = List.length full_req then None
+                      else
+                        SearchConfig.find_lattice_witness ~poset ~premise:br_prem
+                          ~scope:search_scope ~hidden:comp_vars scoped_req) comp_branches in
+                let seed_assignments =
+                  Option.to_list from_uncond_defs @ Option.to_list from_b1_defs @ extra_solved_defs in
+                let extra_solved = List.concat_map (List.map snd) extra_solved_defs in
+                let has_dyn_bp = List.exists (fun (bp, _) ->
+                    not (VarSet.is_empty (VarSet.inter comp_set (LatticeDefs.fvs_formula bp))))
+                    comp_branches in
+                let solved_candidates =
+                  List.sort_uniq Stdlib.compare (orig_candidates @ extra_solved) in
+                let stage2 =
+                  if not has_dyn_bp && List.length solved_candidates = List.length orig_candidates then
+                    if seed_assignments = [] then None
+                    else run_search ~step_limit:0 ~seed_assignments ~reorder:false []
+                  else run_search ~seed_assignments ~reorder:true solved_candidates in
+                match stage2 with
+                | Some _ as ans -> ans
+                | None ->
+                  let branch_atoms = List.concat_map (fun (bp, br) -> bp @ br) comp_branches in
+                  let subterm_seeds =
+                    List.filter (fun t -> VarSet.subset (LatticeDefs.fvs_term t) search_scope)
+                      (LatticeLogic.subterms_of_formula (comp_req @ branch_atoms)) in
+                  let expanded_candidates =
+                    List.sort_uniq Stdlib.compare (solved_candidates @ subterm_seeds) in
+                  if List.length expanded_candidates = List.length solved_candidates then None
+                  else run_search ~reorder:true expanded_candidates in
           match result with
           | None -> ()
           | Some defs ->
@@ -6621,24 +6870,28 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                 match Hashtbl.find_opt owner v with
                 | Some (s, orig_v) -> add_site_w site_lat_ws s (orig_v, t, ref_map)
                 | None -> ()) defs)
-        (connected_components ~atom_fvs:LatticeDefs.fvs_atom need_lat all_req_lat branch_lat)
+        (connected_components ~atom_fvs:LatticeDefs.fvs_atom
+           ~formula_fvs:LatticeDefs.fvs_formula need_lat all_req_lat branch_lat)
     end;
 
-    (* Emit witnesses per site, also covering any hidden variable of a site
-       that [one_point] eliminated from [ws_phi] whenever that site exports
-       any hidden witness (since [Checker.gen] wraps [phi] under [all defined]). *)
+    (* Emit witnesses per site, also covering any hidden variable of a use
+       site that [one_point] eliminated from [ws_phi] whenever that site
+       exports any hidden witness (since [Checker.gen] wraps [phi] under
+       [all defined]). *)
     let base_ord_refs = lazy (base_refs Order_sort) in
     let base_lat_refs = lazy (base_refs Lattice_sort) in
     let all_hidden_ord = vars_of_list need_ord in
     let all_hidden_lat = vars_of_list need_lat in
     List.iter (fun s ->
+        let target = match s.ws_kind with Use_site -> uses | Def_site -> definitions in
         let ord_entries = Option.value ~default:[] (Hashtbl.find_opt site_ord_ws s.ws_id) in
         let lat_entries = Option.value ~default:[] (Hashtbl.find_opt site_lat_ws s.ws_id) in
         if (ord_entries <> [] || lat_entries <> [])
-           && not (List.mem_assoc (s.ws_key, s.ws_loc) !uses) then begin
+           && not (List.mem_assoc (s.ws_key, s.ws_loc) !target) then begin
           let has_hidden =
-            List.exists (fun (v, _, _) -> not (VarSet.mem v s.ws_orig_params)) ord_entries
-            || List.exists (fun (v, _, _) -> not (VarSet.mem v s.ws_orig_params)) lat_entries in
+            s.ws_kind = Use_site &&
+            (List.exists (fun (v, _, _) -> not (VarSet.mem v s.ws_orig_params)) ord_entries
+             || List.exists (fun (v, _, _) -> not (VarSet.mem v s.ws_orig_params)) lat_entries) in
           let ord_entries, lat_entries =
             if not has_hidden then ord_entries, lat_entries
             else
@@ -6699,7 +6952,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           let p_ws, h_ws = List.partition fst all_built in
           let ws = List.map snd p_ws @ List.map snd h_ws in
           if ws <> [] then
-            uses := ((s.ws_key, s.ws_loc), (ws, List.rev !refs)) :: !uses
+            target := ((s.ws_key, s.ws_loc), (ws, List.rev !refs)) :: !target
         end) sites;
 
     (* Build substitution to push into [children]: include only witnessed
@@ -6719,35 +6972,41 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           let prem = subst_formula owned_witness_sb prem in
           (match decompose_prem ~subst_idx:(opened_opt = None) bs prem with
            | None -> ()
-           | Some (ty_sb, o_p, l_p) ->
-             let prem_ord' = o_p @ prem_ord and prem_lat' = l_p @ prem_lat in
-             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) prem_ord')
+           | Some (ty_sb, n_p, o_p, l_p) ->
+             let prem_num' = n_p @ eff_num
+             and prem_ord' = o_p @ prem_ord and prem_lat' = l_p @ prem_lat in
+             if num_sat prem_num'
+                && is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) prem_ord')
                 && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) prem_lat') then
                let opened_envs' = match opened_opt with
                  | Some oe -> oe :: opened_envs
                  | None -> opened_envs in
                let body' = subst_wf (compose_sb owned_witness_sb ty_sb) body in
                solve_wf ~ren ~opened_envs:opened_envs'
-                 ~prem_ord:prem_ord' ~prem_lat:prem_lat'
+                 ~univ_vars:(add_vars bs univ_vars)
+                 ~prem_num:prem_num' ~prem_ord:prem_ord' ~prem_lat:prem_lat'
                  ~sb_outer:(compose_sb sb_down ty_sb) ~forced_ty:forced_ty' body')
         | WScope_frame (ren', body) ->
-          solve_wf ~ren:ren' ~opened_envs ~prem_ord ~prem_lat
+          solve_wf ~ren:ren' ~opened_envs ~univ_vars ~prem_num:eff_num ~prem_ord ~prem_lat
             ~sb_outer:sb_down ~forced_ty:forced_ty' (subst_wf owned_witness_sb body)
-        | _ -> ()) children in
+        | _ -> ()) children
+    end in
 
   let base_env = List.map (fun (x, sch) -> x, WPoly (close sch)) gamma in
   let vs, phi, ty = close scheme in
   let ws, own = renaming vs in
   let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
   let body_wf = WScope_frame (own, WAll (ws, phi', None, gen own [] base_env e ty')) in
-  solve_wf ~ren:VarMap.empty ~opened_envs:[] ~prem_ord:[] ~prem_lat:[]
+  solve_wf ~ren:VarMap.empty ~opened_envs:[] ~univ_vars:VarSet.empty
+    ~prem_num:[] ~prem_ord:[] ~prem_lat:[]
     ~sb_outer:VarMap.empty ~forced_ty:VarMap.empty body_wf;
   List.iter (fun test ->
       let test_wf = WScope_frame (VarMap.empty,
                                   gen VarMap.empty [] base_env test (TCons (booltype, []))) in
-      solve_wf ~ren:VarMap.empty ~opened_envs:[] ~prem_ord:[] ~prem_lat:[]
+      solve_wf ~ren:VarMap.empty ~opened_envs:[] ~univ_vars:VarSet.empty
+        ~prem_num:[] ~prem_ord:[] ~prem_lat:[]
         ~sb_outer:VarMap.empty ~forced_ty:VarMap.empty test_wf) tests;
-  !uses
+  { opened = elim_extypes; packages = pkg_ws; uses = !uses; definitions = !definitions }
 
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
@@ -7197,8 +7456,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let ex_items =
                 update_new_ex_types q packages (if is_rigid_top then sb else sb_res) sb_chi in
               let prov = if defsig <> None then Written else Inferred in
-              let idx_uses =
-                if not has_index_sorts then []
+              let choices =
+                if not has_index_sorts then
+                  { no_choices with opened = elim_extypes; packages = pkg_ws }
                 else
                   let gamma_item =
                     if pat_loc = None then (x, typ_sch) :: p.ctx.gamma
@@ -7208,10 +7468,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let annot_item = match pat_loc with
                 | Some lc ->
                   ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
-                           { opened = elim_extypes; packages = pkg_ws; uses = idx_uses }, prov, loc)
+                           choices, prov, loc)
                 | None ->
                   ILetRecVal (docu, x, e, typ_sch, tests,
-                              { opened = elim_extypes; packages = pkg_ws; uses = idx_uses }, prov, loc) in
+                              choices, prov, loc) in
               let solved =
                 if rigid_without_chi || (defsig_sch = None && not has_local_w) then
                   Contract.empty_item_solved
@@ -7596,8 +7856,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let pkg_ws =
                 if packed_vars = [] then package_witnesses !package_openings q sb_raw scopes elim_extypes
                 else [] in
-              let idx_uses =
-                if not has_index_sorts then []
+              let choices =
+                if not has_index_sorts then
+                  { no_choices with opened = elim_extypes; packages = pkg_ws }
                 else
                   solved_index_witnesses ~typ_sorts ~cns_table
                     ~extra_items:(ex_items @ List.rev !more_items)
@@ -7629,7 +7890,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 bindings = typ_schs;
                 items = ex_items @ List.rev !more_items @
                         [ILetVal (docu, pat, e, top_sch, typ_schs,
-                                  { opened = elim_extypes; packages = pkg_ws; uses = idx_uses },
+                                  choices,
                                   prov, loc)];
                 reusable_schemes = [];
               }, hole_reports, solved in

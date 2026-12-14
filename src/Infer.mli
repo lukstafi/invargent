@@ -95,7 +95,7 @@ val solved_index_witnesses :
   e:Terms.texpr ->
   ?tests:Terms.texpr list ->
   unit ->
-  ((string * Defs.loc) * (Terms.witness list * Terms.wrefs)) list
+  Terms.choices
 
 (** Source datatype and constructor declarations converted into the exact
     annotated items used by {!Checker.open_session}. *)

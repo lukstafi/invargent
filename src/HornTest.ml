@@ -821,9 +821,9 @@ let () =
               ([h], [leq (NumDefs.Cst (1, 1)) (lin h)], TCons (tuple, [])), Written
             else ([], [], TCons (tuple, [])), Inferred in
           let choices = {
+            no_choices with
             opened = [p, Some 1];
             packages = [p, (WParams [TVar u], [u, WScope witness_var])];
-            uses = [];
           } in
           let annot = [
             ITypConstr (None, ex1, [Defs.Int_sort], loc);
@@ -1807,4 +1807,24 @@ let at_zero = f 0
                     "65x65 integer identity", "large_int", 2, int_annot;
                     "late one_point expansion", "late_expand", 2, late_annot;
                     "derive_invariants pair bound", "MkPair", 2, inv_annot ])));
+
+    "#656: Horn.abstract_choices preserves local let rec definition witnesses" >:: (fun () ->
+        let src = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join : ∀e, g[_]. Cap (e ⊔ g) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+  h (make_cap_le_a True)
+|} in
+        let _, annot = InvarGenTTest.infer_source src in
+        let abs, _ = Horn.abstract_program annot in
+        let abs_defs = List.concat_map (function
+            | Terms.ILetRecVal (_, "outer_join", _, _, _, ch, _, _) -> ch.Terms.definitions
+            | _ -> []) abs in
+        assert_equal ~msg:"Horn.abstract_program keeps outer_join definition witness"
+          ~printer:string_of_int 1 (List.length abs_defs);
+        check_answer annot);
   ]
