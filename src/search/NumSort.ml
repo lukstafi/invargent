@@ -103,11 +103,16 @@ module Make
     state, NumLogic.expand_formula quant_viol_cnj
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
-    let sb, nsb, rem =
-      NumSubst.separate_subst q ?no_csts ?avoid ?keep ?keep_uni ?bvs ~apply f in
-    let rem =
-      if apply then List.map (NumDefs.nsubst_atom nsb) rem else rem in
-    sb, rem
+    try
+      let sb, nsb, rem =
+        NumSubst.separate_subst q ?no_csts ?avoid ?keep ?keep_uni ?bvs ~apply f in
+      let rem =
+        if apply then List.map (NumDefs.nsubst_atom nsb) rem else rem in
+      sb, rem
+    with Failure msg when msg = "int_of_big_int" ->
+      (* Repivoting or applying a substitution can push a writable min_int
+         bound past the source coefficient range; keep the incoming formula. *)
+      VarMap.empty, f
 
   let transitive_cl = NumSubst.transitive_cl
 

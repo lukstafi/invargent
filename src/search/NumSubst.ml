@@ -92,21 +92,27 @@ let transitive_cl q cnj =
   other @ cnj
 
 let solved_form (env : NumEnv.t) q ~keep ~bvs f =
-  let sb, nsb, rem =
-    separate_subst q ~no_csts:true ~keep ~bvs ~apply:false (transitive_cl q f) in
-  let rest_vs = NumDefs.fvs_formula rem in
-  let keep_binding v vs =
-    not env.knobs.drop_csts || not (VarSet.is_empty vs) || not (VarSet.mem v rest_vs) in
-  let sb = VarMap.filter (fun v (t, _) -> keep_binding v (Terms.fvs_typ t)) sb in
-  let nsb = VarMap.filter (fun v t -> keep_binding v (NumDefs.fvs_term t)) nsb in
   (* Substitution can make either arm zero. Recover the bound from
      max (0, t) = 0 before discarding undirected extrema. *)
-  let simplify a =
-    match NumDefs.nsubst_atom nsb a with
+  let collapse_opti = function
     | Opti (l, r, lc) as a ->
       (match NumDefs.opti_leq_sides l r with
        | Some (lhs, rhs) -> Leq (lhs, rhs, lc)
        | None -> a)
     | a -> a in
-  let rem = List.map simplify rem in
-  sb, List.filter (fun a -> not (NumDefs.taut_atom_or_undir_opti a)) rem
+  let finish sb rem =
+    sb, List.filter (fun a -> not (NumDefs.taut_atom_or_undir_opti a)) rem in
+  try
+    let sb, nsb, rem =
+      separate_subst q ~no_csts:true ~keep ~bvs ~apply:false (transitive_cl q f) in
+    let rest_vs = NumDefs.fvs_formula rem in
+    let keep_binding v vs =
+      not env.knobs.drop_csts || not (VarSet.is_empty vs) || not (VarSet.mem v rest_vs) in
+    let sb = VarMap.filter (fun v (t, _) -> keep_binding v (Terms.fvs_typ t)) sb in
+    let nsb = VarMap.filter (fun v t -> keep_binding v (NumDefs.fvs_term t)) nsb in
+    finish sb (List.map (fun a -> collapse_opti (NumDefs.nsubst_atom nsb a)) rem)
+  with Failure msg when msg = "int_of_big_int" ->
+    (* Repivoting or applying a substitution can push a writable min_int term
+       past the source coefficient range. Keep the incoming formula as-is
+       with an empty substitution rather than failing export. *)
+    finish VarMap.empty (List.map collapse_opti f)

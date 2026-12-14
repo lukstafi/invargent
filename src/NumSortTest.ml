@@ -132,6 +132,48 @@ let r3_min_int_tests =
           let out_n = N.transitive_cl empty_q inp in
           assert_equiv (Printf.sprintf "tcl min_int %d" idx) inp out_n)
         cases);
+
+    "#664: solved_form preserves min_int disjunction answers when repivot overflows" >:: (fun () ->
+      let l = iv "l" in
+      let min_s = string_of_int min_int in
+      let formula_of_solved sb rem =
+        VarMap.fold (fun v (t, _) phi ->
+            let rhs = match t with
+              | Terms.Alien (Terms.Num_term nt) -> nt
+              | Terms.TVar w -> Lin (1, 1, w)
+              | _ -> assert_failure ("expected numeric binding for " ^ var_str v) in
+            Eq (Lin (1, 1, v), rhs, loc) :: phi)
+          sb rem in
+      let check label ~target_vs ~preserve ~param_bvs ~keep source =
+        let br = parse_num_formula source in
+        let bvs = VarSet.union target_vs param_bvs in
+        match N.disjelim empty_q ~previous:[] ~target_vs ~preserve ~bvs ~param_bvs
+                ~guess:false ~initstep:false [[], br; [], br] with
+        | Error (exn, _) ->
+          assert_failure (label ^ ": disjelim failed: " ^ Printexc.to_string exn)
+        | Ok (_, _, ans, regions) ->
+          assert_equal ~msg:(label ^ ": projected region count")
+            ~printer:string_of_int 2 (List.length regions);
+          assert_equiv (label ^ ": disjelim answer") br ans;
+          let sb, rem = N.solved_form empty_q ~keep ~bvs ans in
+          assert_equiv (label ^ ": solved_form answer") ans (formula_of_solved sb rem);
+          let sb_s, rem_s = N.separate_subst empty_q ~keep ~bvs ~apply:true ans in
+          assert_equiv (label ^ ": separate_subst answer") ans (formula_of_solved sb_s rem_s) in
+      let ijk = vars_of_list [i; j; k] in
+      let ijkl = vars_of_list [i; j; k; l] in
+      check "monomial overflow j = 2 k ∧ i <= min_int * j"
+        ~target_vs:ijk ~preserve:ijk ~param_bvs:VarSet.empty ~keep:VarSet.empty
+        ("j = 2 k ∧ i ≤ " ^ min_s ^ " j");
+      check "constant overflow j = k + 2 ∧ i <= min_int * j"
+        ~target_vs:ijk ~preserve:ijk ~param_bvs:VarSet.empty ~keep:VarSet.empty
+        ("j = k + 2 ∧ i ≤ " ^ min_s ^ " j");
+      check "sign reversal j = -k ∧ i <= min_int * j"
+        ~target_vs:(vars_of_list [i; j]) ~preserve:ijk
+        ~param_bvs:(VarSet.singleton k) ~keep:(VarSet.singleton k)
+        ("j = -k ∧ i ≤ " ^ min_s ^ " j");
+      check "residual equation overflow j = 2 k ∧ l + min_int * j = min_int * i"
+        ~target_vs:ijkl ~preserve:ijkl ~param_bvs:VarSet.empty ~keep:VarSet.empty
+        ("j = 2 k ∧ l + " ^ min_s ^ " j = " ^ min_s ^ " i"));
   ]
 
 let r6_integrality_tests =
