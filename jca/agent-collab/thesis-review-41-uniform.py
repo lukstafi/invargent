@@ -74,21 +74,21 @@ def cert_formula(
     xs = _as_list(x_vars)
     rs = _as_list(r_vars)
     key_tuples = [
-        [z3.Real(f"__k_{j}_{c}") for c in range(key_dim)]
+        [z3.FreshReal(f"k_{j}_{c}") for c in range(key_dim)]
         for j in range(t)
     ]
 
     if share_witness:
         # Deliberately buggy variant (negative control): shares one witness tuple
         # across all t keys instead of eliminating w separately in each package.
-        ws = [z3.Real(f"__w_shared_{c}") for c in range(witness_dim)]
+        ws = [z3.FreshReal(f"w_shared_{c}") for c in range(witness_dim)]
         survives_all = z3.And(*(package(xs, kt, rs, ws) for kt in key_tuples))
         if ws:
             survives_all = eliminate(z3.Exists(ws, survives_all))
     else:
         projected_pkgs = []
         for j, kt in enumerate(key_tuples):
-            ws = [z3.Real(f"__w_{j}_{c}") for c in range(witness_dim)]
+            ws = [z3.FreshReal(f"w_{j}_{c}") for c in range(witness_dim)]
             body = package(xs, kt, rs, ws)
             if ws:
                 body = eliminate(z3.Exists(ws, body))
@@ -147,7 +147,7 @@ def bad_region(
 
     clauses = [input_domain(xs), no_cover]
     if require_live_guard:
-        r_live = [z3.Real(f"__r_live_{c}") for c in range(len(rs))]
+        r_live = [z3.FreshReal(f"r_live_{c}") for c in range(len(rs))]
         clauses.append(eliminate(z3.Exists(r_live, guard(xs, r_live))))
     return z3.And(*clauses)
 
@@ -227,24 +227,85 @@ def find_uniform_bound(
     return None
 
 
+def _uninterpreted_consts(expr):
+    """Collect uninterpreted 0-ary Z3 constants appearing in `expr`."""
+    seen = set()
+    consts = {}
+
+    def walk(node):
+        nid = node.get_id()
+        if nid in seen:
+            return
+        seen.add(nid)
+        if z3.is_const(node) and node.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+            consts[nid] = node
+            return
+        for child in node.children():
+            walk(child)
+
+    walk(expr)
+    return consts
+
+
+def _rational_affine_status(expr, allowed_ids):
+    """Return `(is_affine, is_constant)` for a Z3 arithmetic expression over `allowed_ids`."""
+    if z3.is_rational_value(expr) or z3.is_int_value(expr):
+        return True, True
+    if z3.is_const(expr) and expr.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+        return (expr.get_id() in allowed_ids), False
+    kind = expr.decl().kind()
+    children = expr.children()
+    if kind in (z3.Z3_OP_ADD, z3.Z3_OP_SUB, z3.Z3_OP_UMINUS):
+        statuses = [_rational_affine_status(c, allowed_ids) for c in children]
+        return all(aff for aff, _ in statuses), all(cst for _, cst in statuses)
+    if kind == z3.Z3_OP_MUL:
+        statuses = [_rational_affine_status(c, allowed_ids) for c in children]
+        if not all(aff for aff, _ in statuses):
+            return False, False
+        non_const = sum(1 for _, cst in statuses if not cst)
+        return non_const <= 1, non_const == 0
+    if kind == z3.Z3_OP_DIV and len(children) == 2:
+        num_aff, num_cst = _rational_affine_status(children[0], allowed_ids)
+        den_aff, den_cst = _rational_affine_status(children[1], allowed_ids)
+        if not (num_aff and den_aff and den_cst):
+            return False, False
+        if verdict(children[1] == 0) != "unsat":
+            return False, False
+        return True, num_cst
+    return False, False
+
+
 def verify_pieces(x_vars, k_vars, relation, pieces, *, expected_projection=None, label=""):
-    """Independently verify piecewise rational-affine selectors in Z3.
+    """Independently verify input-only piecewise rational-affine selectors in Z3.
 
     Checks:
-    1. Union of piece domains equals the existential projection `∃ k. relation(x, k)`
+    1. Every piece domain and selector expression mentions only the declared
+       input coordinates `x_vars`, and every selector expression is rational-affine.
+    2. Union of piece domains equals the existential projection `∃ k. relation(x, k)`
        (and matches `expected_projection` when supplied).
-    2. On every piece `(domain, key_exprs)`, `domain(x) -> relation(x, key_exprs(x))`.
-    3. Distinct piece domains are pairwise disjoint.
+    3. On every piece `(domain, key_exprs)`, `domain(x) -> relation(x, key_exprs(x))`.
+    4. Distinct piece domains are pairwise disjoint.
     """
+    xs = _as_list(x_vars)
     ks = _as_list(k_vars)
+    allowed_ids = {v.get_id() for v in xs}
     proj = eliminate(z3.Exists(ks, relation))
     union_dom = z3.Or(*(dom for dom, _ in pieces)) if pieces else z3.BoolVal(False)
     assert_equiv(union_dom, proj, label=f"{label} union vs projection")
     if expected_projection is not None:
         assert_equiv(proj, expected_projection, label=f"{label} projection vs expected")
     for idx, (dom, exprs) in enumerate(pieces):
+        dom_extra = set(_uninterpreted_consts(dom).keys()) - allowed_ids
+        assert not dom_extra, f"{label} piece {idx}: domain uses non-input variables"
         expr_list = _as_list(exprs)
         assert len(expr_list) == len(ks), f"{label} piece {idx}: key arity mismatch"
+        for c_idx, expr in enumerate(expr_list):
+            expr_extra = set(_uninterpreted_consts(expr).keys()) - allowed_ids
+            assert not expr_extra, (
+                f"{label} piece {idx} coord {c_idx}: expression uses non-input variables"
+            )
+            is_aff, _ = _rational_affine_status(expr, allowed_ids)
+            assert is_aff, f"{label} piece {idx} coord {c_idx}: expression {expr} is not rational-affine"
         substituted = z3.substitute(relation, *zip(ks, expr_list))
         assert verdict(dom, z3.Not(substituted)) == "unsat", (
             f"{label} piece {idx}: soundness failed"
@@ -265,13 +326,13 @@ def check_relative_openness_1d(x_var, k_vars, input_domain, admit, box_bounds=No
     """
     ks = _as_list(k_vars)
     d = len(ks)
-    x0 = z3.Real("__open_x0")
-    x1 = z3.Real("__open_x1")
-    eps = z3.Real("__open_eps")
+    x0 = z3.FreshReal("open_x0")
+    x1 = z3.FreshReal("open_x1")
+    eps = z3.FreshReal("open_eps")
 
     if box_bounds is None:
-        lo_vars = [z3.Real(f"__box_lo_{c}") for c in range(d)]
-        hi_vars = [z3.Real(f"__box_hi_{c}") for c in range(d)]
+        lo_vars = [z3.FreshReal(f"box_lo_{c}") for c in range(d)]
+        hi_vars = [z3.FreshReal(f"box_hi_{c}") for c in range(d)]
         box_ok = z3.And(*(lo_vars[c] < hi_vars[c] for c in range(d)))
     else:
         lo_vars = [lo for lo, _ in box_bounds]
@@ -279,7 +340,7 @@ def check_relative_openness_1d(x_var, k_vars, input_domain, admit, box_bounds=No
         box_ok = z3.BoolVal(True)
 
     def hit_at(xv):
-        k_fresh = [z3.Real(f"__khit_{xv}_{c}") for c in range(d)]
+        k_fresh = [z3.FreshReal(f"khit_{c}") for c in range(d)]
         in_box = z3.And(*(z3.And(lo_vars[c] < k_fresh[c], k_fresh[c] < hi_vars[c]) for c in range(d)))
         return eliminate(z3.Exists(k_fresh, z3.And(admit(xv, k_fresh), in_box)))
 
@@ -404,15 +465,16 @@ def test_shrinking_fibres():
     x, u, v, k, r = z3.Reals("x u v k r")
 
     # 2a. 2D shrinking fibre: 0 <= x <= 1, A_x = {(u, v) : 0 <= u <= x, v = 2u}.
-    # On W = (-1, 2) x (0, 1), H_W = (0, 1] with disjoint half-open pieces
-    # (0, 1/2) -> (x/2, x) and [1/2, 1] -> (1/4, 1/2); x = 0 is excluded.
+    # On W = (-1, 2) x (0, 1), H_W = (0, 1] with disjoint half-open pieces matching
+    # Select.lean's firstMinGuard tie-break (u <= x precedes projected 2u < 1):
+    # (0, 1/2] -> (x/2, x) and (1/2, 1] -> (1/4, 1/2); x = 0 is excluded.
     admit_2d = lambda xv, ks: z3.And(0 <= xv, xv <= 1, 0 <= ks[0], ks[0] <= xv, ks[1] == 2 * ks[0])
     rel_2d_open = z3.And(admit_2d(x, [u, v]), -1 < u, u < 2, 0 < v, v < 1)
     verify_pieces(
         x, [u, v], rel_2d_open,
         [
-            (z3.And(0 < x, x < z3.Q(1, 2)), [x / 2, x]),
-            (z3.And(z3.Q(1, 2) <= x, x <= 1), [z3.Q(1, 4), z3.Q(1, 2)]),
+            (z3.And(0 < x, x <= z3.Q(1, 2)), [x / 2, x]),
+            (z3.And(z3.Q(1, 2) < x, x <= 1), [z3.Q(1, 4), z3.Q(1, 2)]),
         ],
         expected_projection=z3.And(0 < x, x <= 1),
         label="2D shrinking fibre on (-1,2)x(0,1)",
@@ -422,8 +484,8 @@ def test_shrinking_fibres():
     verify_pieces(
         x, [u, v], rel_2d_wide,
         [
-            (z3.And(0 <= x, x < z3.Q(1, 2)), [x / 2, x]),
-            (z3.And(z3.Q(1, 2) <= x, x <= 1), [z3.Q(1, 4), z3.Q(1, 2)]),
+            (z3.And(0 <= x, x <= z3.Q(1, 2)), [x / 2, x]),
+            (z3.And(z3.Q(1, 2) < x, x <= 1), [z3.Q(1, 4), z3.Q(1, 2)]),
         ],
         expected_projection=z3.And(0 <= x, x <= 1),
         label="2D shrinking fibre on (-1,2)x(-1,1)",
@@ -459,15 +521,17 @@ def test_shrinking_fibres():
     assert_equiv(bad2_tri, x == 1, label="1D shrinking triangle Bad_2")
     assert find_uniform_bound(x, r, 1, 0, dom_unit, guard_tri, admit_tri, pkg_qtr, max_t=4) == 3
 
-    # 2d. 1D moving cone A_x = [x, 2x] on W = (1/2, 3/2): H_W = (1/4, 1],
-    # no constant key works on [0, 1], and 3 disjoint half-open pieces match Select.lean's tie-break.
+    # 2d. 1D moving cone A_x = [x, 2x] on W = (1/2, 3/2): H_W = (1/4, 1].
+    # No constant key works on [0, 1], and Select.lean's midpoint algorithm partitions
+    # (1/4, 1] into 3 disjoint pieces matching firstMaxGuard (x before 1/2) and
+    # firstMinGuard (2x before 3/2): (1/4, 1/2), [1/2, 3/4], (3/4, 1].
     rel_cone = z3.And(0 <= x, x <= 1, x <= k, k <= 2 * x, z3.Q(1, 2) < k, k < z3.Q(3, 2))
     verify_pieces(
         x, k, rel_cone,
         [
             (z3.And(z3.Q(1, 4) < x, x < z3.Q(1, 2)), x + z3.Q(1, 4)),
-            (z3.And(z3.Q(1, 2) <= x, x < z3.Q(3, 4)), z3.Q(3, 2) * x),
-            (z3.And(z3.Q(3, 4) <= x, x <= 1), x / 2 + z3.Q(3, 4)),
+            (z3.And(z3.Q(1, 2) <= x, x <= z3.Q(3, 4)), z3.Q(3, 2) * x),
+            (z3.And(z3.Q(3, 4) < x, x <= 1), x / 2 + z3.Q(3, 4)),
         ],
         expected_projection=z3.And(z3.Q(1, 4) < x, x <= 1),
         label="1D moving cone on (1/2, 3/2)",
@@ -477,6 +541,33 @@ def test_shrinking_fibres():
         lambda xv, ks: z3.And(0 <= xv, xv <= 1, xv <= ks[0], ks[0] <= 2 * xv),
     )
     assert is_open_cone, f"1D moving cone should be lower hemicontinuous, got {ce_cone}"
+
+    # 2e. Genuine single-affine obstruction on one convex cell and one open box:
+    # on [0, 1]^2, max(0, x + y - 1) <= k <= min(x, y) inside W = (-1, 2) forces
+    # k(0,0) = k(1,0) = k(0,1) = 0 and k(1,1) = 1, ruling out any single affine selector
+    # a*x + b*y + c while 2 disjoint piecewise rational-affine pieces cover [0, 1]^2.
+    y, ca, cb, cc = z3.Reals("y ca cb cc")
+    rel_square = z3.And(
+        0 <= x, x <= 1, 0 <= y, y <= 1,
+        0 <= k, x + y - 1 <= k, k <= x, k <= y,
+        -1 < k, k < 2,
+    )
+    verify_pieces(
+        [x, y], k, rel_square,
+        [
+            (z3.And(0 <= x, x <= 1, 0 <= y, y <= 1, x + y <= 1), z3.RealVal(0)),
+            (z3.And(0 <= x, x <= 1, 0 <= y, y <= 1, 1 < x + y), x + y - 1),
+        ],
+        expected_projection=z3.And(0 <= x, x <= 1, 0 <= y, y <= 1),
+        label="4-corner convex cell on (-1, 2)",
+    )
+    # Verify no single affine selector ca*x + cb*y + cc works on the 4 corners.
+    single_aff = z3.And(
+        *(z3.substitute(rel_square, (x, z3.RealVal(cx)), (y, z3.RealVal(cy)),
+                        (k, ca * cx + cb * cy + cc))
+          for cx, cy in ((0, 0), (1, 0), (0, 1), (1, 1)))
+    )
+    assert verdict(single_aff) == "unsat", "4-corner cell must admit no single affine selector"
 
     print("Case 2 (2D shrinking fibre, uniform family, 1D triangle, 1D moving cone, l.h.c.): ok.",
           flush=True)
@@ -668,8 +759,8 @@ def test_controls():
         verify_pieces(
             x, [u, v], rel_2d_open,
             [
-                (z3.And(0 <= x, x < z3.Q(1, 2)), [x / 2, x]),
-                (z3.And(z3.Q(1, 2) <= x, x <= 1), [z3.Q(1, 4), z3.Q(1, 2)]),
+                (z3.And(0 <= x, x <= z3.Q(1, 2)), [x / 2, x]),
+                (z3.And(z3.Q(1, 2) < x, x <= 1), [z3.Q(1, 4), z3.Q(1, 2)]),
             ],
             label="weakened strict face control",
         )
@@ -691,6 +782,49 @@ def test_controls():
     except AssertionError:
         overlap_caught = True
     assert overlap_caught, "overlapping closed endpoints must fail verify_pieces"
+
+    # 4f2. Negative controls on verify_pieces class enforcement:
+    # (i) Domain mentioning an undeclared result variable r must be rejected.
+    non_input_caught = False
+    try:
+        verify_pieces(
+            x, k, z3.And(0 < x, x < 1, 0 < k, k < 1),
+            [
+                (z3.And(0 < x, x < 1, r <= 0), z3.Q(1, 4)),
+                (z3.And(0 < x, x < 1, 0 < r), z3.Q(3, 4)),
+            ],
+            label="non-input domain variable control",
+        )
+    except AssertionError:
+        non_input_caught = True
+    assert non_input_caught, "domain mentioning non-input variable must fail verify_pieces"
+
+    # (ii) Nonlinear selector x * x on (0, 1) must be rejected.
+    nonlinear_caught = False
+    try:
+        verify_pieces(
+            x, k, z3.And(0 < x, x < 1, 0 < k, k < 1),
+            [(z3.And(0 < x, x < 1), x * x)],
+            label="nonlinear selector control",
+        )
+    except AssertionError:
+        nonlinear_caught = True
+    assert nonlinear_caught, "nonlinear selector x*x must fail verify_pieces"
+
+    # 4f3. Negative control: input variable named like an internal key prefix (`__k_0_0`)
+    # must never be captured by generated quantifier variables.
+    x_collide = z3.Real("__k_0_0")
+    ok_collide, ce_collide = check_uniform_bound(
+        x_collide, r, 1, 0,
+        lambda xs: xs[0] == 1,
+        lambda xs, rs: rs[0] == 0,
+        lambda xs, ks: ks[0] == 0,
+        lambda xs, ks, rs, ws: xs[0] == 1,
+        t=1,
+    )
+    assert not ok_collide and ce_collide[x_collide] == 1, (
+        f"input __k_0_0 must not be captured by key quantifier, got ok={ok_collide}, ce={ce_collide}"
+    )
 
     # 4g. Negative control: forcing integer keys on odd-width open band 4 < 2k < 6 fails,
     # while rational selection succeeds at k = 5/2.

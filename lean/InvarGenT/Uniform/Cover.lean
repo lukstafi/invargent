@@ -333,4 +333,34 @@ theorem odd_width_no_int_midpoint (A : Axis) :
     exact ⟨ks, hks, (selectOpenBox_sound A.Q (fun _ => A.Q.cast 0) 1 [[]] W hks).2⟩
   · rintro ⟨k, h1, h2⟩; omega
 
+/-- Piecewise necessity on a single convex cell and one rational open box:
+    on `[0, 1]²`, the convex cell `max(0, x + y - 1) ≤ k ≤ min(x, y)` inside `(-1, 2)`
+    forces `k(0,0) = k(1,0) = k(0,1) = 0` and `k(1,1) = 1`, which no single affine
+    function `f(x, y) = a*x + b*y + c` satisfies because `f(0,0) + f(1,1) = f(1,0) + f(0,1)`. -/
+theorem single_affine_insufficient (A : Axis) (f : A.V → A.V → A.V)
+    (haff : A.add (f (A.cast 0) (A.cast 0)) (f (A.cast 1) (A.cast 1)) =
+      A.add (f (A.cast 1) (A.cast 0)) (f (A.cast 0) (A.cast 1)))
+    (hcell : ∀ x y : A.V, A.le (A.cast 0) x → A.le x (A.cast 1) →
+      A.le (A.cast 0) y → A.le y (A.cast 1) →
+      A.le (A.cast 0) (f x y) ∧
+      A.le (A.add (A.add x y) (A.cast (-1))) (f x y) ∧
+      A.le (f x y) x ∧ A.le (f x y) y) : False := by
+  have h01 : A.le (A.cast 0) (A.cast 1) := (A.cast_le 0 1).mpr (by decide)
+  have c00 := hcell (A.cast 0) (A.cast 0) (A.refl _) h01 (A.refl _) h01
+  have c10 := hcell (A.cast 1) (A.cast 0) h01 (A.refl _) (A.refl _) h01
+  have c01 := hcell (A.cast 0) (A.cast 1) (A.refl _) h01 h01 (A.refl _)
+  have c11 := hcell (A.cast 1) (A.cast 1) h01 (A.refl _) h01 (A.refl _)
+  have e00 : f (A.cast 0) (A.cast 0) = A.cast 0 := A.antisymm c00.2.2.1 c00.1
+  have e10 : f (A.cast 1) (A.cast 0) = A.cast 0 := A.antisymm c10.2.2.2 c10.1
+  have e01 : f (A.cast 0) (A.cast 1) = A.cast 0 := A.antisymm c01.2.2.1 c01.1
+  have h11lo : A.le (A.cast 1) (f (A.cast 1) (A.cast 1)) := by
+    have h := c11.2.1
+    rw [A.cast_add, A.cast_add] at h
+    exact h
+  have e11 : f (A.cast 1) (A.cast 1) = A.cast 1 := A.antisymm c11.2.2.1 h11lo
+  rw [e00, e10, e01, e11, A.cast_add, A.cast_add] at haff
+  change A.cast 1 = A.cast 0 at haff
+  have hle : (1 : Int) ≤ 0 := (A.cast_le 1 0).mp (by rw [haff]; exact A.refl _)
+  omega
+
 end InvarGenT.Uniform

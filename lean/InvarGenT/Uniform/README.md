@@ -89,7 +89,8 @@ Every step in Review 41's fixed-input and uniform-certificate arguments separate
    [strict_face_necessary](Cover.lean#L238) proves over any Archimedean `Axis` (including `A.Q` by `Axis.arch_subsort`) that no weak-only closed cell equals $(0, 1]$, the open-box projection of the 1D shrinking triangle $0 \le k \le x \le 1$ on $W = (0, 1)$.
    Selection domains must allow strict inequalities and are in general neither open nor closed.
 2. **Multiple pieces are necessary even on one convex cell and one box.**
-   On the 1D moving cone $A_x = [x, 2x]$ ($0 \le x \le 1$) and $W = (1/2, 3/2)$, no constant key lies in $A_x$ across $[0, 1]$, and the midpoint switches active bounds across $(1/4, 1/2)$, $[1/2, 3/4)$, and $[3/4, 1]$.
+   On the unit square $[0, 1]^2$, the single convex cell $\max(0, x + y - 1) \le k \le \min(x, y)$ intersected with $W = (-1, 2)$ has projection $[0, 1]^2$ and forces $k(0,0) = k(1,0) = k(0,1) = 0$ and $k(1,1) = 1$.
+   [single_affine_insufficient](Cover.lean#L340) proves that no single affine function $f(x, y) = ax + by + c$ satisfies these four corners, whereas two disjoint rational-affine pieces ($x + y \le 1 \mapsto 0$ and $1 < x + y \mapsto x + y - 1$) cover $[0, 1]^2$.
    A uniform bound $t$ bounds simultaneous keys per input, not the number of affine pieces describing those keys.
 3. **Rational (or real) key coordinates are required.**
    [odd_width_no_int_midpoint](Cover.lean#L306) exhibits `selectOpenBox` returning a rational key in $(2, 3)$ (midpoint $5/2$) where no integer satisfies $4 < 2k < 6$.
@@ -107,13 +108,14 @@ Every step in Review 41's fixed-input and uniform-certificate arguments separate
 ### Shrinking fibres (finite subcover applies)
 
 - **2D shrinking fibre and uniform shrinking family**: let $X = [0, 1]$ and $A_x = \{(u, v) : 0 \le u \le x,\ v = 2u\}$.
-  On $W = (-1, 2) \times (0, 1)$, $H_W = (0, 1]$ splits into two disjoint half-open pieces: $(0, 1/2) \mapsto (x/2, x)$ and $[1/2, 1] \mapsto (1/4, 1/2)$, excluding $x = 0$.
+  On $W = (-1, 2) \times (0, 1)$, $H_W = (0, 1]$ splits into two disjoint half-open pieces matching `Select.lean`'s upper-bound tie-break: $(0, 1/2] \mapsto (x/2, x)$ and $(1/2, 1] \mapsto (1/4, 1/2)$, excluding $x = 0$.
   Widening the second interval to $(-1, 1)$ restores the weak singleton $(0, 0)$ at $x = 0$ with $H_W = [0, 1]$.
   Although $A_x$ collapses to a single point at $x = 0$, $A$ is a single convex polyhedron with input projection $X = [0, 1]$, so $H_W$ is relatively open in $X$ for every open box $W$ (verified symbolically in Z3 for arbitrary $a_1 < b_1, a_2 < b_2$).
   Every open neighborhood $V_{U,W} = U \cap \pi_X^{-1}(H_W)$ is therefore open in $X \times \mathbb{R}$, and compactness of the joint guard $G = \{(x, r) : 0 \le r \le x \le 1\}$ extracts a finite subcover.
   With refutation $|r - u| < 1/2$, $\mathrm{Bad}_1(x) \iff (x = 1)$ and $\mathrm{Bad}_2 = \varnothing$ ($u = x/4, 3x/4$).
 - **1D radius-$1/4$ shrinking triangle**: with $A_x = [0, x]$, $G = \{0 \le r \le x \le 1\}$, and $|r - k| < 1/4$, $\mathrm{Bad}_1(x) \iff 1/2 \le x \le 1$, $\mathrm{Bad}_2(x) \iff (x = 1)$, and $\mathrm{Bad}_3 = \varnothing$.
-- **1D moving cone**: $A_x = [x, 2x]$ on $W = (1/2, 3/2)$ yields $H_W = (1/4, 1]$ with three disjoint half-open pieces $(1/4, 1/2) \mapsto x + 1/4$, $[1/2, 3/4) \mapsto \frac{3}{2}x$, and $[3/4, 1] \mapsto \frac{x}{2} + \frac{3}{4}$, and passes the symbolic relative-openness check in Z3.
+- **1D moving cone**: $A_x = [x, 2x]$ on $W = (1/2, 3/2)$ admits no constant key across $[0, 1]$ (though a single tilted affine map $(2x + 1)/3$ exists on $(1/4, 1]$).
+  It illustrates how `Select.lean`'s midpoint algorithm partitions $H_W = (1/4, 1]$ according to `firstMaxGuard` ($x$ before $1/2$) and `firstMinGuard` ($2x$ before $3/2$): $(1/4, 1/2) \mapsto x + 1/4$, $[1/2, 3/4] \mapsto \frac{3}{2}x$, and $(3/4, 1] \mapsto \frac{x}{2} + \frac{3}{4}$, while passing the symbolic relative-openness check in Z3.
 
 ### Reciprocal-input jump (finite subcover fails)
 
@@ -149,11 +151,11 @@ Run the standalone check and its `replay-all.py` integration with the JCA Python
 ```
 
 [thesis-review-41-uniform.py](../../../jca/agent-collab/thesis-review-41-uniform.py) checks:
-- `verify_pieces` (exact projection equivalence, per-piece admission and strict box membership, and pairwise disjointness on half-open domains) on strict/weak endpoints, tied bounds, one-sided/unbounded cases, the 2D shrinking fibre, the 1D moving cone, and the jump extra-key box;
+- `verify_pieces` (input-only variable check, rational-affine AST check, exact projection equivalence, per-piece admission and strict box membership, and pairwise disjointness on half-open domains matching `Select.lean`'s tie-break) on strict/weak endpoints, tied bounds, one-sided/unbounded cases, the 2D shrinking fibre, the 1D moving cone, the 4-corner single-affine obstruction, and the jump extra-key box;
 - symbolic relative openness of $H_W$ in $X$ (passing on the 2D shrinking fibre, the 1D moving cone, and the isolated-zero jump $\{0\} \cup [1/3, 1]$; failing at $x_0 = 0$ on the unrestricted jump with $W = (2, 4)$);
 - exact symbolic $\mathrm{Bad}_t(x)$ equivalence (via symmetric-difference `unsat`) on the uniform shrinking family, 1D radius-$1/4$ triangle, unrestricted jump ($t = 1, 2, 3$, plus fixed-input $x = 1/(2t)$ mark-obstruction and $(t+1)$-midpoint checks at $t = 4, 5, 6$), isolated-zero jump, $[1/n, 1]$ thresholds, and finite observations $r \in \{0, 1\}$;
 - positive multi-key private-witness projection (`witness_dim = 1` on the 1D shrinking triangle);
-- negative controls: witness sharing on $P(k, w) \equiv (w = k)$, omitting the live-guard premise $(\exists r.\, G(x, r))$, allowing result-dependent keys at $x = 1/2$, weakening strict face $x > 0$ to $x \ge 0$, overlapping closed endpoints at $x = 1/2$, forcing integer keys on $4 < 2k < 6$, rejecting $t \le 0$, and the base-vs-direct check at $x = 1/4$ where `thesis-review-41.py`'s `finite_cover` returns `4` keys while the direct check proves `3` suffice and `2` fail.
+- negative controls: witness sharing on $P(k, w) \equiv (w = k)$, omitting the live-guard premise $(\exists r.\, G(x, r))$, allowing result-dependent keys at $x = 1/2$, weakening strict face $x > 0$ to $x \ge 0$, overlapping closed endpoints at $x = 1/2$, non-input domain variables and nonlinear selectors (`x*x`) rejected by `verify_pieces`, input name collision (`__k_0_0`) prevented by `z3.FreshReal`, forcing integer keys on $4 < 2k < 6$, rejecting $t \le 0$, and the base-vs-direct check at $x = 1/4$ where `thesis-review-41.py`'s `finite_cover` returns `4` keys while the direct check proves `3` suffice and `2` fail.
 
 ## Second-reader checklist
 
@@ -164,4 +166,4 @@ When auditing this argument against its hypotheses, verify six items:
 3. **Transfer scope:** confirm fixed rational inputs use `Formula.rational_iff` ([fixedInput_transfer](Cover.lean#L90), [openBox_rational_key](Cover.lean#L106)) while closed sentences use `Formula.valid_iff` ([closed_valid_transfer](Cover.lean#L96)), and that irrational observations $r$ never appear as coefficients in rational-linear elimination.
 4. **Topological boundary:** confirm the exact instantiation of `CompactGuards.finite_fixed` ([thesis-review-41.lean](../../../jca/agent-collab/thesis-review-41.lean#L14-L22)) with rational open-box pairs $(U, W)$ and closed packages $V_{U,W}^\complement$, and that Heine–Borel, rational-box basis shrinking, and polyhedral lower hemicontinuity are explicitly separated from what `lean/Audit.lean` certifies.
 5. **Quantifier order in $\mathrm{Bad}_t(x)$:** confirm private witnesses $w$ are eliminated separately per key $k_j$, keys depend only on $x$ (not $r$), and empty-guard inputs are guarded by $\exists r.\, G(x, r)$.
-6. **Restriction controls:** confirm [strict_face_necessary](Cover.lean#L238), [odd_width_no_int_midpoint](Cover.lean#L306), and all negative controls in [thesis-review-41-uniform.py](../../../jca/agent-collab/thesis-review-41-uniform.py) reject the broken variants for the stated reasons.
+6. **Restriction controls:** confirm [strict_face_necessary](Cover.lean#L238), [odd_width_no_int_midpoint](Cover.lean#L306), [single_affine_insufficient](Cover.lean#L340), and all negative controls in [thesis-review-41-uniform.py](../../../jca/agent-collab/thesis-review-41-uniform.py) reject the broken variants for the stated reasons.
