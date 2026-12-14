@@ -88,17 +88,19 @@ end) = struct
   }
 
   (* Lightweight evaluation graph built alongside constraint generation when
-     holes are present (#470, #543).
+     holes are present (#470, #543, #675).
      - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
-       tail-position unconditional first guards, lexical (non-caller-dependent)
-       closures (including captured known scalars), per-arm replay into
-       non-shadowed match arm bodies and refutable [let] bodies for lexical holes
-       inside those bodies (one arm at a time, keyed by structural branch path),
-       and direct calls to constrained functions with first-order arguments.
-       An unshadowed built-in [Integer] or [Bool] parameter can receive an
-       [Ov_unknown] or [Ov_hole] argument. Collection also accepts the
-       target hole itself when it has a single target. Uninvoked closures
-       contribute nothing.
+       saturated unshadowed sequencing ([e1; e2], which lowers to [Oe_seq] in
+       [Infer] without pushing [Oe_arg_scope] because [builtin_progseq] carries
+       no precondition), tail-position unconditional first guards, lexical
+       (non-caller-dependent) closures (including captured known scalars),
+       per-arm replay into non-shadowed match arm bodies and refutable [let]
+       bodies for lexical holes inside those bodies (one arm at a time, keyed by
+       structural branch path), and direct calls to constrained functions with
+       first-order arguments. An unshadowed built-in [Integer] or [Bool]
+       parameter can receive an [Ov_unknown] or [Ov_hole] argument. Collection
+       also accepts the target hole itself when it has a single target.
+       Uninvoked closures contribute nothing.
      - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
        as a function, passing callbacks or closures to opaque callees or
        constructors, applying an unconstrained local [let rec] or one whose
@@ -111,7 +113,9 @@ end) = struct
        during collection, bare constrained functions ([Ov_cns_ref]) invoked
        outside the attachment that emitted their constraints, holes reached
        through invoked local closures inside [App] or non-tuple [Cons] arguments
-       ([Oe_arg_scope]), and step-budget exhaustion.
+       ([Oe_arg_scope], including shadowed or partially applied
+       [builtin_progseq]; recovering arbitrary calls would need a value domain),
+       and step-budget exhaustion.
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner

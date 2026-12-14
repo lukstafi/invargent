@@ -3518,6 +3518,66 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
           "f_uninvoked_letrec", 15, None, [];
           "f_tuple_local", 17, Some "Integer n", ["0 ≤ n"];
         ]);
+  "#675: unshadowed sequencing lowers to Oe_seq without dropping closure refusals" >:: (fun () ->
+      let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let positive_unit : ∀n[0 ≤ n]. Integer n → () = "fun _ -> ()"
+datatype W : int
+datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
+let f_seq_direct_arg = fun u -> positive ((); ?)
+let f_seq_overapp_direct = fun u -> ((); positive) ?
+let f_seq_discard_hole = fun u -> ?; 1
+let f_seq_local_closure = fun u -> let g = fun () -> ? in g (); ()
+let f_seq_letrec_nested = fun u -> (); let rec g = fun () -> ? in g (); 0
+let f_seq_inside_pos = fun u -> let g = fun x -> ? in positive ((); g 0)
+let f_seq_discard_inside_pos = fun u -> let g = fun x -> ? in positive (g 0; 1)
+let f_seq_inside_wrap = fun u -> let g = fun x -> ? in Wrap ((); g 0)
+let f_seq_overapp_closure = fun u -> let g = fun x -> ? in ((); positive) (g 0)
+let f_seq_caller_k = fun k -> let g = fun () -> ? in k (g ()); ()
+let f_seq_call_pos_cb = fun u -> let call_pos = fun k -> positive_unit (k 0); () in call_pos (fun x -> ?)
+let f_seq_cached_then_pos = fun u -> let rec g = fun x -> ? in g 0; positive (g 0)
+let f_seq_shadowed = fun u -> let builtin_progseq = fun _ y -> positive y in let g = fun x -> ? in (); g 0
+let f_seq_partial = fun u -> let seq_u = builtin_progseq () in let g = fun x -> ? in seq_u (g 0)
+let f_seq_opaque_cb = fun k -> let g = fun () -> ? in g (); k g
+let f_seq_branch_cb = fun b -> let call_br = fun k -> (match b with True -> () | False -> ()); k () in call_br (fun () -> ?)
+let f_seq_abort_in_pos = fun u -> positive ((runtime_failure "boom"); ?)
+|hole} in
+      let rs, _ = run_hole_obs_test src in
+      assert_equal ~printer:string_of_int 17 (List.length rs);
+      List.iter (fun (label, idx, expected_goal, expected_reqs) ->
+          let r = List.nth rs idx in
+          assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
+          Option.iter (fun g ->
+              assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
+            expected_goal;
+          assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
+            (Holes.atoms_str r.Holes.requires))
+        [
+          "f_seq_direct_arg", 0, Some "Integer n", ["0 ≤ n"];
+          "f_seq_overapp_direct", 1, Some "Integer n", ["0 ≤ n"];
+          "f_seq_discard_hole", 2, Some "()", [];
+          "f_seq_local_closure", 3, Some "()", [];
+          "f_seq_letrec_nested", 4, None, [];
+        ];
+      List.iter (fun (label, idx) ->
+          assert_hole_unavail label "invoked local closure" (List.nth rs idx))
+        [
+          "f_seq_inside_pos", 5;
+          "f_seq_discard_inside_pos", 6;
+          "f_seq_inside_wrap", 7;
+          "f_seq_overapp_closure", 8;
+          "f_seq_caller_k", 9;
+          "f_seq_call_pos_cb", 10;
+          "f_seq_cached_then_pos", 11;
+          "f_seq_shadowed", 12;
+          "f_seq_partial", 13;
+        ];
+      List.iter (fun (label, idx) ->
+          assert_hole_unavail label "unresolved branch" (List.nth rs idx))
+        [
+          "f_seq_opaque_cb", 14;
+          "f_seq_branch_cb", 15;
+          "f_seq_abort_in_pos", 16;
+        ]);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :
    ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
@@ -6663,6 +6723,77 @@ let f : ∀a, k. Box (a, k) → Integer 0 = fun b ->
         ~else_sub:"else branch: does not check under negation"
         ~reason_sub:"edit withheld: else branch does not check under the negation"
         bad_else_create);
+  "#675 guard: sequenced local closures recover checked edits while caller-dependent calls stay Unavailable" >:: (fun () ->
+      let hdr =
+        "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n" in
+      (* 1. Annotated local let rec sequenced with ';': single and nested frames. *)
+      let letrec_seq = hdr ^ {hole|let f : ∀n. Integer n → Integer 0 = fun x ->
+  let rec g : ∀k. Integer k → () = fun k ->
+    if ? then need_pos k else () in
+  g x; 0
+|hole} in
+      let letrec_spliced = apply_guard letrec_seq in
+      assert_bool letrec_spliced (contains letrec_spliced "if 1 <= k then");
+      let _, letrec_annot = infer_source (letrec_spliced ^ "\nlet run_pos = f 2\nlet run_zero = f 0\n") in
+      check_and_run letrec_annot;
+      let letrec_nested = hdr ^ {hole|let f : ∀n. Integer n → Integer 0 = fun x ->
+  ();
+  let rec g : ∀k. Integer k → () = fun k ->
+    if ? then need_pos k else () in
+  g x; 0
+|hole} in
+      let nested_spliced = apply_guard letrec_nested in
+      assert_bool nested_spliced (contains nested_spliced "if 1 <= k then");
+      let _, nested_annot = infer_source nested_spliced in
+      check_and_run nested_annot;
+      (* 2. Non-recursive local closure in e1 and in e2-tail after ';'. *)
+      let nonrec_seq = hdr ^ {hole|let f : ∀n. Integer n → Integer 0 = fun x ->
+  let g = fun () -> if ? then need_pos x else () in
+  g (); 0
+|hole} in
+      let nonrec_spliced = apply_guard nonrec_seq in
+      assert_bool nonrec_spliced (contains nonrec_spliced "if 1 <= x then");
+      let _, nonrec_annot = infer_source nonrec_spliced in
+      check_and_run nonrec_annot;
+      let tail_seq = hdr ^ {hole|let f : ∀n. Integer n → () = fun x ->
+  ();
+  let g = fun () -> if ? then need_pos x else () in
+  g ()
+|hole} in
+      let tail_spliced = apply_guard tail_seq in
+      assert_bool tail_spliced (contains tail_spliced "if 1 <= x then");
+      let _, tail_annot = infer_source tail_spliced in
+      check_and_run tail_annot;
+      (* 3. Both liquid_fft shapes (direct and nested continuation) recover Goal. *)
+      let fft_shapes = {hole|let direct n =
+  let rec loop n2 n4 =
+    if ? then () else () in
+  loop n n; ()
+let nested n =
+  ();
+  let rec loop2 is id =
+    if ? then () else () in
+  loop2 1 4; ()
+|hole} in
+      let rs, _ = run_hole_obs_test fft_shapes in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      List.iteri (fun i r ->
+          assert_equal ~msg:(Printf.sprintf "fft_shape %d status" i) Holes.Goal r.Holes.status;
+          assert_bool (Printf.sprintf "fft_shape %d guard" i) (r.Holes.guard <> None))
+        rs;
+      (* 4. Caller-dependent and shadowed-progseq guard sites remain Unavailable. *)
+      let refusals = hdr ^ {hole|let caller_dep : ∀n, a. Integer n → (() → a) → a = fun x k ->
+  let g = fun () -> if ? then need_pos x else () in
+  k (g ())
+let shadowed : ∀n. Integer n → () = fun x ->
+  let builtin_progseq = fun _ v -> v in
+  let g = fun () -> if ? then need_pos x else () in
+  g (); ()
+|hole} in
+      let ref_rs, _ = run_hole_obs_test refusals in
+      assert_equal ~printer:string_of_int 2 (List.length ref_rs);
+      assert_hole_unavail "caller_dep guard" "invoked local closure" (List.nth ref_rs 0);
+      assert_hole_unavail "shadowed builtin_progseq guard" "invoked local closure" (List.nth ref_rs 1));
 ]
 
 (** {2 The -allow_dead_code hint (#389)}

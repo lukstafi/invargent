@@ -1122,6 +1122,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | Lam (_, [One _, [], Hole (Cases _, _)], _)
     | ExLam (_, [One _, [], Hole (Cases _, _)], _) -> true
     | _ -> false in
+  let builtin_progseq_scheme = List.assoc builtin_progseq builtin_gamma in
+  let is_unshadowed_progseq gamma fn =
+    fn = builtin_progseq
+    && (try List.assoc builtin_progseq gamma == builtin_progseq_scheme
+        with Not_found -> false) in
   let next_oe_id = ref 0 in
   let next_hole_id = ref 0 in
   let oe_empty = { oe_id = 0; oe_fvs = []; oe_lo = max_int; oe_hi = 0; oe_kind = Oe_cns [] } in
@@ -1484,6 +1489,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | App (e1, e2, loc) ->
       let a = fresh_typ_var () in
       let ta = TVar a in
+      let is_progseq = match e1 with
+        | App (Var (f, _), _, _) -> is_unshadowed_progseq gamma f
+        | _ -> false in
       (*[* Format.printf "constr_gen_expr: App=@\n%a@\n%!"
         pr_uexpr e; *]*)
       let ((cn1, e1), oe1), ((cn2, e2), oe2) =
@@ -1507,19 +1515,26 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let fn = aux_in scope ?operator ~call ~in_app_spine:e1_in_spine
               gamma (Fun (ta, t)) e1 in
           fn, aux gamma ta e2 in
-      let oe = mk_oe (Oe_app (oe1, oe2)) in
       let oe =
-        if holes <> None && not in_app_spine then
-          let direct, per_arm, crossed = split_arg_list (spine_args [] oe) in
-          let known_ids = known_target_ids direct per_arm crossed in
-          let rec wrap_spine_args e =
-            match e.oe_kind with
-            | Oe_app (f, a) ->
-              { e with oe_kind = Oe_app (wrap_spine_args f, wrap_arg_scope known_ids a) }
-            | _ -> e in
-          let oe = wrap_spine_args oe in
-          wrap_attach_parts direct per_arm crossed oe
-        else oe in
+        match is_progseq, oe1.oe_kind with
+        | true, Oe_app (head, a1) ->
+          (* Unshadowed [e1; e2] carries no precondition; lowering it to
+             [Oe_seq] avoids pushing an [Oe_arg_scope] frame while keeping the
+             head's type-link constraint for any enclosing attachment. *)
+          mk_oe (Oe_seq ([head; a1], Some oe2))
+        | _ ->
+          let oe = mk_oe (Oe_app (oe1, oe2)) in
+          if holes <> None && not in_app_spine then
+            let direct, per_arm, crossed = split_arg_list (spine_args [] oe) in
+            let known_ids = known_target_ids direct per_arm crossed in
+            let rec wrap_spine_args e =
+              match e.oe_kind with
+              | Oe_app (f, a) ->
+                { e with oe_kind = Oe_app (wrap_spine_args f, wrap_arg_scope known_ids a) }
+              | _ -> e in
+            let oe = wrap_spine_args oe in
+            wrap_attach_parts direct per_arm crossed oe
+          else oe in
       let notex =
         (* Let a split request on an existential scrutinee reach [hole_reports]
            so it can explain that the package must be opened with [let] first;
