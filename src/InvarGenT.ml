@@ -308,6 +308,19 @@ let process_file ?(do_sig=false) ?(do_ml=false)
 let set_pow_scaling v =
   SearchConfig.complexity_scale := `Pow v
 
+let format_help_float x =
+  let ensure_decimal s =
+    if String.contains s '.' || String.contains s 'e' || String.contains s 'E'
+    then s else s ^ ".0" in
+  let rec try_prec = function
+    | [] -> ensure_decimal (Printf.sprintf "%.17g" x)
+    | prec :: rest ->
+      let s = Printf.sprintf "%.*g" prec x in
+      if float_of_string_opt s = Some x then ensure_decimal s
+      else try_prec rest in
+  if Float.is_finite x then try_prec [15; 16; 17]
+  else string_of_float x
+
 let set_lin_thres_scaling v =
   SearchConfig.complexity_scale := `LinThres (2.0, v)
 
@@ -356,53 +369,89 @@ let cli_options ?on_item_event ?on_normalized () =
     " Forbid programs with dead code (can discard some good programs with \
      `min` or `max` in invariants)";
     "-term_abduction_timeout", Arg.Set_int SearchConfig.term_abd_timeout,
-    "<steps> Limit on term simple abduction steps (default 700)";
+    (Printf.sprintf
+       "<steps> Limit on term simple abduction steps (default %d)"
+       !SearchConfig.term_abd_timeout);
     "-term_abduction_fail", Arg.Set_int SearchConfig.term_abd_fail,
-    "<steps> Limit on backtracking steps in term joint abduction (default 10)";
+    (Printf.sprintf
+       "<steps> Limit on backtracking steps in term joint abduction (default %d)"
+       !SearchConfig.term_abd_fail);
     "-no_alien_prem", Arg.Set SearchConfig.no_alien_prem,
     " Do not include alien (e.g. numerical) premise info in term abduction";
     "-convergence_step", Arg.Int set_convergence_step,
-    "<iteration> Fix the widening schedule. By default the search can jump to \
-     iteration 8 when the same answers leave a caller demand open. \
-     Skipped rounds count toward the budget. \
-     A restart past the threshold gives strengthening a longer window";
+    (Printf.sprintf
+       "<iteration> Fix the widening schedule. By default the search can jump to \
+        iteration %d when the same answers leave a caller demand open. \
+        Skipped rounds count toward the budget. \
+        A restart past the threshold gives strengthening a longer window"
+       SearchConfig.disj_step.(Array.length SearchConfig.disj_step - 1));
     "-early_postcond_abd", Arg.Set SearchConfig.early_postcond_abd,
     " Include postconditions from recursive calls in abduction from the start";
     "-num_abduction_rotations", Arg.Set_int SearchConfig.num_abd_rotations,
-    "<N> Numerical abduction: enumerate coefficients from +/- 1/N to +/- N before fitting branch samples (default 3)";
+    (Printf.sprintf
+       "<N> Numerical abduction: enumerate coefficients from +/- 1/N to +/- N before fitting branch samples (default %d)"
+       !SearchConfig.num_abd_rotations);
     "-num_prune_at", Arg.Set_int SearchConfig.num_abd_prune_at,
-    "<N> Keep less than N elements in abduction sums (default 6)";
+    (Printf.sprintf
+       "<N> Keep less than N elements in abduction sums (default %d)"
+       !SearchConfig.num_abd_prune_at);
     "-num_abduction_timeout", Arg.Set_int GuardBudget.abd_timeout_count,
-    "<steps> Limit on numerical simple abduction steps (default 1000)";
+    (Printf.sprintf
+       "<steps> Limit on numerical simple abduction steps (default %d)"
+       !GuardBudget.abd_timeout_count);
   ] @ [
     nonnegative_int "-num_abduction_candidates" SearchConfig.num_abd_candidates_count
     "Expected a nonnegative candidate limit"
-    "<count> Limit on candidate work in a first numerical simple abduction search (default 100000)";
+    (Printf.sprintf
+       "<count> Limit on candidate work in a first numerical simple abduction search (default %d)"
+       !SearchConfig.num_abd_candidates_count);
     nonnegative_int "-guard_abduction_work" GuardBudget.guard_abduction_work
     "Expected a nonnegative work limit"
-    "<count> Limit on cumulative candidate and projection work in a guarded search (default 8000000)";
+    (Printf.sprintf
+       "<count> Limit on cumulative candidate and projection work in a guarded search (default %d)"
+       !GuardBudget.guard_abduction_work);
     nonnegative_int "-num_search_rows" GuardBudget.search_max_rows
     "Expected a nonnegative row limit"
-    "<rows> Limit on rows per abduction projection, extremum split, disjunction arm projection or cyclic replay implication (default 8192)";
+    (Printf.sprintf
+       "<rows> Limit on rows per abduction projection, extremum split, disjunction arm projection or cyclic replay implication (default %d)"
+       !GuardBudget.search_max_rows);
   ] @ List.map with_integer_ref [
     "-num_abduction_fail", Arg.Set_int SearchConfig.num_abd_fail_timeout_count,
-    "<steps> Limit on backtracking steps in numerical joint abduction (default 20)";
-    "-affine_penalty", Arg.Set_int SearchConfig.affine_penalty,
-    "<penalty> How much to penalize an abduction candidate inequality for \
-     containing a constant term (default 3)";
-    "-reward_constrn", Arg.Set_int SearchConfig.reward_constrn,
-    "<reward> How much to reward introducing a constraint on a so-far \
-     unconstrained variable, or penalize if negative (default 2)";
-    "-complexity_penalty", Arg.Set_float SearchConfig.complexity_penalty,
     (Printf.sprintf
+       "<steps> Limit on backtracking steps in numerical joint abduction (default %d)"
+       !SearchConfig.num_abd_fail_timeout_count);
+    "-affine_penalty", Arg.Set_int SearchConfig.affine_penalty,
+    (Printf.sprintf
+       "<penalty> How much to penalize an abduction candidate inequality for \
+        containing a constant term (default %d)"
+       !SearchConfig.affine_penalty);
+    "-reward_constrn", Arg.Set_int SearchConfig.reward_constrn,
+    (Printf.sprintf
+       "<reward> How much to reward introducing a constraint on a so-far \
+        unconstrained variable, or penalize if negative (default %d)"
+       !SearchConfig.reward_constrn);
+    "-complexity_penalty", Arg.Set_float SearchConfig.complexity_penalty,
+    (let scaling_desc =
+       match !SearchConfig.complexity_scale with
+       | `LinThres _ -> "the linear (default) or power scaling"
+       | `Pow _ -> "the linear or power (default) scaling" in
+     Printf.sprintf
        "<coefficient> How much to penalize for complexity; the coefficient of either \
-        the linear (default) or power scaling (default %g)"
-       !SearchConfig.complexity_penalty);
+        %s (default %s)"
+       scaling_desc (format_help_float !SearchConfig.complexity_penalty));
     "-abd_lin_thres_scaling", Arg.Float set_lin_thres_scaling,
-    "<height> Scale the complexity cost of coefficients linearly with a jump of \
-     the given height after coefficient 1 (default 2.0)";
+    (let base =
+       "<height> Scale the complexity cost of coefficients linearly with a jump of \
+        the given height after coefficient 1" in
+     match !SearchConfig.complexity_scale with
+     | `LinThres (_, h) -> Printf.sprintf "%s (default %s)" base (format_help_float h)
+     | `Pow _ -> base);
     "-abd_pow_scaling", Arg.Float set_pow_scaling,
-    "<power> Scale the complexity cost of coefficients according to the given power";
+    (let base =
+       "<power> Scale the complexity cost of coefficients according to the given power" in
+     match !SearchConfig.complexity_scale with
+     | `LinThres _ -> base
+     | `Pow p -> Printf.sprintf "%s (default %s)" base (format_help_float p));
     "-prefer_bound_to_local", Arg.Set SearchConfig.prefer_bound_to_local,
     " Prefer a bound coming from outer scope, to inequality between \
      two local parameters";
@@ -416,20 +465,28 @@ let cli_options ?on_item_event ?on_normalized () =
     " Do not treat definitions with positive assertions (assert num, \
      assert type) specially";
     "-concl_abd_penalty", Arg.Set_int SearchConfig.concl_abd_penalty,
-    "<penalty> Penalize abductive guess when the supporting argument comes from \
-     the partial answer, instead of from the current premise (default 4)";
+    (Printf.sprintf
+       "<penalty> Penalize abductive guess when the supporting argument comes from \
+        the partial answer, instead of from the current premise (default %d)"
+       !SearchConfig.concl_abd_penalty);
     "-more_general_num", Arg.Set SearchConfig.num_more_general,
     " Filter out less general numerical abduction candidate atoms";
     "-no_num_abduction", Arg.Set SearchConfig.no_num_abduction,
     " Turn off numerical abduction; will not ensure correctness";
     "-postcond_rotations", Arg.Set_int SearchConfig.disjelim_rotations,
-    "<N> In postconditions, check coefficients from 1/N to N (default 3)";
+    (Printf.sprintf
+       "<N> In postconditions, check coefficients from 1/N to N (default %d)"
+       !SearchConfig.disjelim_rotations);
     "-postcond_opti_limit", Arg.Set_int SearchConfig.max_opti_postcond,
-    "<count> Limit the number of atoms x = min(a, b), x = max(a, b) \
-     in (intermediate and final) postconditions (default 5)";
+    (Printf.sprintf
+       "<count> Limit the number of atoms x = min(a, b), x = max(a, b) \
+        in (intermediate and final) postconditions (default %d)"
+       !SearchConfig.max_opti_postcond);
     "-postcond_subopti_limit", Arg.Set_int SearchConfig.max_subopti_postcond,
-    "<count> Limit the number of atoms min(a, b) <= x, x <= max(a, b) \
-     in (intermediate and final) postconditions (default 5)";
+    (Printf.sprintf
+       "<count> Limit the number of atoms min(a, b) <= x, x <= max(a, b) \
+        in (intermediate and final) postconditions (default %d)"
+       !SearchConfig.max_subopti_postcond);
     "-iterations_timeout", Arg.Set_int SearchConfig.iterations_timeout,
     (Printf.sprintf
        "<rounds> Initial search budget including retries (default %d). A new low in \
@@ -470,13 +527,17 @@ let cli_options ?on_item_event ?on_normalized () =
     "-check_verbose", Arg.Set Checker.verbose,
     " Print the checker's constraints and obligations";
     "-check_rlimit", Arg.Set_int Checker.rlimit,
-    "<limit> Base SMT resource limit per query (default 1000000). Z3 uses 10× for \
-     plain queries, default, and qsat, and 100× for qe. With -check_timeout 0 \
-     and the same solver version, verdicts are reproducible across machines.";
+    (Printf.sprintf
+       "<limit> Base SMT resource limit per query (default %d). Z3 uses 10× for \
+        plain queries, default, and qsat, and 100× for qe. With -check_timeout 0 \
+        and the same solver version, verdicts are reproducible across machines."
+       !Checker.rlimit);
     "-check_timeout", Arg.Set_int Checker.timeout_ms,
-    "<ms> Time limit per solver query (each tactic of a quantified z3 portfolio) \
-     and shared across diagnosis queries, in milliseconds (default 10000, \
-     0 uses only the solver's resource limit)";
+    (Printf.sprintf
+       "<ms> Time limit per solver query (each tactic of a quantified z3 portfolio) \
+        and shared across diagnosis queries, in milliseconds (default %d, \
+        0 uses only the solver's resource limit)"
+       !Checker.timeout_ms);
     "-horn", Arg.Set_string Horn.output_file,
     "<file> Write the typing constraint as constrained Horn clauses (SMT-LIB 2) to \
      this file: the type shapes of the inferred answer, with its numeric \

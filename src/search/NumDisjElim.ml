@@ -251,7 +251,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                 | Projection_limit Rows ->
                   let loc = List.fold_left (fun loc a -> loc_union loc (w_atom_loc a))
                       dummy_loc opti_subopti in
-                  raise (Terms.NoAnswer (Num_sort, case_split_limit_msg, None, loc)))
+                  NumEnv.raise_case_split_limit loc)
              (NumEnv.case_split env "disjelim.choices" ~cmp_v ~intro_cho_ineq:true
                 optis suboptis) in
            if regions = [] then None else Some (regions, optis, suboptis)

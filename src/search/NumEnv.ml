@@ -178,6 +178,9 @@ let search_row_charge env check =
 let validate_row_charge env check =
   charge_guard_rows env ~kind:Guard_validate (traced_row_charge env check)
 
+let raise_case_split_limit loc =
+  raise (Terms.NoAnswer (Num_sort, NumLogic.case_split_limit_msg, None, loc))
+
 let case_split env check ~cmp_v ~intro_cho_ineq optis suboptis =
   try
     NumLogic.choices ~cost:NumLogic.choice_expansion_cost
@@ -186,7 +189,7 @@ let case_split env check ~cmp_v ~intro_cho_ineq optis suboptis =
   with NumLogic.Projection_limit Rows ->
     let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
         loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
-    raise (Terms.NoAnswer (Num_sort, NumLogic.case_split_limit_msg, None, loc))
+    raise_case_split_limit loc
 
 let search_implies env ?round_int check ~cmp_v ~cmp_w uni_v
     eqs ineqs optis suboptis ce ci co cs =

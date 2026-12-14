@@ -881,6 +881,40 @@ let rec id = function Z -> Z | S x -> S (id x)
           ["-trace"; "-no_ml"; "-no_verif"; "-convergence_step"; "8"] src in
       assert_equal ~msg:out (Unix.WEXITED 0) status;
       assert_equal (List.init 10 Fun.id) (passes (String.split_on_char '\n' out)));
+  "#608: finite-cap capped_climb (5/6) keeps upper bound 5" >:: (fun () ->
+      let cap_src = {|
+datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+
+datatype StepResult : int * int
+datacons B : ∀m, n, k [m≤k ∧ k≤n+1 ∧ k≤m+5]. Integer k ⟶ StepResult (m, n)
+external let step : ∀m, n [m≤n ∧ n≤m+6]. Integer m → Integer n → StepResult (m, n) =
+  "fun m n -> B (min (n + 1) (m + 5))"
+
+let rec climb m = efunction
+  | Z -> m
+  | S t -> let r = climb m t in
+           let B u = step m r in u
+|} in
+      let expected =
+        signature_tokens "∀n. Integer n → Nat → ∃k[k ≤ n + 5 ∧ n ≤ k].Integer k" in
+      let sigs, annot = infer_source_with ~check:true cap_src in
+      let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "climb" sigs) in
+      assert_bool ("default schedule must keep upper bound 5, got: " ^ actual)
+        (signature_tokens actual = expected);
+      Checker.check_program annot;
+      let status, out = InvarGenTTest.run_invargent_cli_on_source
+          ["-inform"; "-no_ml"; "-no_verif"; "-convergence_step"; "8"] cap_src in
+      assert_equal ~msg:out (Unix.WEXITED 0) status;
+      let climb_line =
+        match List.find_opt (fun line -> Aux.contains line "val climb :")
+                (String.split_on_char '\n' out) with
+        | Some line -> line
+        | None -> assert_failure ("missing val climb line in:\n" ^ out) in
+      assert_bool ("-convergence_step 8 must keep upper bound 5, got: " ^ climb_line)
+        (signature_tokens climb_line =
+         signature_tokens "val climb : ∀n. Integer n → Nat → ∃k[k ≤ n + 5 ∧ n ≤ k].Integer k"));
   "Search fixture: order sort (order_security)" >::
     run_new_search_fixture "order_security";
   "Search fixture: lattice sort (lattice_guard)" >::
@@ -2844,4 +2878,35 @@ let check_half : ∀x. Num x → Bool = fun x ->
          assert_failure "ArmCheck with incomplete conditional operand must not certify Checks"
        | GuardAbd.Fails _ ->
          assert_failure "ArmCheck with incomplete conditional operand should report Undecided"));
+
+  "Search.Make.prepare registers chiK_anchor from negative branch" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let module S = Search.Make (Empty_sorts) (Default_int_host) in
+      let b_neg = VNam (Type_sort, "b_neg") in
+      let arg = VNam (Type_sort, "arg") in
+      let anchor = VNam (Type_sort, "anchor") in
+      let chi_k = 7 in
+      let brs = [
+        [], [PredVarB (chi_k, TVar b_neg, TVar arg, dummy_loc)];
+        [], [PredVarU (chi_k, TVar anchor, dummy_loc); CFalse dummy_loc];
+      ] in
+      let q_mock = {
+        empty_q with
+        uni_v = (fun v -> v = b_neg || v = arg);
+        cmp_v = (fun v1 v2 ->
+            if v1 = v2 then Same_quant
+            else if v1 = anchor then Right_of
+            else if v2 = anchor then Left_of
+            else Same_quant);
+      } in
+      let session =
+        S.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
+          q_mock [] (Hashtbl.create 1) brs in
+      let q = S.quantifier session in
+      assert_bool "chi_k must be recognized as a postcondition predicate"
+        (q.is_chiK chi_k);
+      assert_equal ~msg:"chiK_anchor must be registered from the negative branch"
+        ~printer:(function None -> "None" | Some v -> "Some " ^ var_str v)
+        (Some anchor) (Hashtbl.find_opt q.chiK_anchor chi_k));
 ]

@@ -3007,9 +3007,12 @@ let safe_projection_accessors ~constructors committed =
 let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observations =
-  (* A provisional name can disappear when the published scheme solves its
-     equalities. Keep a product factored when a displayed coefficient
-     cannot fit in an OCaml int. *)
+  (* Display substitutions run in three stages:
+     1. provisional naming ([nice_sb]);
+     2. published eliminations ([top_elim]), keeping products factored when a
+        displayed coefficient cannot fit in an OCaml [int];
+     3. report-local naming ([rename] via [nice_ans], then local polymorphic
+        binders). *)
   let scale_num n d = NumDefs.mul (NumDefs.Cst (n, d)) in
   let name_typ t = subst_typ ~scale_num top_elim (hvsubst_typ nice_sb t) in
   let name_formula phi =
@@ -8357,6 +8360,10 @@ let prenexize cn =
   let q, _, cn = prenexize_with_prefix cn in
   q, cn
 
+(* Step IDs in a [guard_premise] follow a signed convention that both guard
+   analysis ([record_guard]) and numeric reachability depend on: implication
+   and source-arm IDs are positive ([next_arm_id]), while [let]-opening and
+   synthetic entry-clash step IDs are negative ([fresh_step]). *)
 type guard_premise = (int * formula) list
 
 type 'a guarded_br = {
@@ -8991,9 +8998,15 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
         ~outer_obls:[] ~outer_live:top_live ~own_ret group_brs)
     by_arm
 
-(* FIXME: needs a rewrite or better description. *)
-let normalize_with_arms_inner ~allow_dead ~run_triggers ~project
+(* Flatten [cn] and settle its [let]-opening disjunctions ([dsj_brs]) in a
+   fixpoint loop: each pass resolves uniquely valid disjuncts first, forcing
+   the first surviving disjunct only when a pass settles none, until [dsj_brs]
+   is empty. Under [allow_dead], entry-clashing arms are collected during
+   simplification and validated together in [check_dead_arms] once all
+   disjunctions have settled. *)
+let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
     ?(keep_notex=false) ?dead_arm_obl_max ~dead_hint q cn =
+  let _ = pr_prem in
   let unify ?sb cnj = solve ~use_quants:false ?sb q cnj in
   (* Accumulate every equality in [atoms] that stays consistent with [sb],
      decomposing matching type constructors and arrows so a clash in one field
@@ -9563,10 +9576,13 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project
     let dsj_brs =
       more_dsj @ dsj_brs in
     let checks = arms @ more_arms, inhabs @ more_inhabs in
-    (*[* Format.printf
+    (*[* let pr_proj_brs ppf brs =
+      pr_line_list "| " (fun ppf (prem, concl) ->
+          fprintf ppf "@[<2>%a@ ⟹@ %a@]" pr_prem prem pr_formula concl) ppf brs in
+    Format.printf
       "normalize-loop: completed #brs=%d #dsj_brs=%d \
        brs=@\n%a@\nmore_brs=@\n%a@\n%!"
-      (List.length brs) (List.length dsj_brs) pr_brs brs pr_brs more_brs;
+      (List.length brs) (List.length dsj_brs) pr_proj_brs brs pr_proj_brs more_brs;
     *]*)
     if more_brs = [] || dsj_brs = [] then more_brs @ brs, dsj_brs, checks
     else loop (more_brs @ brs, dsj_brs, checks) in
@@ -9588,7 +9604,7 @@ let normalize_with_arms ?(allow_dead=not !nodeadcode) ?rigid_inhabs
   let dead_hint = ref false in
   try
     let exty_res_chi, brs, arms, inhabs =
-      normalize_with_arms_inner ~project ~allow_dead
+      normalize_with_arms_inner ~project ~pr_prem:pr_formula ~allow_dead
         ~run_triggers:true ?dead_arm_obl_max ~dead_hint q cn in
     Option.iter (fun r -> r := inhabs) rigid_inhabs;
     exty_res_chi, brs, arms
@@ -9599,8 +9615,8 @@ let normalize_with_arms ?(allow_dead=not !nodeadcode) ?rigid_inhabs
     if not allow_dead && !dead_hint then (
       let ok =
         try
-          ignore (normalize_with_arms_inner ~project ~allow_dead:true
-                    ~run_triggers:false ~dead_hint:(ref false) q cn);
+          ignore (normalize_with_arms_inner ~project ~pr_prem:pr_formula
+                    ~allow_dead:true ~run_triggers:false ~dead_hint:(ref false) q cn);
           true
         with Contradiction _ | Report_toplevel _ -> false in
       if ok then deadcode_flag := true);
@@ -9610,10 +9626,15 @@ let normalize q cn =
   let exty_res_chi, brs, _ = normalize_with_arms q cn in
   exty_res_chi, brs
 
+let pr_guard_premise ppf steps =
+  pr_line_list "; " (fun ppf (id, prem) ->
+      fprintf ppf "#%d:%a" id pr_formula prem) ppf steps
+
 let normalize_guard_cnstrnt q cn =
   let _, brs, arms, _ =
     normalize_with_arms_inner ~allow_dead:true ~run_triggers:false
-      ~project:(fun steps _ -> steps) ~keep_notex:true ~dead_hint:(ref false) q cn in
+      ~project:(fun steps _ -> steps) ~pr_prem:pr_guard_premise
+      ~keep_notex:true ~dead_hint:(ref false) q cn in
   brs, arms
 
 let vs_hist_alien_term increase = function

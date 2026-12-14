@@ -2866,7 +2866,7 @@ let reset_user_constructors () =
   let named =
     Hashtbl.fold (fun k _ acc -> match k with CNam _ -> k :: acc | Extype _ -> acc)
       sigma [] in
-  List.iter (fun k -> while Hashtbl.mem sigma k do Hashtbl.remove sigma k done) named;
+  List.iter (Aux.hashtbl_remove_all sigma) named;
   Hashtbl.replace sigma (CNam "True") ([], [], [], booltype, []);
   Hashtbl.replace sigma (CNam "False") ([], [], [], booltype, [])
 

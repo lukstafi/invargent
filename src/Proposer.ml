@@ -108,8 +108,7 @@ let save ?(include_constructors = false) () =
 let restore snap =
   if snap.include_constructors then Hashtbl.clear Terms.sigma
   else (
-    let clear name =
-      while Hashtbl.mem Terms.sigma name do Hashtbl.remove Terms.sigma name done in
+    let clear = Aux.hashtbl_remove_all Terms.sigma in
     List.iter (fun (name, _) -> clear name) snap.sigma_stacks;
     (* A failed attempt can allocate an id before registering its package. *)
     for id = snap.extype_id + 1 to !Terms.extype_id do

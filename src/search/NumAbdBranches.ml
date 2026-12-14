@@ -302,8 +302,9 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
          try
            (* The maps used for guard implication and the rows replayed
               in validation must include the same forced equations. *)
-           let (d_eqs, d_ineqs, d_optis, d_suboptis), _, _, forced_eqn, _,
-               d_extremum_bounds =
+           let { state = (d_eqs, d_ineqs, d_optis, d_suboptis);
+                 implicits = forced_eqn;
+                 extremum_bounds = d_extremum_bounds; _ } =
              solve_get_eqn ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
                ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
                ~eqn:d_eqn ~ineqn:d_ineqn ~optis:d_optis ~suboptis:d_suboptis in

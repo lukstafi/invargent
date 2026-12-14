@@ -460,6 +460,9 @@ let pop_assoc x l =
 let hashtbl_to_assoc h =
   Hashtbl.fold (fun k v acc -> (k, v)::acc) h []
 
+let hashtbl_remove_all h k =
+  while Hashtbl.mem h k do Hashtbl.remove h k done
+
 let rec list_take n = function
   | a::l when n > 0 -> a :: list_take (n-1) l
   | _ -> []

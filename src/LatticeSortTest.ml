@@ -557,6 +557,52 @@ let tests = "LatticeSort" >::: [
                 (Terms.subformula first second && Terms.subformula second first))
             [c "A"; Bot; Top]));
 
+  "#595: seeded collapse_atoms sweep preserves meaning under guards" >:: (fun () ->
+      let rng = Random.State.make [| 595; 2026; 1214 |] in
+      let q = make_q ~uni_v:(fun _ -> true) ~cmp_v:strict_cmp () in
+      let saw_extrema = ref false and saw_compound = ref false in
+      let rec term_has_ext = function
+        | Bot | Top -> true
+        | LVar _ | Const _ -> false
+        | Join (a, b) | Meet (a, b) -> term_has_ext a || term_has_ext b in
+      let is_compound = function Join _ | Meet _ -> true | _ -> false in
+      let note_shapes atoms =
+        List.iter (function
+            | Leq (a, b, _) | Eq (a, b, _) ->
+              if term_has_ext a || term_has_ext b then saw_extrema := true;
+              if is_compound a || is_compound b then saw_compound := true)
+          atoms in
+      List.iter (fun (name, poset) ->
+          let consts = Bot :: Top :: List.map c (poset_elements poset) in
+          let base = List.map (fun x -> LVar x) vars @ consts in
+          let counter = ref 0 in
+          for _ = 1 to 25 do
+            let input = gen_formula rng base ~counter ~depth:2 ~max_len:5 in
+            let guard =
+              if Random.State.bool rng then []
+              else gen_formula rng base ~counter ~depth:2 ~max_len:3 in
+            let bvs =
+              List.fold_left (fun acc x ->
+                  if Random.State.bool rng then VarSet.add x acc else acc)
+                VarSet.empty vars in
+            note_shapes input;
+            let collapsed =
+              LatticeLogic.collapse_atoms ~q ~bvs ~canonical_eqs:true
+                ~guard poset input in
+            let msg = Printf.sprintf "%s guard=[%s] input=[%s] -> [%s]"
+                name (pr_formula guard) (pr_formula input) (pr_formula collapsed) in
+            assert_bool ("collapse_atoms changed meaning: " ^ msg)
+              (LatticeLogic.equiv_formula poset ~guard input collapsed);
+            let again =
+              LatticeLogic.collapse_atoms ~q ~bvs ~canonical_eqs:true
+                ~guard poset collapsed in
+            assert_bool ("second collapse_atoms changed meaning: " ^ msg)
+              (LatticeLogic.equiv_formula poset ~guard collapsed again)
+          done)
+        (Lazy.force posets);
+      assert_bool "seeded sweep must exercise Bot/Top extrema" !saw_extrema;
+      assert_bool "seeded sweep must exercise compound join/meet bounds" !saw_compound);
+
   "installed finite_equiv tracks the active lattice poset dynamically" >:: (fun () ->
       let module MS = Sorts.Make (SearchWiring.Native_sorts) in
       let e = v "e" in

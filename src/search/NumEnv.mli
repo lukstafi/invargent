@@ -149,6 +149,9 @@ val search_row_charge : t -> string -> int -> unit
 (** {!traced_row_charge} debited to [Guard_validate]. *)
 val validate_row_charge : t -> string -> int -> unit
 
+(** Raise [Terms.NoAnswer] for a numeric case-split row-limit refusal at [loc]. *)
+val raise_case_split_limit : Defs.loc -> 'a
+
 (** Extremum case expansion bounded by [env.knobs.search_max_rows], raising
     [Terms.NoAnswer] with {!NumLogic.case_split_limit_msg} on row-limit
     exhaustion ({!NumDefs.Rows}) and letting other {!NumLogic.Projection_limit}

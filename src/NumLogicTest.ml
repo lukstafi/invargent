@@ -92,6 +92,34 @@ let abd q ~bvs ~xbvs ~upward_of ?allow_fractional ~nonparam_vars ~discard brs =
   | Ok (ans, flags) -> Defs.restore_solver_flags flags; ans
   | Error (exn, flags) -> Defs.restore_solver_flags flags; raise exn
 
+type guard_work_summary = {
+  gw_used : int;
+  gw_limit : int;
+  gw_separator : int;
+  gw_separator_limits : int;
+  gw_validate : int;
+  gw_candidates : int;
+  gw_prep : int;
+  gw_other : int;
+  gw_stops : int;
+}
+
+let parse_guard_work_line line =
+  Scanf.sscanf line
+    "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
+    (fun gw_used gw_limit gw_separator gw_separator_limits gw_validate
+         gw_candidates gw_prep gw_other gw_stops _ ->
+      { gw_used; gw_limit; gw_separator; gw_separator_limits; gw_validate;
+        gw_candidates; gw_prep; gw_other; gw_stops })
+
+let find_guard_work_summary lines =
+  match List.filter (String.starts_with ~prefix:"TRACE guard_work ") lines with
+  | [line] -> parse_guard_work_line line
+  | found ->
+    assert_failure
+      (Printf.sprintf "expected one TRACE guard_work line, got %d"
+         (List.length found))
+
 let cmp_v v1 v2 = Same_quant
 
 (* Shared #331/#361 conclusion-validation matrix exercised by both NumLogicTest
@@ -1005,6 +1033,20 @@ let tests = "NumLogic" >::: [
         assert_equiv "i + min_int/3 <= j" frac_left (transitive_cl q frac_left);
         let frac_right = [Leq (vi, Add [vj; Cst (min_int, 3)], dummy_loc)] in
         assert_equiv "i <= j + min_int/3" frac_right (transitive_cl q frac_right));
+      "disjelim preserves fractional min_int/3 offset across opposite sign guards" >:: (fun () ->
+        let rx = VNam (Num_sort, "x") and ry = VNam (Num_sort, "y") in
+        let vx = Lin (1, 1, rx) and vy = Lin (1, 1, ry) in
+        let shared = [Leq (vx, Add [vy; Cst (min_int, 3)], dummy_loc)] in
+        let zero = Cst (0, 1) in
+        let brs = [
+          [], Leq (zero, vx, dummy_loc) :: shared;
+          [], Leq (vx, zero, dummy_loc) :: shared;
+        ] in
+        let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton rx)
+            ~preserve:(vars_of_list [rx; ry])
+            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs in
+        assert_equiv "x <= y + min_int/3 across opposite sign guards" shared ans);
       "input constraints with oversized two-sided net offsets are preserved" >:: (fun () ->
         let wide_ineq = [
           Leq (Add [vi; Cst (max_int, 1)], Add [vj; Cst (-max_int, 1)], dummy_loc);
@@ -1076,6 +1118,46 @@ let tests = "NumLogic" >::: [
             ~guess:false ~initstep:false brs in
         assert_bool "i <= max(n, m) survives the unrepresentable i + 2*M <= n"
           (implies_cnj (satisfiable_exn ans) (numeric_formula "i ≤ max(n, m)")));
+      "#606: ExactSideTable fold clamps unrepresentable offsets and keeps normalized ones" >:: (fun () ->
+        let cmp_v = make_cmp q in
+        let m_num = !/max_int in
+        let two_m = Num.mult_num !/2 m_num in
+        let expected_var_part coeff =
+          norm_w ~cmp_v
+            ([Coord.of_var i, !/coeff; Coord.of_var n, !/(-coeff)], !/0, dummy_loc) in
+        let find_entry tbl expected_vars =
+          ExactSideTable.fold (fun key (cst, lc) acc ->
+              let vars, _, _ = ExactSideTable.unsplit ~cmp_v (key, cst, lc) in
+              if equal_w ~cmp_v (vars, !/0, dummy_loc) expected_vars
+              then Some (key, cst) else acc)
+            tbl None in
+        let _, wide_ineqs, _, _ = split_flatten ~cmp_v
+            (numeric_formula ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n")) in
+        let tbl = ExactSideTable.build ~cmp_v wide_ineqs in
+        let key, folded_cst =
+          match find_entry tbl (expected_var_part 1) with
+          | Some entry -> entry
+          | None -> assert_failure "expected i - n entry in ExactSideTable" in
+        assert_bool
+          ("fold must offer max_int for i + 2*max_int <= n, got " ^ Num.string_of_num folded_cst)
+          (Num.eq_num m_num folded_cst);
+        (match ExactSideTable.find_opt tbl key with
+         | Some (exact_cst, _) ->
+           assert_bool
+             ("find_opt must return 2*max_int, got " ^ Num.string_of_num exact_cst)
+             (Num.eq_num two_m exact_cst)
+         | None -> assert_failure "ExactSideTable.find_opt missed key returned by fold");
+        let _, scaled_ineqs, _, _ = split_flatten ~cmp_v
+            (numeric_formula ("2 i + " ^ ms ^ " ≤ 2 j ∧ 2 j + " ^ ms ^ " ≤ 2 n")) in
+        let scaled_tbl = ExactSideTable.build ~cmp_v scaled_ineqs in
+        let _, scaled_cst =
+          match find_entry scaled_tbl (expected_var_part 2) with
+          | Some entry -> entry
+          | None -> assert_failure "expected 2i - 2n entry in ExactSideTable" in
+        assert_bool
+          ("fold must keep exact 2*max_int when normalized row fits in int, got "
+           ^ Num.string_of_num scaled_cst)
+          (Num.eq_num two_m scaled_cst));
       "transitive_cl keeps tighter direct and transitive inequality edges" >:: (fun () ->
         let check_direct label atoms =
           let out = transitive_cl q atoms in
@@ -1754,12 +1836,7 @@ let tests = "NumLogic" >::: [
         lines in
     assert_equal ~msg:"expected exactly one separator limit trace line"
       ~printer:string_of_int 1 (List.length sep_limit_lines);
-    let guard_lines = List.filter (String.starts_with ~prefix:"TRACE guard_work ") lines in
-    assert_equal ~printer:string_of_int 1 (List.length guard_lines);
-    let sep_lim =
-      Scanf.sscanf (List.hd guard_lines)
-        "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
-        (fun _ _ _ sl _ _ _ _ _ _ -> sl) in
+    let sep_lim = (find_guard_work_summary lines).gw_separator_limits in
     assert_equal ~msg:"separator_limits must stay capped at 4"
       ~printer:string_of_int 4 sep_lim;
     (* A fresh budget still finds the simple separator. *)
@@ -1804,11 +1881,7 @@ let tests = "NumLogic" >::: [
             assert_bool "fifth check after last-subset fourth limit must record intervention"
               (guard_budget_intervened last_budget));
         trace_guard_search_budget last_budget) in
-    let last_sl =
-      let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") last_lines in
-      Scanf.sscanf line
-        "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
-        (fun _ _ _ sl _ _ _ _ _ _ -> sl) in
+    let last_sl = (find_guard_work_summary last_lines).gw_separator_limits in
     assert_equal ~msg:"last-subset search must hit the fourth separator limit"
       ~printer:string_of_int 4 last_sl);
   "#472: failed probes keep guard-budget work monotonic and mark on a later limit" >:: (fun () ->
@@ -1838,8 +1911,7 @@ let tests = "NumLogic" >::: [
       let (), lines = Trace.capture (fun () ->
           with_guard_search_budget budget f;
           trace_guard_search_budget budget) in
-      let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") lines in
-      Scanf.sscanf line "TRACE guard_work used=%d limit=%d" (fun used _ -> used) in
+      (find_guard_work_summary lines).gw_used in
     let w_probe, probe_reached =
       TestFixtures.reached_during (fun () -> measure run_probe) in
     let w_probe_disabled =
@@ -2022,9 +2094,7 @@ let tests = "NumLogic" >::: [
                           | Guard_search_limit _ -> `Guard_limit)) in
                 trace_guard_search_budget budget;
                 res) in
-          let used =
-            let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") lines in
-            Scanf.sscanf line "TRACE guard_work used=%d limit=%d" (fun u _ -> u) in
+          let used = (find_guard_work_summary lines).gw_used in
           outcome, !Defs.num_abd_timeout_flag, !deadcode_flag, guard_budget_intervened budget, used in
         (* With ample budget, strict_deadcode_unsat proves deadcode_unsat and
            clears abd_timeout_flag without budget intervention. *)
@@ -2061,6 +2131,56 @@ let tests = "NumLogic" >::: [
         let _, intervened_caught = find_threshold [] (used_full - 1) in
         assert_bool "locally caught Guard_search_limit must record guard_budget_intervened"
           intervened_caught));
+  "#320: shared guard budget skips inconclusive early deadcode_unsat before rotation" >:: (fun () ->
+    let x = VNam (Int_sort, "x") and y = VNam (Int_sort, "y")
+    and z = VNam (Int_sort, "z") and r = VNam (Int_sort, "r") in
+    let vx = Lin (1, 1, x) and vy = Lin (1, 1, y)
+    and vz = Lin (1, 1, z) and vr = Lin (1, 1, r) in
+    let eq a b = Eq (a, b, dummy_loc) and le a b = Leq (a, b, dummy_loc) in
+    let q = make_q ~same_params:[[x; y; z]] ~unis:[r] [x; y; z; r] in
+    let bvs = vars_of_list [x; y; z] in
+    let guard_br = [eq vx vz; le vy (Cst (0, 1)); le (Cst (0, 1)) vr; le vr (Cst (10, 1))] in
+    let brs = [
+      true, [], [eq vy vz], [eq vx vy; le (Cst (1, 1)) vx];
+      true, [], guard_br, [];
+    ] in
+    let expected = [eq vx vz; le (Cst (1, 1)) vx] in
+    let saved_work = !guard_abduction_work
+    and saved_nd = !Defs.nodeadcode in
+    Fun.protect
+      ~finally:(fun () ->
+          guard_abduction_work := saved_work;
+          Defs.nodeadcode := saved_nd)
+      (fun () ->
+        Defs.nodeadcode := true;
+        let run cap =
+          guard_abduction_work := cap;
+          let budget = make_guard_search_budget () in
+          let res, lines = Trace.capture (fun () ->
+              let r =
+                with_guard_search_budget budget (fun () ->
+                    abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                      ~nonparam_vars:VarSet.empty ~discard:[] brs) in
+              trace_guard_search_budget budget;
+              r) in
+          res, find_guard_work_summary lines, guard_budget_intervened budget in
+        let (_, ans), summary, intervened = run 100_000 in
+        assert_bool "rotation answer must satisfy x = z and 1 <= x"
+          (implies_cnj (satisfiable_exn ans) expected);
+        assert_bool "rotation answer must keep the guard branch live"
+          (Aux.is_right (satisfiable (ans @ guard_br)));
+        assert_bool "ample budget must not intervene" (not intervened);
+        (* Re-running at the exact work of the successful rotation (18) must still
+           succeed; an inconclusive early deadcode_unsat check under env.guard
+           would debit extra work (19) and exhaust this tight budget. *)
+        let expected_work = 18 in
+        assert_equal ~msg:"shared guard budget skips inconclusive early deadcode_unsat"
+          ~printer:string_of_int expected_work summary.gw_used;
+        let (_, tight_ans), tight_summary, tight_intervened = run expected_work in
+        assert_bool "tight budget equal to rotation work must still find the answer"
+          (implies_cnj (satisfiable_exn tight_ans) expected);
+        assert_equal ~printer:string_of_int expected_work tight_summary.gw_used;
+        assert_bool "tight budget must not intervene" (not tight_intervened)));
   "native equations must have a simultaneous integral solution" >:: (fun () ->
     let possible pre =
       sorted_result_possible ~keys:VarSet.empty ~witnesses:VarSet.empty
@@ -3182,7 +3302,7 @@ let tests = "NumLogic" >::: [
     let cmp_w = order_rows cmp_v in
     let cnj = numeric_formula
         "x <= y ∧ y <= x ∧ min(y + -x + 1, z) <= 0 ∧ 0 = max(i, j)" in
-    let (eqs, _, optis, suboptis), _, _, _, _, bounds =
+    let { state = (eqs, _, optis, suboptis); extremum_bounds = bounds; _ } =
       solve_get_eqn ~use_quants:Ignore_viol ~cnj ~cmp_v ~cmp_w q.uni_v in
     let eqn, expected, _, _ =
       split_flatten ~cmp_v (numeric_formula "x = y ∧ i <= 0 ∧ j <= 0 ∧ z <= 0") in
@@ -3194,23 +3314,31 @@ let tests = "NumLogic" >::: [
     assert_bool "z is forced on the second pass while the Opti stays live"
       (List.for_all (fun w -> List.exists (equal_w ~cmp_v w) bounds) expected));
 
-  "#327: solve keeps the first copy of each remaining extremum" >:: (fun () ->
-    let x = VNam (Num_sort, "x") and x1 = VNam (Num_sort, "x1") in
-    let cmp_v = make_cmp (make_q ~unis:[] [x; x1]) in
-    let cmp_w = order_rows cmp_v in
-    let _, _, optis, suboptis = split_flatten ~cmp_v (numeric_formula
-        "0 = max(x, y) ∧ 0 = max(z, w) ∧ min(x, y) <= 0 ∧ min(z, w) <= 0") in
-    let cnj = numeric_formula
-        "x1 = x ∧ 0 = max(y, x1) ∧ min(y, x1) <= 0 ∧
-         0 = max(x, y) ∧ min(x, y) <= 0" in
-    let _, _, kept_optis, kept_suboptis =
-      solve ~cmp_v ~cmp_w q.uni_v ~optis ~suboptis ~cnj in
+  "#327: solve keeps the first copy of each remaining extremum" >::: (
+    let run () =
+      let x = VNam (Num_sort, "x") and x1 = VNam (Num_sort, "x1") in
+      let cmp_v = make_cmp (make_q ~unis:[] [x; x1]) in
+      let cmp_w = order_rows cmp_v in
+      let _, _, optis, suboptis = split_flatten ~cmp_v (numeric_formula
+          "0 = max(x, y) ∧ 0 = max(z, w) ∧ min(x, y) <= 0 ∧ min(z, w) <= 0") in
+      let cnj = numeric_formula
+          "x1 = x ∧ 0 = max(y, x1) ∧ min(y, x1) <= 0 ∧
+           0 = max(x, y) ∧ min(x, y) <= 0" in
+      let _, _, kept_optis, kept_suboptis =
+        solve ~cmp_v ~cmp_w q.uni_v ~optis ~suboptis ~cnj in
+      optis, kept_optis, suboptis, kept_suboptis in
     let check wrap expected kept =
       let print pairs =
         Format.asprintf "%a" pr_w_formula (List.map wrap pairs) in
       assert_equal ~printer:print expected kept in
-    check (fun pair -> Opti_w pair) optis kept_optis;
-    check (fun pair -> Subopti_w pair) suboptis kept_suboptis);
+    [
+      "Opti" >:: (fun () ->
+        let optis, kept_optis, _, _ = run () in
+        check (fun pair -> Opti_w pair) optis kept_optis);
+      "Subopti" >:: (fun () ->
+        let _, _, suboptis, kept_suboptis = run () in
+        check (fun pair -> Subopti_w pair) suboptis kept_suboptis);
+    ]);
 
   "#327: a refuted duplicate extremum reports both guard calls" >:: (fun () ->
     let call start =
@@ -3784,9 +3912,8 @@ let tests = "NumLogic" >::: [
       assert_bool "all goals survive the cap"
         (implies_cnj (satisfiable_exn ans) expected &&
          implies_cnj (satisfiable_exn expected) ans);
-      match snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)) with
-      | [line] -> Scanf.sscanf line "TRACE guard_work used=%d " Fun.id
-      | _ -> assert_failure "expected a guard work summary" in
+      (find_guard_work_summary
+         (snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)))).gw_used in
     let at_limit = run "x <= 510"
     and over_limit = run "x <= 510 ∧ w = min(0, w1)" in
     assert_bool (Printf.sprintf "expected pairwise work at 512, got %d" at_limit)
@@ -3824,9 +3951,8 @@ let tests = "NumLogic" >::: [
             snd (abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
                    ~nonparam_vars:VarSet.empty ~discard:[] branches)) in
       let used =
-        match snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)) with
-        | [line] -> Scanf.sscanf line "TRACE guard_work used=%d " Fun.id
-        | _ -> assert_failure "expected a guard work summary" in
+        (find_guard_work_summary
+           (snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)))).gw_used in
       ans, used, GuardBudget.guard_budget_intervened budget in
     let fit_fillers = 130_813 in
     let ans_fit, used_fit, intervened_fit =
@@ -5610,9 +5736,7 @@ let tests = "NumLogic" >::: [
               let _, lines =
                 Trace.capture ~search:true ~answers:false (fun () ->
                     GuardBudget.trace_guard_search_budget budget) in
-              match lines with
-              | [line] -> Scanf.sscanf line "TRACE guard_work used=%d " Fun.id
-              | _ -> assert_failure "expected single TRACE guard_work line" in
+              (find_guard_work_summary lines).gw_used in
             let used = run_with_cap 100_000 in
             (* Main search with fail_timeout=0 spends 27 units before probe_joint;
                any probe debit against the outer budget raises Guard_search_limit
