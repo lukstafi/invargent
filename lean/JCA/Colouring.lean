@@ -2,6 +2,8 @@ import JCA.Colouring.Base
 import JCA.Colouring.Palette
 import JCA.Colouring.Pins
 import JCA.Colouring.PinsForward
+import JCA.Colouring.PinsData
+import JCA.Colouring.PinsControls
 import JCA.Colouring.Readers
 import JCA.Colouring.Six
 import JCA.Colouring.SixForward
