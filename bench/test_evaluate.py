@@ -1224,7 +1224,7 @@ class ResultsProvenanceTest(unittest.TestCase):
             ]
             with mock.patch.object(sys, "argv", argv), \
                  mock.patch.object(evaluate, "EXAMPLES", str(examples)), \
-                 mock.patch.object(evaluate, "load_manifest", return_value=manifest), \
+                 mock.patch.object(evaluate, "load_programs", return_value=manifest), \
                  mock.patch.object(evaluate, "run", side_effect=fake_run), \
                  mock.patch.object(evaluate, "toolchain", return_value=[]), \
                  contextlib.redirect_stderr(io.StringIO()):
