@@ -1438,6 +1438,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let t_init = VNam (Type_sort, "t_init") in
         let t_out = VNam (Type_sort, "t_out") in
         let t_in = VNam (Type_sort, "t_in") in
+        let t_alt = VNam (Type_sort, "t_alt") in
         let t_res = VNam (Type_sort, "t_res") in
         let reps = Hashtbl.create 16 in
         let rep v = try Hashtbl.find reps v with Not_found -> v in
@@ -1446,11 +1447,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
           same_as = (fun v b -> Hashtbl.replace reps v (rep b));
           cmp_v = (fun v1 v2 ->
               let r1 = rep v1 and r2 = rep v2 in
-              if r1 = b_outer && r2 = t_in then Left_of
-              else if r1 = t_in && r2 = b_outer then Right_of
+              if r1 = b_outer && (r2 = t_in || r2 = t_alt) then Left_of
+              else if (r1 = t_in || r1 = t_alt) && r2 = b_outer then Right_of
               else Same_quant);
           uni_v = (fun v -> v = b_outer || v = b_pc_neg);
-          upward_of = (fun v1 v2 -> v2 = anchor && (v1 = t_out || v1 = t_in));
+          upward_of = (fun v1 v2 ->
+              v2 = anchor && (v1 = t_out || v1 = t_in || v1 = t_alt));
         } in
         let brs = [
           [PredVarU (2, TVar b_outer, dummy_loc);
@@ -1476,6 +1478,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
               match mode with
               | `Shrink_tpar when not initstep ->
                 TCons (tuple, [TVar t_res; TVar t_out])
+              | `Replace_tpar when not initstep ->
+                TCons (tuple, [TVar t_res; TVar t_out; TVar t_alt])
               | _ ->
                 TCons (tuple, [TVar t_res; TVar t_out; TVar t_in]) in
             Ok (false, [], ([t_res], [Eqty (tdelta, payload, dummy_loc)]), [])
@@ -1498,7 +1502,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 let should_equate =
                   match mode with
                   | `Shared -> round >= 1
-                  | `Shrink_tpar -> round = 1
+                  | `Shrink_tpar | `Replace_tpar -> round = 1
                   | `Delayed_share -> round = 2 in
                 if not should_equate then []
                 else
@@ -1564,7 +1568,24 @@ let check_half : ∀x. Num x → Bool = fun x ->
                          Printexc.to_string exn));
       (match List.assoc_opt 2 prems_shrink with
        | Some (Some (_, [TCons (t, [TVar _])])) when t = tuple -> ()
-       | _ -> assert_failure "expected round 2 premise to re-stamp shrunk 1-tuple"));
+       | _ -> assert_failure "expected round 2 premise to re-stamp shrunk 1-tuple");
+      (* (d) When tpar replaces one parameter with a distinct variable while
+             keeping arity 2 on round 2, same_tpar is false and esb_typ must
+             re-stamp the tuple with two distinct variables instead of keeping
+             the stale shared Extype(a, a). *)
+      let out_replace, prems_replace, _ = run_mode `Replace_tpar in
+      (match out_replace with
+       | Ok r ->
+         assert_equal ~msg:"replaced-param tpar must converge at round 3"
+           ~printer:string_of_int 3 r
+       | Error exn ->
+         assert_failure ("expected `Replace_tpar mode to converge, got: " ^
+                         Printexc.to_string exn));
+      (match List.assoc_opt 2 prems_replace with
+       | Some (Some (_, [TCons (t, [TVar v1; TVar v2])]))
+         when t = tuple && v1 <> v2 -> ()
+       | _ ->
+         assert_failure "expected round 2 premise to re-stamp 2-tuple with distinct variables on parameter replacement"));
 
   "Search.finish recursively unwraps nested Extype parameter tuples (#652)" >:: (fun () ->
       let open Defs in
