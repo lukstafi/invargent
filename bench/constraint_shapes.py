@@ -32,9 +32,12 @@ E1 -> E2 one-implication eligibility boundary (`def:jcaqp`, `prop:certificate`,
 - `eligible_component_only`: a single-branch connected component of a
   multi-branch definition that satisfies the structural conditions above;
   labeled `standalone_typability_not_implied = true`.
-- `requires_translation`: every other exported one-implication definition or
-  component, carrying the full list of `unsupported_reasons` (never erasing
-  unsupported atoms).
+- `requires_translation`: every other exported one-implication definition,
+  component, or `one_conditional_with_shape` record (a definition with
+  exactly one conditional branch plus one or more unconditional shape
+  branches, carrying the shape equations separately and flagged with
+  `unconditional_shape_branch`), carrying the full list of
+  `unsupported_reasons` (never erasing unsupported atoms).
 """
 
 from __future__ import annotations
@@ -643,6 +646,9 @@ def analyze_declarations(decls: dict | None) -> dict:
     }
 
 
+def is_unconditional_fo_branch(br: dict) -> bool:
+    """True when a branch premise has no first-order atoms (only optional PredVarU)."""
+    return not any(a["k"] != "pred_u" for a in br["prem"])
 def classify_branch(br: dict) -> str:
     """Classify one normalized (prem, concl) branch."""
     prem = br["prem"]
@@ -899,6 +905,9 @@ def analyze_attempt(attempt: dict, declared_datatypes: set[str]) -> dict:
                     "kind": "pred_u",
                     "pred_id": pid,
                     "implications": len(owned_brs),
+                    "conditional_implications": sum(
+                        1 for br in owned_brs if not is_unconditional_fo_branch(br)
+                    ),
                     "type_premise_implications": sum(
                         1
                         for br in owned_brs
@@ -917,6 +926,9 @@ def analyze_attempt(attempt: dict, declared_datatypes: set[str]) -> dict:
                 "kind": "first_order_item",
                 "pred_id": None,
                 "implications": len(counted_pos),
+                "conditional_implications": sum(
+                    1 for br in counted_pos if not is_unconditional_fo_branch(br)
+                ),
                 "type_premise_implications": sum(
                     1
                     for br in counted_pos
@@ -1036,24 +1048,33 @@ def build_e2_record(
     branch: dict,
     scope: str,
     corpus_rev: str,
+    shape_branches: list[dict] | None = None,
 ) -> dict:
     """Build one versioned E2 JSONL record with shared term DAG, canonical
     local variable IDs, ranked signature, and explicit eligibility verdict."""
-    if scope not in ("definition", "component"):
+    if scope not in ("definition", "component", "one_conditional_with_shape"):
         raise ValueError(f"invalid E2 scope {scope!r}")
 
-    rec_id = (
-        f"{program}::item{item['ordinal']}:{item['name']}::def"
-        if scope == "definition"
-        else f"{program}::item{item['ordinal']}:{item['name']}::comp{branch['index']}"
-    )
+    shape_branches = list(shape_branches or [])
+    if scope == "definition":
+        rec_id = f"{program}::item{item['ordinal']}:{item['name']}::def"
+    elif scope == "one_conditional_with_shape":
+        rec_id = f"{program}::item{item['ordinal']}:{item['name']}::cond{branch['index']}"
+    else:
+        rec_id = f"{program}::item{item['ordinal']}:{item['name']}::comp{branch['index']}"
 
     all_vars = {v["id"]: v for v in attempt["vars"]}
     raw_prefix = attempt["prefix"]
     anchors = set(attempt_analysis["anchor_var_ids"])
-    used_var_ids = set().union(
-        *(atom_vars(a) for a in branch["prem"] + branch["concl"])
-    ) if (branch["prem"] or branch["concl"]) else set()
+    all_atoms_in_record = list(branch["prem"]) + list(branch["concl"])
+    for sbr in shape_branches:
+        all_atoms_in_record.extend(sbr["prem"])
+        all_atoms_in_record.extend(sbr["concl"])
+    used_var_ids = (
+        set().union(*(atom_vars(a) for a in all_atoms_in_record))
+        if all_atoms_in_record
+        else set()
+    )
 
     # Map every occurring variable to a canonical 0-based local ID in prefix order.
     bound_in_prefix: dict[int, str] = {}
@@ -1233,6 +1254,16 @@ def build_e2_record(
 
     prem_eqs, prem_non_eqs = split_atoms(branch["prem"])
     concl_eqs, concl_non_eqs = split_atoms(branch["concl"])
+    shape_eqs: list[dict] = []
+    shape_prem_non_eqs: list[dict] = []
+    shape_concl_non_eqs: list[dict] = []
+    for sbr in shape_branches:
+        sp_eqs, sp_non = split_atoms(sbr["prem"])
+        sc_eqs, sc_non = split_atoms(sbr["concl"])
+        shape_eqs.extend(sp_eqs)
+        shape_eqs.extend(sc_eqs)
+        shape_prem_non_eqs.extend(sp_non)
+        shape_concl_non_eqs.extend(sc_non)
 
     # Eligibility check against def:jcaqp / prop:certificate / lean/JCA/Decision.
     reasons_strict: list[str] = []
@@ -1247,6 +1278,9 @@ def build_e2_record(
     def add_strict_only(reason: str) -> None:
         if reason not in reasons_strict:
             reasons_strict.append(reason)
+
+    if scope == "one_conditional_with_shape":
+        add_both("unconditional_shape_branch")
 
     if unbound_orig:
         add_both("unbound_variable")
@@ -1264,22 +1298,22 @@ def build_e2_record(
         add_both("alien_subterm")
     if any(
         e["lhs_sort"] != "type" or e["rhs_sort"] != "type"
-        for e in prem_eqs + concl_eqs
+        for e in prem_eqs + concl_eqs + shape_eqs
     ):
         add_both("non_type_equality")
     if any(s["kind"] == "extype" for s in signature_list) or attempt["new_ex_types"]:
         add_both("package_or_extype_obligation")
 
     bc = attempt_analysis["branch_counts"]
-    if scope == "definition":
+    if scope in ("definition", "one_conditional_with_shape"):
         if bc["cfalse"] > 0:
             add_both("negative_cfalse_branch")
         if bc["empty_concl"] > 0:
             add_both("empty_conclusion_branch")
 
-    # Classify non-equation atoms in premise and conclusion.
+    # Classify non-equation atoms in premise, conclusion, and any shape branches.
     prem_pred_u_atoms = [a for a in prem_non_eqs if a["k"] == "pred_u"]
-    for a in prem_non_eqs:
+    for a in prem_non_eqs + shape_prem_non_eqs:
         k = a["k"]
         if k == "alien_atom":
             add_both("alien_atom")
@@ -1300,7 +1334,7 @@ def build_e2_record(
     if len(prem_pred_u_atoms) > 1:
         add_both("multiple_premise_predvaru")
 
-    for a in concl_non_eqs:
+    for a in concl_non_eqs + shape_concl_non_eqs:
         k = a["k"]
         if k == "alien_atom":
             add_both("alien_atom")
@@ -1341,8 +1375,9 @@ def build_e2_record(
         "item_kind": item["kind"],
         "loc": item["loc"],
         "scope": scope,
-        "standalone_typability_not_implied": scope != "definition",
+        "standalone_typability_not_implied": scope == "component",
         "parent_branch_indices": [branch["index"]],
+        "unconditional_shape_branch_indices": [s["index"] for s in shape_branches],
         "parent_branch_counts": bc,
         "has_written_contract": attempt["has_written_contract"],
         "vars": local_vars,
@@ -1356,9 +1391,12 @@ def build_e2_record(
         "term_graph": nodes,
         "premise_equations": prem_eqs,
         "conclusion_equations": concl_eqs,
+        "unconditional_shape_equations": shape_eqs,
         "non_equation_atoms": {
             "prem": prem_non_eqs,
             "concl": concl_non_eqs,
+            "shape_prem": shape_prem_non_eqs,
+            "shape_concl": shape_concl_non_eqs,
         },
         "eligibility": eligibility,
         "unsupported_reasons_strict": reasons_strict,
@@ -1407,8 +1445,12 @@ def validate_e2_record(rec: dict) -> list[str]:
                     errors.append(f"node {idx}: dangling alien var {v}")
 
     # Verify equation endpoints.
-    for side_name in ("premise_equations", "conclusion_equations"):
-        for eq in rec[side_name]:
+    for side_name in (
+        "premise_equations",
+        "conclusion_equations",
+        "unconditional_shape_equations",
+    ):
+        for eq in rec.get(side_name, []):
             if not (0 <= eq["lhs"] < n_nodes) or not (0 <= eq["rhs"] < n_nodes):
                 errors.append(f"{side_name}: dangling endpoint {eq}")
 
@@ -1638,6 +1680,7 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
             "max_eff_prefix_blocks": "",
             "max_eff_prefix_alternations": "",
             "e2_def_exports": 0,
+            "e2_cond_shape_exports": 0,
             "e2_comp_exports": 0,
             "e2_eligible_strict": 0,
             "e2_eligible_anchor_strip": 0,
@@ -1733,6 +1776,25 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
                 raise RuntimeError(f"E2 validation error in {rec['id']}: {errs}")
             e2_records.append(rec)
         elif bc["counted_positive"] > 1:
+            cond_brs = [br for br in counted_pos if not is_unconditional_fo_branch(br)]
+            shape_brs = [br for br in counted_pos if is_unconditional_fo_branch(br)]
+            if len(cond_brs) == 1 and shape_brs:
+                rec = build_e2_record(
+                    program=name,
+                    tier=tier,
+                    item=it,
+                    attempt=fa,
+                    attempt_analysis=ana,
+                    decls=decls,
+                    branch=cond_brs[0],
+                    scope="one_conditional_with_shape",
+                    corpus_rev=corpus_rev,
+                    shape_branches=shape_brs,
+                )
+                errs = validate_e2_record(rec)
+                if errs:
+                    raise RuntimeError(f"E2 validation error in {rec['id']}: {errs}")
+                e2_records.append(rec)
             for comp in ana["components"]:
                 if len(comp) == 1:
                     rec = build_e2_record(
@@ -1771,6 +1833,9 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
         extraction_status = "complete"
 
     e2_def = sum(1 for r in e2_records if r["scope"] == "definition")
+    e2_cond = sum(
+        1 for r in e2_records if r["scope"] == "one_conditional_with_shape"
+    )
     e2_comp = sum(1 for r in e2_records if r["scope"] == "component")
     e2_strict = sum(1 for r in e2_records if r["eligibility"] == "eligible_direct_strict")
     e2_anchor = sum(
@@ -1813,6 +1878,7 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
         "max_eff_prefix_blocks": max(all_eff_blk) if all_eff_blk else "",
         "max_eff_prefix_alternations": max(all_eff_alt) if all_eff_alt else "",
         "e2_def_exports": e2_def,
+        "e2_cond_shape_exports": e2_cond,
         "e2_comp_exports": e2_comp,
         "e2_eligible_strict": e2_strict,
         "e2_eligible_anchor_strip": e2_anchor,
@@ -1886,6 +1952,7 @@ def aggregate_corpus(
     item_totals = Counter()
     branch_totals = Counter()
     unk_impl_dist = Counter()
+    unk_cond_impl_dist = Counter()
     unk_type_prem_impl_dist = Counter()
     postcond_impl_dist = Counter()
     ex_var_deg_dist = Counter()
@@ -1940,6 +2007,7 @@ def aggregate_corpus(
                 simplify_merged_branches += ana["merged_by_simplify"]
             for u in ana["unknown_implication_counts"]:
                 unk_impl_dist[u["implications"]] += 1
+                unk_cond_impl_dist[u["conditional_implications"]] += 1
                 unk_type_prem_impl_dist[u["type_premise_implications"]] += 1
             for pc in ana["postcond_implication_counts"]:
                 postcond_impl_dist[pc["implications"]] += 1
@@ -1998,6 +2066,12 @@ def aggregate_corpus(
                 "total_unknowns": sum(unk_impl_dist.values()),
                 "distribution": counter_to_sorted_dict(unk_impl_dist),
                 "max": max(unk_impl_dist) if unk_impl_dist else None,
+                "conditional_distribution": counter_to_sorted_dict(
+                    unk_cond_impl_dist
+                ),
+                "max_conditional": max(unk_cond_impl_dist)
+                if unk_cond_impl_dist
+                else None,
                 "type_premise_distribution": counter_to_sorted_dict(
                     unk_type_prem_impl_dist
                 ),
@@ -2129,6 +2203,7 @@ CSV_FIELDS = [
     "max_eff_prefix_blocks",
     "max_eff_prefix_alternations",
     "e2_def_exports",
+    "e2_cond_shape_exports",
     "e2_comp_exports",
     "e2_eligible_strict",
     "e2_eligible_anchor_strip",
@@ -2290,7 +2365,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
     p.add_argument("--corpus-rev", default=PINNED_CORPUS_REV)
     p.add_argument("--historical-rev", default=HISTORICAL_REV)
-    p.add_argument("--timeout", type=int, default=90)
+    p.add_argument("--timeout", type=int, default=180)
     p.add_argument("--check-timeout", type=int, default=60000)
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument(

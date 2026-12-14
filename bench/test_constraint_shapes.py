@@ -230,6 +230,28 @@ class HandCalculationTests(unittest.TestCase):
         self.assertEqual(cs.validate_e2_record(e2_a[0]), [])
 
 
+        # 3. Single-case GADT match -> 1 conditional + 1 unconditional shape branch -> one_conditional_with_shape.
+        src_cond = (
+            "datatype A\n"
+            "datatype Box : type\n"
+            "datacons Mk : ∀a. a ⟶ Box a\n"
+            "let unbox = function Mk x -> x\n"
+        )
+        rec_c = run_probe_on_source("cond_shape_one", src_cond)
+        self.assertEqual(rec_c["parity"]["status"], "exact_match")
+        _, e2_c, _ = cs.summarize_program_result(rec_c, corpus_rev=cs.PINNED_CORPUS_REV)
+        self.assertEqual(len(e2_c), 1)
+        self.assertEqual(e2_c[0]["scope"], "one_conditional_with_shape")
+        self.assertEqual(e2_c[0]["eligibility"], "requires_translation")
+        self.assertGreaterEqual(len(e2_c[0]["premise_equations"]), 1)
+        self.assertGreaterEqual(len(e2_c[0]["unconditional_shape_equations"]), 1)
+        self.assertEqual(
+            e2_c[0]["unsupported_reasons_after_anchor_strip"],
+            ["unconditional_shape_branch"],
+        )
+        self.assertEqual(cs.validate_e2_record(e2_c[0]), [])
+
+
 class NegativeControlsTests(unittest.TestCase):
     def test_intra_index_repetition_is_not_cross_index_sharing(self) -> None:
         # Repeating `a` inside a SINGLE index position F(a, a) must NOT count as sharing.
