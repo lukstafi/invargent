@@ -444,7 +444,7 @@ is a finite signature <span class="math inline">\(\Sigma_0\)</span>
 \Sigma_0\)</span>) and a fixed finite ground rewrite system <span
 class="math inline">\(R = \{l_j \to r_j : 1 \le j \le k\}\)</span> over
 <span class="math inline">\(\Sigma_0\)</span> such that deciding, given
-terms <span class="math inline">\(s(\tup x), t(\tup x)\)</span> over
+terms <span class="math inline">\(s(\bar{x}), t(\bar{x})\)</span> over
 <span class="math inline">\(\Sigma_0\)</span>, whether <span
 class="math inline">\(\exists d \in \mathcal{T}(\Sigma_0)^r.\ s(d)
 \to_R^* t(d)\)</span> is <span
@@ -468,39 +468,41 @@ the varying term effectively from <code>w</code> by folding
 <code>visible</code>/<code>bundle</code> frame.</li>
 <li><strong>Equivalence with the interpolation equation for arbitrary
 bodies and ambient data.</strong> With fresh symbols <span
-class="math inline">\(\cons/2, \nil/0 \notin \Sigma_0\)</span>, consider
-<span class="math display">\[B(\tup l, \cons(t(d), \nil)) = \cons(s(d),
-B(\tup r, \nil)). \tag{1}\]</span> The paper cites
+class="math inline">\(\mathsf{cons}/2, \mathsf{nil}/0 \notin
+\Sigma_0\)</span>, consider <span class="math display">\[B(\bar{l},
+\mathsf{cons}(t(d), \mathsf{nil})) = \mathsf{cons}(s(d), B(\bar{r},
+\mathsf{nil})). \tag{1}\]</span> The paper cites
 <code>GanzingerJV98</code> and <code>LevyVeanes00</code> for this
-encoding (flattening to two requests <span class="math inline">\(B(\tup
-r,\nil) = z\)</span> and <span class="math inline">\(B(\tup l,
-\cons(t(d),\nil)) = \cons(s(d), z)\)</span> with one shared datum <span
+encoding (flattening to two requests <span
+class="math inline">\(B(\bar{r},\mathsf{nil}) = z\)</span> and <span
+class="math inline">\(B(\bar{l}, \mathsf{cons}(t(d),\mathsf{nil})) =
+\mathsf{cons}(s(d), z)\)</span> with one shared datum <span
 class="math inline">\(z\)</span>). Because the binary decoder produces
 an arbitrary finite term <span
-class="math inline">\(B(\tup\xi,\zeta)\)</span> with no linearity or
+class="math inline">\(B(\bar{\xi},\zeta)\)</span> with no linearity or
 list-shape restriction, and ground data <span
 class="math inline">\(d\)</span> may contain <span
-class="math inline">\(\cons\)</span>, <span
-class="math inline">\(\nil\)</span>, or symbols outside <span
+class="math inline">\(\mathsf{cons}\)</span>, <span
+class="math inline">\(\mathsf{nil}\)</span>, or symbols outside <span
 class="math inline">\(\Sigma_0\)</span>, <code>app:interpolation</code>
 needs a self-contained converse proof for arbitrary <span
 class="math inline">\(B\)</span> and <span
 class="math inline">\(d\)</span> over any ambient signature <span
 class="math inline">\(\Sigma \supseteq \Sigma_0 \cup
-\{\cons,\nil\}\)</span>.</li>
+\{\mathsf{cons},\mathsf{nil}\}\)</span>.</li>
 </ol>
 <p><strong>Directed counting-algebra proof (matching
 <code>lean/JCA/Repeated/Counter.lean</code> and
 <code>Reverse.lean</code>).</strong> Let <span class="math inline">\(\pi
 \colon \mathcal{T}(\Sigma) \to \mathcal{T}(\Sigma_0)\)</span> preserve
 every symbol of <span class="math inline">\(\Sigma_0\)</span>, map <span
-class="math inline">\(\cons(u,v)\)</span> to <span
+class="math inline">\(\mathsf{cons}(u,v)\)</span> to <span
 class="math inline">\(\pi(v)\)</span>, and map <span
-class="math inline">\(\nil\)</span> and every symbol in <span
+class="math inline">\(\mathsf{nil}\)</span> and every symbol in <span
 class="math inline">\(\Sigma \setminus (\Sigma_0 \cup
-\{\cons\})\)</span> to <span class="math inline">\(c_0\)</span>. Then
-<span class="math inline">\(\pi(u[d]) = u[\pi(d)]\)</span> for every
-<span class="math inline">\(\Sigma_0\)</span>-term <span
+\{\mathsf{cons}\})\)</span> to <span class="math inline">\(c_0\)</span>.
+Then <span class="math inline">\(\pi(u[d]) = u[\pi(d)]\)</span> for
+every <span class="math inline">\(\Sigma_0\)</span>-term <span
 class="math inline">\(u\)</span>. Fix <span
 class="math inline">\(d\)</span> and set <span class="math inline">\(t_0
 := \pi(t(d)) = t(\pi(d)) \in \mathcal{T}(\Sigma_0)\)</span>. Define a
@@ -511,60 +513,58 @@ by: - <span
 class="math inline">\(g^{\mathfrak{D}}((u_1,n_1),\ldots,(u_r,n_r)) =
 (g(u_1,\ldots,u_r), 0)\)</span> for <span class="math inline">\(g \in
 \Sigma_0\)</span>; - <span
-class="math inline">\(\cons^{\mathfrak{D}}((u,m),(v,n)) = (v,\, n + [u
-\not\to_R^* t_0])\)</span>; - <span
-class="math inline">\(\nil^{\mathfrak{D}} = (c_0, 0)\)</span> and <span
-class="math inline">\(h^{\mathfrak{D}}(\ldots) = (c_0, 0)\)</span> for
-all <span class="math inline">\(h \in \Sigma \setminus (\Sigma_0 \cup
-\{\cons\})\)</span>.</p>
-<p>The first component of <span class="math inline">\(\llbracket w
-\rrbracket_{\mathfrak{D}}\)</span> is <span
-class="math inline">\(\pi(w)\)</span> for every <span
-class="math inline">\(w \in \mathcal{T}(\Sigma)\)</span>. Define the
-preorder <span class="math inline">\((u,m) \preceq (v,n)\)</span> iff
-<span class="math inline">\(u \to_R^* v\)</span> and <span
+class="math inline">\(\mathsf{cons}^{\mathfrak{D}}((u,m),(v,n)) = (v,\,
+n + [u \not\to_R^* t_0])\)</span>; - <span
+class="math inline">\(\mathsf{nil}^{\mathfrak{D}} = (c_0, 0)\)</span>
+and <span class="math inline">\(h^{\mathfrak{D}}(\ldots) = (c_0,
+0)\)</span> for all <span class="math inline">\(h \in \Sigma \setminus
+(\Sigma_0 \cup \{\mathsf{cons}\})\)</span>.</p>
+<p>The first component of <span class="math inline">\(⟦ w
+⟧_{\mathfrak{D}}\)</span> is <span class="math inline">\(\pi(w)\)</span>
+for every <span class="math inline">\(w \in
+\mathcal{T}(\Sigma)\)</span>. Define the preorder <span
+class="math inline">\((u,m) \preceq (v,n)\)</span> iff <span
+class="math inline">\(u \to_R^* v\)</span> and <span
 class="math inline">\(m \le n\)</span>. - <em>Monotonicity:</em> Every
 <span class="math inline">\(g \in \Sigma_0\)</span> preserves <span
 class="math inline">\(\preceq\)</span> by congruence of <span
 class="math inline">\(\to_R^*\)</span> and <span class="math inline">\(0
-\le 0\)</span>. For <span class="math inline">\(\cons\)</span>, if <span
-class="math inline">\(u_1 \to_R^* u_2\)</span>, then <span
+\le 0\)</span>. For <span class="math inline">\(\mathsf{cons}\)</span>,
+if <span class="math inline">\(u_1 \to_R^* u_2\)</span>, then <span
 class="math inline">\(u_2 \to_R^* t_0\)</span> implies <span
 class="math inline">\(u_1 \to_R^* t_0\)</span>, so <span
 class="math inline">\([u_1 \not\to_R^* t_0] \le [u_2 \not\to_R^*
 t_0]\)</span>; combined with <span class="math inline">\(v_1 \to_R^*
 v_2\)</span> and <span class="math inline">\(n_1 \le n_2\)</span>, <span
-class="math inline">\(\cons^{\mathfrak{D}}\)</span> preserves <span
-class="math inline">\(\preceq\)</span>. Both <span
-class="math inline">\(\nil\)</span> and foreign symbols are constant and
-preserve <span class="math inline">\(\preceq\)</span>. - <em>Argument
-pairs:</em> For each rule <span class="math inline">\(l_j \to
-r_j\)</span>, <span class="math inline">\(\llbracket l_j
-\rrbracket_{\mathfrak{D}} = (l_j,0) \preceq (r_j,0) = \llbracket r_j
-\rrbracket_{\mathfrak{D}}\)</span>. For <span
-class="math inline">\(\zeta\)</span>, <span
-class="math inline">\(\llbracket \cons(t(d),\nil)
-\rrbracket_{\mathfrak{D}} = (c_0, 0 + [t_0 \not\to_R^* t_0]) = (c_0, 0)
-= \llbracket \nil \rrbracket_{\mathfrak{D}}\)</span>. - <em>Arbitrary
-body <span class="math inline">\(B\)</span>:</em> Structural induction
-over any finite <span class="math inline">\(\Sigma\)</span>-term <span
-class="math inline">\(B(\tup\xi,\zeta)\)</span> (allowing repeated or
-unused holes, nested <span class="math inline">\(\cons\)</span>, and
-foreign constructors) gives <span class="math inline">\(\llbracket
-B(\tup l, \cons(t(d),\nil)) \rrbracket_{\mathfrak{D}} \preceq \llbracket
-B(\tup r, \nil) \rrbracket_{\mathfrak{D}}\)</span>. -
-<em>Conclusion:</em> Writing <span class="math inline">\(\llbracket
-B(\tup r,\nil) \rrbracket_{\mathfrak{D}} = (v,n)\)</span>, equation (1)
-yields <span class="math inline">\((v,\, n + [s(\pi(d)) \not\to_R^*
-t_0]) \preceq (v,n)\)</span>, forcing <span
+class="math inline">\(\mathsf{cons}^{\mathfrak{D}}\)</span> preserves
+<span class="math inline">\(\preceq\)</span>. Both <span
+class="math inline">\(\mathsf{nil}\)</span> and foreign symbols are
+constant and preserve <span class="math inline">\(\preceq\)</span>. -
+<em>Argument pairs:</em> For each rule <span class="math inline">\(l_j
+\to r_j\)</span>, <span class="math inline">\(⟦ l_j ⟧_{\mathfrak{D}} =
+(l_j,0) \preceq (r_j,0) = ⟦ r_j ⟧_{\mathfrak{D}}\)</span>. For <span
+class="math inline">\(\zeta\)</span>, <span class="math inline">\(⟦
+\mathsf{cons}(t(d),\mathsf{nil}) ⟧_{\mathfrak{D}} = (c_0, 0 + [t_0
+\not\to_R^* t_0]) = (c_0, 0) = ⟦ \mathsf{nil} ⟧_{\mathfrak{D}}\)</span>.
+- <em>Arbitrary body <span class="math inline">\(B\)</span>:</em>
+Structural induction over any finite <span
+class="math inline">\(\Sigma\)</span>-term <span
+class="math inline">\(B(\bar{\xi},\zeta)\)</span> (allowing repeated or
+unused holes, nested <span class="math inline">\(\mathsf{cons}\)</span>,
+and foreign constructors) gives <span class="math inline">\(⟦ B(\bar{l},
+\mathsf{cons}(t(d),\mathsf{nil})) ⟧_{\mathfrak{D}} \preceq ⟦ B(\bar{r},
+\mathsf{nil}) ⟧_{\mathfrak{D}}\)</span>. - <em>Conclusion:</em> Writing
+<span class="math inline">\(⟦ B(\bar{r},\mathsf{nil}) ⟧_{\mathfrak{D}} =
+(v,n)\)</span>, equation (1) yields <span class="math inline">\((v,\, n
++ [s(\pi(d)) \not\to_R^* t_0]) \preceq (v,n)\)</span>, forcing <span
 class="math inline">\(s(\pi(d)) \to_R^* t(\pi(d))\)</span> with ground
 substitution <span class="math inline">\(\pi(d) \in
 \mathcal{T}(\Sigma_0)^r\)</span>.</p>
 <p><strong>All-mode binary decoder check and relation to Lean.</strong>
 In <code>app:interpolation</code>, <span
-class="math inline">\(\nil\)</span> is encoded by <span
+class="math inline">\(\mathsf{nil}\)</span> is encoded by <span
 class="math inline">\(a\)</span>, the decoder default is <span
-class="math inline">\(\nil\)</span> in modes <span
+class="math inline">\(\mathsf{nil}\)</span> in modes <span
 class="math inline">\(0\)</span> and <span class="math inline">\(m =
 k+1\)</span>, and <span class="math inline">\(r_j\)</span> in mode <span
 class="math inline">\(j\)</span> (<span class="math inline">\(1 \le j
@@ -582,22 +582,23 @@ class="math inline">\(r_j\)</span> on both requests in mode <span
 class="math inline">\(j\)</span> and to the mode-<span
 class="math inline">\(\mu\)</span> default on both requests when <span
 class="math inline">\(\mu \neq j\)</span>. - <span
-class="math inline">\(T = (e(\cons(t(d&#39;),\nil)), a)\)</span> decodes
-to <span class="math inline">\((\cons(t(d),\nil), \nil)\)</span> in mode
-<span class="math inline">\(0\)</span> and to the mode-<span
-class="math inline">\(\mu\)</span> default on both requests when <span
-class="math inline">\(\mu &gt; 0\)</span>.</p>
+class="math inline">\(T = (e(\mathsf{cons}(t(d&#39;),\mathsf{nil})),
+a)\)</span> decodes to <span
+class="math inline">\((\mathsf{cons}(t(d),\mathsf{nil}),
+\mathsf{nil})\)</span> in mode <span class="math inline">\(0\)</span>
+and to the mode-<span class="math inline">\(\mu\)</span> default on both
+requests when <span class="math inline">\(\mu &gt; 0\)</span>.</p>
 <p>By <code>lem:parser</code>, structural induction on any binary body
 <span class="math inline">\(y\)</span> recovers (1) for <span
 class="math inline">\(B := D_0^*(y)\)</span> and <span
-class="math inline">\(D_0(z) = B(\tup r, \nil)\)</span>. Notice that
-<code>lean/JCA/Repeated/Reverse.lean</code> (<code>Rules.recover</code>,
-<code>Rules.encoded_iff</code>) evaluates binary bodies directly in
-<code>R.counter</code> without building an intermediate decoded body
-<span class="math inline">\(B\)</span>; both routes use the same
-directed counting invariant.</p>
+class="math inline">\(D_0(z) = B(\bar{r}, \mathsf{nil})\)</span>. Notice
+that <code>lean/JCA/Repeated/Reverse.lean</code>
+(<code>Rules.recover</code>, <code>Rules.encoded_iff</code>) evaluates
+binary bodies directly in <code>R.counter</code> without building an
+intermediate decoded body <span class="math inline">\(B\)</span>; both
+routes use the same directed counting invariant.</p>
 <p><strong>Boundary controls.</strong> - If <span
-class="math inline">\(\cons \in \Sigma_0\)</span>, <span
+class="math inline">\(\mathsf{cons} \in \Sigma_0\)</span>, <span
 class="math inline">\(\pi\)</span> fails to fix <span
 class="math inline">\(R\)</span>-terms. - Directionality: for the single
 rule <span class="math inline">\(a \to b\)</span>,
@@ -773,11 +774,12 @@ class="math inline">\(\min\)</span>, <span
 class="math inline">\(\max\)</span> over linear arithmetic terms <span
 class="math inline">\(\tau_{\mathrm{num}}\)</span>). Its ground-type set
 is therefore a <em>constrained</em> pattern rather than an unconstrained
-Herbrand tuple pattern <span class="math inline">\(\Inst(P)\)</span>,
-and distinct case witnesses <span class="math inline">\(\theta_1,
-\theta_2\)</span> need not share the same numeric assignment. Moreover,
-erasing <span class="math inline">\(\mathrm{Num}\)</span> before
-replaying is unsound: <span class="math inline">\(\mathrm{Num}(0) \neq
+Herbrand tuple pattern <span
+class="math inline">\(\operatorname{Inst}(P)\)</span>, and distinct case
+witnesses <span class="math inline">\(\theta_1, \theta_2\)</span> need
+not share the same numeric assignment. Moreover, erasing <span
+class="math inline">\(\mathrm{Num}\)</span> before replaying is unsound:
+<span class="math inline">\(\mathrm{Num}(0) \neq
 \mathrm{Num}(1)\)</span> collapse to the same constant <span
 class="math inline">\(a\)</span> under <span
 class="math inline">\(\pi\)</span>, so no step may infer original
@@ -798,9 +800,9 @@ class="math inline">\(s_{\mathrm{type}}\)</span>-arguments, <span
 class="math inline">\(\mathit{pgm}(I_R)\)</span> contains no numeric
 expressions or guards, and every variable in the normal-form prefix
 <span class="math inline">\(\mathcal{Q} = \exists
-\delta_1\delta_2\tup\alpha&#39;_1\tup\alpha&#39;_2\,\forall
-\tup\alpha_1\tup\beta_1\tup\alpha_2\tup\beta_2\,\exists
-\tup\gamma_1\tup\gamma_2\)</span> has sort <span
+\delta_1\delta_2\bar{\alpha}&#39;_1\bar{\alpha}&#39;_2\,\forall
+\bar{\alpha}_1\bar{\beta}_1\bar{\alpha}_2\bar{\beta}_2\,\exists
+\bar{\gamma}_1\bar{\gamma}_2\)</span> has sort <span
 class="math inline">\(s_{\mathrm{type}}\)</span>.</p>
 <ul>
 <li><em>Forward (<span class="math inline">\(R\)</span> solvable <span
@@ -872,14 +874,14 @@ class="math inline">\(s_{\mathrm{num}}\)</span>-term can mention an
 <span class="math inline">\(s_{\mathrm{type}}\)</span>-carrier has at
 least two elements (<span class="math inline">\(a, f(a,a)\)</span>).
 Hence every universal <span class="math inline">\(u \in
-\{\tup\alpha_1,\tup\beta_1,\tup\alpha_2,\tup\beta_2\}\)</span> maps to a
-distinct bare <span
+\{\bar{\alpha}_1,\bar{\beta}_1,\bar{\alpha}_2,\bar{\beta}_2\}\)</span>
+maps to a distinct bare <span
 class="math inline">\(s_{\mathrm{type}}\)</span>-parameter <span
 class="math inline">\(p_u\)</span> absent from <span
 class="math inline">\(P_{\delta_1}\)</span> and from <span
 class="math inline">\(F&#39;_{\mathrm{num}}\)</span>. Entailment of
 <span class="math inline">\(\delta_1 \doteq
-T(\tup\alpha&#39;_1)\)</span> forces <span
+T(\bar{\alpha}&#39;_1)\)</span> forces <span
 class="math inline">\(P_{\delta_1} = T(P_I)\)</span> for a tuple <span
 class="math inline">\(P_I\)</span> of <span
 class="math inline">\(s_{\mathrm{type}}\)</span>-terms over <span
@@ -902,7 +904,7 @@ class="math inline">\(\nu \models F&#39;_{\mathrm{num}}\)</span> such
 that <span class="math inline">\(g = P_I[\theta,\nu]\)</span> satisfies
 <span class="math inline">\(D_i\)</span>, setting the free parameters
 <span class="math inline">\(p_u\)</span> (<span class="math inline">\(u
-\in \{\tup\alpha_i,\tup\beta_i\}\)</span>) to witness the premise of
+\in \{\bar{\alpha}_i,\bar{\beta}_i\}\)</span>) to witness the premise of
 case <span class="math inline">\(i\)</span> extends <span
 class="math inline">\((\theta,\nu)\)</span> to a model of <span
 class="math inline">\(F_{\mathrm{res}}\)</span> plus that premise, so
@@ -935,8 +937,8 @@ class="math inline">\(\nu_1 \neq \nu_2\)</span>) and ground to <span
 class="math inline">\(a\)</span> every non-slot parameter of <span
 class="math inline">\(B_{\mathrm{type}}\)</span> other than the
 universal case parameters <span class="math inline">\(\{p_u : u \in
-\{\tup\alpha_1,\tup\beta_1,\tup\alpha_2,\tup\beta_2\}\}\)</span> (in
-particular, every non-slot parameter occurring in <span
+\{\bar{\alpha}_1,\bar{\beta}_1,\bar{\alpha}_2,\bar{\beta}_2\}\}\)</span>
+(in particular, every non-slot parameter occurring in <span
 class="math inline">\(P_I\)</span>). The resulting pattern <span
 class="math inline">\(P&#39;\)</span> depends only on the free <span
 class="math inline">\(s_{\mathrm{type}}\)</span> slot parameters while
@@ -944,10 +946,10 @@ keeping the universal case parameters free; for any slot assignment
 making <span class="math inline">\(g = P&#39;[\theta]\)</span> satisfy
 <span class="math inline">\(D_\rho\)</span>, setting the case-<span
 class="math inline">\(\rho\)</span> parameters <span
-class="math inline">\(p_{\tup\alpha_\rho}, p_{\tup\beta_\rho}\)</span>
-to witness the premise of case <span class="math inline">\(\rho\)</span>
-(and the other row’s case parameters to <span
-class="math inline">\(a\)</span>) extends <span
+class="math inline">\(p_{\bar{\alpha}_\rho},
+p_{\bar{\beta}_\rho}\)</span> to witness the premise of case <span
+class="math inline">\(\rho\)</span> (and the other row’s case parameters
+to <span class="math inline">\(a\)</span>) extends <span
 class="math inline">\((\theta, \nu)\)</span> to a model of <span
 class="math inline">\(F_{\mathrm{res}}\)</span>, so relevance from Step
 3 holds for every instance of <span

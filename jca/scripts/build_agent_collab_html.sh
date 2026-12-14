@@ -6,7 +6,7 @@ set -euo pipefail
 # relative to the current directory or agent-collab. Selection is limited
 # to the entries below and reviews/*.md. With no arguments, build them all.
 
-repo_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+repo_dir="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # The pages borrow the template, navigation bar and link-preview script of
 # the website they are served beside (lukstafi/lukstafi.github.io). Point
@@ -685,14 +685,21 @@ if [[ -d "$reviews_dir" ]]; then
   done
 fi
 
+absolute_input_path() {
+  local path="$1" directory
+  directory="$(CDPATH= cd -P -- "${path%/*}/" 2>/dev/null && pwd)" || return 1
+  printf '%s/%s\n' "${directory%/}" "${path##*/}"
+}
+
 # Validate every selector before writing any pages.
 selected=()
 for selector in "$@"; do
   case "$selector" in
     */*)
-      absolute_path=""
-      if directory="$(CDPATH= cd -P -- "${selector%/*}/" 2>/dev/null && pwd)"; then
-        absolute_path="${directory%/}/${selector##*/}"
+      absolute_path="$(absolute_input_path "$selector")" || absolute_path=""
+      collab_path=""
+      if [[ "$selector" != /* ]]; then
+        collab_path="$(absolute_input_path "$collab_dir/$selector")" || collab_path=""
       fi
       ;;
   esac
@@ -701,7 +708,7 @@ for selector in "$@"; do
   for ((page = 0; page < ${#pages[@]}; page += 3)); do
     input="${pages[page]}"
     case "$selector" in
-      */*) [[ "$absolute_path" == "$input" || "$collab_dir/$selector" == "$input" ]] || continue ;;
+      */*) [[ "$absolute_path" == "$input" || "$collab_path" == "$input" ]] || continue ;;
       *) [[ "$selector" == "${input##*/}" ]] || continue ;;
     esac
     if [[ -n "$match" ]]; then
