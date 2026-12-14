@@ -254,10 +254,49 @@ smallest solvable one. An answer of such an instance is a pair of proofs
 written as lists, and the tool's abduction proposes equations between
 subterms of the constraint. It does check the proofs when they are
 supplied, and it rejects a supplied answer in which one proof is replaced
-by a constant. On the two largest annotated programs it used between 8 and
-11\,GB of memory before the limit: the answers share large subterms, which
-the source syntax writes out and the tool unifies as trees. The
-declarations for a fixed machine take 140 to 230 kilobytes of source.
+by a constant. The declarations for a fixed machine take 140 to 230
+kilobytes of source.
+
+On the two largest annotated programs in \cref{tab:reduction}, the tool
+used between 8 and 11\,GB of process memory before the 900\,s limit.
+To test whether tree expansion explains that peak, we profiled the
+annotated \code{fixed\_pair\_b} program and smaller controls alone on the
+same Apple M4 Pro on the compiler revision of this draft (flags
+\code{-no\_ml -time -trace}, \code{INVARGENT\_PROFILE=60},
+\code{OCAMLRUNPARAM=v=0x400}, default budgets, 900\,s limit).
+The annotation writes out 3\,691 shared subterms as 205\,406 tree nodes
+of depth 426, enlarging the source from 145\,KB to 865\,KB.
+Generating the annotated source takes under 0.1\,s (and generating the
+unannotated declarations takes under 0.1\,s as well), and the compiler
+reaches item entry (\code{TRACE item pick}, after lexing, parsing, and
+program normalization) in under 0.2\,s.
+At this revision the annotated program is accepted in roughly 5\,min,
+exceeding 6\,GiB of peak resident memory in both checked and
+\code{-no\_check} runs, with over 600\,GiB of cumulative OCaml
+allocation (609\,GiB checked, 603\,GiB with \code{-no\_check}).
+By contrast, the smaller annotated control for the empty word (29\,566
+tree nodes from 771 shared subterms) finishes in under a minute at about
+1\,GiB peak resident memory and 68.5\,GiB allocated, and unannotated
+\code{fixed\_pair\_b} stays under 0.25\,GiB over a 60\,s cutoff.
+In the stack profile of annotated \code{fixed\_pair\_b}, top-frame
+samples in \code{List.map} and \code{typ\_id\_map} together account for
+over 98\% of CPU ticks, while individual inclusive shares are roughly
+64\% for \code{typ\_fold} and 35\% for \code{typ\_map}.
+Because the built-in profiler caps traces at 200 frames and records
+separate per-function totals without joint caller--callee counts, the
+entry-point frame appears in under 7\% of samples on the 426-deep term,
+and the profile does not establish which outer callers invoke those
+loops.
+Tightening major garbage collection on the empty-word control
+(\code{OCAMLRUNPARAM=v=0x400,o=20}) still leaves about 0.8\,GiB of peak
+resident memory and peak OCaml heap (against 15\,MiB heap at exit),
+showing that the peak persists under tighter collection without directly
+measuring live-object volume at the peak.
+We did not profile revision \code{2ece434} directly or test a sharing
+representation, so the measurements establish unsharing tree traversal
+and copying after item entry as the CPU hotspot on the current compiler
+while leaving the exact attribution of peak memory and the earlier
+timeout open.
 
 \subsection{What the translation leaves open}
 
