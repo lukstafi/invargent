@@ -13,7 +13,11 @@ checking the side conditions. [`combination`](Enumerator.lean#L113) and
 [`combination_flat`](Enumerator.lean#L124) prove that the exhaustive
 stream emits exactly the admissible written answers. The former handles
 two or more possible type roots. The latter handles the one-root case,
-including a single ground constant.
+including a single ground constant. [`combination_of_inhabited`](Review2.lean#L109)
+joins both cases via [`Ty.cases_of_inhabited`](Flat.lean#L21). The
+[companion correspondence note](../../../jca/agent-collab/thesis-review-2-correspondence.md)
+matches §1 of Review 2 line by line against this library and states the
+exact hypotheses and scope boundaries.
 
 ## Run the checker
 
@@ -63,7 +67,12 @@ models with enumerated carriers, decidable equality and decidable predicates.
    existential move at the time of the enclosing type. The [address
    compiler](Addresses.lean) distinguishes repeated occurrences.
    [`Quantifiers.mixed`](Quantifiers.lean#L202) relates the causal
-   strategy semantics to ordinary nested quantification.
+   strategy semantics to ordinary nested quantification, and
+   [`Review2.lean`](Review2.lean) composes it directly with both engines
+   ([`Scope.positive_holds`](Review2.lean#L45),
+   [`Flat.positive_holds`](Review2.lean#L78)) and adds controls for
+   repeated universal holes, straddling repeated leaves, and a one-field
+   `Flat` signature.
 4. [Flat.lean](Flat.lean) proves that a single inhabited constructor has
    no recursive children. [FlatGame.lean](FlatGame.lean) expands every
    type move into its side fields at the original time. Both cases
