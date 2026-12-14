@@ -52,22 +52,26 @@ fail closed before writing either TeX file.
 
 Ablation boundary (``ablation.csv``): reads the single leading
 ``# strategies: ...``, ``# ablation_mode: ...``, ``# ablation_flags: ...``, and
-``# limit: ...`` provenance lines and structured CSV columns (``program``,
-``tier``, ``strategy``, ``outcome``, ``baseline``, ``detail`` on ``none`` rows
-for its ``reached: `` prefix only, and optional ``first_outcome`` added by
-``--recheck``); free-text diagnostic ``detail`` on non-``none`` rows and
-``budget_hints`` are deliberately not scanned. ``# ablation_flags:`` must
-include ``-no_check``, and ``# limit:`` must record
-``InvarGenT <N> s per run``. Closed allowlists require ``tier`` in ``TIERS``,
-``ablation_mode`` in ``{"reached", "full"}``, unique ``(program, strategy)``
-rows, a ``none`` baseline row for every program, a row for every reached
-strategy (or every registered strategy when ``reached`` is ``unknown`` or
-``ablation_mode`` is ``full``) plus ``all`` for every ablated program,
-``none`` outcomes in ``ABLATION_BASE_OUTCOMES``, non-``none`` outcomes in
-``ABLATION_ATOM_OUTCOMES`` or ``unstable (<first>, then <second>)`` (or bare
-``unstable``), ``first_outcome`` (when present) blank, ``not run``, or a valid
-cell outcome, and every reached or non-``none`` strategy in the header registry
-(plus ``no_cycles`` and ``all``). Missing or duplicate headers or columns,
+``# limit: ...`` provenance lines, counts any ``# recheck ...:`` provenance
+lines, and reads structured CSV columns (``program``, ``tier``, ``strategy``,
+``outcome``, ``baseline``, ``detail`` on ``none`` rows for its ``reached: ``
+prefix only, and ``first_outcome`` when one serial recheck is recorded);
+free-text diagnostic ``detail`` on non-``none`` rows and ``budget_hints`` are
+deliberately not scanned. ``# ablation_flags:`` must include ``-no_check``,
+``# limit:`` must record ``InvarGenT <N> s per run``, and at most one serial
+``--recheck`` pass is accepted (0 recheck headers requires ``first_outcome`` to
+be absent; 1 recheck header requires ``first_outcome`` to be present; 2 or more
+recheck headers fail closed because overwriting ``first_outcome`` loses initial
+outcomes). Closed allowlists require ``tier`` in ``TIERS``, ``ablation_mode``
+in ``{"reached", "full"}``, unique ``(program, strategy)`` rows, a ``none``
+baseline row for every program, a row for every reached strategy (or every
+registered strategy when ``reached`` is ``unknown`` or ``ablation_mode`` is
+``full``) plus ``all`` for every ablated program, ``none`` outcomes in
+``ABLATION_BASE_OUTCOMES``, non-``none`` outcomes in ``ABLATION_ATOM_OUTCOMES``
+or ``unstable (<first>, then <second>)`` (or bare ``unstable``),
+``first_outcome`` (when present) blank, ``not run``, or a valid cell outcome,
+and every reached or non-``none`` strategy in the header registry (plus
+``no_cycles`` and ``all``). Missing or duplicate headers or columns,
 malformed rows, or out-of-set values fail closed before writing either TeX
 file.
 """
@@ -117,6 +121,7 @@ ABLATION_UNSTABLE_RE = re.compile(r"^unstable \(([^,]+), then ([^)]+)\)$")
 ABLATION_MODES = frozenset({"reached", "full"})
 ENTRY_CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?:, |$)")
 ABLATION_LIMIT_RE = re.compile(r"^InvarGenT ([0-9]+) s per run(?:, |$)")
+ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
 ABDUCTION_STRATEGIES = (
     "unsplit_retry",
     "fixed_for_retry",
@@ -394,6 +399,13 @@ def load_ablation(csv_path):
             % meta["limit"]
         )
     ablation_timeout_sec = int(limit_match.group(1))
+    recheck_count = sum(bool(ABLATION_RECHECK_RE.match(h)) for h in header)
+    if recheck_count > 1:
+        raise ValueError(
+            "ablation.csv: found %d '--recheck' header lines; at most 1 serial "
+            "recheck is supported so initial outcomes stay recoverable"
+            % recheck_count
+        )
     required = ["program", "tier", "strategy", "outcome", "baseline", "detail"]
     missing = [c for c in required if c not in fieldnames]
     if missing:
@@ -402,6 +414,14 @@ def load_ablation(csv_path):
             % ", ".join(missing)
         )
     has_first_outcome = "first_outcome" in fieldnames
+    if recheck_count == 1 and not has_first_outcome:
+        raise ValueError(
+            "ablation.csv: '# recheck' header is present without a 'first_outcome' column"
+        )
+    if recheck_count == 0 and has_first_outcome:
+        raise ValueError(
+            "ablation.csv: 'first_outcome' column is present without a '# recheck' header"
+        )
     checked_cols = required + (["first_outcome"] if has_first_outcome else [])
     allowed_strategies = recorded_set | {NO_CYCLES_VARIANT, "all"}
     seen_pairs = set()
@@ -520,7 +540,7 @@ def load_ablation(csv_path):
             raise ValueError(
                 "ablation.csv %s: ablated program is missing its 'all' row" % prog
             )
-    return recorded_strats, base, cells, ablation_timeout_sec
+    return recorded_strats, base, cells, ablation_timeout_sec, recheck_count
 
 
 def rejection_kind(row):
@@ -644,7 +664,7 @@ def main():
         entry_solvers, entry_rows, entry_chc_timeout_sec = load_entry_any(
             os.path.join(results_dir, "entry_any.csv")
         )
-        ablation_strats, ablation_base, ablation_cells, ablation_timeout_sec = load_ablation(
+        ablation_strats, ablation_base, ablation_cells, ablation_timeout_sec, ablation_recheck_passes = load_ablation(
             os.path.join(results_dir, "ablation.csv")
         )
     except ValueError as e:
@@ -932,42 +952,78 @@ def main():
         return first if first else cell["outcome"]
 
     define("AblationTimeoutSec", ablation_timeout_sec)
+    define("AblationRecheckPasses", ablation_recheck_passes)
     define("AblationStrategies", len(ablation_strats))
     define("AblationStrategiesReached", sum(bool(ab_reached[s]) for s in ablation_strats))
     define("AblationStrategiesChanged", sum(bool(ab_changed[s]) for s in ablation_strats))
     define("AblationStrategiesUnneeded", len(ab_unneeded))
     define("AblationStrategiesUnreached", len(ab_unreached))
     define("AblationNondefaultCells", len(ab_active_cells))
-    define(
-        "AblationInitialTimeoutCells",
-        sum(
-            ab_initial_outcome(cell) == "timeout"
-            for cell in ab_active_cells.values()
-        ),
+    ab_initial_timeout_cells = sum(
+        ab_initial_outcome(cell) == "timeout"
+        for cell in ab_active_cells.values()
     )
+    define("AblationInitialTimeoutCells", ab_initial_timeout_cells)
     ab_timeout_items = sorted(
         (p, s) for (p, s), cell in ab_active_cells.items() if cell["outcome"] == "timeout"
     )
-    define("AblationTimeoutCells", len(ab_timeout_items))
-    define(
-        "AblationRecheckedTimeoutCells",
-        sum(
-            cell["outcome"] == "timeout" and cell["first_outcome"] == "timeout"
-            for cell in ab_active_cells.values()
-        ),
+    ab_timeout_cells = len(ab_timeout_items)
+    define("AblationTimeoutCells", ab_timeout_cells)
+    ab_rechecked_timeout_cells = sum(
+        cell["outcome"] == "timeout" and cell["first_outcome"] == "timeout"
+        for cell in ab_active_cells.values()
     )
-    define(
-        "AblationInitialUnstableCells",
-        sum(
-            ab_initial_outcome(cell) is not None
-            and is_unstable_outcome(ab_initial_outcome(cell))
-            for cell in ab_active_cells.values()
-        ),
+    define("AblationRecheckedTimeoutCells", ab_rechecked_timeout_cells)
+    ab_initial_unstable_cells = sum(
+        ab_initial_outcome(cell) is not None
+        and is_unstable_outcome(ab_initial_outcome(cell))
+        for cell in ab_active_cells.values()
     )
-    define(
-        "AblationUnstableCells",
-        sum(is_unstable_outcome(cell["outcome"]) for cell in ab_active_cells.values()),
+    define("AblationInitialUnstableCells", ab_initial_unstable_cells)
+    ab_unstable_cells = sum(
+        is_unstable_outcome(cell["outcome"]) for cell in ab_active_cells.values()
     )
+    define("AblationUnstableCells", ab_unstable_cells)
+    if ablation_recheck_passes == 1:
+        define(
+            "AblationUnstableSummary",
+            "the number of initially unstable cells is %d (%d after serial rechecking)"
+            % (ab_initial_unstable_cells, ab_unstable_cells),
+        )
+        define(
+            "AblationTimeoutSummary",
+            "%d hit the %d\\,s limit initially, and %d of those time out again "
+            "when rerun serially one cell at a time. In the recorded table, "
+            "%d non-default cells are recorded as timeouts:"
+            % (
+                ab_initial_timeout_cells,
+                ablation_timeout_sec,
+                ab_rechecked_timeout_cells,
+                ab_timeout_cells,
+            ),
+        )
+        define(
+            "AblationTimeoutCaveat",
+            "Serial rechecking rules out parallel-load artifacts for the %d "
+            "repeated timeouts, though a %d\\,s timeout still cannot distinguish "
+            "non-termination from a slow search."
+            % (ab_rechecked_timeout_cells, ablation_timeout_sec),
+        )
+    else:
+        define(
+            "AblationUnstableSummary",
+            "the number of unstable cells is %d" % ab_initial_unstable_cells,
+        )
+        define(
+            "AblationTimeoutSummary",
+            "%d are recorded as timeouts (no serial recheck was run):"
+            % ab_timeout_cells,
+        )
+        define(
+            "AblationTimeoutCaveat",
+            "A %d\\,s timeout still cannot distinguish non-termination from a slow search."
+            % ablation_timeout_sec,
+        )
     define(
         "AblationKilledCells",
         sum(cell["outcome"] == "killed" for cell in ab_active_cells.values()),

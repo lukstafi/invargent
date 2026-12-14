@@ -201,7 +201,7 @@ We assign each of the \NAblationStrategies{} proposal strategies and internal re
 Each of the \NAblationAllPrograms{} manifest programs runs first with defaults and \texttt{-no\_check} under a \NAblationTimeoutSec{}\,s wall-clock limit, recording which strategies the search reaches.
 Running without the checker isolates the search from solver load sensitivity.
 Every program whose default run finishes is then rerun with each reached strategy disabled in turn, with \texttt{-no\_cycles} where cyclic strategies apply, and with \texttt{-disable all}, comparing its verdict and normalized signature against its default run.
-Every cell that differs from the default run is rerun alone to check determinism: across \NAblationNondefaultCells{} non-default cells, the number of initially unstable cells is \NAblationInitialUnstableCells{} (\NAblationUnstableCells{} after serial rechecking) and the number of killed cells is \NAblationKilledCells{}.
+Every cell that differs from the default run is rerun alone to check determinism: across \NAblationNondefaultCells{} non-default cells, \NAblationUnstableSummary{} and the number of killed cells is \NAblationKilledCells{}.
 Default runs record \NAblationAllDefaultTimeout{} timeouts and \NAblationAllDefaultKilled{} killed runs, so \NAblationAllAblated{} programs enter the ablation.
 
 Across all \NAblationAllAblated{} ablated programs, \NAblationAllUnchanged{} keep the same verdict and signature in every ablation cell, and \NAblationAllChanged{} change in at least one cell: \NAblationDsolveChanged{} of \NAblationDsolveAblated{} in DSolve, \NAblationGadtChanged{} of \NAblationGadtAblated{} in GADT, and \NAblationSprintChanged{} of \NAblationSprintAblated{} in Sprint.
@@ -221,9 +221,8 @@ Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reac
 Within Sprint, the largest clusters are the guard-erasure family (\texttt{guard\_\allowbreak erasure}, reaching \NAblationGuardErasureReached{} and changing \NAblationGuardErasureChanged{} programs, together with its nested comparison and band strategies), \texttt{recover\_\allowbreak caller} (\NAblationRecoverCallerReached{} reached, \NAblationRecoverCallerChanged{} changed), \texttt{call\_\allowbreak inputs} (\NAblationCallInputsReached{} reached, \NAblationCallInputsChanged{} changed), and the cyclic-value plugin (\texttt{-no\_cycles}, tested on \NAblationNoCyclesTested{} and changing \NAblationNoCyclesChanged{}).
 
 The ablation counts are scoped to the \NAblationTimeoutSec{}\,s per-program wall-clock limit and to runs without the checker.
-Across the \NAblationNondefaultCells{} non-default cells, \NAblationInitialTimeoutCells{} hit the \NAblationTimeoutSec{}\,s limit initially, and \NAblationRecheckedTimeoutCells{} of those time out again when rerun serially one cell at a time.
-After serial rechecking, \NAblationTimeoutCells{} non-default cells remain timeouts: \NAblationHwbTimeout{} under \texttt{hidden\_\allowbreak witness\_\allowbreak bounds}, \NAblationAllAllOffTimeout{} under \texttt{-disable all}, and \NAblationOtherTimeoutCells{} in other single-strategy cells (\NAblationOtherTimeoutList).
-Serial rechecking rules out parallel-load artifacts for the \NAblationRecheckedTimeoutCells{} repeated timeouts, though a \NAblationTimeoutSec{}\,s timeout still cannot distinguish non-termination from a slow search.
+Across the \NAblationNondefaultCells{} non-default cells, \NAblationTimeoutSummary{} \NAblationHwbTimeout{} under \texttt{hidden\_\allowbreak witness\_\allowbreak bounds}, \NAblationAllAllOffTimeout{} under \texttt{-disable all}, and \NAblationOtherTimeoutCells{} in other single-strategy cells (\NAblationOtherTimeoutList).
+\NAblationTimeoutCaveat{}
 
 \subsection{Threats to validity}
 \label{sec:threats}

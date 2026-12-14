@@ -778,6 +778,10 @@ class GenNumbersCliTest(unittest.TestCase):
             int(macros["AblationStrategies"]),
         )
         self.assertEqual(macros["AblationTimeoutSec"], "180")
+        self.assertEqual(macros["AblationRecheckPasses"], "1")
+        self.assertIn("after serial rechecking", macros["AblationUnstableSummary"])
+        self.assertIn("are recorded as timeouts:", macros["AblationTimeoutSummary"])
+        self.assertIn("Serial rechecking rules out", macros["AblationTimeoutCaveat"])
         expected_rechecked_timeouts = sum(
             r["strategy"] != "none"
             and r["outcome"] == "timeout"
@@ -814,31 +818,105 @@ class GenNumbersCliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-ablation-", dir=_temp_parent()
         ) as tmp:
-            # 1. Pre-recheck ablation.csv without first_outcome column succeeds
-            #    and reports 0 rechecked timeouts while preserving initial timeouts.
-            #    An alternative timeout in `# limit:` updates AblationTimeoutSec.
+            # 1. Pre-recheck ablation.csv (no recheck header, no first_outcome
+            #    column) succeeds, omits serial-recheck wording, and updates
+            #    AblationTimeoutSec from `# limit:`.
             no_first_cols = [c for c in cols if c != "first_outcome"]
-            alt_ab_limit_header = [
+            pre_recheck_header = [
                 h.replace("InvarGenT 180 s per run", "InvarGenT 600 s per run")
                 for h in header
+                if not h.startswith("recheck ")
             ]
             proc, out_dir = _run_gen_numbers_on_results(
                 tmp,
                 label="no-first-outcome",
-                ablation_bytes=_serialize_csv(alt_ab_limit_header, no_first_cols, rows),
+                ablation_bytes=_serialize_csv(pre_recheck_header, no_first_cols, rows),
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got_nf = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual(got_nf["AblationTimeoutSec"], "600")
+            self.assertEqual(got_nf["AblationRecheckPasses"], "0")
             self.assertEqual(got_nf["AblationInitialTimeoutCells"], macros["AblationTimeoutCells"])
             self.assertEqual(got_nf["AblationTimeoutCells"], macros["AblationTimeoutCells"])
             self.assertEqual(got_nf["AblationRecheckedTimeoutCells"], "0")
+            self.assertNotIn("after serial rechecking", got_nf["AblationUnstableSummary"])
+            self.assertIn("no serial recheck was run", got_nf["AblationTimeoutSummary"])
+            self.assertNotIn("Serial rechecking", got_nf["AblationTimeoutCaveat"])
 
-            # 2. Mutation test: changing a non-abduction DSolve cell, marking
-            #    default timeout/killed runs, and exercising recheck transitions:
-            #    - unstable -> rejects preserves initial instability
-            #    - timeout -> rejects preserves initial timeout without repeated/final timeout
-            #    - killed -> timeout adds a final timeout without initial/repeated timeout
+            # 2. Isolated timeout transitions: each tested independently so
+            #    swapping AblationInitialTimeoutCells and AblationTimeoutCells fails.
+            unchanged_sprint = [
+                r["program"] for r in rows
+                if r["tier"] == "sprint" and r["strategy"] == "all"
+                and r["outcome"] == "same" and r["baseline"] == "accepts"
+            ]
+            (
+                killed_prog,
+                unstable_final_prog,
+                unstable_rechecked_prog,
+                timeout_resolved_prog,
+                killed_to_timeout_prog,
+            ) = unchanged_sprint[:5]
+
+            timeout_resolved_rows = [dict(r) for r in rows]
+            for r in timeout_resolved_rows:
+                if r["program"] == timeout_resolved_prog and r["strategy"] == "all":
+                    r["first_outcome"] = "timeout"
+                    r["outcome"] = "rejects"
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="timeout-resolved",
+                ablation_bytes=_serialize_csv(header, cols, timeout_resolved_rows),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got_tr = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(
+                int(got_tr["AblationInitialTimeoutCells"]),
+                int(macros["AblationInitialTimeoutCells"]) + 1,
+            )
+            self.assertEqual(
+                int(got_tr["AblationTimeoutCells"]),
+                int(macros["AblationTimeoutCells"]),
+            )
+            self.assertEqual(
+                int(got_tr["AblationRecheckedTimeoutCells"]),
+                int(macros["AblationRecheckedTimeoutCells"]),
+            )
+
+            killed_to_timeout_rows = [dict(r) for r in rows]
+            for r in killed_to_timeout_rows:
+                if r["program"] == killed_to_timeout_prog and r["strategy"] == "all":
+                    r["first_outcome"] = "killed"
+                    r["outcome"] = "timeout"
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="killed-to-timeout",
+                ablation_bytes=_serialize_csv(header, cols, killed_to_timeout_rows),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got_kt = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(
+                int(got_kt["AblationInitialTimeoutCells"]),
+                int(macros["AblationInitialTimeoutCells"]),
+            )
+            self.assertEqual(
+                int(got_kt["AblationTimeoutCells"]),
+                int(macros["AblationTimeoutCells"]) + 1,
+            )
+            self.assertEqual(
+                int(got_kt["AblationRecheckedTimeoutCells"]),
+                int(macros["AblationRecheckedTimeoutCells"]),
+            )
+            self.assertEqual(
+                int(got_kt["AblationHwbTimeout"])
+                + int(got_kt["AblationAllAllOffTimeout"])
+                + int(got_kt["AblationOtherTimeoutCells"]),
+                int(got_kt["AblationTimeoutCells"]),
+            )
+
+            # 3. Mutation test: changing a non-abduction DSolve cell, marking
+            #    default timeout/killed runs, newly accepted default-reject, and
+            #    instability preserved across recheck (unstable -> rejects).
             mutated = [dict(r) for r in rows]
             for r in mutated:
                 if r["program"] == "liquid_dotprod" and r["strategy"] == "none":
@@ -858,18 +936,6 @@ class GenNumbersCliTest(unittest.TestCase):
                 "fixture_sha256": "",
                 "tags": "",
             })
-            unchanged_sprint = [
-                r["program"] for r in rows
-                if r["tier"] == "sprint" and r["strategy"] == "all"
-                and r["outcome"] == "same" and r["baseline"] == "accepts"
-            ]
-            (
-                killed_prog,
-                unstable_final_prog,
-                unstable_rechecked_prog,
-                timeout_resolved_prog,
-                killed_to_timeout_prog,
-            ) = unchanged_sprint[:5]
             rejected_sprint = next(
                 r["program"] for r in rows
                 if r["tier"] == "sprint" and r["strategy"] == "none" and r["outcome"] == "rejects"
@@ -883,12 +949,6 @@ class GenNumbersCliTest(unittest.TestCase):
                 elif r["program"] == unstable_rechecked_prog and r["strategy"] == "all":
                     r["first_outcome"] = "unstable (timeout, then rejects)"
                     r["outcome"] = "rejects"
-                elif r["program"] == timeout_resolved_prog and r["strategy"] == "all":
-                    r["first_outcome"] = "timeout"
-                    r["outcome"] = "rejects"
-                elif r["program"] == killed_to_timeout_prog and r["strategy"] == "all":
-                    r["first_outcome"] = "killed"
-                    r["outcome"] = "timeout"
                 elif r["program"] == rejected_sprint and r["strategy"] == "all":
                     r["outcome"] = "accepts"
             gadt_unchanged = [
@@ -926,38 +986,18 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(int(got["AblationInitialUnstableCells"]), 2)
             self.assertEqual(int(got["AblationUnstableCells"]), 1)
             self.assertEqual(int(got["AblationKilledCells"]), 1)
-            # timeout->rejects adds 1 initial timeout; killed->timeout adds 1 final
-            # timeout; neither adds a repeated timeout, and the final partition holds.
-            self.assertEqual(
-                int(got["AblationInitialTimeoutCells"]),
-                int(macros["AblationInitialTimeoutCells"]) + 1,
-            )
-            self.assertEqual(
-                int(got["AblationRecheckedTimeoutCells"]),
-                int(macros["AblationRecheckedTimeoutCells"]),
-            )
-            self.assertEqual(
-                int(got["AblationTimeoutCells"]),
-                int(macros["AblationTimeoutCells"]) + 1,
-            )
-            self.assertEqual(
-                int(got["AblationHwbTimeout"])
-                + int(got["AblationAllAllOffTimeout"])
-                + int(got["AblationOtherTimeoutCells"]),
-                int(got["AblationTimeoutCells"]),
-            )
             # Newly accepted default-reject stays out of AllOffAccepted.
             self.assertEqual(int(got["AblationSprintAllOffNewlyAccepted"]), 1)
             self.assertEqual(int(got["AblationAllAllOffNewlyAccepted"]), 1)
             self.assertEqual(
                 int(got["AblationSprintAllOffAccepted"]),
-                int(macros["AblationSprintAllOffAccepted"]) - 5,
+                int(macros["AblationSprintAllOffAccepted"]) - 3,
             )
-            # Killed cell is neither unchanged nor changed; the other 5 mutated Sprint cells changed.
-            self.assertEqual(int(got["AblationSprintChanged"]), int(macros["AblationSprintChanged"]) + 5)
-            self.assertEqual(int(got["AblationSprintUnchanged"]), int(macros["AblationSprintUnchanged"]) - 6)
+            # Killed cell is neither unchanged nor changed; the other 3 mutated Sprint cells changed.
+            self.assertEqual(int(got["AblationSprintChanged"]), int(macros["AblationSprintChanged"]) + 3)
+            self.assertEqual(int(got["AblationSprintUnchanged"]), int(macros["AblationSprintUnchanged"]) - 4)
 
-            # 3. Fail-closed negative controls: none writes numbers.tex or tables.tex.
+            # 4. Fail-closed negative controls: none writes numbers.tex or tables.tex.
             proc, out_dir = _run_gen_numbers_on_results(
                 tmp, label="missing-file", drop_files=("ablation.csv",)
             )
@@ -979,6 +1019,9 @@ class GenNumbersCliTest(unittest.TestCase):
                 "limit: 4 runs in parallel" if h.startswith("limit:") else h
                 for h in header
             ]
+            recheck_line = next(h for h in header if h.startswith("recheck "))
+            twice_rechecked_header = header + [recheck_line]
+            no_recheck_header = [h for h in header if not h.startswith("recheck ")]
             full_mode_header = [
                 "ablation_mode: full" if h.startswith("ablation_mode:") else h
                 for h in header
@@ -1019,6 +1062,9 @@ class GenNumbersCliTest(unittest.TestCase):
                 ("flags-without-no-check", _serialize_csv(checked_flags_header, cols, rows), "must include '-no_check'"),
                 ("missing-limit-header", _serialize_csv(no_limit_header, cols, rows), "missing '# limit:' header"),
                 ("bad-limit-header", _serialize_csv(bad_limit_header, cols, rows), "lacks 'InvarGenT <N> s per run'"),
+                ("twice-rechecked", _serialize_csv(twice_rechecked_header, cols, rows), "found 2 '--recheck' header lines"),
+                ("recheck-header-no-col", _serialize_csv(header, no_first_cols, rows), "'# recheck' header is present without a 'first_outcome' column"),
+                ("first-outcome-no-header", _serialize_csv(no_recheck_header, cols, rows), "'first_outcome' column is present without a '# recheck' header"),
                 ("full-mode-missing-cells", _serialize_csv(full_mode_header, cols, rows), "missing ablation cells for reached strategies"),
                 ("dup-col", _serialize_csv(header, cols + ["outcome"], rows), "duplicate CSV columns"),
                 ("missing-col", _serialize_csv(header, [c for c in cols if c != "outcome"], rows), "has no column for outcome"),
