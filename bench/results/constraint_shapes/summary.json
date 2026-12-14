@@ -60,14 +60,15 @@
       "definition": 140,
       "one_conditional_with_shape": 47
     },
+    "records_with_any_alien_or_non_type_reason": 163,
     "total_records": 189,
     "unsupported_reasons_after_anchor_strip": {
-      "alien_atom": 156,
-      "alien_subterm": 103,
+      "alien_atom": 157,
+      "alien_subterm": 104,
       "empty_conclusion_branch": 31,
       "negative_cfalse_branch": 6,
-      "non_type_equality": 1,
-      "non_type_sort_vars": 156,
+      "non_type_equality": 2,
+      "non_type_sort_vars": 157,
       "package_or_extype_obligation": 30,
       "postcond_predvarb": 2,
       "recursive_or_so_pred_concl": 20,
@@ -75,12 +76,12 @@
       "unconditional_shape_branch": 47
     },
     "unsupported_reasons_strict": {
-      "alien_atom": 156,
-      "alien_subterm": 103,
+      "alien_atom": 157,
+      "alien_subterm": 104,
       "empty_conclusion_branch": 31,
       "negative_cfalse_branch": 6,
-      "non_type_equality": 1,
-      "non_type_sort_vars": 156,
+      "non_type_equality": 2,
+      "non_type_sort_vars": 157,
       "package_or_extype_obligation": 30,
       "postcond_predvarb": 2,
       "premise_predvaru_anchor": 148,
@@ -647,7 +648,8 @@
       "complete": 237,
       "parse_error": 1,
       "partial_infer_failed": 9,
-      "pre_inference_value_restriction": 3
+      "post_solve_value_restriction": 1,
+      "pre_inference_value_restriction": 2
     },
     "parity_statuses": {
       "exact_match": 250
@@ -662,7 +664,7 @@
       "60000"
     ],
     "corpus_rev": "0014e1ea1de61a409e738308fa549aa640d03e7c",
-    "extractor_rev": "534df82a915f8303b95c03e07bddc1fc231cf3bd",
+    "extractor_rev": "727dad90ff3cd6040cac371d079e6b748d4002fc",
     "historical_rev": "decaa1eb21e2e58736cba3973faf25fd3ffe192c",
     "manifest_git_blob": "0f955283812cc1c72067a1a6f2e664537963f3d8",
     "manifest_path": "bench/programs.tsv",

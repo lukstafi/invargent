@@ -26,7 +26,7 @@ constructor_value_bounds,sprint,-full_annot,accepted,exact_match,complete,6,2,0,
 constructor_value_view,sprint,,accepted,exact_match,complete,2,2,0,0,0,0,5,5,0,0,0,5,0,7,7,1,1,0,7,6,6,5,3,0,0,0,0,23c5b575e3b14f96e3393e5dd87dca8587b0f6c824f3b6cbda1413c04ec8839b
 crossing_caps,sprint,,accepted,exact_match,complete,4,2,0,0,0,,1,1,0,0,0,1,0,10,7,1,1,0,9,8,9,8,0,0,0,0,0,26b3d1ebf2770be457b1068d430b1845e7f226bf6ba4af427c9adcd7f4d2e2ca
 crossing_caps_annotated,sprint,,accepted,exact_match,complete,4,2,0,0,0,,1,1,0,0,0,1,0,16,7,1,1,0,9,8,9,8,0,0,0,0,0,375b7e1dc579a8dfbd59f4d9f99e483886bf68f1b87061c24ad84b808b776d5e
-diverging_result,sprint,,value_restriction,exact_match,pre_inference_value_restriction,0,0,0,0,0,,2,1,1,0,0,2,0,1,1,,,,3,2,1,0,2,0,0,0,1,cb4ae1abe718470f75029e227ab9958400e806d935b16071fc66d1b1aac6fa9f
+diverging_result,sprint,,value_restriction,exact_match,post_solve_value_restriction,0,0,0,0,0,,2,1,1,0,0,2,0,1,1,,,,3,2,1,0,2,0,0,0,1,cb4ae1abe718470f75029e227ab9958400e806d935b16071fc66d1b1aac6fa9f
 double_rate_supplier,sprint,,accepted,exact_match,complete,4,2,0,0,0,,1,1,0,0,0,1,0,10,7,1,1,0,9,8,9,8,0,0,0,0,0,d52b8c28739768d882c5d98012e6141da7022c16bf8d56074e596c362ac71865
 equal1_wrong,gadt,,accepted,exact_match,complete,5,0,0,0,0,1,1,1,0,0,0,1,0,6,6,1,3,1,9,8,7,6,0,0,0,0,0,12ba06ce073006051feb1d6ed4400ad75b27d2ab64fa04e8de488c9638e23f27
 equal_assert,gadt,,accepted,exact_match,complete,5,0,0,0,0,1,1,1,0,0,0,1,0,9,11,1,3,1,9,8,7,6,0,0,0,0,0,08f28df0a07c206aefc56a2a80bee6fb4c38d2a2b6a9a0d7597b6dba6edfc3ad

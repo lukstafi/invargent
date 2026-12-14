@@ -289,7 +289,7 @@ outside the current manifest, 25 are new, and 172 overlapping sources changed).
 Running each program under its manifest flags with the checker enabled
 (\code{-no\_verif -no\_ml -check\_timeout 60000}, 180\,s limit) accepted 237
 programs and refused 13 (1 untranslated parse error, 3 value-restriction
-rejections, 9 search failures), with no timeouts and exact parity between
+rejections---2 pre-inference and 1 post-solve---and 9 search failures), with no timeouts and exact parity between
 observed and ordinary compilation on all 250 rows. We read reconstructed
 constructor indices from \code{Infer.program\_declarations} (778 named
 constructors across 503 datatypes; 103 generated existential packages counted
@@ -327,7 +327,8 @@ Prefix alternations & 507 defs (raw / eff.\ \Jcaqp) & 0--66 raw; 0--64 eff.\ (22
 shallow, yet cross-index variable sharing is routine in GADT code: 42 of 778
 named constructors share a type variable across distinct result positions (93
 of 601 type-index positions), and 27 involve a compound index of depth at
-least~$1$---the exact shape of \cref{lem:slots}---all in the GADT tier.
+least~$1$---compound sharing of the kind required by the construction of
+\cref{lem:slots}---all in the GADT tier.
 Constructor type-index depth never exceeds 2, and raw premise endpoints never
 exceed 2; unifying chained premises raises datatype-index depth to at most 3
 (3 branches in \code{non\_pointwise\_avl}), far below the depths 13--194 in
@@ -338,12 +339,13 @@ two effective quantifier alternations (up to 10 in the GADT tier, 11 in sprint
 fixtures, and 64 in translated DSolve benchmarks from sequential existential
 openings). For E2 we exported 189 one-implication records (140 whole
 single-branch definitions, 2 single-branch connected components, and 47
-single-conditional-branch definitions with separate unconditional shape
-equations): 1 is directly consumable by \cref{prop:certificate}, 11 more
+single-conditional-branch definitions with individually preserved unconditional
+shape branches): 1 is directly consumable by \cref{prop:certificate}, 11 more
 qualify after stripping a single outermost non-recursive predicate anchor, and
 177 require translation (chiefly multi-sort numeric, order, or lattice
-constraints in 156 records, unconditional shape branches in 47---6 of them
-pure type-only single-case matches---and existential packages or recursive
+constraints in 163 records---157 with alien atoms or non-type variables and 6
+with alien subterms alone---unconditional shape branches in 47, of which 6 are
+pure type-only single-case matches, and existential packages or recursive
 calls).
 
 \pending{E2, certificate search. Run the strategy search of

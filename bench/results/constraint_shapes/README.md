@@ -11,7 +11,7 @@ python3 -B bench/test_constraint_shapes.py
 ```
 
 - **Corpus revision**: `0014e1ea1de61a409e738308fa549aa640d03e7c`
-- **Extractor revision**: `534df82a915f8303b95c03e07bddc1fc231cf3bd` (see `provenance.json`)
+- **Extractor revision**: `727dad90ff3cd6040cac371d079e6b748d4002fc` (see `provenance.json`)
 - **Manifest**: `bench/programs.tsv` (Git blob `0f955283812cc1c72067a1a6f2e664537963f3d8`, SHA-256 `e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114`)
 - **Common flags**: `-no_verif -no_ml -check_timeout 60000` plus each row's manifest flags in column order, with a 180 s per-program timeout (matching `bench/evaluate.py`).
 - **Compiler parity**: all 250 manifest rows ran under both `Main.exe` and `ShapeProbe.exe` on identical fixture bytes and flags; all 250 achieved `exact_match` (exit status, outcome category, checker verdict, and `.gadti` contents).
@@ -44,15 +44,15 @@ Because 23 of the 244 historical files have no documented historical manifest fl
 
 ## Headline totals
 
-- **Programs (250)**: 237 accepted (`complete`), 1 untranslated parse error (`liquid_quicksort`), 3 value-restriction rejections (`pre_inference_value_restriction`), 9 search failures (`partial_infer_failed`), 0 timeouts, 250/250 `exact_match` parity.
+- **Programs (250)**: 237 accepted (`complete`), 1 untranslated parse error (`liquid_quicksort`), 3 value-restriction rejections (2 `pre_inference_value_restriction`: `pointwise_zip2_harder`, `unconstrained_result`; 1 `post_solve_value_restriction`: `diverging_result`), 9 search failures (`partial_infer_failed`), 0 timeouts, 250/250 `exact_match` parity.
 - **Definitions (531)**: 517 committed (20 via direct proposers without calling the solver), 10 failed, 4 skipped; 507 reached the solver (0 normalization failures), producing 5,498 pre-simplify branches (4,170 counted positive, 83 `CFalse`, 377 `[] => [PredVarU]` instantiation stubs, 868 empty-conclusion branches).
 - **Implications per unknown**:
   - Per definition / `PredVarU` unknown (723 unknowns): 1–82 counted positive branches (154 with 1 branch, 37 with 2, 134 with 3, 398 with $\ge 4$); excluding unconditional shape branches, 0–81 conditional branches (144 with 0, 62 with 1, 71 with 2, 446 with $\ge 3$).
   - Per `PredVarB` postcondition unknown (117 unknowns): 1–9 defining branches.
-  - Per existentially bound first-order variable (29,080 binders over non-empty-conclusion branches): 2,531 at degree 0, 21,946 at degree 1, 4,603 at degree $\ge 2$ (max 82). Universal binders: 12,224 (max 82).
+  - Per existentially bound first-order variable (29,080 binders over non-empty-conclusion branches): 2,531 at degree 0, 21,946 at degree 1, 4,603 at degree $\ge 2$ (max 82). Universal binders: 12,270 (max 82).
 - **Constructor index depth and cross-index sharing (778 named constructors, 278 multi-index, 601 `Type_sort` index positions)**:
   - Reconstructed `Type_sort` index depth (excluding the outer datatype head): 497 at depth 0, 78 at depth 1, 26 at depth 2 (max **2**).
-  - Cross-index variable sharing: 46 constructors share a variable across distinct result positions (42 sharing a `Type_sort` variable across 93 positions), and **27** (all in the `gadt` tier) share a `Type_sort` variable involving a compound index of depth $\ge 1$ (the shape of Lemma `lem:slots`).
+  - Cross-index variable sharing: 46 constructors share a variable across distinct result positions (42 sharing a `Type_sort` variable across 93 positions), and **27** (all in the `gadt` tier) share a `Type_sort` variable involving a compound index of depth $\ge 1$ (compound sharing required by the construction of Lemma `lem:slots`).
 - **Premise index-term depth**:
   - Raw `Type_sort` premise equation endpoints (3,069 branches): 1,096 at depth 0, 1,804 at depth 1, 169 at depth 2 (max **2**).
   - Under the premise's `Type_sort` MGU (3,066 unifiable branches): max term depth **4** (1,096 at 0, 1,612 at 1, 253 at 2, 102 at 3, 3 at 4); max datatype-index argument depth **3** across 1,518 branches with a datatype head (1,330 at 0, 100 at 1, 85 at 2, 3 at 3 in `non_pointwise_avl`).
@@ -60,8 +60,8 @@ Because 23 of the 244 historical files have no documented historical manifest fl
   - Raw compiler prefix (`prenexize_with_prefix`): 0–66 alternations (1–67 blocks).
   - Effective `JCAQP` prefix (moving outermost `bvs` anchors to leading `∃` and projecting onto counted positive branches): 0–64 alternations (284 definitions at $\le 2$ alternations, 223 at $\ge 3$; max 10 in `gadt`, 11 in `sprint`, 64 in `dsolve` from sequential `let`/loop existential openings in `liquid_fft*`).
 - **E2 one-implication export (`e2_one_implication.jsonl`, 189 records)**:
-  - By scope: 140 whole single-branch definitions (`definition`), 2 single-branch connected components (`component`, `standalone_typability_not_implied = true`), and 47 single-conditional-branch definitions carrying separate unconditional shape equations (`one_conditional_with_shape`).
-  - By eligibility against `def:jcaqp` / `prop:certificate` / `lean/JCA/Decision/`: 1 `eligible_direct_strict` (`toplevel_pattern_hidden::item10:y::def`), 11 `eligible_after_anchor_strip`, and 177 `requires_translation` (dominated by multi-sort/alien constraints: 156 `alien_atom` / `non_type_sort_vars`, 103 `alien_subterm`; plus 47 `unconditional_shape_branch` including 6 pure type-only single-case matches, 31 `empty_conclusion_branch`, 30 `package_or_extype_obligation`, 20 `recursive_or_so_pred_concl`, 6 `negative_cfalse_branch`, 2 `postcond_predvarb`, 2 `rettype_atom`, 1 `non_type_equality`).
+  - By scope: 140 whole single-branch definitions (`definition`), 2 single-branch connected components (`component`, `standalone_typability_not_implied = true`), and 47 single-conditional-branch definitions carrying individually preserved unconditional shape branches (`one_conditional_with_shape`).
+  - By eligibility against `def:jcaqp` / `prop:certificate` / `lean/JCA/Decision/`: 1 `eligible_direct_strict` (`toplevel_pattern_hidden::item10:y::def`), 11 `eligible_after_anchor_strip`, and 177 `requires_translation` (163 records with at least one alien/non-type reason: 157 `alien_atom` / `non_type_sort_vars`, 104 `alien_subterm`, 2 `non_type_equality`; plus 47 `unconditional_shape_branch` including 6 pure type-only single-case matches, 31 `empty_conclusion_branch`, 30 `package_or_extype_obligation`, 20 `recursive_or_so_pred_concl`, 6 `negative_cfalse_branch`, 2 `postcond_predvarb`, 2 `rettype_atom`).
 
 ## Hand-checked examples
 
@@ -78,4 +78,4 @@ All four examples are pinned by automated assertions in `bench/test_constraint_s
 - `summary.json`: corpus-wide totals, exact distributions, E2 eligibility breakdown, and provenance.
 - `historical_comparison.json`: exact Git-object comparison between `decaa1eb` and `0014e1ea`, including full sorted name lists and changed flag pairs.
 - `provenance.json`: pinned revisions, manifest blob and SHA-256, flags, toolchain versions, parity mismatch list (empty), and regeneration command.
-- `e2_one_implication.jsonl`: one JSON object per exported instance (`e2_schema_version = 1`) with deterministic `id`, `scope`, `vars` (preserving `VNam`/`VId`, sort, quantifier, and outer-anchor flag), `full_prefix_blocks`, `instance_prefix_raw`, `instance_prefix_effective`, ranked `signature` (built-ins, `->/2`, declared datatypes, arity-indexed `Tuple/k`, `Extype`), bottom-up `term_graph`, `premise_equations`, `conclusion_equations`, `unconditional_shape_equations`, `negative_branches` (preserving `CFalse` branch obligations), `non_equation_atoms` (with all nested terms and variables remapped to instance-local node/var IDs), `eligibility`, `unsupported_reasons_strict`, and `unsupported_reasons_after_anchor_strip`.
+- `e2_one_implication.jsonl`: one JSON object per exported instance (`e2_schema_version = 1`) with deterministic `id`, `scope`, `item_has_written`, `item_has_rigid_written`, `solver_has_written_arg`, `vars` (preserving `VNam`/`VId`, sort, quantifier, and outer-anchor flag), `full_prefix_blocks`, `instance_prefix_raw`, `instance_prefix_effective`, ranked `signature` (built-ins, `->/2`, declared datatypes, arity-indexed `Tuple/k`, `Extype`), bottom-up `term_graph`, `premise_equations`, `conclusion_equations`, `non_equation_atoms`, individually preserved `unconditional_shape_branches`, `negative_branches`, and `empty_conclusion_branches` (each carrying its own `branch_index`, equations, and remapped `non_equation_atoms`), `eligibility`, `unsupported_reasons_strict`, and `unsupported_reasons_after_anchor_strip`.
