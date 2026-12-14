@@ -261,37 +261,42 @@ On the two largest annotated programs in \cref{tab:reduction}, the tool
 used between 8 and 11\,GB of process memory before the 900\,s limit.
 To test whether tree expansion explains that peak, we profiled the
 annotated \code{fixed\_pair\_b} program and smaller controls alone on the
-same Apple M4 Pro at a later revision (\code{003b327}, flags
+same Apple M4 Pro on the compiler revision of this draft (flags
 \code{-no\_ml -time -trace}, \code{INVARGENT\_PROFILE=60},
 \code{OCAMLRUNPARAM=v=0x400}, default budgets, 900\,s limit).
 The annotation writes out 3\,691 shared subterms as 205\,406 tree nodes
 of depth 426, enlarging the source from 145\,KB to 865\,KB.
-Source generation and parsing each finish in 0.14\,s, with under 6\,MiB
-of resident memory before constraint normalization.
-At \code{003b327} the annotated program is accepted in 315\,s with
-7.6\,GiB peak resident memory (8.1\,GiB with \code{-no\_check}) and
-609\,GiB of cumulative OCaml allocation.
+Generating the annotated source takes under 0.1\,s (and generating the
+unannotated declarations takes under 0.1\,s as well), and the compiler
+reaches item entry (\code{TRACE item pick}, after lexing, parsing, and
+program normalization) in under 0.2\,s.
+At this revision the annotated program is accepted in roughly 5\,min
+with 7.5--10.5\,GiB peak resident memory (both with the SMT checker and
+with \code{-no\_check}) and about 609\,GiB of cumulative OCaml
+allocation.
 By contrast, the smaller annotated control for the empty word (29\,566
-tree nodes from 771 shared subterms) finishes in 36\,s at 1.2\,GiB peak
-resident memory and 68.5\,GiB allocated, and unannotated
-\code{fixed\_pair\_b} stays at 0.23\,GiB over a 60\,s cutoff.
-Over 99\% of sampled CPU ticks fall in the unsharing tree-traversal and
-copying loops (\code{typ\_fold} and \code{typ\_map}).
-Because the built-in stack sampler captures at most 200 frames, the
-entry-point frame appears in only 1\,732 of 29\,736 samples (5.8\%) on
-the 426-deep term, leaving outer callers clipped in 94\% of samples.
-Unification and substitution drive those loops in the unclipped samples
-and on a shallow 41-deep control, but the clipped traces do not establish
-which outer callers dominate the remaining ticks on \code{fixed\_pair\_b}.
+tree nodes from 771 shared subterms) finishes in under a minute at about
+1\,GiB peak resident memory and 68.5\,GiB allocated, and unannotated
+\code{fixed\_pair\_b} stays under 0.25\,GiB over a 60\,s cutoff.
+In the stack profile of annotated \code{fixed\_pair\_b}, top-frame
+samples in \code{List.map} and \code{typ\_id\_map} together account for
+over 98\% of CPU ticks, while individual inclusive shares are roughly
+64\% for \code{typ\_fold} and 35\% for \code{typ\_map}.
+Because the built-in profiler caps traces at 200 frames and records
+separate per-function totals without joint caller--callee counts, the
+entry-point frame appears in under 7\% of samples on the 426-deep term,
+and the profile does not establish which outer callers invoke those
+loops.
 Tightening major garbage collection on the empty-word control
-(\code{OCAMLRUNPARAM=v=0x400,o=20}) still leaves 0.85\,GiB peak resident
-memory (0.82\,GiB peak OCaml heap, 15\,MiB heap at exit), showing that
-the peak persists under tighter collection without directly measuring
-live-object volume at the peak.
+(\code{OCAMLRUNPARAM=v=0x400,o=20}) still leaves roughly 0.8--0.9\,GiB
+peak resident memory (about 0.8\,GiB peak OCaml heap, 15\,MiB heap at
+exit), showing that the peak persists under tighter collection without
+directly measuring live-object volume at the peak.
 We did not profile revision \code{2ece434} directly or test a sharing
-representation, so the profile establishes unsharing tree traversal and
-copying after parsing as the measured CPU hotspot at \code{003b327} and
-leaves exact attribution of the peak memory and the earlier timeout open.
+representation, so the measurements establish unsharing tree traversal
+and copying after item entry as the CPU hotspot on the current compiler
+while leaving the exact attribution of peak memory and the earlier
+timeout open.
 
 \subsection{What the translation leaves open}
 
