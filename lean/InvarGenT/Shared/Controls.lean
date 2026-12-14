@@ -1,5 +1,6 @@
 import InvarGenT.Shared.Mixed
 import InvarGenT.Native.Preservation
+import InvarGenT.Native.Erase
 import «thesis-review-34»
 import «thesis-review-36»
 
@@ -71,25 +72,10 @@ theorem native_clean_terminating {mode : Mode} {w : Nat}
       h (fields ⟨0, Nat.zero_lt_succ 0⟩) = .integer r ∧ Common allowed f.post r :=
   f.terminating accurate prims env deriv sat only run.clean
 
-private theorem view_block_inv (s : Native.Config) {v : V} {k : Ctor} {fields : Fin k.arity → V}
-    (hv : s.view h v = .block k fields) : h v = .block k fields := by
-  unfold Native.Config.view at hv
-  cases eq : h v <;> rw [eq] at hv <;> simp [Native.Config.node] at hv
-  rcases hv with ⟨rfl, hfs⟩
-  have : _ = fields := eq_of_heq hfs
-  subst this
-  rfl
-
-private theorem view_integer_inv (s : Native.Config) {v : V} {r : Int}
-    (hv : s.view h v = .integer r) : h v = .integer r := by
-  unfold Native.Config.view at hv
-  cases eq : h v <;> rw [eq] at hv <;> simp [Native.Config.node] at hv
-  subst hv
-  rfl
-
 /-- Statically range-checked signed-word executions (`s = ⟨w, true⟩` or any `s`)
-    satisfy the shared-result lemma in `.single` mode (`Typed`) directly from
-    `Native.Run.preserves` and `Family.observes_all` on `s.view h`. -/
+    satisfy the shared-result lemma in `.single` mode (`Typed`): `Run.preserves`
+    and `Native.Config.value_erase` transport typing back to the original heap `h`,
+    where `Family.observes_all` applies directly. -/
 theorem native_checked_every {s : Native.Config}
     (accurate : Accurate inv ext (s.view h)) (prims : Contract inv ext (s.view h) calls)
     (env : Models (Has inv ext (s.view h)) δ Γ)
@@ -98,22 +84,23 @@ theorem native_checked_every {s : Native.Config}
     (node : h v = .block f.ctor fields)
     (visible : h (fields ⟨0, Nat.zero_lt_succ 0⟩) = .integer r) :
     Common allowed f.post r :=
-  f.observes_all (fun k hk => (run.preserves accurate prims env (deriv k hk)).2)
-    (s.block node) (s.integer visible)
+  f.observes_all
+    (fun k hk => Native.Config.value_erase (run.preserves accurate prims env (deriv k hk)).2)
+    node visible
 
 theorem native_checked_terminating {s : Native.Config}
     (accurate : Accurate inv ext (s.view h)) (prims : Contract inv ext (s.view h) calls)
     (env : Models (Has inv ext (s.view h)) δ Γ)
     (deriv : ∀ k, allowed k → Typed inv false Γ (s.shadow e) (f.ty k))
-    (sat : ∃ k, allowed k) (only : f.Exclusive (s.view h))
+    (sat : ∃ k, allowed k) (only : f.Exclusive h)
     {v} (run : Native.Run s h calls δ e v) :
     ∃ fields r, h v = .block f.ctor fields ∧
       h (fields ⟨0, Nat.zero_lt_succ 0⟩) = .integer r ∧ Common allowed f.post r := by
   obtain ⟨k, hk⟩ := sat
-  obtain ⟨fields, r, node, visible⟩ :=
-    f.contents only (run.preserves accurate prims env (deriv k hk)).2
-  exact ⟨fields, r, view_block_inv s node, view_integer_inv s visible,
-    f.observes_all (fun j hj => (run.preserves accurate prims env (deriv j hj)).2) node visible⟩
+  have typed : ∀ j, allowed j → Has inv ext h v (f.ty j) :=
+    fun j hj => Native.Config.value_erase (run.preserves accurate prims env (deriv j hj)).2
+  obtain ⟨fields, r, node, visible⟩ := f.contents only (typed k hk)
+  exact ⟨fields, r, node, visible, f.observes_all typed node visible⟩
 
 end NativeBridges
 
