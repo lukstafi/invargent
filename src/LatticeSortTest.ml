@@ -733,4 +733,182 @@ let tests = "LatticeSort" >::: [
           let _, more_c = N.abductive_holds q_ef ~bvs:bvs_e N.empty_state ans_c in
           assert_bool ("projecting f yields e <= C; got: " ^ pr_formula more_c)
             (LatticeLogic.equiv_formula p_abc more_c [leq (LVar e) (c "C")])));
+
+  "#657: compound local-existential joins and meets stay independent of operand names" >:: (fun () ->
+      let p_ab = poset_exn [["A"; "Top"]; ["B"; "Top"]] in
+      let e20 = VId (Lattice_sort, 20) in
+      let bvs = VarSet.singleton e20 in
+      let make_local_q locals =
+        let is_local x = List.mem x locals in
+        make_q
+          ~uni_v:(fun x -> x = e20)
+          ~upward_of:(fun a b -> a = e20 && is_local b)
+          ~cmp_v:(fun a b ->
+              if a = b then Same_quant
+              else if a = e20 && is_local b then Left_of
+              else if is_local a && b = e20 then Right_of
+              else Same_quant) () in
+      let run_native q brs =
+        match N.abd ~settings:Settings.default q (call ~upward_of:q.upward_of bvs)
+                ~discard:[] ~negatives:[] brs with
+        | Ok ((_, ans), flags) ->
+          assert_equal ~printer:pr_flags empty_solver_flags flags;
+          ans
+        | Error (exn, _) -> assert_failure ("native abd failed: " ^ describe_exn exn) in
+      LatticeDefs.with_lattice p_ab (fun () ->
+          (* Join with one bounded operand across naming orders and equality orientations. *)
+          List.iter (fun (n1, n2, rev_eq) ->
+              let v1 = v n1 and v2 = v n2 in
+              let q = make_local_q [v1; v2] in
+              let join_eq =
+                if rev_eq then eq (join (LVar v2) (LVar v1)) (LVar e20)
+                else eq (LVar e20) (join (LVar v1) (LVar v2)) in
+              let orig = [join_eq; leq (LVar v1) (c "A")] in
+              let brs = [
+                (true, [], [], [join_eq]);
+                (true, [], [join_eq], [leq (LVar v1) (c "A")]);
+              ] in
+              let ans = run_native q brs in
+              assert_bool
+                (Printf.sprintf "join (%s,%s,rev=%b): answer must stay equivalent; got %s"
+                   n1 n2 rev_eq (pr_formula ans))
+                (LatticeLogic.equiv_formula p_ab ans orig);
+              let sb, _ = N.separate_subst q ~bvs ~apply:false ans in
+              assert_bool
+                (Printf.sprintf "join (%s,%s): neither operand substituted" n1 n2)
+                (not (VarMap.mem v1 sb) && not (VarMap.mem v2 sb));
+              let _, more = N.abductive_holds q ~bvs N.empty_state ans in
+              assert_equal ~msg:(Printf.sprintf "join (%s,%s): empty guard" n1 n2)
+                ~printer:pr_formula [] more;
+              let surv, proj =
+                LatticeLogic.project_exists p_ab ~vars:(VarSet.of_list [v1; v2]) ans in
+              assert_equal ~msg:"no surviving existential" [] surv;
+              assert_equal ~msg:"empty projected guard" ~printer:pr_formula [] proj)
+            [("e1", "g1", false); ("h1", "g1", false); ("e1", "g1", true); ("h1", "g1", true)];
+
+          (* Dual meet with one lower-bounded operand across naming orders. *)
+          List.iter (fun (n1, n2) ->
+              let v1 = v n1 and v2 = v n2 in
+              let q = make_local_q [v1; v2] in
+              let meet_eq = eq (LVar e20) (meet (LVar v1) (LVar v2)) in
+              let orig = [meet_eq; leq (c "A") (LVar v1)] in
+              let brs = [
+                (true, [], [], [meet_eq]);
+                (true, [], [meet_eq], [leq (c "A") (LVar v1)]);
+              ] in
+              let ans = run_native q brs in
+              assert_bool
+                (Printf.sprintf "meet (%s,%s): answer must stay equivalent; got %s"
+                   n1 n2 (pr_formula ans))
+                (LatticeLogic.equiv_formula p_ab ans orig);
+              let sb, _ = N.separate_subst q ~bvs ~apply:false ans in
+              assert_bool
+                (Printf.sprintf "meet (%s,%s): neither operand substituted" n1 n2)
+                (not (VarMap.mem v1 sb) && not (VarMap.mem v2 sb));
+              let _, more = N.abductive_holds q ~bvs N.empty_state ans in
+              assert_equal ~msg:(Printf.sprintf "meet (%s,%s): empty guard" n1 n2)
+                ~printer:pr_formula [] more;
+              let surv, proj =
+                LatticeLogic.project_exists p_ab ~vars:(VarSet.of_list [v1; v2]) ans in
+              assert_equal ~msg:"no surviving meet existential" [] surv;
+              assert_equal ~msg:"empty projected meet guard" ~printer:pr_formula [] proj)
+            [("e1", "g1"); ("h1", "g1")];
+
+          (* Both join operands bounded: A and A (yields e20 <= A) and A and B (yields e20 <= A join B). *)
+          List.iter (fun (n1, n2, rhs2, expected) ->
+              let v1 = v n1 and v2 = v n2 in
+              let q = make_local_q [v1; v2] in
+              let join_eq = eq (LVar e20) (join (LVar v1) (LVar v2)) in
+              let brs = [
+                (true, [], [], [join_eq]);
+                (true, [], [join_eq], [leq (LVar v1) (c "A"); leq (LVar v2) rhs2]);
+              ] in
+              let ans = run_native q brs in
+              let _, more = N.abductive_holds q ~bvs N.empty_state ans in
+              assert_bool
+                (Printf.sprintf "both-bounded (%s,%s): expected %s, got %s"
+                   n1 n2 (pr_formula expected) (pr_formula more))
+                (LatticeLogic.equiv_formula p_ab more expected))
+            [("e1", "g1", c "A", [leq (LVar e20) (c "A")]);
+             ("h1", "g1", c "A", [leq (LVar e20) (c "A")]);
+             ("e1", "g1", c "B", [leq (LVar e20) (join (c "A") (c "B"))]);
+             ("h1", "g1", c "B", [leq (LVar e20) (join (c "A") (c "B"))])];
+
+          (* Join with constant: A <= e20 <= A join B, not e20 = A. *)
+          let e1 = v "e1" in
+          let q_c = make_local_q [e1] in
+          let join_c = eq (LVar e20) (join (LVar e1) (c "A")) in
+          let ans_c = run_native q_c [
+              (true, [], [], [join_c]);
+              (true, [], [join_c], [leq (LVar e1) (c "B")]);
+            ] in
+          let _, more_c = N.abductive_holds q_c ~bvs N.empty_state ans_c in
+          assert_bool ("join-with-const: got " ^ pr_formula more_c)
+            (LatticeLogic.equiv_formula p_ab more_c
+               [leq (c "A") (LVar e20); leq (LVar e20) (join (c "A") (c "B"))]);
+
+          (* Nested local-existential compound stays independent of operand names. *)
+          List.iter (fun (n1, n2, n3, n4) ->
+              let v1 = v n1 and v2 = v n2 and v3 = v n3 and v4 = v n4 in
+              let q = make_local_q [v1; v2; v3; v4] in
+              let nested_eq =
+                eq (LVar e20) (join (meet (LVar v1) (LVar v2)) (meet (LVar v3) (LVar v4))) in
+              let ans = run_native q [
+                  (true, [], [], [nested_eq]);
+                  (true, [], [nested_eq], [leq (LVar v1) (c "A")]);
+                ] in
+              let _, more = N.abductive_holds q ~bvs N.empty_state ans in
+              assert_equal ~msg:(Printf.sprintf "nested (%s,%s,%s,%s): empty guard" n1 n2 n3 n4)
+                ~printer:pr_formula [] more)
+            [("e1", "f1", "g1", "h1"); ("h1", "f1", "g1", "e1")];
+
+          (* Foreign-universal controls: constrained local existentials fall back to bvs. *)
+          let f = v "f" and u_for = v "e_u" in
+          let q_for = make_q
+              ~uni_v:(fun x -> x = e20 || x = u_for)
+              ~upward_of:(fun a b -> (a = e20 || a = u_for) && b = f)
+              ~cmp_v:(fun a b ->
+                  if a = b then Same_quant
+                  else if (a = e20 || a = u_for) && b = f then Left_of
+                  else if a = f && (b = e20 || b = u_for) then Right_of
+                  else Same_quant) () in
+          let ans_upper = run_native q_for
+              [(true, [], [leq (LVar f) (LVar u_for)],
+                [leq (c "B") (join (LVar f) (LVar e20))])] in
+          assert_bool ("foreign upper bound must fall back to B <= e20; got: " ^ pr_formula ans_upper)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_upper);
+          let ans_comp = run_native q_for
+              [(true, [],
+                [leq (meet (LVar u_for) (LVar f)) Bot; leq Top (join (LVar u_for) (LVar f))],
+                [leq (c "B") (join (LVar f) (LVar e20))])] in
+          assert_bool ("foreign complement must fall back to B <= e20; got: " ^ pr_formula ans_comp)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_comp);
+          let ans_lower = run_native q_for
+              [(true, [], [leq (LVar u_for) (LVar f)],
+                [leq (meet (LVar f) (LVar e20)) (c "B")])] in
+          assert_bool ("foreign lower bound on meet must fall back to e20 <= B; got: " ^ pr_formula ans_lower)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_lower);
+          (* Nested operand control: one unrestricted sibling inside a meet (or join)
+             cannot raise (or lower) the operand past a foreign-restricted partner. *)
+          let g = v "g" in
+          let q_nested_for = make_q
+              ~uni_v:(fun x -> x = e20 || x = u_for)
+              ~upward_of:(fun a b -> (a = e20 || a = u_for) && (b = f || b = g))
+              ~cmp_v:(fun a b ->
+                  if a = b then Same_quant
+                  else if (a = e20 || a = u_for) && (b = f || b = g) then Left_of
+                  else if (a = f || a = g) && (b = e20 || b = u_for) then Right_of
+                  else Same_quant) () in
+          let ans_nested_join = run_native q_nested_for
+              [(true, [], [leq (LVar g) (LVar u_for)],
+                [leq (c "B") (join (meet (LVar f) (LVar g)) (LVar e20))])] in
+          assert_bool ("nested foreign-bounded meet in join must fall back to B <= e20; got: "
+                       ^ pr_formula ans_nested_join)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_nested_join);
+          let ans_nested_meet = run_native q_nested_for
+              [(true, [], [leq (LVar u_for) (LVar g)],
+                [leq (meet (join (LVar f) (LVar g)) (LVar e20)) (c "B")])] in
+          assert_bool ("nested foreign-bounded join in meet must fall back to e20 <= B; got: "
+                       ^ pr_formula ans_nested_meet)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_nested_meet)));
 ]

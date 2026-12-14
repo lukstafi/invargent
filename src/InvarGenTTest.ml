@@ -13830,6 +13830,138 @@ let rec outer_sum : ∀n, n1[%s_]. Vec (n + n1) → Vec 1 = fun _ ->
   h (make_vec_le0 True)
 |} guard) in
             check_and_run annot) ["0 ≤ n + n1 ∧ "; ""]);
+      "#657: renaming compound lattice operands keeps the inferred outer guard unchanged" >:: (fun () ->
+        let open Terms in
+        let open LatticeDefs in
+        let check_outer_join ~label binders expr hvar =
+          let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join : ∀%s[_]. Cap (%s) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
+  h (make_cap_le_a True)
+|} binders expr hvar hvar in
+          let _, annot = infer_source ~check:false src in
+          match List.find_map (function
+              | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            outer, _, _, _, _) -> Some (outer, inner)
+              | _ -> None) annot with
+          | Some ((([arg], [], Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r]))) as outer),
+                  (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
+            assert_bool (label ^ ": unexpected outer scheme " ^ pr_to_str pr_typscheme outer)
+              (LatticeLogic.lattice_of a = LVar arg && LatticeLogic.lattice_of r = Top);
+            let hv = Defs.VNam (Defs.Lattice_sort, hvar) in
+            assert_bool (label ^ ": local operand stays distinct from outer input") (hv <> arg);
+            let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+            assert_bool (label ^ ": the join operand is the sole free local witness")
+              (Defs.VarSet.equal free (Defs.VarSet.singleton hv));
+            assert_equal ~msg:(label ^ ": h input") (Some hv) (var_of_typ input);
+            assert_bool (label ^ ": h guard bounds the operand")
+              (Terms.subformula [A (Lattice_atom (Leq (LVar hv, LVar f, Defs.dummy_loc)))] guard)
+          | Some (outer, _) ->
+            assert_failure (label ^ ": expected unrestricted Cap f -> Cap Top, got " ^
+                            pr_to_str pr_typscheme outer)
+          | None -> assert_failure (label ^ ": missing outer_join") in
+        check_outer_join ~label:"e,g" "e, g" "e ⊔ g" "e";
+        check_outer_join ~label:"e1,g1" "e1, g1" "e1 ⊔ g1" "e1";
+        check_outer_join ~label:"h1,g1" "h1, g1" "h1 ⊔ g1" "h1";
+        check_outer_join ~label:"g1,e1" "g1, e1" "g1 ⊔ e1" "g1";
+        check_outer_join ~label:"h1,g1 rev" "h1, g1" "g1 ⊔ h1" "h1";
+        check_outer_join ~label:"3-way e1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "e1";
+        check_outer_join ~label:"3-way f1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "f1";
+        check_outer_join ~label:"3-way g1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "g1";
+        let lat_atoms phi =
+          List.filter_map (function A (Lattice_atom a) -> Some a | _ -> None) phi in
+        let poset = match build_poset [["A"; "Top"]; ["B"; "Top"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        List.iter (fun (v1, v2) ->
+            let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_le_b : ∀e[e ≤ B]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join_both : ∀%s, %s[_]. Cap (%s ⊔ %s) → Bool = fun _ ->
+  let rec h1 : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
+  let rec h2 : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
+  let _ = h1 (make_cap_le_a True) in
+  let _ = h2 (make_cap_le_b True) in True
+|} v1 v2 v1 v2 v1 v1 v2 v2 in
+            let _, annot = infer_source ~check:false src in
+            match List.find_map (function
+                | ILetRecVal (_, "outer_join_both", _, sch, _, _, _, _) -> Some sch
+                | _ -> None) annot with
+            | Some (([arg], phi, Fun (TCons (CNam "Cap", [a]), TCons (CNam "Bool", []))) as sch)
+              when LatticeLogic.lattice_of a = LVar arg ->
+              let expected = [Leq (LVar arg, Join (Const "A", Const "B"), Defs.dummy_loc)] in
+              assert_bool
+                (Printf.sprintf "outer_join_both (%s,%s): expected e <= A join B, got %s"
+                   v1 v2 (pr_to_str pr_typscheme sch))
+                (LatticeLogic.equiv_formula poset (lat_atoms phi) expected)
+            | Some sch ->
+              assert_failure (Printf.sprintf "outer_join_both (%s,%s): unexpected %s"
+                                v1 v2 (pr_to_str pr_typscheme sch))
+            | None -> assert_failure "missing outer_join_both")
+          [("e1", "g1"); ("h1", "g1")];
+        let _, annot_const = infer_source ~check:false {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_b : ∀e[e ≤ B]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join_const : ∀e[_]. Cap (e ⊔ A) → Bool = fun _ ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+  let _ = h (make_cap_le_b True) in True
+|} in
+        (match List.find_map (function
+             | ILetRecVal (_, "outer_join_const", _, sch, _, _, _, _) -> Some sch
+             | _ -> None) annot_const with
+         | Some (([arg], phi, Fun (TCons (CNam "Cap", [a]), TCons (CNam "Bool", []))) as sch)
+           when LatticeLogic.lattice_of a = LVar arg ->
+           let expected = [
+             Leq (Const "A", LVar arg, Defs.dummy_loc);
+             Leq (LVar arg, Join (Const "A", Const "B"), Defs.dummy_loc);
+           ] in
+           assert_bool ("outer_join_const: got " ^ pr_to_str pr_typscheme sch)
+             (LatticeLogic.equiv_formula poset (lat_atoms phi) expected)
+         | Some sch -> assert_failure ("outer_join_const: unexpected " ^ pr_to_str pr_typscheme sch)
+         | None -> assert_failure "missing outer_join_const");
+        List.iter (fun (v1, v2, ret_top) ->
+            let ret, body =
+              if ret_top then "Cap ⊤", "h (make_cap_ge_a True)"
+              else "Bool", "let _ = h (make_cap_ge_a True) in True" in
+            let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ge_a : ∀e[A ≤ e]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_meet : ∀%s, %s[_]. Cap (%s ⊓ %s) → %s = fun _ ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
+  %s
+|} v1 v2 v1 v2 ret v1 v1 body in
+            let _, annot = infer_source ~check:false src in
+            match List.find_map (function
+                | ILetRecVal (_, "outer_meet", _, sch, _, _, _, _) -> Some sch
+                | _ -> None) annot with
+            | Some ([arg], [], Fun (TCons (CNam "Cap", [a]), r))
+              when LatticeLogic.lattice_of a = LVar arg ->
+              if ret_top then
+                assert_bool "outer_meet returns Cap Top"
+                  (match r with
+                   | TCons (CNam "Cap", [rt]) -> LatticeLogic.lattice_of rt = Top
+                   | _ -> false)
+            | Some sch ->
+              assert_failure
+                (Printf.sprintf "outer_meet (%s,%s,top=%b): expected unrestricted, got %s"
+                   v1 v2 ret_top (pr_to_str pr_typscheme sch))
+            | None -> assert_failure "missing outer_meet")
+          [("e1", "g1", false); ("h1", "g1", false);
+           ("e1", "g1", true); ("h1", "g1", true)]);
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in

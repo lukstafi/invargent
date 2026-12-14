@@ -421,9 +421,13 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
 
   (* Whether [(a, b)] is a pure lower or upper bound on a local existential [f]
      whose pure join or meet witness stays in scope of every variable it
-     depends on (#541). *)
+     depends on (#541), or a compound join/meet bound with a witnessable local
+     existential (#657). For compound goals such as [x ≤ e ⊔ g] from [x = e ⊔ g],
+     a strict jump to one operand combines with the reverse inequality [e ≤ x]
+     to identify that operand with [x] depending on variable order. *)
   let witnessable_local_existential q ~bvs ~upward_of poset prem_st concl a b =
     let is_local_ex f = not (q.uni_v f) && not (VarSet.mem f bvs) in
+    let is_foreign_uni w = q.uni_v w && not (VarSet.mem w bvs) in
     let dep_in_scope f w =
       if q.uni_v w then q.cmp_v w f = Left_of && upward_of w f
       else if VarSet.mem w bvs then q.cmp_v w f = Left_of
@@ -432,6 +436,21 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
     let all_edges = lazy (
       LatticeLogic.decompose_formula poset
         (LatticeLogic.state_formula prem_st @ concl)) in
+    let foreign_restricted = lazy (
+      let edges =
+        List.filter (fun (s, t, _) -> not (s = a && t = b))
+          (Lazy.force all_edges) in
+      let foreigns = List.fold_left (fun acc (s, t, _) ->
+          let vs = VarSet.union (fvs_term s) (fvs_term t) in
+          VarSet.union acc (VarSet.filter is_foreign_uni vs))
+        VarSet.empty edges in
+      if VarSet.is_empty foreigns then VarSet.empty
+      else
+        OrderClosure.restricted_vars ~rigid:foreigns ~is_local:is_local_ex
+          ~fvs:(fun (s, t, _) -> VarSet.union (fvs_term s) (fvs_term t)) edges) in
+    let free_of_foreign t =
+      let rest = Lazy.force foreign_restricted in
+      VarSet.is_empty rest || VarSet.disjoint (fvs_term t) rest in
     let check_lower f =
       is_local_ex f && not (has_var_term f a) && term_in_scope f a &&
       let _, lowers, _ =
@@ -442,8 +461,42 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       let _, _, uppers =
         LatticeLogic.split_edges_on_var poset f (Lazy.force all_edges) in
       List.for_all (fun (lhs, rhs, _) -> lhs = Top && term_in_scope f rhs) uppers in
-    (match b with LVar f -> check_lower f | _ -> false)
-    || (match a with LVar f -> check_upper f | _ -> false)
+    let check_join_var f =
+      is_local_ex f && not (has_var_term f a) &&
+      term_in_scope f a && term_in_scope f b &&
+      let lhs_edges =
+        List.filter (fun (s, _, _) -> has_var_term f s) (Lazy.force all_edges) in
+      let _, _, uppers = LatticeLogic.split_edges_on_var poset f lhs_edges in
+      List.for_all (fun (lhs, rhs, _) ->
+          term_in_scope f rhs && free_of_foreign rhs &&
+          (lhs = Top || (term_in_scope f lhs && free_of_foreign lhs))) uppers in
+    let check_meet_var f =
+      is_local_ex f && not (has_var_term f b) &&
+      term_in_scope f a && term_in_scope f b &&
+      let rhs_edges =
+        List.filter (fun (_, t, _) -> has_var_term f t) (Lazy.force all_edges) in
+      let _, lowers, _ = LatticeLogic.split_edges_on_var poset f rhs_edges in
+      List.for_all (fun (lhs, rhs, _) ->
+          term_in_scope f lhs && free_of_foreign lhs &&
+          (rhs = Bot || (term_in_scope f rhs && free_of_foreign rhs))) lowers in
+    let rec can_raise = function
+      | Bot | Top | Const _ -> false
+      | LVar f -> check_join_var f
+      | Join (t1, t2) -> can_raise t1 || can_raise t2
+      | Meet (t1, t2) -> can_raise t1 && can_raise t2 in
+    let rec can_lower = function
+      | Bot | Top | Const _ -> false
+      | LVar f -> check_meet_var f
+      | Meet (t1, t2) -> can_lower t1 || can_lower t2
+      | Join (t1, t2) -> can_lower t1 && can_lower t2 in
+    (match b with
+     | LVar f -> check_lower f
+     | Join _ -> can_raise b
+     | _ -> false)
+    || (match a with
+     | LVar f -> check_upper f
+     | Meet _ -> can_lower a
+     | _ -> false)
 
   let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_st prem concl (a, b, lc) =
     let a = normalize_term ~poset a and b = normalize_term ~poset b in
