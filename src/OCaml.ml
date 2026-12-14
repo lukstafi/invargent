@@ -831,8 +831,7 @@ let pr_ty_wildcards ppf sorts =
       (pr_sep_list "," (fun ppf _ -> fprintf ppf "_")) sorts
 
 (* External type expansions refer to type parameters by fixed OCaml names:
-   'a..'z, then 'a1..'z1, 'a2..'z2, matching OCaml's Printtyp and
-   Terms.next_var. *)
+   'a..'z, then 'a1..'z1, 'a2..'z2, matching OCaml's Printtyp. *)
 let external_type_var_names = "abcdefghijklmnopqrstuvwxyz"
 
 let external_type_var i =
