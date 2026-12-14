@@ -24,6 +24,7 @@ REPLAY_ALL = HERE / "replay-all.py"
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import replay_controls
+import replay_test_support
 
 STANDIN_COMPILER = '''#!/usr/bin/env python3
 import fcntl
@@ -223,25 +224,30 @@ print("audit driver finished")
 '''
 
 
-def run_cli(args, *, cwd=HERE, env=None):
-    child_env = dict(os.environ if env is None else env)
-    warning_parts = [p for p in child_env.get("PYTHONWARNINGS", "").split(",") if p]
-    warning_parts.append("error::ResourceWarning")
-    child_env["PYTHONWARNINGS"] = ",".join(warning_parts)
-    proc = subprocess.run(
-        [sys.executable, "-B", str(REPLAY_CONTROLS), *args],
+def run_cli(args, *, cwd=HERE, env=None, script=None):
+    target = REPLAY_CONTROLS if script is None else script
+    return replay_test_support.run_python(
+        [target, *args],
         cwd=cwd,
-        env=child_env,
-        text=True,
-        capture_output=True,
+        env=env,
+        label="replay_controls.py",
     )
-    # A file finalizer can raise without changing the child's exit status.
-    for line in proc.stderr.splitlines():
-        if line.startswith("ResourceWarning: unclosed file "):
-            raise AssertionError(
-                f"replay_controls.py leaked an open file: {line}\n{proc.stderr}"
-            )
-    return proc
+
+
+def run_control_checked(*args, **kwargs):
+    prev = os.environ.get("PYTHONWARNINGS")
+    os.environ["PYTHONWARNINGS"] = replay_test_support.resource_warning_env()["PYTHONWARNINGS"]
+    try:
+        res = replay_controls.run_control(*args, **kwargs)
+    finally:
+        if prev is None:
+            os.environ.pop("PYTHONWARNINGS", None)
+        else:
+            os.environ["PYTHONWARNINGS"] = prev
+    replay_test_support.assert_no_unclosed_file_warning(
+        res.stderr, label="replay_controls.run_control"
+    )
+    return res
 
 
 def test_modes_and_targeting(work, compiler, fixed_driver):
@@ -699,10 +705,8 @@ print("fixture=" + fixture)
     # Modify the tracked fixture outside jca/agent-collab in the worktree and verify
     # --compare-base HEAD reads each revision's own examples/external_fixture.gadt.
     (examples / "external_fixture.gadt").write_text("from_worktree\n", encoding="utf-8")
-    res_ext = subprocess.run(
+    res_ext = run_cli(
         [
-            sys.executable,
-            str(collab / "replay_controls.py"),
             "--compiler", str(compiler),
             "--mode", "reject",
             "--program", "moving",
@@ -712,8 +716,7 @@ print("fixture=" + fixture)
             "jca/agent-collab/external_fixture_driver.py",
         ],
         cwd=repo,
-        text=True,
-        capture_output=True,
+        script=collab / "replay_controls.py",
     )
     assert res_ext.returncode == 0, res_ext.stdout + res_ext.stderr
     ext_base, ext_wt = json.loads(res_ext.stdout)
@@ -726,10 +729,8 @@ print("fixture=" + fixture)
     log_dir = work / "logs"
     compiler_alias = work / "compiler_alias"
     compiler_alias.symlink_to(compiler)
-    res = subprocess.run(
+    res = run_cli(
         [
-            sys.executable,
-            str(collab / "replay_controls.py"),
             "--compiler", str(compiler_alias),
             "--mode", "reject",
             "--program", "alpha",
@@ -740,8 +741,7 @@ print("fixture=" + fixture)
             "jca/agent-collab/standin_driver.py",
         ],
         cwd=repo,
-        text=True,
-        capture_output=True,
+        script=collab / "replay_controls.py",
     )
     assert res.returncode == 0, res.stdout + res.stderr
     base_data, wt_data = json.loads(res.stdout)
@@ -765,10 +765,8 @@ print("fixture=" + fixture)
     assert (log_dir / "worktree.json").is_file() and (log_dir / "worktree.log").is_file()
 
     # --base HEAD with stall exposes the missing `else` on base (runs OCaml on stalled outputs: 3 vs 2).
-    res_base = subprocess.run(
+    res_base = run_cli(
         [
-            sys.executable,
-            str(collab / "replay_controls.py"),
             "--compiler", str(compiler),
             "--mode", "stall",
             "--program", "alpha",
@@ -778,8 +776,7 @@ print("fixture=" + fixture)
             "standin_driver.py",
         ],
         cwd=repo,
-        text=True,
-        capture_output=True,
+        script=collab / "replay_controls.py",
     )
     assert res_base.returncode == 0, res_base.stdout + res_base.stderr
     base_stall = json.loads(res_base.stdout)
@@ -1038,8 +1035,11 @@ with TemporaryDirectory() as tmp:
 ''', encoding="utf-8")
 
     harness, harness_life_w, harness_status_path = replay_controls._popen_supervised(
-        [sys.executable, str(REPLAY_CONTROLS), "--compiler", str(compiler), "--mode", "none", str(outer_driver)],
+        replay_test_support.python_command(
+            [REPLAY_CONTROLS, "--compiler", compiler, "--mode", "none", outer_driver]
+        ),
         cwd=HERE,
+        env=replay_test_support.resource_warning_env(),
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -1052,17 +1052,14 @@ with TemporaryDirectory() as tmp:
         os.close(harness_life_w)
         harness_life_w = None
         os.killpg(harness.pid, signal.SIGKILL)
-        harness.wait(timeout=5.0)
+        replay_test_support.finish_popen(
+            harness, timeout=5.0, label="replay_controls.py"
+        )
     finally:
         if harness_life_w is not None:
             os.close(harness_life_w)
         replay_controls._unlink_quiet(harness_status_path)
-        if harness.poll() is None:
-            os.killpg(harness.pid, signal.SIGKILL)
-            harness.wait(timeout=5.0)
-        for stream in (harness.stdout, harness.stderr):
-            if stream is not None:
-                stream.close()
+        replay_test_support.cleanup_popen(harness, kill_group=True, timeout=5.0)
     _wait_for_lock_release(outer_drv_lock)
     _wait_for_lock_release(outer_cmp_lock)
 
@@ -1243,15 +1240,16 @@ with TemporaryDirectory() as tmp:
         status_path = work / "silent_status.json"
         status_path.write_bytes(b"")
         proc = subprocess.Popen(
-            [sys.executable, "-c", "import sys; sys.exit(1)"],
-            cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr, start_new_session=True,
+            replay_test_support.python_command(["-c", "import sys; sys.exit(1)"]),
+            cwd=cwd, env=replay_test_support.resource_warning_env(env),
+            text=text, stdout=stdout, stderr=stderr, start_new_session=True,
         )
         return proc, life_w, status_path
 
     orig_popen_sup = replay_controls._popen_supervised
     try:
         replay_controls._popen_supervised = _silent_exit_supervisor
-        res_missing = replay_controls.run_control(
+        res_missing = run_control_checked(
             launch_driver, compiler, mode="none", strict=True, timeout=5,
         )
     finally:
@@ -1262,6 +1260,8 @@ with TemporaryDirectory() as tmp:
     # 5. Large status payload (128 KiB, generated inside the child to stay well under Linux's
     # per-argv MAX_ARG_STRLEN limit) succeeds without pipe-buffer deadlock across both readers.
     big_msg = "Exec format error: " + ("x" * (128 * 1024))
+
+    big_stderr_path = work / "big_status.stderr"
 
     def _big_status_supervisor(
         cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None, status_dir=None
@@ -1276,17 +1276,30 @@ with TemporaryDirectory() as tmp:
             "Path(sys.argv[1]).write_text(json.dumps({'kind': 'launch_error', 'message': msg}), encoding='utf-8'); "
             "sys.exit(126)"
         )
-        proc = subprocess.Popen(
-            [sys.executable, "-c", writer_code, str(status_path)],
-            cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr, start_new_session=True,
-        )
+        if stderr is None:
+            with open(big_stderr_path, "w", encoding="utf-8") as stderr_file:
+                proc = subprocess.Popen(
+                    replay_test_support.python_command(["-c", writer_code, status_path]),
+                    cwd=cwd, env=replay_test_support.resource_warning_env(env),
+                    text=text, stdout=stdout, stderr=stderr_file, start_new_session=True,
+                )
+        else:
+            proc = subprocess.Popen(
+                replay_test_support.python_command(["-c", writer_code, status_path]),
+                cwd=cwd, env=replay_test_support.resource_warning_env(env),
+                text=text, stdout=stdout, stderr=stderr, start_new_session=True,
+            )
         return proc, life_w, status_path
 
     try:
         replay_controls._popen_supervised = _big_status_supervisor
         rc_big, err_big = replay_controls._run_child_tied_to_parent(["ignored"])
+        replay_test_support.assert_no_unclosed_file_warning(
+            big_stderr_path.read_text(encoding="utf-8"),
+            label="replay_controls._run_child_tied_to_parent",
+        )
         assert rc_big is None and err_big == big_msg, (rc_big, len(err_big or ""))
-        res_big = replay_controls.run_control(
+        res_big = run_control_checked(
             launch_driver, compiler, mode="none", strict=True, timeout=5,
         )
     finally:
@@ -1302,27 +1315,32 @@ with TemporaryDirectory() as tmp:
         status_path = work / "high_fd_status.json"
         status_path.write_bytes(b"")
         high_life_r = None
+        proc = None
         try:
             high_life_r = fcntl.fcntl(life_r, fcntl.F_DUPFD, 1050)
             os.close(life_r)
             life_r = None
             os.set_inheritable(high_life_r, True)
-            proc = subprocess.Popen(
+            proc = replay_test_support.popen_python(
                 [
-                    sys.executable, str(REPLAY_CONTROLS),
-                    "--_supervise", str(high_life_r), str(status_path), "--",
-                    sys.executable, "-c", "import sys; sys.exit(42)",
+                    REPLAY_CONTROLS,
+                    "--_supervise", high_life_r, status_path, "--",
+                    *replay_test_support.python_command(["-c", "import sys; sys.exit(42)"]),
                 ],
                 start_new_session=True,
                 pass_fds=(high_life_r,),
             )
             os.close(high_life_r)
             high_life_r = None
-            proc_rc = proc.wait(timeout=10)
+            replay_test_support.finish_popen(
+                proc, timeout=10, label="replay_controls.py --_supervise"
+            )
+            proc_rc = proc.returncode
             raw = replay_controls._read_status_file(status_path)
             rc_high, err_high = replay_controls._decode_supervisor_status(raw, proc_rc)
             assert rc_high == 42 and err_high is None, (rc_high, err_high, proc_rc)
         finally:
+            replay_test_support.cleanup_popen(proc, kill_group=True, timeout=5.0)
             for fd in (life_r, high_life_r, life_w):
                 if fd is not None:
                     try:
@@ -1363,7 +1381,7 @@ with TemporaryDirectory() as tmp:
 
     try:
         _threading.Thread.start = _refuse_thread
-        res_nt = replay_controls.run_control(
+        res_nt = run_control_checked(
             nothread_driver, compiler, mode="none", timeout=10,
         )
     finally:
@@ -1392,8 +1410,13 @@ tmp.replace(ready)
 time.sleep(15)
 ''', encoding="utf-8")
 
+    fail_stderr_path = work / "post_popen_fail.stderr"
+
     def _failing_communicate_supervisor(*args, **kwargs):
-        proc, life_w, status_path = orig_popen_sup(*args, **kwargs)
+        sup_kwargs = dict(kwargs)
+        with open(fail_stderr_path, "w", encoding="utf-8") as stderr_file:
+            sup_kwargs["stderr"] = stderr_file
+            proc, life_w, status_path = orig_popen_sup(*args, **sup_kwargs)
         orig_comm = proc.communicate
 
         def _boom(*c_args, **c_kwargs):
@@ -1408,13 +1431,17 @@ time.sleep(15)
     raised = False
     try:
         replay_controls._popen_supervised = _failing_communicate_supervisor
-        replay_controls.run_control(fail_driver, compiler, mode="none", timeout=10)
+        run_control_checked(fail_driver, compiler, mode="none", timeout=10)
     except RuntimeError as err:
         raised = "simulated post-Popen failure" in str(err)
     finally:
         replay_controls._popen_supervised = orig_popen_sup
     assert raised, "expected simulated post-Popen RuntimeError to propagate"
     _wait_for_lock_release(fail_lock)
+    replay_test_support.assert_no_unclosed_file_warning(
+        fail_stderr_path.read_text(encoding="utf-8"),
+        label="replay_controls.run_control (post-Popen failure)",
+    )
 
     # Post-Popen failure inside _run_supervisor (selector.select raising after child holds lock)
     # must kill the detached process group immediately so the lock is released.
@@ -1449,21 +1476,26 @@ time.sleep(15)
         "        raise RuntimeError('simulated supervisor loop error')\n"
         "selectors.DefaultSelector = BoomSel\n"
         f"replay_controls._run_supervisor({life_r}, {str(inner_status)!r}, "
-        f"[sys.executable, '-c', {inner_child_code!r}])\n"
+        f"[sys.executable, '-B', '-c', {inner_child_code!r}])\n"
     )
+    sup = None
     try:
-        sup = subprocess.Popen(
-            [sys.executable, "-c", inner_probe],
+        sup = replay_test_support.popen_python(
+            ["-c", inner_probe],
             start_new_session=True,
             pass_fds=(life_r,),
         )
         os.close(life_r)
         life_r = None
-        sup_rc = sup.wait(timeout=10)
+        replay_test_support.finish_popen(
+            sup, timeout=10, label="replay_controls._run_supervisor"
+        )
+        sup_rc = sup.returncode
         assert sup_rc == -signal.SIGKILL, sup_rc
         assert inner_ready.is_file(), "inner lock-holding child never started"
         _wait_for_lock_release(inner_lock)
     finally:
+        replay_test_support.cleanup_popen(sup, kill_group=True, timeout=5.0)
         if life_r is not None:
             os.close(life_r)
         os.close(life_w)
@@ -1482,7 +1514,7 @@ print("delayed driver finished")
         "import signal, subprocess, sys\n"
         "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})\n"
         "res = subprocess.run([\n"
-        f"    sys.executable, {str(REPLAY_CONTROLS)!r},\n"
+        f"    sys.executable, '-B', {str(REPLAY_CONTROLS)!r},\n"
         f"    '--compiler', {str(compiler)!r}, '--mode', 'none', '--timeout', '5',\n"
         f"    '--json', {str(delayed_driver)!r},\n"
         "], text=True, capture_output=True, timeout=10)\n"
@@ -1490,12 +1522,11 @@ print("delayed driver finished")
         "sys.stderr.write(res.stderr)\n"
         "sys.exit(res.returncode)\n"
     )
-    res_masked = subprocess.run(
-        [sys.executable, "-c", blocked_sigchld_code],
+    res_masked = replay_test_support.run_python(
+        ["-c", blocked_sigchld_code],
         cwd=HERE,
-        text=True,
-        capture_output=True,
         timeout=15,
+        label="replay_controls.py (blocked SIGCHLD)",
     )
     assert res_masked.returncode == 0, res_masked.stdout + res_masked.stderr
     data_masked = json.loads(res_masked.stdout)
@@ -1510,17 +1541,16 @@ print("delayed driver finished")
         ign_code = (
             "import os, signal, sys\n"
             "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
-            f"args = [sys.executable, {str(REPLAY_CONTROLS)!r}, "
+            f"args = [sys.executable, '-B', {str(REPLAY_CONTROLS)!r}, "
             f"'--compiler', {str(compiler)!r}, '--mode', 'none', '--strict', "
             f"*{extra_args!r}, '--json', {str(drv_self)!r}]\n"
             "os.execv(sys.executable, args)\n"
         )
-        res_ign = subprocess.run(
-            [sys.executable, "-c", ign_code],
+        res_ign = replay_test_support.run_python(
+            ["-c", ign_code],
             cwd=HERE,
-            text=True,
-            capture_output=True,
             timeout=15,
+            label="replay_controls.py (SIG_IGN SIGCHLD)",
         )
         assert res_ign.returncode == 0, res_ign.stdout + res_ign.stderr
         data_ign = json.loads(res_ign.stdout)
@@ -1542,27 +1572,20 @@ print("delayed driver finished")
         "import sys\n"
         f"sys.path.insert(0, {str(HERE)!r})\n"
         "import replay_controls\n"
-        f"replay_controls._run_child_tied_to_parent([sys.executable, '-c', {term_child_code!r}], "
+        f"replay_controls._run_child_tied_to_parent([sys.executable, '-B', '-c', {term_child_code!r}], "
         f"status_dir={str(work)!r})\n"
     )
-    shim_proc = subprocess.Popen(
-        [sys.executable, "-c", term_shim_code],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    shim_proc = replay_test_support.popen_python(["-c", term_shim_code])
     try:
         _wait_for_file(term_ready, timeout=10.0)
         assert _is_lock_held(term_lock), "child lock was not held before SIGTERM"
         shim_proc.send_signal(signal.SIGTERM)
-        shim_rc = shim_proc.wait(timeout=5.0)
+        replay_test_support.finish_popen(
+            shim_proc, timeout=5.0, label="replay_controls._run_child_tied_to_parent"
+        )
+        shim_rc = shim_proc.returncode
     finally:
-        if shim_proc.poll() is None:
-            shim_proc.kill()
-            shim_proc.wait(timeout=5.0)
-        for stream in (shim_proc.stdout, shim_proc.stderr):
-            if stream is not None:
-                stream.close()
+        replay_test_support.cleanup_popen(shim_proc, timeout=5.0)
     assert shim_rc == 128 + signal.SIGTERM, shim_rc
     _wait_for_lock_release(term_lock)
 
@@ -1914,9 +1937,8 @@ print("no timeout driver finished")
     # refuses before sleeping instead of hanging until --timeout 5.
     for rev, drv in ((old_rev, "jca/agent-collab/long_timeout_driver.py"),
                      (partial_rev, "jca/agent-collab/no_timeout_driver.py")):
-        res_bad_base = subprocess.run(
+        res_bad_base = run_cli(
             [
-                sys.executable, str(collab / "replay_controls.py"),
                 "--compiler", str(compiler),
                 "--mode", "stall",
                 "--stall-timeout", "0.5",
@@ -1927,8 +1949,7 @@ print("no timeout driver finished")
                 drv,
             ],
             cwd=repo,
-            text=True,
-            capture_output=True,
+            script=collab / "replay_controls.py",
         )
         assert res_bad_base.returncode == 2, (rev, res_bad_base.returncode, res_bad_base.stdout, res_bad_base.stderr)
         bad_base, good_wt = json.loads(res_bad_base.stdout)
@@ -1939,9 +1960,8 @@ print("no timeout driver finished")
         assert good_wt["errors"] == [] and good_wt["injected"][0]["stalled"] is True, good_wt
 
     # 5b. --compare-base against full support succeeds on both legs under --check-timeout 60000.
-    res_new_base = subprocess.run(
+    res_new_base = run_cli(
         [
-            sys.executable, str(collab / "replay_controls.py"),
             "--compiler", str(compiler),
             "--mode", "stall",
             "--stall-timeout", "0.5",
@@ -1953,8 +1973,7 @@ print("no timeout driver finished")
             "jca/agent-collab/long_timeout_driver.py",
         ],
         cwd=repo,
-        text=True,
-        capture_output=True,
+        script=collab / "replay_controls.py",
     )
     assert res_new_base.returncode == 0, res_new_base.stdout + res_new_base.stderr
     base_res, wt_res = json.loads(res_new_base.stdout)
@@ -2055,10 +2074,11 @@ with TemporaryDirectory() as tmp:
         ), safepath_data["report"]
 
 
-def test_run_cli_leak_check(work):
-    # Negative control: a child that leaks an open file exits 0, yet run_cli
-    # fails on the ResourceWarning line emitted by the finalizer, while
-    # preserving caller env vars and non-leaking failing-child stderr.
+def test_run_cli_leak_check(work, compiler):
+    # Negative control: a child that leaks an open file exits 0, yet run_cli,
+    # popen_python/finish_popen, and run_control_checked fail on the
+    # ResourceWarning line emitted by the finalizer, while preserving caller
+    # env vars and non-leaking failing-child stderr.
     clean_script = work / "clean_cli.py"
     clean_script.write_text(
         "import os\n"
@@ -2080,52 +2100,99 @@ def test_run_cli_leak_check(work):
         "del leaked\n",
         encoding="utf-8",
     )
-    saved_replay_controls = REPLAY_CONTROLS
-    try:
-        globals()["REPLAY_CONTROLS"] = clean_script
-        res = run_cli([])
-        assert res.returncode == 0, res
-        custom_env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
-        custom_env["RUN_CLI_PROBE"] = "kept"
-        custom_env_before = dict(custom_env)
-        res_env = run_cli([], env=custom_env)
-        assert res_env.returncode == 0, res_env
-        assert res_env.stdout.strip() == "kept", res_env.stdout
-        assert custom_env == custom_env_before, "run_cli mutated caller env"
+    custom_env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+    custom_env["RUN_CLI_PROBE"] = "kept"
+    env_variants = (
+        ("default env", None),
+        ("env without PYTHONWARNINGS", custom_env),
+        (
+            "env ignoring ResourceWarning",
+            dict(custom_env, PYTHONWARNINGS="ignore::ResourceWarning"),
+        ),
+    )
+    res = run_cli([], script=clean_script)
+    assert res.returncode == 0, res
+    custom_env_before = dict(custom_env)
+    res_env = run_cli([], env=custom_env, script=clean_script)
+    assert res_env.returncode == 0, res_env
+    assert res_env.stdout.strip() == "kept", res_env.stdout
+    assert custom_env == custom_env_before, "run_cli mutated caller env"
 
-        globals()["REPLAY_CONTROLS"] = failing_script
-        res_fail = run_cli([])
-        assert res_fail.returncode == 2, res_fail
-        assert "expected cli failure" in res_fail.stderr, res_fail.stderr
+    res_fail = run_cli([], script=failing_script)
+    assert res_fail.returncode == 2, res_fail
+    assert "expected cli failure" in res_fail.stderr, res_fail.stderr
 
-        globals()["REPLAY_CONTROLS"] = leaking_script
-        for label, call_env in (
-            ("default env", None),
-            ("env without PYTHONWARNINGS", custom_env),
-            (
-                "env ignoring ResourceWarning",
-                dict(custom_env, PYTHONWARNINGS="ignore::ResourceWarning"),
-            ),
-        ):
+    for label, call_env in env_variants:
+        try:
+            run_cli([], env=call_env, script=leaking_script)
+        except AssertionError as exc:
+            assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
+        else:
+            raise AssertionError(
+                f"run_cli did not fail on a leaking child ({label})"
+            )
+
+    # Negative control for the Popen path used by signal and supervision tests.
+    for label, call_env in env_variants:
+        proc = replay_test_support.popen_python([leaking_script], env=call_env)
+        try:
             try:
-                run_cli([], env=call_env)
+                replay_test_support.finish_popen(proc, timeout=5.0, label="leaking popen")
             except AssertionError as exc:
-                assert "ResourceWarning: unclosed file " in str(exc), (label, exc)
+                assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
             else:
                 raise AssertionError(
-                    f"run_cli did not fail on a leaking child ({label})"
+                    f"finish_popen did not fail on a leaking child ({label})"
                 )
+        finally:
+            replay_test_support.cleanup_popen(proc, timeout=5.0)
+
+    # Negative control for in-process run_control_checked with a leaking driver.
+    leaking_driver = work / "leaking_driver.py"
+    leaking_driver.write_text(
+        '"""Stand-in driver that leaks an open file and exits 0."""\n'
+        'import replay_support\n'
+        'replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")\n'
+        'leaked = open(__file__, encoding="utf-8")\n'
+        'del leaked\n',
+        encoding="utf-8",
+    )
+    saved_pw = os.environ.get("PYTHONWARNINGS")
+    try:
+        for label, pw in (
+            ("unset PYTHONWARNINGS", None),
+            ("ignore::ResourceWarning", "ignore::ResourceWarning"),
+        ):
+            if pw is None:
+                os.environ.pop("PYTHONWARNINGS", None)
+            else:
+                os.environ["PYTHONWARNINGS"] = pw
+            try:
+                run_control_checked(leaking_driver, compiler, mode="none", timeout=10)
+            except AssertionError as exc:
+                assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
+            else:
+                raise AssertionError(
+                    f"run_control_checked did not fail on a leaking driver ({label})"
+                )
+            assert os.environ.get("PYTHONWARNINGS") == pw, (
+                f"run_control_checked did not restore PYTHONWARNINGS ({label})"
+            )
     finally:
-        globals()["REPLAY_CONTROLS"] = saved_replay_controls
+        if saved_pw is None:
+            os.environ.pop("PYTHONWARNINGS", None)
+        else:
+            os.environ["PYTHONWARNINGS"] = saved_pw
 
 
 def test_replay_all_registration():
     spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert "replay_controls.py" in mod.SELF
-    planned_self, skipped_self = mod.plan_python_checks(None, lambda n: n == "replay_controls.py")
-    assert planned_self == [] and skipped_self == [], (planned_self, skipped_self)
+    for helper in ("replay_controls.py", "replay_test_support.py"):
+        assert helper in mod.SELF, helper
+        planned_self, skipped_self = mod.plan_python_checks(None, lambda n, h=helper: n == h)
+        assert planned_self == [] and skipped_self == [], (helper, planned_self, skipped_self)
     planned_test, skipped_test = mod.plan_python_checks(None, lambda n: n == "replay_controls_test.py")
     assert [name for name, _ in planned_test] == ["replay_controls_test.py"] and skipped_test == []
 
@@ -2149,7 +2216,7 @@ def main():
         test_ml_file_stale_export_and_timeout_cleanup(work, compiler)
         test_signed_status_and_launch_errors(work, compiler)
         test_stall_timeout(work, compiler, fixed_driver)
-        test_run_cli_leak_check(work)
+        test_run_cli_leak_check(work, compiler)
         test_replay_all_registration()
 
     print(
