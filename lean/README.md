@@ -223,6 +223,11 @@ Lean derives the recursive scheme of the staged example, refutes the
 ordinary derivation and follows the circular control to a failed
 assertion. A separate decision procedure characterizes safety of a
 client testing a hidden number for zero.
+The [uniform-selection companion note](InvarGenT/Uniform/README.md) completes
+review 41's piecewise rational-affine open-box selection ([Select.lean](InvarGenT/Uniform/Select.lean))
+and transfer/box-cover bridge ([Cover.lean](InvarGenT/Uniform/Cover.lean)),
+paired with the executable Z3 direct arithmetic check
+([thesis-review-41-uniform.py](../jca/agent-collab/thesis-review-41-uniform.py)).
 
 ### Safety of finite runs
 
