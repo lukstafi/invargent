@@ -5,6 +5,8 @@ open AllRecursiveTypings OpeningClosure
 
 variable {K W I : Type} (f : Family K W)
 
+/-- Admission rules for staged proposals over an abstract key predicate
+    `allowed`; relating `allowed` to an inferred compiler scheme is separate. -/
 def rules (allowed : K → Prop) (base : K) (choose : I → Int → K) : Rules I Int where
   base r := ∃ w, f.post base r w
   admits i r := allowed (choose i r)
