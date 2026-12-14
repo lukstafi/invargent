@@ -13,22 +13,19 @@ let to_num_var = function
   | VId (Int_sort, i) -> VId (Num_sort, i)
   | v -> v
 
-let rec to_num_term = function
-  | NumDefs.Cst _ as t -> t
-  | NumDefs.Lin (j, k, v) -> NumDefs.Lin (j, k, to_num_var v)
-  | NumDefs.Add ts -> NumDefs.Add (List.map to_num_term ts)
-  | NumDefs.Mul ts -> NumDefs.Mul (List.map to_num_term ts)
-
-let to_num_atom = function
-  | NumDefs.Eq (a, b, lc) -> NumDefs.Eq (to_num_term a, to_num_term b, lc)
-  | NumDefs.Leq (a, b, lc) -> NumDefs.Leq (to_num_term a, to_num_term b, lc)
-  | NumDefs.Opti (a, b, lc) -> NumDefs.Opti (to_num_term a, to_num_term b, lc)
-  | NumDefs.Subopti (a, b, lc) -> NumDefs.Subopti (to_num_term a, to_num_term b, lc)
+let to_num_formula phi =
+  let sb =
+    VarSet.fold (fun v acc ->
+        let v' = to_num_var v in
+        if v' = v then acc else VarMap.add v v' acc)
+      (NumDefs.fvs_formula phi) VarMap.empty in
+  if VarMap.is_empty sb then phi
+  else List.map (NumDefs.hvsubst_atom sb) phi
 
 let names xs = vars_of_list (List.map (fun s -> VNam (Num_sort, s)) xs)
 
 let formula s =
-  List.map to_num_atom
+  to_num_formula
     (NumLogic.sort_formula (Parser.formula Lexer.token (Lexing.from_string s)))
 
 let term s = match formula ("0=" ^ s) with

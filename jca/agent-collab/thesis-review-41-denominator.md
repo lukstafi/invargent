@@ -13,9 +13,11 @@ let a = try List.assoc (Coord.of_var result) vs with Not_found -> !/0 in
 let upper = if strict then minus_num c -/ !/1 else minus_num c in
 ```
 
-Review 41 noted that its 244 boundary cases and 44 compact-family checks never exercised `norm_by_lcd`, because every projected strict row in those cases already arrived with integer coefficients.
-Removing `norm_by_lcd` (`let vs,c,_ = row in`) leaves all 244 boundary cases and all 44 compact-family checks passing, on both `581f479` and `d0cacd65`.
-This companion note characterizes exactly when omitting `norm_by_lcd` changes the verdict, isolates the variable-row failure from slack-only constant rows, and documents the extended replay in `jca/agent-collab/thesis-review-41.py`, the current-revision driver `jca/agent-collab/thesis-review-41-numeric-current.ml`, and the unit tests in `src/NumLogicTest.ml`.
+Review 41 noted that its 244 boundary cases never exercised `norm_by_lcd`, because every projected strict row in those boundary cases already arrived with integer coefficients (`jca/agent-collab/thesis-review-41.md:59`).
+Removing `norm_by_lcd` (`let vs,c,_ = row in`) leaves all 244 boundary cases and all 44 compact-family checks producing the same printed `(rational, integer)` verdicts, on both `581f479` and `d0cacd65`.
+Unlike the 244 boundary cases, the compact family can still send fractional strict rows into `integer_observation_possible`—for example, at `den = 3` with `midpoints[:-1]` ($i = 1/3$, $k = 1/4$), the refutation cell gives $-1/12 < p < 7/12$, and on `d0cacd65` after $p = 1$ escapes, `check_common_result` invokes `realized` on that refutation cell while computing `none_covered` (`src/NumQuery.ml:304-309`).
+Because the two-column driver prints only `Covered` versus `Uncovered` and discards `none_covered`, its printed verdicts on all 44 compact-family checks still agree even when a fractional strict row enters that calculation.
+This companion note characterizes when omitting `norm_by_lcd` loses integer witnesses and when it flips the overall verdict, isolates the variable-row failure from slack-only constant rows, and documents the extended replay in `jca/agent-collab/thesis-review-41.py`, the current-revision driver `jca/agent-collab/thesis-review-41-numeric-current.ml`, and the unit tests in `src/NumLogicTest.ml`.
 The historical review files (`thesis-review-41.md`, `thesis-review-41.html`, `thesis-review-41.lean`, and `thesis-review-41-numeric.ml`) remain untouched.
 
 ## Exact effect of omitting denominator clearing
@@ -38,9 +40,12 @@ Then $D a, D c \in \mathbb{Z}$.
    $$a p + c \le -1.$$
    Because $D \ge 1$, we always have $-1 \le -1/D < 0$.
    Every integer $p$ satisfying the mutant's bound therefore satisfies the exact bound; the mutant can never return `sat` on an `unsat` guard.
-   Instead, omitting `norm_by_lcd` over-tightens the inequality whenever $D > 1$, falsely excluding any integer $p$ in the strip
+   Instead, omitting `norm_by_lcd` over-tightens the row whenever $D > 1$, so that single row loses every integer $p$ in the strip
    $$-1 < a p + c < 0.$$
-   In `common_result_possible` and `common_result_check`, returning `unsat` (`Covered`) when a guarded integer is actually feasible means the compiler falsely declares a reachable guarded arm dead and erases it.
+   Losing an integer in that strip flips the overall integer verdict from `sat` (`Uncovered`) to `unsat` (`Covered`) if and only if the reference has at least one feasible integer and **every** uncovered cell loses all of its integer witnesses under the over-tightened rows.
+   When another integer survives outside the strip—as in the distance-2 controls `[-2, 0)` (losing $p = -1$ while retaining $p = -2$) and `(0, 2]` (losing $p = 1$ while retaining $p = 2$)—the overall verdict stays `sat`.
+   In the numeric queries (`NumS.common_result_possible ~integer_result` at `581f479`, and `NumQuery.common_result_check` at `d0cacd65`; `NumQuery.common_result_possible` at `src/NumQuery.ml:321-325` is rational-only), flipping `sat` to `unsat` establishes false coverage of an inhabited integer guard.
+   Concluding that a compiled program reaches and unsafely erases a guarded arm requires the additional soundness premises stated in `jca/agent-collab/thesis-review-41.md:53` (a terminating execution satisfying the package at every admitted rational key, with a runtime integer payload).
 
 ### Integer open endpoints and the threshold $|a| < 1$
 
@@ -60,7 +65,7 @@ Write $|a| = u/v$ with $u, v \in \mathbb{Z}_{>0}$ and $\gcd(u, v) = 1$, so $c = 
 
 ### Separating the variable row from slack-only constant rows
 
-In an uncovered region of `common_result_possible` or `common_result_check`, each strict inequality enters from `escape` with slack coefficient $1$, and `solve` stores bounds solved for their leading variable (`unsolve`, `src/NumLogic.ml:647-657`).
+In an uncovered region of `NumS.common_result_possible ~integer_result` (`581f479`) or `NumQuery.common_result_check` (`d0cacd65`), each strict inequality enters from `escape` with slack coefficient $1$, and `solve` stores bounds solved for their leading variable (`unsolve`, `src/NumLogic.ml:647-657`).
 Because `norm_by_gcd` (`src/NumLogic.ml:554-569`) returns a row unchanged whenever its leading coefficient is $\pm 1$, any row whose leading variable is the slack $d$ keeps its fractional payload coefficient $a$ and constant $c$ intact into `tighten`.
 
 Why review 41's 244 boundary cases missed the mutation follows directly.
@@ -138,12 +143,12 @@ Run the extended replay with both drivers:
 Observed results on `minix-amd-linux` (exit 0):
 - 9 finite covers constructed and rechecked;
 - 31 denominator-clearing cases verified independently in Z3 (8 mutant-sensitive, 23 controls);
-- 244 boundary problems passed (25 distinguish the sorts);
+- 244 boundary problems and 44 compact-family checks passed on reference `581f479`;
+- mutant `581f479` also passed all 244 boundary problems and all 44 compact-family checks;
 - 31 denominator-clearing checks passed on reference `581f479`;
-- mutant `581f479` disagreed on all 8 targeted strict rows (`sat unsat` instead of `sat sat`) and passed all 23 controls;
-- 44 compact-family checks passed.
+- mutant `581f479` disagreed on all 8 targeted strict rows (`sat unsat` instead of `sat sat`) and passed all 23 controls.
 
-Passing the mutant alone as `--driver` passed all 244 boundary problems and failed on the first denominator-clearing case (`3 l`, `i=l ∧ -1≤2 l ∧ l≤0`, `k≤ -1`, `k= -1`, `k=0 ∧ 2 i=0`: got `sat unsat`, expected `sat sat`, exit 1).
+Passing the mutant alone as `--driver` passed all 244 boundary problems and all 44 compact-family checks, then failed on the first denominator-clearing case (`3 l`, `i=l ∧ -1≤2 l ∧ l≤0`, `k≤ -1`, `k= -1`, `k=0 ∧ 2 i=0`: got `sat unsat`, expected `sat sat`, exit 1).
 
 ### 2. Current base `d0cacd65efc5f1abc2b37908990a14a32b23cfaa`
 
@@ -155,8 +160,8 @@ Export `HEAD` into reference and mutant scratch directories, copy `jca/agent-col
   --mutant-driver "$SCRATCH/rev-head-mutant/_build/default/src/NativeOracle.exe"
 ```
 
-Observed results on `minix-amd-linux` (exit 0): identical to `581f479` across all 244 boundary problems, all 31 denominator-clearing checks (8 disagreements on targeted strict rows, 23 passing controls), and all 44 compact-family checks.
-Passing the mutant alone as `--driver` likewise passed all 244 boundary problems and failed on the first denominator-clearing case (exit 1).
+Observed results on `minix-amd-linux` (exit 0): identical to `581f479` across all 244 boundary problems (both ref and mutant), all 44 compact-family checks (both ref and mutant), and all 31 denominator-clearing checks (8 disagreements on targeted strict rows, 23 passing controls).
+Passing the mutant alone as `--driver` likewise passed all 244 boundary problems and all 44 compact-family checks, then failed on the first denominator-clearing case (exit 1).
 The same reference executable also passed `thesis-review-43.py --driver` (92 finite-menu and 80 guard checks) and `thesis-review-44.py --driver` (48 guards).
 
 To run the unit test directly in the repository:

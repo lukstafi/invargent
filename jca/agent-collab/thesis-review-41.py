@@ -316,34 +316,25 @@ def verify_denominator_clearing_spec():
             assert expected == ("sat", "sat") and mutant_expected == ("sat", "unsat"), (
                 label, expected, mutant_expected)
     diffs = sum(exp != mut for _, _, exp, mut, _, _, _ in cases)
+    controls = len(cases) - diffs
+    assert diffs >= 1 and controls >= 1, (diffs, controls)
     print(f"Independently verified {len(cases)} denominator-clearing cases in Z3 "
-          f"({diffs} mutant-sensitive, {len(cases) - diffs} controls).", flush=True)
+          f"({diffs} mutant-sensitive, {controls} controls).", flush=True)
     return cases
 
 
 def denominator_clearing(driver, mutant_driver=None):
     cases = denominator_clearing_cases()
-    batch(driver, [(fields, expected) for _, fields, expected, _, _, _, _ in cases])
     diffs = sum(exp != mut for _, _, exp, mut, _, _, _ in cases)
+    controls = len(cases) - diffs
+    assert diffs >= 1 and controls >= 1, (diffs, controls)
+    batch(driver, [(fields, expected) for _, fields, expected, _, _, _, _ in cases])
     print(f"{len(cases)} denominator-clearing checks passed on reference driver "
-          f"({diffs} target strict rows, {len(cases) - diffs} controls).", flush=True)
+          f"({diffs} target strict rows, {controls} controls).", flush=True)
     if mutant_driver is not None:
-        lines = ["\t".join(fields) for _, fields, _, _, _, _, _ in cases]
-        result = subprocess.run([mutant_driver], input="\n".join(lines) + "\n", text=True,
-                                capture_output=True, check=True)
-        actual = [tuple(row.split()) for row in result.stdout.splitlines()]
-        assert len(actual) == len(cases)
-        disagreed, agreed = 0, 0
-        for (label, _, expected, mutant_expected, _, _, _), got in zip(cases, actual):
-            assert got == mutant_expected, (label, got, mutant_expected, expected)
-            if expected != mutant_expected:
-                assert expected == ("sat", "sat") and got == ("sat", "unsat"), (label, expected, got)
-                disagreed += 1
-            else:
-                agreed += 1
-        assert disagreed == diffs and agreed == len(cases) - diffs
-        print(f"Mutant driver disagreed on all {disagreed} targeted strict rows "
-              f"(sat/unsat instead of sat/sat) and passed all {agreed} controls.", flush=True)
+        batch(mutant_driver, [(fields, mutant_expected) for _, fields, _, mutant_expected, _, _, _ in cases])
+        print(f"Mutant driver disagreed on all {diffs} targeted strict rows "
+              f"(sat/unsat instead of sat/sat) and passed all {controls} controls.", flush=True)
 
 
 def compact_family(driver):
@@ -490,8 +481,13 @@ if __name__=="__main__":
         driver = args.driver.resolve(strict=True)
         mutant_driver = args.mutant_driver.resolve(strict=True) if args.mutant_driver else None
         boundaries(driver)
-        denominator_clearing(driver, mutant_driver)
         compact_family(driver)
+        if mutant_driver is not None:
+            boundaries(mutant_driver)
+            compact_family(mutant_driver)
+            print("Mutant driver passed all 244 boundary problems and all 44 compact-family checks.",
+                  flush=True)
+        denominator_clearing(driver, mutant_driver)
     if args.compiler:
         programs(args.compiler.resolve(strict=True),args.before and args.before.resolve(strict=True))
     if args.stress:
