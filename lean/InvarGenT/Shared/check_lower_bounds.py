@@ -32,11 +32,23 @@ def classify_z3_result(result) -> str:
     raise ValueError(f"unexpected Z3 result: {result!r}")
 
 
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise RuntimeError(message)
+
+
+def positive_int(raw: str) -> int:
+    value = int(raw)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"timeout must be positive, got {value}")
+    return value
+
+
 def test_classifier() -> None:
-    assert classify_z3_result(z3.unsat) == "unsat"
-    assert classify_z3_result(z3.sat) == "sat"
-    assert classify_z3_result(z3.unknown) == "unresolved"
-    assert classify_z3_result(z3.unknown) != "unsat"
+    _require(classify_z3_result(z3.unsat) == "unsat", "unsat misclassified")
+    _require(classify_z3_result(z3.sat) == "sat", "sat misclassified")
+    _require(classify_z3_result(z3.unknown) == "unresolved", "unknown misclassified")
+    _require(classify_z3_result(z3.unknown) != "unsat", "unknown coerced to unsat")
 
 
 def grid_points(dim: int, width: int, side: int) -> list[tuple[int, ...]]:
@@ -65,13 +77,14 @@ def check_affine_menu(
     """Query Z3 QF_LRA for a flat rational-affine menu of `menu_size` full
     tuples covering all hot/cold grid points at `(dim, width)`.
     """
+    if timeout_ms <= 0:
+        raise ValueError(f"timeout_ms must be positive, got {timeout_ms}")
     if side is None:
         side = 2 ** dim
     points = grid_points(dim, width, side)
 
     solver = z3.Solver()
-    if timeout_ms > 0:
-        solver.set("timeout", timeout_ms)
+    solver.set("timeout", timeout_ms)
 
     # Each proposal p has rational-affine rows for k and j_0, ..., j_{dim-1}
     # over the offset vector s = (s_0, ..., s_{dim-1}).
@@ -118,18 +131,25 @@ def run_historical_upper_cover() -> None:
 
 
 def main() -> None:
+    if not __debug__:
+        raise RuntimeError(
+            "check_lower_bounds.py must run without Python optimization "
+            "(-O / PYTHONOPTIMIZE) because thesis-review-39.py's "
+            "check_hinge_cover relies on assert"
+        )
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--d2-timeout-ms",
-        type=int,
+        type=positive_int,
         default=60000,
-        help="Z3 timeout in milliseconds for the d=2 lower-bound query",
+        help="Positive Z3 timeout in milliseconds for the d=2 lower-bound query",
     )
     parser.add_argument(
         "--d3-timeout-ms",
-        type=int,
+        type=positive_int,
         default=10000,
-        help="Z3 timeout in milliseconds for the bounded d=3 direct probe",
+        help="Positive Z3 timeout in milliseconds for the bounded d=3 direct probe",
     )
     args = parser.parse_args()
 
@@ -142,20 +162,20 @@ def main() -> None:
     # Dimension 1: width 3, 2 grids of 2 points (4 points total).
     st1_lo, r1_lo, n1_lo, t1_lo = check_affine_menu(1, 3, 1, timeout_ms=30000)
     print(f"d=1 n=3 M=1 ({n1_lo} pts): {st1_lo} ({t1_lo:.2f}s) {r1_lo}".rstrip())
-    assert st1_lo == "unsat", (st1_lo, r1_lo)
+    _require(st1_lo == "unsat", f"d=1 M=1 expected unsat, got {st1_lo} ({r1_lo})")
 
     st1_hi, r1_hi, n1_hi, t1_hi = check_affine_menu(1, 3, 2, timeout_ms=30000)
     print(f"d=1 n=3 M=2 ({n1_hi} pts): {st1_hi} ({t1_hi:.2f}s) {r1_hi}".rstrip())
-    assert st1_hi == "sat", (st1_hi, r1_hi)
+    _require(st1_hi == "sat", f"d=1 M=2 expected sat, got {st1_hi} ({r1_hi})")
 
     # Dimension 2: width 5, 4 grids of 4x4 points (64 points total).
     st2_lo, r2_lo, n2_lo, t2_lo = check_affine_menu(2, 5, 3, timeout_ms=args.d2_timeout_ms)
     print(f"d=2 n=5 M=3 ({n2_lo} pts): {st2_lo} ({t2_lo:.2f}s) {r2_lo}".rstrip())
-    assert st2_lo == "unsat", (st2_lo, r2_lo)
+    _require(st2_lo == "unsat", f"d=2 M=3 expected unsat, got {st2_lo} ({r2_lo})")
 
     st2_hi, r2_hi, n2_hi, t2_hi = check_affine_menu(2, 5, 4, timeout_ms=args.d2_timeout_ms)
     print(f"d=2 n=5 M=4 ({n2_hi} pts): {st2_hi} ({t2_hi:.2f}s) {r2_hi}".rstrip())
-    assert st2_hi == "sat", (st2_hi, r2_hi)
+    _require(st2_hi == "sat", f"d=2 M=4 expected sat, got {st2_hi} ({r2_hi})")
 
     # Dimension 3: width 9, 8 grids of 8x8x8 points (4096 points total).
     # Direct Z3 probe is bounded; any timeout/unknown is classified as
@@ -163,7 +183,10 @@ def main() -> None:
     # AffineMenu.lower_bound_d3).
     st3_lo, r3_lo, n3_lo, t3_lo = check_affine_menu(3, 9, 7, timeout_ms=args.d3_timeout_ms)
     print(f"d=3 n=9 M=7 ({n3_lo} pts): {st3_lo} ({t3_lo:.2f}s) {r3_lo}".rstrip())
-    assert st3_lo in ("unsat", "unresolved"), (st3_lo, r3_lo)
+    _require(
+        st3_lo in ("unsat", "unresolved"),
+        f"d=3 M=7 expected unsat or unresolved, got {st3_lo} ({r3_lo})",
+    )
 
     print("All Z3 lower-bound reproductions, controls, and classifier checks completed.")
 
