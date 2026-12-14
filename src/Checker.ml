@@ -12,10 +12,11 @@
 
     The annotated program also carries the search's witnesses for some
     existential variables: the parameters of a package that a [let ... in]
-    opens, and the hidden indices of a scheme at a use. The checker builds
-    the definition of each witnessed variable itself and checks the
-    obligation with it. It does not trust a witness: a wrong one fails like
-    any other conclusion.
+    opens, the hidden indices of a scheme at a use, and the free order or
+    lattice variables introduced at a local [let rec] definition. The
+    checker builds the definition of each witnessed variable itself and
+    checks the obligation with it. It does not trust a witness: a wrong
+    one fails like any other conclusion.
 
     Other existential variables are eliminated before solving only by the
     one-point rule: an equation [x = t] in the conjunction that binds [x]
@@ -277,6 +278,18 @@ let resolve_refs st ~scheme what loc (refs : wrefs) =
       | Some v when var_sort v = var_sort ph -> VarMap.add ph v sb
       | _ -> malformed what loc) VarMap.empty refs
 
+let index_witness_eq_atom st what loc v t =
+  (try
+     check_order_consts_typ st.order loc t;
+     check_lattice_consts_typ st.lattice loc t
+   with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
+  match order_term_of t, lattice_term_of t with
+  | Some ot, _ when var_sort v = Order_sort ->
+    A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, ot, loc)))
+  | _, Some lt when var_sort v = Lattice_sort ->
+    A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v, lt, loc)))
+  | _ -> malformed what loc
+
 (* The definitions of the witnessed variables of an instance of [sch] at
    the use of [x] at [loc]: the variables, and the premises defining them.
    A definition may mention the instance's parameters, the variables
@@ -325,19 +338,19 @@ let instance_witnesses st x loc (vs, _, ty) sb =
           | WEq t ->
             let t = hvsubst_typ ph t in
             check (fvs_typ t);
-            (try
-               check_order_consts_typ st.order loc t;
-               check_lattice_consts_typ st.lattice loc t
-             with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
-            (match num_term_of t, order_term_of t, lattice_term_of t with
-             | Some n, _, _ when is_numeric_sort (var_sort v) ->
-               A (Num_atom (NumDefs.Eq (lin v, n, loc)))
-             | _, Some ot, _ when var_sort v = Order_sort ->
-               A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, ot, loc)))
-             | _, _, Some lt when var_sort v = Lattice_sort ->
-               A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v, lt, loc)))
-             | _ when var_sort v = typ_sort t -> Eqty (TVar v, t, loc)
-             | _ -> malformed what loc)
+            if var_sort v = Order_sort || var_sort v = Lattice_sort then
+              index_witness_eq_atom st what loc v t
+            else begin
+              (try
+                 check_order_consts_typ st.order loc t;
+                 check_lattice_consts_typ st.lattice loc t
+               with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
+              match num_term_of t with
+              | Some n when is_numeric_sort (var_sort v) ->
+                A (Num_atom (NumDefs.Eq (lin v, n, loc)))
+              | _ when var_sort v = typ_sort t -> Eqty (TVar v, t, loc)
+              | _ -> malformed what loc
+            end
           | WAbs u ->
             if not (is_numeric_sort (var_sort v)) then malformed what loc;
             let u = NumDefs.hvsubst_term ph u in
@@ -351,6 +364,34 @@ let instance_witnesses st x loc (vs, _, ty) sb =
     let pdefs, hdefs = List.partition (fun (ip, _, _) -> ip) defs in
     (List.map (fun (_, v, _) -> v) pdefs, List.map (fun (_, _, a) -> a) pdefs),
     (List.map (fun (_, v, _) -> v) hdefs, List.map (fun (_, _, a) -> a) hdefs)
+
+(* The definitions of the witnessed free order or lattice variables
+   introduced at the local [let rec] binding [x] at [loc]. Only [WScope]
+   and [WOpened] references from the enclosing scope are permitted;
+   [WScheme], [WAbs], duplicate targets, and non-index sorts are
+   malformed. *)
+let local_witnesses st x loc witness_sb =
+  match List.assoc_opt (x, loc) st.choices.definitions with
+  | None -> [], []
+  | Some (ws, refs) ->
+    let what = "for local " ^ x in
+    let ph = resolve_refs st ~scheme:VarMap.empty what loc refs in
+    let seen = ref VarSet.empty in
+    let defs = List.map (fun {wvar; wdef} ->
+        let v = match VarMap.find_opt wvar witness_sb with
+          | Some v when (var_sort wvar = Order_sort || var_sort wvar = Lattice_sort)
+                        && not (VarSet.mem v !seen) -> v
+          | _ -> malformed what loc in
+        let atom = match wdef with
+          | WEq t ->
+            if not (VarSet.for_all (fun fv -> VarMap.mem fv ph) (fvs_typ t))
+            then malformed what loc;
+            let t = hvsubst_typ ph t in
+            index_witness_eq_atom st what loc v t
+          | WAbs _ -> malformed what loc in
+        seen := VarSet.add v !seen;
+        v, atom) ws in
+    List.map fst defs, List.map snd defs
 
 (* A fresh instance of a constructor. *)
 let constructor_with_sb st k loc =
@@ -540,9 +581,12 @@ let rec gen st env e t : f =
      with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
     (* A variable of the scheme that is neither generalized nor in scope
        stands for a type of the enclosing code: a witness chosen here. *)
-    let { lr_witnesses = witnesses; lr_ren_e2 = ren; lr_ren_def = ren_def;
+    let { lr_witnesses = witnesses; lr_witness_sb = witness_sb;
+          lr_ren_e2 = ren; lr_ren_def = ren_def;
           lr_sch = sch; lr_ws = ws; lr_phi_def = phi_def; lr_ty_def = ty_def } =
       letrec_bind ~renaming st.ren (vs, phi, ty) in
+    let defined, defs = local_witnesses st x loc witness_sb in
+    let remaining = List.filter (fun w -> not (List.mem w defined)) witnesses in
     let env = (x, sch) :: env in
     (* A witness is chosen, here or by an enclosing [let rec], so a type
        that mentions one is not universally quantified. *)
@@ -550,11 +594,12 @@ let rec gen st env e t : f =
     let def_chain = st.invariants <> []
                     && VarSet.is_empty (VarSet.inter (fvs_typ ty_def) witnessed) in
     let st = {st with witnessed} in
-    ex witnesses
-      (Conj [all ws (imp phi_def (gen {st with ren = ren_def; chain = def_chain}
-                                    env e1 ty_def));
-             inhabited st x sch loc;
-             gen {st with ren; chain} env e2 t])
+    all defined (imp defs
+      (ex remaining
+         (Conj [all ws (imp phi_def (gen {st with ren = ren_def; chain = def_chain}
+                                       env e1 ty_def));
+                inhabited st x sch loc;
+                gen {st with ren; chain} env e2 t])))
   | Letin (_, p, e1, e2, loc) ->
     let opened = match List.assq_opt p st.choices.opened with
       | Some (Some i) -> Some i

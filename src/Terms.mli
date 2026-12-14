@@ -321,13 +321,16 @@ type package_witness =
   | WIfLt of NumDefs.term * NumDefs.term * NumDefs.term * NumDefs.term
 
 (** The choices of the search in one toplevel definition: which package
-    each [let ... in] opens, the parameters of an opened package, and the
-    witnesses at uses of variables, keyed by the name and location of the
-    use. *)
+    each [let ... in] opens, the parameters of an opened package, the
+    witnesses at uses of variables or constructors keyed by name and
+    location, and the witnesses for free order or lattice variables
+    introduced at local [let rec] definitions keyed by bound name and
+    definition location. *)
 type choices = {
   opened : (pat * int option) list;
   packages : (pat * (package_witness * wrefs)) list;
   uses : ((string * lc) * (witness list * wrefs)) list;
+  definitions : ((string * lc) * (witness list * wrefs)) list;
 }
 
 val no_choices : choices
@@ -392,6 +395,7 @@ val letrec_scope :
 
 type letrec_binding = {
   lr_witnesses : Defs.var_name list;
+  lr_witness_sb : hvsubst;
   lr_ren_e2 : hvsubst;
   lr_ren_def : hvsubst;
   lr_sch : typ_scheme;

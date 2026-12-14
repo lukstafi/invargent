@@ -410,6 +410,7 @@ let expected_rejections : (string * string) list = [
   "liquid_bsearch2_harder1_exact", "#147";
   "liquid_bsearch2_harder2_exact", "#147";
   "liquid_bsearch2_harder3_exact", "#147";
+  "liquid_bsearch2_harder4_exact", "#147";
   "liquid_heapsort_exact", "#147";
   "liquid_fft_simpler_exact", "#147";
   "liquid_fft_exact", "#147";
@@ -439,7 +440,9 @@ let must_decide = [
   "affine_quarters";
   "moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard";
   "avl_tree_merge3_annotated"; "binary_plus_harder_annotated";
-  "non_pointwise_fd_comp_harder_annotated"; "liquid_bsearch2_harder4_annotated";
+  "non_pointwise_fd_comp_harder_annotated";
+  "liquid_bsearch2_harder4"; "liquid_bsearch2_harder4_exact";
+  "liquid_bsearch2_harder4_annotated";
   "liquid_simplex_step_3_annotated"; "liquid_simplex_step_4_annotated";
   "liquid_gauss_rowMax_annotated"; "liquid_gauss_harder_annotated";
   "liquid_bsearch2_harder4_annotated_inplace"; "liquid_simplex_step_4_annotated_inplace";
@@ -1671,6 +1674,25 @@ let assert_withheld_json ~expected_patterns ~reason_substr src =
     assert_equal ~printer:(String.concat ", ") expected_patterns pats
   | _ -> assert_failure "expected arms array"
 
+let assert_withheld_guard ~label ~guard_sub ~carrier_sub
+    ?(else_sub = "else branch: checks under negation") ~reason_sub src =
+  let out, produced = assert_guard_cli ~msg:label src in
+  assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
+  assert_bool (label ^ " missing guard:\n" ^ out) (contains out guard_sub);
+  assert_bool (label ^ " missing carriers:\n" ^ out) (contains out carrier_sub);
+  assert_bool (label ^ " missing else:\n" ^ out) (contains out else_sub);
+  assert_bool (label ^ " missing reason:\n" ^ out) (contains out reason_sub);
+  assert_bool (label ^ " unexpected suggest:\n" ^ out) (not (contains out "suggest:"));
+  let json_out, _ =
+    assert_guard_cli ~msg:(label ^ " json") ~stderr:(incomplete_note 1)
+      ~args:["-holes_json"] src in
+  let doc = decode_strict_utf8_json json_out in
+  let hole = match jfield "holes" doc with
+    | `Arr [h] -> h
+    | _ -> assert_failure (label ^ ": expected one hole in JSON") in
+  assert_equal ~msg:(label ^ ": null replacement") `Null
+    (jfield "replacement" (jfield "guard" hole))
+
 let joffset pos = match jfield "offset" pos with
   | `Num n -> int_of_string n
   | _ -> assert_failure "expected numeric offset"
@@ -1718,17 +1740,21 @@ let assert_available_split_cli ~expected_patterns ~fills src =
     List.fold_left (fun acc (sub, by) -> replace_once ~sub ~by acc) spliced fills in
   ignore (infer_source ~check:true filled)
 
-let run_hole_obs_test src =
+let run_hole_obs_stats src =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = Infer.normalize_program
       (InvarGenT.parse (Lexing.from_string src)) in
-  let reports = ref [] and visits = ref 0 in
+  let reports = ref [] and stats = ref HoleObs.empty_obs_stats in
   ignore (Infer.infer_prog ~check:false
             ~on_holes:(fun rs -> reports := rs @ !reports)
-            ~on_hole_obs:(fun n -> visits := !visits + n)
+            ~on_hole_obs:(fun s -> stats := HoleObs.add_obs_stats !stats s)
             (selected_solve []) program);
-  List.sort Holes.compare_reports !reports, !visits
+  List.sort Holes.compare_reports !reports, !stats
+
+let run_hole_obs_test src =
+  let reports, stats = run_hole_obs_stats src in
+  reports, stats.HoleObs.obs_visits
 
 let assert_hole_unavail label substr r =
   match r.Holes.status with
@@ -1739,6 +1765,24 @@ let assert_hole_unavail label substr r =
       (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
          label substr (Format.asprintf "%a" Holes.pr_report r))
 
+let rec series_deltas = function
+  | a :: (b :: _ as rest) -> (b - a) :: series_deltas rest
+  | _ -> []
+
+let assert_linear_series label metric max_step_delta counts =
+  let ds = series_deltas counts in
+  List.iter (fun delta ->
+      assert_bool
+        (Printf.sprintf "%s: non-linear %s increment %d (counts=%s)"
+           label metric delta (String.concat "," (List.map string_of_int counts)))
+        (delta > 0 && delta <= max_step_delta))
+    ds;
+  let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
+  assert_bool
+    (Printf.sprintf "%s: growing %s increments first=%d last=%d (counts=%s)"
+       label metric first_d last_d (String.concat "," (List.map string_of_int counts)))
+    (last_d <= first_d + 20)
+
 let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_delta mk_src =
   let depths = [4; 8; 12; 16; 20] in
   let counts = List.map (fun d ->
@@ -1748,21 +1792,7 @@ let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_
       check_reports d reports;
       assert_bool (Printf.sprintf "%s: positive visits at depth %d" label d) (visits > 0);
       visits) depths in
-  let rec deltas = function
-    | a :: (b :: _ as rest) -> (b - a) :: deltas rest
-    | _ -> [] in
-  let ds = deltas counts in
-  List.iter (fun delta ->
-      assert_bool
-        (Printf.sprintf "%s: non-linear visit increment %d (counts=%s)"
-           label delta (String.concat "," (List.map string_of_int counts)))
-        (delta > 0 && delta <= max_step_delta))
-    ds;
-  let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
-  assert_bool
-    (Printf.sprintf "%s: growing visit increments first=%d last=%d (counts=%s)"
-       label first_d last_d (String.concat "," (List.map string_of_int counts)))
-    (last_d <= first_d + 20)
+  assert_linear_series label "visit" max_step_delta counts
 
 let rebind_tuples fresh depth inner =
   let rec loop n acc =
@@ -2889,35 +2919,16 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           (Printf.sprintf "  let g%d = fun k x -> g%d k (g%d k x) in\n" i (i - 1) (i - 1))
       done;
       Buffer.add_string buf "  let _ = g25 (fun z -> positive z) ? in True\n";
-      Terms.reset_state ();
-      Infer.reset_state ();
-      let program = Infer.normalize_program
-          (InvarGenT.parse (Lexing.from_string (Buffer.contents buf))) in
-      let reports = ref [] and visits = ref 0 in
-      ignore (Infer.infer_prog ~check:false
-                ~on_holes:(fun rs -> reports := rs @ !reports)
-                ~on_hole_obs:(fun n -> visits := !visits + n)
-                (selected_solve []) program);
-      assert_equal ~printer:string_of_int 1 (List.length !reports);
-      let report = List.hd !reports in
+      let reports, visits = run_hole_obs_test (Buffer.contents buf) in
+      assert_equal ~printer:string_of_int 1 (List.length reports);
+      let report = List.hd reports in
       assert_equal ~printer:(fun s -> s) "Integer n" (Holes.goal_str report);
       assert_equal ~printer:(String.concat "; ") ["0 ≤ n"]
         (Holes.atoms_str report.Holes.requires);
       assert_bool
-        (Printf.sprintf "expected linear observation visits (< 2000), got %d" !visits)
-        (!visits > 0 && !visits < 2000));
+        (Printf.sprintf "expected linear observation visits (< 2000), got %d" visits)
+        (visits > 0 && visits < 2000));
   "#470: closure hash-consing avoids exhaustion on g13 and exhaustion reports Unavailable" >:: (fun () ->
-      let run_obs_test src =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let program = Infer.normalize_program
-            (InvarGenT.parse (Lexing.from_string src)) in
-        let reports = ref [] and visits = ref 0 in
-        ignore (Infer.infer_prog ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  ~on_hole_obs:(fun n -> visits := !visits + n)
-                  (selected_solve []) program);
-        List.sort Holes.compare_reports !reports, !visits in
       let mk_g13 g0_rhs items =
         let buf = Buffer.create 1024 in
         Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n";
@@ -2931,7 +2942,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           items;
         Buffer.contents buf in
       let id_reports, id_visits =
-        run_obs_test (mk_g13 "fun k -> fun z -> z" [
+        run_hole_obs_test (mk_g13 "fun k -> fun z -> z" [
             "f_active", "g13 (fun z -> z) (fun z -> positive z) ?";
             "f_enclosing", "let id = g13 (fun z -> z) in id (fun z -> positive z) ?";
           ]) in
@@ -2945,7 +2956,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
         (Printf.sprintf "expected hash-consed observation visits (< 2000), got %d" id_visits)
         (id_visits > 0 && id_visits < 2000);
       let exh_reports, _ =
-        run_obs_test (mk_g13 "fun k -> fun x -> k x" [
+        run_hole_obs_test (mk_g13 "fun k -> fun x -> k x" [
             "f_active_exh", "g13 (fun z -> positive z) ?";
             "f_enclosing_exh", "let h = g13 (fun z -> positive z) in h ?";
           ]) in
@@ -3122,6 +3133,168 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
            let g = fun u -> let (a, _) = ? in at_least ? a\n" in
       assert_equal ~printer:string_of_int 2 (List.length rs);
       assert_hole_unavail "hole component" "unresolved branch" (List.nth rs 1));
+  "#662: nested tuples with a fresh hole per level have linear visits and quadratic coverage ops" >:: (fun () ->
+      let depths = [4; 8; 12; 16; 20] in
+      let wrap_fresh_tuples elem depth =
+        let rec loop n acc =
+          if n <= 0 then acc else loop (n - 1) ("(" ^ elem ^ ", " ^ acc ^ ")") in
+        loop depth "0" in
+      let plain_stats =
+        List.map (fun d ->
+            let src = Printf.sprintf "let f = fun u -> %s\n" (wrap_fresh_tuples "?" d) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"plain nested hole count" ~printer:string_of_int d (List.length rs);
+            List.iter (fun r ->
+                assert_equal ~msg:"plain nested status" Holes.Goal r.Holes.status;
+                assert_equal ~msg:"plain nested requires" ~printer:(String.concat "; ") []
+                  (Holes.atoms_str r.Holes.requires))
+              rs;
+            assert_equal ~msg:"plain lookups" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"plain pass checks" ~printer:string_of_int
+              (d * (d - 1) / 2) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"plain pair checks" ~printer:string_of_int
+              (d * (d - 1)) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"plain inserts" ~printer:string_of_int
+              (d * (d - 1) / 2) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"plain removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"plain coverage ops" ~printer:string_of_int
+              (3 * d * d - 2 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "plain nested fresh holes" "visit" 120
+        (List.map (fun s -> s.HoleObs.obs_visits) plain_stats);
+      let constrained_stats =
+        List.map (fun d ->
+            let src =
+              Printf.sprintf
+                "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+                 let f = fun u -> %s\n"
+                (wrap_fresh_tuples "positive ?" d) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"constrained nested hole count" ~printer:string_of_int
+              d (List.length rs);
+            List.iter (check_rebind_goal "constrained nested fresh holes" d) rs;
+            assert_equal ~msg:"constrained lookups" ~printer:string_of_int
+              (d * (d + 3) / 2) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"constrained pass checks" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"constrained pair checks" ~printer:string_of_int
+              (2 * d * d - d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"constrained inserts" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"constrained removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"constrained coverage ops" ~printer:string_of_int
+              (4 * d * d + 2 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "constrained nested fresh holes" "visit" 200
+        (List.map (fun s -> s.HoleObs.obs_visits) constrained_stats);
+      let rebind_fresh_tuples depth =
+        let rec loop n acc =
+          if n <= 0 then acc
+          else loop (n - 1) ("(x, (positive ?, let x = fresh 0 in " ^ acc ^ "))") in
+        Printf.sprintf
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let g = fun u -> let rec fresh = fun _ -> 0 in let x = 0 in %s\n"
+          (loop depth "(positive ?)") in
+      let rebind_stats =
+        List.map (fun d ->
+            let rs, s = run_hole_obs_stats (rebind_fresh_tuples d) in
+            assert_equal ~msg:"rebind nested hole count" ~printer:string_of_int
+              (d + 1) (List.length rs);
+            List.iter (check_rebind_goal "rebind nested fresh holes" d) rs;
+            assert_equal ~msg:"rebind lookups" ~printer:string_of_int
+              (d * d + 4 * d + 1) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"rebind pass checks" ~printer:string_of_int
+              (d * d + 3 * d) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"rebind pair checks" ~printer:string_of_int
+              (3 * d * d + 3 * d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"rebind inserts" ~printer:string_of_int
+              (d * d + 3 * d) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"rebind removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"rebind coverage ops" ~printer:string_of_int
+              (7 * d * d + 16 * d + 1) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "rebind nested fresh holes" "visit" 320
+        (List.map (fun s -> s.HoleObs.obs_visits) rebind_stats));
+  "#662: flat tuple of constrained holes isolates quadratic pair checks" >:: (fun () ->
+      let widths = [4; 8; 12; 16; 20] in
+      let flat_stats =
+        List.map (fun d ->
+            let elems = List.init d (fun _ -> "positive ?") in
+            let src =
+              Printf.sprintf
+                "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+                 let f = fun u -> (%s)\n"
+                (String.concat ", " elems) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"flat tuple hole count" ~printer:string_of_int d (List.length rs);
+            List.iter (check_rebind_goal "flat tuple constrained holes" d) rs;
+            assert_equal ~msg:"flat lookups" ~printer:string_of_int
+              (2 * d) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"flat pass checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"flat pair checks" ~printer:string_of_int
+              (d * d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"flat inserts" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"flat removes" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"flat coverage ops" ~printer:string_of_int
+              (d * d + 5 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          widths in
+      assert_linear_series "flat tuple constrained holes" "visit" 160
+        (List.map (fun s -> s.HoleObs.obs_visits) flat_stats));
+  "#662: fixed-hole rebinding tuples keep coverage ops linear" >:: (fun () ->
+      let _, bare_s = run_hole_obs_stats "let f = fun u -> ?\n" in
+      assert_bool "bare hole visits" (bare_s.HoleObs.obs_visits > 0);
+      assert_equal ~msg:"bare hole coverage ops" ~printer:string_of_int
+        0 (HoleObs.obs_coverage_ops bare_s);
+      let _, single_s =
+        run_hole_obs_stats
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let f = fun u -> positive ?\n" in
+      assert_equal ~msg:"single attach lookups" ~printer:string_of_int
+        1 single_s.HoleObs.obs_coverage_lookups;
+      assert_equal ~msg:"single attach pass checks" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_pass_checks;
+      assert_equal ~msg:"single attach pair checks" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_pair_checks;
+      assert_equal ~msg:"single attach inserts" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_inserts;
+      assert_equal ~msg:"single attach removes" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_removes;
+      let depths = [4; 8; 12; 16; 20] in
+      let fixed_stats =
+        List.map (fun d ->
+            let rs, s =
+              run_hole_obs_stats (rebind_tuples "let rec fresh = fun _ -> 0" d "(positive ?)") in
+            assert_equal ~msg:"fixed-hole count" ~printer:string_of_int 1 (List.length rs);
+            check_rebind_goal "fixed-hole rebinding" d (List.hd rs);
+            assert_equal ~msg:"fixed-hole lookups" ~printer:string_of_int
+              (d + 1) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"fixed-hole pass checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"fixed-hole pair checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"fixed-hole inserts" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"fixed-hole removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"fixed-hole coverage ops" ~printer:string_of_int
+              (5 * d + 1) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "fixed-hole rebinding" "visit" 180
+        (List.map (fun s -> s.HoleObs.obs_visits) fixed_stats);
+      assert_linear_series "fixed-hole rebinding" "coverage_ops" 40
+        (List.map HoleObs.obs_coverage_ops fixed_stats));
   "#543: per-arm replay for match arms and refutable lets" >:: (fun () ->
       let run_reports src = fst (run_hole_obs_test src) in
       let assert_goal_reqs label ~goal ~reqs ?given r =
@@ -6118,7 +6291,7 @@ let _ = print_int (bad 2 5)
       let _, annot = infer_source run_src in
       check_and_run ~expect_output:"3\n5\n5\n" annot);
   "#432 guard: written AVL create and rotr eif ?, hl/hr splice, and Node 4th-arg requires" >:: (fun () ->
-      (* 1. Written AVL create: index-only report with l/r carriers, checks else, no raw l <= r edit. *)
+      (* 1. Written AVL create: accessor edit height l <= height r, JSON span, splice, check, and run. *)
       let create_src = avl_before "let create" ^ {hole|let create :
    ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
    Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
@@ -6134,13 +6307,38 @@ let _ = print_int (bad 2 5)
       assert_bool out (contains out expected_eif_guard);
       assert_bool out (contains out expected_eif_carriers);
       assert_bool out (contains out "else branch: checks under negation");
-      assert_bool out (contains out "edit withheld:");
-      assert_bool ("must not suggest raw l <= r:\n" ^ out) (not (contains out "suggest:"));
-      let _, create_json, _, _ = run_hole_cli ~args:["-holes_json"] create_src in
-      assert_bool create_json (contains create_json "\"kind\": \"eif\"");
-      assert_bool create_json (contains create_json "\"else_checks\": true");
-      assert_bool create_json (contains create_json "\"replacement\": null");
-      (* 2. create with explicit hl/hr integer bindings splices and checks. *)
+      assert_bool out (contains out "suggest: height l <= height r");
+      assert_bool ("must not withhold edit:\n" ^ out) (not (contains out "edit withheld:"));
+      let q_off = String.index create_src '?' in
+      let create_json, _ =
+        assert_guard_cli ~stderr:(incomplete_note 1) ~args:["-holes_json"] create_src in
+      let doc = decode_strict_utf8_json create_json in
+      let hole = match jfield "holes" doc with
+        | `Arr [h] -> h
+        | _ -> assert_failure "expected one hole in create JSON" in
+      let guard = jfield "guard" hole in
+      assert_equal ~printer:(fun _ -> "eif") (`Str "eif") (jfield "kind" guard);
+      assert_equal ~printer:(fun _ -> "true") (`Bool true) (jfield "else_checks" guard);
+      let rep = jfield "replacement" guard in
+      assert_equal (`Str "height l <= height r") (jfield "text" rep);
+      assert_equal (`Num (string_of_int q_off)) (jfield "offset" (jfield "start" rep));
+      assert_equal (`Num (string_of_int (q_off + 1))) (jfield "offset" (jfield "end" rep));
+      let create_acc_spliced = apply_guard create_src in
+      assert_bool create_acc_spliced
+        (contains create_acc_spliced "eif height l <= height r then");
+      let create_run_src = create_acc_spliced ^ {hole|
+external let print_int : ∀n. Integer n → () = "fun n -> print_int n; print_newline ()"
+let t0 = Empty
+let t1 = Node (Empty, 0, Empty, 1)
+let t2 = Node (t1, 0, Empty, 2)
+let _ = let a = create t0 0 t0 in print_int (height a)
+let _ = let b = create t0 0 t2 in print_int (height b)
+let _ = let c = create t2 0 t0 in print_int (height c)
+|hole} in
+      let _, create_acc_annot = infer_source create_run_src in
+      check_and_run ~expect_output:"1\n3\n3\n" create_acc_annot;
+      (* 2. create with explicit hl/hr integer bindings keeps direct hl <= hr
+            even with height visible; binding only hl yields hl <= height r. *)
       let create_hl = avl_before "let create" ^ {hole|let create :
    ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
    Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
@@ -6154,7 +6352,20 @@ let _ = print_int (bad 2 5)
       assert_bool create_spliced (contains create_spliced "eif hl <= hr then");
       let _, create_annot = infer_source create_spliced in
       check_and_run create_annot;
-      (* 3. Node 4th-argument contextual requires (not in given) drives if ?. *)
+      let create_mixed = avl_before "let create" ^ {hole|let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun l x r ->
+  let hl = height l in
+  eif ? then Node (l, x, r, height r + 1)
+  else Node (l, x, r, hl + 1)
+|hole} in
+      let mixed_spliced = apply_guard create_mixed in
+      assert_bool mixed_spliced (contains mixed_spliced "eif hl <= height r then");
+      let _, mixed_annot = infer_source mixed_spliced in
+      check_and_run mixed_annot;
+      (* 3. Node 4th-argument contextual requires (not in given) drives if ?
+            and retains direct hl <= hr with height visible. *)
       let node_req_src = avl_before "let create" ^ {hole|let f :
    ∀a, k, n [n ≤ k + 2 ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
    Avl (a, k) → a → Avl (a, n) → Integer 0 =
@@ -6172,7 +6383,8 @@ let _ = print_int (bad 2 5)
       let node_spliced = apply_guard node_req_src in
       let _, node_annot = infer_source node_spliced in
       check_and_run node_annot;
-      (* 4. Written AVL rotr eif ? checks nested ematch else branch under negation. *)
+      (* 4. Written AVL rotr eif ? checks nested ematch else branch under negation
+            and splices height lr <= height ll + 1. *)
       let rotr_src = avl_before "let rotr" ^ {hole|let rotr :
    ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
    Avl (a, k) → a → Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i) =
@@ -6195,7 +6407,11 @@ let _ = print_int (bad 2 5)
       assert_bool rotr_out (contains rotr_out "guard (eif): j ≤ i + 1");
       assert_bool rotr_out (contains rotr_out "carried by: j in lr : Avl (a, j); i in ll : Avl (a, i)");
       assert_bool rotr_out (contains rotr_out "else branch: checks under negation");
-      assert_bool rotr_out (contains rotr_out "edit withheld:"));
+      assert_bool rotr_out (contains rotr_out "suggest: height lr <= height ll + 1");
+      let rotr_spliced = apply_guard rotr_src in
+      assert_bool rotr_spliced (contains rotr_spliced "eif height lr <= height ll + 1 then");
+      let _, rotr_annot = infer_source rotr_spliced in
+      check_and_run rotr_annot);
   "#432 guard: when ? on binomial_heap, avl_tree_merge3, shadowing, wildcard, and operand hole" >:: (fun () ->
       (* 1. binomial_heap ins_tree when ? splices i + 1 <= j and checks. *)
       let bh_src =
@@ -6578,6 +6794,50 @@ let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
       check_splice ~default:Num_budget Num_abduction dead_clamp_else live_clamp_else;
       check_splice Order_abduction dead_ord_contra live_ord_contra;
       check_splice Lattice_abduction dead_lat_contra live_lat_contra;
+      (* #656: spliced dead_ord_else and dead_lat_else check with MkL / MkC
+         witnesses under -allow_dead_code, while making both inner arms
+         reachable (0 <= x under x <= 0) stays rejected. *)
+      let live_ord_else =
+        replace_once ~sub:"if 0 <= 0 then" ~by:"if 0 <= x then" dead_ord_else in
+      let live_lat_else =
+        replace_once ~sub:"if 0 <= 0 then" ~by:"if 0 <= x then" dead_lat_else in
+      let loe_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_ord_else in
+      assert_bool loe_out (contains loe_out "else branch: undecided under negation");
+      assert_bool loe_out (not (contains loe_out "suggest:"));
+      let lle_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_lat_else in
+      assert_bool lle_out (contains lle_out "else branch: undecided under negation");
+      assert_bool lle_out (not (contains lle_out "suggest:"));
+      check_splice Order_abduction dead_ord_else live_ord_else;
+      check_splice Lattice_abduction dead_lat_else live_lat_else;
+      with_nodeadcode false (fun () ->
+          let check_phantom_witness ctor expected_term expected_refusal src =
+            let spliced = apply_guard src in
+            let _, annot = infer_source spliced in
+            check_and_run annot;
+            let entries = uses_for ctor annot in
+            assert_equal ~msg:(ctor ^ ": expected one use witness")
+              ~printer:string_of_int 1 (List.length entries);
+            let _, (ws, _) = List.hd entries in
+            assert_bool (ctor ^ ": expected witness " ^ Terms.pr_to_str Terms.pr_ty expected_term)
+              (List.exists (fun Terms.{ wdef; _ } -> wdef = Terms.WEq expected_term) ws);
+            let stripped = List.map (function
+                | Terms.ILetVal (d, p, e, s, ss, ch, prov, lc) ->
+                  Terms.ILetVal (d, p, e, s, ss, {ch with Terms.uses = []}, prov, lc)
+                | Terms.ILetRecVal (d, x, e, s, ts, ch, prov, lc) ->
+                  Terms.ILetRecVal (d, x, e, s, ts, {ch with Terms.uses = []}, prov, lc)
+                | item -> item) annot in
+            match Checker.check_program stripped with
+            | () -> assert_failure (ctor ^ ": stripping witness must fail checker")
+            | exception Checker.Rejected { refuted = true; msg; _ } ->
+              assert_bool msg (contains msg expected_refusal)
+            | exception Checker.Rejected { refuted = false; msg; _ } ->
+              assert_failure (ctor ^ ": expected refuted, got undecided:\n" ^ msg) in
+          check_phantom_witness "MkL"
+            (Terms.Alien (Terms.Order_term (OrderDefs.Const "P")))
+            "order existential requires a term witness" dead_ord_else;
+          check_phantom_witness "MkC"
+            (Terms.Alien (Terms.Lattice_term LatticeDefs.Bot))
+            "lattice existential requires a term witness" dead_lat_else);
       with_nodeadcode false (fun () ->
           assert_rejects "the dead arm must fit the written result" Type_abduction
             (replace_once ~sub:"else need_pos 0" ~by:"else \"bad\"" dc_spliced);
@@ -6743,6 +7003,353 @@ let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
         assert_bool msg (contains msg "typed hole");
         assert_equal ~printer:string_of_int q_col
           (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+  "#681 guard accessor: projection forms, preconditions, scaling, and when ?" >:: (fun () ->
+      (* 1. fun t -> match t with ... projection form works and splices. *)
+      let match_form_src = {hole|datatype Box : type * int
+datacons MkBox : ∀a, n. a * Integer n ⟶ Box (a, n)
+external let need_le : ∀a, b, k, n[k ≤ n]. Box (a, k) → Box (b, n) → Integer 0 = "fun _ _ -> 0"
+let size t = match t with MkBox (_, k) -> k
+let f : ∀a, b, k, n. Box (a, k) → Box (b, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      let mf_spliced = apply_guard match_form_src in
+      assert_bool mf_spliced (contains mf_spliced "if size l <= size r then");
+      let _, mf_annot = infer_source mf_spliced in
+      check_and_run mf_annot;
+      (* 1b. Polymorphic projection unbox : ∀a. Box a → a on Box (Integer k)
+             resolves after parameter unification, splices, and checks. *)
+      let poly_unbox_src = {hole|datatype Wrap : type
+datacons Wrap : ∀a. a ⟶ Wrap a
+external let need_le : ∀k, n[k ≤ n]. Wrap (Integer k) → Wrap (Integer n) → Integer 0 = "fun _ _ -> 0"
+let unbox = function Wrap x -> x
+let f : ∀k, n. Wrap (Integer k) → Wrap (Integer n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      let pu_spliced = apply_guard poly_unbox_src in
+      assert_bool pu_spliced (contains pu_spliced "if unbox l <= unbox r then");
+      let _, pu_annot = infer_source pu_spliced in
+      check_and_run pu_annot;
+      (* 1c. Budget exhaustion on a second candidate withholds rather than
+             claiming the first candidate is unique. *)
+      let budget_amb_src = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let size1 = function Box k -> k
+let size2 : ∀n[1 ≤ n + 10 ∧ 2 ≤ n + 11 ∧ 3 ≤ n + 12 ∧ 4 ≤ n + 13]. Box n → Integer n = function Box k -> k
+let size3 : ∀n[100 ≤ n ∧ 101 ≤ n ∧ 102 ≤ n ∧ 103 ≤ n]. Box n → Integer n = function Box k -> k
+let f : ∀k[0 ≤ k]. Box k → Integer 0 = fun b ->
+  if ? then need_pos_box b else 0
+|hole} in
+      let _, b_out, _, _ = run_hole_cli ~args:["-num_search_rows"; "4"] budget_amb_src in
+      assert_bool b_out (contains b_out "guard (if): 1 ≤ k");
+      assert_bool b_out
+        (contains b_out
+           "edit withheld: accessor uniqueness could not be verified for index k (size1 b; inconclusive: size2 b)");
+      assert_bool b_out (not (contains b_out "suggest:"));
+      (* 2. Written numeric precondition: met vs. unmet (even when the abduced
+            guard itself would imply 1 <= k). *)
+      let box_pre = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let pos_val : ∀n[1 ≤ n]. Box n → Integer n = function Box k -> k
+|hole} in
+      let unmet_pre_src = box_pre ^ {hole|let f : ∀k. Box k → Integer 0 = fun b ->
+  if ? then need_pos_box b else 0
+|hole} in
+      assert_withheld_guard ~label:"unmet_pre"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in b : Box k"
+        ~reason_sub:"edit withheld: accessor precondition not satisfied for index k (pos_val b)"
+        unmet_pre_src;
+      let met_pre_src = box_pre ^ {hole|external let need_two_box : ∀k[2 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let f : ∀k[1 ≤ k]. Box k → Integer 0 = fun b ->
+  if ? then need_two_box b else 0
+|hole} in
+      let met_spliced = apply_guard met_pre_src in
+      assert_bool met_spliced (contains met_spliced "if 2 <= pos_val b then");
+      let _, met_annot = infer_source met_spliced in
+      check_and_run met_annot;
+      (* 3. Repeated parameter in Pair (i, i) yields residual equality k = n:
+            withheld when unmet, accepted when entry facts prove k = n. *)
+      let eq_pair_pre = {hole|datatype Pair : int * int
+datacons Pair : ∀m, n. Integer m * Integer n ⟶ Pair (m, n)
+external let need_pos_first : ∀k, n[1 ≤ k]. Pair (k, n) → Integer 0 = "fun _ -> 0"
+let diag_first : ∀i. Pair (i, i) → Integer i = function Pair (x, _) -> x
+|hole} in
+      let diag_unmet = eq_pair_pre ^ {hole|let f : ∀k, n. Pair (k, n) → Integer 0 = fun p ->
+  if ? then need_pos_first p else 0
+|hole} in
+      assert_withheld_guard ~label:"diag_unmet"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in p : Pair (k, n)"
+        ~reason_sub:"edit withheld: accessor precondition not satisfied for index k (diag_first p)"
+        diag_unmet;
+      let diag_met = eq_pair_pre ^ {hole|let f : ∀k, n[k = n]. Pair (k, n) → Integer 0 = fun p ->
+  if ? then need_pos_first p else 0
+|hole} in
+      let diag_spliced = apply_guard diag_met in
+      assert_bool diag_spliced (contains diag_spliced "if 1 <= diag_first p then");
+      let _, diag_annot = infer_source diag_spliced in
+      check_and_run diag_annot;
+      (* 4. Non-numeric (order) precondition fails closed even when satisfied on entry. *)
+      let ord_pre_src = {hole|order Lo <= Hi
+datatype Tagged : order * int
+datacons Tag : ∀o, n. Integer n ⟶ Tagged (o, n)
+external let need_pos : ∀o, k[1 ≤ k]. Tagged (o, k) → Integer 0 = "fun _ -> 0"
+let ord_val : ∀o, n[o ≤ Lo]. Tagged (o, n) → Integer n = function Tag k -> k
+let f : ∀o, k[o ≤ Lo]. Tagged (o, k) → Integer 0 = fun t ->
+  if ? then need_pos t else 0
+|hole} in
+      assert_withheld_guard ~label:"order_pre_fail_closed"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in t : Tagged (o, k)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        ord_pre_src;
+      (* 5. Scaled coefficient 2 * size l parses, splices, checks, and runs. *)
+      let scaled_src = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_double : ∀k, n[2 k ≤ n]. Box k → Box n → Integer 0 = "fun _ _ -> 0"
+let size = function Box k -> k
+let f : ∀k, n. Box k → Box n → Integer 0 = fun l r ->
+  if ? then need_double l r else 0
+|hole} in
+      let scaled_spliced = apply_guard scaled_src in
+      assert_bool scaled_spliced (contains scaled_spliced "if 2 * size l <= size r then");
+      let _, scaled_annot = infer_source scaled_spliced in
+      check_and_run scaled_annot;
+      (* 6. when ? with accessor splices and checks, and still withholds when a
+            sibling arm breaks the rigid written contract. *)
+      let when_ok_src = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let size = function Box k -> k
+let f : ∀k. Box k → Integer 0 = function
+  | b when ? -> need_pos_box b
+  | _ -> 0
+|hole} in
+      let when_spliced = apply_guard when_ok_src in
+      assert_bool when_spliced (contains when_spliced "| b when 1 <= size b ->");
+      let _, when_annot = infer_source when_spliced in
+      check_and_run when_annot;
+      let when_bad_wild = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let size = function Box k -> k
+let f : ∀k. Box k → Integer 0 = function
+  | b when ? -> need_pos_box b
+  | b -> need_pos_box b
+|hole} in
+      let status, wb_out, _, _ = run_hole_cli when_bad_wild in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool wb_out (contains wb_out "guard (when): 1 ≤ n");
+      assert_bool wb_out (contains wb_out "edit withheld: enclosing written scheme is not satisfied by the other branches");
+      assert_bool wb_out (not (contains wb_out "suggest:")));
+  "#681 guard accessor: shadowing, unrelated index, effects, ambiguity, and #583 gates" >:: (fun () ->
+      let base_box = {hole|datatype Box : type * int
+datacons EmptyB : ∀a. Box (a, 0)
+datacons FullB : ∀a, n[1 ≤ n]. a * Integer n ⟶ Box (a, n)
+external let need_le : ∀a, k, n[k ≤ n]. Box (a, k) → Box (a, n) → Integer 0 = "fun _ _ -> 0"
+|hole} in
+      let pure_size = {hole|let size = function
+  | EmptyB -> 0
+  | FullB (_, k) -> k
+|hole} in
+      (* 1. Shadowing: local parameter shadows pure size. *)
+      let local_shadow = base_box ^ pure_size ^ {hole|let f : ∀a, k, n. (Box (a, k) → Integer k) → Box (a, k) → Box (a, n) → Integer 0 =
+  fun size l r -> if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"local_shadow"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        local_shadow;
+      (* 2. Shadowing: later opaque external binding shadows pure size. *)
+      let top_shadow_ext = base_box ^ pure_size ^ {hole|external let size : ∀a, n. Box (a, n) → Integer n = "fun _ -> 0"
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"top_shadow_ext"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        top_shadow_ext;
+      (* 3. Shadowing: later unrelated pure binding shadows pure size. *)
+      let top_shadow_const = base_box ^ pure_size ^ {hole|let size = function
+  | EmptyB -> 0
+  | FullB (_, _) -> 0
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"top_shadow_const"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        top_shadow_const;
+      (* 4. Shadowing: recursive self-binding [let rec size] with the same unary
+            indexed scheme as the earlier certified [let size] must not inherit
+            the earlier certification. *)
+      let rec_self_shadow = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer k = "fun _ -> 0"
+external let read_box : ∀a, k. Box (a, k) → Integer k = "fun _ -> 0"
+let rec size : ∀a, k. Box (a, k) → Integer k = fun b ->
+  if ? then need_pos b else read_box b
+|hole} in
+      assert_withheld_guard ~label:"rec_self_shadow"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in b : Box (a, k)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        rec_self_shadow;
+      (* 5. Shadowing: inner binding shadows carrier l so outer l does not leak
+            or create ambiguity with keep. *)
+      let carrier_shadow = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer 0 = "fun _ -> 0"
+let f : ∀a, k. Box (a, k) → Integer 0 = fun l ->
+  let keep = l in
+  let l = EmptyB in
+  if ? then need_pos keep else 0
+|hole} in
+      let cs_spliced = apply_guard carrier_shadow in
+      assert_bool cs_spliced (contains cs_spliced "if 1 <= size keep then");
+      assert_bool cs_spliced (not (contains cs_spliced "size l"));
+      let _, cs_annot = infer_source cs_spliced in
+      check_and_run cs_annot;
+      (* 6. Unrelated result index: second index of Pair, certified projection
+            with shifted result index i + 1, and monomorphic parameter mismatch
+            Box (Int, i) vs Box (a, k). *)
+      let wrong_pair_idx = {hole|datatype Pair : int * int
+datacons Pair : ∀m, n. Integer m * Integer n ⟶ Pair (m, n)
+external let need_pos_first : ∀k, n[1 ≤ k]. Pair (k, n) → Integer 0 = "fun _ -> 0"
+let snd_idx = function Pair (_, y) -> y
+let f : ∀k, n. Pair (k, n) → Integer 0 = fun p ->
+  if ? then need_pos_first p else 0
+|hole} in
+      assert_withheld_guard ~label:"wrong_pair_idx"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in p : Pair (k, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        wrong_pair_idx;
+      let shifted_idx = {hole|datatype Shift : int
+datacons MkShift : ∀i. Integer (i + 1) ⟶ Shift i
+external let need_pos_shift : ∀i[1 ≤ i]. Shift i → Integer 0 = "fun _ -> 0"
+let shifted = function MkShift x -> x
+let f : ∀i. Shift i → Integer 0 = fun s ->
+  if ? then need_pos_shift s else 0
+|hole} in
+      assert_withheld_guard ~label:"shifted_idx"
+        ~guard_sub:"guard (if): 1 ≤ i"
+        ~carrier_sub:"carried by: i in s : Shift i"
+        ~reason_sub:"edit withheld: index i is not directly bound as an Integer variable in scope"
+        shifted_idx;
+      let mono_param = base_box ^ {hole|let int_size : ∀n. Box (Int, n) → Integer n = function
+  | EmptyB -> 0
+  | FullB (_, k) -> k
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"mono_param"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        mono_param;
+      (* 7. Effects and partiality: external, wrapper calling external, let rec,
+            runtime_failure, assert false arm, incomplete match, local param. *)
+      let check_impure label decl =
+        let src = base_box ^ decl ^ {hole|let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+        assert_withheld_guard ~label
+          ~guard_sub:"guard (if): k ≤ n"
+          ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+          ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+          src in
+      check_impure "ext_accessor"
+        "external let size : ∀a, n. Box (a, n) → Integer n = \"fun _ -> 0\"\n";
+      check_impure "ext_wrapper"
+        ("external let ping : Integer 0 → Integer 0 = \"fun _ -> 0\"\n" ^
+         "let size = function EmptyB -> ping 0 | FullB (_, k) -> k\n");
+      check_impure "rec_accessor"
+        "let rec size : ∀a, n. Box (a, n) → Integer n = fun b -> size b\n";
+      check_impure "fail_accessor"
+        "let size : ∀a, n. Box (a, n) → Integer n = fun _ -> runtime_failure \"boom\"\n";
+      check_impure "assert_false_accessor"
+        "let size : ∀a, n[1 ≤ n]. Box (a, n) → Integer n = function EmptyB -> assert false | FullB (_, k) -> k\n";
+      check_impure "incomplete_match"
+        "let size = function FullB (_, k) -> k\n";
+      (* One certified pure accessor alongside an impure one is not ambiguous. *)
+      let pure_plus_ext = base_box ^ pure_size ^ {hole|external let ext_size : ∀a, n. Box (a, n) → Integer n = "fun _ -> 0"
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      let pe_spliced = apply_guard pure_plus_ext in
+      assert_bool pe_spliced (contains pe_spliced "if size l <= size r then");
+      let _, pe_annot = infer_source pe_spliced in
+      check_and_run pe_annot;
+      (* 8. Ambiguity: two pure projections, two carriers of the same raw index,
+            direct binding winning over ambiguous accessors, and an entry-equal
+            second carrier not causing false ambiguity. *)
+      let two_accessors = base_box ^ pure_size ^ {hole|let depth = function
+  | EmptyB -> 0
+  | FullB (_, k) -> k
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"two_accessors"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: ambiguous accessor for index k: depth l, size l"
+        two_accessors;
+      let direct_beats_amb = base_box ^ pure_size ^ {hole|let depth = function
+  | EmptyB -> 0
+  | FullB (_, k) -> k
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  let sl = size l in
+  let sr = size r in
+  if ? then need_le l r else 0
+|hole} in
+      let dba_spliced = apply_guard direct_beats_amb in
+      assert_bool dba_spliced (contains dba_spliced "if sl <= sr then");
+      let two_carriers = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer 0 = "fun _ -> 0"
+let f : ∀a, k. Box (a, k) → Box (a, k) → Integer 0 = fun l1 l2 ->
+  if ? then need_pos l1 else 0
+|hole} in
+      assert_withheld_guard ~label:"two_carriers"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in l1 : Box (a, k), l2 : Box (a, k)"
+        ~reason_sub:"edit withheld: ambiguous accessor for index k: size l1, size l2"
+        two_carriers;
+      let entry_eq_no_false_amb = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer 0 = "fun _ -> 0"
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if size l <= size r then
+    if size r <= size l then
+      if ? then need_pos l else 0
+    else 0
+  else 0
+|hole} in
+      let eqa_spliced = apply_guard entry_eq_no_false_amb in
+      assert_bool eqa_spliced (contains eqa_spliced "if 1 <= size l then");
+      let _, eqa_annot = infer_source eqa_spliced in
+      check_and_run eqa_annot;
+      (* 9. Retained #583 gates: two-comparison guard and failing else branch. *)
+      let two_cmp_acc = base_box ^ pure_size ^ {hole|external let need_band : ∀a, k[1 ≤ k ∧ k ≤ 5]. Box (a, k) → Integer 0 = "fun _ -> 0"
+let f : ∀a, k. Box (a, k) → Integer 0 = fun b ->
+  if ? then need_band b else 0
+|hole} in
+      assert_withheld_guard ~label:"two_cmp_acc"
+        ~guard_sub:"guard (if): 1 ≤ k ∧ k ≤ 5"
+        ~carrier_sub:"carried by: k in b : Box (a, k)"
+        ~reason_sub:"edit withheld: conjunction of 2 comparisons; single-comparison edits only"
+        two_cmp_acc;
+      let bad_else_create = avl_before "let create" ^ {hole|let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun l x r ->
+  eif ? then Node (l, x, r, height r + 1)
+  else Node (l, x, r, height r + 1)
+|hole} in
+      assert_withheld_guard ~label:"bad_else_create"
+        ~guard_sub:"guard (eif): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Avl (a, k); n in r : Avl (a, n)"
+        ~else_sub:"else branch: does not check under negation"
+        ~reason_sub:"edit withheld: else branch does not check under the negation"
+        bad_else_create);
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
@@ -12286,9 +12893,100 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
         let one = "  let _ = (match t with True -> le_zero x1) in\n" in
         let both = "  let _ = (match t with True -> le_zero x1 | False -> le_zero x2) in\n" in
         assert_cli_dead_arm_hint (header ^ one ^ arm);
+        let agreeing_tf = "  let _ = (match t with True -> le_zero x1 | False -> True) in\n" in
+        let agreeing_ft = "  let _ = (match t with False -> True | True -> le_zero x1) in\n" in
+        assert_cli_dead_arm_hint (header ^ agreeing_tf ^ arm);
+        assert_cli_dead_arm_hint (header ^ agreeing_ft ^ arm);
+        assert_cli_dead_arm_hint (header ^ agreeing_tf ^ "match B with B -> True | A -> (" ^ arm ^ ")");
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source (header ^ agreeing_tf ^ arm) in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1)" annot));
+        let returned_agreeing =
+          header ^
+          "  let r = (match t with True -> le_zero x1 | False -> True) in\n" ^
+          "  match B with B -> (True, True) | A -> (ge_one y, r)" in
+        assert_cli_dead_arm_hint returned_agreeing;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source returned_agreeing in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1 = (true, true))" annot));
+        let gadt_agreeing =
+          header ^
+          "  let _ = (match t with A -> le_zero x1 | B -> True) in\n" ^
+          arm in
+        assert_cli_dead_arm_hint gadt_agreeing;
+        (* Unused enclosing [let] openings and unused local [let] bindings in
+           an agreeing branch must not link independent branches into [dep_vs]. *)
+        let unused_outer_let_numeric =
+          tag_decls ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "let g t =\n" ^
+          "  let y = True in\n" ^
+          "  let _ = (match t with True -> le_zero 0 | False -> le_zero 0) in\n" ^
+          "  match B with B -> True | A -> y" in
+        assert_cli_dead_arm_hint unused_outer_let_numeric;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source unused_outer_let_numeric in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true)" annot));
+        let agreeing_unused_let =
+          header ^
+          "  let _ = (match t with True -> le_zero x1 | False -> (let unused = True in True)) in\n" ^
+          arm in
+        assert_cli_dead_arm_hint agreeing_unused_let;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source agreeing_unused_let in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1)" annot));
         let refuse = assert_cli_dead_arm_located_refusal ~expect:"multiple enclosing branches" in
         refuse (header ^ both ^ arm);
-        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")"));
+        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")");
+        let disagreeing_result =
+          tag_decls ^
+          "external let add : ∀m1, m2, n [n = m1 + m2]. Integer m1 → Integer m2 → Integer n = \"fun a b -> a + b\"\n" ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let ge_one : ∀k [1 ≤ k]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let as_string : String → Bool = \"fun _ -> true\"\n" ^
+          "let g t x1 x2 z =\n" ^
+          "  let y = add x1 x2 in\n" ^
+          "  let _ = (match t with True -> le_zero x1 | False -> z) in\n" ^
+          "  match B with B -> True | A -> (ge_one y, as_string z)" in
+        refuse disagreeing_result;
+        let extra_sort_constraint =
+          header ^
+          "  let _ = (match t with True -> le_zero x1 | False -> let _ = le_zero x2 in True) in\n" ^
+          arm in
+        refuse extra_sort_constraint;
+        (* A local [let] alias split across an opening premise and conclusion
+           must stay visible in [live_shared_vs]/[dep_vs] so agreeing Boolean
+           results cannot subsume a joint mismatch on [z]. *)
+        let premise_alias_header =
+          tag_decls ^
+          "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
+          "datatype Pick : type\n" ^
+          "datacons L : ∀a. a ⟶ Pick a\n" ^
+          "datacons R : ∀a. a ⟶ Pick a\n" in
+        let premise_alias_mismatch =
+          premise_alias_header ^
+          "let g t x y z =\n" ^
+          "  let r = (match t with\n" ^
+          "    | L _ -> (let a = z in same (a, x))\n" ^
+          "    | R _ -> same (z, y)) in\n" ^
+          "  match B with\n" ^
+          "    | B -> True\n" ^
+          "    | A -> (same (r, r), same (x, True), same (y, \"s\"))" in
+        refuse premise_alias_mismatch;
+        let premise_alias_nested =
+          premise_alias_header ^
+          "let g t x y z =\n" ^
+          "  let r = (match t with\n" ^
+          "    | L _ -> (let a = z in let c = a in same (c, x))\n" ^
+          "    | R _ -> same (z, y)) in\n" ^
+          "  match B with\n" ^
+          "    | B -> True\n" ^
+          "    | A -> (same (r, r), same (x, True), same (y, \"s\"))" in
+        refuse premise_alias_nested);
       "#604: each filter in a chain receives the preceding length" >:: (fun () ->
         let chain param input =
           input_file (example_path "filter" ^ ".gadt") ^ tag_decls ^
@@ -12781,8 +13479,8 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           "  | A -> (match box with MkBox (x, y) -> " ^ body ^ ")" in
         let step first second =
           "let z = " ^ first ^ " in (match True with True -> " ^ second ^ " z)" in
-        (* A match binder keeps the result index local across both checks.
-           A let binder can pin that index in the type substitution. *)
+        (* Ordinary local [let] and [match] binders both keep a fresh result
+           index local across witness checks. *)
         let local_step first second =
           "match " ^ first ^ " with z -> (match True with True -> " ^ second ^ ")" in
         let accept name header body =
@@ -12820,6 +13518,105 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           accept "refine local interval" (lift "[o <= p]") (local_step "lift y" "use_p z");
           accept "hidden interval before refinement" hidden_lift (local_step "lift x" "True");
           refuse "refine hidden interval" hidden_lift (local_step "lift x" "use_p z");
+          accept "#658: let hidden interval unused" hidden_lift "let z = lift x in True";
+          accept "#658: let hidden interval before refinement" hidden_lift
+            "let z = lift x in (match True with True -> True)";
+          refuse "#658: let refine hidden interval" hidden_lift "let z = lift x in use_p z";
+          refuse "#658: let refine hidden interval in match" hidden_lift (step "lift x" "use_p");
+          "#658: let hidden interval escapes match" >:: (fun () ->
+            assert_cli_dead_arm_located_refusal
+              ~expect:"cannot specialize opened existential witness"
+              (hidden_lift ^
+               "let g box = match B with B -> True\n" ^
+               "  | A -> let _ = (match box with MkBox (x, y) -> let z = lift x in z) in True"));
+          (let lat_hidden_lift =
+             "lattice P <= Q\n" ^ tag_decls ^
+             "datatype Cap : lattice\n" ^
+             "datacons MkP : Cap P\n" ^
+             "datatype Box : lattice\n" ^
+             "datacons MkBox : ∀e, f[e <= f && e <= Q]. Cap e * Cap f ⟶ Box f\n" ^
+             "external let use_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+             "external let lift_cap : ∀e, g[e <= g && g <= Q]. Cap e → Cap g = \"fun x -> x\"\n" in
+           "#658: let hidden lattice interval" >:: (fun () ->
+             let ok = program lat_hidden_lift "let z = lift_cap x in True" in
+             assert_cli_dead_arm_hint ok;
+             with_nodeadcode false (fun () ->
+                 let _, annot = infer_source ok in
+                 Checker.check_program annot;
+                 ignore (compile_exported_ml
+                           ~run_suffix:"let () = assert (g (MkBox (MkP, MkP)))" annot));
+             assert_cli_dead_arm_located_refusal
+               ~expect:"cannot specialize opened existential witness"
+               (program lat_hidden_lift "let z = lift_cap x in use_p z")));
+          "#658: deferred escape of local let result into outer parameter" >:: (fun () ->
+            let ord_copy =
+              chain ^ tag_decls ^
+              "datatype Level : order\n" ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀o. Level o ⟶ Hidden\n" ^
+              "external let copy : ∀o, q[q = o]. Level o → Level q = \"fun x -> x\"\n" in
+            let refuse_esc src =
+              assert_cli_dead_arm_located_refusal
+                ~expect:"cannot specialize opened existential witness" src in
+            refuse_esc
+              (ord_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            refuse_esc
+              (ord_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy x in\n" ^
+               "            match True with True -> f z)");
+            let lat_copy =
+              "lattice P <= Q\n" ^ tag_decls ^
+              "datatype Cap : lattice\n" ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀e. Cap e ⟶ Hidden\n" ^
+              "external let copy_cap : ∀e, g[g = e]. Cap e → Cap g = \"fun x -> x\"\n" in
+            refuse_esc
+              (lat_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy_cap x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            let num_copy =
+              tag_decls ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ Hidden\n" ^
+              "external let add_zero : ∀m, k[k = m]. Integer m → Integer k = \"fun x -> x\"\n" in
+            refuse_esc
+              (num_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = add_zero x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            (* Passing a visible index's raised result to [f] stays admitted. *)
+            let visible_nested_ok =
+              levels ^
+              "let g f box = match B with B -> True\n" ^
+              "  | A -> (match box with MkBox (x, y) -> let z = raise_level y in\n" ^
+              "            match B with B -> True | A -> f z)" in
+            assert_cli_dead_arm_hint visible_nested_ok;
+            (* Deeper dead-arm nesting must keep inherited sort obligations
+               deduplicated instead of doubling at each level. *)
+            let rec nest_dead n body =
+              if n <= 0 then body
+              else "match B with B -> True | A -> (" ^ nest_dead (n - 1) body ^ ")" in
+            let deep_esc decls call_expr =
+              decls ^
+              "let g f h = match B with B -> True\n" ^
+              "  | A -> (match h with Wrap x -> let z = " ^ call_expr ^ " in " ^
+              nest_dead 12 "f z" ^ ")" in
+            let deep_ok decls call_expr =
+              decls ^
+              "let g h = match B with B -> True\n" ^
+              "  | A -> (match h with Wrap x -> let z = " ^ call_expr ^ " in " ^
+              nest_dead 12 "True" ^ ")" in
+            refuse_esc (deep_esc ord_copy "copy x");
+            refuse_esc (deep_esc lat_copy "copy_cap x");
+            refuse_esc (deep_esc num_copy "add_zero x");
+            assert_cli_dead_arm_hint (deep_ok ord_copy "copy x");
+            assert_cli_dead_arm_hint (deep_ok lat_copy "copy_cap x");
+            assert_cli_dead_arm_hint (deep_ok num_copy "add_zero x"));
         ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
@@ -14268,16 +15065,24 @@ let check_half : ∀x. Num x → Bool = fun x ->
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder2_exact";
       test_case ~around:skip_debug_fixture ~test_annot:true "liquid_bsearch2_harder3";
       test_case ~around:skip_debug_fixture ~test_annot:true "liquid_bsearch2_harder3_exact";
-      test_case
-        ~todo_reason:"#207, #249: floor division stops in search (answers do not converge) because bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)"
-        ~around:skip_debug_fixture
-        "liquid_bsearch2_harder4";
-      test_case
-        ~todo_reason:"#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)"
-        ~around:skip_debug_fixture
-        "liquid_bsearch2_harder4_exact";
+      (* Preserving unchanged existential parameter tuples (#652) lets
+         unannotated floor division converge and pass the checker without
+         [efunction] on [bsearch], and lets [_exact] converge to its #147
+         checker refutation. *)
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_exact";
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_annotated";
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_annotated_inplace";
+      "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
+        assert_scheme ~check:true
+          "∀n. Integer n → ∃k[k=min (n, n)].(Integer k, Integer (n + n + -k))"
+          "test_wrap"
+          {|
+let test_wrap n =
+  let rec mk a b = eif a <= b then (a, b) else (b, a) in
+  let rec wrap k = mk k k in
+  wrap n
+|});
       test_case ~around:skip_debug_fixture "liquid_queen_simpler";
       test_case ~around:skip_debug_fixture "liquid_queen";
       test_case ~around:skip_debug_fixture "liquid_isort_simpler1";
@@ -15385,32 +16190,51 @@ let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
         check "outer_lat_top" "e" ~same:false);
       "#594: a lattice join leaves the local input independent of the outer result" >:: (fun () ->
         let open Terms in
-        (* This checks scope at export. The checker separately requires
-           a term witness for the free join operand, even with fresh names. *)
-        let _, annot = infer_source ~check:false {|
+        let check_outer_join e_name g_name =
+          let src = Printf.sprintf {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
 datacons CTop : Cap Top
 external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
 external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
-let rec outer_join : ∀e, g[_]. Cap (e ⊔ g) → Cap ⊤ = fun _ ->
-  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+let rec outer_join : ∀%s, %s[_]. Cap (%s ⊔ %s) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
   h (make_cap_le_a True)
-|} in
-        match List.find_map (function
-            | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
-                          ([arg], [], _), _, _, _, _) -> Some (arg, inner)
-            | _ -> None) annot with
-        | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
-          let open LatticeDefs in
-          let e = Defs.VNam (Defs.Lattice_sort, "e") in
-          let free, _ = letrec_scope ~in_scope:((=) arg) inner in
-          assert_bool "the join operand is a local witness"
-            (Defs.VarSet.equal free (Defs.VarSet.singleton e));
-          assert_equal (Some e) (var_of_typ input);
-          assert_bool "the guard bounds the same operand"
-            (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard)
-        | _ -> assert_failure "expected a free join operand in h");
+|} e_name g_name e_name g_name e_name e_name in
+          let _, annot = infer_source src in
+          check_and_run annot;
+          match List.find_map (function
+              | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            ([arg], [], _), _, ch, _, _) -> Some (arg, inner, ch)
+              | _ -> None) annot with
+          | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner), ch) ->
+            let open LatticeDefs in
+            let e = Defs.VNam (Defs.Lattice_sort, e_name) in
+            let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+            assert_bool "the join operand is a local witness"
+              (Defs.VarSet.equal free (Defs.VarSet.singleton e));
+            assert_equal (Some e) (var_of_typ input);
+            assert_bool "the guard bounds the same operand"
+              (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard);
+            let h_defs = List.filter (fun ((k, _), _) -> k = "h") ch.definitions in
+            assert_equal ~msg:"outer_join exports a definition witness for h"
+              ~printer:string_of_int 1 (List.length h_defs);
+            let _, (ws, _) = List.hd h_defs in
+            assert_bool "definition witness targets the free operand"
+              (List.exists (fun { wvar; _ } -> wvar = e) ws);
+            let stripped = List.map (function
+                | ILetRecVal (d, x, body, sch, ts, c, prov, lc) when x = "outer_join" ->
+                  ILetRecVal (d, x, body, sch, ts, {c with definitions = []}, prov, lc)
+                | item -> item) annot in
+            (match Checker.check_program stripped with
+             | () -> assert_failure "stripping outer_join definition witness must fail checker"
+             | exception Checker.Rejected { refuted = true; msg; _ } ->
+               assert_bool msg (contains msg "lattice existential requires a term witness")
+             | exception Checker.Rejected { refuted = false; msg; _ } ->
+               assert_failure ("expected refuted, got undecided:\n" ^ msg))
+          | _ -> assert_failure "expected a free join operand in h" in
+        check_outer_join "e" "g";
+        check_outer_join "e1" "g1");
       "#594: a summand stays independent of the published sum" >:: (fun () ->
         (* With only VNil the checker can infer that every argument has
            index zero, masking capture of the summand by the sum. *)

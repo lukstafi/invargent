@@ -34,6 +34,10 @@ let retry_witness_names ~occupied ~fresh ~parameters (old_vs, old_phi) (vs, phi)
 let clear_num_budget_flags (f : solver_flags) : solver_flags =
   { f with num_timeout = false; num_candidates = false; num_fail = false }
 
+let map_eqty_types f = List.map (function
+    | Eqty (t1, t2, lc) -> Eqty (f t1, f t2, lc)
+    | a -> a)
+
 (* Each [Abduction.abd] attempt resets its own abduction flags; preserve
    loop-level flags ([deadcode], [iter_timeout], [unfinished_postcond]) while
    replacing the seven per-attempt abduction flags with the latest attempt's. *)
@@ -520,13 +524,39 @@ module Make
               let g_rol = List.fold_left (fun m (p, ans2, _) ->
                   Pred.Map.add p ans2 m) Pred.Map.empty g_rol_brs in
               let g_par = get_g_par brs0 g_rol in
+              (* Keep instantiated existential parameters when [tpar] has not
+                 changed: overwriting them with [tpar] re-injects inner variables
+                 that [recover_escaping] renames, breaking convergence and
+                 weakening caller checks (#652). *)
+              let old_tpar_of p =
+                match Pred.Map.find_opt p rol1 with
+                | None -> None
+                | Some (_, old_phi) ->
+                  List.find_map (function
+                      | Eqty (v, t, _) when v = tdelta' -> Some t
+                      | Eqty (t, v, _) when v = tdelta' -> Some t
+                      | _ -> None) old_phi in
               let esb = List.map (fun (p, tpar) ->
-                  let n = Extype (Hashtbl.find exty_of_chi (Pred.id p)) in
-                  n, fun _old -> TCons (n, [tpar])) tpars in
-              let esb_formula = List.map (function
-                  | Eqty (t1, t2, lc) ->
-                    Eqty (n_subst_typ esb t1, n_subst_typ esb t2, lc)
-                  | a -> a) in
+                  let ex_i = Hashtbl.find exty_of_chi (Pred.id p) in
+                  let same_tpar = old_tpar_of p = Some tpar in
+                  let tpar_arity = match tpar with
+                    | TCons (t, args) when t = tuple -> Some (List.length args)
+                    | _ -> None in
+                  ex_i, (same_tpar, tpar_arity, tpar)) tpars in
+              let esb_typ = typ_map {
+                  typ_id_map with
+                  map_exty = fun ex_i args ->
+                    match List.assoc_opt ex_i esb with
+                    | None -> TCons (Extype ex_i, args)
+                    | Some (same_tpar, tpar_arity, tpar) ->
+                      match args with
+                      | [TCons (t, targs)]
+                        when same_tpar && t = tuple &&
+                             tpar_arity = Some (List.length targs) ->
+                        TCons (Extype ex_i, args)
+                      | _ -> TCons (Extype ex_i, [tpar]);
+                } in
+              let esb_formula = map_eqty_types esb_typ in
               let sol1 = Pred.Map.mapi (fun pred (vs, old_phi) ->
                   let i = Pred.id pred in
                   let recover_escaping =
@@ -1224,15 +1254,16 @@ module Make
           else s.q.op.Defs.cmp_v v1 v2 in
         { s.q.op with cmp_v } in
       let ans_sb, _ = MS.separate_subst ~bvs ~apply:false q_op ans_res in
-      let etys_sb = List.map (fun (ex_i, _) ->
-          let n = Extype ex_i in
-          n, (function
-              | [TCons (t, args)] when t = tuple -> TCons (n, args)
-              | targs -> TCons (n, targs))) s.new_ex_types in
-      let esb_formula = List.map (function
-          | Eqty (t1, t2, lc) ->
-            Eqty (n_subst_typ etys_sb t1, n_subst_typ etys_sb t2, lc)
-          | a -> a) in
+      let ex_ids = List.map fst s.new_ex_types in
+      let unwrap_exty = typ_map {
+          typ_id_map with
+          map_exty = fun ex_i args ->
+            match args with
+            | [TCons (t, targs)] when t = tuple && List.mem ex_i ex_ids ->
+              TCons (Extype ex_i, targs)
+            | _ -> TCons (Extype ex_i, args);
+        } in
+      let esb_formula = map_eqty_types unwrap_exty in
       let ans_res = esb_formula ans_res in
       let sol_out =
         List.map (fun (p, (vs, ans)) -> Pred.id p, (vs, esb_formula ans))
@@ -1259,8 +1290,8 @@ module Make
                 v2, (TVar v, lc)
               | sv -> sv) (varmap_to_assoc sb) in
           let sb = varmap_of_assoc sb in
-          let rty = subst_typ sb ty
-          and rphi = subst_formula sb rphi in
+          let rty = unwrap_exty (subst_typ sb ty)
+          and rphi = esb_formula (subst_formula sb rphi) in
           let pvs =
             try
               match fst (VarMap.find delta' sb) with

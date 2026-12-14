@@ -397,7 +397,7 @@ The solver columns skip exports with existential heads. CoAR's PCSat reads them 
 
 ## Halving as floor division
 
-The fifteen DSolve fixtures that call halving (`liquid_heapsort`, the nine `liquid_bsearch*` fixtures, and the five `liquid_fft*` fixtures) now declare floor division, matching the LiquidHaskell ports. Each exact-division original stays beside its floor version as `<name>_exact.gadt` outside `programs.tsv`, preserving its exact baseline for `floor_division.py` and — for the fourteen fixtures whose inference succeeds — keeping its contract refutation checked without counting against the `dsolve` tier (`liquid_bsearch2_harder4_exact` fails in search before reaching the checker).
+The fifteen DSolve fixtures that call halving (`liquid_heapsort`, the nine `liquid_bsearch*` fixtures, and the five `liquid_fft*` fixtures) now declare floor division, matching the LiquidHaskell ports. Each exact-division original stays beside its floor version as `<name>_exact.gadt` outside `programs.tsv`, preserving its exact baseline for `floor_division.py` and keeping its contract refutation checked without counting against the `dsolve` tier.
 
 `liquid_heapsort` and the nine `liquid_bsearch*` fixtures state the contract existentially, `div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k`. An existential result is opened only by `let`, so `liquid_heapsort` let-binds its inline `div2` call, as in `floor/liquid_heapsort.existential.letbound.gadt`.
 

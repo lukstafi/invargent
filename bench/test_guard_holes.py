@@ -43,6 +43,26 @@ test (match 0 with _ when 0 <= 1 -> True | _ -> True)
         site, = gh.probe("baseline", ROW, MAXIMUM)
         self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("accepted", "b <= a", None))
 
+    def test_written_avl_create_accessor(self):
+        source = """datatype Avl : type * int
+datacons Empty : ∀a. Avl (a, 0)
+datacons Node :
+  ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
+let height = function
+  | Empty -> 0
+  | Node (_, _, _, k) -> k
+let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun l x r ->
+  eif height l <= height r then Node (l, x, r, height r + 1)
+  else Node (l, x, r, height l + 1)
+""".encode()
+        site, = gh.probe("baseline", ROW, source)
+        self.assertEqual(gh.evaluate_site(ROW, source, site),
+                         ("accepted", "height l <= height r", None))
+
     def test_only_complete_programs_need_the_solver(self):
         row = ["example", "sprint", "-check_solver missing-guard-solver", "", ""]
         for mode in ("baseline", "check"):
