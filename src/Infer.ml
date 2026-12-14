@@ -6535,19 +6535,45 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                                           ~scope:search_scope ~hidden:comp_vars comp_req with
                   | Some defs -> List.map snd defs
                   | None -> [] in
-                (* Seed compound terms from every branch conclusion, keeping
-                   only static premises in [find_lattice_witness]; [search_guarded]
+                let in_scope_terms atoms =
+                  let rec collect acc t =
+                    let acc =
+                      if VarSet.subset (LatticeDefs.fvs_term t) search_scope then t :: acc
+                      else acc in
+                    match t with
+                    | LatticeDefs.Join (a, b) | LatticeDefs.Meet (a, b) ->
+                      collect (collect acc a) b
+                    | LatticeDefs.Bot | LatticeDefs.Top | LatticeDefs.Const _ | LatticeDefs.LVar _ ->
+                      acc in
+                  List.fold_left (fun acc -> function
+                      | LatticeDefs.Leq (a, b, _) | LatticeDefs.Eq (a, b, _) ->
+                        collect (collect acc a) b) [] atoms in
+                let scope_and_comp = VarSet.union comp_set search_scope in
+                (* Seed compound terms from every branch conclusion: retain the
+                   branch's static premise atoms, fall back to the subset of
+                   requirements whose non-witness variables are in scope, and
+                   collect in-scope terms directly from the atoms; [search_guarded]
                    validates each candidate with substituted dynamic premises. *)
                 let from_branches = List.concat_map (fun (bp, br) ->
-                    let br_prem =
-                      if VarSet.is_empty (VarSet.inter comp_set (LatticeDefs.fvs_formula bp))
-                      then bp @ comp_prem
-                      else comp_prem in
-                    match SearchConfig.find_lattice_witness ~poset ~premise:br_prem
-                            ~scope:search_scope ~hidden:comp_vars (comp_req @ br) with
-                    | Some defs -> List.map snd defs
-                    | None -> []) comp_branches in
-                from_uncond @ from_branches in
+                    let static_bp = List.filter (fun a ->
+                        VarSet.is_empty (VarSet.inter comp_set (LatticeDefs.fvs_atom a))) bp in
+                    let br_prem = static_bp @ comp_prem in
+                    let full_req = comp_req @ br in
+                    let solved =
+                      match SearchConfig.find_lattice_witness ~poset ~premise:br_prem
+                              ~scope:search_scope ~hidden:comp_vars full_req with
+                      | Some defs -> List.map snd defs
+                      | None ->
+                        let scoped_req = List.filter (fun a ->
+                            VarSet.subset (LatticeDefs.fvs_atom a) scope_and_comp) full_req in
+                        if scoped_req = [] || List.length scoped_req = List.length full_req then []
+                        else
+                          match SearchConfig.find_lattice_witness ~poset ~premise:br_prem
+                                  ~scope:search_scope ~hidden:comp_vars scoped_req with
+                          | Some defs -> List.map snd defs
+                          | None -> [] in
+                    solved @ in_scope_terms br @ in_scope_terms bp) comp_branches in
+                from_uncond @ from_branches @ in_scope_terms comp_req in
               let candidates =
                 List.sort_uniq Stdlib.compare (scope_terms @ seed_terms @ const_terms) in
               search_guarded ~step_limit:4096

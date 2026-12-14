@@ -4047,6 +4047,68 @@ let rec check_gate : ∀g. Cap g → Bool = fun x ->
           (List.length (List.filter (fun ((k, _), _) -> k = "MkC") dyn_uses));
         Checker.check_program dyn_w;
 
+        (* Confirm-review regressions for compound lattice seeding under dynamic
+           guards: (i) witness-independent conclusion needing the dynamic premise,
+           (ii) mixed static + dynamic premises, (iii) witness-dependent
+           conclusions only, and (iv) synthesized join from separate bounds. *)
+        List.iter (fun (label, src) ->
+            let items = annotated src in
+            expect_refuted ("unwitnessed " ^ label)
+              "lattice existential requires a term witness" items;
+            let w_items, w_uses = attach_solved_index_witnesses items in
+            assert_equal ~msg:(label ^ ": MkC exports compound witness")
+              ~printer:string_of_int 1
+              (List.length (List.filter (fun ((k, _), _) -> k = "MkC") w_uses));
+            Checker.check_program w_items)
+          [ "dynamic guard with witness-independent conclusion g ⊔ A ≤ f", {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
+external let consume : ∀g, f[g ⊔ A ≤ f]. Cap g → Cap (g ⊔ A) → Cap f → Bool = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|};
+            "mixed static and dynamic premises e ≤ f ∧ A ≤ f", {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume : ∀g, f[A ≤ f]. Cap g → Cap (g ⊔ A) → Cap f → Bool = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|};
+            "witness-dependent conclusions h ≤ f ∧ h ≤ g ⊔ A ∧ g ⊔ A ≤ h", {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
+external let consume : ∀g, f, h[h ≤ f ∧ h ≤ g ⊔ A ∧ g ⊔ A ≤ h]. Cap g → Cap h → Cap f → Bool = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|};
+            "synthesized join from separate bounds g ≤ h ∧ A ≤ h ∧ h ≤ f", {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
+external let consume : ∀g, f, h[g ≤ h ∧ A ≤ h ∧ h ≤ f]. Cap g → Cap h → Cap f → Bool = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|} ];
+
         let nested_num_header = {|
 order P <= Q
 datatype Level : order
