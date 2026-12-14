@@ -4021,7 +4021,73 @@ datatype Level : order
         let eqty_w, _ = attach_solved_index_witnesses (eqty_inhab_decls @ [eqty_inhab_item]) in
         assert_equal ~msg:"Eqty-encoded inhabitation emits definition witness for h"
           ~printer:string_of_int 1 (List.length (defs_of eqty_w));
-        Checker.check_program eqty_w);
+        Checker.check_program eqty_w;
+
+        (* 6. Review checkpoint regressions:
+              (a) Compound lattice witness seeded from a witness-dependent branch conclusion.
+              (b) Nested WAll and WScope_frame probes retain sibling numeric facts,
+                  while a reachable incompatible continuation stays refused. *)
+        let dyn_compound_items = annotated {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap e
+external let consume : ∀g. Cap g → Cap (g ⊔ A) → Bool = "fun _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate -> consume x v
+  | MkC -> True
+|} in
+        expect_refuted "unwitnessed dynamic compound lattice witness"
+          "lattice existential requires a term witness" dyn_compound_items;
+        let dyn_w, dyn_uses = attach_solved_index_witnesses dyn_compound_items in
+        assert_equal ~msg:"MkC exports compound witness g ⊔ A"
+          ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkC") dyn_uses));
+        Checker.check_program dyn_w;
+
+        let nested_num_header = {|
+order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+external let zero : ∀k[0 ≤ k ∧ k ≤ 0]. Bool → Integer k = "fun _ -> 0"
+let rec f : ∀n. Integer n → Integer 0 = fun x ->
+  let v = MkL in
+  if 1 <= x then need_pos x
+  else
+    let y = zero True in
+|} in
+        let nested_wall_items = annotated (nested_num_header ^
+          "    if 0 <= x then use_p v else (if y <= 0 then use_p v else use_q v)\n") in
+        expect_refuted "unwitnessed nested WAll with sibling zero"
+          "order existential requires a term witness" nested_wall_items;
+        let nw_w, nw_uses = attach_solved_index_witnesses nested_wall_items in
+        assert_equal ~msg:"nested WAll exports MkL witness" ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") nw_uses));
+        Checker.check_program nw_w;
+
+        let nested_frame_items = annotated (nested_num_header ^
+          "    let rec h : Bool → Integer 0 = fun _ -> if y <= 0 then use_p v else use_q v in\n\
+          \    h True\n") in
+        expect_refuted "unwitnessed nested WScope_frame with sibling zero"
+          "order existential requires a term witness" nested_frame_items;
+        let nf_w, nf_uses = attach_solved_index_witnesses nested_frame_items in
+        assert_equal ~msg:"nested WScope_frame exports MkL witness" ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") nf_uses));
+        Checker.check_program nf_w;
+
+        let nested_live_bad_items = annotated (nested_num_header ^
+          "    if 0 <= x then use_p v else (if y <= x then use_p v else use_q v)\n") in
+        let nlb_w, nlb_uses = attach_solved_index_witnesses nested_live_bad_items in
+        assert_equal ~msg:"reachable nested incompatible arms emit no MkL witness"
+          ~printer:string_of_int 0
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") nlb_uses));
+        expect_refuted "reachable nested incompatible arms stay refused"
+          "order existential requires a term witness" nlb_w);
     "#468: checker accepts written schemes of false-refusal fixtures" >:: (fun () ->
         (* Both schemes are valid contracts that the current search strengthens
            non-minimally (#349): [outer_lat] has witness [f = e ⊔ B], and
