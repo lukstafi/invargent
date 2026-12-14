@@ -116,5 +116,7 @@ import InvarGenT.Shared.Failure
 import InvarGenT.Shared.Unique
 import InvarGenT.Shared.Mixed
 import InvarGenT.Shared.Controls
+import InvarGenT.Shared.Chain
+import InvarGenT.Shared.AffineMenu
 import InvarGenT.Multi
 import InvarGenT.Progress
