@@ -1048,6 +1048,22 @@ let tests = "NumLogic" >::: [
         assert_bool "4-row budget preserves 2/3 i = min_int * j without repeating (k+l)^2"
           (implies_cnj (satisfiable_exn rem_charged)
              (numeric_formula ("2/3 i = " ^ min_s ^ " j")));
+        (* Unrelated oversized integers without min_int keep their overflow
+           stops across back-substitution, forward substitution, and inequality
+           substitution. *)
+        let max_s = string_of_int max_int in
+        let assert_max_int_overflow label cnj =
+          match separate_subst empty_q ~keep:VarSet.empty ~apply:true cnj with
+          | _ -> assert_failure (label ^ ": expected int_of_big_int overflow")
+          | exception Failure msg when msg = "int_of_big_int" -> () in
+        assert_max_int_overflow "back-substitution l = 2 k ∧ k = max_int * i"
+          (numeric_formula ("l = 2 k ∧ k = " ^ max_s ^ " i"));
+        assert_max_int_overflow "forward substitution 2 k = j ∧ k = max_int * i"
+          (numeric_formula "2 k = j" @ numeric_formula ("k = " ^ max_s ^ " i"));
+        assert_max_int_overflow "inequality substitution k = max_int * i ∧ 2 k <= j"
+          (numeric_formula ("k = " ^ max_s ^ " i ∧ 2 k ≤ j"));
+        assert_max_int_overflow "cancelled min_int term still overflows 2 * max_int"
+          (numeric_formula ("n = 0 ∧ k = " ^ min_s ^ " n + " ^ max_s ^ " i ∧ l = 2 k"));
         (* Coefficients past -min_int stay rejected in both orientations, and
            extremum arms still require single-term fit because expand_w writes
            one side. *)

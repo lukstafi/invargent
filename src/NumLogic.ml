@@ -1077,8 +1077,15 @@ let row_ray_key (vars, cst, _) =
     if cst =/ !/0 then None
     else Some ([], if cst >/ !/0 then !/1 else !/(-1))
 
+(* A row carrying a [-min_int]-magnitude coefficient or constant fits a
+   two-sided atom via [row_fits_atom] but cannot fit [abs_num] in [int] via
+   [row_fits_sides]. Restricting pivot-scale recovery to these rows preserves
+   existing overflow stops for unrelated oversized integers such as
+   [2 * max_int]. *)
+let row_has_min_int_scale w = row_fits_atom w && not (row_fits_sides w)
+
 let add_source_scale ~equ scales (vars, cst, _ as w) =
-  if not (row_fits_atom w) then scales
+  if not (row_has_min_int_scale w) then scales
   else
     let add acc (vs, c, _ as row) =
       match row_ray_key row with
@@ -1109,10 +1116,10 @@ let binding_scale scales m rhs =
    [i <= min_int * j] into [j + (1 / 2^62) * i <= 0] or [2/3 i <= min_int * j]
    into [j + i / (3 * 2^61) <= 0], whose denominators exceed [max_int]. Clear
    denominators when the gcd-normalized row fails to fit; if it still does not
-   fit, recover a pivot scale preserved during solving along the same positive
-   ray, or rescale to [-min_int] when a numerator or denominator still carries
-   a factor of [-min_int], without rescaling unrelated oversized integers such
-   as [2 * max_int] or [10^20] into fractions. *)
+   fit, recover a [-min_int]-origin pivot scale along the same positive ray, or
+   rescale to [-min_int] when a numerator or denominator still carries a factor
+   of [-min_int], without rescaling unrelated oversized integers such as
+   [2 * max_int] or [10^20] into fractions. *)
 let atom_norm_row ?scales w =
   let row = norm_by_gcd w in
   if row_fits_atom row then row
@@ -1856,7 +1863,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       List.filter (fun (_,k)->k <>/ !/0) vars, cst, loc) eqn in
   let eqn = List.sort cmp_w eqn in
   let quant_viol_cnj = ref [] in
-  let reduce_popped acc acc_scales popped =
+  let reduce_popped old_acc acc acc_scales m s_sb popped =
     if popped = [] then []
     else
       let acc_sb = monmap_of_assoc acc in
@@ -1864,7 +1871,14 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
           let sub = if acc = [] then sub else subst_w ~charge ~cmp_v acc_sb sub in
           let s_opt = match scales with
             | None -> None
-            | Some _ -> MonMap.find_opt m_old acc_scales in
+            | Some _ ->
+              (match MonMap.find_opt m_old acc_scales with
+               | Some _ as s -> s
+               | None ->
+                 match s_sb, List.assoc_opt m_old old_acc with
+                 | Some s, Some (old_vars, _, _) ->
+                   Option.map (fun c -> s // abs_num c) (List.assoc_opt m old_vars)
+                 | _ -> None) in
           sub, s_opt) popped in
   let subst_one_scaled (m, _ as w_sb) s_sb (w, s_opt) =
     let s_opt' = match scales, s_opt, s_sb with
@@ -1878,9 +1892,9 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let pivot_scale w k s_opt = match scales with
     | None -> None
     | Some _ ->
-      if row_fits_atom w then Some (abs_num k)
+      if row_has_min_int_scale w then Some (abs_num k)
       else match s_opt with
-        | Some s when row_fits_atom (mult s w) -> Some (s */ abs_num k)
+        | Some s when row_has_min_int_scale (mult s w) -> Some (s */ abs_num k)
         | _ -> None in
   let update_acc_scales old_acc new_acc acc_scales m s_sb =
     match scales, s_sb with
@@ -1889,22 +1903,23 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     | Some _, Some s ->
       let acc_scales =
         List.fold_left (fun map (m_acc, rhs') ->
-            match MonMap.find_opt m_acc map with
-            | None -> map
-            | Some s_old ->
-              let eq_new = equation_of_binding m_acc rhs' in
-              if row_fits_atom (mult s_old eq_new) then map
-              else
-                match List.assoc_opt m_acc old_acc with
-                | Some (old_vars, _, _) ->
-                  (match List.assoc_opt m old_vars with
-                   | Some c ->
-                     let s_new = s // abs_num c in
-                     if row_fits_atom (mult s_new eq_new)
-                     then MonMap.add m_acc s_new map
-                     else map
-                   | None -> map)
-                | None -> map)
+            let eq_new = equation_of_binding m_acc rhs' in
+            let keep_old = match MonMap.find_opt m_acc map with
+              | Some s_old -> row_has_min_int_scale (mult s_old eq_new)
+              | None -> false in
+            if keep_old then map
+            else
+              let map = MonMap.remove m_acc map in
+              match List.assoc_opt m_acc old_acc with
+              | Some (old_vars, _, _) ->
+                (match List.assoc_opt m old_vars with
+                 | Some c ->
+                   let s_new = s // abs_num c in
+                   if row_has_min_int_scale (mult s_new eq_new)
+                   then MonMap.add m_acc s_new map
+                   else map
+                 | None -> map)
+              | None -> map)
           acc_scales new_acc in
       MonMap.add m s acc_scales in
   let cmp_w_scaled (w1, _) (w2, _) = cmp_w w1 w2 in
@@ -1929,7 +1944,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     let s_sb = pivot_scale w k s_opt in
     let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
     let acc', popped = apply_one_sb_origin ~charge ~cmp_v w_sb acc in
-    let popped = reduce_popped acc' acc_scales popped in
+    let popped = reduce_popped acc acc' acc_scales m s_sb popped in
     let acc_scales = update_acc_scales acc acc' acc_scales m s_sb in
     let eqn = List.map (subst_one_scaled w_sb s_sb) eqn in
     let eqn = if popped = [] && Coord.degree m > 1 then eqn else List.sort cmp_w_scaled (popped @ eqn) in
@@ -1967,6 +1982,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
            | _ -> ());
           w')
         ineqn in
+  let eqs_old = eqs in
   let eqs_prev_scales = match scales with
     | None -> MonMap.empty
     | Some scales_ref ->
@@ -1981,12 +1997,25 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     if MonMap.is_empty eqn then eqs, []
     else apply_sb_to_eqs ~charge ~cmp_v ~sb:eqn eqs in
   (match scales with
-   | Some scales_ref when not (MonMap.is_empty eqs_prev_scales) ->
+   | Some scales_ref
+     when not (MonMap.is_empty eqs_prev_scales)
+          || not (MonMap.is_empty acc_scales) ->
      MonMap.iter (fun m rhs ->
+         let eq_new = equation_of_binding m rhs in
          match MonMap.find_opt m eqs_prev_scales with
          | Some s ->
-           scales_ref := add_source_scale ~equ:true !scales_ref
-               (mult s (equation_of_binding m rhs))
+           scales_ref := add_source_scale ~equ:true !scales_ref (mult s eq_new)
+         | None when not (row_fits_atom eq_new) ->
+           (match MonMap.find_opt m eqs_old with
+            | Some (old_vars, _, _) ->
+              List.iter (fun (m_sb, c) ->
+                  match MonMap.find_opt m_sb acc_scales with
+                  | Some s ->
+                    scales_ref := add_source_scale ~equ:true !scales_ref
+                        (mult (s // abs_num c) eq_new)
+                  | None -> ())
+                old_vars
+            | None -> ())
          | None -> ())
        eqs
    | _ -> ());
