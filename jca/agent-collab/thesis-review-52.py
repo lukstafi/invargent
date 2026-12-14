@@ -218,21 +218,51 @@ def verification(exe):
         p = root / "control.gadt"
         p.write_text('external let bad : Bool = "0"')
         target = root / "alternate.ml"
+        failed = target.with_name(target.name + ".failed")
+        default_ml = p.with_suffix(".ml")
+        default_failed = default_ml.with_name(default_ml.name + ".failed")
         call = [exe, "-ml_file", target, p]
         bad = subprocess.run(call, capture_output=True, text=True)
-        assert bad.returncode != 0 and "Regenerated file" in bad.stdout, bad
-        assert target.exists() and not p.with_suffix(".ml").exists()
-        # The later cases need an existing target even if verification moved the failed export.
-        saved = (target.read_text() if target.exists() else "") + "\n(* existing file *)\n"
+        assert bad.returncode != 0 and f"Regenerated file {target}" in bad.stdout, bad
+        # Current builds move a failing export to <target>.failed; historical builds leave <target> in place.
+        moved = "Moved the failed export to " in bad.stdout
+        exported = failed if moved else target
+        if moved:
+            assert (
+                f"OCaml export {target} did not compile. Moved the failed export to {failed}."
+                in bad.stdout
+            ), bad
+            assert failed.exists() and not target.exists(), bad
+        else:
+            assert "Could not move " not in bad.stdout, bad
+            assert target.exists() and not failed.exists(), bad
+        assert not default_ml.exists() and not default_failed.exists(), bad
+        exported_text = exported.read_text() if exported.exists() else ""
+        assert "let bad : bool = 0" in exported_text, exported_text
+        # The later cases need an existing target even after a displaced or missing export.
+        saved = (exported_text or "let bad : bool = 0\n") + "\n(* existing file *)\n"
         target.write_text(saved)
         protected = subprocess.run(call, capture_output=True, text=True)
-        assert protected.returncode != 0 and "Regenerated file" not in protected.stdout
-        assert target.read_text() == saved and not p.with_suffix(".ml").exists()
+        # Current builds skip verifying an existing .ml without -overwrite_ml; older builds still ran ocamlc on it.
+        if f"File {target} not generated or verified, use option -overwrite_ml" in protected.stdout:
+            assert protected.returncode == 0 and "Regenerated file" not in protected.stdout, protected
+        else:
+            assert (
+                f"File {target} not generated, use option -overwrite_ml" in protected.stdout
+                and protected.returncode != 0
+                and "Regenerated file" not in protected.stdout
+            ), protected
+        assert (
+            target.exists()
+            and target.read_text() == saved
+            and not default_ml.exists()
+            and not default_failed.exists()
+        ), protected
         p.write_text((HERE / "observed_tag.gadt").read_text())
         recovered = subprocess.run([exe, "-overwrite_ml", *call[1:]], capture_output=True, text=True)
         assert recovered.returncode == 0 and f"Regenerated file {target}" in recovered.stdout, recovered
-        assert not p.with_suffix(".ml").exists()
-        if recovered.returncode != 0:
+        assert target.exists() and not default_ml.exists(), recovered
+        if recovered.returncode != 0 or not target.exists():
             return
         subprocess.run(["ocaml", "-noinit", target], check=True, capture_output=True)
         print("Verified target paths with spaces, OCaml failure status, and preservation of existing output.")
