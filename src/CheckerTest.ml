@@ -4109,6 +4109,48 @@ let rec check_gate : ∀g. Cap g → Bool = fun x ->
   | MkC -> True
 |} ];
 
+        (* Six-variable guarded lattice components with an irrelevant compound
+           term in either bp or br must not blow past the guarded step budget. *)
+        List.iter (fun (label, src) ->
+            let items = annotated src in
+            expect_refuted ("unwitnessed " ^ label)
+              "lattice existential requires a term witness" items;
+            let w_items, w_uses = attach_solved_index_witnesses items in
+            assert_equal ~msg:(label ^ ": all six MkC sites export witnesses")
+              ~printer:string_of_int 6
+              (List.length (List.filter (fun ((k, _), _) -> k = "MkC") w_uses));
+            Checker.check_program w_items)
+          [ "six-variable guard with compound term in bp", {|
+lattice A, B
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ⊔ B ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  Cap B → Cap B → Cap B → Cap B → Cap B → Cap B → Bool =
+  "fun _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v1 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6
+  | MkC -> True
+|};
+            "six-variable guard with compound term in br", {|
+lattice A, B
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  ∀f[A ⊔ B ≤ f]. Cap B → Cap B → Cap B → Cap B → Cap B → Cap B → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v1 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|} ];
+
         let nested_num_header = {|
 order P <= Q
 datatype Level : order
