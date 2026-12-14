@@ -830,16 +830,26 @@ let pr_ty_wildcards ppf sorts =
     fprintf ppf "(%a) "
       (pr_sep_list "," (fun ppf _ -> fprintf ppf "_")) sorts
 
-let type_var_names = "abcdefghijklmnopqrstuvwxyz"
+(* External type expansions refer to type parameters by fixed OCaml names:
+   'a..'z, then 'a1..'z1, 'a2..'z2, matching OCaml's Printtyp and
+   Terms.next_var. *)
+let external_type_var_names = "abcdefghijklmnopqrstuvwxyz"
+
+let external_type_var i =
+  let count = String.length external_type_var_names in
+  let letter = external_type_var_names.[i mod count] in
+  let suffix = i / count in
+  if suffix = 0 then Printf.sprintf "'%c" letter
+  else Printf.sprintf "'%c%d" letter suffix
 
 let pr_ty_vars ppf sorts =
   match List.filter ((=) Type_sort) sorts with
   | [] -> ()
-  | [s] -> fprintf ppf "'a "
+  | [_] -> fprintf ppf "%s " (external_type_var 0)
   | sorts ->
     fprintf ppf "(%a) "
-      (pr_sep_list "," (fun ppf v -> fprintf ppf "'%c" v))
-      (List.mapi (fun i _ -> String.get type_var_names i) sorts)
+      (pr_sep_list "," pp_print_string)
+      (List.mapi (fun i _ -> external_type_var i) sorts)
 
 let builtin_type = function
   | CNam "Array" -> true

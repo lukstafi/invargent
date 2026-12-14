@@ -6598,6 +6598,49 @@ test (let rec g : Integer = 1 in g)
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
         ignore (compile_exported_ml annot));
+      "#661: external type past 26 type parameters compiles and binds 'a1 and 'a2" >:: (fun () ->
+        let type_sorts n = String.concat " * " (List.init n (fun _ -> "type")) in
+        let middle_ints = String.concat ", " (List.init 24 (fun _ -> "Int")) in
+        let src27 =
+          Printf.sprintf
+            "external type Big27 : %s = \"'a * 'z * 'a1\"\n\
+             external let mk27 : ∀a, b, c. a → b → c → Big27 (a, %s, b, c) = \
+             \"fun x y z -> (x, y, z)\""
+            (type_sorts 27) middle_ints in
+        let _, annot27 = infer_source src27 in
+        Checker.check_program annot27;
+        let run27 =
+          Printf.sprintf
+            "let () = let (x, y, z) : (int, %s, string, bool) big27 = \
+             mk27 1 \"ok\" true in assert (x = 1 && y = \"ok\" && z)"
+            (String.concat ", " (List.init 24 (fun _ -> "int"))) in
+        ignore (compile_exported_ml ~run_suffix:run27 annot27);
+        let src_mixed =
+          Printf.sprintf
+            "external type Mixed27 : int * %s * int = \"'a * 'a1\""
+            (type_sorts 27) in
+        let _, annot_mixed = infer_source src_mixed in
+        Checker.check_program annot_mixed;
+        let run_mixed =
+          Printf.sprintf
+            "let () = let (x, y) : (int, %s, bool) mixed27 = (1, true) in \
+             assert (x = 1 && y)"
+            (String.concat ", " (List.init 25 (fun _ -> "int"))) in
+        ignore (compile_exported_ml ~run_suffix:run_mixed annot_mixed);
+        let src53 =
+          Printf.sprintf
+            "external type Big53 : %s = \"'a * 'z * 'a1 * 'z1 * 'a2\""
+            (type_sorts 53) in
+        let _, annot53 = infer_source src53 in
+        Checker.check_program annot53;
+        let run53 =
+          Printf.sprintf
+            "let () = let (a, b, c, d, e) : (int, %s, string, bool, %s, float, unit) big53 = \
+             (1, \"z\", true, 2.5, ()) in \
+             assert (a = 1 && b = \"z\" && c && d = 2.5 && e = ())"
+            (String.concat ", " (List.init 24 (fun _ -> "int")))
+            (String.concat ", " (List.init 24 (fun _ -> "int"))) in
+        ignore (compile_exported_ml ~run_suffix:run53 annot53));
       run_example
         ~description:"#260: single-clause assert-false lambda bound by local let compiles and runs"
         "local_let_assert_false";
