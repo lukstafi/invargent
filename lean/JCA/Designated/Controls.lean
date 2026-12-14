@@ -89,4 +89,19 @@ example : ¬ HasLead U key (reflexive U) key .both (fun _ : Unit => [])
     (fun _ => Separation.goal rank true) anyName everyone :=
   Separation.no true sig (by decide) .both anyName everyone
 
+/-- One universal designated variable separates reflexive and strict escape
+    under both trailing and leading validity (`OrderSeparation`). -/
+example : (tailOne OrderSeparation.U OrderSeparation.K [false,true] base []
+    (OrderSeparation.goal base)).isSome := by decide
+
+example : escape OrderSeparation.U OrderSeparation.K
+    (reflexive OrderSeparation.U) .both (embed (OrderSeparation.goal base)) = true := by decide
+
+example : escape OrderSeparation.U OrderSeparation.K
+    (strict OrderSeparation.U) .weak (embed (OrderSeparation.goal base)) = false := by decide
+
+example : ¬ HasTail OrderSeparation.U OrderSeparation.K (strict OrderSeparation.U)
+    OrderSeparation.K .weak (fun _ : Unit => []) (fun _ => OrderSeparation.goal base) :=
+  (OrderSeparation.strict_vs_reflexive sig .weak (fun _ _ => True) (fun _ => True)).2.2.1
+
 end JCA.Designated.Controls
