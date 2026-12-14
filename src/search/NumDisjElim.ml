@@ -215,24 +215,18 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                               ~pivot_budget:disjelim_lp_pivot_budget
                               ~min_batch:disjelim_lp_min_batch
                               ~allow_premise_row ~stats:lp_stats ()) in
-                  let branch_used = ref 0 in
-                  let branch_charge n = branch_used := !branch_used + n; charge n in
                   let dropped_before = lp_dropped () in
                   let eqs', ineqs', _, _ =
-                    solve ~charge:branch_charge ?reduce_pending ~eqs ~ineqs
+                    solve ~charge ?reduce_pending ~eqs ~ineqs
                       ~eqn:o_eqn ~ineqn:o_ineqn ~cmp_v ~cmp_w q.uni_v in
-                  let charge, eqs, ineqs =
+                  let eqs, ineqs =
                     if lp_dropped () > dropped_before &&
                        lost_by_filter_or_export eqs' ineqs' then
-                      let fb_charge = NumEnv.traced_row_charge env "disjelim.region" in
-                      branch_used := 0;
-                      let fb_branch_charge n =
-                        branch_used := !branch_used + n; fb_charge n in
                       let eqs, ineqs, _, _ =
-                        solve ~charge:fb_branch_charge ~eqs ~ineqs
+                        solve ~charge ~eqs ~ineqs
                           ~eqn:o_eqn ~ineqn:o_ineqn ~cmp_v ~cmp_w q.uni_v in
-                      fb_charge, eqs, ineqs
-                    else charge, eqs', ineqs' in
+                      eqs, ineqs
+                    else eqs', ineqs' in
                   let cnj' = subst_w_formula ~cmp_v eqs prem in
                   let dropped_before = lp_dropped () in
                   let p_eqs', p_ineqs', p_optis', p_suboptis' =
@@ -240,9 +234,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                   let p_eqs, p_ineqs, p_optis, p_suboptis =
                     if lp_dropped () > dropped_before &&
                        lost_by_filter_or_export p_eqs' p_ineqs' then
-                      let fb_charge = NumEnv.traced_row_charge env "disjelim.region" in
-                      if !branch_used > 0 then fb_charge !branch_used;
-                      solve ~charge:fb_charge ~cnj' ~cmp_v ~cmp_w q.uni_v
+                      solve ~charge ~cnj' ~cmp_v ~cmp_w q.uni_v
                     else p_eqs', p_ineqs', p_optis', p_suboptis' in
                   (* Simplify downto preserved variables. *)
                   let eqs = MonMap.filter

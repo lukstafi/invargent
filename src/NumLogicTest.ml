@@ -4936,6 +4936,46 @@ let tests = "NumLogic" >::: [
           (numeric_formula
              "z ≤ w ∧ min (w, x1) ≤ 0 ∧ z ≤ y ∧ y ≤ 0 ∧ min ((1/3000000000) y + 3000000000, x3) ≤ 0"));
 
+      "#29: disjelim fallback retries share the per-choice row budget" >:: (fun () ->
+        let v name = VNam (Num_sort, name) in
+        let vx = v "x" and vw = v "w" in
+        let check = "disjelim.region" in
+        (* Branch retry: 8 pairings on the LP solve plus 8 on the fallback retry
+           exceed limit 8 when both share the same per-choice counter. *)
+        let extremum = numeric_formula "min (x, y) ≤ 0" in
+        let expected_loc = atom_loc (List.hd extremum) in
+        let br_retry =
+          numeric_formula "z1 ≤ x ∧ z2 ≤ x ∧ z3 ≤ x ∧ z4 ≤ x ∧ z1 ≤ 0 ∧ w ≤ 0" @
+          extremum in
+        let preserve_br =
+          VarSet.diff (fvs_formula br_retry) (vars_of_list [vx; vw]) in
+        let param_br = VarSet.singleton vw in
+        let bvs_br = VarSet.union preserve_br param_br in
+        let run_br () =
+          disjelim q ~target_vs:preserve_br ~preserve:preserve_br
+            ~bvs:bvs_br ~param_bvs:param_br ~guess:false ~initstep:false
+            [[], br_retry] in
+        assert_limit ~expected_loc ~expected_msg:case_split_limit_msg ~check
+          ~used:8 ~limit:8 run_br;
+        ignore (assert_no_limit ~check ~limit:16 run_br);
+        (* Premise retry: branch spends 2 rows, LP premise spends 1 and drops a
+           duplicate, then fallback premise spends a 4th row, exceeding limit 3. *)
+        let br_prem = numeric_formula "z4 ≤ x" @ extremum in
+        let prem_retry = numeric_formula "z1 ≤ x ∧ x ≤ z2 ∧ z1 ≤ z2 ∧ z3 ≤ 0 ∧ w ≤ 0" in
+        let preserve_pr =
+          VarSet.diff
+            (VarSet.union (fvs_formula br_prem) (fvs_formula prem_retry))
+            (vars_of_list [vx; vw]) in
+        let param_pr = VarSet.singleton vw in
+        let bvs_pr = VarSet.union preserve_pr param_pr in
+        let run_pr () =
+          disjelim q ~target_vs:preserve_pr ~preserve:preserve_pr
+            ~bvs:bvs_pr ~param_bvs:param_pr ~guess:false ~initstep:false
+            [prem_retry, br_prem] in
+        assert_limit ~expected_loc ~expected_msg:case_split_limit_msg ~check
+          ~used:3 ~limit:3 run_pr;
+        ignore (assert_no_limit ~check ~limit:4 run_pr));
+
       "zero extrema charge nothing even when search_max_rows is zero" >:: (fun () ->
         let vx = mk_var "x" 0 in
         let linear = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
