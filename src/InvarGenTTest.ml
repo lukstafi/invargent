@@ -6388,9 +6388,11 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         replace_once ~sub:"| Mix (fn_1, unit_1, tuple_1, x_1) -> ?"
           ~by:"| Mix (fn_1, unit_1, tuple_1, x_1) -> fn_1 x_1" mix_spliced in
       check_and_run (snd (infer_source ~check:true mix_filled));
-      (* 4. Keyword-named types: InvarGenT-only keywords (Order, Test, Int) parse, check, and run
-            in OCaml; Match/Val parse and check in InvarGenT; negative controls prove bare
-            InvarGenT keywords fail parsing and bare OCaml keywords fail ocaml. *)
+      (* 4. Keyword-named types: InvarGenT-only keywords (Order, Test, Int) and uppercase
+            OCaml-keyword datatypes (MATCH, VAL, whose OCaml export uses mATCH/vAL while
+            type-directed naming lowercases to match_1/val_1) parse, check, compile, and run;
+            negative controls prove bare InvarGenT keywords fail parsing and bare val fails
+            ocamlc with a syntax error on the same fixture. *)
       let kw_run_src =
         "datatype Order\n\
          datacons MkOrder : Order\n\
@@ -6406,7 +6408,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         replace_once ~sub:"| KwRun (order_1, test_1, int_1) -> ?"
           ~by:"| KwRun (order_1, test_1, int_1) -> order_1" kw_run_spliced in
       let _, kw_run_annot = infer_source ~check:true kw_run_filled in
-      check_and_run kw_run_annot;
+      ignore (compile_exported_ml ~run_suffix:"let () = assert (f (KwRun (MkOrder, MkTest, 0)) = MkOrder)" kw_run_annot);
       let bare_order_src = replace_once ~sub:"order_1" ~by:"order" kw_run_filled in
       (Terms.reset_state ();
        match InvarGenT.parse (Lexing.from_string bare_order_src) with
@@ -6417,37 +6419,43 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
        match InvarGenT.parse (Lexing.from_string bare_int_src) with
        | _ -> assert_failure "negative control: bare InvarGenT keyword 'int' must fail parsing"
        | exception Defs.Report_toplevel _ -> ());
-      let bare_ocaml_kw_src =
-        replace_once ~sub:"order_1" ~by:"val"
-          (replace_once ~sub:"order_1" ~by:"val" kw_run_filled) in
-      let _, bare_ocaml_annot = infer_source ~check:true bare_ocaml_kw_src in
-      let ml, ch = Filename.open_temp_file "invargent_kw_neg_" ".ml" in
-      Fun.protect ~finally:(fun () -> close_out_noerr ch; Sys.remove ml) (fun () ->
-          Format.fprintf (Format.formatter_of_out_channel ch) "%a@.%!"
-            (OCaml.pr_ml ~funtys:false ~lettys:false) bare_ocaml_annot;
-          close_out ch;
-          let rc = Sys.command ("ocaml -noinit " ^ Filename.quote ml ^ " >/dev/null 2>&1") in
-          assert_bool "negative control: bare OCaml keyword 'val' must fail ocaml" (rc <> 0));
       let kw_match_src =
-        "datatype Match\n\
-         datacons MkMatch : Match\n\
-         datatype Val\n\
-         datacons MkVal : Val\n\
+        "datatype MATCH\n\
+         datacons MkMatch : MATCH\n\
+         datatype VAL\n\
+         datacons MkVal : VAL\n\
          datatype KwWrap\n\
-         datacons KwWrap : Match * Val ⟶ KwWrap\n\
-         let f : KwWrap → Val = function ?\n" in
+         datacons KwWrap : MATCH * VAL ⟶ KwWrap\n\
+         let f : KwWrap → VAL = function ?\n" in
       let _, _, kw_match_arms, _, kw_match_spliced = decode_and_splice_split_cli kw_match_src in
-      assert_equal ~msg:"Match and Val datatype stems get _1 suffix"
+      assert_equal ~msg:"MATCH and VAL datatype stems get match_1 and val_1"
         ["KwWrap (match_1, val_1)", false] kw_match_arms;
       let kw_match_filled =
         replace_once ~sub:"| KwWrap (match_1, val_1) -> ?"
           ~by:"| KwWrap (match_1, val_1) -> val_1" kw_match_spliced in
-      ignore (infer_source ~check:true kw_match_filled);
+      let _, kw_match_annot = infer_source ~check:true kw_match_filled in
+      ignore (compile_exported_ml ~run_suffix:"let () = assert (f (KwWrap (MkMatch, MkVal)) = MkVal)" kw_match_annot);
       let bare_match_src = replace_once ~sub:"match_1" ~by:"match" kw_match_filled in
       (Terms.reset_state ();
        match InvarGenT.parse (Lexing.from_string bare_match_src) with
        | _ -> assert_failure "negative control: bare keyword 'match' must fail parsing"
-       | exception Defs.Report_toplevel _ -> ()));
+       | exception Defs.Report_toplevel _ -> ());
+      let bare_val_src =
+        replace_once ~sub:"val_1" ~by:"val"
+          (replace_once ~sub:"val_1" ~by:"val" kw_match_filled) in
+      let _, bare_val_annot = infer_source ~check:true bare_val_src in
+      let ml = Filename.temp_file "invargent_kw_neg_" ".ml" in
+      let err_file = Filename.temp_file "invargent_kw_neg_" ".err" in
+      let base = Filename.chop_suffix ml ".ml" in
+      Fun.protect ~finally:(fun () ->
+          List.iter remove_if_exists [ml; err_file; base ^ ".cmi"; base ^ ".cmo"]) (fun () ->
+          let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) bare_val_annot in
+          write_text_file ml rendered;
+          let rc = Sys.command ("ocamlc -c " ^ Filename.quote ml ^ " 2>" ^ Filename.quote err_file) in
+          let err = input_file err_file in
+          assert_bool ("negative control: bare OCaml keyword 'val' must fail ocamlc:\n" ^ rendered) (rc <> 0);
+          assert_bool ("negative control: expected OCaml syntax error on bare 'val', got:\n" ^ err)
+            (contains err "Syntax error")));
   "#680: shadowing avoidance (local, outer def, as-pattern), JSON/text consistency, and determinism" >:: (fun () ->
       let avl_hdr = avl_before "let height" in
       let arm_local_names arm_json =
