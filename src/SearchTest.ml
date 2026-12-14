@@ -1420,6 +1420,152 @@ let check_half : ∀x. Num x → Bool = fun x ->
         [(0, "main", 1); (1, "main", 0); (0, "main", 1); (1, "main", 0); (2, "main", 0)]
         trace);
 
+  "unchanged tpar preserves instantiated Extype parameters and sharing (#652)" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let run_mode mode =
+        Terms.reset_state ();
+        Hashtbl.replace sigma (Extype 1)
+          ([delta; delta'], [PredVarB (1, tdelta, tdelta', dummy_loc)],
+           [tdelta], Extype 1, [delta']);
+        let b_outer = VNam (Type_sort, "b_outer") in
+        let b_outer_call = VNam (Type_sort, "b_outer_call") in
+        let b_pc_neg = VNam (Type_sort, "b_pc_neg") in
+        let b_pc_pos = VNam (Type_sort, "b_pc_pos") in
+        let p_neg = VNam (Type_sort, "p_neg") in
+        let p_pos = VNam (Type_sort, "p_pos") in
+        let anchor = VNam (Type_sort, "anchor") in
+        let t_init = VNam (Type_sort, "t_init") in
+        let t_out = VNam (Type_sort, "t_out") in
+        let t_in = VNam (Type_sort, "t_in") in
+        let t_res = VNam (Type_sort, "t_res") in
+        let reps = Hashtbl.create 16 in
+        let rep v = try Hashtbl.find reps v with Not_found -> v in
+        let q_mock = {
+          empty_q with
+          same_as = (fun v b -> Hashtbl.replace reps v (rep b));
+          cmp_v = (fun v1 v2 ->
+              let r1 = rep v1 and r2 = rep v2 in
+              if r1 = b_outer && r2 = t_in then Left_of
+              else if r1 = t_in && r2 = b_outer then Right_of
+              else Same_quant);
+          uni_v = (fun v -> v = b_outer || v = b_pc_neg);
+          upward_of = (fun v1 v2 -> v2 = anchor && (v1 = t_out || v1 = t_in));
+        } in
+        let brs = [
+          [PredVarU (2, TVar b_outer, dummy_loc);
+           PredVarB (1, TVar b_pc_neg, TVar p_neg, dummy_loc)],
+          [PredVarU (2, TVar b_outer_call, dummy_loc);
+           PredVarB (1, TVar b_pc_pos, TVar p_pos, dummy_loc);
+           PredVarU (1, TVar anchor, dummy_loc)];
+        ] in
+        let prem_ex_args = ref [] in
+        let caller_ex_args = ref [] in
+        let find_ex_args target atoms =
+          List.find_map (function
+              | Eqty (TVar v, Fun (arg_ty, TCons (Extype 1, args)), _)
+              | Eqty (Fun (arg_ty, TCons (Extype 1, args)), TVar v, _)
+                when v = target -> Some (arg_ty, args)
+              | _ -> None) atoms in
+        let module Mock_host = struct
+          include Default_unit_host
+          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_
+              ~param_bvs:_ ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep
+              ~residuum:_ _ =
+            let payload =
+              match mode with
+              | `Shrink_tpar when not initstep ->
+                TCons (tuple, [TVar t_res; TVar t_out])
+              | _ ->
+                TCons (tuple, [TVar t_res; TVar t_out; TVar t_in]) in
+            Ok (false, [], ([t_res], [Eqty (tdelta, payload, dummy_loc)]), [])
+          let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _
+              ({round; _} : Sort.abd_call) ~discard:_ abd_brs _ =
+            let prem_args =
+              List.find_map (fun (br : Problem.abd_branch) ->
+                  find_ex_args b_outer br.prem) abd_brs in
+            let call_args =
+              List.find_map (fun (br : Problem.abd_branch) ->
+                  find_ex_args b_outer_call br.concl) abd_brs in
+            prem_ex_args := (round, prem_args) :: !prem_ex_args;
+            caller_ex_args := (round, call_args) :: !caller_ex_args;
+            let ans =
+              if round = 0 then
+                [Eqty (TVar b_outer,
+                       Fun (TVar t_out, TCons (Extype 1, [TVar t_init])),
+                       dummy_loc)]
+              else
+                let should_equate =
+                  match mode with
+                  | `Shared -> round >= 1
+                  | `Shrink_tpar -> round = 1
+                  | `Delayed_share -> round = 2 in
+                if not should_equate then []
+                else
+                  match prem_args with
+                  | Some (_, [TCons (t, [TVar v1; TVar v2])])
+                    when t = tuple && v1 <> v2 ->
+                    [Eqty (TVar v2, TVar v1, dummy_loc)]
+                  | _ -> [] in
+            Ok ((VarSet.empty, VarMap.empty, ([], ans)), empty_solver_flags)
+        end in
+        let module S = Search.Make (Empty_sorts) (Mock_host) in
+        let settings = { Settings.default with budget = 5 } in
+        let session =
+          S.prepare ~settings ~check_only:[] ~arms:[]
+            q_mock [1, dummy_loc] (Hashtbl.create 1) brs in
+        let outcome =
+          match S.run session () with
+          | S.Run_ok c -> Ok (S.converged_round c)
+          | S.Abort (f, _) -> Error f.exn
+          | S.Backtrack (f, _) -> Error f.exn in
+        outcome, List.rev !prem_ex_args, List.rev !caller_ex_args in
+      (* (a) Instantiated sharing (v, v) matching the parameter type is kept in
+             pc.sol and exposed to callers on round 2, converging at round 2. *)
+      let out_shared, prems_shared, callers_shared = run_mode `Shared in
+      (match out_shared with
+       | Ok r ->
+         assert_equal ~msg:"shared Extype must converge at round 2"
+           ~printer:string_of_int 2 r
+       | Error exn ->
+         assert_failure ("expected `Shared mode to converge, got: " ^
+                         Printexc.to_string exn));
+      (match List.assoc_opt 2 prems_shared with
+       | Some (Some (TVar a, [TCons (t, [TVar v1; TVar v2])]))
+         when t = tuple && v1 = a && v2 = a -> ()
+       | _ -> assert_failure "expected round 2 premise to keep shared Extype(a, a)");
+      (match List.assoc_opt 2 callers_shared with
+       | Some (Some (TVar a, [TCons (t, [TVar v1; TVar v2])]))
+         when t = tuple && v1 = a && v2 = a -> ()
+       | _ -> assert_failure "expected round 2 caller to see shared Extype(a, a)");
+      (* (b) Equating the escaping parameter for the first time on round 2
+             must not converge on round 2; it requires round 3. *)
+      let out_delayed, prems_delayed, _ = run_mode `Delayed_share in
+      (match out_delayed with
+       | Ok r ->
+         assert_equal ~msg:"delayed sharing must require round 3"
+           ~printer:string_of_int 3 r
+       | Error exn ->
+         assert_failure ("expected `Delayed_share mode to converge, got: " ^
+                         Printexc.to_string exn));
+      (match List.assoc_opt 3 prems_delayed with
+       | Some (Some (TVar a, [TCons (t, [TVar v1; TVar v2])]))
+         when t = tuple && v1 = a && v2 = a -> ()
+       | _ -> assert_failure "expected round 3 premise to preserve newly shared Extype");
+      (* (c) When tpar shrinks from 2 params to 1 on round 2, esb_typ must
+             re-stamp the stale 2-tuple to the new 1-tuple and converge at round 3. *)
+      let out_shrink, prems_shrink, _ = run_mode `Shrink_tpar in
+      (match out_shrink with
+       | Ok r ->
+         assert_equal ~msg:"shrunk tpar must converge at round 3"
+           ~printer:string_of_int 3 r
+       | Error exn ->
+         assert_failure ("expected `Shrink_tpar mode to converge, got: " ^
+                         Printexc.to_string exn));
+      (match List.assoc_opt 2 prems_shrink with
+       | Some (Some (_, [TCons (t, [TVar _])])) when t = tuple -> ()
+       | _ -> assert_failure "expected round 2 premise to re-stamp shrunk 1-tuple"));
+
   "TermHost.abd ~call_inputs rejects conflicting sample" >:: (fun () ->
       let open Defs in
       let open Terms in

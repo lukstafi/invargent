@@ -3009,10 +3009,14 @@ let rotr = efunction (* hl = hr + 3 *)
           let r' = create lrr x r in
           create l' lrx r'))
 "
+        (* Converges at pass 3 once unchanged [tpar] preserves [Extype]
+           instantiation (#652), instead of stalling until pass-8 widening;
+           under [0 ≤ n], [3 ≤ k ∧ n + 3 ≤ k ∧ k ≤ max (n + 4, n + 3)] is
+           equivalent to [n + 3 ≤ k ∧ k ≤ n + 4]. *)
         [2,"∃n, a.
   δ =
-    ((Avl (a, n + 3), a, Avl (a, n)) → ∃k[n + 3 ≤ k ∧
-       k ≤ n + 4].Avl (a, k)) ∧
+    ((Avl (a, n + 3), a, Avl (a, n)) → ∃k[3 ≤ k ∧ n + 3 ≤ k ∧
+       k≤max (n + 4, n + 3)].Avl (a, k)) ∧
   0 ≤ n"];
     );
 
@@ -3174,10 +3178,12 @@ let rotl = efunction (* hl + 3 = hr *)
           let r' = create rlr rx rr in
           create l' rlx r'))
 "
+        (* Converges at pass 3 (#652); equivalent to [n + 3 ≤ k ∧ k ≤ n + 4]
+           under [0 ≤ n]. *)
         [2,"∃n, a.
   δ =
-    ((Avl (a, n), a, Avl (a, n + 3)) → ∃k[n + 3 ≤ k ∧
-       k ≤ n + 4].Avl (a, k)) ∧
+    ((Avl (a, n), a, Avl (a, n + 3)) → ∃k[3 ≤ k ∧ k ≤ n + 4 ∧ n + 3 ≤ k ∧
+       k≤max (n + 4, n + 3)].Avl (a, k)) ∧
   0 ≤ n"];
     );
 

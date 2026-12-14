@@ -410,6 +410,7 @@ let expected_rejections : (string * string) list = [
   "liquid_bsearch2_harder1_exact", "#147";
   "liquid_bsearch2_harder2_exact", "#147";
   "liquid_bsearch2_harder3_exact", "#147";
+  "liquid_bsearch2_harder4_exact", "#147";
   "liquid_heapsort_exact", "#147";
   "liquid_fft_simpler_exact", "#147";
   "liquid_fft_exact", "#147";
@@ -12715,16 +12716,24 @@ let check_half : ∀x. Num x → Bool = fun x ->
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder2_exact";
       test_case ~around:skip_debug_fixture ~test_annot:true "liquid_bsearch2_harder3";
       test_case ~around:skip_debug_fixture ~test_annot:true "liquid_bsearch2_harder3_exact";
-      test_case
-        ~todo_reason:"#207, #249: floor division stops in search (answers do not converge) because bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)"
-        ~around:skip_debug_fixture
-        "liquid_bsearch2_harder4";
-      test_case
-        ~todo_reason:"#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)"
-        ~around:skip_debug_fixture
-        "liquid_bsearch2_harder4_exact";
+      (* Preserving unchanged existential parameter tuples (#652) lets
+         unannotated floor division converge and pass the checker without
+         [efunction] on [bsearch], and lets [_exact] converge to its #147
+         checker refutation. *)
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_exact";
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_annotated";
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_annotated_inplace";
+      "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
+        assert_scheme ~check:true
+          "∀n. Integer n → ∃k[k=min (n, n)].(Integer k, Integer (n + n + -k))"
+          "test_wrap"
+          {|
+let test_wrap n =
+  let rec mk a b = eif a <= b then (a, b) else (b, a) in
+  let rec wrap k = mk k k in
+  wrap n
+|});
       test_case ~around:skip_debug_fixture "liquid_queen_simpler";
       test_case ~around:skip_debug_fixture "liquid_queen";
       test_case ~around:skip_debug_fixture "liquid_isort_simpler1";

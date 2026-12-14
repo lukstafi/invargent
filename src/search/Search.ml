@@ -520,12 +520,41 @@ module Make
               let g_rol = List.fold_left (fun m (p, ans2, _) ->
                   Pred.Map.add p ans2 m) Pred.Map.empty g_rol_brs in
               let g_par = get_g_par brs0 g_rol in
+              (* Keep instantiated existential parameters when [tpar] has not
+                 changed: overwriting them with [tpar] re-injects inner variables
+                 that [recover_escaping] renames, breaking convergence and
+                 weakening caller checks (#652). *)
+              let old_tpar_of p =
+                match Pred.Map.find_opt p rol1 with
+                | None -> None
+                | Some (_, old_phi) ->
+                  List.find_map (function
+                      | Eqty (v, t, _) when v = tdelta' -> Some t
+                      | Eqty (t, v, _) when v = tdelta' -> Some t
+                      | _ -> None) old_phi in
               let esb = List.map (fun (p, tpar) ->
                   let n = Extype (Hashtbl.find exty_of_chi (Pred.id p)) in
-                  n, fun _old -> TCons (n, [tpar])) tpars in
+                  let same_tpar = old_tpar_of p = Some tpar in
+                  let tpar_arity = match tpar with
+                    | TCons (t, args) when t = tuple -> Some (List.length args)
+                    | _ -> None in
+                  n, (same_tpar, tpar_arity, tpar)) tpars in
+              let rec esb_typ = function
+                | TVar _ | Alien _ as t -> t
+                | Fun (t1, t2) -> Fun (esb_typ t1, esb_typ t2)
+                | TCons (n, args) ->
+                  match List.assoc_opt n esb with
+                  | None -> TCons (n, List.map esb_typ args)
+                  | Some (same_tpar, tpar_arity, tpar) ->
+                    match args with
+                    | [TCons (t, targs)]
+                      when same_tpar && t = tuple &&
+                           tpar_arity = Some (List.length targs) ->
+                      TCons (n, [TCons (t, List.map esb_typ targs)])
+                    | _ -> TCons (n, [tpar]) in
               let esb_formula = List.map (function
                   | Eqty (t1, t2, lc) ->
-                    Eqty (n_subst_typ esb t1, n_subst_typ esb t2, lc)
+                    Eqty (esb_typ t1, esb_typ t2, lc)
                   | a -> a) in
               let sol1 = Pred.Map.mapi (fun pred (vs, old_phi) ->
                   let i = Pred.id pred in
