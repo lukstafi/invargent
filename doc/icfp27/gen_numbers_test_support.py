@@ -35,7 +35,9 @@ def run_gen_numbers_on_raw(tmp, raw_csv, *, out_name="out", script=GEN_NUMBERS_P
     if not results_dir.is_dir():
         results_dir.mkdir(parents=True)
         for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv",
-                    "bench/results/toolchain.txt"):
+                    "bench/results/toolchain.txt",
+                    "bench/results/entry_any.csv",
+                    "bench/results/ablation.csv"):
             shutil.copy(ROOT / rel, fake_root / rel)
     (results_dir / "results.csv").write_bytes(raw_csv)
     out_dir = Path(tmp) / out_name
