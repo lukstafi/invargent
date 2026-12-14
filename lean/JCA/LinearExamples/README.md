@@ -25,7 +25,7 @@ satisfy D. `Prefix` also requires validity under the specified quantifiers.
 The predicate U picks the universal coordinates in prefix order.
 
 * [`prefix_iff`](Question.lean) uses the draft's
-  [prefix criterion](../../../jca/paper/sections/prelim.tex#L111)
+  [prefix criterion](../../../jca/paper/sections/prelim.tex#L114)
   to replace the presentation with a tuple pattern. Each universal
   coordinate must be a bare parameter absent from all earlier coordinates.
   [`plain_iff`](Question.lean) uses the all-existential prefix.

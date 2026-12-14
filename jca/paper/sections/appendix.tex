@@ -269,117 +269,239 @@ the slots as the inputs $\tup h$ and the data $d,z$ as $\tup x$.
 \section{Polynomial certificates: proof of \cref{prop:certificate}}
 \label{app:certificate}
 
-Fix a successful term strategy $(d,B)$, write $P = D[d,B]$ and
-$Q = C[d,B]$, and fix a ground input assignment $\eta$ that satisfies $P$.
+The reverse direction is immediate from \cref{lem:strategy}. For the forward
+direction, fix a nontrivial finite signature $\Sigma$ with a constant $z$
+and maximum symbol arity $r$, a prefix $Q$ binding $n$ coordinates
+$x_0,\ldots,x_{n-1}$, and a shared term graph $W$ of $m$ nodes closed under
+immediate children and containing both sides of every equation of $D$ and
+$C$. Represent a term strategy uniformly as a map $B$ assigning $x_i$ to
+each universal coordinate $i$ and a term over earlier inputs to each
+existential coordinate. Fix a successful strategy $B$, write $P = D[B]$ and
+$Q_{\mathrm{goal}} = C[B]$, and fix a ground assignment $\eta$ to all $n$
+coordinates (extending a witness on the inputs arbitrarily) that satisfies
+$P$. Measure the depth $\operatorname{depth}(t)$ of a ground tree $t$ by the
+number of nodes on a longest root-to-leaf path, so a constant has depth $1$.
 
 \subsection{Depth}
 
-Let $S$ be the set of ground values at $\eta$ of the variables of the
-instance and of all subterms written in $D$ and $C$. Call $v \in S$
-\emph{fixed at the root} if it is the value of a constructor application
-written in $D$ or $C$. The children of such a value belong to $S$.
+\emph{Marks.} Form the mark list $S$ of length $2n + m$ consisting of the
+$n$ ground values $\eta(i)$, the $n$ evaluated strategy bodies $(B_i)\eta$,
+and the $m$ evaluated written nodes $(t[B])\eta$ for $t \in W$. Repetitions
+in $S$ are harmless and only weaken the count. Call $v \in S$ \emph{fixed at
+the root} if $v = (g(\tup u)[B])\eta$ for some constructor node
+$g(\tup u) \in W$. Because $W$ is closed under children, every child of a
+fixed value belongs to $S$.
 
-\emph{Guided unification.} While some equation of $P$ is not an identity,
-follow equal constructors from its root to a first disagreement. Both sides
-have the same value at $\eta$, so the disagreement is an unbound input $h$
-against a different term $u$ that does not contain $h$. Record the path and
-apply $h \mapsto u$ everywhere. There are at most $|H|$ such \emph{pivots}.
-Their composition is a most general unifier of $P$, and it makes $Q$ a
-conjunction of identities by \cref{lem:unif}.
+\emph{Guided unification and retained segments.} While some equation of $P$
+is not an identity, follow equal constructors from its root to a first
+disagreement. Both sides have the same value at $\eta$, so the disagreement
+is an unbound variable $h$ against a different term $u$ that does not
+contain $h$. Record the path and apply $h \mapsto u$ everywhere. Each step
+eliminates one of the $n$ variables, so there are at most $n$ \emph{pivots}.
+Their composition is an idempotent most general unifier of $P$, and it makes
+$Q_{\mathrm{goal}}$ a conjunction of identities by \cref{lem:unif}. Each
+recorded walk runs inside the common ground value of the two sides, from the
+marked root value of an equation of $P$ to the marked value $\eta(h)$.
+Splitting the walk at every node whose value lies in $S$ yields nonempty
+\emph{segments} between consecutive marks with no marked strict internal
+node. Because depth strictly decreases along a walk, one pivot contributes
+at most one segment starting at any given mark $v$. Collecting across all
+pivots retains a list of at most $n$ segments at each mark $v$.
 
-\emph{Retained paths.} A recorded path runs inside the common ground value
-of the two sides, from a value in $S$ to the value of $h$, which is in $S$.
-Mark the nodes on it whose value is in $S$. For consecutive marks with
-values $v$ and $w$ retain the relative path from $v$ to $w$, and collect
-the retained paths by their start value $v$ over all pivots. The paths
-collected at $v$ are pairwise incomparable, and a pivot contributes at most
-one, because values shrink along a path.
-
-\emph{Transformation.} Define $\pi(t)$ for a term $t$ over the inputs whose
-value $t\eta$ is some $v \in S$. If $t$ is an input, $\pi(t) = t$. If $v$ is
-fixed at the root, keep the root constructor and transform the children.
-Otherwise pack the transformed subterms of $t$ at the paths retained for
-$v$ into a fixed context, a list on a branching signature, or use a fixed
-constant if there are none. The subterms exist: an input strictly inside a
-retained path would have a value in $S$ before the next mark.
+\emph{Packing and transformation.} If $\Sigma$ has a branching symbol $b$ of
+arity $d \ge 2$, define $\operatorname{pair}(p,q) = b(p,q,\ldots,q)$ (with
+$p$ in the first argument and $q$ in every remaining argument), and pack a
+list of terms as a right-nested $\operatorname{pair}$-list terminated by
+$z$. Packing $w$ terms of depth at most $k$ produces depth at most
+$k + w + 1$, and equality of two packed lists recovers equality of every
+element. If $\Sigma$ is monadic (every symbol has arity at most $1$), every
+constructor has at most one child, so any two segments starting at the same
+mark $v$ coincide; pack the empty list as $z$ (depth $1$) and a nonempty
+list as the transformed endpoint of its head segment (depth at most
+$k \le k + w + 1$). Define $\pi(t)$ by recursion on $\operatorname{depth}(t\eta)$
+for terms $t$ with $t\eta \in S$: if $t$ is a variable $x$, set $\pi(x) = x$;
+if $t\eta$ is fixed at the root, keep the root constructor and apply $\pi$
+to each child; otherwise pack the transformed subterms of $t$ at the
+segments retained for $t\eta$. Those subterms exist: a variable strictly
+inside a segment would already have a value in $S$ before the segment's end.
+The map $\pi$ never introduces new variables, so it preserves quantifier
+scopes.
 
 \begin{lemma}\label{lem:pi}
-If a substitution $\rho$ of inputs satisfies $\rho(h)\eta = \eta(h)$ for
-every $h$, then $\pi(t\rho) = \pi(t)\widehat\rho$, where
-$\widehat\rho(h) = \pi(\rho(h))$.
+If a substitution $\rho$ satisfies $\rho(x)\eta = \eta(x)$ for every $x$,
+then $\pi(t\rho) = \pi(t)\widehat\rho$, where $\widehat\rho(x) = \pi(\rho(x))$.
 \end{lemma}
 
 \begin{proof}
-The two sides select the same paths, because $t$ and $t\rho$ have the same
-value at $\eta$. Along a selected path every proper prefix of $t$ is a
-constructor, so taking the subterm commutes with $\rho$.
+Both sides select the same segments because $t$ and $t\rho$ have the same
+value at $\eta$. Along every retained segment, every proper prefix of $t$ is
+a constructor, so taking the subterm commutes with $\rho$.
 \end{proof}
 
-Let $d' = \pi(d)$, $B' = \pi(B)$ and $\eta' = \pi(\eta)$. By induction on
-the syntax of $D$ and $C$, whose constructors are fixed at the root,
-$D[d',B'] = \pi(P)$ and $C[d',B'] = \pi(Q)$ side by side. By \cref{lem:pi}
-applied to $\eta$, the assignment $\eta'$ satisfies $\pi(P)$.
+Let $B'_i = \pi(B_i)$ and $\eta'(x) = \pi(\eta(x))$. By induction on the
+syntax of $W$, whose constructor values are fixed at the root,
+$D[B'] = \pi(P)$ and $C[B'] = \pi(Q_{\mathrm{goal}})$ side by side. By
+\cref{lem:pi} applied to the ground substitution $\eta$, the assignment
+$\eta'$ satisfies $\pi(P)$.
 
 \emph{The shortened premise forces the conclusion.} Let $\theta$ satisfy
 $\pi(P)$ and let $\sigma_j$ be the $j$-th pivot $h_j \mapsto u_j$. Assume
 that $\theta$ satisfies $h_i \doteq \pi(u_i)$ for $i < j$. By \cref{lem:pi}
 the equations before pivot $j$ transform to
 $\pi(P)\widehat\sigma_1\cdots\widehat\sigma_{j-1}$, which $\theta$ then
-satisfies. Along the recorded path of pivot $j$ the two transformed sides
-have the same packing context or the same constructor between consecutive
-marks, so equality at the root forces equality at the retained child, and
-at the end $h_j \doteq \pi(u_j)$. By induction $\theta$ satisfies all
-transformed bindings. The original bindings make $Q$ a conjunction of
-identities, so by \cref{lem:pi} the transformed bindings do the same for
-$\pi(Q)$.
+satisfies. Along the recorded walk of pivot $j$, at a fixed mark every child
+is marked, so each segment is a single child step and constructor
+injectivity forces equality at that child; at an unfixed mark, both sides
+have the same packing and packing recovery forces equality at the retained
+endpoint. At the end of the walk we obtain $h_j \doteq \pi(u_j)$. By
+induction $\theta$ satisfies all transformed bindings. The original bindings
+make $Q_{\mathrm{goal}}$ a conjunction of identities, so by \cref{lem:pi}
+the transformed bindings do the same for $\pi(Q_{\mathrm{goal}})$.
 
-\emph{Bound.} The transformed value of $v \in S$ is a context of
-$O(|H|+1)$ nodes over transformed values of proper subvalues in $S$. A
-branch visits at most $|S| \le n$ values, so the depth is $O(n(|H|+1))$,
-and the ground values at $\eta'$ share a graph of that size.
+\emph{Depth bound.} For any mark $v \in S$, let $\beta(v)$ be the number of
+entries of the list $S$ of depth at most $\operatorname{depth}(v)$. Moving
+from $v$ to any proper subterm $w$ drops at least $v$ itself from that
+sublist, so $\beta(w) \le \beta(v) - 1$. We show by induction on
+$\operatorname{depth}(v)$ that the projected ground value of $v$ has depth
+at most $\beta(v)(n + 1)$. If $v$ is fixed at the root, every child is
+marked and has projected depth at most $(\beta(v) - 1)(n + 1)$, so adding
+the root constructor gives depth at most
+$(\beta(v) - 1)(n + 1) + 1 \le \beta(v)(n + 1)$. Otherwise, packing at most
+$n$ marked proper subterms of projected depth at most
+$(\beta(v) - 1)(n + 1)$ gives depth at most
+$(\beta(v) - 1)(n + 1) + n + 1 = \beta(v)(n + 1)$. Since
+$\beta(v) \le 2n + m$, the projected ground value of every mark—in particular
+every coordinate $\eta'(x)$, every strategy body $(B'_i)\eta'$, and every
+equation side of $D[B']$ at $\eta'$—has depth at most $L = (2n + m)(n + 1)$.
 
 \subsection{Sharing}
 
-Start from a strategy and witness of depth $L = O(n^2)$. Run the guided
-unification with bindings kept as pointers to the subterm found at the
-disagreement, and dereference bound inputs while following a path. The
-pointer graph is acyclic. Each step to a child consumes a level of a tree of
-depth at most $L$, and between two such steps there are at most $|H|$
-dereferences. So the nodes of the data and bodies visited while deriving
-the $|H|$ bindings number polynomially many.
+\emph{Second unification with collapsed pointers.} Start from the shortened
+strategy $B'$ and witness $\eta'$ of depth at most $L$. Run guided
+unification a second time on $D[B']$, maintaining alongside the accumulated
+substitution $\sigma$ a raw pointer table $h$ assigning each coordinate an
+unexpanded term such that $(h_x)\sigma = \sigma(x)$ and any variable entry
+$h_x = y$ is currently unbound under $\sigma$. When a pivot binds
+$x \mapsto u$ with raw representative $t$, redirect every entry equal to $x$
+directly to $t$. Dereferencing a variable therefore takes one step to either
+an unbound representative or an original constructor. Each descent along a
+disagreement path exposes at most two original constructor nodes (one on
+each side). Because every pivot preserves $\eta'$, each equation side keeps
+depth at most $L$, so each walk has fewer than $L$ descents and records at
+most $2L$ raw constructors. Across at most $n$ pivots this yields at most
+$2nL$ inspected constructors. Appending the $m$ instantiated written nodes
+$t[B']$ ($t \in W$) produces a list $\mathit{keep}$ of at most
+$M = 2nL + m$ raw constructor terms.
 
-Keep the visited nodes and their ancestors. Replace every unvisited child
-subtree by a \emph{placeholder} $p$, and let $A_p$ be the set of inputs that
-occur in the omitted subtree. Regard the unbound inputs as fresh constants.
-Let $T_h$ be the fully dereferenced term of input $h$ and $U_p$ the fully
-dereferenced value of the subtree omitted at $p$. Then
-\begin{enumerate}
-\item reading the fragments with $h$ as $T_h$ and $p$ as $U_p$ makes all
-  equations of $D$ and $C$ identities,
-\item each binding term, read in the same way, has value $T_{h_i}$, and
-\item each $U_p$ is generated by the constructors from the terms $T_h$ with
-  $h \in A_p$.
-\end{enumerate}
-Mark the values of the constructor nodes of the fragments and of $D$ and
-$C$, and the fresh constants. There are polynomially many marked values.
-Transform every ground term by keeping the root and transforming the
-children if its value is marked, and by replacing it with a fixed constant
-otherwise. The transformation commutes with the evaluation of the fragments
-and of $D$ and $C$, so conditions (1) and (2) survive. Condition (3)
-survives: a generator transforms to the transformed generator, an unmarked
-value to the constant, and a marked constructor value is rebuilt from its
-transformed children. The transformed terms have polynomially many distinct
-subterms. Rebuild each placeholder from its permitted generators with one
-node per distinct subterm.
+\emph{Compression and per-site reconstruction.} Let $\mu$ be the idempotent
+most general unifier of the second run, leaving unbound variables as rigid
+letters. Let $\mathit{marks}$ be the list of values $t\mu$ for
+$t \in \mathit{keep}$ (length at most $M$). Define $\operatorname{shrink}$
+on terms over the residual variables by leaving variables unchanged, keeping
+every constructor term $g(\tup u) \in \mathit{marks}$ with shrunk children,
+and replacing every other constructor term by the constant $z$. Every shrunk
+value lies in the closed value pool
+$\mathit{pool} = \operatorname{shrink}(\mathit{marks}) \cup \{x_0,\ldots,x_{n-1}\} \cup \{z\}$
+of at most $M + n + 1$ entries. Put $\nu(x) = \operatorname{shrink}(\mu(x))$.
 
-\emph{Correctness.} Consistency is condition (1) with the fresh constants
-assigned ground terms. For relevance take any input assignment that
-satisfies the new premise and replay the recorded derivation. Every visited
-node is unchanged, so decomposition along the recorded paths proves each
-binding with its new right-hand side, and the pointer graph is still
-acyclic because each placeholder body uses a subset of its former inputs.
-The bindings determine all inputs from the unbound ones, and conditions (1)
-and (2) give every conclusion equation.
+For any variable permission set $A \subseteq \{x_0,\ldots,x_{n-1}\}$, define
+$\operatorname{decode}_A(v)$ by recursion on $v$: if some $x \in A$ has
+$\nu(x) = v$, return $x$; otherwise, if $v = g(\tup w)$ is a constructor
+term, return $g(\operatorname{decode}_A(\tup w))$, and if $v$ is an
+unavailable residual variable, return $z$. Now define
+$\operatorname{change}(t)$: keep variables; keep every constructor node
+$t \in \mathit{keep}$ with changed children; and replace every omitted
+constructor node $t \notin \mathit{keep}$ by
+$\operatorname{decode}_{A_t}(\operatorname{shrink}(t\mu))$, where $A_t$ is
+the set of variables occurring in $t$. Keeping a separate table per site is
+necessary: equal compressed values at two omitted subtrees with different
+scopes can require distinct expressions (for example, if $f(x_0) \in \mathit{keep}$
+so $f(x_0) \in \mathit{marks}$, and omitted subtrees $f(x_1)$ and $f(x_2)$
+both evaluate to $f(x_0)$ under $\mu$, then the first must read $x_1$ and
+the second $x_2$). For any permission set $A$ containing every variable of
+$t$, induction on $t$ shows
+$(\operatorname{decode}_A(\operatorname{shrink}(t\mu)))\nu = \operatorname{shrink}(t\mu)$:
+at a variable $x \in A$, the generator $x$ itself gives
+$\nu(x) = \operatorname{shrink}(\mu(x))$; at a constructor whose value
+$t\mu$ lies in $\mathit{marks}$, either an available generator matches the
+whole value or the induction hypothesis applies to each child; and at an
+unmarked constructor, $\operatorname{shrink}(t\mu) = z$ is rebuilt directly
+without any variable. Applying this with $A = A_t$ at each omitted subtree,
+induction on $t$ shows that $\operatorname{change}$ never introduces
+variables outside $t$ (preserving quantifier scopes) and obeys the
+reconstruction identity
+\[
+  (\operatorname{change}(t))\nu = \operatorname{shrink}(t\mu), \qquad
+  \nu(x) = \operatorname{shrink}(\mu(x)).
+\]
+
+Every omitted subtree occurs at a \emph{site}: either a direct child of one
+of the at most $M$ kept constructors (at most $Mr$ children, since every
+symbol has arity at most $r$) or one of the $n$ strategy roots $B'_i$. There
+are at most $Mr + n$ sites, and each site's decoded table
+$\operatorname{decode}_{A_t}(\mathit{pool})$ is closed under immediate
+children and has at most $M + n + 1$ entries. Collecting the at most $M$
+changed kept nodes, the $n$ variable nodes, and the at most $Mr + n$ local
+tables yields one closed shared term graph containing all $n$ rebuilt roots
+$B''_i = \operatorname{change}(B'_i)$ with at most
+\[
+  K = M + n + (Mr + n)(M + n + 1)
+\]
+nodes. Because $\mathit{keep}$ contains all $m$ instantiated written nodes,
+$\operatorname{change}$ commutes with the syntax of $D$ and $C$.
+
+\emph{Correctness.} For consistency, instantiate $\nu$ at $\eta'$ to define
+$\eta''(x) = (\nu(x))\eta'$. Since $\mu$ unifies $D[B']$, the reconstruction
+identity equates both sides of every equation of $D[B'']$ under $\nu$, hence
+under $\eta''$. For relevance, let $\theta$ be an arbitrary ground
+assignment satisfying $D[B'']$. Because every inspected constructor lies in
+$\mathit{keep}$, replaying the recorded walks proves
+$\theta(x) = (\operatorname{change}(h_x))\theta$ for every $x$. We prove
+$(\nu(x))\theta = \theta(x)$ by well-founded induction on the
+pre-reconstruction ground tree size $|\eta'(x)|$ (compression can identify
+previously distinct trees, so post-reconstruction sizes would not decrease):
+if $h_x$ is a variable $y$, then $y$ is unbound under $\mu$, so
+$\nu(x) = y$ and $(\nu(x))\theta = \theta(y) = \theta(x)$; if
+$h_x = g(\tup a)$ is a constructor term, every variable $y$ occurring in
+$\operatorname{change}(h_x)$ already occurs in some child $a_i$, and since
+$(h_x)\eta' = (h_x\mu)\eta' = (\mu(x))\eta' = \eta'(x)$, we have
+$|\eta'(y)| < |\eta'(x)|$. The induction hypothesis then gives
+$(\nu(y))\theta = \theta(y)$ for every such $y$, so
+$(\nu(x))\theta = (\operatorname{change}(h_x)\nu)\theta = (\operatorname{change}(h_x))\theta = \theta(x)$.
+Applying this to the reconstruction identity on $C[B']$, which $\mu$
+unifies, shows that $\theta$ satisfies $C[B'']$.
+
+\subsection{Encoding and verification}
+
+Index the symbols of $\Sigma$ by $\{0,\ldots,q-1\}$ with maximum arity $r$,
+and encode natural numbers in unary ($k$ ones followed by a zero). An
+instance is encoded by $n$, $m$, $n$ quantifier bits, $m$ tagged gates
+(tag~$0$ with a variable index below $n$, or tag~$1$ with a symbol index
+below $q$ and its child addresses below $m$), and two length-prefixed lists
+of premise and conclusion address pairs. The question bit-length is bounded
+polynomially in $q, n, m, |D|, |C|, r$. A candidate strategy of $k \le K$
+nodes is encoded by $k$, $k$ tagged gates (each at most
+$n + q + rK + 1$ bits), and $n$ root addresses, taking at most
+$K + 1 + K(n + q + rK + 1) + nK$ bits.
+
+The verifier parses both streams (rejecting out-of-range fields, truncation,
+trailing bits, or oversized witnesses), checks quantifier scopes bottom-up
+on the strategy table, and splices the $n$ strategy roots into the written
+table to obtain $N = m + k$ addresses without unfolding. It saturates an
+equality relation over the $N^2$ ordered pairs under premise edges, equal
+variable names, reflexivity, symmetry, transitivity, constructor congruence,
+and decomposition, stabilizing in at most $N^2$ rounds. It then rejects
+conflicting constructor labels within an equivalence class and cycles
+through any representative of an equality class, and accepts if and only if
+every conclusion pair lies in the saturated relation. In Lean's metered
+verifier (\cref{tab:one-mech}), with $\ell = q + r + |s|$ for question bit
+length $|s|$, witness length is bounded by a constant multiple of
+$(\ell + 1)^{15}$ bits and metered work by a constant multiple of
+$(\ell + 1)^{56}$ ticks, even when $q$ and $r$ vary. Because every index is
+polynomially bounded and each scan traverses tables of polynomial size, a
+deterministic Turing machine simulates the verifier in polynomial time for
+each fixed nontrivial finite signature $\Sigma$, placing one-implication
+answer existence in \NP.
 
 \section{Remaining proofs for one implication and for programs}
 \label{app:lower}
@@ -423,6 +545,43 @@ a whole input $h_{ij}$, which forces $x_u = c_i$ and $x_v = c_j$. A
 colouring conversely gives the data and the body. The same proof works with
 the $x_v$ as outputs between the six inputs and $r$.
 \end{proof}
+
+\subparagraph*{Signature transfer for \cref{prop:three-block}(1).}
+Let $\Sigma$ be a fixed branching signature with a constant $a$ and a symbol
+$f$ of arity $d \ge 2$, and let $\Sigma_0 = \{s_0,\ldots,s_{q-1}\}$ be a
+fixed finite source signature with arities $r_0,\ldots,r_{q-1}$. Define the
+padded binary pairing $p(u,v) = f(u,v,a,\ldots,a)$ (repeating $a$ in the
+last $d - 2$ slots, as in \cref{thm:two}), the ground tags $\tau_0 = a$ and
+$\tau_{i+1} = p(\tau_i,a)$ for $0 \le i < q$, and argument lists
+$\operatorname{list}() = a$ and
+$\operatorname{list}(u,\tup w) = p(u,\operatorname{list}(\tup w))$. Encode
+terms over $\Sigma_0$ and variables $Y$ by $e(y) = y$ and
+$e(s_i(u_1,\ldots,u_{r_i})) = p(\tau_i,\operatorname{list}(e(u_1),\ldots,e(u_{r_i})))$,
+and apply $e$ to each equation of a source unification instance $E_0(Y)$ to
+obtain $E(Y)$ over $\{f,a\} \subseteq \Sigma$.
+
+If a substitution $\sigma$ over $\Sigma_0$ and residual variables $V$
+unifies $E_0$, define $\theta : Y \to \TS$ by applying $e$ to $\sigma(y)$
+and replacing every variable in $V$ by $a$. By induction on $u$,
+$e(u)\theta = e(u\sigma)[V := a]$, so $\theta$ is a ground solution of $E$
+over $\Sigma$. Conversely, let $\theta : Y \to \TS$ be a ground solution of
+$E$ over the full signature $\Sigma$. Fix a dummy variable $z_0$ and define
+$\delta : \TS \to \mathcal{T}(\Sigma_0 \cup \{z_0\})$ by recursion on tree
+size: if $t = f(t_1,t_2,\ldots,t_d)$ where $t_1 = \tau_i$ for some $i < q$
+and $t_2$ is a right-nested $f$-chain of length $r_i$ with first-child
+elements $w_1,\ldots,w_{r_i}$, set
+$\delta(t) = s_i(\delta(w_1),\ldots,\delta(w_{r_i}))$; otherwise set
+$\delta(t) = z_0$. Because the tags $\tau_0,\ldots,\tau_{q-1}$ have pairwise
+distinct depths $1,\ldots,q$, the index $i$ is unique, and induction on $u$
+gives $\delta(e(u)\theta) = u(\delta \circ \theta)$. Hence
+$\delta \circ \theta$ unifies $E_0$ over $\Sigma_0$.
+
+For fixed $\Sigma_0$ and $\Sigma$, the $q$ shared tag nodes have constant
+size. Each input DAG node labeled $s_i$ expands independently to a
+fixed-size block of $1 + r_i$ nodes indexed by its input address and
+argument position, pointing to $\tau_i$, the translated child addresses, and
+the single shared node $a$ for padding slots. Emitting the translated DAG
+and equation list therefore uses logarithmic workspace and linear size.
 
 \begin{proposition}\label{prop:payload}
 Let $B$ be a type without parameters other than $A$. No scheme given by a
@@ -538,10 +697,14 @@ is genuine}
 
 \section{Mechanized and executable components}\label{app:mech}
 
-\Cref{tab:mech} lists the Lean~4 files and what each proves. All files are
-in the directory \code{jca/agent-collab} of the supplementary material and
-are checked with Lean 4.19.0 and Mathlib. \todo{re-run the replay on the
-release commit and record its result here}
+The Lean~4 checks sit in two directories of the supplementary material.
+\Cref{tab:mech} lists the historical note files in \code{jca/agent-collab}
+(checked with Lean~4.19.0 and Mathlib). \Cref{tab:one-mech} maps the
+one-implication claims of \cref{sec:one,app:certificate} to exact
+declarations in the standalone library \code{lean/JCA} (Lean~4.19.0 with
+\code{Std}, axiom-audited by \code{lean/Audit.lean} against only
+\code{propext}, \code{Classical.choice}, and \code{Quot.sound}).
+\todo{re-run the replay on the release commit and record its result here}
 
 \begin{table}[ht]
 \centering
@@ -583,13 +746,80 @@ File & Checked statement & Used in \\
 \caption{Machine-checked lemmas.}\label{tab:mech}
 \end{table}
 
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}p{0.26\textwidth}p{0.70\textwidth}@{}}
+\toprule
+Claim & Exact declarations in \code{lean/JCA} \\
+\midrule
+Signature, prefix answers, strategy criterion
+  & \code{Terms.lean}: \code{Alphabet}.
+    \code{Presentation.lean}: \code{HasPrefixAnswer}, \code{prefix\_patterns}.
+    \code{Strategy.lean}: \code{Strategy}, \code{term\_strategy}.
+    \code{Answers.lean}: \code{Checks}.
+    \code{Unification.lean}: \code{satisfiable\_iff}, \code{MGU.entails},
+    \code{check\_iff}. \\
+Written graph, marks, depth, forcing
+  & \code{Certificate/Bounds.lean}: \code{Closed}, \code{Written}, \code{Small},
+    \code{Good}, \code{good\_iff}.
+    \code{Written.lean}: \code{guided\_fin}, \code{Written.values\_length},
+    \code{depthBound}, \code{shorten}.
+    \code{Trace.lean}: \code{collect}.
+    \code{Pack.lean}: \code{Packing.depth}, \code{Packing.recover}.
+    \code{Projection.lean}: \code{Plan.commutes}.
+    \code{Force.lean}: \code{Plan.force}, \code{Plan.relevance},
+    \code{Plan.consistency}.
+    \code{Depth.lean}: \code{Plan.depth}. \\
+Inspection and sharing (\cref{prop:certificate})
+  & \code{Certificate/Pointers.lean}: \code{inspect}.
+    \code{Inspect.lean}: \code{inspected}, \code{Rebuild.determined},
+    \code{Rebuild.transfer}.
+    \code{Generators/Spec.lean}: \code{Rebuild}, \code{rebuildBound}.
+    \code{Generators/Decode.lean}: \code{generated}.
+    \code{Generators/Graph.lean}: \code{site\_count}, \code{local\_length},
+    \code{graph\_bound}.
+    \code{Generators/Controls.lean}: \code{distinct\_placeholders}.
+    \code{Generators.lean}: \code{rebuild}.
+    \code{Small.lean}: \code{inspectionsBound}, \code{share},
+    \code{certificateBound}, \code{certificate}. \\
+Unary encoding and saturation verifier (\cref{thm:one})
+  & \code{DAG/Certificate.lean}: \code{certificate}.
+    \code{Wire.lean}: \code{cellBits}, \code{maxBits}, \code{candidate\_size}.
+    \code{Input.lean}: \code{instance\_bounds}.
+    \code{BitCertificate.lean}: \code{bit\_certificate}.
+    \code{Check.lean}: \code{check\_iff\_of\_realizes}.
+    \code{Language.lean}: \code{language\_pack}, \code{raw\_machine}.
+    \code{MachineRun.lean}: \code{polynomial\_verifier}.
+    \code{Degree.lean}: \code{input\_degree}, \code{explicit\_bounds}. \\
+Input-only criteria and reduction (\cref{prop:three-block})
+  & \code{Decision/Active.lean}: \code{Source}, \code{Pinned}, \code{Rigid},
+    \code{residual}.
+    \code{Frame.lean}: \code{frame\_iff}.
+    \code{Canonical.lean}: \code{canonical}.
+    \code{FastCases.lean}: \code{ThreeBlock}, \code{canonical\_makes}.
+    \code{Two.lean}: \code{two}, \code{blocks\_iff}, \code{monadic\_iff}.
+    \code{Hardness.lean}: \code{prefixOne\_threeBlock},
+    \code{empty\_inputOnly}, \code{true\_premise\_iff}. \\
+\bottomrule
+\end{tabular}
+\caption{Declaration map for the one-implication certificate, verifier, and
+  input-only results in \code{lean/JCA}.}\label{tab:one-mech}
+\end{table}
+
 The following are proved only on paper: the end-to-end equivalences of
 \cref{prop:ranked,prop:binary}, the agreement of slots in every mode
 (\cref{lem:allmodes}), the two-chain lemma beyond the colour argument, the
-forcing step and the counting bounds of \cref{prop:certificate}, the
-complexity bounds, the tiling reduction, and \cref{prop:translation}.
+signature transfer of \cref{app:lower}, the complexity bounds, the tiling
+reduction, and \cref{prop:translation}. For \cref{sec:one}, the external
+complexity premises are linear-time unification~\cite{PatersonWegman78} and
+log-space \PTIME-hardness of unification~\cite{DworkKM84}; Turing-machine
+simulation of the unit-cost \code{JCA.DAG} meter, running-time bounds for
+\code{Decision.Active.two}, and log-space realization of the reductions
+remain outside Lean.
 
-Each reduction also has an executable implementation that builds instances
+Each undecidability and program-translation reduction also has an executable
+implementation that builds instances
 and explicit answers and checks them with an independent unifier on shared
 term graphs. The compiler for \cref{prop:binary} builds both rows for a
 system with three rigid equations, accepts a proof that uses slots of an

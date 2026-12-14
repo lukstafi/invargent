@@ -7,8 +7,10 @@ each symbol is interpreted as a constructor and equality is identity of
 trees. Terms may contain variables. A \emph{constraint} is a finite
 conjunction of equations $s \doteq t$, and $\top$ is the empty constraint.
 The size of a term or a constraint is the number of nodes of its
-representation as a directed acyclic graph with shared subterms. We use two
-standard facts.
+representation as a directed acyclic graph with shared subterms. When an
+instance is encoded as input to a decision procedure, its size also counts
+the length of its quantifier prefix and the endpoint pairs of its premise
+and conclusion equations. We use two standard facts.
 
 \begin{lemma}\label{lem:unif}
 \begin{enumerate}
@@ -35,7 +37,8 @@ variables of $u$ first and give $x$ a ground term other than $u\theta$.
 \begin{definition}\label{def:jca}
 A \Jca{} instance over $\Sigma$ is a list of implications
 $D_i \imp C_i$, $1 \le i \le m$, where every $D_i$ and $C_i$ is a
-constraint. Let $X$ list the variables of the instance. An \emph{answer} is
+constraint. Let $X$ list the declared variables of the instance, which may
+include variables absent from the equations. An \emph{answer} is
 a constraint $A$ over $X$ and further variables $B$ such that, for every
 $i$,
 \begin{description}
