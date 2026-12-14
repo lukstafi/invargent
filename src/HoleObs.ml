@@ -82,7 +82,8 @@ end) = struct
     hole_obs_unavailable : string option ref;
     hole_gamma : (string * typ_scheme) list;
     hole_outer : (string * typ_scheme) list;
-    hole_cases : (typ * loc) option;
+    hole_cases : (typ * Holes.split_site) option;
+    hole_split_outer : (typ * guard_observation Lazy.t list) option;
     hole_guard : guard_hole_info option;
     hole_in_body : bool;
   }

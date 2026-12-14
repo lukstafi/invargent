@@ -625,6 +625,60 @@ let rec f : T 0 → Bool → ∃k[0 ≤ k]. Integer k = fun t ->
   | A -> (efunction | True -> 0 | False -> 0)
   | B _ -> let y = assert false in efunction ?
 |} ());
+    "#679: Checker.gen refuses ?[name] field splits it reaches" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+let rec f : (Bool, Bool) → Bool = function | (b, x) -> b
+|}
+          {|
+let rec f : (Bool, Bool) → Bool = function | (b, x) -> ?[b]
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+let rec f : (Bool, Bool) → ∃k[0 ≤ k]. Integer k = efunction | (b, x) -> 0
+|}
+          {|
+let rec f : (Bool, Bool) → ∃k[0 ≤ k]. Integer k = efunction | (b, x) -> ?[b]
+|} ());
+    "#679: ?[name] field splits in a skipped continuation are refused" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → (Bool, Bool) → Integer 0 = fun t p ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in (match p with | (b, x) -> 0)
+|}
+          {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → (Bool, Bool) → Integer 0 = fun t p ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in (match p with | (b, x) -> ?[b])
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → (Bool, Bool) → ∃k[0 ≤ k]. Integer k = fun t p ->
+  ematch t with
+  | A -> 0
+  | B _ -> let y = assert false in (ematch p with | (b, x) -> 0)
+|}
+          {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → (Bool, Bool) → ∃k[0 ≤ k]. Integer k = fun t p ->
+  ematch t with
+  | A -> 0
+  | B _ -> let y = assert false in (ematch p with | (b, x) -> ?[b])
+|} ());
     "#432 guard: Checker.gen refuses if ?, eif ?, and when ? it reaches" >:: (fun () ->
         refuses_hole
           ~filled:{|

@@ -1769,6 +1769,98 @@ let l = (ematch ? with ?) True
          check_applied_match l
        | _ -> assert_failure "expected 6 application split items");
       reset_state ());
+  "#679: field split ?[name] parse, print-reparse, PAnd precedence, and syntax refusals" >:: (fun () ->
+      let parse_prog src =
+        reset_state ();
+        Parser.program Lexer.token (Lexing.from_string src) in
+      let roundtrip_src = {|
+datatype Tree
+datacons Leaf : Tree
+datacons Branch : Tree * Tree ⟶ Tree
+datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
+
+let a = function | Branch (l, r) -> ?[l]
+let b = function Branch (l, r) -> ?[l] | Leaf -> 0
+let c = efunction | Branch (l, r) -> ?[l]
+let d = fun t -> match t with | Branch (l, r) -> ?[l]
+let e = fun t -> ematch t with | Branch (l, r) -> ?[l]
+let f = fun a -> function Branch (l, r) -> ?[l]
+let g = fun t -> match t with | (Branch (l, r)) -> ?[l]
+let h = fun x t -> match t with | Branch (l, r) when x <= 1 -> ?[l] | Leaf -> 0
+let i = fun t -> match t with | Branch (l, r) when ? -> ?[l] | Leaf -> 0
+let j = fun p -> match p with | ((Leaf as l), r) -> l | _ -> Leaf
+let k = fun t -> match t with | Branch ((Leaf as l), r) -> l | Leaf -> Leaf
+let m = fun b -> match b with | Box ((Leaf as l), r) -> l | _ -> Leaf
+let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> Leaf
+|} in
+      let prog1 = parse_prog roundtrip_src in
+      let printed = Format.asprintf "%a" pr_program prog1 in
+      assert_bool ("single-arm function ?[l] turned into fun:\n" ^ printed)
+        (not (Aux.contains printed "(fun (Branch (l, r)) -> ?[l])")
+         && Aux.contains printed "(function Branch (l, r) -> ?[l])");
+      assert_bool ("single-arm match ?[l] turned into let:\n" ^ printed)
+        (not (Aux.contains printed "let Branch (l, r) = t in ?[l]")
+         && Aux.contains printed "(match t with Branch (l, r) -> ?[l])");
+      assert_bool ("fun a -> function Branch (l, r) -> ?[l] flattened:\n" ^ printed)
+        (Aux.contains printed "(fun a -> (function Branch (l, r) -> ?[l]))");
+      assert_bool ("tuple first-position PAnd missing parens:\n" ^ printed)
+        (Aux.contains printed "((Leaf as l), r)");
+      assert_bool ("constructor first-position PAnd missing parens:\n" ^ printed)
+        (Aux.contains printed "Branch ((Leaf as l), r)");
+      assert_bool ("unary-constructor tuple first-position PAnd missing parens:\n" ^ printed)
+        (Aux.contains printed "Box ((Leaf as l), r)");
+      assert_bool ("nested left PAnd missing parens:\n" ^ printed)
+        (Aux.contains printed "Branch (((Leaf as l) as l2), r)");
+      let prog2 = parse_prog printed in
+      let count_field item =
+        List.length (struct_item_holes
+                       ~filter:(function Field_split _ -> true | _ -> false) item) in
+      let count_guard item =
+        List.length (struct_item_holes
+                       ~filter:(function Guard _ -> true | _ -> false) item) in
+      let val_items = List.filter (function LetVal _ -> true | _ -> false) prog2 in
+      assert_equal
+        ~printer:(fun xs ->
+            String.concat "; " (List.map (fun (f, g) -> Printf.sprintf "(%d,%d)" f g) xs))
+        [1, 0; 1, 0; 1, 0; 1, 0; 1, 0; 1, 0; 1, 0; 1, 0; 1, 1; 0, 0; 0, 0; 0, 0; 0, 0]
+        (List.map (fun it -> count_field it, count_guard it) val_items);
+      (* Syntax-level selection refusals. *)
+      let assert_parse_refuses label needle src =
+        try
+          ignore (parse_prog src);
+          assert_failure (label ^ ": expected parse refusal")
+        with
+        | Defs.Report_toplevel (msg, Some _) ->
+          assert_bool (label ^ ": got " ^ msg) (Aux.contains msg needle)
+        | Parsing.Parse_error when needle = "Syntax error" -> () in
+      let tree_hdr = "datatype Tree\ndatacons Leaf : Tree\ndatacons Branch : Tree * Tree ⟶ Tree\n" in
+      assert_parse_refuses "missing binder" "not bound by this arm's pattern"
+        (tree_hdr ^ "let f = fun l t -> match t with | Branch (x, r) -> ?[l]\n");
+      assert_parse_refuses "duplicate binder" "appears more than once"
+        (tree_hdr ^ "let f = function | Branch (l, l) -> ?[l]\n");
+      assert_parse_refuses "root binder" "at the root of the pattern"
+        (tree_hdr ^ "let f = function | l -> ?[l]\n");
+      assert_parse_refuses "root as-lhs binder" "at the root of the pattern"
+        (tree_hdr ^ "let f = function | l as a -> ?[l]\n");
+      assert_parse_refuses "as-rhs binder" "right-hand side of an as-pattern"
+        (tree_hdr ^ "let f = function | Branch (x as l, r) -> ?[l]\n");
+      assert_parse_refuses "fun rejects ?[x]" "must be the entire body of a match"
+        "let f = fun (a, b) -> ?[a]\n";
+      assert_parse_refuses "let rejects ?[x]" "must be the entire body of a match"
+        "let f = fun p -> let (a, b) = p in ?[a]\n";
+      assert_parse_refuses "trailing + 1 rejects ?[x]" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> ?[b] + 1\n";
+      assert_parse_refuses "trailing comma rejects ?[x]" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> ?[b], 1\n";
+      assert_parse_refuses "parenthesised (?[x]) rejected" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> (?[b])\n";
+      let delimited = parse_prog "let f = fun p -> (match p with | (b, x) -> ?[b]) + 1\n" in
+      assert_equal ~msg:"delimited match + 1 keeps Field_split" ~printer:string_of_int 1
+        (List.length (List.concat_map
+                        (struct_item_holes ~filter:(function Field_split _ -> true | _ -> false))
+                        delimited));
+      reset_state ());
 
 ]
 

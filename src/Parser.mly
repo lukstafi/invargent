@@ -201,6 +201,15 @@ let split_expr is_ex scrutinee q_loc whole_loc =
   let fn = split_lam is_ex ~lam_loc:q_loc ~q_loc ~whole_loc in
   App (fn, scrutinee, whole_loc)
 
+let finalize_match_case arm_loc when_loc pat guards body =
+  let body = match body with
+    | Hole (Field_split (name, _, _, _), q_loc) when q_loc.end_pos = arm_loc.end_pos ->
+      (match resolve_field_split_var name pat with
+       | Ok var_loc -> Hole (Field_split (name, var_loc, arm_loc, when_loc), q_loc)
+       | Error msg -> raise (Report_toplevel (msg, Some q_loc)))
+    | e -> e in
+  pat, guards, body
+
 type parsed_item =
   | Ready of Terms.struct_item
   | RawValConstr of
@@ -440,7 +449,9 @@ let finalize_program raw_items =
          | item ->
            if struct_item_uses_order item then seen_order_use := true)
        items);
-  check_source_sorts items
+  let items = check_source_sorts items in
+  check_unattached_field_splits items;
+  items
 
 %}
 
@@ -812,6 +823,8 @@ simple_expr:
       { String ($1, get_loc ()) }
   | QUESTION
       { Hole (Fill, get_loc ()) }
+  | QUESTION LBRACKET lident RBRACKET
+      { Hole (Field_split ($3, dummy_loc, dummy_loc, None), get_loc ()) }
   | LPAREN RPAREN
       { Cons (tuple, [], get_loc ()) }
   | LPAREN expr RPAREN
@@ -838,19 +851,23 @@ expr_semicolon_list:
       { [ $1 ] }
 ;
 
+match_case:
+  | pattern match_action
+      { finalize_match_case (get_loc ()) None $1 [] $2 }
+  | pattern when_clause
+      { let gs, when_loc, e = $2 in finalize_match_case (get_loc ()) when_loc $1 gs e }
+;
 match_cases:
-  |  pattern match_action
-      { [$1, [], $2] }
-  | match_cases BAR pattern match_action
-      { ($3, [], $4) :: $1 }
-  |  pattern when_clause
-      { let gs, e = $2 in [$1, gs, e] }
-  | match_cases BAR pattern when_clause
-      { let gs, e = $4 in ($3, gs, e) :: $1 }
+  | match_case
+      { [$1] }
+  | match_cases BAR match_case
+      { $3 :: $1 }
 ;
 when_clause:
-  | WHEN expr_leqs_list match_action { List.rev $2, $3 }
-  | WHEN QUESTION arrow_expr { [Hole (Guard Guard_when, rhs_loc 2), Num (0, dummy_loc)], $3 }
+  | WHEN expr_leqs_list match_action
+      { List.rev $2, Some (make_loc (rhs_start_pos 1) (rhs_end_pos 2)), $3 }
+  | WHEN QUESTION arrow_expr
+      { [Hole (Guard Guard_when, rhs_loc 2), Num (0, dummy_loc)], None, $3 }
 ;
 expr_leqs_list:
   | expr LESSEQUAL expr

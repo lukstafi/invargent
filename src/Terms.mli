@@ -46,6 +46,15 @@ type pat =
 val pat_loc : pat -> lc
 (** The variable names bound by a pattern, prepended to [acc]. *)
 val pat_vars : string list -> pat -> string list
+(** Validate a [?[name]] field-split selection against the arm's pattern:
+    [name] must appear once, beneath a constructor or tuple, and not on the
+    right-hand side of [as]. Returns the binder's token location (#679). *)
+val resolve_field_split_var : string -> pat -> (lc, string) result
+(** Replace the [PVar] at [target_loc] inside a pattern (#679). *)
+val replace_pat_var : lc -> pat -> pat -> pat
+(** Keep only the ancestor constructors along the path to [target_loc],
+    replacing sibling sub-patterns with wildcards (#679). *)
+val prune_pat_to_var : lc -> pat -> pat
 
 (** Which syntactic guard position a guard hole occupies (#432). *)
 type guard_hole_kind =
@@ -55,11 +64,15 @@ type guard_hole_kind =
 
 (** What a hole [?] asks for (#432): a fill at an expression position, a
     case split at [match e with ?], [ematch e with ?], [function ?], or
-    [efunction ?] (carrying the span of the whole split expression), or a
-    guard hole at [if ?], [eif ?], or [when ?]. *)
+    [efunction ?] (carrying the span of the whole split expression), a
+    nested field split at [?[name]] inside a match arm (carrying the binder
+    name, its pattern token location, the enclosing arm span, and the
+    optional [when] guard span; #679), or a guard hole at [if ?], [eif ?],
+    or [when ?]. *)
 type hole_request =
 | Fill
 | Cases of lc
+| Field_split of string * lc * lc * lc option
 | Guard of guard_hole_kind
 
 (** [string option] at [Letrec] and [Letin] are documentation
@@ -268,6 +281,9 @@ type struct_item =
 (** The holes of a definition's body and tests (#432). When [filter] is
     given, only holes whose request satisfies it are returned. *)
 val struct_item_holes : ?filter:(hole_request -> bool) -> struct_item -> lc list
+(** Raise [Report_toplevel] if any [Field_split] hole was not attached to
+    a [match]/[ematch]/[function]/[efunction] arm body (#679). *)
+val check_unattached_field_splits : struct_item list -> unit
 
 (** {2 Witnesses}
 
