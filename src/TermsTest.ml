@@ -1544,6 +1544,13 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           ]);
       TestFixtures.assert_duplicate_type_program (fun () ->
           check_source_sorts [
+            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 2);
+            PrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
+                     Aux.Right "x", dummy_loc);
+            TypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 4);
+          ]);
+      TestFixtures.assert_duplicate_type_program (fun () ->
+          check_source_sorts [
             PrimTyp (None, CNam "A", [], "int", TestFixtures.constructor_loc 2);
             TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 4);
           ]);

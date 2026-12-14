@@ -171,11 +171,11 @@ their types:
 \begin{code}
 datatype Ty : type
 datatype List : type
-datacons Zero : Int
 datacons Nil : ∀a. List a
 datacons TInt : Ty Int
 datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
 datacons TList : ∀a. Ty a ⟶ Ty (List a)
+external let zero_int : Int = "0"
 external eq_int : Int → Int → Bool
 external b_and : Bool → Bool → Bool
 external b_not : Bool → Bool
@@ -218,7 +218,7 @@ second argument. The second assertion excludes independence of the second
 encoded type and the third argument. Or we can add the \tmverbatim{test}
 clause:
 \begin{code}
-test b_not (equal (TInt, TList TInt) Zero Nil)
+test b_not (equal (TInt, TList TInt) zero_int Nil)
 \end{code}
 The test ensures that arguments of distinct types can be~given. InvarGenT
 returns the expected type \tmverbatim{equal$: \forall$a,b.(Ty a, Ty

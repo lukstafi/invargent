@@ -695,7 +695,7 @@ let ungeneralized_unless_value ~values e schs loc =
         | [] -> ()
         | vs -> reject (non_value_generalized_msg x vs) loc) schs
 
-let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattice lookup types constructors env item =
+let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattice lookup constructors env item =
   let item_name, item_loc = annot_item_name_loc item in
   locate_limit item_name item_loc @@ fun () ->
   let st ctx choices =
@@ -708,15 +708,7 @@ let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed
       check_lattice_consts_scheme lattice loc sch
     with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc) in
   match item with
-  | IOrderDecl _ | ILatticeDecl _ -> env, []
-  | ITypConstr (_, name, _, loc) ->
-    (try declare_type ~prim:false types name loc ()
-     with Report_toplevel (msg, _) -> reject msg loc);
-    env, []
-  | IPrimTyp (_, name, _, _, loc) ->
-    (try declare_type ~prim:true types name loc ()
-     with Report_toplevel (msg, _) -> reject msg loc);
-    env, []
+  | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, _, loc) ->
     (try check_constructor_name constructors name loc
      with Report_toplevel (msg, _) -> reject msg loc);
@@ -2114,13 +2106,19 @@ let extend_state ?(locate_limit = reject_item_size_limit) ?invariants ?values st
             (OrderDefs.poset_elements p);
           p, true
         | _ -> order, has_decl) (st.order, st.has_order_decl) annot in
+  let types = Hashtbl.copy st.types in
   let sort_decls =
     List.fold_left (fun acc -> function
-        | ITypConstr (_, name, sorts, _) | IPrimTyp (_, name, sorts, _, _) ->
+        | ITypConstr (_, name, sorts, loc) ->
+          (try declare_type ~prim:false types name loc ()
+           with Report_toplevel (msg, _) -> reject msg loc);
+          (name, sorts) :: acc
+        | IPrimTyp (_, name, sorts, _, loc) ->
+          (try declare_type ~prim:true types name loc ()
+           with Report_toplevel (msg, _) -> reject msg loc);
           (name, sorts) :: acc
         | _ -> acc) st.sort_decls annot in
   let lookup = index_sorts (List.rev sort_decls) in
-  let types = Hashtbl.copy st.types in
   let constructors = Hashtbl.copy st.constructors in
   let lattice, env, rev_items = List.fold_left (fun (lattice, env, acc) item ->
       match item with
@@ -2136,7 +2134,7 @@ let extend_state ?(locate_limit = reject_item_size_limit) ?invariants ?values st
       | _ ->
         let assumed = ref false in
         let _, item_loc = annot_item_name_loc item in
-        let env, fs = gen_item ~locate_limit ?invariants ~assumed ?values ~order ~lattice lookup types constructors env item in
+        let env, fs = gen_item ~locate_limit ?invariants ~assumed ?values ~order ~lattice lookup constructors env item in
         lattice, env,
         List.rev_append (List.map (fun (x, f) -> x, f, !assumed, lattice, item_loc) fs) acc)
       (st.lattice, st.env, []) annot in

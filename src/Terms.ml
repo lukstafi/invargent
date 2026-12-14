@@ -1742,9 +1742,7 @@ let builtin_index_sorts =
 
 let index_sorts declarations =
   let table = Hashtbl.create 32 in
-  List.iter (fun (name, sorts) ->
-      if not (Hashtbl.mem table name) then Hashtbl.replace table name sorts)
-    declarations;
+  List.iter (fun (name, sorts) -> Hashtbl.replace table name sorts) declarations;
   List.iter (fun (name, sorts) -> Hashtbl.replace table name sorts) builtin_index_sorts;
   Hashtbl.find_opt table
 
@@ -2077,19 +2075,17 @@ let check_source_sorts items =
   let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
   let lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+      | TypConstr (_, name, sorts, loc) ->
+        declare_type ~prim:false declared_types name loc ();
+        Some (name, sorts)
+      | PrimTyp (_, name, sorts, _, loc) ->
+        declare_type ~prim:true declared_types name loc ();
         Some (name, sorts)
       | _ -> None) items) in
   List.map (fun item ->
       let name, loc = struct_item_name_loc item in
       NumDefs.locate_size_limit name loc @@ fun () ->
       match item with
-      | TypConstr (_, name, _, loc) as item ->
-        declare_type ~prim:false declared_types name loc ();
-        item
-      | PrimTyp (_, name, _, _, loc) as item ->
-        declare_type ~prim:true declared_types name loc ();
-        item
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
         declare_constructor declared name loc ();
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in

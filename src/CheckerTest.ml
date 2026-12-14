@@ -3775,6 +3775,13 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
             assert_equal (TestFixtures.constructor_loc expected_line) loc in
         refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; ty 4]);
         refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; prim 4]);
+        refused TestFixtures.duplicate_a 4 (fun () ->
+            Checker.check_program [
+              ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc 2);
+              IPrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
+                        Aux.Right "x", dummy_loc);
+              ITypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 4);
+            ]);
         refused "Cannot declare type Bool: Bool is a built-in type" 2 (fun () ->
             Checker.check_program [ITypConstr (None, CNam "Bool", [], TestFixtures.constructor_loc 2)]);
         refused "Cannot declare type Array: Array is a built-in type" 2 (fun () ->
