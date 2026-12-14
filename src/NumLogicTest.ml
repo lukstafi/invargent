@@ -5562,6 +5562,72 @@ let tests = "NumLogic" >::: [
          ~post:(numeric_formula "1 ≤ k")
          (numeric_formula "0 ≤ n")));
 
+  "integer_observation_possible clears positive denominators before rounding (#696)" >:: (fun () ->
+    (* Rational key x, rational intermediate y, single Int_sort observation n. *)
+    let keys = VarSet.singleton (VNam (Num_sort, "x")) in
+    let post = numeric_formula "x ≤ -1" in
+    let check ~admissions pre =
+      let admissions = List.map numeric_formula admissions in
+      let pre = numeric_formula pre in
+      let rat =
+        NumQuery.common_result_possible ~keys ~witnesses:VarSet.empty
+          ~admissions ~post pre in
+      let int_res =
+        NumQuery.common_result_check ~max_rows:64 ~keys ~witnesses:VarSet.empty
+          ~admissions ~post pre in
+      rat, int_res in
+    let assert_exact_uncovered msg (rat, int_res) =
+      assert_bool (msg ^ " (rational)") rat;
+      match int_res with
+      | NumQuery.Uncovered { exact = true; _ } -> ()
+      | _ -> assert_failure (msg ^ ": expected exact Uncovered") in
+    let assert_covered ~expected_rat msg (rat, int_res) =
+      assert_equal ~msg:(msg ^ " (rational)") expected_rat rat;
+      assert_equal ~msg:(msg ^ " (integer)") NumQuery.Covered int_res in
+    (* Family 1: isolated variable-row failure (a = +-2/3, c = 0, d_max = 1). *)
+    let refute_2y0 = ["x = -1"; "x = 0 ∧ 2 y = 0"] in
+    let closed_only = ["x = -1"] in
+    assert_exact_uncovered "isolated upper strict [-3/2, 0)"
+      (check ~admissions:refute_2y0 "n = 3 y ∧ -1 ≤ 2 y ∧ y ≤ 0");
+    assert_exact_uncovered "isolated upper closed [-3/2, 0]"
+      (check ~admissions:closed_only "n = 3 y ∧ -1 ≤ 2 y ∧ y ≤ 0");
+    assert_covered ~expected_rat:false "isolated open endpoint {0} strict"
+      (check ~admissions:refute_2y0 "n = 3 y ∧ y = 0");
+    assert_exact_uncovered "isolated open endpoint {0} closed"
+      (check ~admissions:closed_only "n = 3 y ∧ y = 0");
+    assert_covered ~expected_rat:true "isolated upper open-both (-1, 0)"
+      (check ~admissions:["x = -1"; "x = 0 ∧ 2 y = 0"; "x = 0 ∧ 3 y = -1"]
+         "n = 3 y ∧ -1 ≤ 3 y ∧ y ≤ 0");
+    assert_exact_uncovered "isolated upper control [-2, 0)"
+      (check ~admissions:refute_2y0 "n = 3 y ∧ -2 ≤ 3 y ∧ y ≤ 0");
+    assert_exact_uncovered "isolated lower strict (0, 3/2]"
+      (check ~admissions:refute_2y0 "n = 3 y ∧ 0 ≤ y ∧ 2 y ≤ 1");
+    assert_exact_uncovered "isolated lower closed [0, 3/2]"
+      (check ~admissions:closed_only "n = 3 y ∧ 0 ≤ y ∧ 2 y ≤ 1");
+    assert_covered ~expected_rat:true "isolated lower open-both (0, 1)"
+      (check ~admissions:["x = -1"; "x = 0 ∧ 2 y = 0"; "x = 0 ∧ 3 y = 1"]
+         "n = 3 y ∧ 0 ≤ y ∧ 3 y ≤ 1");
+    assert_exact_uncovered "isolated lower control (0, 2]"
+      (check ~admissions:refute_2y0 "n = 3 y ∧ 0 ≤ y ∧ 3 y ≤ 2");
+    (* Family 2: minimal denominator-2 integer open endpoint (a = +-1/2, c = 0). *)
+    let refute_y0 = ["x = -1"; "x = 0 ∧ y = 0"] in
+    assert_exact_uncovered "minimal den2 upper strict [-1, 0)"
+      (check ~admissions:refute_y0 "n = 2 y ∧ -1 ≤ 2 y ∧ 2 y ≤ 0");
+    assert_exact_uncovered "minimal den2 lower strict (0, 1]"
+      (check ~admissions:refute_y0 "n = 2 y ∧ 0 ≤ 2 y ∧ 2 y ≤ 1");
+    (* Family 3: nonzero integer open endpoint p0 = 1 (a = +-1/2, c = -+1/2). *)
+    let refute_y_half = ["x = -1"; "x = 0 ∧ y = 1/2"] in
+    assert_exact_uncovered "nonzero upper strict [0, 1)"
+      (check ~admissions:refute_y_half "n = 2 y ∧ 0 ≤ 2 y ∧ 2 y ≤ 1");
+    assert_exact_uncovered "nonzero lower strict (1, 2]"
+      (check ~admissions:refute_y_half "n = 2 y ∧ 1 ≤ 2 y ∧ 2 y ≤ 2");
+    (* Family 4: isolated constant-denominator row (a = +-1, c = -1/2, d_max = 1). *)
+    assert_exact_uncovered "const-den upper strict [-1/2, 1/2)"
+      (check ~admissions:refute_y_half "n = y ∧ -1 ≤ 2 y ∧ 2 y ≤ 1");
+    assert_exact_uncovered "const-den lower strict (-1/2, 1/2]"
+      (check ~admissions:["x = -1"; "x = 0 ∧ y = -1/2"]
+         "n = y ∧ -1 ≤ 2 y ∧ 2 y ≤ 1"));
+
 ]
 
 
