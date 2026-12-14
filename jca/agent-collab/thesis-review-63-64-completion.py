@@ -115,8 +115,10 @@ def classify_gains(rates):
 
 
 def verify_rate_grid_exhaustiveness():
-    """Verify the six-regime partition over all length 1..3 tuples from 7 sample rates."""
+    """Verify the six-regime partition over all length 1..3 tuples against Review 63's actual dispatch."""
     grid = (F(-2), F(-1), F(-1, 2), F(0), F(1, 2), F(1), F(2))
+    eye1 = identity(1)
+    guard1 = [((F(1),), F(1))]
     counts = {}
     total = 0
     for length in (1, 2, 3):
@@ -124,21 +126,40 @@ def verify_rate_grid_exhaustiveness():
             regime = classify_gains(rates)
             counts[regime] = counts.get(regime, 0) + 1
             total += 1
-            # Cross-check against thesis-review-63.py decide() dispatch and flags.
-            if all(r > 1 for r in rates):
-                assert regime == "strictly_expanding"
-            elif min(rates) == 1:
-                assert regime in ("all_neutral", "mixed_neutral_expanding")
-                assert (max(rates) == 1) == (regime == "all_neutral")
+            fields1 = [(eye1, r) for r in rates]
+            # Exercise thesis-review-63.py:decide directly and check its regime-specific outcomes.
+            neg_status = SIGNED["decide"](eye1, fields1, guard1, [((F(0),), F(-2))])[0]
+            neg1_status = SIGNED["decide"](eye1, fields1, guard1, [((F(0),), F(-1))])[0]
+            pos_status = SIGNED["decide"](eye1, fields1, guard1, [((F(0),), F(1))])[0]
+            zero_status = SIGNED["decide"](eye1, fields1, guard1, [((F(0),), F(0))])[0]
+            x2_pos_status = SIGNED["decide"](eye1, fields1, guard1, [((F(2),), F(1))])[0]
+            if regime == "strictly_expanding":
+                assert (neg_status, pos_status, x2_pos_status) == ("negative slack", "typable", "typable")
+            elif regime == "all_neutral":
+                assert (neg_status, neg1_status, pos_status) == ("neutral guard failure", "typable", "typable")
+            elif regime == "mixed_neutral_expanding":
+                assert (neg_status, pos_status, x2_pos_status) == ("negative slack", "typable", "typable")
             else:
-                assert min(rates) < 1
-                high = max(abs(r) for r in rates) > 1
-                if high and min(rates) < 0:
-                    assert regime == "mixed_sign_expanding"
-                elif high:
-                    assert regime == "nonneg_expanding_contracting"
+                b1, maps1, rates1, fact1, _, _ = observable(eye1, fields1, guard1)
+                _, rows = SIGNED["finite_domain"](b1, maps1, rates1, fact1)
+                has_t_ge_0 = ((F(0),), F(1), F(0)) in rows
+                has_t_le_0 = ((F(0),), F(-1), F(0)) in rows
+                has_zero_slope = ((F(1),), F(0), F(1)) in rows
+                if regime == "mixed_sign_expanding":
+                    assert has_t_ge_0 and has_t_le_0 and has_zero_slope
+                    assert (pos_status, zero_status) == ("outside greatest polyhedral domain", "typable")
+                elif regime == "nonneg_expanding_contracting":
+                    assert has_t_ge_0 and (not has_t_le_0) and has_zero_slope
+                    assert (neg_status, pos_status, x2_pos_status) == (
+                        "outside greatest polyhedral domain",
+                        "typable",
+                        "outside greatest polyhedral domain",
+                    )
                 else:
                     assert regime == "nonexpanding_sub_unit"
+                    assert (not has_t_ge_0) and (not has_t_le_0)
+                    assert has_zero_slope == (min(abs(r) for r in rates) < 1)
+                    assert (neg1_status, pos_status) == ("typable", "typable")
     assert total == 7 + 49 + 343 == 399
     assert len(counts) == 6 and all(c > 0 for c in counts.values())
     return total, counts
@@ -610,7 +631,7 @@ def bounded_unfolding_check(metric, fields, guards, max_layers=16):
     raw_depth = None
     retained = []
 
-    for depth in range(max_layers):
+    for depth in range(max_layers + 1):
         layer_formula = z3.And(*[atom(a, c, r) for a, c, r in layer_rows])
 
         if existence_depth is None:
@@ -632,6 +653,11 @@ def bounded_unfolding_check(metric, fields, guards, max_layers=16):
                 raise AssertionError(f"Z3 unknown in raw check: {raw.reason_unknown()}")
             if res_raw == z3.unsat:
                 raw_depth = depth
+
+        # Depth == max_layers only tests whether layers 0..max_layers-1 imply their
+        # successor; it is not added to the retained prefix or sign-derivation budget.
+        if depth == max_layers:
+            break
 
         with_sign.add(layer_formula)
         raw.add(layer_formula)
@@ -798,9 +824,13 @@ def check_five_layer_identities(w_sign, w_a5, w_b5):
         b_rows.append((nb[0], nb[1], F(-1), -F(2 ** k)))
         na, nb = mv(rt, na), mv(rt, nb)
 
-    def combine(weights):
+    def combine(weights, max_depth):
         acc = [F(0), F(0), F(0), F(0)]
         for kind, depth, w in weights:
+            if kind not in ("A", "B"):
+                raise CertificateError(f"invalid row kind: {kind!r}")
+            if not isinstance(depth, int) or isinstance(depth, bool) or not (0 <= depth <= max_depth):
+                raise CertificateError(f"premise depth {depth} outside allowed range 0..{max_depth}")
             if F(w) < 0:
                 raise CertificateError("Farkas weight must be nonnegative")
             row = a_rows[depth] if kind == "A" else b_rows[depth]
@@ -808,16 +838,16 @@ def check_five_layer_identities(w_sign, w_a5, w_b5):
                 acc[j] += F(w) * row[j]
         return tuple(acc)
 
-    sign_vec = combine(w_sign)
+    sign_vec = combine(w_sign, max_depth=2)
     if sign_vec[:3] != (0, 0, 0) or sign_vec[3] >= 0:
         raise CertificateError(f"sign identity failed: got {sign_vec}")
 
     a5_lhs = tuple(F(140) * x for x in a_rows[5])
-    if combine(w_a5) != a5_lhs:
+    if combine(w_a5, max_depth=4) != a5_lhs:
         raise CertificateError("A_5 closure identity failed")
 
     b5_lhs = tuple(F(820) * x for x in b_rows[5])
-    if combine(w_b5) != b5_lhs:
+    if combine(w_b5, max_depth=4) != b5_lhs:
         raise CertificateError("B_5 closure identity failed")
 
     # Zero-slack section forced by the positive dependence 5 B_0 + A_1 + B_1 + 5 A_2 = -29 t:
@@ -1269,7 +1299,7 @@ def verify_negative_controls():
         "not strictly satisfied",
     )
 
-    # Control 5: Perturbed five-layer Farkas weights rejected.
+    # Control 5: Perturbed, circular, negative-index, and invalid-kind five-layer Farkas certificates rejected.
     good_sign = [("B", 0, 5), ("A", 1, 1), ("B", 1, 1), ("A", 2, 5)]
     good_a5 = [("A", 1, 75), ("B", 1, 135), ("B", 2, 43), ("A", 4, 243)]
     good_b5 = [("B", 0, 3300), ("A", 2, 2931), ("B", 3, 768), ("A", 4, 317)]
@@ -1285,6 +1315,22 @@ def verify_negative_controls():
         lambda: check_five_layer_identities(good_sign, good_a5, [("B", 0, 3299), ("A", 2, 2931), ("B", 3, 768), ("A", 4, 317)]),
         "B_5 closure identity failed",
     )
+    expect_certificate_error(
+        lambda: check_five_layer_identities(good_sign, [("A", 5, 140)], good_b5),
+        "outside allowed range 0..4",
+    )
+    expect_certificate_error(
+        lambda: check_five_layer_identities(good_sign, good_a5, [("B", 5, 820)]),
+        "outside allowed range 0..4",
+    )
+    expect_certificate_error(
+        lambda: check_five_layer_identities(good_sign, [("A", -1, 140)], good_b5),
+        "outside allowed range 0..4",
+    )
+    expect_certificate_error(
+        lambda: check_five_layer_identities([("C", 0, 5)], good_a5, good_b5),
+        "invalid row kind",
+    )
 
     # Control 6: Plane-only floor-1 mutated weight and sub-threshold floor tau < 704/14911 rejected.
     expect_certificate_error(
@@ -1297,15 +1343,17 @@ def verify_negative_controls():
             "floor intercept inequality failed",
         )
 
-    # Control 7: Tight max_layers=3 on 5-layer positive system yields undecided (neither closes nor certifies negative).
-    res_capped = certify_system(
-        eye3, [(block, F(2))],
-        [((F(1), F(0), F(1)), F(1)), ((F(0), F(1), F(-1)), F(-1))],
-        max_layers=3,
-    )
-    assert res_capped["existence"][0] == "undecided"
-    assert res_capped["sign"][0] == "certified_positive"  # sign derives at depth 3 (layers 0..2)!
-    assert res_capped["raw_stabilization"][0] == "undecided"
+    # Control 7: Exact layer bound on 5-layer system: max_layers=5 certifies positive; max_layers=4 and 3 return undecided.
+    five_guards = [((F(1), F(0), F(1)), F(1)), ((F(0), F(1), F(-1)), F(-1))]
+    res_exact5 = certify_system(eye3, [(block, F(2))], five_guards, max_layers=5)
+    assert res_exact5["existence"][0] == "certified_positive" and res_exact5["existence_depth"] == 5
+    assert res_exact5["sign"][0] == "certified_positive" and res_exact5["sign_depth"] == 3
+    assert res_exact5["raw_stabilization"][0] == "certified_positive"
+    for tight_cap in (3, 4):
+        res_capped = certify_system(eye3, [(block, F(2))], five_guards, max_layers=tight_cap)
+        assert res_capped["existence"][0] == "undecided"
+        assert res_capped["sign"][0] == "certified_positive"
+        assert res_capped["raw_stabilization"][0] == "undecided"
 
     # Control 8: Non-isometric field outside certified class yields undecided, and is rejected by verifier.
     shear = ((F(1), F(1)), (F(0), F(1)))
