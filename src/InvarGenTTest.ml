@@ -3662,6 +3662,10 @@ let f_seq_guard_assert_leq = fun x -> let g = fun () -> if ? then 1 else 0 in ()
 let f_seq_guard_num_add = fun x -> let g = fun () -> if ? then 1 else 0 in (); let _ = g () + x in ()
 let f_seq_guard_discover_cache_internal_seq = fun u -> let g = fun z -> if ? then 0 else 1 in let h = fun x -> ((); g 0) in let _ = h 0 in let p = h 0 in positive p
 let f_seq_guard_tainted_cache_internal_seq = fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in let h = fun x -> ((); g 0) in let _ = h u in h 0 1
+let f_seq_guard_second_call_pos = fun u -> let g = fun z -> if ? then 0 else 1 in let _ = ((); g 0) in let p = g 0 in positive p
+let f_seq_guard_consumed_first_wrap = fun u -> let g = fun z -> if ? then 0 else 1 in let p = g 0 in let _ = ((); g 0) in Wrap p
+let f_seq_guard_second_call_opaque = fun k -> let g = fun z -> if ? then () else () in let _ = ((); g 0) in let p = g 0 in k p
+let f_seq_guard_second_call_fn = fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in let _ = ((); g 0) in g 0 1
 let f_seq_opaque_cb = fun k -> let g = fun () -> ? in g (); k g
 let f_seq_guard_opaque_cb = fun k -> let g = fun () -> if ? then () else () in g (); k g
 let f_seq_branch_cb = fun b -> let call_br = fun k -> (match b with True -> () | False -> ()); k () in call_br (fun () -> ?)
@@ -3680,7 +3684,7 @@ let f_seq_outer_let_opaque = fun k -> (let p = ((); (fun x y -> y x) ?) in p) k
 let f_seq_outer_let_callee = fun u -> let p = ((); ?) in p 0
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 52 (List.length rs);
+      assert_equal ~printer:string_of_int 56 (List.length rs);
       assert_hole_goal_reqs rs
         [
           "f_unseq_curried_pos", 0, Some "Integer n", ["0 ≤ n"];
@@ -3723,26 +3727,30 @@ let f_seq_outer_let_callee = fun u -> let p = ((); ?) in p 0
           "f_seq_guard_num_add", 33;
           "f_seq_guard_discover_cache_internal_seq", 34;
           "f_seq_guard_tainted_cache_internal_seq", 35;
-          "f_seq_opaque_cb", 36;
-          "f_seq_guard_opaque_cb", 37;
+          "f_seq_guard_second_call_pos", 36;
+          "f_seq_guard_consumed_first_wrap", 37;
+          "f_seq_guard_second_call_opaque", 38;
+          "f_seq_guard_second_call_fn", 39;
+          "f_seq_opaque_cb", 40;
+          "f_seq_guard_opaque_cb", 41;
         ];
       List.iter (fun (label, idx) ->
           assert_hole_unavail label "unresolved branch" (List.nth rs idx))
         [
-          "f_seq_branch_cb", 38;
-          "f_seq_abort_in_pos", 39;
-          "f_seq_abort_standalone", 40;
-          "f_seq_callee_in_pos", 41;
-          "f_seq_callee_standalone", 42;
-          "f_seq_overapp_direct", 43;
-          "f_seq_curried_pos", 44;
-          "f_seq_curried_opaque", 45;
-          "f_unseq_curried_opaque", 46;
-          "f_seq_curried_let_body", 47;
-          "f_seq_curried_let_alias", 48;
-          "f_seq_outer_let_pos", 49;
-          "f_seq_outer_let_opaque", 50;
-          "f_seq_outer_let_callee", 51;
+          "f_seq_branch_cb", 42;
+          "f_seq_abort_in_pos", 43;
+          "f_seq_abort_standalone", 44;
+          "f_seq_callee_in_pos", 45;
+          "f_seq_callee_standalone", 46;
+          "f_seq_overapp_direct", 47;
+          "f_seq_curried_pos", 48;
+          "f_seq_curried_opaque", 49;
+          "f_unseq_curried_opaque", 50;
+          "f_seq_curried_let_body", 51;
+          "f_seq_curried_let_alias", 52;
+          "f_seq_outer_let_pos", 53;
+          "f_seq_outer_let_opaque", 54;
+          "f_seq_outer_let_callee", 55;
         ]);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :

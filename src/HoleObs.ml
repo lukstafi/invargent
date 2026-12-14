@@ -891,16 +891,24 @@ end) = struct
       List.exists (fun h -> !(h.hole_seq_eligible)) recorded in
     let active_arg_frames : (int list * bool * (int * bool, unit) Hashtbl.t) list ref = ref [] in
     let hole_collectors : reached_summary list ref = ref [] in
+    let seq_exempted : (int, hole_observation) Hashtbl.t = Hashtbl.create 8 in
+    let consumed_reach : (int, unit) Hashtbl.t = Hashtbl.create 8 in
+    let consumed_checked : (int * bool, unit) Hashtbl.t = Hashtbl.create 16 in
     let compose_unused outer_unused = function
       | Pos_discarded -> true
       | Pos_tail -> outer_unused
       | Pos_consumed -> false in
-    let frame_refuses_hole h ~result_unused (known, is_seq_scope, _) =
-      not (List.mem h.hole_id known)
-      && not (is_seq_scope && result_unused && !(h.hole_seq_eligible)) in
+    let check_hole_frame h ~result_unused (known, is_seq_scope, _) =
+      if not (List.mem h.hole_id known) then begin
+        if is_seq_scope && result_unused && !(h.hole_seq_eligible) then
+          Hashtbl.replace seq_exempted h.hole_id h
+        else
+          set_hole_unavailable obs_indirect_target_msg h
+      end in
     let check_hole_against_frames ~result_unused h =
-      if List.exists (frame_refuses_hole h ~result_unused) !active_arg_frames then
-        set_hole_unavailable obs_indirect_target_msg h in
+      if not result_unused && !(h.hole_seq_eligible) then
+        Hashtbl.replace consumed_reach h.hole_id ();
+      List.iter (check_hole_frame h ~result_unused) !active_arg_frames in
     let record_reached_hole ~eff_unused ~rel_pos h =
       check_hole_against_frames ~result_unused:eff_unused h;
       match !hole_collectors with
@@ -910,6 +918,21 @@ end) = struct
       (match !hole_collectors with
        | top :: _ -> top.rs_children <- (summary, rel_pos) :: top.rs_children
        | [] -> ());
+      if has_seq_eligible then begin
+        let rec visit_consumed cur_unused s =
+          let key = (s.rs_id, cur_unused) in
+          if not (Hashtbl.mem consumed_checked key) then begin
+            Hashtbl.add consumed_checked key ();
+            List.iter (fun (h, pos) ->
+                if not (compose_unused cur_unused pos) && !(h.hole_seq_eligible) then
+                  Hashtbl.replace consumed_reach h.hole_id ())
+              s.rs_direct;
+            List.iter (fun (child, pos) ->
+                visit_consumed (compose_unused cur_unused pos) child)
+              s.rs_children
+          end in
+        visit_consumed eff_unused summary
+      end;
       if !active_arg_frames <> [] then
         List.iter (fun ((_, _, checked) as frame) ->
             let rec visit cur_unused s =
@@ -917,8 +940,7 @@ end) = struct
               if not (Hashtbl.mem checked key) then begin
                 Hashtbl.add checked key ();
                 List.iter (fun (h, pos) ->
-                    if frame_refuses_hole h ~result_unused:(compose_unused cur_unused pos) frame then
-                      set_hole_unavailable obs_indirect_target_msg h)
+                    check_hole_frame h ~result_unused:(compose_unused cur_unused pos) frame)
                   s.rs_direct;
                 List.iter (fun (child, pos) ->
                     visit (compose_unused cur_unused pos) child)
@@ -1321,6 +1343,10 @@ end) = struct
           List.iter (walk_unapplied_arm ~eff_unused:lam_unused false allowed env 1) shadowed_arms)
         batch
     done;
+    Hashtbl.iter (fun hid h ->
+        if Hashtbl.mem consumed_reach hid then
+          set_hole_unavailable obs_indirect_target_msg h)
+      seq_exempted;
     Option.iter (fun f ->
         f {
           obs_visits = !visits;
