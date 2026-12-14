@@ -568,6 +568,8 @@ def probe_stdin(tag, text):
 with TemporaryDirectory() as tmp:
     work = Path(tmp)
     barrier = threading.Barrier(2)
+    probe_barrier = threading.Barrier(2)
+    probe_done_barrier = threading.Barrier(2)
     step_a1_done = threading.Event()
     step_b1_done = threading.Event()
     step_a2_done = threading.Event()
@@ -582,8 +584,11 @@ with TemporaryDirectory() as tmp:
             exports["a2"] = compile_one(work, "a2")
             step_a2_done.set()
             barrier.wait(timeout=10)
+            # Keep both threads' probe_source scopes open simultaneously.
             with replay_support.probe_source(exports["a1"]):
+                probe_barrier.wait(timeout=10)
                 probe_stdin("tag_a_declared_a1", exports["a1"].read_text(encoding="utf-8"))
+                probe_done_barrier.wait(timeout=10)
             probe_stdin("tag_a_latest", exports["a2"].read_text(encoding="utf-8"))
             with replay_support.probe_source(exports["b1"]):
                 probe_stdin("tag_a_cross_b1", "let () = ()\\n")
@@ -599,7 +604,9 @@ with TemporaryDirectory() as tmp:
             exports["b2"] = compile_one(work, "b2")
             barrier.wait(timeout=10)
             with replay_support.probe_source(exports["b1"]):
+                probe_barrier.wait(timeout=10)
                 probe_stdin("tag_b_declared_b1", exports["b1"].read_text(encoding="utf-8"))
+                probe_done_barrier.wait(timeout=10)
             probe_stdin("tag_b_latest", exports["b2"].read_text(encoding="utf-8"))
             with replay_support.probe_source(exports["a1"]):
                 probe_stdin("tag_b_cross_a1", "let () = ()\\n")

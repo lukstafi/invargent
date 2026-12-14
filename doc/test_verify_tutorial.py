@@ -115,6 +115,41 @@ class VerifyTutorialLineTest(unittest.TestCase):
             str(ctx.exception),
         )
 
+    def test_setup_mismatch_and_missing_setup_report_exact_line_or_missing_entry(self):
+        wrong_second = (
+            "Intro.\n"
+            "\\begin{code}\n"
+            "$ dune build @install\n"
+            "$ export PATH=\"$PWD/wrong:$PATH\"\n"
+            "\\end{code}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="invargent-vt-") as tmp:
+            root = Path(tmp)
+            with self.assertRaises(SystemExit) as ctx:
+                vt.check_transcripts(
+                    vt.extract_code_blocks(wrong_second),
+                    "invargent", root, root, source_name="invargent-manual.tex",
+                )
+        self.assertTrue(
+            str(ctx.exception).startswith("invargent-manual.tex:4: "),
+            str(ctx.exception),
+        )
+
+        missing_second = (
+            "\\begin{code}\n"
+            "$ dune build @install\n"
+            "\\end{code}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="invargent-vt-") as tmp:
+            root = Path(tmp)
+            with self.assertRaises(SystemExit) as ctx:
+                vt.check_transcripts(
+                    vt.extract_code_blocks(missing_second),
+                    "invargent", root, root, source_name="invargent-manual.tex",
+                )
+        self.assertIn("Missing documented setup transcript", str(ctx.exception))
+        self.assertIn("export PATH=", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

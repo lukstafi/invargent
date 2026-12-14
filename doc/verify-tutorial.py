@@ -141,9 +141,17 @@ def check_excerpt(expected, actual):
 
 def check_transcripts(blocks, invargent, examples, scratch, *, source_name="manual"):
     commands = list(decode_transcripts(blocks))
-    if [(cmd, out) for _, cmd, out in commands[:len(SETUP)]] != SETUP:
-        location = f"{source_name}:{commands[0][0]}: " if commands else f"{source_name}: "
-        raise SystemExit(f"{location}Expected the documented Dune build and PATH setup.")
+    for i, expected_setup in enumerate(SETUP):
+        if i >= len(commands):
+            raise SystemExit(
+                f"{source_name}: Missing documented setup transcript: {expected_setup[0]}"
+            )
+        line, cmd, out = commands[i]
+        if (cmd, out) != expected_setup:
+            raise SystemExit(
+                f"{source_name}:{line}: Expected documented setup transcript "
+                f"{expected_setup[0]!r} with empty output, got {cmd!r}."
+            )
     pending = TRANSCRIPT_STATUSES.copy()
     for index, (line, command, expected) in enumerate(commands[len(SETUP):]):
         location = f"{source_name}:{line}"

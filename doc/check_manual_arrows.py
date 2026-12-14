@@ -2,13 +2,15 @@
 
 Boundary:
 - Reads only `pdftotext <pdf> -` output (with whitespace collapsed to single
-  spaces) for the three `Cons` constructor declaration examples in the syntax
-  summary table of `doc/invargent-manual.tex`:
+  spaces), restricted to the toplevel syntax-summary table bounded by the
+  surrounding prose anchors ("Toplevel expressions (corresponding to structure
+  items in OCaml)" through "Toplevel non-recursive let definitions are
+  polymorphic as an exception.").
+- Checks the three `Cons` constructor declaration examples in that table:
   - `datacons Cons : all n a. a * List(a,n) --> List(a,n+1)`
   - `datacons Cons : ∀n,a. a * List(a,n) ⟶ List(a,n+1)`
   - `type List += Cons : all n a. a * List(a,n) --> List(a,n+1)`
-- Leaves all other PDF text, layout, and arrows outside those three examples
-  unchecked.
+- Leaves all other PDF text, layout, and arrows outside that table unchecked.
 - `--negative-control <manual.tex>` copies the manual source to a temporary
   directory, restores `$\\longrightarrow$` in the Unicode `datacons Cons` row
   (requiring exactly one substitution), rebuilds the PDF with LuaLaTeX, and
@@ -22,6 +24,9 @@ import subprocess
 import sys
 import tempfile
 
+
+TABLE_START_ANCHOR = "Toplevel expressions (corresponding to structure items in OCaml)"
+TABLE_END_ANCHOR = "Toplevel non-recursive let definitions are polymorphic as an exception."
 
 EXPECTED_CONSTRUCTOR_PATTERNS = (
     (
@@ -59,11 +64,28 @@ def extract_pdf_text(pdf_path):
     return " ".join(proc.stdout.split())
 
 
+def extract_syntax_table(normalized_text):
+    if normalized_text.count(TABLE_START_ANCHOR) != 1:
+        raise SystemExit(
+            f"Expected 1 occurrence of syntax-table start anchor {TABLE_START_ANCHOR!r}."
+        )
+    if normalized_text.count(TABLE_END_ANCHOR) != 1:
+        raise SystemExit(
+            f"Expected 1 occurrence of syntax-table end anchor {TABLE_END_ANCHOR!r}."
+        )
+    start = normalized_text.index(TABLE_START_ANCHOR) + len(TABLE_START_ANCHOR)
+    end = normalized_text.index(TABLE_END_ANCHOR)
+    if end <= start:
+        raise SystemExit("Syntax-table end anchor precedes start anchor.")
+    return normalized_text[start:end]
+
+
 def missing_arrows(normalized_text):
+    table_text = extract_syntax_table(normalized_text)
     return [
         label
         for label, pattern in EXPECTED_CONSTRUCTOR_PATTERNS
-        if pattern.search(normalized_text) is None
+        if pattern.search(table_text) is None
     ]
 
 
@@ -107,13 +129,14 @@ def run_negative_control(manual_tex):
             check=True,
         )
         text = extract_pdf_text(tmp_dir / "invargent-manual.pdf")
+    table_text = extract_syntax_table(text)
     missing = missing_arrows(text)
     if missing != ["Unicode datacons Cons arrow (⟶)"]:
         raise SystemExit(
             "Negative control did not fail on the Unicode datacons Cons arrow alone: "
             f"missing={missing!r}"
         )
-    if DEGRADED_ARROW_PATTERN.search(text) is None:
+    if DEGRADED_ARROW_PATTERN.search(table_text) is None:
         raise SystemExit(
             "Negative control rejected ⟶, but pdftotext output did not show the degraded −→ arrow."
         )

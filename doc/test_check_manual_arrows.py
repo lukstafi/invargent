@@ -12,11 +12,12 @@ if str(HERE) not in sys.path:
 import check_manual_arrows as cma
 
 
-GOOD_TEXT = (
+TABLE_ROWS = (
     "value constructor datacons Cons : all n a. a * List(a,n) --> List(a,n+1) "
     "datacons Cons : ∀n,a. a * List(a,n) ⟶ List(a,n+1) "
     "type List += Cons : all n a. a * List(a,n) --> List(a,n+1)"
 )
+GOOD_TEXT = f"{cma.TABLE_START_ANCHOR} {TABLE_ROWS} {cma.TABLE_END_ANCHOR}"
 
 
 class CheckManualArrowsTest(unittest.TestCase):
@@ -24,9 +25,15 @@ class CheckManualArrowsTest(unittest.TestCase):
         self.assertEqual(cma.missing_arrows(GOOD_TEXT), [])
         degraded = GOOD_TEXT.replace("⟶", "\u2212\u2192")
         self.assertEqual(cma.missing_arrows(degraded), ["Unicode datacons Cons arrow (⟶)"])
-        self.assertIsNotNone(cma.DEGRADED_ARROW_PATTERN.search(degraded))
+        self.assertIsNotNone(cma.DEGRADED_ARROW_PATTERN.search(cma.extract_syntax_table(degraded)))
         en_dash = GOOD_TEXT.replace("-->", "\u2013>", 1)
         self.assertEqual(cma.missing_arrows(en_dash), ["ASCII datacons Cons arrow (-->)"])
+        # A valid copy outside the syntax-summary table must not mask a broken row inside it.
+        masked = (
+            "Tutorial repeat: datacons Cons : all n a. a * List(a,n) --> List(a,n+1) "
+            + en_dash
+        )
+        self.assertEqual(cma.missing_arrows(masked), ["ASCII datacons Cons arrow (-->)"])
 
     def test_negative_control_fails_closed_on_missing_anchor_or_missing_degradation(self):
         with tempfile.TemporaryDirectory(prefix="invargent-arrow-test-") as tmp:
