@@ -1,6 +1,6 @@
 # Two rigid goals with one fixed first hypothesis
 
-The [third FSCD question](../../../jca/paper/sections/conclusion.tex#L28)
+The [third FSCD question](../../../jca/paper/sections/conclusion.tex#L37)
 asks about two rigid equations. Fix one constant a and one binary
 symbol f. Choose two **finite ground trees** X and Y. The same pair
 must satisfy

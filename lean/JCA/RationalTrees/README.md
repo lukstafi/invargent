@@ -3,7 +3,7 @@
 A rational tree can contain itself as a proper subtree. In the
 [finite-tree proof](../../../jca/paper/sections/two.tex#L153) that
 possibility would let a proof slot occur inside its own protected data.
-The [open question](../../../jca/paper/sections/conclusion.tex#L17)
+The [open question](../../../jca/paper/sections/conclusion.tex#L30)
 asks what happens to two implications.
 
 The construction here uses a different property. A rational tree has

@@ -1,6 +1,6 @@
 # Two implications over rational and arbitrary trees
 
-The [FSCD draft](../../../jca/paper/sections/conclusion.tex#L21) asks
+The [FSCD draft](../../../jca/paper/sections/conclusion.tex#L30) asks
 whether joint constraint abduction with two implications becomes
 decidable when a value can contain itself. **Halting reduces to answer
 existence in both domains.** One constant and one binary constructor
