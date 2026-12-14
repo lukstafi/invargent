@@ -9,7 +9,8 @@ directories so `dyld` loads the linked cache tool. The Python scripts that take
 no executable run without arguments. Before running any Python check, this
 script checks that the modules from `requirements.txt` (`z3`, `sympy`, `mpmath`)
 import under the active interpreter and exits naming any missing module when
-they do not. The drivers that take an InvarGenT
+they do not. Replay subprocesses run with Python assertions enabled regardless
+of the caller's PYTHONOPTIMIZE setting. The drivers that take an InvarGenT
 executable, those that call `replay_support.guard`, run against `--compiler`
 with JCA_COMPILER_REVISION set to `--revision`. A driver whose note describes
 another revision reports each program whose behaviour differs, with its time,
@@ -227,6 +228,7 @@ def main():
     compiler_display = compiler
 
     env = dict(os.environ)
+    env.pop("PYTHONOPTIMIZE", None)
     env.pop("JCA_COMPILER_REVISION", None)
     env.pop("JCA_SAVE_PROGRAMS", None)
     env.pop("JCA_CHECK_TIMEOUT_MS", None)

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 
@@ -80,6 +81,37 @@ def test_numeric_driver_selection(replay_all):
     assert res.returncode == 2, res
     assert "--numeric-driver is not an executable" in res.stderr, res.stderr
     assert res.stdout == "", res.stdout
+
+
+def test_numeric_driver_assertions_under_optimized_launcher():
+    # Stage a replay that uses assertions like Review 44. Stub imports keep
+    # this CLI control runnable in CI without the JCA Python environment.
+    with TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        for source in (REPLAY_ALL, HERE / "replay_support.py"):
+            shutil.copyfile(source, stage / source.name)
+        for module in ("z3", "sympy", "mpmath"):
+            (stage / f"{module}.py").touch()
+        (stage / "thesis-review-44.py").write_text(
+            "import argparse, subprocess\n"
+            "parser = argparse.ArgumentParser()\n"
+            "parser.add_argument('--driver', required=True)\n"
+            "args = parser.parse_args()\n"
+            "out = subprocess.check_output([args.driver], text=True)\n"
+            "assert out.splitlines() == ['sat unsat'], 'unexpected numeric answers'\n",
+            encoding="utf-8",
+        )
+        oracle = stage / "empty-oracle"
+        oracle.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        oracle.chmod(0o755)
+        res = replay_test_support.run_python(
+            [stage / REPLAY_ALL.name, "--numeric-driver", oracle, "--only", r"^thesis-review-44\.py$"],
+            cwd=stage,
+            env=dict(os.environ, PYTHONOPTIMIZE="1"),
+            label="optimized replay-all.py",
+        )
+    assert res.returncode == 1, res
+    assert "AssertionError: unexpected numeric answers" in res.stdout, res.stdout
 
 
 def main():
@@ -209,6 +241,7 @@ def main():
     declared = {pkg for _, pkg in replay_all.REQUIRED_MODULES}
     assert pinned == declared, f"requirements.txt {pinned} != REQUIRED_MODULES {declared}"
     test_numeric_driver_selection(replay_all)
+    test_numeric_driver_assertions_under_optimized_launcher()
 
     # Negative control: a child that leaks an open file exits 0, yet run_replay
     # fails on the ResourceWarning line emitted by the finalizer.
