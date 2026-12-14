@@ -222,7 +222,9 @@ non-exclusive, empty-domain, and false-`max` controls.
 Lean derives the recursive scheme of the staged example, refutes the
 ordinary derivation and follows the circular control to a failed
 assertion. A separate decision procedure characterizes safety of a
-client testing a hidden number for zero.
+client testing a hidden number for zero. The [lower-bound note](InvarGenT/Shared/LowerBounds.md)
+proves the sharp $m$-round trace bound for review 35's chain and the $2^d$
+flat affine-menu bound for review 39's hinged family across all dimensions.
 
 ### Safety of finite runs
 
