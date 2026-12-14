@@ -317,7 +317,6 @@ let rec g : ∀n. (Cargo n → Bool) → Bool = fun h -> need h
 
 (* A literal is a number that no constructor builds. *)
 let invariant_literal = {|
-datatype Integer : int
 datacons NZero : Integer 0
 let rec bad : Integer (-1) → Bool = fun _ -> assert false
 |}
@@ -779,8 +778,16 @@ let pick = efunction
       refutes_annotated invariant_phantom "requirement of need";
     "#37: a function domain gives no invariant" >::
       refutes_annotated invariant_domain "requirement of need";
-    "#37: a declared constructor of Integer gives it no invariant" >::
-      refutes_annotated invariant_literal "assert false is reachable";
+    "#37: a declared constructor of Integer gives it no invariant" >:: (fun () ->
+      refutes_annotated invariant_literal "assert false is reachable" ();
+      (* Even on a malformed AST that includes ITypConstr Integer, derive_invariants
+         must still skip built-in Integer. *)
+      let malformed = [
+        ITypConstr (None, integertype, [Int_sort], dummy_loc);
+        IValConstr (None, CNam "NZero", [], [], [], integertype,
+                    [Alien (Num_term (NumDefs.Cst (0, 1)))], Written, dummy_loc);
+      ] in
+      assert_equal [] (Checker.derive_invariants malformed));
     "#37: a recursive value cannot use its own invariant" >::
       refutes_annotated invariant_knot "requirement of K";
     "#80: a local let rec whose type mentions a witness cannot assume datatype invariants" >:: (fun () ->
@@ -3755,6 +3762,35 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
             Checker.commit_items session [k 2];
             refused (fun () -> Checker.check_candidate session [k 4]);
             refused (fun () -> Checker.commit_items session [k 4])));
+    "#660: checker refutes duplicate and built-in type items and isolates candidates" >:: (fun () ->
+        let ty line =
+          ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc line) in
+        let prim line =
+          IPrimTyp (None, CNam "A", [], "int", TestFixtures.constructor_loc line) in
+        let refused expected_msg expected_line run =
+          match run () with
+          | () -> assert_failure "checker accepted an invalid type declaration"
+          | exception Checker.Rejected {refuted = true; msg; loc} ->
+            assert_equal ~printer:Fun.id ("Checker: [refuted] " ^ expected_msg) msg;
+            assert_equal (TestFixtures.constructor_loc expected_line) loc in
+        refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; ty 4]);
+        refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; prim 4]);
+        refused "Cannot declare type Bool: Bool is a built-in type" 2 (fun () ->
+            Checker.check_program [ITypConstr (None, CNam "Bool", [], TestFixtures.constructor_loc 2)]);
+        refused "Cannot declare type Array: Array is a built-in type" 2 (fun () ->
+            Checker.check_program [IPrimTyp (None, CNam "Array", [Type_sort], "'a array",
+                                             TestFixtures.constructor_loc 2)]);
+        Checker.check_program [
+          ITypConstr (None, CNam "Array", [Type_sort; Int_sort], dummy_loc);
+          IValConstr (None, CNam "K", [], [], [], CNam "A", [], Written, dummy_loc);
+          ITypConstr (None, CNam "A", [], dummy_loc);
+        ];
+        Checker.with_session (fun session ->
+            Checker.check_candidate session [ty 2];
+            Checker.check_candidate session [ty 2];
+            Checker.commit_items session [ty 2];
+            refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_candidate session [ty 4]);
+            refused TestFixtures.duplicate_a 4 (fun () -> Checker.commit_items session [prim 4])));
     "#540: checker refuses programmatic IValConstr named Tuple" >:: (fun () ->
         let lc = dummy_loc in
         let prog = [

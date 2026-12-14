@@ -2426,6 +2426,7 @@ let shadowed_builtin_scalars (prog : program) =
 
 let infer_prog_mockup (prog : program) =
   reset_user_constructors ();
+  let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
   let family_counts = family_constructor_counts prog in
   let assertion_goals = No_assertion_goals in
@@ -2433,8 +2434,12 @@ let infer_prog_mockup (prog : program) =
     match item with
     | _, OrderDecl _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, LatticeDecl _ -> gamma, ([], VarSet.empty, And []) :: acc
-    | _, TypConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
-    | _, PrimTyp _ -> gamma, ([], VarSet.empty, And []) :: acc
+    | _, TypConstr (_, name, _, lc) ->
+      declare_type ~prim:false declared_types name lc ();
+      gamma, ([], VarSet.empty, And []) :: acc
+    | _, PrimTyp (_, name, _, _, lc) ->
+      declare_type ~prim:true declared_types name lc ();
+      gamma, ([], VarSet.empty, And []) :: acc
     | _, ValConstr (_, name, vs, phi, args, c_n, c_args, lc) ->
       declare_constructor declared name lc ();
       Hashtbl.replace sigma name (vs, phi, args, c_n, c_args);
@@ -6570,6 +6575,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   let has_index_sorts = program_has_index_sorts prog in
   let run_with accept on_commit =
     reset_user_constructors ();
+    let declared_types = Hashtbl.create 32 in
     let declared = Hashtbl.create 32 in
     let family_counts = family_constructor_counts prog in
     let shadowed_scalars = shadowed_builtin_scalars prog in
@@ -6798,6 +6804,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           } in
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, TypConstr (docu, n, sorts, lc) ->
+        declare_type ~prim:false declared_types n lc ();
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             bindings = [];
@@ -6806,6 +6813,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           } in
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, PrimTyp (docu, n, sorts, expansion, lc) ->
+        declare_type ~prim:true declared_types n lc ();
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             bindings = [];

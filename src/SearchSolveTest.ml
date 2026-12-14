@@ -1123,8 +1123,7 @@ test f False c"
     (fun () ->
        skip_if !debug "debug";
        test_case "TS non-principal"
-"datatype Char
-datatype List : type
+"datatype List : type
 datacons LCons : ∀a. a * List a ⟶ List a
 datatype Erk : type * type * type
 datacons K : ∀a, b. a * b ⟶ Erk (a, b, Char)
@@ -2227,7 +2226,6 @@ let rec ub = efunction
        skip_if !debug "debug";
        test_case "nested recursion eval with literal numbers only"
 "datatype Term : type
-datatype Integer : int
 datatype Calc : int
 
 external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
@@ -2254,7 +2252,6 @@ let rec eval =
        skip_if !debug "debug";
        test_case "nested recursion eval with plus only"
 "datatype Term : type
-datatype Integer : int
 datatype Calc : int
 
 external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
@@ -2289,7 +2286,6 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion simple universal eval and existential calc"
 "datatype Term : type
-datatype Integer : int
 datatype Calc
 
 external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
@@ -2322,7 +2318,6 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion universal eval and existential calc"
 "datatype Term : type
-datatype Integer : int
 datatype Calc
 
 external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
@@ -2357,7 +2352,6 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion universal eval and existential calc"
 "datatype Term : type
-datatype Integer : int
 datatype Calc
 
 external let mult : ∀i,j. Integer i → Integer j → ∃k. Integer k = \"(*)\"

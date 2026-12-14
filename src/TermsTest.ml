@@ -1456,6 +1456,107 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       TestFixtures.assert_duplicate_program (fun () ->
           check_source_sorts TestFixtures.duplicate_program));
 
+  "#660: parser refuses type redeclarations at the identifier" >::
+    (fun () ->
+      let refuse = TestFixtures.assert_type_refused in
+      refuse ~first:1 ~line:2 "A" "datatype A\ndatatype A\n";
+      refuse ~first:1 ~line:2 ~column:5 "A" "datatype A\ntype A = ..\n";
+      refuse ~first:1 ~first_column:5 ~line:2 "A" "type A = ..\ndatatype A\n";
+      refuse ~first:1 ~first_column:5 ~line:2 ~column:5 "A"
+        "type A = ..\ntype A = .. : int\n";
+      refuse ~first:1 ~line:2 ~column:14 "A"
+        "datatype A\nexternal type A = \"int\"\n";
+      refuse ~first:1 ~first_column:14 ~line:2 "A"
+        "external type A = \"int\"\ndatatype A\n";
+      refuse ~first:1 ~first_column:14 ~line:2 ~column:14 "A"
+        "external type A : type = \"'a list\"\nexternal type A = \"int\"\n";
+      refuse ~first:1 ~line:2 "Array"
+        "datatype Array : type * int\ndatatype Array : type\n";
+      refuse ~first:2 ~line:3 "A"
+        "datacons K : A\ndatatype A\ndatatype A\n");
+  "#660: parser refuses built-in type declarations" >::
+    (fun () ->
+      let refuse = TestFixtures.assert_type_refused in
+      List.iter (fun name ->
+          refuse ~line:1 name ("datatype " ^ name ^ "\n");
+          refuse ~line:1 ~column:5 name ("type " ^ name ^ " = ..\n");
+          refuse ~line:1 ~column:14 name ("external type " ^ name ^ " = \"int\"\n"))
+        ["Tuple"; "Num"; "Integer"; "Int"; "Float"; "Bytes"; "Char"; "Bool"; "String"];
+      refuse ~line:1 ~column:14 "Array" "external type Array = \"int\"\n";
+      refuse ~line:1 ~column:14 "Array" "external type Array : type * int = \"'a array\"\n";
+      reset_state ();
+      ignore (Parser.program Lexer.token (Lexing.from_string "datatype Array : type\n"));
+      ignore (Parser.program Lexer.token (Lexing.from_string "datatype Array : type * int\n"));
+      ignore (Parser.program Lexer.token (Lexing.from_string "datacons K : A\ndatatype A\n"));
+      reset_state ());
+  "#660: signature refuses duplicate and built-in types" >::
+    (fun () ->
+      let refuse = TestFixtures.assert_type_refused ~parse:Parser.signature in
+      refuse ~first:1 ~line:2 "A" "datatype A\ndatatype A\n";
+      refuse ~first:1 ~line:2 ~column:14 "A" "datatype A\nexternal type A\n";
+      refuse ~first:1 ~first_column:14 ~line:2 "A" "external type A : type\ndatatype A\n";
+      refuse ~first:1 ~first_column:14 ~line:2 ~column:14 "A"
+        "external type A\nexternal type A : int\n";
+      refuse ~first:1 ~line:2 "Array"
+        "datatype Array : type * int\ndatatype Array : type\n";
+      refuse ~line:1 "Bool" "datatype Bool\n";
+      refuse ~line:1 ~column:14 "Bool" "external type Bool\n";
+      refuse ~line:1 ~column:14 "Array" "external type Array : type * int\n";
+      reset_state ();
+      ignore (Parser.signature Lexer.token (Lexing.from_string "datatype Array : type * int\n"));
+      ignore (Parser.signature Lexer.token (Lexing.from_string "datacons K : A\ndatatype A\n"));
+      reset_state ());
+  "#660: type names and unary arities are local to a parse, even after a failure" >::
+    (fun () ->
+      let source = "datatype T\ndatacons K : T\n" in
+      List.iter (fun parse ->
+          TestFixtures.assert_type_refused ~parse ~first:1 ~line:3 "T"
+            (source ^ "datatype T\n");
+          let check () =
+            match parse Lexer.token (Lexing.from_string source) with
+            | [TypConstr (_, CNam "T", _, _); ValConstr (_, CNam "K", _, _, _, _, _, _)] -> ()
+            | _ -> assert_failure "a previous parse left pending type declarations" in
+          check ();
+          check ())
+        [Parser.program; Parser.signature];
+      (* A unary type from one parse must not make a binary type of the same
+         name unary in the next parse without an intervening reset_state. *)
+      reset_state ();
+      let unary_src = "datatype Box : type\ndatacons U : Box (Bool, Bool)\n" in
+      let binary_src = "datatype Box : type * type\ndatacons B : Box (Bool, Bool)\n" in
+      ignore (Parser.program Lexer.token (Lexing.from_string unary_src));
+      (match Parser.program Lexer.token (Lexing.from_string binary_src) with
+       | [TypConstr (_, CNam "Box", [Type_sort; Type_sort], _);
+          ValConstr (_, CNam "B", _, _, _, CNam "Box", [_; _], _)] -> ()
+       | _ -> assert_failure "unary type arity leaked across parses");
+      reset_state ());
+  "#660: check_source_sorts refuses duplicate and built-in types" >::
+    (fun () ->
+      TestFixtures.assert_duplicate_type_program (fun () ->
+          check_source_sorts TestFixtures.duplicate_type_program);
+      TestFixtures.assert_duplicate_type_program (fun () ->
+          check_source_sorts [
+            TypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 2);
+            ValConstr (None, CNam "K", [], [],
+                       [TCons (CNam "A", [TCons (booltype, [])])],
+                       CNam "A", [VNam (Type_sort, "a")], dummy_loc);
+            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 4);
+          ]);
+      TestFixtures.assert_duplicate_type_program (fun () ->
+          check_source_sorts [
+            PrimTyp (None, CNam "A", [], "int", TestFixtures.constructor_loc 2);
+            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 4);
+          ]);
+      TestFixtures.assert_builtin_type_program "Bool" (fun () ->
+          check_source_sorts TestFixtures.builtin_bool_program);
+      TestFixtures.assert_builtin_type_program "Array" (fun () ->
+          check_source_sorts TestFixtures.external_array_program);
+      ignore (check_source_sorts [
+          TypConstr (None, CNam "Array", [Type_sort; Int_sort], dummy_loc);
+          ValConstr (None, CNam "K", [], [], [], CNam "A", [], dummy_loc);
+          TypConstr (None, CNam "A", [], dummy_loc);
+        ]));
+
   "#540: constructor arity across Cons and PCons" >::
     (fun () ->
       reset_state ();

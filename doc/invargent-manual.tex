@@ -170,7 +170,6 @@ False -> $\ldots$}, and any such expressions are exported using
 their types:
 \begin{code}
 datatype Ty : type
-datatype Int
 datatype List : type
 datacons Zero : Int
 datacons Nil : ∀a. List a
@@ -772,6 +771,16 @@ Each constructor name may be declared only once per program or signature,
 across all datatypes and both declaration forms (\tmverbatim{datacons} and
 \tmverbatim{type T +=}). The built-ins already declare \tmverbatim{True},
 \tmverbatim{False} and \tmverbatim{Tuple}.
+
+Each type name may be declared at most once per program or signature, across
+\tmverbatim{datatype}, \tmverbatim{type T = ..} and \tmverbatim{external type}.
+The fixed built-in types (\tmverbatim{Tuple}, \tmverbatim{Num},
+\tmverbatim{Integer}, \tmverbatim{Int}, \tmverbatim{Float},
+\tmverbatim{Bytes}, \tmverbatim{Char}, \tmverbatim{Bool} and
+\tmverbatim{String}) cannot be declared. \tmverbatim{Array} may be declared
+once with \tmverbatim{datatype} or \tmverbatim{type Array = ..} to give its
+index sorts, but not with \tmverbatim{external type}. A constructor
+declaration may still precede its \tmverbatim{datatype}.
 
 Like in OCaml, types of arguments in declarations of constructors are
 separated by asterisks. However, the type constructor for tuples is
