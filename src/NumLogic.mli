@@ -281,20 +281,21 @@ val subst_w_formula :
   w_subst -> w_atom list -> w_atom list
 val frac_of_num : Num.num -> int * int
 val num_fits_int : Num.num -> bool
+val num_fits_atom : Num.num -> bool
 val row_fits_int : ('a * Num.num) list * Num.num * 'b -> bool
 val row_vars_fit_sides : ('a * Num.num) list * 'b * 'c -> bool
 val row_fits_sides : ('a * Num.num) list * Num.num * 'b -> bool
 
 (** Test whether a normalized comparison row fits the source coefficient
     bounds with each monomial and constant placed on either side. *)
-val can_expand_w : ('a * Num.num) list * Num.num * 'b -> bool
+val can_expand_w : (mon * Num.num) list * Num.num * 'a -> bool
 val orient_expandable_eq :
-  ('a * Num.num) list * Num.num * 'b ->
-  (('a * Num.num) list * Num.num * 'b) option
+  (mon * Num.num) list * Num.num * 'a ->
+  ((mon * Num.num) list * Num.num * 'a) option
 val expandable_row :
   equ:bool ->
-  ('a * Num.num) list * Num.num * 'b ->
-  (('a * Num.num) list * Num.num * 'b) option
+  (mon * Num.num) list * Num.num * 'a ->
+  ((mon * Num.num) list * Num.num * 'a) option
 
 (** Test whether each arm fits the source coefficient bounds as a standalone
     term after normalization. *)

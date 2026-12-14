@@ -1029,10 +1029,20 @@ let norm_by_all_gcd (vars, cst, _ as w) =
   if Big_int.le_big_int g Big_int.unit_big_int then w
   else mult (!/1 // num_of_big_int g) w
 
+let scale_to_min_int_mag (vars, cst, _ as w) =
+  let max_abs = List.fold_left
+      (fun acc (_, k) -> max_num acc (abs_num k))
+      (abs_num cst) vars in
+  if max_abs =/ !/0 then w
+  else mult (minus_num !/min_int // max_abs) w
+
 (* Pivoting on a variable with coefficient -min_int turns an inequality such as
-   [i <= min_int * j] into [j + (1 / 2^62) * i <= 0], whose denominator exceeds
-   [max_int]. Clear denominators only when the gcd-normalized row fails to fit
-   so existing fractional spellings stay unchanged. *)
+   [i <= min_int * j] into [j + (1 / 2^62) * i <= 0] or [1/2 x <= min_int * y]
+   into [y + x / (2 * 2^62) <= 0], whose denominators exceed [max_int]. Clear
+   denominators when the gcd-normalized row fails to fit; for rows with
+   rational variables, also try rescaling the largest magnitude to [-min_int]
+   so fractional coefficients recover their scale without turning oversized
+   integer-only bounds such as [-k - 2*max_int <= 0] into fractions. *)
 let atom_norm_row w =
   let row = norm_by_gcd w in
   if row_fits_atom row then row
@@ -1040,7 +1050,10 @@ let atom_norm_row w =
     let cleared = norm_by_lcd row in
     let reduced = norm_by_gcd cleared in
     if row_fits_atom reduced then reduced
-    else norm_by_all_gcd cleared
+    else
+      let primitive = norm_by_all_gcd cleared in
+      if row_fits_atom primitive || integer_row row then primitive
+      else scale_to_min_int_mag row
 
 let can_expand_w w = row_fits_atom (atom_norm_row w)
 

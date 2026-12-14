@@ -797,88 +797,102 @@ let tests = "NumLogic" >::: [
           dsj_min);
       "#664: min_int monomial coefficient on RHS survives disjunction elimination" >:: (fun () ->
         let min_s = string_of_int min_int in
-        let brs_mono = [
-          [], numeric_formula ("i ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
-          [], numeric_formula ("i ≤ " ^ min_s ^ " j ∧ i ≤ 0");
-        ] in
+        let check_disjelim label ~target_vs ~preserve brs expected =
+          let _, _, ans, dsj = disjelim q ~target_vs ~preserve ~bvs:preserve
+              ~param_bvs:preserve ~guess:false ~initstep:false brs in
+          assert_equal ~msg:(label ^ ": projected branch count")
+            ~printer:string_of_int (List.length brs) (List.length dsj);
+          assert_bool (label ^ ": expected bound preserved in ans")
+            (implies_cnj (satisfiable_exn ans) expected);
+          List.iter (fun (_, br) ->
+              assert_bool (label ^ ": input branch implies ans")
+                (implies_cnj (satisfiable_exn br) ans))
+            brs;
+          List.iter (fun br ->
+              assert_bool (label ^ ": projected polytope preserves expected bound")
+                (implies_cnj (satisfiable_exn br) expected))
+            dsj in
         let preserve_mono = vars_of_list [i; j] in
-        let _, _, ans_mono, dsj_mono = disjelim q ~target_vs:(VarSet.singleton i)
-            ~preserve:preserve_mono ~bvs:preserve_mono ~param_bvs:preserve_mono
-            ~guess:false ~initstep:false brs_mono in
-        let expected_mono = numeric_formula ("i ≤ " ^ min_s ^ " j") in
-        assert_bool "inequality i <= min_int * j is preserved in ans"
-          (implies_cnj (satisfiable_exn ans_mono) expected_mono);
-        List.iter (fun br ->
-            assert_bool "projected polytope preserves i <= min_int * j"
-              (implies_cnj (satisfiable_exn br) expected_mono))
-          dsj_mono;
+        check_disjelim "i <= min_int * j"
+          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
+          [
+            [], numeric_formula ("i ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
+            [], numeric_formula ("i ≤ " ^ min_s ^ " j ∧ i ≤ 0");
+          ]
+          (numeric_formula ("i ≤ " ^ min_s ^ " j"));
         (* Both variable orderings: pivoting on j yields 1/2^62 on i, while
            pivoting on i leaves -min_int directly on j. *)
-        let brs_mono_rev = [
-          [], numeric_formula ("j ≤ " ^ min_s ^ " i ∧ 0 ≤ j");
-          [], numeric_formula ("j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
-        ] in
-        let _, _, ans_rev, dsj_rev = disjelim q ~target_vs:(VarSet.singleton j)
-            ~preserve:preserve_mono ~bvs:preserve_mono ~param_bvs:preserve_mono
-            ~guess:false ~initstep:false brs_mono_rev in
-        let expected_rev = numeric_formula ("j ≤ " ^ min_s ^ " i") in
-        assert_bool "inequality j <= min_int * i is preserved in ans"
-          (implies_cnj (satisfiable_exn ans_rev) expected_rev);
-        List.iter (fun br ->
-            assert_bool "projected polytope preserves j <= min_int * i"
-              (implies_cnj (satisfiable_exn br) expected_rev))
-          dsj_rev;
-        (* Rational single-variable bound 1 <= min_int * x pivots to
-           x + 1/2^62 <= 0, where norm_by_all_gcd keeps 2^62 * x + 1 <= 0. *)
-        let x = VNam (Num_sort, "x") in
-        let brs_rat = [
-          [], numeric_formula ("1 ≤ " ^ min_s ^ " x ∧ x ≤ -1");
-          [], numeric_formula ("1 ≤ " ^ min_s ^ " x ∧ -1 ≤ x");
-        ] in
-        let preserve_rat = VarSet.singleton x in
-        let _, _, ans_rat, _ = disjelim q ~target_vs:preserve_rat
-            ~preserve:preserve_rat ~bvs:preserve_rat ~param_bvs:preserve_rat
-            ~guess:false ~initstep:false brs_rat in
-        let expected_rat = numeric_formula ("1 ≤ " ^ min_s ^ " x") in
-        assert_bool "rational 1 <= min_int * x is preserved in ans"
-          (implies_cnj (satisfiable_exn ans_rat) expected_rat);
+        check_disjelim "j <= min_int * i"
+          ~target_vs:(VarSet.singleton j) ~preserve:preserve_mono
+          [
+            [], numeric_formula ("j ≤ " ^ min_s ^ " i ∧ 0 ≤ j");
+            [], numeric_formula ("j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
+          ]
+          (numeric_formula ("j ≤ " ^ min_s ^ " i"));
+        (* Rational single-variable bounds 1 <= min_int * x and 1/2 <= min_int * x. *)
+        let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
+        let preserve_x = VarSet.singleton x in
+        check_disjelim "rational 1 <= min_int * x"
+          ~target_vs:preserve_x ~preserve:preserve_x
+          [
+            [], numeric_formula ("1 ≤ " ^ min_s ^ " x ∧ x ≤ -1");
+            [], numeric_formula ("1 ≤ " ^ min_s ^ " x ∧ -1 ≤ x");
+          ]
+          (numeric_formula ("1 ≤ " ^ min_s ^ " x"));
+        check_disjelim "rational 1/2 <= min_int * x"
+          ~target_vs:preserve_x ~preserve:preserve_x
+          [
+            [], numeric_formula ("1/2 ≤ " ^ min_s ^ " x ∧ x ≤ -1");
+            [], numeric_formula ("1/2 ≤ " ^ min_s ^ " x ∧ -1 ≤ x");
+          ]
+          (numeric_formula ("1/2 ≤ " ^ min_s ^ " x"));
+        let preserve_xy = vars_of_list [x; y] in
+        check_disjelim "rational 1/2 x <= min_int"
+          ~target_vs:preserve_x ~preserve:preserve_xy
+          [
+            [], numeric_formula ("1/2 x ≤ " ^ min_s ^ " ∧ 0 ≤ y");
+            [], numeric_formula ("1/2 x ≤ " ^ min_s ^ " ∧ y ≤ 0");
+          ]
+          (numeric_formula ("1/2 x ≤ " ^ min_s));
+        (* Fractional monomial bounds in both pivot orientations: pivoting on y
+           yields y + x/(2M) <= 0, while pivoting on x yields x + 2M y <= 0. *)
+        check_disjelim "rational 1/2 x <= min_int * y"
+          ~target_vs:preserve_xy ~preserve:preserve_xy
+          [
+            [], numeric_formula ("1/2 x ≤ " ^ min_s ^ " y ∧ 0 ≤ x");
+            [], numeric_formula ("1/2 x ≤ " ^ min_s ^ " y ∧ x ≤ 0");
+          ]
+          (numeric_formula ("1/2 x ≤ " ^ min_s ^ " y"));
+        check_disjelim "rational 1/2 y <= min_int * x"
+          ~target_vs:preserve_xy ~preserve:preserve_xy
+          [
+            [], numeric_formula ("1/2 y ≤ " ^ min_s ^ " x ∧ 0 ≤ y");
+            [], numeric_formula ("1/2 y ≤ " ^ min_s ^ " x ∧ y ≤ 0");
+          ]
+          (numeric_formula ("1/2 y ≤ " ^ min_s ^ " x"));
         (* Both min_int (left) and -min_int (right) monomials plus a min_int
            RHS constant in the same inequality. *)
-        let brs_both = [
-          [], numeric_formula
-            ("i + " ^ min_s ^ " k ≤ " ^ min_s ^ " j + " ^ min_s ^ " ∧ 0 ≤ i");
-          [], numeric_formula
-            ("i + " ^ min_s ^ " k ≤ " ^ min_s ^ " j + " ^ min_s ^ " ∧ i ≤ 0");
-        ] in
         let preserve_both = vars_of_list [i; j; k] in
-        let _, _, ans_both, dsj_both = disjelim q ~target_vs:(VarSet.singleton i)
-            ~preserve:preserve_both ~bvs:preserve_both ~param_bvs:preserve_both
-            ~guess:false ~initstep:false brs_both in
-        let expected_both =
-          numeric_formula ("i + " ^ min_s ^ " k ≤ " ^ min_s ^ " j + " ^ min_s) in
-        assert_bool "mixed-side min_int inequality is preserved in ans"
-          (implies_cnj (satisfiable_exn ans_both) expected_both);
-        List.iter (fun br ->
-            assert_bool "projected polytope preserves mixed-side min_int inequality"
-              (implies_cnj (satisfiable_exn br) expected_both))
-          dsj_both;
+        check_disjelim "mixed-side min_int inequality"
+          ~target_vs:(VarSet.singleton i) ~preserve:preserve_both
+          [
+            [], numeric_formula
+              ("i + " ^ min_s ^ " k ≤ " ^ min_s ^ " j + " ^ min_s ^ " ∧ 0 ≤ i");
+            [], numeric_formula
+              ("i + " ^ min_s ^ " k ≤ " ^ min_s ^ " j + " ^ min_s ^ " ∧ i ≤ 0");
+          ]
+          (numeric_formula ("i + " ^ min_s ^ " k ≤ " ^ min_s ^ " j + " ^ min_s));
         (* Common equation with both min_int and -min_int monomials cannot fit
            every monomial on the left in either orientation, yet fits across
            the two sides, including through separate_subst. *)
-        let brs_eq = [
-          [], numeric_formula ("i + " ^ min_s ^ " k = " ^ min_s ^ " j ∧ 0 ≤ i");
-          [], numeric_formula ("i + " ^ min_s ^ " k = " ^ min_s ^ " j ∧ i ≤ 0");
-        ] in
-        let _, _, ans_eq, dsj_eq = disjelim q ~target_vs:(VarSet.singleton i)
-            ~preserve:preserve_both ~bvs:preserve_both ~param_bvs:preserve_both
-            ~guess:false ~initstep:false brs_eq in
         let expected_eq = numeric_formula ("i + " ^ min_s ^ " k = " ^ min_s ^ " j") in
-        assert_bool "mixed-side min_int common equation is preserved in ans"
-          (implies_cnj (satisfiable_exn ans_eq) expected_eq);
-        List.iter (fun br ->
-            assert_bool "projected polytope preserves mixed-side min_int equation"
-              (implies_cnj (satisfiable_exn br) expected_eq))
-          dsj_eq;
+        check_disjelim "mixed-side min_int common equation"
+          ~target_vs:(VarSet.singleton i) ~preserve:preserve_both
+          [
+            [], numeric_formula ("i + " ^ min_s ^ " k = " ^ min_s ^ " j ∧ 0 ≤ i");
+            [], numeric_formula ("i + " ^ min_s ^ " k = " ^ min_s ^ " j ∧ i ≤ 0");
+          ]
+          expected_eq;
         let sb_eq, _, rem_eq =
           separate_subst q ~bvs:preserve_both ~keep:VarSet.empty ~apply:true expected_eq in
         assert_bool "separate_subst keeps mixed-side min_int equation out of sb"
@@ -886,19 +900,50 @@ let tests = "NumLogic" >::: [
         assert_bool "separate_subst preserves mixed-side min_int equation"
           (implies_cnj (satisfiable_exn rem_eq) expected_eq &&
            implies_cnj (satisfiable_exn expected_eq) rem_eq);
-        (* Coefficients past -min_int stay rejected, and extremum arms still
-           require single-term fit because expand_w writes one side. *)
+        (* Residual fractional equality 1/2 = min_int * x solves to x = -1/(2M),
+           retaining the oversized binding in separate_subst without overflowing. *)
+        let frac_eq = numeric_formula ("1/2 = " ^ min_s ^ " x") in
+        List.iter (fun apply ->
+            let sb_frac, _, rem_frac =
+              separate_subst q ~bvs:preserve_x ~keep:VarSet.empty ~apply frac_eq in
+            assert_bool "separate_subst keeps 1/2 = min_int * x out of sb"
+              (VarMap.is_empty sb_frac);
+            assert_bool "separate_subst preserves 1/2 = min_int * x"
+              (implies_cnj (satisfiable_exn rem_frac) frac_eq &&
+               implies_cnj (satisfiable_exn frac_eq) rem_frac))
+          [false; true];
+        (* Coefficients past -min_int stay rejected in both orientations, and
+           extremum arms still require single-term fit because expand_w writes
+           one side. *)
         let neg_min_int = Num.minus_num !/min_int in
         let past_min_int = Num.(neg_min_int +/ !/1) in
         let row_rhs_min = [Coord.of_var i, !/1; Coord.of_var j, neg_min_int], !/0, dummy_loc in
         let row_too_big = [Coord.of_var i, !/1; Coord.of_var j, past_min_int], !/0, dummy_loc in
+        let row_too_big_piv =
+          [Coord.of_var j, !/1; Coord.of_var i, Num.(!/1 // past_min_int)], !/0, dummy_loc in
+        let row_rat_too_big =
+          [Coord.of_var x, !/1; Coord.of_var y, past_min_int], !/0, dummy_loc in
+        let row_rat_too_big_piv =
+          [Coord.of_var y, !/1; Coord.of_var x, Num.(!/1 // past_min_int)], !/0, dummy_loc in
         let row_unit = [Coord.of_var i, !/1], !/0, dummy_loc in
         assert_bool "can_expand_w accepts i - min_int * j"
           (can_expand_w row_rhs_min);
         assert_bool "can_expand_w rejects magnitude past -min_int"
           (not (can_expand_w row_too_big));
+        assert_bool "can_expand_w rejects pivoted magnitude past -min_int"
+          (not (can_expand_w row_too_big_piv));
+        assert_bool "can_expand_w rejects rational magnitude past -min_int"
+          (not (can_expand_w row_rat_too_big));
+        assert_bool "can_expand_w rejects rational pivoted magnitude past -min_int"
+          (not (can_expand_w row_rat_too_big_piv));
         assert_bool "orient_expandable_eq rejects magnitude past -min_int"
           (orient_expandable_eq row_too_big = None);
+        assert_bool "orient_expandable_eq rejects pivoted magnitude past -min_int"
+          (orient_expandable_eq row_too_big_piv = None);
+        assert_bool "orient_expandable_eq rejects rational magnitude past -min_int"
+          (orient_expandable_eq row_rat_too_big = None);
+        assert_bool "orient_expandable_eq rejects rational pivoted magnitude past -min_int"
+          (orient_expandable_eq row_rat_too_big_piv = None);
         assert_bool "can_expand_pair still rejects -min_int arm"
           (not (can_expand_pair (row_rhs_min, row_unit))));
       "exact transitive closure replaces looser oversized path with tighter one" >:: (fun () ->
