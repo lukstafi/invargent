@@ -12,7 +12,7 @@ The `jca` directory holds the research notes on joint constraint abduction that 
 
 The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/build_agent_collab_html.sh`. Both need `pandoc` and a checkout of [lukstafi.github.io](https://github.com/lukstafi/lukstafi.github.io) for the page template, found beside this repository or through `SITE_DIR`.
 
-`jca/paper` holds a draft paper on the decidability results, written for FSCD 2027. `latexmk -pdf jca-finite-trees.tex` in that directory builds it. It uses the LIPIcs class when that is installed and a stand-in layout otherwise. Open items print in red.
+`jca/paper` holds a draft paper on the decidability results, written for FSCD 2027. From that directory, run `latexmk -pdf jca-finite-trees.tex` for the draft and `latexmk -pdf designated-proofs.tex` for the standalone proof section. Both use the LIPIcs class when installed and a stand-in layout otherwise. Open items print in red. Download the draft PDF from the `jca-finite-trees` artifact of a successful [Paper check run](https://github.com/lukstafi/invargent/actions/workflows/paper.yml) for your revision. The artifact uses the stand-in layout. Build with the LIPIcs class installed to check the submission layout.
 
 The checks in `jca/agent-collab` rerun with `replay-all.py` in that directory. The Python checks need Python 3 with the packages in its `requirements.txt` (z3-solver and sympy), and OCaml's `ocaml` to run the generated programs. Before starting any Python check, `replay-all.py` verifies that those packages import and exits naming any missing module when they do not. The drivers that take an InvarGenT executable run against `--compiler`:
 
@@ -57,7 +57,7 @@ dune build @doc-private # build the API documentation and module index into _bui
 dune clean              # remove the build directory
 ```
 
-Edit the [manual](doc/invargent-manual.tex) in LaTeX. `dune build @pdf` runs LuaLaTeX through `latexmk` so readers can copy the Unicode symbols in code examples. The advisory `Paper check` workflow uploads `invargent-manual.pdf` as the `invargent-manual` artifact. The [design document](doc/invargent.pdf) describes the 2015 solver with amendments from December 2026 on orders, lattices, written type schemes and the iteration schedule. `@pdf` checks [its source](doc/invargent.tex) with pdfLaTeX in a sandbox and leaves the archived PDF in place.
+Edit the [manual](doc/invargent-manual.tex) in LaTeX. `dune build @pdf` runs LuaLaTeX through `latexmk` so readers can copy the Unicode symbols in code examples. On Debian or Ubuntu, install `texlive-luatex` even if `lualatex` is already on your PATH. It supplies `luaotfload-tool`. The `lmodern` package and its font dependency supply the Latin Modern setup. If you cannot install these packages, download the `invargent-manual` artifact from a successful [Paper check run](https://github.com/lukstafi/invargent/actions/workflows/paper.yml) for your revision. The [design document](doc/invargent.pdf) describes the 2015 solver with amendments from December 2026 on orders, lattices, written type schemes and the iteration schedule. `@pdf` checks [its source](doc/invargent.tex) with pdfLaTeX in a sandbox and leaves the archived PDF in place.
 
 The opt-in `@manual-check` uses Python 3, OCaml, Z3 and a `timeout` command with `-k` support on your path.
 
@@ -71,12 +71,12 @@ tlmgr install latexmk acmart booktabs caption cmap comment environ everyshi \
   accsupp collection-luatex fontspec geometry lm lm-math stmaryrd
 ```
 
-On Debian or Ubuntu, these packages hold the same set (the advisory `Paper check` workflow in `.github/workflows/paper.yml` installs this list and runs `@pdf` and `@paper-check`):
+On Debian or Ubuntu, the advisory `Paper check` workflow installs this list to build the manual, check the ICFP draft and build both FSCD PDFs. The FSCD proof wrapper always uses `plainurl.bst`, supplied by `texlive-bibtex-extra` (TeX Live's `urlbst` package). The main FSCD draft uses `plainurl.bst` with LIPIcs and `plain.bst` in the stand-in layout.
 
 ```
 sudo apt-get install latexmk texlive-latex-base texlive-latex-recommended \
   texlive-latex-extra texlive-fonts-extra texlive-science texlive-pictures \
-  texlive-plain-generic texlive-publishers texlive-luatex lmodern
+  texlive-plain-generic texlive-publishers texlive-luatex lmodern texlive-bibtex-extra
 ```
 
 pdfLaTeX stops at the first file it cannot find. When the build fails, `doc/icfp27/build-paper.sh` names every required paper package whose file `kpsewhich` cannot find, so one install covers them all. Without `libertine`, `inconsolata` or `newtx`, `acmart` would fall back to Computer Modern with only a warning. The script fails the build on that warning too. The build reads `fontname` and `mmap` when they are present, but does not need them. It never needs `mweights`, which the LaTeX kernel has replaced since its 2020-02-02 release. The script checks for none of the three. The list comes from the files that pdfLaTeX's `-recorder` log names in a full TeX Live 2025 build, each mapped to its package. A build that had only `scheme-basic` and this list produced the same 33 pages in the same fonts. A new `\usepackage` in the draft adds its package here and to the script's list.
