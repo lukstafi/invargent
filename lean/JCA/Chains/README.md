@@ -2,7 +2,7 @@
 
 Run `lake build JCA.Chains` from the `lean` directory.
 [System.reduction](Reduction.lean#L65) composes the
-[two-chain construction](../../../jca/paper/sections/appendix.tex#L1)
+[two-chain construction](../../../jca/paper/sections/appendix.tex) (`app:chains`)
 with the [binary reduction](../BinarySignature.lean). It proves
 
 ```lean

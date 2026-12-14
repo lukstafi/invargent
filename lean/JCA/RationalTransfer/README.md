@@ -1,7 +1,7 @@
 # Finite observations inside rational trees
 
 [Collapse.lean](Collapse.lean) gives a control for the original
-[binary reduction](../../../jca/paper/sections/appendix.tex#L46).
+[binary reduction](../../../jca/paper/sections/appendix.tex) (`app:binary`).
 Interpret the same four equations over rational trees. **Every source
 instance now has an answer.** Take the conjunction of the two conclusions.
 Both rows can set each proof coordinate Y to Z and make Z the infinite

@@ -1,6 +1,6 @@
 # Finite binary instances
 
-The [binary reduction](../../../jca/paper/sections/appendix.tex#L46) has
+The [binary reduction](../../../jca/paper/sections/appendix.tex) (`app:binary`) has
 two rows. Each row has one premise equation and one conclusion equation.
 Run `lake build JCA.Instance` from the `lean` directory.
 

@@ -86,7 +86,7 @@ lists to a fixed final configuration. It gives a directed rewrite table
 and fixed equation templates for every machine in [Turing](Turing.lean).
 
 [TapeMachine.veanes](Veanes.lean) proves the pinned system assertion of
-[`thm:veanes`](../../../jca/paper/sections/two.tex#L29) for acceptance by halting.
+[`thm:veanes`](../../../jca/paper/sections/two.tex) for acceptance by halting.
 The state and alphabet types have finite covers and decidable equality.
 There are five rigid equations with ground hypotheses over one binary
 constructor and finitely many constants. The three variables have type
@@ -237,4 +237,4 @@ The local sources are [Round 17](../../../jca/agent-collab/round-17-three-branch
 [Round 35](../../../jca/agent-collab/round-35-required-example.md),
 [Round 36](../../../jca/agent-collab/round-36-linear-examples.md),
 [the two-implication section](../../../jca/paper/sections/two.tex)
-and [the interpolation appendix](../../../jca/paper/sections/appendix.tex#L458).
+and [the interpolation appendix](../../../jca/paper/sections/appendix.tex) (`app:interpolation`).

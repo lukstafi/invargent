@@ -1,7 +1,7 @@
 # One implication over a monadic signature
 
 [Instance.Three.reduction](Triples.lean) verifies the reduction in
-[FSCD, Proposition on 3-Partition](../../../jca/paper/sections/one.tex#L123).
+[FSCD, Proposition on 3-Partition](../../../jca/paper/sections/one.tex) (`prop:partition`).
 Run `lake build JCA.Partition` from `lean/`. All results are in
 `JCA.Partition`.
 

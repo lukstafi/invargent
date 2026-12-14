@@ -86,7 +86,7 @@ node before descending under a constructor.
 
 [FastCases](FastCases.lean) and [Two](Two.lean) prove that this single
 choice suffices for the two tractable cases of
-[the three-block proposition](../../../jca/paper/sections/one.tex#L198).
+[the three-block proposition](../../../jca/paper/sections/one.tex) (`prop:three-block`).
 
 * For ∃*∀*∃*, every later output can use every rigid input. Initial data
   must be ground.

@@ -1,6 +1,6 @@
 # Two implications over rational and arbitrary trees
 
-The [FSCD draft](../../../jca/paper/sections/conclusion.tex#L30) asks
+The [FSCD draft](../../../jca/paper/sections/conclusion.tex) (`sec:conclusion`, “Rational trees”) asks
 whether joint constraint abduction with two implications becomes
 decidable when a value can contain itself. **Halting reduces to answer
 existence in both domains.** One constant and one binary constructor
@@ -15,7 +15,7 @@ Halting.rational    (question M qs as w).Yes          ↔ M.Halts w
 Halting.infinite    (question M qs as w).Unrestricted ↔ M.Halts w
 ```
 
-The question uses [plain JCA](../../../jca/paper/sections/prelim.tex#L37)
+The question uses [plain JCA](../../../jca/paper/sections/prelim.tex) (`def:jca`)
 without a quantifier prefix. An answer is a single finite conjunction
 of equations that may use private variables. For each row `D ⇒ C`,
 some assignment must satisfy the answer and `D`. Every such assignment
@@ -44,7 +44,7 @@ model, so the same answer still works over rational trees. The
 matters. The premise `x = s(x)` entails `x = a` vacuously over finite
 trees and has a rational counterexample.
 
-The [slot lemma](../../../jca/paper/sections/two.tex#L187) excludes a
+The [slot lemma](../../../jca/paper/sections/two.tex) (`lem:slots`) excludes a
 parameter from protected data because its presence would make a finite
 tree a proper subtree of itself. [Collapse](../RationalTransfer/Collapse.lean)
 shows exactly what goes wrong. In every output of the original binary
