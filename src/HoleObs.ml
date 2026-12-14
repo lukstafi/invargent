@@ -887,6 +887,8 @@ end) = struct
     let visited_arms = Hashtbl.create 32 in
     let deferred_lams = ref [] in
     let d_steps = ref 0 in
+    let has_seq_eligible =
+      List.exists (fun h -> !(h.hole_seq_eligible)) recorded in
     let active_arg_frames : (int list * bool * (int * bool, unit) Hashtbl.t) list ref = ref [] in
     let hole_collectors : reached_summary list ref = ref [] in
     let compose_unused outer_unused = function
@@ -943,7 +945,9 @@ end) = struct
               | _ :: rest -> last_hi rest
               | [] -> 0 in
             (lo, last_hi eff_ivs) in
-        let key = (oe.oe_id, eff_ivs, List.map (fun (x, id, _) -> (x, id)) entries) in
+        let key =
+          (oe.oe_id, eff_ivs, List.map (fun (x, id, _) -> (x, id)) entries,
+           has_seq_eligible && eff_unused) in
         match Hashtbl.find_opt tainted_walk_cache key with
         | Some (res, br, summary_opt) ->
           Option.iter (record_reached_summary ~eff_unused ~rel_pos) summary_opt;
@@ -1222,7 +1226,7 @@ end) = struct
         let v2 = if immediate_choice then v2 else mark_caller_dep v2 in
         let any_holes = v1_has_h || obs_val_has_holes v2 in
         let eff_allowed = if any_holes then allowed else (1, 0) in
-        let key = (v1_id, obs_val_id v2, eff_allowed) in
+        let key = (v1_id, obs_val_id v2, eff_allowed, has_seq_eligible && eff_unused) in
         match Hashtbl.find_opt discover_cache key with
         | Some (res, br, summary_opt) ->
           Option.iter (record_reached_summary ~eff_unused ~rel_pos) summary_opt;
