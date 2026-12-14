@@ -3695,9 +3695,10 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         (* 4. Smt poly_of_term path: non-closed validity obligation (universally
               quantified premise with assert false) passes gen_item, one_point, and
               nonlinearity check, then hits Smt.atom -> Smt.compared -> NumDefs.poly_of_term
-              on the general validity path of query before Smt.push. *)
+              via exact scaling (forced by the fractional bound 1/2) on the general
+              validity path of query before Smt.push. *)
         let smt_items = annotated (Printf.sprintf
-            "\nlet rec large_smt : ∀%s[0 ≤ %s]. () → () = fun () -> assert false"
+            "\nlet rec large_smt : ∀%s[(1/2) ≤ %s]. () → () = fun () -> assert false"
             int_vars int_prod) in
         assert_undecided "Smt.compared (check_program)" "large_smt" 2
           (fun () -> Checker.check_program smt_items);
@@ -3736,6 +3737,122 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
             "\nlet rec ok_64 : ∀%s[0 ≤ %s]. () → () = fun () -> ()"
             ok_int_vars ok_int_prod) in
         Checker.check_program ok_64);
+    "#663: factored integer products in Smt.compared and Smt.integer_term" >:: (fun () ->
+        let make_prod n =
+          let ns = List.init n (Printf.sprintf "n%d")
+          and ms = List.init n (Printf.sprintf "m%d") in
+          String.concat ", " (ns @ ms),
+          Printf.sprintf "(%s) * (%s)" (String.concat " + " ns) (String.concat " + " ms) in
+        let int_vars, int_prod = make_prod 65 in
+        let n_vars = List.init 65 (fun i -> VNam (Int_sort, Printf.sprintf "n%d" i))
+        and m_vars = List.init 65 (fun i -> VNam (Int_sort, Printf.sprintf "m%d" i)) in
+        let prod65 =
+          NumDefs.Mul [
+            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) n_vars);
+            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) m_vars);
+          ] in
+        (* 1. Smt.compared prints 65x65 integer products factored and checks
+              both rigid and flexible preconditions, and refutes reachable assert false. *)
+        let smt_leq = Smt.num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), prod65, dummy_loc)) in
+        assert_bool ("expected factored SMT product, got length " ^ string_of_int (String.length smt_leq))
+          (contains smt_leq "(* (+ " && String.length smt_leq < 2000);
+        let ok_65_src = Printf.sprintf
+            "let rec ok_65 : ∀%s[0 ≤ %s]. () → () = fun () -> ()\n"
+            int_vars int_prod in
+        Checker.check_program (annotated ok_65_src);
+        assert_equal None (verdict ok_65_src);
+        let ok_65_flex_src = Printf.sprintf
+            "let rec ok_65_flex : ∀%s[0 ≤ %s ∧ _]. () → () = fun () -> ()\n"
+            int_vars int_prod in
+        assert_equal None (verdict ok_65_flex_src);
+        let bad_65_src = Printf.sprintf
+            "let rec bad_65 : ∀%s[0 ≤ %s]. () → () = fun () -> assert false\n"
+            int_vars int_prod in
+        refutes bad_65_src ["the branch ending in assert false is reachable"] ();
+        (* 2. Smt.integer_term prints 65x65 integer products factored in Int_sort
+              datatype fields and still rejects genuinely non-integer products. *)
+        let box_c = CNam "Box" in
+        let box_smt = Smt.with_types [box_c, [Int_sort]] (fun () ->
+            Smt.typ (TCons (box_c, [Alien (Num_term prod65)]))) in
+        assert_bool ("expected factored SMT integer field, got length " ^ string_of_int (String.length box_smt))
+          (contains box_smt "(* (+ " && String.length box_smt < 2000);
+        let cast_65_src = Printf.sprintf {|
+datatype Box : int
+datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+let rec cast : ∀a, %s. Eq (a, Box (%s)) → a → Box (%s) = function Refl -> fun x -> x
+|} int_vars int_prod int_prod in
+        Checker.check_program (annotated cast_65_src);
+        assert_equal None (verdict cast_65_src);
+        let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m")
+        and k = VNam (Int_sort, "k") and x = VNam (Num_sort, "x") in
+        let half_even = NumDefs.Mul [NumDefs.Cst (1, 2);
+                                     NumDefs.Add [NumDefs.Lin (2, 1, n); NumDefs.Lin (2, 1, m)]] in
+        let half_even_smt = Smt.with_types [box_c, [Int_sort]] (fun () ->
+            Smt.typ (TCons (box_c, [Alien (Num_term half_even)]))) in
+        assert_bool ("expected simplified integral product, got: " ^ half_even_smt)
+          (contains half_even_smt "(+ |i_m| |i_n|)" || contains half_even_smt "(+ |i_n| |i_m|)");
+        let assert_non_int label t =
+          match Smt.with_types [box_c, [Int_sort]] (fun () ->
+              Smt.typ (TCons (box_c, [Alien (Num_term t)]))) with
+          | s -> assert_failure (label ^ ": expected non-integer rejection, got " ^ s)
+          | exception Defs.Report_toplevel (msg, _) ->
+            assert_bool (label ^ ": unexpected message: " ^ msg)
+              (contains msg "non-integer term") in
+        assert_non_int "half of integer" (NumDefs.Mul [NumDefs.Cst (1, 2); NumDefs.Lin (1, 1, n)]);
+        assert_non_int "rational variable product"
+          (NumDefs.Mul [NumDefs.Lin (1, 1, x); NumDefs.Lin (1, 1, n)]);
+        (* 3. Fractional-coefficient controls preserve exact scaling across every
+              operand of a comparison, including when only one side is fractional. *)
+        let frac_prod = NumDefs.Mul [NumDefs.Lin (1, 2, n); NumDefs.Lin (1, 3, m)] in
+        let smt_frac_eq = Smt.num_atom (NumDefs.Eq (frac_prod, NumDefs.Lin (1, 1, k), dummy_loc)) in
+        assert_bool ("expected multiplier 6 on both sides, got: " ^ smt_frac_eq)
+          (contains smt_frac_eq "(* 6 |i_k|)" && not (contains smt_frac_eq "36"));
+        let int_prod_small = NumDefs.Mul [NumDefs.Lin (1, 1, n); NumDefs.Lin (1, 1, m)] in
+        let smt_half_leq = Smt.num_atom
+            (NumDefs.Leq (NumDefs.Cst (1, 2), int_prod_small, dummy_loc)) in
+        assert_equal ~printer:Fun.id "(<= 1 (* 2 |i_m| |i_n|))" smt_half_leq;
+        let saved_int_mode = !Smt.int_mode in
+        Fun.protect ~finally:(fun () -> Smt.int_mode := saved_int_mode) (fun () ->
+            Smt.int_mode := true;
+            let smt_leq_int = Smt.num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), prod65, dummy_loc)) in
+            assert_bool "expected factored SMT product in int_mode"
+              (contains smt_leq_int "(* (+ " && String.length smt_leq_int < 2000);
+            let smt_frac_int = Smt.num_atom (NumDefs.Eq (frac_prod, NumDefs.Lin (1, 1, k), dummy_loc)) in
+            assert_bool "expected exact scaling in int_mode"
+              (contains smt_frac_int "(* 6 |i_k|)" && not (contains smt_frac_int "36")));
+        let smt_opti = Smt.num_atom (NumDefs.Opti (prod65, NumDefs.Cst (0, 1), dummy_loc)) in
+        assert_bool "expected factored Opti product"
+          (contains smt_opti "(* (+ " && String.length smt_opti < 4000);
+        (* 4. NumDefs.integer_summands and Smt.integral agree without expanding
+              oversized integral products while keeping exact checks for fractions. *)
+        assert_bool "prod65 satisfies integer_summands" (NumDefs.integer_summands prod65);
+        assert_bool "prod65 is Smt.integral" (Smt.integral prod65);
+        assert_bool "half_even is not integer_summands" (not (NumDefs.integer_summands half_even));
+        assert_bool "half_even is Smt.integral" (Smt.integral half_even);
+        assert_bool "half of n is not Smt.integral"
+          (not (Smt.integral (NumDefs.Mul [NumDefs.Cst (1, 2); NumDefs.Lin (1, 1, n)])));
+        assert_bool "non-unit denominator 4/2 fails integer_summands"
+          (not (NumDefs.integer_summands (NumDefs.Cst (4, 2))));
+        assert_bool "negative denominator 1/-1 fails integer_summands"
+          (not (NumDefs.integer_summands (NumDefs.Cst (1, -1))));
+        assert_bool "Num_sort zero coefficient fails integer_summands"
+          (not (NumDefs.integer_summands (NumDefs.Lin (0, 1, x))));
+        (* 5. Structural printer handles min_int, zero coefficients, and empty Add/Mul
+              without overflow or malformed SMT-LIB. *)
+        let edge_term = NumDefs.Mul [
+            NumDefs.Add [NumDefs.Cst (min_int, 1); NumDefs.Lin (min_int, 1, n);
+                         NumDefs.Lin (0, 1, m); NumDefs.Add []];
+            NumDefs.Mul [];
+          ] in
+        let edge_smt = Smt.num_atom (NumDefs.Eq (edge_term, NumDefs.Cst (0, 1), dummy_loc)) in
+        let solver = Smt.start !Checker.solver_command
+            ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
+        Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+            Smt.declare_const solver n;
+            Smt.declare_const solver m;
+            Smt.assert_ solver edge_smt;
+            assert_equal Smt.Sat (Smt.check solver)));
     "#592: checker refutes duplicate IValConstr items and isolates candidates" >:: (fun () ->
         let ty = ITypConstr (None, CNam "T", [], dummy_loc) in
         let k line =

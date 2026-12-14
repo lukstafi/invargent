@@ -1778,11 +1778,12 @@ let at_zero = f 0
             "\nlet rec large_int : ∀%s. Integer (%s) → Integer (%s) = fun v -> v"
             int_vars int_prod int_prod) in
         (* 2. Post-reject_nonlinear_rational path: each written atom has <= 66
-              monomials, so reject_nonlinear_rational passes, and Checker.one_point
-              substitutes n and m into 0 <= n * m during Horn.clauses before SMT
-              translation expands the 65x65 product. *)
+              monomials and simplifies to an integer polynomial, so
+              reject_nonlinear_rational passes; Checker.one_point then
+              substitutes n and m into 0 <= (1/2) * (n * m + n * m) during
+              Horn.clauses before SMT exact scaling expands the 65x65 product. *)
         let late_annot = CheckerTest.annotated (Printf.sprintf
-            "\nlet rec late_expand : ∀n, m, %s[n = %s ∧ m = %s ∧ 0 ≤ n * m]. Integer n → Integer m → () = fun _ _ -> assert false"
+            "\nlet rec late_expand : ∀n, m, %s[n = %s ∧ m = %s ∧ 0 ≤ (1/2) * (n * m + n * m)]. Integer n → Integer m → () = fun _ _ -> assert false"
             int_vars (String.concat " + " ns) (String.concat " + " ms)) in
         (* 3. Invariant-derivation path: two disjoint 46x46 (= 2,116-monomial)
               integer products in IValConstr result indices each fit the cap in

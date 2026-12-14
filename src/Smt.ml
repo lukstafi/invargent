@@ -181,7 +181,32 @@ let multiplier ts =
       m */ d // g)
     (num_of_int 1) (List.concat_map coefficients ts)
 
-let integral t = Num.(multiplier [t] =/ num_of_int 1)
+let integral t = NumDefs.integer_summands t || Num.(multiplier [t] =/ num_of_int 1)
+
+(* An OCaml integer in SMT-LIB, handling [min_int] without negating it. *)
+let int_of_int j =
+  let s = string_of_int j in
+  if j < 0 then "(- " ^ String.sub s 1 (String.length s - 1) ^ ")" else s
+
+let rec has_mul = function
+  | NumDefs.Mul _ -> true
+  | NumDefs.Add ts -> List.exists has_mul ts
+  | NumDefs.Cst _ | NumDefs.Lin _ -> false
+
+(* Structural [Int] term for inputs certified by [NumDefs.integer_summands],
+   keeping products factored instead of expanding through [poly_of_term]. *)
+let rec struct_int_term = function
+  | NumDefs.Cst (j, 1) -> int_of_int j
+  | NumDefs.Lin (0, 1, _) -> "0"
+  | NumDefs.Lin (1, 1, v) -> var_sym v
+  | NumDefs.Lin (j, 1, v) -> "(* " ^ int_of_int j ^ " " ^ var_sym v ^ ")"
+  | NumDefs.Add [] -> "0"
+  | NumDefs.Add [t] -> struct_int_term t
+  | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map struct_int_term ts) ^ ")"
+  | NumDefs.Mul [] -> "1"
+  | NumDefs.Mul [t] -> struct_int_term t
+  | NumDefs.Mul ts -> "(* " ^ String.concat " " (List.map struct_int_term ts) ^ ")"
+  | NumDefs.Cst _ | NumDefs.Lin _ -> assert false
 
 (* An integer, in SMT-LIB. *)
 let int_lit x =
@@ -218,7 +243,12 @@ let integer_vars t =
   VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_term t)
 
 let compared ts =
-  if !int_mode || List.for_all integer_vars ts then let m = multiplier ts in List.map (scaled_term m) ts
+  if !int_mode || List.for_all integer_vars ts then
+    if List.for_all NumDefs.integer_summands ts && List.exists has_mul ts then
+      List.map struct_int_term ts
+    else
+      let m = multiplier ts in
+      List.map (scaled_term m) ts
   else List.map num_term ts
 
 let num_atom = function
@@ -300,10 +330,12 @@ let with_types ctors k =
   Fun.protect ~finally:(fun () -> fields := saved) k
 
 let integer_term t =
-  let poly = NumDefs.poly_of_term t in
-  if not (NumDefs.integer_poly poly) then
-    raise (Report_toplevel ("Checker: a non-integer term occupies an integer field", None));
-  scaled_poly (Num.num_of_int 1) poly
+  if NumDefs.integer_summands t && has_mul t then struct_int_term t
+  else
+    let poly = NumDefs.poly_of_term t in
+    if not (NumDefs.integer_poly poly) then
+      raise (Report_toplevel ("Checker: a non-integer term occupies an integer field", None));
+    scaled_poly (Num.num_of_int 1) poly
 
 let rec typ t = at_sort (typ_sort t) t
 and at_sort expected t =
