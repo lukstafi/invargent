@@ -1033,27 +1033,6 @@ let norm_by_all_gcd (vars, cst, _ as w) =
   if Big_int.le_big_int g Big_int.unit_big_int then w
   else mult (!/1 // num_of_big_int g) w
 
-let min_int_mag_big = Big_int.abs_big_int (Big_int.big_int_of_int min_int)
-let min_int_mag = num_of_big_int min_int_mag_big
-
-let has_min_int_factor (vars, cst, _) =
-  let div_by_mag b =
-    let b = Big_int.abs_big_int b in
-    Big_int.sign_big_int b <> 0 &&
-    Big_int.eq_big_int (Big_int.mod_big_int b min_int_mag_big) Big_int.zero_big_int in
-  let coeff_has_factor k =
-    let r = ratio_of_num k in
-    div_by_mag (Ratio.numerator_ratio r) ||
-    div_by_mag (Ratio.denominator_ratio r) in
-  coeff_has_factor cst || List.exists (fun (_, k) -> coeff_has_factor k) vars
-
-let scale_to_min_int_mag (vars, cst, _ as w) =
-  let max_abs = List.fold_left
-      (fun acc (_, k) -> max_num acc (abs_num k))
-      (abs_num cst) vars in
-  if max_abs =/ !/0 then w
-  else mult (min_int_mag // max_abs) w
-
 module RowRayMap = Map.Make (struct
     type t = (mon * num) list * num
     let compare (vars1, cst1) (vars2, cst2) =
@@ -1116,10 +1095,9 @@ let binding_scale scales m rhs =
    [i <= min_int * j] into [j + (1 / 2^62) * i <= 0] or [2/3 i <= min_int * j]
    into [j + i / (3 * 2^61) <= 0], whose denominators exceed [max_int]. Clear
    denominators when the gcd-normalized row fails to fit; if it still does not
-   fit, recover a [-min_int]-origin pivot scale along the same positive ray, or
-   rescale to [-min_int] when a numerator or denominator still carries a factor
-   of [-min_int], without rescaling unrelated oversized integers such as
-   [2 * max_int] or [10^20] into fractions. *)
+   fit, recover a [-min_int]-origin source scale propagated during solving along
+   the same positive ray, without rescaling unrelated oversized integers such as
+   [2 * max_int], [2 * (-min_int)], or [10^20] into fractions. *)
 let atom_norm_row ?scales w =
   let row = norm_by_gcd w in
   if row_fits_atom row then row
@@ -1133,9 +1111,7 @@ let atom_norm_row ?scales w =
       else
         match Option.bind scales (fun s -> find_source_scale s w) with
         | Some saved -> saved
-        | None ->
-          if has_min_int_factor row then scale_to_min_int_mag row
-          else primitive
+        | None -> primitive
 
 let can_expand_w ?scales w = row_fits_atom (atom_norm_row ?scales w)
 
@@ -1763,7 +1739,7 @@ type quant_viol_response =
     Store_viol of VarSet.t | Fail_viol of VarSet.t | Ignore_viol
 
 let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
-    ?scales ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
+    ?scales ?(seed_scales=true) ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
     ~cmp_v ~cmp_w uni_v =
   let round_int = round_int && not strict in
   let storeable, use_quants, bvs = match use_quants with
@@ -1777,9 +1753,9 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       monmap_merge kept eqs', popped in
   (* A substitution can round both sides of an old pivot inward. Pair
      the updated sides, including bounds from a rational premise state. *)
-  let ineqs, ineqn =
-    if round_int then MonMap.empty, unsolve ineqs @ ineqn
-    else ineqs, ineqn in
+  let ineqs, ineqs_unsolved =
+    if round_int then MonMap.empty, unsolve ineqs
+    else ineqs, [] in
   let eqs_implicits = ref [] in
   let round_rows rows =
     if round_int then List.map round_closed_row rows else rows in
@@ -1836,32 +1812,77 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     split_flatten ~charge ~cmp_v cnj in
   let more_eqn', more_ineqn', more_optis', more_suboptis' =
     split_formula cnj' in
-  let more_eqn = eqs'_popped @ more_eqn' @ more_eqn
-  and more_ineqn = ineqs'_popped @ more_ineqn' @ more_ineqn
-  and more_optis = more_optis' @ more_optis
-  and more_suboptis = more_suboptis' @ more_suboptis in
-  let eqn = eqn @ more_eqn in
-  let optis = optis @ more_optis in
-  let suboptis = suboptis @ more_suboptis in
-  let ineqn0 = if more_ineqn = [] then ineqn else ineqn @ more_ineqn in
+  let seed_row w =
+    match scales with
+    | Some _ when seed_scales && row_has_min_int_scale w -> Some !/1
+    | _ -> None in
+  let tag_seeded rows = List.map (fun w -> w, seed_row w) rows in
+  let tag_unseeded rows = List.map (fun w -> w, None) rows in
+  let eqn_scaled =
+    tag_seeded eqn @ tag_unseeded eqs'_popped
+    @ tag_seeded more_eqn' @ tag_seeded more_eqn in
+  let optis = optis @ more_optis' @ more_optis in
+  let suboptis = suboptis @ more_suboptis' @ more_suboptis in
+  let ineqn_scaled =
+    tag_unseeded ineqs_unsolved @ tag_seeded ineqn
+    @ tag_unseeded ineqs'_popped
+    @ tag_seeded more_ineqn' @ tag_seeded more_ineqn in
   (match scales with
-   | None -> ()
-   | Some scales_ref ->
-     List.iter (fun w -> scales_ref := add_source_scale ~equ:true !scales_ref w) eqn;
-     List.iter (fun w -> scales_ref := add_source_scale ~equ:false !scales_ref w) ineqn0);
-  assert (not strict || eqn = []);
-  let eqn =
-    if MonMap.is_empty eqs then eqn
-    else List.map (subst_w ~charge ~cmp_v eqs) eqn in
-  let ineqn0 =
-    if MonMap.is_empty eqs then ineqn0
-    else List.map (subst_w ~charge ~cmp_v eqs) ineqn0 in
+   | Some scales_ref when seed_scales ->
+     List.iter (fun (w, s_opt) ->
+         if s_opt <> None then
+           scales_ref := add_source_scale ~equ:true !scales_ref w)
+       eqn_scaled;
+     List.iter (fun (w, s_opt) ->
+         if s_opt <> None then
+           scales_ref := add_source_scale ~equ:false !scales_ref w)
+       ineqn_scaled
+   | _ -> ());
+  assert (not strict || eqn_scaled = []);
+  let eqs_scales = match scales with
+    | Some scales_ref when not (MonMap.is_empty eqs) ->
+      MonMap.fold (fun m rhs acc ->
+          match binding_scale !scales_ref m rhs with
+          | Some s -> MonMap.add m s acc
+          | None -> acc)
+        eqs MonMap.empty
+    | _ -> MonMap.empty in
+  let subst_eqs_scaled ~equ (w, s_opt) =
+    let w' = subst_w ~charge ~cmp_v eqs w in
+    let s_opt' = match scales, s_opt with
+      | None, _ -> None
+      | Some _, Some _ -> s_opt
+      | Some _, None ->
+        if MonMap.is_empty eqs_scales then None
+        else
+          let vars, _, _ = w in
+          List.find_map (fun (m, c) ->
+              match MonMap.find_opt m eqs_scales with
+              | Some s ->
+                let s' = s // abs_num c in
+                if row_has_min_int_scale (mult s' w') then Some s' else None
+              | None -> None)
+            vars in
+    (match scales, s_opt' with
+     | Some scales_ref, Some s when not equ ->
+       scales_ref := add_source_scale ~equ:false !scales_ref (mult s w')
+     | _ -> ());
+    w', s_opt' in
+  let eqn_scaled =
+    if MonMap.is_empty eqs then eqn_scaled
+    else List.map (subst_eqs_scaled ~equ:true) eqn_scaled in
+  let ineqn0_scaled =
+    if MonMap.is_empty eqs then ineqn_scaled
+    else List.map (subst_eqs_scaled ~equ:false) ineqn_scaled in
+  let ineqn0 = List.map fst ineqn0_scaled in
   let optis1 = List.map (subst_w ~charge ~cmp_v eqs) (flat2 optis) in
-  let ineqn = ineqn0 @ optis1 in
-  let eqn = List.map
-    (fun (vars, cst, loc) ->
-      List.filter (fun (_,k)->k <>/ !/0) vars, cst, loc) eqn in
-  let eqn = List.sort cmp_w eqn in
+  let ineqn_scaled = ineqn0_scaled @ tag_unseeded optis1 in
+  let cmp_w_scaled (w1, _) (w2, _) = cmp_w w1 w2 in
+  let eqn_scaled = List.map
+      (fun ((vars, cst, loc), s_opt) ->
+         (List.filter (fun (_, k) -> k <>/ !/0) vars, cst, loc), s_opt)
+      eqn_scaled in
+  let eqn_scaled = List.sort cmp_w_scaled eqn_scaled in
   let quant_viol_cnj = ref [] in
   let reduce_popped old_acc acc acc_scales m s_sb popped =
     if popped = [] then []
@@ -1889,13 +1910,9 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
         Option.map (fun c -> s // abs_num c) (List.assoc_opt m vars)
       | Some _, None, None -> None in
     subst_one ~charge ~cmp_v w_sb w, s_opt' in
-  let pivot_scale w k s_opt = match scales with
-    | None -> None
-    | Some _ ->
-      if row_has_min_int_scale w then Some (abs_num k)
-      else match s_opt with
-        | Some s when row_has_min_int_scale (mult s w) -> Some (s */ abs_num k)
-        | _ -> None in
+  let pivot_scale w k s_opt = match scales, s_opt with
+    | Some _, Some s when row_has_min_int_scale (mult s w) -> Some (s */ abs_num k)
+    | _ -> None in
   let update_acc_scales old_acc new_acc acc_scales m s_sb =
     match scales, s_sb with
     | None, _ -> acc_scales
@@ -1922,7 +1939,6 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
               | None -> map)
           acc_scales new_acc in
       MonMap.add m s acc_scales in
-  let cmp_w_scaled (w1, _) (w2, _) = cmp_w w1 w2 in
   let rec elim acc acc_scales = function
     | [] -> List.rev acc, acc_scales
     | (((m, k)::vars, cst, loc as w), s_opt)::eqn
@@ -1951,8 +1967,8 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     elim (w_sb::acc') acc_scales eqn in
   (* [eqn0] and [ineqn0] store the unprocessed but substituted new
      equations and inequalities. *)
-  let eqn0 = eqn in
-  let eqn_list, acc_scales = elim [] MonMap.empty (List.map (fun w -> w, None) eqn) in
+  let eqn0 = List.map fst eqn_scaled in
+  let eqn_list, acc_scales = elim [] MonMap.empty eqn_scaled in
   (match scales with
    | None -> ()
    | Some scales_ref ->
@@ -1965,23 +1981,28 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
        eqn_list);
   let eqn = monmap_of_assoc eqn_list in
   let ineqn =
-    if MonMap.is_empty eqn then ineqn
+    if MonMap.is_empty eqn then List.map fst ineqn_scaled
     else
-      List.map (fun w ->
+      List.map (fun (w, s_opt) ->
           let w' = subst_w ~charge ~cmp_v eqn w in
           (match scales with
-           | Some scales_ref when not (row_fits_atom w') ->
-             let vars, _, _ = w in
-             List.iter (fun (m, c) ->
-                 match MonMap.find_opt m acc_scales with
-                 | Some s ->
-                   scales_ref := add_source_scale ~equ:false !scales_ref
-                       (mult (s // abs_num c) w')
-                 | None -> ())
-               vars
-           | _ -> ());
+           | Some scales_ref ->
+             (match s_opt with
+              | Some s ->
+                scales_ref := add_source_scale ~equ:false !scales_ref (mult s w')
+              | None when not (row_fits_atom w') ->
+                let vars, _, _ = w in
+                List.iter (fun (m, c) ->
+                    match MonMap.find_opt m acc_scales with
+                    | Some s ->
+                      scales_ref := add_source_scale ~equ:false !scales_ref
+                          (mult (s // abs_num c) w')
+                    | None -> ())
+                  vars
+              | None -> ())
+           | None -> ());
           w')
-        ineqn in
+        ineqn_scaled in
   let eqs_old = eqs in
   let eqs_prev_scales = match scales with
     | None -> MonMap.empty
@@ -2033,10 +2054,6 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     else Left (diff ~cmp_v lhs rhs) in
   let rec proj (ineqs : ineqs) implicits ineqn0 =
     let handle_proj m k vars cst loc ineqn =
-      (match scales with
-       | Some scales_ref ->
-         scales_ref := add_source_scale ~equ:false !scales_ref ((m, k) :: vars, cst, loc)
-       | None -> ());
       let trans_affine = trans_affine ~charge ~cmp_v ineqs in
       let left, right =
         try MonMap.find m ineqs
@@ -2164,7 +2181,8 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
     else (
       all_implicit := implicits @ !all_implicit;
       loop (Some bounds)
-        (solve_aux ~use_quants ~round_int ?strict ~charge ?scales ~eqs ~ineqs ~optis ~suboptis
+        (solve_aux ~use_quants ~round_int ?strict ~charge ?scales
+           ~seed_scales:false ~eqs ~ineqs ~optis ~suboptis
            ~eqn:implicits
            ~eqs':MonMap.empty
            ~ineqn:[] ~cnj:[] ~cnj':[] ~cmp_v ~cmp_w uni_v)) in

@@ -1048,10 +1048,20 @@ let tests = "NumLogic" >::: [
         assert_bool "4-row budget preserves 2/3 i = min_int * j without repeating (k+l)^2"
           (implies_cnj (satisfiable_exn rem_charged)
              (numeric_formula ("2/3 i = " ^ min_s ^ " j")));
+        (* Projected aliased inequality k = i ∧ 2/3 k <= min_int * j preserves
+           its seeded min_int scale through substitution. *)
+        check_disjelim "projected aliased k = i ∧ 2/3 k <= min_int * j"
+          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
+          [
+            [], numeric_formula ("k = i ∧ 2/3 k ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
+            [], numeric_formula ("k = i ∧ 2/3 k ≤ " ^ min_s ^ " j ∧ i ≤ 0");
+          ]
+          (numeric_formula ("2/3 i ≤ " ^ min_s ^ " j"));
         (* Unrelated oversized integers without min_int keep their overflow
-           stops across back-substitution, forward substitution, and inequality
-           substitution. *)
+           stops across back-substitution, forward substitution, inequality
+           substitution, and generated 2^62 magnitudes. *)
         let max_s = string_of_int max_int in
+        let half_m_s = string_of_int (-(min_int / 2)) in
         let assert_max_int_overflow label cnj =
           match separate_subst empty_q ~keep:VarSet.empty ~apply:true cnj with
           | _ -> assert_failure (label ^ ": expected int_of_big_int overflow")
@@ -1064,19 +1074,27 @@ let tests = "NumLogic" >::: [
           (numeric_formula ("k = " ^ max_s ^ " i ∧ 2 k ≤ j"));
         assert_max_int_overflow "cancelled min_int term still overflows 2 * max_int"
           (numeric_formula ("n = 0 ∧ k = " ^ min_s ^ " n + " ^ max_s ^ " i ∧ l = 2 k"));
-        (* Coefficients past -min_int stay rejected in both orientations, and
-           extremum arms still require single-term fit because expand_w writes
-           one side. *)
+        assert_max_int_overflow "factor fallback l = 4 k ∧ k = 2^61 * i"
+          (numeric_formula ("l = 4 k ∧ k = " ^ half_m_s ^ " i"));
+        assert_max_int_overflow "generated 2^62 forward substitution 2 k = B/A j ∧ k = B i"
+          (numeric_formula ("2 k = " ^ half_m_s ^ "/" ^ max_s ^ " j")
+           @ numeric_formula ("k = " ^ half_m_s ^ " i"));
+        assert_max_int_overflow "generated 2^62 inequality substitution k = B i ∧ 2 k <= B/A j"
+          (numeric_formula ("k = " ^ half_m_s ^ " i ∧ 2 k ≤ " ^ half_m_s ^ "/" ^ max_s ^ " j"));
+        (* Coefficients past -min_int stay rejected in both orientations,
+           unseeded rows without ~scales are not rescaled by factor heuristics,
+           and extremum arms still require single-term fit because expand_w
+           writes one side. *)
         let neg_min_int = Num.minus_num !/min_int in
         let past_min_int = Num.(neg_min_int +/ !/1) in
         let row_int_half =
           [Coord.of_var i, Num.(!/2 */ neg_min_int)], !/1, dummy_loc in
         let row_int_half_piv =
           [Coord.of_var i, !/1], Num.(!/1 // (!/2 */ neg_min_int)), dummy_loc in
-        assert_bool "can_expand_w accepts unrounded 2M * i + 1 <= 0"
-          (can_expand_w row_int_half);
-        assert_bool "can_expand_w accepts pivoted i + 1/(2M) <= 0"
-          (can_expand_w row_int_half_piv);
+        assert_bool "can_expand_w without scales rejects unseeded 2M * i + 1 <= 0"
+          (not (can_expand_w row_int_half));
+        assert_bool "can_expand_w without scales rejects unseeded i + 1/(2M) <= 0"
+          (not (can_expand_w row_int_half_piv));
         let row_rhs_min = [Coord.of_var i, !/1; Coord.of_var j, neg_min_int], !/0, dummy_loc in
         let row_too_big = [Coord.of_var i, !/1; Coord.of_var j, past_min_int], !/0, dummy_loc in
         let row_too_big_piv =
