@@ -81,6 +81,15 @@ The 115 unavailable reports gave four explanations.
 | Type arity mismatch | 5 | 5 | 0 | 10 |
 | Type sort mismatch | 0 | 0 | 7 | 7 |
 
+## Constraint shapes (FSCD E1)
+
+```bash
+dune build src/Main.exe src/ShapeProbe.exe
+python3 bench/constraint_shapes.py --parity --jobs 2 --timeout 180 --check-timeout 60000
+```
+
+`bench/constraint_shapes.py` runs `ShapeProbe.exe` (with optional `Main.exe` parity checks) across the pinned 250-row `programs.tsv` manifest under `-no_verif -no_ml -check_timeout 60000` and each row's manifest flags. It measures constructor index-term depth and cross-index variable sharing from `Infer.program_declarations`, observes each definition's first ordinary solver attempt between `Infer.normalize_with_arms` and `Infer.simplify`, reconciles the manifest against the 244-file `decaa1eb` snapshot from Git, and writes the committed tables and E2 one-implication JSONL export to [`results/constraint_shapes/`](results/constraint_shapes/README.md). `bench/test_constraint_shapes.py` checks hand calculations, fail-closed negative controls, compiler parity, and artifact consistency under `dune test`.
+
 ## What the CHC solvers are asked
 
 `invargent -horn` writes the problem InvarGenT solves, as constrained Horn clauses in SMT-LIB 2. It starts from the answer the checker of #16 has accepted.
