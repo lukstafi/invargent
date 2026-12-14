@@ -133,8 +133,10 @@ def strict_historical_env(
     extra: dict[str, str] | None = None,
     base: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Return an environment stripped of inherited replay-mode overrides and PYTHONOPTIMIZE."""
+    """Return an environment stripped of all inherited `JCA_*` switches and `PYTHONOPTIMIZE`."""
     env = dict(os.environ if base is None else base)
+    for var in [k for k in env if k.startswith("JCA_")]:
+        env.pop(var, None)
     for var in REPLAY_ENV_VARS:
         env.pop(var, None)
     if extra:
@@ -679,9 +681,9 @@ def summarize_review_35_trace(combined: str) -> dict:
     """Extract structured pass-3, key-count, and admission metrics from a review 35 trace."""
     lines = combined.splitlines()
     first_key_idx = next((i for i, l in enumerate(lines) if l.startswith("KEY_COUNT ")), len(lines))
-    before_keys = "\n".join(lines[:first_key_idx])
+    before_keys_traces = "\n".join(l for l in lines[:first_key_idx] if l.startswith("TRACE "))
     after_keys = "\n".join(lines[first_key_idx:])
-    pass3_before_keys = len(re.findall(r"^TRACE enter 3\n(?:DEMAND 3[^\n]*\n)?TRACE update 3$", before_keys, re.M))
+    pass3_before_keys = len(re.findall(r"^TRACE enter 3\nTRACE update 3$", before_keys_traces, re.M))
     pass3_after_keys = len(re.findall(r"^TRACE enter 3$", after_keys, re.M))
     final_two_key_pass = None
     last_two_key_idx = max((i for i, l in enumerate(lines) if l == "KEY_COUNT 2"), default=-1)
@@ -1080,6 +1082,14 @@ def run_negative_controls(
     return checks
 
 
+def validate_executable_file(path: Path) -> Path:
+    """Resolve `path` and verify it is an executable regular file."""
+    resolved = path.resolve(strict=True)
+    if not (resolved.is_file() and os.access(resolved, os.X_OK)):
+        raise ValueError(f"not an executable file: {resolved}")
+    return resolved
+
+
 def run_current_compiler_comparison(
     compiler: Path,
     *,
@@ -1089,7 +1099,7 @@ def run_current_compiler_comparison(
     collab_dir: Path = HERE,
 ) -> dict:
     """Run each review driver (34, 35, 39, 40) directly in report mode under one timeout layer."""
-    cur = compiler.resolve(strict=True)
+    cur = validate_executable_file(compiler)
     head_rev = subprocess.run(
         ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
         text=True,
@@ -1491,6 +1501,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[NEG]   {entry['name']:36s}: {entry['status']}", flush=True)
 
     if args.current_compiler:
+        try:
+            validate_executable_file(args.current_compiler)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
         cur_report = run_current_compiler_comparison(
             args.current_compiler,
             per_driver_timeout=cap_for(300),

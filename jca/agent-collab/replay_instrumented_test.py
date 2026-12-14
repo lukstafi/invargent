@@ -156,13 +156,42 @@ def test_guards_classification_and_verdicts():
             "JCA_COMPILER_REVISION": "deadbeef",
             "JCA_SAVE_PROGRAMS": "/tmp/x",
             "JCA_CHECK_TIMEOUT_MS": "60000",
+            "JCA_TRACE_INTERFACE": "1",
+            "JCA_TRACE_CUT_LIMIT": "5",
+            "JCA_TRACE_LIVE_GUARD": "1",
             "PYTHONOPTIMIZE": "2",
         },
     )
     assert "JCA_COMPILER_REVISION" not in env
     assert "JCA_SAVE_PROGRAMS" not in env
+    assert "JCA_TRACE_INTERFACE" not in env
+    assert "JCA_TRACE_CUT_LIMIT" not in env
+    assert "JCA_TRACE_LIVE_GUARD" not in env
     assert "PYTHONOPTIMIZE" not in env
     assert env["JCA_TRACE_DEMAND"] == "1"
+
+    # Parent os.environ control: JCA_TRACE_INTERFACE set in os.environ is stripped by default.
+    saved_iface = os.environ.get("JCA_TRACE_INTERFACE")
+    os.environ["JCA_TRACE_INTERFACE"] = "1"
+    try:
+        from_parent = ri.strict_historical_env({"JCA_TRACE_DEMAND": "1"})
+        assert "JCA_TRACE_INTERFACE" not in from_parent
+        assert from_parent["JCA_TRACE_DEMAND"] == "1"
+    finally:
+        if saved_iface is None:
+            os.environ.pop("JCA_TRACE_INTERFACE", None)
+        else:
+            os.environ["JCA_TRACE_INTERFACE"] = saved_iface
+
+    # Interleaved INTERFACE diagnostic between TRACE enter 3 and TRACE update 3 still counts pass 3.
+    interleaved = (
+        "TRACE enter 3\nINTERFACE 3 x CALLS y END_INTERFACE\nDEMAND 3  STORED END_DEMAND\nTRACE update 3\n"
+        "TRACE enter 3\nINTERFACE 3 x CALLS y END_INTERFACE\nDEMAND 3  STORED END_DEMAND\nTRACE update 3\n"
+        "KEY_COUNT 2\nKEY_COUNT 2\nTRACE enter 2\nTRACE update 2\nADMISSION_ROUND 0 2\n"
+    )
+    metrics = ri.summarize_review_35_trace(interleaved)
+    assert metrics["pass3_before_keys"] == 2 and metrics["pass3_after_keys"] == 0, metrics
+    assert metrics["final_two_key_pass"] == "2", metrics
 
     assert ri.classify_run_outcome(rc=124, timed_out=True, output="") == "timeout"
     drift_err = "Contradiction in type: Type mismatch\ntypes involved:\nInteger n55\nNum 4\n"
@@ -311,20 +340,93 @@ def test_inner_timeout_preserved():
 
 
 def test_separate_session_descendant_killed_on_timeout():
-    """A child that spawns a separate-session grandchild (like replay-all.py) must be cleaned up."""
+    """A child that spawns a separate-session grandchild (like replay-all.py) must be cleaned up.
+
+    Redirect grandchild stdio to DEVNULL so proc.communicate() does not block
+    waiting for a surviving grandchild's pipe EOF, and prove via a negative
+    control that group-only killing leaves the grandchild alive.
+    """
+    import signal
+
+    def run_spawn_case() -> tuple[dict, int]:
+        with TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "grandchild.pid"
+            script = (
+                "import pathlib, subprocess, sys, time\n"
+                "p = subprocess.Popen(\n"
+                "    [sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+                "    start_new_session=True,\n"
+                "    stdin=subprocess.DEVNULL,\n"
+                "    stdout=subprocess.DEVNULL,\n"
+                "    stderr=subprocess.DEVNULL,\n"
+                ")\n"
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
+                "time.sleep(60)\n"
+            )
+            res = ri.run_bounded([sys.executable, "-c", script], cwd=Path(tmp), timeout=1)
+            assert res["timed_out"] and res["rc"] == 124
+            assert pid_file.exists(), "Child did not write grandchild PID file before timeout"
+            return res, int(pid_file.read_text(encoding="utf-8").strip())
+
+    # Positive control: kill_process_tree terminates the separate-session grandchild promptly.
+    grandchild_pid = None
+    try:
+        res, grandchild_pid = run_spawn_case()
+        assert res["sec"] < 10, f"run_bounded blocked waiting on grandchild stdio ({res['sec']}s)"
+        assert wait_until_stopped(grandchild_pid), f"Separate-session descendant {grandchild_pid} survived timeout"
+    finally:
+        if grandchild_pid is not None and is_pid_running(grandchild_pid):
+            try:
+                os.kill(grandchild_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    # Negative control: group-only cleanup leaves the separate-session grandchild running.
+    saved_kill = ri.kill_process_tree
+    neg_pid = None
+    try:
+        def group_only_kill(root_pid: int) -> None:
+            try:
+                os.killpg(root_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        ri.kill_process_tree = group_only_kill
+        res, neg_pid = run_spawn_case()
+        assert res["sec"] < 10, f"group-only control blocked on stdio ({res['sec']}s)"
+        assert is_pid_running(neg_pid), "Expected group-only kill to leave separate-session grandchild alive"
+    finally:
+        ri.kill_process_tree = saved_kill
+        if neg_pid is not None and is_pid_running(neg_pid):
+            try:
+                os.kill(neg_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            wait_until_stopped(neg_pid)
+
+
+def test_current_compiler_rejects_non_executable():
+    """Current-compiler comparison refuses directories and non-executable files up front."""
     with TemporaryDirectory() as tmp:
-        pid_file = Path(tmp) / "grandchild.pid"
-        script = (
-            "import pathlib, subprocess, sys, time\n"
-            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
-            f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
-            "time.sleep(60)\n"
-        )
-        res = ri.run_bounded([sys.executable, "-c", script], cwd=Path(tmp), timeout=1)
-        assert res["timed_out"] and res["rc"] == 124
-        if pid_file.exists():
-            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            assert wait_until_stopped(grandchild_pid), f"Separate-session descendant {grandchild_pid} survived timeout"
+        d = Path(tmp)
+        non_exec = d / "fake_invargent"
+        non_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        non_exec.chmod(0o644)
+
+        for bad_path in (d, non_exec):
+            try:
+                ri.run_current_compiler_comparison(bad_path)
+            except ValueError as exc:
+                assert "not an executable file" in str(exc), exc
+            else:
+                raise AssertionError(f"run_current_compiler_comparison accepted {bad_path}")
+
+            try:
+                ri.main(["--current-compiler", str(bad_path)])
+            except SystemExit as exc:
+                assert exc.code == 2, exc
+            else:
+                raise AssertionError(f"main(--current-compiler) accepted {bad_path}")
 
 
 def test_build_failures_retained_without_crashing():
@@ -377,10 +479,12 @@ def main():
     test_guards_classification_and_verdicts()
     test_inner_timeout_preserved()
     test_separate_session_descendant_killed_on_timeout()
+    test_current_compiler_rejects_non_executable()
     test_build_failures_retained_without_crashing()
     print(
         "Checked OCaml 5 compat rewriter, inventory, isolated patch checks, guards, "
-        "verdicts, inner timeouts, separate-session cleanup, and build-failure retention."
+        "verdicts, inner timeouts, separate-session cleanup, executable validation, "
+        "and build-failure retention."
     )
 
 
