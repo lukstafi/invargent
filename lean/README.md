@@ -21,7 +21,7 @@ every safe declaration in the new modules, including definitions,
 private helpers and compiler-generated lemmas. It allows only `propext`, `Classical.choice`
 and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
-It also imports the shared-opening results of thesis reviews 33, 34, 35, 36 and 39.
+It also imports the shared-opening and guard-cut results of thesis reviews 33, 34, 35, 36, 39 and 40.
 
 ## Where to start
 
@@ -34,7 +34,7 @@ It also imports the shared-opening results of thesis reviews 33, 34, 35, 36 and 
 | What changes with one example? | [Independent blanks](JCA/LinearExamples/README.md) admit small certificates. With a prefix and branching, [one repeated blank](JCA/Repeated/README.md) can express halting. |
 | Which constructor restrictions suffice? | [No sharing in the MGU image](JCA/Restricted/README.md) works at every depth. [Finite profiles](JCA/LocalSlots/README.md) give nonuniform bounds for more general declarations. |
 | Can we compute maximal answers? | [All maxima above a seed](JCA/Maximal/README.md) and a height enumeration of global maxima. |
-| Which thesis claims need repair? | [Constraint generation](InvarGenT/Reduction.lean), [package introduction](InvarGenT/Packages.lean), [shared opening](InvarGenT/Shared/README.md) and [Theorem 4.5R](JCA/Thesis/README.md). |
+| Which thesis claims need repair? | [Constraint generation](InvarGenT/Reduction.lean), [package introduction](InvarGenT/Packages.lean), [shared opening](InvarGenT/Shared/README.md), [guard cut under disjunction](InvarGenT/GuardCut/README.md) and [Theorem 4.5R](JCA/Thesis/README.md). |
 
 The [halting guide](JCA/Halting/README.md) connects the reductions.
 The [diagonal argument](JCA/Turing/README.md) rules out a machine

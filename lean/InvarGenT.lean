@@ -118,3 +118,4 @@ import InvarGenT.Shared.Mixed
 import InvarGenT.Shared.Controls
 import InvarGenT.Multi
 import InvarGenT.Progress
+import InvarGenT.GuardCut
