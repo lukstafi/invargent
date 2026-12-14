@@ -1254,9 +1254,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         (* An unapplied lambda body is not evaluated at the enclosing call or
            constructor site; its holes are handled when invoked or deferred. *)
         (direct, per_arm, crossed) in
+  (* Follow sequencing and inner attachment wrappers on the operator so an
+     outer application still targets argument holes of a curried call returned
+     by [e1; e2], without pulling discarded sequence prefixes into the spine. *)
   let rec spine_args acc oe =
     match oe.oe_kind with
     | Oe_app (e1, e2) -> spine_args (e2 :: acc) e1
+    | Oe_seq (_, Some ret) | Oe_attach (_, _, _, ret) -> spine_args acc ret
     | _ -> acc in
   let split_arg_list arg_oes =
     List.fold_left (split_arg_holes []) ([], [], []) arg_oes in

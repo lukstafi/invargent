@@ -1765,6 +1765,17 @@ let assert_hole_unavail label substr r =
       (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
          label substr (Format.asprintf "%a" Holes.pr_report r))
 
+let assert_hole_goal_reqs rs cases =
+  List.iter (fun (label, idx, expected_goal, expected_reqs) ->
+      let r = List.nth rs idx in
+      assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
+      Option.iter (fun g ->
+          assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
+        expected_goal;
+      assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
+        (Holes.atoms_str r.Holes.requires))
+    cases
+
 let rec series_deltas = function
   | a :: (b :: _ as rest) -> (b - a) :: series_deltas rest
   | _ -> []
@@ -3453,14 +3464,7 @@ let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let
           "branch-result integer arg to constrained external (loud)", 35;
           "letrec returning positive in nested tuple", 45;
         ];
-      List.iter (fun (label, idx, expected_goal, expected_reqs) ->
-          let r = List.nth rs idx in
-          assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
-          Option.iter (fun g ->
-              assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
-            expected_goal;
-          assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
-            (Holes.atoms_str r.Holes.requires))
+      assert_hole_goal_reqs rs
         [
           "f_cb_eta", 36, Some "Integer n", ["0 ≤ n"];
           "f_inline_apply", 37, Some "Integer n", ["0 ≤ n"];
@@ -3504,14 +3508,7 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
             "invoked local closure" (List.nth rs i))
         [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12];
       assert_hole_unavail "f_uninvoked_destruct (loud)" "unresolved branch" (List.nth rs 16);
-      List.iter (fun (label, idx, expected_goal, expected_reqs) ->
-          let r = List.nth rs idx in
-          assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
-          Option.iter (fun g ->
-              assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
-            expected_goal;
-          assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
-            (Holes.atoms_str r.Holes.requires))
+      assert_hole_goal_reqs rs
         [
           "f_inline_lam", 13, Some "Integer n", ["0 ≤ n"];
           "f_uninvoked_local", 14, None, [];
@@ -3528,6 +3525,9 @@ let f_seq_overapp_direct = fun u -> ((); positive) ?
 let f_seq_discard_hole = fun u -> ?; 1
 let f_seq_local_closure = fun u -> let g = fun () -> ? in g (); ()
 let f_seq_letrec_nested = fun u -> (); let rec g = fun () -> ? in g (); 0
+let f_seq_curried_pos = fun u -> ((); (fun x y -> positive x) ?) 0
+let f_unseq_curried_pos = fun u -> ((fun x y -> positive x) ?) 0
+let f_seq_curried_nested = fun u -> ((); ((); (fun x y z -> positive x) ?) 0) 1
 let f_seq_inside_pos = fun u -> let g = fun x -> ? in positive ((); g 0)
 let f_seq_discard_inside_pos = fun u -> let g = fun x -> ? in positive (g 0; 1)
 let f_seq_inside_wrap = fun u -> let g = fun x -> ? in Wrap ((); g 0)
@@ -3541,44 +3541,44 @@ let f_seq_opaque_cb = fun k -> let g = fun () -> ? in g (); k g
 let f_seq_branch_cb = fun b -> let call_br = fun k -> (match b with True -> () | False -> ()); k () in call_br (fun () -> ?)
 let f_seq_abort_in_pos = fun u -> positive ((runtime_failure "boom"); ?)
 let f_seq_callee_in_pos = fun u -> positive (((); ?) 0)
+let f_seq_curried_opaque = fun k -> ((); (fun x y -> y x) ?) k
+let f_unseq_curried_opaque = fun k -> ((fun x y -> y x) ?) k
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 18 (List.length rs);
-      List.iter (fun (label, idx, expected_goal, expected_reqs) ->
-          let r = List.nth rs idx in
-          assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
-          Option.iter (fun g ->
-              assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
-            expected_goal;
-          assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
-            (Holes.atoms_str r.Holes.requires))
+      assert_equal ~printer:string_of_int 23 (List.length rs);
+      assert_hole_goal_reqs rs
         [
           "f_seq_direct_arg", 0, Some "Integer n", ["0 ≤ n"];
           "f_seq_overapp_direct", 1, Some "Integer n", ["0 ≤ n"];
           "f_seq_discard_hole", 2, Some "()", [];
           "f_seq_local_closure", 3, Some "()", [];
           "f_seq_letrec_nested", 4, None, [];
+          "f_seq_curried_pos", 5, Some "Integer n", ["0 ≤ n"];
+          "f_unseq_curried_pos", 6, Some "Integer n", ["0 ≤ n"];
+          "f_seq_curried_nested", 7, Some "Integer n", ["0 ≤ n"];
         ];
       List.iter (fun (label, idx) ->
           assert_hole_unavail label "invoked local closure" (List.nth rs idx))
         [
-          "f_seq_inside_pos", 5;
-          "f_seq_discard_inside_pos", 6;
-          "f_seq_inside_wrap", 7;
-          "f_seq_overapp_closure", 8;
-          "f_seq_caller_k", 9;
-          "f_seq_call_pos_cb", 10;
-          "f_seq_cached_then_pos", 11;
-          "f_seq_shadowed", 12;
-          "f_seq_partial", 13;
+          "f_seq_inside_pos", 8;
+          "f_seq_discard_inside_pos", 9;
+          "f_seq_inside_wrap", 10;
+          "f_seq_overapp_closure", 11;
+          "f_seq_caller_k", 12;
+          "f_seq_call_pos_cb", 13;
+          "f_seq_cached_then_pos", 14;
+          "f_seq_shadowed", 15;
+          "f_seq_partial", 16;
         ];
       List.iter (fun (label, idx) ->
           assert_hole_unavail label "unresolved branch" (List.nth rs idx))
         [
-          "f_seq_opaque_cb", 14;
-          "f_seq_branch_cb", 15;
-          "f_seq_abort_in_pos", 16;
-          "f_seq_callee_in_pos", 17;
+          "f_seq_opaque_cb", 17;
+          "f_seq_branch_cb", 18;
+          "f_seq_abort_in_pos", 19;
+          "f_seq_callee_in_pos", 20;
+          "f_seq_curried_opaque", 21;
+          "f_unseq_curried_opaque", 22;
         ]);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :
