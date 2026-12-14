@@ -1,7 +1,7 @@
 # A polynomial shared graph for one implication
 
 Run `lake build JCA.Certificate.Small` in the Lean project.
-[certificate](Small.lean) proves the [FSCD certificate proposition](../../../jca/paper/sections/one.tex#L53).
+[certificate](Small.lean) proves the [FSCD certificate proposition](../../../jca/paper/sections/one.tex) (`prop:certificate`).
 The input is a nontrivial ranked signature with a ground tree, an arity
 bound r, a prefix of length n and a graph of m nodes containing the
 premise and conclusion. A [graph](Bounds.lean) is a list of terms

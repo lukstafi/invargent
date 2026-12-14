@@ -78,5 +78,54 @@ def ordinary : one.Formula := .ex [] (one.leq one.top (.const 0))
 theorem reject_ordinary : ¬ ∀ w ρ, ordinary.Holds w ρ :=
   one.invalid (by decide) (by decide)
 
+def abc : Order where
+  k := 3
+  le i j := i == j || (i == 0 && j == 1)
+  refl := by simp
+  trans := by
+    intro i _ j _ l _ ij jl
+    simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at *
+    omega
+
+private def t5Premise (m : SortModel) (meet : m.Op) : Test m :=
+  .le (.var 0) (.app meet (.const 0) (.const 2))
+
+private def t5Body (m : SortModel) (meet : m.Op) : Form m.language :=
+  .and (.atom (t5Premise m meet)) (.atom (.le (.app meet (.const 1) (.var 0)) (.lit m.base)))
+
+/-- T5 in CheckerTest binds e outside SatEx. The inner query can choose
+    a fresh world, and it keeps the value of e. -/
+def t5 : abc.Formula :=
+  .all [0] (.imp [t5Premise abc.model .meet] (.satEx [] (t5Body abc.model .meet)))
+
+theorem reject_t5 : ¬ ∀ w ρ, t5.Holds w ρ :=
+  abc.invalid (by decide) (by decide)
+
+private def rawConstant (w : BitVec 3) (c : Nat) : BitVec 4 :=
+  BitVec.cons (w.getMsbD c) (bits abc.k fun i => abc.le i c)
+
+private def unguarded : SortModel :=
+  { abc.model with
+    World := BitVec 3
+    coord := rawConstant }
+
+theorem t5_witness_not_up : ¬ abc.Up 0b101 := by decide
+
+/-- Dropping the inner up-set guard admits the same world for every e
+    satisfying the guarded outer premise. -/
+theorem accept_t5_unguarded (w : abc.World) (ρ : Values abc.model.language)
+    (pre : (t5Premise abc.model .meet).holds w ρ) :
+    @Form.Holds unguarded.language (0b101 : BitVec 3) ρ (t5Body unguarded .meet) := by
+  have check : ∀ (v : Fin 8) (e : Fin 16),
+      (t5Premise unguarded .meet).holds (BitVec.ofFin v) (fun _ => BitVec.ofFin e) →
+      (t5Body unguarded .meet).Holds (0b101 : BitVec 3) (fun _ => BitVec.ofFin e) := by
+    change ∀ (v : Fin 8) (e : Fin 16),
+      subset (BitVec.ofFin e) (rawConstant (BitVec.ofFin v) 0 &&& rawConstant (BitVec.ofFin v) 2) →
+      subset (BitVec.ofFin e) (rawConstant 0b101 0 &&& rawConstant 0b101 2) ∧
+      subset (rawConstant 0b101 1 &&& BitVec.ofFin e) 0
+    unfold subset
+    decide
+  exact check w.val.toFin (ρ 0).toFin pre
+
 end Capture
 end InvarGenT.Lattice

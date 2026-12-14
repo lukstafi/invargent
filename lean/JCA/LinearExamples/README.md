@@ -9,7 +9,7 @@ proves all three claims and checks the equations returned by the solver.
 
 [Round 36](../../../jca/agent-collab/round-36-linear-examples.md)
 adds partial examples to the FSCD draft's
-[one-implication question](../../../jca/paper/sections/one.tex#L1).
+[one-implication question](../../../jca/paper/sections/one.tex) (`sec:one`).
 A **linear example** uses each blank at most once across the whole tuple.
 The number of examples can grow with the input.
 
@@ -25,7 +25,7 @@ satisfy D. `Prefix` also requires validity under the specified quantifiers.
 The predicate U picks the universal coordinates in prefix order.
 
 * [`prefix_iff`](Question.lean) uses the draft's
-  [prefix criterion](../../../jca/paper/sections/prelim.tex#L114)
+  [prefix criterion](../../../jca/paper/sections/prelim.tex) (`lem:prefix`)
   to replace the presentation with a tuple pattern. Each universal
   coordinate must be a bare parameter absent from all earlier coordinates.
   [`plain_iff`](Question.lean) uses the all-existential prefix.
@@ -60,7 +60,7 @@ in one witness to D. The relation can shrink. The witness still belongs
 to it and each example can still be completed.
 
 The next two steps adapt the
-[FSCD appendix](../../../jca/paper/sections/appendix.tex#L575)
+[FSCD appendix](../../../jca/paper/sections/appendix.tex) (`app:certificate`)
 and the [shared graph proof](../Certificate/README.md).
 [Retain](Retain.lean) protects the inspected terms together with the
 instantiated syntax of D and C. [Marks](Marks.lean) includes immediate

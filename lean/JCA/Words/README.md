@@ -1,8 +1,8 @@
 # Word equations and monadic joint abduction
 
 Run `lake build JCA.Words` in `lean/`. The declarations below live in
-`JCA.Words`. The [monadic theorem](../../../jca/paper/sections/monadic.tex#L7)
-and [appendix proof](../../../jca/paper/sections/appendix.tex#L908) give
+`JCA.Words`. The [monadic theorem](../../../jca/paper/sections/monadic.tex) (`thm:monadic`)
+and [appendix proof](../../../jca/paper/sections/appendix.tex) (`app:monadic`) give
 the lower reductions. The last section here supplies a separate tool for
 the reverse direction.
 

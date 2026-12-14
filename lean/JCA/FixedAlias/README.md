@@ -1,7 +1,7 @@
 # Two rigid goals with one fixed first hypothesis
 
-The [two-equation remark](../../../jca/paper/sections/two.tex#L263) and
-[related work](../../../jca/paper/sections/intro.tex#L138) in the FSCD draft
+The [two-equation remark](../../../jca/paper/sections/two.tex) (`rem:two-sreu`) and
+[related work](../../../jca/paper/sections/intro.tex) (`sec:intro`) in the FSCD draft
 discuss two rigid equations. Fix one constant a and one binary
 symbol f. Choose two **finite ground trees** X and Y. The same pair
 must satisfy

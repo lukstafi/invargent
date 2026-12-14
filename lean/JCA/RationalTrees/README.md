@@ -1,9 +1,9 @@
 # Forcing finite observations over rational trees
 
 A rational tree can contain itself as a proper subtree. In the
-[finite-tree proof](../../../jca/paper/sections/two.tex#L187) that
+[finite-tree proof](../../../jca/paper/sections/two.tex) (`lem:slots`) that
 possibility would let a proof slot occur inside its own protected data.
-The [open question](../../../jca/paper/sections/conclusion.tex#L30)
+The [open question](../../../jca/paper/sections/conclusion.tex) (`sec:conclusion`, “Rational trees”)
 asks what happens to two implications.
 
 The construction here uses a different property. A rational tree has

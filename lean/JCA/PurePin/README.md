@@ -12,7 +12,7 @@ variables. Some tuple in the relation must satisfy the premise D. Every
 tuple in the relation satisfying D must satisfy the conclusion C. The
 relation must also contain the given example. The example can fail D.
 
-The [FSCD corollary on a second premise](../../../jca/paper/sections/two.tex#L374)
+The [FSCD corollary on a second premise](../../../jca/paper/sections/two.tex) (`cor:example`)
 explains how a required partial example can give undecidability.
 [Round 35](../../../jca/agent-collab/round-35-required-example.md#L35)
 gives a certificate for a complete ground example and a hardness proof
@@ -103,7 +103,7 @@ the resulting equations. The search can be exponential.
 
 Use the [source promise](../Partition/README.md) from
 [Round 30](../../../jca/agent-collab/round-30-monadic.md#L12) and the
-[FSCD proposition](../../../jca/paper/sections/one.tex#L123). There are
+[FSCD proposition](../../../jca/paper/sections/one.tex) (`prop:partition`). There are
 3m positive weights of sum mB, each strictly between B/4 and B/2.
 Thus load B forces exactly three items. Indices start at zero.
 

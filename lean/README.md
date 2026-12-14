@@ -23,6 +23,13 @@ and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
 It also imports the shared-opening and guard-cut results of thesis reviews 33, 34, 35, 36, 39 and 40.
 
+After `lake build`, run `python3 -B check_paper_declarations.py` from
+`lean/` to check that the FSCD table `tab:one-mech` and the JCA README
+declaration maps name existing Lean declarations in their cited modules.
+The README tables under `## Declaration map` list a namespace and pair
+source links with declaration names. Links outside those tables serve
+as exposition.
+
 ## Where to start
 
 | Question | Proof and scope |
@@ -276,7 +283,7 @@ that OCaml rejects at export.
 ## FSCD 2027 and Chapter 4
 
 [Prefix.lean](Prefix.lean) proves (2) ↔ (3) of the
-[prefix criterion](../jca/paper/sections/prelim.tex#L114) in strategy
+[prefix criterion](../jca/paper/sections/prelim.tex) (`lem:prefix`) in strategy
 semantics. For any finite prefix, a strategy can always produce instances
 of a given tuple pattern exactly when each universal coordinate is a bare
 parameter absent from all earlier coordinates. The theorem assumes a
@@ -304,9 +311,9 @@ the two projected relations as well as validity of the presentation.
 satisfying assignment by recording a bounded sequence of disagreements.
 The MGU fixes every other unifier on the right. Ground separation then
 turns semantic entailment into syntactic identity after unification.
-[Answers](JCA/Answers.lean) proves the [pattern lemma](../jca/paper/sections/prelim.tex#L68)
+[Answers](JCA/Answers.lean) proves the [pattern lemma](../jca/paper/sections/prelim.tex) (`lem:pattern`)
 for a nonempty family of implications. [Strategy](JCA/Strategy.lean)
-proves the [one-implication criterion](../jca/paper/sections/one.tex#L25).
+proves the [one-implication criterion](../jca/paper/sections/one.tex) (`lem:strategy`).
 [Controls](JCA/StrategyExamples.lean) show why shifting a quantifier
 can make a projection impossible and why two separate witnesses need
 not permit one specialization.
@@ -348,7 +355,7 @@ mechanizing that transfer and decoder in Lean remains open.
 ### Monadic signatures
 
 The [word compilers](JCA/Direct/README.md) answer the
-[question about polynomial reductions](../jca/paper/sections/conclusion.tex#L34)
+[question about polynomial reductions](../jca/paper/sections/conclusion.tex) (`sec:conclusion`, “Monadic signatures”)
 in the paper. With at least two unary symbols and a constant, joint
 abduction with or without a prefix and systems of word equations reduce
 to one another over the **same alphabet**. The proofs give polynomial
@@ -429,7 +436,7 @@ handles rational and arbitrary trees. [BinaryInput](JCA/BinaryInput/README.md)
 accepts bitstrings and searches for answers.
 
 * [Agreement](JCA/Agreement.lean) instantiates the binary parser with the
-  counting algebra in [Appendix B](../jca/paper/sections/appendix.tex#L295).
+  counting algebra in [Appendix B](../jca/paper/sections/appendix.tex) (`lem:allmodes`).
   Each available slot agrees with the atom in every mode, including for
   end uses and arbitrary protected payloads. [Quotient](JCA/Quotient.lean)
   recovers a common substitution before projecting to each congruence.

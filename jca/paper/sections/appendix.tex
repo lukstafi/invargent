@@ -1404,6 +1404,8 @@ reduction of \cref{cor:compatible,app:tiling} to exact declarations in the
 standalone library \code{lean/JCA} (Lean~4.19.0 with \code{Std},
 axiom-audited by \code{lean/Audit.lean} against only \code{propext},
 \code{Classical.choice}, and \code{Quot.sound}).
+Each row gives paths and declaration names relative to the directory of
+its first file, which is shown relative to \code{lean/JCA}.
 \todo{re-run the replay on the release commit and record its result here}
 
 \begin{table}[ht]
@@ -1476,10 +1478,10 @@ Inspection and sharing (\cref{prop:certificate})
     \code{Inspect.lean}: \code{inspected}, \code{Rebuild.determined},
     \code{Rebuild.transfer}.
     \code{Generators/Spec.lean}: \code{Rebuild}, \code{rebuildBound}.
-    \code{Generators/Decode.lean}: \code{generated}.
-    \code{Generators/Graph.lean}: \code{site\_count}, \code{local\_length},
-    \code{graph\_bound}.
-    \code{Generators/Controls.lean}: \code{distinct\_placeholders}.
+    \code{Generators/Decode.lean}: \code{Generators.generated}.
+    \code{Generators/Graph.lean}: \code{Generators.site\_count},
+    \code{Generators.local\_length}, \code{Generators.graph\_bound}.
+    \code{Generators/Controls.lean}: \code{Generators.Controls.distinct\_placeholders}.
     \code{Generators.lean}: \code{rebuild}.
     \code{Small.lean}: \code{inspectionsBound}, \code{share},
     \code{certificateBound}, \code{certificate}. \\
@@ -1493,14 +1495,14 @@ Unary encoding and saturation verifier (\cref{thm:one})
     \code{MachineRun.lean}: \code{polynomial\_verifier}.
     \code{Degree.lean}: \code{input\_degree}, \code{explicit\_bounds}. \\
 Input-only criteria and reduction (\cref{prop:three-block})
-  & \code{Decision/Active.lean}: \code{Source}, \code{Pinned}, \code{Rigid},
-    \code{residual}.
-    \code{Frame.lean}: \code{frame\_iff}.
-    \code{Canonical.lean}: \code{canonical}.
-    \code{FastCases.lean}: \code{ThreeBlock}, \code{canonical\_makes}.
-    \code{Two.lean}: \code{two}, \code{blocks\_iff}, \code{monadic\_iff}.
-    \code{Hardness.lean}: \code{prefixOne\_threeBlock},
-    \code{empty\_inputOnly}, \code{true\_premise\_iff}. \\
+  & \code{Decision/Active.lean}: \code{Active.Source}, \code{Active.Pinned},
+    \code{Active.Rigid}, \code{Active.residual}.
+    \code{Frame.lean}: \code{Active.frame\_iff}.
+    \code{Canonical.lean}: \code{Active.canonical}.
+    \code{FastCases.lean}: \code{Active.ThreeBlock}, \code{Active.canonical\_makes}.
+    \code{Two.lean}: \code{Active.two}, \code{Active.blocks\_iff}, \code{Active.monadic\_iff}.
+    \code{Hardness.lean}: \code{Hardness.prefixOne\_threeBlock},
+    \code{Hardness.empty\_inputOnly}, \code{Hardness.true\_premise\_iff}. \\
 Tiling ports, maps, and converse (\cref{cor:compatible})
   & \code{Tiling/Ports.lean}: \code{Net.classify}, \code{Net.shape}.
     \code{Maps.lean}: \code{Net.port\_forced}, \code{Net.genuine}.
@@ -1518,8 +1520,9 @@ Tiling compiler, transfer, promise, and diagonal
     \code{Promise.lean}: \code{Torus.Rich}, \code{Torus.promise}.
     \code{PaddedPromise.lean}: \code{Torus.branching\_promise}.
     \code{Diagonal/Lower.lean}: \code{Diagonal.exponential}.
-    \code{Smoke.lean}: \code{run\_blocked}, \code{run\_verticalBlocked},
-    \code{run\_wrapWord\_false}, \code{run\_wrapWord\_true}. \\
+    \code{Smoke.lean}: \code{Torus.Examples.run\_blocked},
+    \code{Torus.Examples.run\_verticalBlocked}, \code{Torus.Examples.run\_wrapWord\_false},
+    \code{Torus.Examples.run\_wrapWord\_true}. \\
 \bottomrule
 \end{tabular}
 \caption{Declaration map for the one-implication and tiling results in
