@@ -364,7 +364,15 @@ python3 -B bench/evaluate.py --reached-only --out /path/to/scratch/run \
   --tier sprint --jobs 4 fixed_orbit broader_guard
 ```
 
-`--reached-only` runs only the default pass of `--ablation` (`-no_check -no_verif -no_ml -reached`) over the selected programs, honouring positional program names, `--tier`, `--jobs`, and `--infer-timeout`. It prints per-strategy reached counts to stderr and writes `reached.csv` to `--out` with each program's tier, verdict, elapsed time, sorted comma-separated reached strategies (`unknown` if the run timed out or was killed before printing them), normalized signature SHA-256, rejection detail, normalized flags, `fixture_sha256`, and tags. It skips the per-strategy, `-no_cycles`, and `-disable all` runs and leaves `ablation.{csv,md}` alone. `reached.csv` is not one of the committed tables under `bench/results/`, so pass `--out` to a scratch directory when running it in a checkout. To compare verdicts, reached sets, and signature hashes across two revisions, write each run to its own `--out` directory and pass both `reached.csv` files to `bench/compare.py`.
+`--reached-only` runs only the default pass of `--ablation` (`-no_check -no_verif -no_ml -reached`) over the selected programs, honouring positional program names, `--tier`, `--jobs`, and `--infer-timeout`. It prints per-strategy reached counts to stderr and writes `reached.csv` to `--out` with each program's tier, verdict, elapsed time, comma-separated reached strategies, normalized signature SHA-256, rejection detail, normalized flags, `fixture_sha256`, and tags. It skips the per-strategy, `-no_cycles`, and `-disable all` runs and leaves `ablation.{csv,md}` alone. `reached.csv` is not one of the committed tables under `bench/results/`, so pass `--out` to a scratch directory when running it in a checkout. To compare verdicts, reached sets, and signature hashes across two revisions, write each run to its own `--out` directory and pass both `reached.csv` files to `bench/compare.py`.
+
+`reached.csv` writes strategy names in alphabetical order. The `none` rows in `ablation.csv` keep the compiler's registry order in their `reached: ` detail cells. Compare the two formats by program with the same fixture selection:
+
+```bash
+python3 -B bench/compare.py --reached-sets --fail-on-diff old/ablation.csv new/reached.csv
+```
+
+The command reports gained and lost strategies, transitions to or from `unknown`, and programs present on only one side. An empty list records that the run reached no strategies. The value `unknown` means the compiler emitted no reach report. This mode compares reach and program membership. Use the full benchmark comparison to check verdicts and recorded inputs.
 
 From the repository root, select `cyclic` as a whole tag in the fourth, comma-separated column of each non-comment manifest row. Run `--reached-only` only after the selector succeeds and finds at least one program.
 
