@@ -460,24 +460,24 @@ let with_use name ws refs items =
         ILetRecVal (d, x, e, sch, tests, {ch with uses = [(y, l), (ws, refs)]}, prov, lc)
       | item -> item) items
 
-(* The checker's verdict with its formatted source place, and how many queries
-   kept a quantifier. *)
-let counted_placed items =
+(* Shared checker verdict and quantified-query counter collection. *)
+let counted_with ~with_place items =
   let before = Checker.stats.Checker.quantified in
   let verdict =
     try Checker.check_program items; None
     with Checker.Rejected {msg; refuted; loc} ->
-      let full = Format.asprintf "%a: %s" Checker.pr_place loc msg in
-      Some (refuted, full) in
+      let text =
+        if with_place then Format.asprintf "%a: %s" Checker.pr_place loc msg
+        else msg in
+      Some (refuted, text) in
   verdict, Checker.stats.Checker.quantified - before
 
+(* The checker's verdict with its formatted source place, and how many queries
+   kept a quantifier. *)
+let counted_placed items = counted_with ~with_place:true items
+
 (* The checker's verdict, and how many queries kept a quantifier. *)
-let counted items =
-  let before = Checker.stats.Checker.quantified in
-  let verdict =
-    try Checker.check_program items; None
-    with Checker.Rejected {msg; refuted; _} -> Some (refuted, msg) in
-  verdict, Checker.stats.Checker.quantified - before
+let counted items = counted_with ~with_place:false items
 
 (* Attach a supplied recursive package opening at [prior] on [run], omitting
    trailing client tests as the hand-written key checks do. *)

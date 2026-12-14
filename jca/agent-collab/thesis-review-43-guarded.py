@@ -273,7 +273,11 @@ def check_exported_scheme(signature, *, expect_adm, expect_pkg, single_key_alias
 
 
 def check_compiler(compiler):
-    """Run bounded end-to-end compiler checks using ordinary invargent CLI flags."""
+    """Run bounded end-to-end compiler checks using ordinary invargent CLI flags.
+
+    Uses -check_verbose (no transient file paths) so --save-programs saves
+    self-contained .args files while still asserting direct Checker activity.
+    """
     variants = build_variants()
     # Honor replay-all's --check-timeout (JCA_CHECK_TIMEOUT_MS) when present,
     # keeping deterministic resource-limit-only checking (0) for direct runs.
@@ -283,38 +287,37 @@ def check_compiler(compiler):
         "-num_abduction_timeout", "40",
         "-check_timeout", check_timeout_ms,
         "-check_rlimit", "1000000",
+        "-check_verbose",
         "-full_annot",
         "-trace", "-trace_answers", "-reached",
     ]
     def_flags = [
         "-check_timeout", check_timeout_ms,
         "-check_rlimit", "1000000",
+        "-check_verbose",
         "-full_annot",
         "-trace", "-trace_answers", "-reached",
     ]
 
     with TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        run_seq = [0]
 
         def compile_case(name, flags, *, base_timeout=90, ml=False):
-            run_seq[0] += 1
             path = tmp_path / f"{name}.gadt"
             path.write_text(variants[name], encoding="utf-8")
-            check_log = tmp_path / f"{name}_{run_seq[0]}.smt2"
-            extra = ["-check_log", str(check_log), "-overwrite_ml" if ml else "-no_ml"]
+            extra = ["-overwrite_ml" if ml else "-no_ml"]
             cmd = [str(compiler), *flags, *extra, str(path)]
             timeout = replay_support.compiler_timeout(base_timeout, [*flags, *extra])
             proc = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
-            return proc, path, check_log
+            return proc, path
 
-        def checker_ran(check_log):
-            return check_log.exists() and bool(check_log.read_text(encoding="utf-8").strip())
+        def checker_ran(proc):
+            return "Checker obligation:" in proc.stdout or "Checker: run:" in proc.stdout
 
         # 1. Historical Boolean arm fails at Type_mismatch before induction.
-        proc, _, check_log = compile_case("hist_bool", r43_flags)
+        proc, _ = compile_case("hist_bool", r43_flags)
         assert proc.returncode != 0 and "Type mismatch" in proc.stdout, proc
-        assert not checker_ran(check_log), "hist_bool unexpectedly invoked Checker"
+        assert not checker_ran(proc), "hist_bool unexpectedly invoked Checker"
 
         # 2. Accepted inductive controls: check scheme, Checker activity, and OCaml execution.
         accepted_specs = [
@@ -333,8 +336,8 @@ def check_compiler(compiler):
             ("neighbor_reachable_num", "1\n", None, None),
         ]
         for name, expected_out, exp_adm, exp_pkg in accepted_specs:
-            proc, path, check_log = compile_case(name, r43_flags, ml=True)
-            assert proc.returncode == 0, (name, proc.stdout, proc.stderr[-500:])
+            proc, path = compile_case(name, r43_flags, ml=True)
+            assert proc.returncode == 0, (name, proc.stdout[-500:], proc.stderr[-500:])
             if proc.returncode != 0:
                 continue
             ml_path = path.with_suffix(".ml")
@@ -342,8 +345,8 @@ def check_compiler(compiler):
             assert ml_path.exists() and gadti_path.exists(), (name, ml_path.exists(), gadti_path.exists())
             if not (ml_path.exists() and gadti_path.exists()):
                 continue
-            # Positive control: accepted runs emit a non-empty SMT checker log.
-            assert checker_ran(check_log), (name, "expected non-empty -check_log")
+            # Positive control: accepted runs emit verbose Checker obligations.
+            assert checker_ran(proc), (name, "expected verbose Checker output")
             runtime = subprocess.check_output(["ocaml", "-noinit", str(ml_path)], text=True)
             assert runtime == expected_out, (name, runtime, expected_out)
             if exp_adm is not None:
@@ -355,15 +358,15 @@ def check_compiler(compiler):
                 )
 
         # 3. Reachable guard fails definitely via call-key admission.
-        proc, _, check_log = compile_case("neighbor_reachable_assert", r43_flags)
+        proc, _ = compile_case("neighbor_reachable_assert", r43_flags)
         assert proc.returncode != 0, proc
         assert "No admitted call key avoids every guarded band" in proc.stdout, proc.stdout
         assert "diagnostic_retry=flexible" not in proc.stderr, proc.stderr
-        assert not checker_ran(check_log), "neighbor_reachable_assert unexpectedly invoked Checker"
+        assert not checker_ran(proc), "neighbor_reachable_assert unexpectedly invoked Checker"
 
         # 4. Non-inductive guarded packages under review-43 bounds fail in inference
         #    (numerical abduction failed after rigid + diagnostic flexible passes)
-        #    with zero SMT checker sessions.
+        #    with zero Checker calls.
         for name, expect_hints in [
             ("B_ge0", True),
             ("B_ge_neg1", True),
@@ -371,11 +374,11 @@ def check_compiler(compiler):
             ("min_tri_B", False),
             ("min_single_B", True),
         ]:
-            proc, _, check_log = compile_case(name, r43_flags, base_timeout=90)
+            proc, _ = compile_case(name, r43_flags, base_timeout=90)
             assert proc.returncode != 0, (name, proc.stdout)
             assert "No answer in num: numerical abduction failed" in proc.stdout, (name, proc.stdout)
             assert "TRACE item run diagnostic_retry=flexible" in proc.stderr, (name, proc.stderr[-400:])
-            assert not checker_ran(check_log), (name, "unexpectedly invoked Checker during inference")
+            assert not checker_ran(proc), (name, "unexpectedly invoked Checker during inference")
             if expect_hints:
                 assert "-num_abduction_timeout" in proc.stdout, (name, proc.stdout)
                 assert "-num_abduction_fail" in proc.stdout, (name, proc.stdout)
@@ -383,16 +386,17 @@ def check_compiler(compiler):
         # 5. Under default bounds (-num_abduction_timeout 1000), guarded variants with
         #    tests hit Guard_search_limit (-guard_abduction_work 8000000) in the rigid pass
         #    and skip diagnostic_retry=flexible, while C_ind still accepts.
-        proc, _, check_log = compile_case("C_ind", def_flags, base_timeout=60)
-        assert proc.returncode == 0, ("def C_ind", proc.stdout, proc.stderr[-400:])
-        assert checker_ran(check_log), "def C_ind expected non-empty -check_log"
+        proc, _ = compile_case("C_ind", def_flags, base_timeout=60)
+        assert proc.returncode == 0, ("def C_ind", proc.stdout[-500:], proc.stderr[-400:])
+        if proc.returncode == 0:
+            assert checker_ran(proc), "def C_ind expected verbose Checker output"
         for name in ("B_ge0", "B_ge_neg1", "min_full_B", "min_tri_B"):
-            proc, _, check_log = compile_case(name, def_flags, base_timeout=60)
+            proc, _ = compile_case(name, def_flags, base_timeout=60)
             assert proc.returncode != 0, (name, proc.stdout)
             assert "guarded numeric abduction exhausted its work limit" in proc.stdout, (name, proc.stdout)
             assert "TRACE num_limit check=guarded_abduction.work" in proc.stderr, (name, proc.stderr[-400:])
             assert "diagnostic_retry=flexible" not in proc.stderr, (name, proc.stderr[-400:])
-            assert not checker_ran(check_log), (name, "default-bound failure unexpectedly invoked Checker")
+            assert not checker_ran(proc), (name, "default-bound failure unexpectedly invoked Checker")
 
     print(
         "Verified review 43 guarded compiler variants (historical Type_mismatch, 7 accepted "
@@ -406,7 +410,7 @@ def strip_times(line):
 
 
 def run_shape_probe(probe_exe, *, timeout_s=90):
-    """Run the full variant matrix through ShapeProbe.exe and emit a phase summary."""
+    """Run the full variant matrix through ShapeProbe.exe and verify phase verdicts."""
     variants = build_variants()
     r43_flags = [
         "-iterations_timeout", "4",
@@ -420,33 +424,54 @@ def run_shape_probe(probe_exe, *, timeout_s=90):
         "-check_rlimit", "1000000",
         "-full_annot", "-no_ml",
     ]
+    # Each entry: (regime, name, flags, bound_s, expected_kind, expected_error_sub, expected_trace_sub)
+    # expected_kind in {"accepted", "infer_failed", "bounded_stall"}
     plan = [
-        ("r43", name, r43_flags, timeout_s)
-        for name in (
-            "hist_bool", "C_ind", "B_ge0", "B_ge_neg1", "B_stage1", "U_shift",
-            "B_ge0_const_succ", "B_ge0_captured",
-            "neighbor_reachable_assert", "neighbor_reachable_num",
-            "min_full_C", "min_full_B", "min_tri_C", "min_tri_B",
-            "min_single_C", "min_single_B", "notest_C", "notest_B",
-        )
-    ] + [
-        ("default", name, def_flags, 60)
-        for name in (
-            "C_ind", "B_ge0", "B_ge_neg1", "B_ge0_const_succ",
-            "min_full_C", "min_full_B", "min_tri_C", "min_tri_B",
-            "min_single_C", "min_single_B", "notest_C", "notest_B",
-        )
+        ("r43", "hist_bool", r43_flags, timeout_s, "infer_failed", "Type mismatch", None),
+        ("r43", "C_ind", r43_flags, timeout_s, "accepted", None, "TRACE guard_work"),
+        ("r43", "B_ge0", r43_flags, timeout_s, "infer_failed", "numerical abduction failed", "diagnostic_retry=flexible"),
+        ("r43", "B_ge_neg1", r43_flags, timeout_s, "infer_failed", "numerical abduction failed", "diagnostic_retry=flexible"),
+        ("r43", "B_stage1", r43_flags, timeout_s, "infer_failed", "numerical abduction failed", "guarded_abduction.work"),
+        ("r43", "U_shift", r43_flags, timeout_s, "infer_failed", "numerical abduction failed", "guarded_abduction.work"),
+        ("r43", "B_ge0_const_succ", r43_flags, timeout_s, "accepted", None, "TRACE guard_work"),
+        ("r43", "B_ge0_captured", r43_flags, timeout_s, "accepted", None, "TRACE guard_work"),
+        ("r43", "neighbor_reachable_assert", r43_flags, timeout_s, "infer_failed", "No admitted call key avoids every guarded band", None),
+        ("r43", "neighbor_reachable_num", r43_flags, timeout_s, "accepted", None, None),
+        ("r43", "min_full_C", r43_flags, timeout_s, "accepted", None, "TRACE guard_work"),
+        ("r43", "min_full_B", r43_flags, timeout_s, "infer_failed", "numerical abduction failed", "diagnostic_retry=flexible"),
+        ("r43", "min_tri_C", r43_flags, timeout_s, "accepted", None, "TRACE guard_work"),
+        ("r43", "min_tri_B", r43_flags, timeout_s, "infer_failed", "numerical abduction failed", "diagnostic_retry=flexible"),
+        ("r43", "min_single_C", r43_flags, timeout_s, "accepted", None, "TRACE guard_work"),
+        ("r43", "min_single_B", r43_flags, timeout_s, "infer_failed", "numerical abduction failed", "diagnostic_retry=flexible"),
+        ("r43", "notest_C", r43_flags, timeout_s, "accepted", None, None),
+        ("r43", "notest_B", r43_flags, timeout_s, "infer_failed", "numerical abduction failed", "diagnostic_retry=flexible"),
+        ("default", "C_ind", def_flags, 60, "accepted", None, "TRACE guard_work"),
+        ("default", "B_ge0", def_flags, 60, "infer_failed", "guarded numeric abduction exhausted its work limit", "guarded_abduction.work"),
+        ("default", "B_ge_neg1", def_flags, 60, "infer_failed", "guarded numeric abduction exhausted its work limit", "guarded_abduction.work"),
+        ("default", "B_stage1", def_flags, 60, "infer_failed", "guarded numeric abduction exhausted its work limit", "guarded_abduction.work"),
+        ("default", "U_shift", def_flags, 60, "infer_failed", "guarded numeric abduction exhausted its work limit", "guarded_abduction.work"),
+        ("default", "B_ge0_const_succ", def_flags, 60, "accepted", None, "TRACE guard_work"),
+        ("default", "min_full_C", def_flags, 60, "accepted", None, "TRACE guard_work"),
+        ("default", "min_full_B", def_flags, 60, "infer_failed", "guarded numeric abduction exhausted its work limit", "guarded_abduction.work"),
+        ("default", "min_tri_C", def_flags, 60, "accepted", None, "TRACE guard_work"),
+        ("default", "min_tri_B", def_flags, 60, "infer_failed", "guarded numeric abduction exhausted its work limit", "guarded_abduction.work"),
+        ("default", "min_single_C", def_flags, 60, "accepted", None, "TRACE guard_work"),
+        ("default", "min_single_B", def_flags, 60, "bounded_stall", "abd_simple.candidates", "abd_simple.candidates"),
+        ("default", "notest_C", def_flags, 60, "accepted", None, None),
+        ("default", "notest_B", def_flags, 60, "bounded_stall", "abd_simple.candidates", "abd_simple.candidates"),
     ]
 
     with TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        for regime, name, flags, bound_s in plan:
+        for regime, name, flags, bound_s, expected_kind, expected_err, expected_trace in plan:
             gadt = tmp_path / f"{regime}_{name}.gadt"
             gadt.write_text(variants[name], encoding="utf-8")
             shape_out = tmp_path / f"{regime}_{name}.shape.json"
+            check_log = tmp_path / f"{regime}_{name}.smt2"
             cmd = [
                 str(probe_exe),
                 "-shape_out", str(shape_out),
+                "-check_log", str(check_log),
                 "-trace", "-trace_answers", "-reached",
                 *flags,
                 str(gadt),
@@ -479,14 +504,43 @@ def run_shape_probe(probe_exe, *, timeout_s=90):
                 terminate_group()
                 raise
 
-            shape = json.loads(shape_out.read_text(encoding="utf-8")) if shape_out.exists() else {}
-            outcome = shape.get("compiler_outcome", {})
-            items = shape.get("items", [])
-            it = items[0] if items else {}
-            if outcome.get("status") == "infer_failed":
-                assert outcome.get("checker_obligations") == 0 and outcome.get("checker_queries") == 0, (
-                    regime, name, outcome
-                )
+            assert shape_out.exists(), (regime, name, "missing ShapeProbe JSON report (killed before flush)")
+            shape = json.loads(shape_out.read_text(encoding="utf-8"))
+            outcome = shape["compiler_outcome"]
+            items = shape["items"]
+            run_items = [it for it in items if it.get("name") == "run"]
+            assert len(run_items) == 1, (regime, name, items)
+            it = run_items[0]
+            log_has_queries = check_log.exists() and bool(check_log.read_text(encoding="utf-8").strip())
+
+            if expected_kind == "accepted":
+                assert not timed_out and proc.returncode == 0, (regime, name, proc.returncode, stdout[-400:])
+                assert outcome["status"] == "accepted", (regime, name, outcome)
+                assert outcome["checker_obligations"] > 0 and outcome["checker_queries"] > 0, (regime, name, outcome)
+                assert log_has_queries, (regime, name, "expected non-empty -check_log")
+            elif expected_kind == "infer_failed":
+                assert not timed_out and proc.returncode != 0, (regime, name, proc.returncode, stdout[-400:])
+                assert outcome["status"] == "infer_failed", (regime, name, outcome)
+                assert outcome["checker_obligations"] == 0 and outcome["checker_queries"] == 0, (regime, name, outcome)
+                assert not log_has_queries, (regime, name, "unexpected non-empty -check_log on infer_failed")
+                err_text = (outcome.get("error") or "") + "\n" + stdout
+                assert expected_err in err_text, (regime, name, expected_err, err_text[-400:])
+            else:
+                assert expected_kind == "bounded_stall"
+                assert outcome["checker_obligations"] == 0 and outcome["checker_queries"] == 0, (regime, name, outcome)
+                assert not log_has_queries, (regime, name, "unexpected non-empty -check_log on bounded_stall")
+                assert it["ordinary_attempt_count"] >= 1, (regime, name, it)
+                if timed_out:
+                    assert outcome["status"] == "signal_terminated", (regime, name, outcome)
+                    assert expected_err in stderr, (regime, name, expected_err, stderr[-400:])
+                else:
+                    assert outcome["status"] == "infer_failed", (regime, name, outcome)
+                    err_text = (outcome.get("error") or "") + "\n" + stdout
+                    assert "No answer in num" in err_text, (regime, name, err_text[-400:])
+
+            if expected_trace is not None:
+                assert expected_trace in stderr, (regime, name, expected_trace, stderr[-400:])
+
             diag_lines = [
                 strip_times(l) for l in stderr.splitlines()
                 if l.startswith("TRACE guard_work") or l.startswith("TRACE num_limit")
@@ -496,10 +550,11 @@ def run_shape_probe(probe_exe, *, timeout_s=90):
                 f"{regime:7s} {name:25s} timeout={str(timed_out):5s} rc={proc.returncode:3d} "
                 f"status={str(outcome.get('status')):17s} "
                 f"ord/diag=({it.get('ordinary_attempt_count')},{it.get('diagnostic_attempt_count')}) "
-                f"chk_q={outcome.get('checker_queries')}"
+                f"chk=({outcome.get('checker_obligations')},{outcome.get('checker_queries')})"
             )
             for l in diag_lines[-3:]:
                 print(f"    {l}")
+    print(f"Verified all {len(plan)} ShapeProbe phase matrix entries.")
 
 
 if __name__ == "__main__":

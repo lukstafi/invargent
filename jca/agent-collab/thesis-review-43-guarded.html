@@ -170,11 +170,16 @@ across 28–30 rigid and 17–30 flexible diagnostic attempts at review 43’s
 <code>-num_abduction_timeout 40</code>, or
 <code>No answer in num: guarded numeric abduction exhausted its work limit</code>
 (<code>-guard_abduction_work 8000000</code>) during the rigid pass at
-default bounds (<code>-num_abduction_timeout 1000</code>). Removing
-<code>test (...)</code> disables <code>GuardBudget</code> in
-<code>src/Infer.ml</code> and reproduces a wall-clock timeout in the
-rigid pass, explaining why the pre-<code>GuardBudget</code> compiler
-stalled at 540 seconds.</p>
+default bounds (<code>-num_abduction_timeout 1000</code>) on all six
+tested test-bearing full- and triangle-admission non-inductive variants.
+In a test-free contrast (<code>notest_B</code>), dropping
+<code>test (...)</code> removes test constraints, disables
+<code>GuardBudget</code>, and disables the written-key refutation path
+(<code>src/Infer.ml:7419,7450-7456</code>), and that run hits the 60 s
+process cap at rigid attempt 19; because those three mechanisms change
+together and the historical <code>#20</code> annotation is unrecorded,
+this contrast records where the test-free run stops rather than proving
+the cause of the historical 540-second stall.</p>
 <section id="derivation" class="level2">
 <h2>Problem, candidate reconstruction, and universal counterexample</h2>
 <p>Start from the sanctioned fixture
@@ -526,14 +531,37 @@ obligations, including <code>requirement of run</code> and reachable
 </section>
 <section id="inference" class="level2">
 <h2>End-to-end inference phase diagnosis</h2>
-<p>Each variant was run through
+<p>The full 32-entry phase matrix (18 review-43 cases and 14
+default-bound cases) was run through
 <code>_build/default/src/ShapeProbe.exe</code> (<code>-shape_out</code>,
-<code>-trace -trace_answers -reached -check_log</code>,
+<code>-check_log</code>, <code>-trace -trace_answers -reached</code>,
 <code>-check_timeout 0 -check_rlimit 1000000 -full_annot -no_ml</code>)
-and verified against <code>_build/install/default/bin/invargent</code>
-(<code>Main.exe</code>) at base revision
-<code>3afa055216ce8dee71181400658a1f4a25edcfe4</code> on
-<code>macbook-pro</code>.</p>
+with explicit 90 s (review-43) and 60 s (default) process caps at
+revision <code>3afa055216ce8dee71181400658a1f4a25edcfe4</code>
+(re-verified on the rebased branch head) on <code>macbook-pro</code>.
+Separately, the ordinary compiler replay
+(<code>thesis-review-43-guarded.py --compiler _build/install/default/bin/invargent</code>)
+runs 19 cases against <code>Main.exe</code>
+(<code>-check_verbose -trace -trace_answers -reached</code>, omitting
+transient <code>-check_log</code> paths so <code>--save-programs</code>
+stays self-contained): 14 review-43 cases (<code>hist_bool</code>, 7
+accepted OCaml-executed controls,
+<code>neighbor_reachable_assert</code>, <code>B_ge0</code>,
+<code>B_ge_neg1</code>, <code>min_full_B</code>, <code>min_tri_B</code>,
+<code>min_single_B</code>) and 5 default-bound cases
+(<code>C_ind</code>, <code>B_ge0</code>, <code>B_ge_neg1</code>,
+<code>min_full_B</code>, <code>min_tri_B</code>), where
+<code>replay_support.compiler_timeout</code> adds 300 s headroom
+whenever <code>-check_timeout 0</code> is active (effective caps 390 s
+and 360 s in direct pinned runs; under
+<code>replay-all.py --check-timeout 60000</code>,
+<code>JCA_CHECK_TIMEOUT_MS</code> overrides
+<code>-check_timeout</code>). The remaining 13 entries
+(<code>B_stage1</code>, <code>U_shift</code>, <code>notest_C/B</code> in
+both regimes, plus default-bound <code>B_ge0_const_succ</code>,
+<code>min_full_C</code>, <code>min_tri_C</code>,
+<code>min_single_C</code>, <code>min_single_B</code>) are verified
+directly by <code>--shape-probe</code>.</p>
 <section
 id="regime-1-review-43-bounds--iterations_timeout-4--num_abduction_timeout-40-process-cap-90-s"
 class="level3">
@@ -861,6 +889,26 @@ process cap 60 s)</h3>
 <code>guarded numeric abduction exhausted its work limit</code></td>
 </tr>
 <tr>
+<td><code>B_stage1</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">15 / 0</td>
+<td style="text-align: center;">8,000,000 / 8,000,000</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass hits <code>guarded_abduction.work</code> (8M) at attempt
+15 before reaching <code>exclude_bands</code>:
+<code>guarded numeric abduction exhausted its work limit</code></td>
+</tr>
+<tr>
+<td><code>U_shift</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">8,000,000 / 8,000,000</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass hits <code>guarded_abduction.work</code> (8M) at attempt
+17 (<code>exclude_bands</code>):
+<code>guarded numeric abduction exhausted its work limit</code></td>
+</tr>
+<tr>
 <td><code>min_full_B</code></td>
 <td>2 / <code>infer_failed</code></td>
 <td style="text-align: center;">17 / 0</td>
@@ -896,30 +944,39 @@ phase at 60 s <code>SIGTERM</code> is
 <td style="text-align: center;">19 / 0</td>
 <td style="text-align: center;">off (<code>tests=[]</code>)</td>
 <td style="text-align: right;">0</td>
-<td>Without <code>GuardBudget</code> (<code>tests = []</code>), active
-phase at 60 s <code>SIGTERM</code> is rigid attempt 19 hitting repeated
-<code>abd_simple.candidates</code> (100k) caps</td>
+<td>Test-free contrast (<code>tests = []</code> removes test
+constraints, <code>GuardBudget</code>, and written-key refutation);
+active phase at 60 s <code>SIGTERM</code> is rigid attempt 19 hitting
+repeated <code>abd_simple.candidates</code> (100k) caps</td>
 </tr>
 </tbody>
 </table>
 <p>At default bounds (<code>-num_abduction_timeout 1000</code>),
 <code>C_ind</code> already spends 6.44M of its 8.00M
 <code>guarded_abduction.work</code> budget before attempt 17 converges.
-Any non-inductive test-bearing variant with full or triangle admission
-hits the 8.00M work cap around attempts 16–18 and stops immediately with
-<code>Guard_budget</code> (skipping
-<code>diagnostic_retry=flexible</code>). When <code>GuardBudget</code>
-is absent (<code>notest_B</code>) or when the rigid pass finishes below
-8M and enters <code>diagnostic_retry=flexible</code> with a fresh budget
-(<code>min_single_B</code>), each failing attempt cycles through
-<code>abd_simple.candidates</code> (100,000) and exceeds 60 s. Because
-inference stops on budget exhaustion rather than a semantic
-contradiction or a <code>Checker</code> refutation, the definite
-refutation of the guarded non-inductive package rests on the independent
-<code>Checker</code> check (Section <a href="#checker">Separating
-candidate checking from proposal search</a>) and the Z3 proof (Section
-<a href="#derivation">Problem, candidate reconstruction, and universal
-counterexample</a>), not on inference failure alone.</p>
+All six tested test-bearing full- and triangle-admission non-inductive
+variants (<code>B_ge0</code>, <code>B_ge_neg1</code>,
+<code>B_stage1</code>, <code>U_shift</code>, <code>min_full_B</code>,
+<code>min_tri_B</code>) hit the 8.00M work cap around attempts 15–18 and
+stop immediately with <code>Guard_budget</code> (skipping
+<code>diagnostic_retry=flexible</code>). In the single-key variant
+(<code>min_single_B</code>), the rigid pass finishes below 8M
+(<code>5,775,764</code> work, <code>ord = 30</code>) and
+<code>diagnostic_retry=flexible</code> then exceeds 60 s at attempt 18;
+in the test-free contrast (<code>notest_B</code>), rigid attempt 19
+exceeds 60 s. Because dropping <code>test (...)</code> changes test
+constraints, <code>GuardBudget</code>, and written-key refutation
+together (and the historical <code>#20</code> annotation is unrecorded),
+<code>notest_B</code> documents where the test-free run stops under a 60
+s bound without making a causal claim about the historical 540-second
+stall. Because inference stops on budget exhaustion or interruption
+rather than a semantic contradiction or a <code>Checker</code>
+refutation, the definite refutation of the guarded non-inductive package
+rests on the independent <code>Checker</code> check (Section <a
+href="#checker">Separating candidate checking from proposal search</a>)
+and the Z3 proof (Section <a href="#derivation">Problem, candidate
+reconstruction, and universal counterexample</a>), not on inference
+failure alone.</p>
 </section>
 </section>
 <section id="reproduce" class="level2">
