@@ -4488,6 +4488,274 @@ external type B = "X of bool"
 datatype C
 external let b : B = "let v = X true in v"
 |});
+  "#659: external type cannot capture generated constructors in polymorphic calls" >:: (fun () ->
+      let modes = [false, false; true, false; true, true] in
+      let _, annot = infer_source ~check:true {|datatype A
+external type B = "X | Y"
+external let lt : ∀a. a → a → Bool = "(<)"
+external let id : ∀a. a → a = "fun x -> x"
+external let not_b : Bool → Bool = "not"
+datacons Y : A
+datacons X : A
+let r_xy : Bool = lt X Y
+let r_yx : Bool = lt Y X
+external let ext_xy : Bool = "X < Y"
+let a0 : A = X
+let take_a : A → Bool = fun z -> match z with | Y -> True | X -> False
+let r_mono : Bool = take_a X
+let pair_a : (A, A) = (X, Y)
+let r_let : Bool = let x = X in let y = Y in lt x y
+let v_id : A = id X
+let r_live_ann : Bool = match id with f -> lt (f X) (f Y)
+let rec check_test : Bool → Bool = fun b -> b
+  test (not_b (lt X Y))
+let rec check_test2 : Bool → Bool = fun b -> b
+  test (lt Y X)
+|} in
+      let run_suffix =
+        "let () = assert (not r_xy); assert r_yx; assert ext_xy; \
+         assert (a0 = (X : a)); assert (not r_mono); \
+         assert (pair_a = ((X : a), (Y : a))); assert (not r_let); \
+         assert (v_id = (X : a)); assert (not r_live_ann); \
+         assert (check_test true)" in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix annot in
+          if not funtys && not lettys then begin
+            assert_bool ("first polymorphic arg annotated, second bare:\n" ^ rendered)
+              (contains rendered "let r_xy : bool = lt (X : a) Y");
+            assert_bool ("directly typed binding stays bare:\n" ^ rendered)
+              (contains rendered "let a0 : a = X");
+            assert_bool ("monomorphic argument stays bare:\n" ^ rendered)
+              (contains rendered "let r_mono : bool = take_a X");
+            assert_bool ("known-type tuple stays bare:\n" ^ rendered)
+              (contains rendered "let pair_a : (a * a) = (X, Y)");
+            assert_bool ("argument of polymorphic id is annotated:\n" ^ rendered)
+              (contains rendered "let v_id : a = id (X : a)");
+            assert_bool ("live unprinted-ann match annotates both calls:\n" ^ rendered)
+              (contains rendered "lt (f (X : a)) (f (Y : a))")
+          end)
+        modes;
+      let _, order_annot = infer_source ~check:true {|datatype A
+datacons Y : A
+datacons X : A
+external let lt : ∀a. a → a → Bool = "(<)"
+let early : Bool = lt X Y
+external type B = "X | Y"
+let late : Bool = lt X Y
+datatype C
+datacons W : C
+datacons V : C
+let after_ext : Bool = lt V W
+|} in
+      let rendered_order =
+        compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (not early); assert (not late); assert (not after_ext)"
+          order_annot in
+      assert_bool ("use before later external type stays bare:\n" ^ rendered_order)
+        (contains rendered_order "let early : bool = lt X Y");
+      assert_bool ("use after external type is annotated:\n" ^ rendered_order)
+        (contains rendered_order "let late : bool = lt (X : a) Y");
+      assert_bool ("owner emitted after external type stays bare:\n" ^ rendered_order)
+        (contains rendered_order "let after_ext : bool = lt V W"));
+  "#659: neighbouring GADT, existential, erased-index and arity-clash cases" >:: (fun () ->
+      let modes = [false, false; true, false; true, true] in
+      let _, tag_annot = infer_source ~check:true {|datatype Tag : type
+external type Shadow = "T2 | T1"
+external let lt : ∀a. a → a → Bool = "(<)"
+datacons T1 : Tag Bool
+datacons T2 : Tag Bool
+datacons TStr : Tag String
+let r_tag : Bool = lt T2 T1
+let rec same_tag : ∀a. Tag a → Tag a = function
+  | T1 -> T1
+  | T2 -> T2
+  | TStr -> TStr
+let rec from_tag : ∀a. Tag a → a = function
+  | T1 -> True
+  | T2 -> False
+  | TStr -> "ok"
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:
+                "let () = assert (not r_tag); assert (same_tag T1 = T1); \
+                 assert (same_tag T2 = T2); assert (from_tag T1); \
+                 assert (not (from_tag T2)); assert (from_tag TStr = \"ok\")"
+              tag_annot in
+          if not funtys && not lettys then
+            assert_bool ("single-param GADT uses _ tag:\n" ^ rendered)
+              (contains rendered "let r_tag : bool = lt (T2 : _ tag) T1"))
+        modes;
+      let _, eq_annot = infer_source ~check:true {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+datatype A
+datacons Y : A
+datacons X : A
+external type Shadow = "X | Y | Refl of int"
+external let eq : ∀a. a → a → Bool = "(=)"
+let r_refl : Bool = eq Refl Refl
+let choose : ∀a. Eq (a, A) → a = function Refl -> X
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:"let () = assert r_refl; assert (choose Refl = (X : a))"
+              eq_annot in
+          if not funtys && not lettys then begin
+            assert_bool ("two-param GADT uses (_, _) eq:\n" ^ rendered)
+              (contains rendered "let r_refl : bool = eq (Refl : (_, _) eq) Refl");
+            assert_bool ("branch equation fixes owner without annotation:\n" ^ rendered)
+              (contains rendered "fun Refl -> X")
+          end)
+        modes;
+      let _, payload_annot = infer_source ~check:true {|datatype A
+datacons Y : A
+datacons X : A
+datatype G : type
+datacons GA : A ⟶ G Int
+datacons GPoly : ∀a. a ⟶ G a
+datacons GPair : ∀a, b. a * b ⟶ G (a, b)
+external type Shadow = "X | Y | GA | GPoly of int * int | GPair"
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_ga : Bool = lt (GA X) (GA Y)
+let r_gpoly : Bool = lt (GPoly X) (GPoly Y)
+let r_gpair : Bool = lt (GPair (X, Y)) (GPair (Y, X))
+let anchored_g : G A = GPoly X
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:
+                "let () = assert (not r_ga); assert (not r_gpoly); \
+                 assert (not r_gpair); assert (anchored_g = GPoly (X : a))"
+              payload_annot in
+          if not funtys && not lettys then begin
+            assert_bool ("monomorphic GADT payload keeps X bare:\n" ^ rendered)
+              (contains rendered "lt (GA X : _ g) (GA Y)");
+            assert_bool ("polymorphic GADT payload annotates X and GPoly:\n" ^ rendered)
+              (contains rendered "lt (GPoly (X : a) : _ g) (GPoly Y)");
+            assert_bool ("multi-field GADT payload annotates whole application:\n" ^ rendered)
+              (contains rendered "lt (GPair ((X : a), (Y : a)) : _ g) (GPair (Y, X))");
+            assert_bool ("anchored GADT expression stays bare:\n" ^ rendered)
+              (contains rendered "let anchored_g : a g = GPoly X")
+          end)
+        modes;
+      let _, ex_annot = infer_source ~check:true {|datatype Box : type
+datacons Wrap : ∀a. a ⟶ Box a
+datatype Dyn
+datacons Pack : ∀a. a ⟶ Dyn
+external type Shadow = "Wrap | Pack"
+external let eq : ∀a. a → a → Bool = "(=)"
+let check_dyn : Dyn → Bool = fun d ->
+  match d with
+  | Pack x -> eq (Wrap x) (Wrap x)
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:"let () = assert (check_dyn (Pack 1))"
+              ex_annot in
+          if not funtys && not lettys then
+            assert_bool ("existential payload uses wildcard _ box:\n" ^ rendered)
+              (contains rendered "eq (Wrap x : _ box) (Wrap x)"))
+        modes;
+      let _, erased_annot = infer_source ~check:true {|datatype Vec : int
+datacons V2 : Vec 0
+datacons V1 : Vec 0
+datatype Vec2 : type * int
+datacons U2 : ∀a. Vec2 (a, 0)
+datacons U1 : ∀a. Vec2 (a, 0)
+external type Shadow = "V1 | V2 | U1 | U2"
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_vec : Bool = lt V1 V2
+let r_vec2 : Bool = lt U1 U2
+|} in
+      let rendered_erased =
+        compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (not r_vec); assert (not r_vec2)"
+          erased_annot in
+      assert_bool ("erased int index has zero OCaml type args:\n" ^ rendered_erased)
+        (contains rendered_erased "lt (V1 : vec) V2");
+      assert_bool ("mixed type and int index keeps one wildcard:\n" ^ rendered_erased)
+        (contains rendered_erased "lt (U1 : _ vec2) U2"));
+  "#659: unanchored patterns, one-clause match let, mutual groups and external aliases" >:: (fun () ->
+      let modes = [false, false; true, false; true, true] in
+      let _, pat_annot = infer_source ~check:true {|datatype A
+external type B = "X | Y"
+datacons Y : A
+datacons X : A
+let a0 : A = X
+let r_pat : Bool = let f = (function | Y -> True | X -> False) in f a0
+datatype OneA
+datacons OnlyA : OneA
+external type ShadowOne = "OnlyA of int"
+let one0 : OneA = OnlyA
+let OnlyA = one0
+datatype Wrap
+datacons Box : A ⟶ Wrap
+external type ShadowBox = "Box of int * int"
+let unwrap : Wrap → A = fun w -> match w with | Box x -> x
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:
+                "let () = assert (not r_pat); assert (unwrap (Box a0) = a0)"
+              pat_annot in
+          if not funtys && not lettys then begin
+            assert_bool ("unanchored local function annotates patterns:\n" ^ rendered)
+              (contains rendered "(Y : a) -> true" && contains rendered "(X : a) -> false");
+            assert_bool ("top-level pattern binding annotates LHS:\n" ^ rendered)
+              (contains rendered "let (OnlyA : oneA)");
+            assert_bool ("one-clause match printed as let keeps known scrutinee pattern bare:\n" ^ rendered)
+              (contains rendered "let Box x = w in")
+          end)
+        modes;
+      let _, mut1_annot = infer_source ~check:true {|datatype A
+datacons FromB : B ⟶ A
+datacons Y : A
+datacons X : A
+external type B = "X | Y"
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_mut1 : Bool = lt X Y
+|} in
+      ignore (compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (not r_mut1)" mut1_annot);
+      let _, mut2_annot = infer_source ~check:true {|datatype C
+datacons PullB : B ⟶ C
+datacons PullA : A ⟶ C
+external type B = "X | Y"
+datatype A
+datacons Y : A
+datacons X : A
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_mut2 : Bool = lt X Y
+|} in
+      let rendered_mut2 =
+        compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (not r_mut2)" mut2_annot in
+      assert_bool ("mutual group with B before A still annotates A:\n" ^ rendered_mut2)
+        (contains rendered_mut2 "lt (X : a) Y");
+      let _, alias_annot = infer_source ~check:true {|external type C = "Some of bool"
+external type B = "int option"
+datacons Some : ∀n. Integer n ⟶ B
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_alias : Bool = lt (Some 1) (Some 2)
+|} in
+      let rendered_alias =
+        compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert r_alias" alias_annot in
+      assert_bool ("shadowed external alias annotates Some with b:\n" ^ rendered_alias)
+        (contains rendered_alias "lt (Some 1 : b) (Some 2)"));
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
