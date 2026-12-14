@@ -203,7 +203,7 @@ let split_expr is_ex scrutinee q_loc whole_loc =
 
 let finalize_match_case arm_loc pat guards body =
   let body = match body with
-    | Hole (Field_split (name, _, _), q_loc) ->
+    | Hole (Field_split (name, _, _), q_loc) when q_loc.end_pos = arm_loc.end_pos ->
       (match resolve_field_split_var name pat with
        | Ok var_loc -> Hole (Field_split (name, var_loc, arm_loc), q_loc)
        | Error msg -> raise (Report_toplevel (msg, Some q_loc)))
@@ -449,7 +449,9 @@ let finalize_program raw_items =
          | item ->
            if struct_item_uses_order item then seen_order_use := true)
        items);
-  check_source_sorts items
+  let items = check_source_sorts items in
+  check_unattached_field_splits items;
+  items
 
 %}
 
@@ -821,6 +823,8 @@ simple_expr:
       { String ($1, get_loc ()) }
   | QUESTION
       { Hole (Fill, get_loc ()) }
+  | QUESTION LBRACKET lident RBRACKET
+      { Hole (Field_split ($3, dummy_loc, dummy_loc), get_loc ()) }
   | LPAREN RPAREN
       { Cons (tuple, [], get_loc ()) }
   | LPAREN expr RPAREN
@@ -848,7 +852,7 @@ expr_semicolon_list:
 ;
 
 match_case:
-  | pattern case_action
+  | pattern match_action
       { finalize_match_case (get_loc ()) $1 [] $2 }
   | pattern when_clause
       { let gs, e = $2 in finalize_match_case (get_loc ()) $1 gs e }
@@ -860,8 +864,8 @@ match_cases:
       { $3 :: $1 }
 ;
 when_clause:
-  | WHEN expr_leqs_list case_action { List.rev $2, $3 }
-  | WHEN QUESTION case_arrow_expr { [Hole (Guard Guard_when, rhs_loc 2), Num (0, dummy_loc)], $3 }
+  | WHEN expr_leqs_list match_action { List.rev $2, $3 }
+  | WHEN QUESTION arrow_expr { [Hole (Guard Guard_when, rhs_loc 2), Num (0, dummy_loc)], $3 }
 ;
 expr_leqs_list:
   | expr LESSEQUAL expr
@@ -871,19 +875,6 @@ expr_leqs_list:
 arrow_expr:
   | ARROW expr %prec below_WITH
       { $2 }
-;
-case_arrow_expr:
-  | arrow_expr
-      { $1 }
-  | ARROW QUESTION LBRACKET lident RBRACKET
-      { Hole (Field_split ($4, dummy_loc, dummy_loc),
-              make_loc (rhs_start_pos 2) (rhs_end_pos 5)) }
-;
-case_action:
-  | case_arrow_expr
-      { $1 }
-  | error
-      { syntax_error "-> expected (function or match action)" 1 }
 ;
 match_action:
   | arrow_expr

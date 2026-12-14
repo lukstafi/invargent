@@ -135,6 +135,27 @@ let rec replace_pat_var target_loc replacement = function
   | PCons (k, args, loc) ->
     PCons (k, List.map (replace_pat_var target_loc replacement) args, loc)
 
+let prune_pat_to_var target_loc pat =
+  let rec contains = function
+    | PVar (_, loc) -> loc = target_loc
+    | Zero | One _ -> false
+    | PAnd (p1, p2, _) -> contains p1 || contains p2
+    | PCons (_, args, _) -> List.exists contains args in
+  let rec prune = function
+    | PVar (_, loc) as p when loc = target_loc -> p
+    | Zero | One _ | PVar _ -> One dummy_loc
+    | PAnd (p1, p2, loc) ->
+      let c1 = contains p1 and c2 = contains p2 in
+      if c1 && c2 then PAnd (prune p1, prune p2, loc)
+      else if c1 then prune p1
+      else if c2 then prune p2
+      else One dummy_loc
+    | PCons (k, args, loc) ->
+      if List.exists contains args then
+        PCons (k, List.map (fun a -> if contains a then prune a else One dummy_loc) args, loc)
+      else One dummy_loc in
+  prune pat
+
 type guard_hole_kind =
 | Guard_if
 | Guard_eif
@@ -1097,6 +1118,30 @@ let struct_item_holes ?filter = function
   | LetVal (_, _, e, _, _) -> expr_holes ?filter e
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _
   | PrimVal _ -> []
+
+let check_unattached_field_splits items =
+  let rec check_expr = function
+    | Hole (Field_split (name, _, arm_loc), q_loc) when arm_loc = dummy_loc ->
+      raise (Report_toplevel
+               ("field split ?[" ^ name
+                ^ "] must be the entire body of a match, ematch, function, or efunction arm",
+                Some q_loc))
+    | Hole _ | Var _ | Num _ | String _ | AssertFalse _ -> ()
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> check_expr a
+    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
+    | Letrec (_, _, _, a, b, _) -> check_expr a; check_expr b
+    | Cons (_, args, _) -> List.iter check_expr args
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      check_expr a; check_expr b; check_expr c
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, guards, body) ->
+          List.iter (fun (a, b) -> check_expr a; check_expr b) guards;
+          check_expr body) cls in
+  List.iter (function
+      | LetRecVal (_, _, e, _, tests, _) -> List.iter check_expr (e :: tests)
+      | LetVal (_, _, e, _, _) -> check_expr e
+      | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ())
+    items
 
 (** {2 Witnesses}
 

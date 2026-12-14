@@ -5896,7 +5896,31 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         replace_once ~sub:"-> ?" ~by:"-> z"
           (replace_once ~sub:"-> ?" ~by:"-> z" applied_spliced) in
       let _, applied_annot = infer_source ~check:true applied_filled in
-      check_and_run applied_annot);
+      check_and_run applied_annot;
+      (* 5. Adjacent keyword after ] receives trailing space so ? does not merge into ?else. *)
+      let adj_src =
+        "let f : (Bool, Bool) → Bool = fun p ->\n\
+         \  if True then match p with | (b, x) -> ?[b]else False\n" in
+      let _, _, _, (_, _, adj_rep), adj_spliced = decode_and_splice_split_cli adj_src in
+      assert_bool ("expected trailing space before else:\n" ^ adj_rep)
+        (String.ends_with ~suffix:" " adj_rep);
+      assert_bool ("must not merge into ?else:\n" ^ adj_spliced)
+        (not (contains adj_spliced "?else"));
+      let adj_filled =
+        replace_once ~sub:"-> ?" ~by:"-> x"
+          (replace_once ~sub:"-> ?" ~by:"-> x" adj_spliced) in
+      let _, adj_annot = infer_source ~check:true adj_filled in
+      check_and_run adj_annot;
+      (* 6. Escaped quotes and newlines in guard string literals stay escaped in text output. *)
+      let esc_guard_src =
+        "external let obs : ∀k. String → Integer k → Integer k = \"fun _ n -> n\"\n\
+         let f : (Bool, Integer 0) → Integer 0 = function\n\
+         \  | (b, z) when obs \"a\\\"b\\nc\" z <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n" in
+      let st_e, text_e, _, _ = run_hole_cli esc_guard_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_e;
+      assert_bool ("guard string must stay escaped in text output:\n" ^ text_e)
+        (contains text_e "when obs (\"a\\\"b\\nc\") z <= 0 -> ?"));
   "#679: withholdings (when ?, when ? <= h, unsplittable types, non-UTF-8) and CLI/OCaml/infer_prog refusals" >:: (fun () ->
       let avl_hdr = avl_before "let height" in
       (* 1. when ? -> ?[left] matches when ? -> match left with ?: detached body is unreached. *)
@@ -5953,19 +5977,55 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         "let f : ∀n. (Integer n, Bool) → Bool = function | (k, b) -> ?[k]\n";
       check_unsplittable "existential field" "open it with let first"
         (avl_hdr ^ "let f : ∀a. (∃k[0 ≤ k]. Avl (a, k), a) → a = function | (t, x) -> ?[t]\n");
-      (* 4. Non-UTF-8 bytes in arm span withhold JSON replacement. *)
-      let bad_utf8_src =
-        "let f : (Bool, Integer 0) → Integer 0 = function\n  | (b (* \xff *), z) -> ?[b]\n" in
-      let st, jout, _, _ = run_hole_cli ~args:["-holes_json"] bad_utf8_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st;
-      let doc_u = decode_strict_utf8_json jout in
-      let sp_u = match jfield "holes" doc_u with
+      (* 4. Sibling-refined field type that cannot satisfy Checker.pat_fits withholds edit,
+            while enclosing-arm refinement still emits an edit that checks. *)
+      let sib_ref_hdr =
+        "datatype Tag : type\n\
+         datacons TB : Tag Bool\n\
+         datatype Pair\n\
+         datacons Pair : ∀a. Tag a * a ⟶ Pair\n" in
+      let sib_ref_src = sib_ref_hdr ^
+        "let f : Pair → Bool = function | Pair (TB, x) -> ?[x]\n" in
+      let st_sr, jout_sr, _, prod_sr = run_hole_cli ~args:["-holes_json"] sib_ref_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_sr;
+      assert_equal ~printer:(String.concat ", ") [] prod_sr;
+      let doc_sr = decode_strict_utf8_json jout_sr in
+      let sp_sr = match jfield "holes" doc_sr with
         | `Arr [h] -> jfield "split" h
-        | _ -> assert_failure "expected 1 hole for non-UTF-8 test" in
-      assert_equal ~msg:"non-UTF-8 replacement must be null" `Null (jfield "replacement" sp_u);
-      (match jfield "reason" sp_u with
-       | `Str msg -> assert_bool msg (contains msg "non-UTF-8")
-       | _ -> assert_failure "expected non-UTF-8 reason");
+        | _ -> assert_failure "expected 1 hole for sibling-refined field" in
+      assert_equal ~msg:"sibling-refined replacement must be null" `Null (jfield "replacement" sp_sr);
+      (match jfield "reason" sp_sr with
+       | `Str msg ->
+         assert_bool msg (contains msg "sibling pattern refinement" && contains msg "nested match")
+       | _ -> assert_failure "expected sibling-refinement withhold reason");
+      (match jfield "arms" sp_sr with
+       | `Arr [_; _] -> ()
+       | _ -> assert_failure "expected 2 Bool arms despite withheld edit");
+      let enc_ref_src = sib_ref_hdr ^
+        "let f : ∀a. Tag a → (a, Bool) → Bool = fun tg p ->\n\
+         \  match tg with | TB -> (match p with | (x, y) -> ?[x])\n" in
+      let _, _, _, _, enc_spliced = decode_and_splice_split_cli enc_ref_src in
+      let enc_filled =
+        replace_once ~sub:"-> ?" ~by:"-> y"
+          (replace_once ~sub:"-> ?" ~by:"-> y" enc_spliced) in
+      let _, enc_annot = infer_source ~check:true enc_filled in
+      check_and_run enc_annot;
+      (* 5. Non-UTF-8 bytes in pattern comment or inside request comment withhold JSON replacement. *)
+      let check_bad_utf8 label src =
+        let st, jout, _, _ = run_hole_cli ~args:["-holes_json"] src in
+        assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) st;
+        let doc_u = decode_strict_utf8_json jout in
+        let sp_u = match jfield "holes" doc_u with
+          | `Arr [h] -> jfield "split" h
+          | _ -> assert_failure (label ^ ": expected 1 hole") in
+        assert_equal ~msg:(label ^ " replacement must be null") `Null (jfield "replacement" sp_u);
+        match jfield "reason" sp_u with
+        | `Str msg -> assert_bool (label ^ ": " ^ msg) (contains msg "non-UTF-8")
+        | _ -> assert_failure (label ^ ": expected non-UTF-8 reason") in
+      check_bad_utf8 "non-UTF-8 in arm pattern"
+        "let f : (Bool, Integer 0) → Integer 0 = function\n  | (b (* \xff *), z) -> ?[b]\n";
+      check_bad_utf8 "non-UTF-8 inside ?[...]"
+        "let f : (Bool, Integer 0) → Integer 0 = function\n  | (b, z) -> ?[(* \xff *)b]\n";
       (* 5. CLI, Horn, OCaml export, and infer_prog refuse ?[name]. *)
       let check_refusals label split_src =
         let q_col =

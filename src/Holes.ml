@@ -151,11 +151,49 @@ let arm_display_pat site inner_pat =
   | Field { binder; var_loc; pat; _ } ->
     replace_pat_var var_loc (PAnd (inner_pat, PVar (binder, var_loc), var_loc)) pat
 
+let escape_gadt_string s =
+  let buf = Buffer.create (String.length s) in
+  String.iter (function
+      | '"' -> Buffer.add_string buf "\\\""
+      | '\\' -> Buffer.add_string buf "\\\\"
+      | '\n' -> Buffer.add_string buf "\\n"
+      | '\r' -> Buffer.add_string buf "\\r"
+      | '\t' -> Buffer.add_string buf "\\t"
+      | '\b' -> Buffer.add_string buf "\\b"
+      | c when Char.code c < 0x20 ->
+        Buffer.add_string buf (Printf.sprintf "\\%03d" (Char.code c))
+      | c -> Buffer.add_char buf c) s;
+  Buffer.contents buf
+
+let rec escape_uexpr_strings = function
+  | String (s, lc) -> String (escape_gadt_string s, lc)
+  | (Var _ | Num _ | AssertFalse _ | Hole _) as e -> e
+  | NumAdd (a, b, lc) -> NumAdd (escape_uexpr_strings a, escape_uexpr_strings b, lc)
+  | NumCoef (k, a, lc) -> NumCoef (k, escape_uexpr_strings a, lc)
+  | Cons (k, args, lc) -> Cons (k, List.map escape_uexpr_strings args, lc)
+  | App (a, b, lc) -> App (escape_uexpr_strings a, escape_uexpr_strings b, lc)
+  | Lam (ann, cls, lc) -> Lam (ann, List.map escape_clause_strings cls, lc)
+  | ExLam (k, cls, lc) -> ExLam (k, List.map escape_clause_strings cls, lc)
+  | Letrec (doc, ann, x, a, b, lc) ->
+    Letrec (doc, ann, x, escape_uexpr_strings a, escape_uexpr_strings b, lc)
+  | Letin (doc, p, a, b, lc) ->
+    Letin (doc, p, escape_uexpr_strings a, escape_uexpr_strings b, lc)
+  | RuntimeFailure (a, lc) -> RuntimeFailure (escape_uexpr_strings a, lc)
+  | AssertLeq (a, b, c, lc) ->
+    AssertLeq (escape_uexpr_strings a, escape_uexpr_strings b, escape_uexpr_strings c, lc)
+  | AssertEqty (a, b, c, lc) ->
+    AssertEqty (escape_uexpr_strings a, escape_uexpr_strings b, escape_uexpr_strings c, lc)
+
+and escape_clause_strings (p, gs, body) =
+  p, List.map (fun (a, b) -> escape_uexpr_strings a, escape_uexpr_strings b) gs,
+  escape_uexpr_strings body
+
 let guard_suffix = function
   | Whole _ | Field { guards = []; _ } -> ""
   | Field { guards; _ } ->
     let pairs = List.map (fun (e1, e2) ->
-        one_line pr_uexpr e1 ^ " <= " ^ one_line pr_uexpr e2) guards in
+        one_line pr_uexpr (escape_uexpr_strings e1) ^ " <= "
+        ^ one_line pr_uexpr (escape_uexpr_strings e2)) guards in
     " when " ^ String.concat " && " pairs
 
 let arm_line ?(site = Whole dummy_loc) (inner_pat, arm) =
@@ -201,16 +239,19 @@ let split_replacement_checked ?source r =
        && var_end <= q_beg && q_beg <= q_end && q_end = arm_end
        && arm_end <= String.length src
        && String.sub src var_beg (var_end - var_beg) = binder then
-      let prefix = String.sub src arm_beg (var_beg - arm_beg) in
-      let middle = String.sub src var_end (q_beg - var_end) in
-      if not (String.is_valid_utf_8 prefix && String.is_valid_utf_8 middle) then
+      let full_arm = String.sub src arm_beg (arm_end - arm_beg) in
+      if not (String.is_valid_utf_8 full_arm) then
         Error "the split source span contains non-UTF-8 bytes and cannot be embedded in JSON"
       else
+        let prefix = String.sub src arm_beg (var_beg - arm_beg) in
+        let middle = String.sub src var_end (q_beg - var_end) in
+        let pad_right =
+          if arm_end < String.length src && is_ident_char src.[arm_end] then " " else "" in
         let render_arm (inner_pat, arm_kind) =
           let alias = "(" ^ one_line pr_pat inner_pat ^ " as " ^ binder ^ ")" in
           let rhs = match arm_kind with Impossible -> "assert false" | Open _ -> "?" in
           prefix ^ alias ^ middle ^ rhs in
-        let rep_text = String.concat "\n| " (List.map render_arm arms) in
+        let rep_text = String.concat "\n| " (List.map render_arm arms) ^ pad_right in
         Ok (Some {
           rep_start = arm.beg_pos;
           rep_end = arm.end_pos;

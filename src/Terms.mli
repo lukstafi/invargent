@@ -52,6 +52,9 @@ val pat_vars : string list -> pat -> string list
 val resolve_field_split_var : string -> pat -> (lc, string) result
 (** Replace the [PVar] at [target_loc] inside a pattern (#679). *)
 val replace_pat_var : lc -> pat -> pat -> pat
+(** Keep only the ancestor constructors along the path to [target_loc],
+    replacing sibling sub-patterns with wildcards (#679). *)
+val prune_pat_to_var : lc -> pat -> pat
 
 (** Which syntactic guard position a guard hole occupies (#432). *)
 type guard_hole_kind =
@@ -277,6 +280,9 @@ type struct_item =
 (** The holes of a definition's body and tests (#432). When [filter] is
     given, only holes whose request satisfies it are returned. *)
 val struct_item_holes : ?filter:(hole_request -> bool) -> struct_item -> lc list
+(** Raise [Report_toplevel] if any [Field_split] hole was not attached to
+    a [match]/[ematch]/[function]/[efunction] arm body (#679). *)
+val check_unattached_field_splits : struct_item list -> unit
 
 (** {2 Witnesses}
 

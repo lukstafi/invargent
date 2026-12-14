@@ -1846,10 +1846,21 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
         (tree_hdr ^ "let f = function | l as a -> ?[l]\n");
       assert_parse_refuses "as-rhs binder" "right-hand side of an as-pattern"
         (tree_hdr ^ "let f = function | Branch (x as l, r) -> ?[l]\n");
-      assert_parse_refuses "fun rejects ?[x]" "Syntax error"
+      assert_parse_refuses "fun rejects ?[x]" "must be the entire body of a match"
         "let f = fun (a, b) -> ?[a]\n";
-      assert_parse_refuses "let rejects ?[x]" "Syntax error"
+      assert_parse_refuses "let rejects ?[x]" "must be the entire body of a match"
         "let f = fun p -> let (a, b) = p in ?[a]\n";
+      assert_parse_refuses "trailing + 1 rejects ?[x]" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> ?[b] + 1\n";
+      assert_parse_refuses "trailing comma rejects ?[x]" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> ?[b], 1\n";
+      assert_parse_refuses "parenthesised (?[x]) rejected" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> (?[b])\n";
+      let delimited = parse_prog "let f = fun p -> (match p with | (b, x) -> ?[b]) + 1\n" in
+      assert_equal ~msg:"delimited match + 1 keeps Field_split" ~printer:string_of_int 1
+        (List.length (List.concat_map
+                        (struct_item_holes ~filter:(function Field_split _ -> true | _ -> false))
+                        delimited));
       reset_state ());
 
 ]
