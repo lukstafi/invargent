@@ -2213,7 +2213,10 @@ gadti.write_text("val bad : Bool\\n", encoding="utf-8")
 if overwrite:
     body = "let () = exit 3\\n" if mode == "recovered_tamper" else "let () = ()\\n"
     target.write_text(body, encoding="utf-8")
-    print(f"InvarGenT: Regenerated file {target}")
+    if mode == "recovered_stray_default_failed":
+        default_failed.write_text("(* stray *)\\n", encoding="utf-8")
+    regen_path = f"{target}.other" if mode == "recovered_regen_prefix" else target
+    print(f"InvarGenT: Regenerated file {regen_path}")
     sys.exit(0)
 
 if target.exists():
@@ -2230,7 +2233,12 @@ if target.exists():
     sys.exit(0)
 
 # Initial failing export (`bad`).
-regen_path = default_ml if mode == "wrong_path_regen_name" else target
+if mode == "wrong_path_regen_name":
+    regen_path = default_ml
+elif mode == "wrong_path_regen_prefix":
+    regen_path = failed
+else:
+    regen_path = target
 print(f"InvarGenT: Regenerated file {regen_path}")
 bad_code = "(* wrong *)\\n" if mode == "wrong_contents" else "type num = float\\ntype integer = int\\nlet bad : bool = 0\\n"
 if mode in ("historical", "intermediate", "false_success_protected_historical"):
@@ -2298,6 +2306,7 @@ expected_failures = (
     ("missing_artifact_moved", AssertionError, 1),
     ("missing_artifact_historical", AssertionError, 1),
     ("wrong_path_regen_name", AssertionError, 1),
+    ("wrong_path_regen_prefix", AssertionError, 1),
     ("wrong_path_default", AssertionError, 1),
     ("wrong_path_stray_default", AssertionError, 1),
     ("wrong_path_both_files", AssertionError, 1),
@@ -2308,6 +2317,8 @@ expected_failures = (
     ("false_success_protected_historical", AssertionError, 2),
     ("protected_overwrites", AssertionError, 2),
     ("protected_silent_zero", AssertionError, 2),
+    ("recovered_regen_prefix", AssertionError, 3),
+    ("recovered_stray_default_failed", AssertionError, 3),
     ("recovered_tamper", subprocess.CalledProcessError, 3),
 )
 for mode, exc_type, expected_calls in expected_failures:
