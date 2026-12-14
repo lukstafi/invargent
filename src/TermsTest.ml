@@ -1094,7 +1094,6 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           | [PrimVal (_, "never", (_, [CFalse _], _), _, _)] -> ()
           | _ -> assert_failure ("expected CFalse guard in: " ^ false_sig));
       (* A documented binding that exports no names emits no dangling doc comment. *)
-      let no_choices = { opened = []; packages = []; uses = [] } in
       let keep_item =
         ILetVal (None, PVar ("x", dummy_loc),
                  Num (0, dummy_loc), ([], [], TCons (CNam "Int", [])),
@@ -1164,7 +1163,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         ILetVal (None, PVar ("v", dummy_loc), Cons (CNam "True", [], dummy_loc),
                  ([], [CFalse dummy_loc], bool_ty),
                  ["v", ([], [CFalse dummy_loc], bool_ty)],
-                 { opened = []; packages = []; uses = [] }, Written, dummy_loc);
+                 no_choices, Written, dummy_loc);
       ] in
       let sig_text = pr_to_str pr_signature sig_items in
       assert_bool ("missing ∀[FALSE] in signature:\n" ^ sig_text)

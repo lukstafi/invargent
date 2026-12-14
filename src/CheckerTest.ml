@@ -202,12 +202,12 @@ let attach_solved_index_witnesses items =
               item
             | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
               let gamma_item = (x, sch) :: !gamma in
-              let uses = Infer.solved_index_witnesses
+              let ch' = Infer.solved_index_witnesses
                   ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
                   ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
-              all_uses := !all_uses @ uses;
+              all_uses := !all_uses @ ch'.uses;
               gamma := gamma_item;
-              ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, loc)
+              ILetRecVal (d, x, e, sch, tests, ch', prov, loc)
             | item -> item) items in
         items', !all_uses)
 
@@ -3599,7 +3599,362 @@ datatype Level : order
                        Fun (level o, bool_typ)),
                       [], no_choices, Written, dummy_loc) in
         check_parity ~label:"local let rec outer free witness variable" ~expect_h:1
-          (outer_decls @ [outer_item]));
+          (outer_decls @ [outer_item]);
+        let outer_witnessed, _ = attach_solved_index_witnesses (outer_decls @ [outer_item]) in
+        let outer_defs = List.concat_map (function
+            | ILetRecVal (_, "f", _, _, _, ch, _, _) -> ch.definitions
+            | _ -> []) outer_witnessed in
+        assert_equal ~msg:"local let rec outer free witness emits a definition witness"
+          ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "h") outer_defs)));
+    "#656: local binding order and lattice term witnesses" >:: (fun () ->
+        let open Terms in
+        let expect_refuted label substr items =
+          match Checker.check_program items with
+          | () -> assert_failure ("checker accepted " ^ label)
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool (label ^ ": expected '" ^ substr ^ "' in:\n" ^ msg)
+              (contains msg substr)
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_failure (label ^ " was undecided:\n" ^ msg) in
+        let with_defs definitions items =
+          List.map (function
+              | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
+                ILetRecVal (d, x, e, s, tests, {ch with definitions}, p, l)
+              | ILetVal (d, pat, e, s, ss, ch, p, l) ->
+                ILetVal (d, pat, e, s, ss, {ch with definitions}, p, l)
+              | item -> item) items in
+        let strip_uses items =
+          List.map (function
+              | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
+                ILetRecVal (d, x, e, s, tests, {ch with uses = []}, p, l)
+              | ILetVal (d, pat, e, s, ss, ch, p, l) ->
+                ILetVal (d, pat, e, s, ss, {ch with uses = []}, p, l)
+              | item -> item) items in
+        let defs_of items =
+          List.concat_map (function
+              | ILetRecVal (_, _, _, _, _, ch, _, _)
+              | ILetVal (_, _, _, _, _, ch, _, _) -> ch.definitions
+              | _ -> []) items in
+        let e_v = VNam (Lattice_sort, "e") and f_v = VNam (Lattice_sort, "f")
+        and g_v = VNam (Lattice_sort, "g") and h_v = VNam (Lattice_sort, "h")
+        and o_v = VNam (Order_sort, "o") and p_v = VNam (Order_sort, "p")
+        and n_v = num_v "n" in
+        let loc_h = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 20 } } in
+        let loc_c1 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 21 } } in
+        let loc_c2 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 22 } } in
+        let lat_leq a b = A (Lattice_atom (LatticeDefs.Leq (a, b, dummy_loc))) in
+        let cap t = TCons (CNam "Cap", [t]) in
+        let bool_typ = TCons (booltype, []) in
+        (* 1. Direct Checker.local_witnesses validation and soundness on the
+              outer_join shape: valid Bot, valid declared constant crossing SatEx,
+              valid WScope, wrong witness, and malformed witnesses. *)
+        let lat_decls = annotated {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+|} in
+        let mk_outer_join_item outer_phi =
+          let h_sch =
+            [f_v],
+            [lat_leq (LatticeDefs.LVar e_v) (LatticeDefs.LVar f_v);
+             lat_leq (LatticeDefs.Const "B") (LatticeDefs.LVar f_v)],
+            Fun (cap (TVar e_v), cap (TVar f_v)) in
+          let h_body =
+            Lam (None, [One dummy_loc, [],
+                        App (Var ("make_cap_b", loc_c1),
+                             Cons (CNam "True", [], dummy_loc), dummy_loc)], dummy_loc) in
+          let call_e2 =
+            App (Var ("h", loc_c2),
+                 App (Var ("make_cap_le_a", loc_c1),
+                      Cons (CNam "True", [], dummy_loc), dummy_loc), dummy_loc) in
+          let body =
+            Lam (None, [One dummy_loc, [],
+                        Letrec (None, (h_sch, true, Inferred), "h", h_body, call_e2, loc_h)],
+                 dummy_loc) in
+          ILetRecVal (None, "outer_join", body,
+                      ([g_v], outer_phi, Fun (cap (TVar g_v), cap (Alien (Lattice_term LatticeDefs.Top)))),
+                      [], no_choices, Written, dummy_loc) in
+        let oj_items = lat_decls @ [mk_outer_join_item []] in
+        expect_refuted "unwitnessed outer_join"
+          "lattice existential requires a term witness" oj_items;
+        (* Valid Bot witness passes. *)
+        Checker.check_program (with_defs
+            [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Bot))}], [])]
+            oj_items);
+        (* Valid declared constant A crossing inhabited's SatEx passes. *)
+        Checker.check_program (with_defs
+            [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Lattice_term (LatticeDefs.Const "A")))}], [])]
+            oj_items);
+        (* Valid WScope witness when outer g ≤ A passes. *)
+        let oj_bounded = lat_decls @ [mk_outer_join_item [lat_leq (LatticeDefs.LVar g_v) (LatticeDefs.Const "A")]] in
+        Checker.check_program (with_defs
+            [("h", loc_h), ([{wvar = e_v; wdef = WEq (TVar h_v)}], [(h_v, WScope g_v)])]
+            oj_bounded);
+        (* Wrong witness e = Top is refuted by make_cap_le_a's requirement. *)
+        expect_refuted "wrong local witness e = Top" "requirement of make_cap_le_a"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Top))}], [])]
+             oj_items);
+        (* Malformed local witnesses are rejected loudly. *)
+        expect_refuted "local witness targeting own vs"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = f_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Bot))}], [])]
+             oj_items);
+        expect_refuted "duplicate local witness target"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h),
+              ([{wvar = e_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Bot))};
+                {wvar = e_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Bot))}], [])]
+             oj_items);
+        expect_refuted "non-index sort local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = n_v; wdef = WEq (Alien (Num_term (NumDefs.Cst (0, 1))))}], [])]
+             oj_items);
+        expect_refuted "WAbs in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WAbs (NumDefs.Cst (0, 1))}], [])]
+             oj_items);
+        expect_refuted "WScheme in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (TVar h_v)}], [(h_v, WScheme f_v)])]
+             oj_items);
+        expect_refuted "WScope referencing own vs in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (TVar h_v)}], [(h_v, WScope f_v)])]
+             oj_items);
+        expect_refuted "raw unmapped variable in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (TVar g_v)}], [])]
+             oj_items);
+        expect_refuted "wrong sort term in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Order_term OrderDefs.Bot))}], [])]
+             oj_items);
+        expect_refuted "undeclared lattice constant in local witness"
+          "Undeclared lattice constant Ghost"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Lattice_term (LatticeDefs.Const "Ghost")))}], [])]
+             oj_items);
+
+        (* 2. Direct Infer.solved_index_witnesses / Checker parity for outer_join,
+              inhabited-constrained local let rec, and GADT pattern-var non-regression. *)
+        let oj_witnessed, _ = attach_solved_index_witnesses oj_items in
+        assert_equal ~msg:"outer_join emits one local definition witness for h"
+          ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "h") (defs_of oj_witnessed)));
+        Checker.check_program oj_witnessed;
+        expect_refuted "stripping definition witness from outer_join restores refusal"
+          "lattice existential requires a term witness" (with_defs [] oj_witnessed);
+
+        (* Local let rec unused in e2 whose free variable is constrained only by
+           inhabited: A ≤ f ∧ f ≤ e forces A ≤ e (e = Bot would be refuted). *)
+        let inhab_only_item =
+          let h_sch =
+            [f_v],
+            [lat_leq (LatticeDefs.Const "A") (LatticeDefs.LVar f_v);
+             lat_leq (LatticeDefs.LVar f_v) (LatticeDefs.LVar e_v)],
+            Fun (cap (TVar e_v), bool_typ) in
+          let h_body = Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc) in
+          let body =
+            Lam (None, [One dummy_loc, [],
+                        Letrec (None, (h_sch, true, Inferred), "h", h_body,
+                                Cons (CNam "True", [], dummy_loc), loc_h)], dummy_loc) in
+          ILetRecVal (None, "inhab_only", body, ([], [], Fun (bool_typ, bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let inhab_items = lat_decls @ [inhab_only_item] in
+        expect_refuted "unwitnessed inhab_only"
+          "lattice existential requires a term witness" inhab_items;
+        let inhab_witnessed, _ = attach_solved_index_witnesses inhab_items in
+        Checker.check_program inhab_witnessed;
+
+        (* Free local let rec variable equated to an unreferenceable GADT pattern
+           variable must stay unwitnessed so one_point eliminates it instead of
+           emitting a bogus Bot witness. *)
+        let gadt_decls = annotated {|
+lattice A
+datatype Cap : lattice
+datatype Box
+datacons MkBox : ∀e. Cap e ⟶ Box
+|} in
+        let gadt_item =
+          let h_sch =
+            [f_v], [lat_leq (LatticeDefs.LVar e_v) (LatticeDefs.LVar f_v)],
+            Fun (cap (TVar e_v), bool_typ) in
+          let h_body = Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc) in
+          let arm_body =
+            Letrec (None, (h_sch, true, Inferred), "h", h_body,
+                    App (Var ("h", loc_c2), Var ("x", dummy_loc), dummy_loc), loc_h) in
+          let body =
+            Lam (None, [PCons (CNam "MkBox", [PVar ("x", dummy_loc)], dummy_loc), [], arm_body],
+                 dummy_loc) in
+          ILetRecVal (None, "unbox_local", body, ([], [], Fun (TCons (CNam "Box", []), bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let gadt_witnessed, _ = attach_solved_index_witnesses (gadt_decls @ [gadt_item]) in
+        assert_equal ~msg:"GADT pattern-variable local let rec emits no bogus definition witness"
+          ~printer:string_of_int 0 (List.length (defs_of gadt_witnessed));
+        Checker.check_program gadt_witnessed;
+
+        (* 3. Guarded local MkL / MkC bindings with dead numeric arm: constant
+              dead guard (0 <= 0) and outer-guard-implied dead arm (x <= 0 under
+              n <= 0), plus strip/corrupt and reachable-incompatible controls. *)
+        let dead_ord_outer = annotated {|
+order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let rec f : ∀n. Integer n → Integer 0 = fun x ->
+  if 1 <= x then need_pos x
+  else
+    let v = MkL in
+    if x <= 0 then use_p v else use_q v
+|} in
+        expect_refuted "unwitnessed dead_ord_outer"
+          "order existential requires a term witness" dead_ord_outer;
+        let dead_ord_witnessed, dead_ord_uses = attach_solved_index_witnesses dead_ord_outer in
+        assert_equal ~msg:"MkL receives a use witness" ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") dead_ord_uses));
+        Checker.check_program dead_ord_witnessed;
+        expect_refuted "stripping MkL witness restores refusal"
+          "order existential requires a term witness" (strip_uses dead_ord_witnessed);
+        let corrupt_ord = List.map (function
+            | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
+              let uses = List.map (fun (key, (ws, refs)) ->
+                  key, (List.map (fun w ->
+                      {w with wdef = WEq (Alien (Order_term (OrderDefs.Const "Q")))}) ws, refs))
+                  ch.uses in
+              ILetRecVal (d, x, e, s, tests, {ch with uses}, p, l)
+            | item -> item) dead_ord_witnessed in
+        expect_refuted "corrupt MkL witness Q is refuted" "Q = P" corrupt_ord;
+
+        let live_incompat_ord = annotated {|
+order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let rec f : ∀n. Integer n → Integer 0 = fun x ->
+  if 1 <= x then need_pos x
+  else
+    let v = MkL in
+    if 0 <= x then use_p v else use_q v
+|} in
+        let live_incompat_w, live_incompat_uses = attach_solved_index_witnesses live_incompat_ord in
+        assert_equal ~msg:"reachable incompatible arms emit no MkL witness"
+          ~printer:string_of_int 0
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") live_incompat_uses));
+        expect_refuted "reachable incompatible arms stay refused without witness"
+          "order existential requires a term witness" live_incompat_w;
+        let rec find_cns_loc name = function
+          | Cons (k, _, lc) when cns_str k = name -> Some lc
+          | Cons (_, args, _) -> List.find_map (find_cns_loc name) args
+          | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) | Letrec (_, _, _, a, b, _) ->
+            (match find_cns_loc name a with Some _ as r -> r | None -> find_cns_loc name b)
+          | NumCoef (_, a, _) | RuntimeFailure (a, _) -> find_cns_loc name a
+          | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+            List.find_map (find_cns_loc name) [a; b; c]
+          | Lam (_, cls, _) | ExLam (_, cls, _) ->
+            List.find_map (fun (_, gs, b) ->
+                match List.find_map (fun (x, y) ->
+                    match find_cns_loc name x with Some _ as r -> r | None -> find_cns_loc name y) gs with
+                | Some _ as r -> r
+                | None -> find_cns_loc name b) cls
+          | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> None in
+        let mkl_loc =
+          match List.find_map (function
+              | ILetRecVal (_, "f", e, _, _, _, _, _) -> find_cns_loc "MkL" e
+              | _ -> None) live_incompat_ord with
+          | Some lc -> lc
+          | None -> assert_failure "MkL constructor location not found" in
+        let forced_live_p = List.map (function
+            | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
+              let uses = [("MkL", mkl_loc),
+                          ([{wvar = o_v; wdef = WEq (Alien (Order_term (OrderDefs.Const "P")))}], [])] in
+              ILetRecVal (d, x, e, s, tests, {ch with uses}, p, l)
+            | item -> item) live_incompat_ord in
+        expect_refuted "forced MkL witness P is refuted on reachable else arm"
+          "P = Q" forced_live_p;
+
+        (* 4. No legal term witness at a local let rec stays refused:
+              (a) Lattice Boolean-complement trap (∀g. ∃e. Top ≤ g ⊔ e ∧ g ⊓ e ≤ Bot),
+              (b) Order case-split trap (order A ≤ C, B ≤ C; ∀o. ∃p. (A ≤ o ⇒ p = C) ∧ (o ≤ B ⇒ p = B)). *)
+        let comp_decls = annotated {|
+lattice A <= B <= C
+datatype L : lattice
+external let use_comp : ∀e, h[\top <= e \/ h && e /\ h <= \bot]. L e → L h → Bool = "fun _ _ -> true"
+|} in
+        let comp_item =
+          let h_sch =
+            [f_v],
+            [lat_leq LatticeDefs.Top (LatticeDefs.Join (LatticeDefs.LVar g_v, LatticeDefs.LVar e_v));
+             lat_leq (LatticeDefs.Meet (LatticeDefs.LVar g_v, LatticeDefs.LVar e_v)) LatticeDefs.Bot;
+             lat_leq (LatticeDefs.LVar e_v) (LatticeDefs.LVar f_v)],
+            Fun (TCons (CNam "L", [TVar g_v]), bool_typ) in
+          let h_body = Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc) in
+          let body =
+            Lam (None, [PVar ("x", dummy_loc), [],
+                        Letrec (None, (h_sch, true, Inferred), "h", h_body,
+                                App (Var ("h", loc_c2), Var ("x", dummy_loc), dummy_loc), loc_h)],
+                 dummy_loc) in
+          ILetRecVal (None, "local_comp", body,
+                      ([g_v], [], Fun (TCons (CNam "L", [TVar g_v]), bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let comp_witnessed, _ = attach_solved_index_witnesses (comp_decls @ [comp_item]) in
+        assert_equal ~msg:"Boolean-complement local let rec emits no definition witness"
+          ~printer:string_of_int 0 (List.length (defs_of comp_witnessed));
+        expect_refuted "Boolean-complement local let rec stays refused"
+          "lattice existential requires a term witness" comp_witnessed;
+
+        let ord_noterm_decls = annotated {|
+order A <= C, B <= C
+datatype Level : order
+datatype Gate : order
+datacons GA : ∀o[A <= o]. Gate o
+datacons GB : ∀o[o <= B]. Gate o
+external let eq_c : Level C → Bool = "fun _ -> true"
+external let eq_b : Level B → Bool = "fun _ -> true"
+|} in
+        let ord_noterm_item =
+          let level v = TCons (CNam "Level", [TVar v]) in
+          let h_sch =
+            [VNam (Order_sort, "q")], [],
+            Fun (bool_typ, level p_v) in
+          let call_h = App (Var ("h", loc_c2), Cons (CNam "True", [], dummy_loc), dummy_loc) in
+          let match_gate =
+            App (Lam (None,
+                      [PCons (CNam "GA", [], dummy_loc), [],
+                       App (Var ("eq_c", loc_c1), call_h, dummy_loc);
+                       PCons (CNam "GB", [], dummy_loc), [],
+                       App (Var ("eq_b", loc_c1), call_h, dummy_loc)], dummy_loc),
+                 Var ("g", dummy_loc), dummy_loc) in
+          let body =
+            Lam (None, [PVar ("g", dummy_loc), [],
+                        Letrec (None, (h_sch, true, Inferred), "h",
+                                Lam (None, [One dummy_loc, [],
+                                            App (Var ("h", loc_c1), Cons (CNam "True", [], dummy_loc), dummy_loc)],
+                                     dummy_loc),
+                                match_gate, loc_h)], dummy_loc) in
+          ILetRecVal (None, "local_ord_noterm", body,
+                      ([o_v], [], Fun (TCons (CNam "Gate", [TVar o_v]), bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let ord_noterm_w, _ = attach_solved_index_witnesses (ord_noterm_decls @ [ord_noterm_item]) in
+        assert_equal ~msg:"order case-split local let rec emits no definition witness"
+          ~printer:string_of_int 0 (List.length (defs_of ord_noterm_w));
+        expect_refuted "order case-split local let rec stays refused"
+          "order existential requires a term witness" ord_noterm_w);
     "#468: checker accepts written schemes of false-refusal fixtures" >:: (fun () ->
         (* Both schemes are valid contracts that the current search strengthens
            non-minimally (#349): [outer_lat] has witness [f = e ⊔ B], and

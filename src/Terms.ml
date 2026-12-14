@@ -1076,16 +1076,19 @@ type package_witness =
   | WIfLt of NumDefs.term * NumDefs.term * NumDefs.term * NumDefs.term
 
 (** The choices of the search in one toplevel definition: which package
-    each [let ... in] opens, the parameters of an opened package, and the
-    witnesses at uses of variables, keyed by the name and location of the
-    use. *)
+    each [let ... in] opens, the parameters of an opened package, the
+    witnesses at uses of variables or constructors keyed by name and
+    location, and the witnesses for free order or lattice variables
+    introduced at local [let rec] definitions keyed by bound name and
+    definition location. *)
 type choices = {
   opened : (pat * int option) list;
   packages : (pat * (package_witness * wrefs)) list;
   uses : ((string * loc) * (witness list * wrefs)) list;
+  definitions : ((string * loc) * (witness list * wrefs)) list;
 }
 
-let no_choices = { opened = []; packages = []; uses = [] }
+let no_choices = { opened = []; packages = []; uses = []; definitions = [] }
 
 let var_of_typ = function
   | TVar v
@@ -1111,6 +1114,7 @@ let letrec_scope ~in_scope (vs, phi, ty) =
 
 type letrec_binding = {
   lr_witnesses : var_name list;
+  lr_witness_sb : hvsubst;
   lr_ren_e2 : hvsubst;
   lr_ren_def : hvsubst;
   lr_sch : typ_scheme;
@@ -1121,15 +1125,15 @@ type letrec_binding = {
 
 let letrec_bind ~renaming ren ((vs, phi, ty) as sch) =
   let outer, vs_set = letrec_scope ~in_scope:(fun v -> VarMap.mem v ren) sch in
-  let lr_witnesses, witness_sb = renaming (VarSet.elements outer) in
-  let lr_ren_e2 = VarMap.union (fun _ v _ -> Some v) witness_sb ren in
+  let lr_witnesses, lr_witness_sb = renaming (VarSet.elements outer) in
+  let lr_ren_e2 = VarMap.union (fun _ v _ -> Some v) lr_witness_sb ren in
   let ren_free = VarMap.filter (fun v _ -> not (VarSet.mem v vs_set)) lr_ren_e2 in
   let lr_sch = vs, hvsubst_formula ren_free phi, hvsubst_typ ren_free ty in
   let lr_ws, own = renaming vs in
   let lr_ren_def = VarMap.union (fun _ v _ -> Some v) own lr_ren_e2 in
   let lr_phi_def = hvsubst_formula lr_ren_def phi in
   let lr_ty_def = hvsubst_typ lr_ren_def ty in
-  { lr_witnesses; lr_ren_e2; lr_ren_def; lr_sch; lr_ws; lr_phi_def; lr_ty_def }
+  { lr_witnesses; lr_witness_sb; lr_ren_e2; lr_ren_def; lr_sch; lr_ws; lr_phi_def; lr_ty_def }
 
 type annot_item =
 | IOrderDecl of string option * string list list * loc

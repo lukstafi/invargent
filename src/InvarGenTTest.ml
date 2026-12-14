@@ -5025,6 +5025,50 @@ let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
       check_splice ~default:Num_budget Num_abduction dead_clamp_else live_clamp_else;
       check_splice Order_abduction dead_ord_contra live_ord_contra;
       check_splice Lattice_abduction dead_lat_contra live_lat_contra;
+      (* #656: spliced dead_ord_else and dead_lat_else check with MkL / MkC
+         witnesses under -allow_dead_code, while making both inner arms
+         reachable (0 <= x under x <= 0) stays rejected. *)
+      let live_ord_else =
+        replace_once ~sub:"if 0 <= 0 then" ~by:"if 0 <= x then" dead_ord_else in
+      let live_lat_else =
+        replace_once ~sub:"if 0 <= 0 then" ~by:"if 0 <= x then" dead_lat_else in
+      let loe_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_ord_else in
+      assert_bool loe_out (contains loe_out "else branch: undecided under negation");
+      assert_bool loe_out (not (contains loe_out "suggest:"));
+      let lle_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_lat_else in
+      assert_bool lle_out (contains lle_out "else branch: undecided under negation");
+      assert_bool lle_out (not (contains lle_out "suggest:"));
+      check_splice Order_abduction dead_ord_else live_ord_else;
+      check_splice Lattice_abduction dead_lat_else live_lat_else;
+      with_nodeadcode false (fun () ->
+          let check_phantom_witness ctor expected_term expected_refusal src =
+            let spliced = apply_guard src in
+            let _, annot = infer_source spliced in
+            check_and_run annot;
+            let entries = uses_for ctor annot in
+            assert_equal ~msg:(ctor ^ ": expected one use witness")
+              ~printer:string_of_int 1 (List.length entries);
+            let _, (ws, _) = List.hd entries in
+            assert_bool (ctor ^ ": expected witness " ^ Terms.pr_to_str Terms.pr_ty expected_term)
+              (List.exists (fun Terms.{ wdef; _ } -> wdef = Terms.WEq expected_term) ws);
+            let stripped = List.map (function
+                | Terms.ILetVal (d, p, e, s, ss, ch, prov, lc) ->
+                  Terms.ILetVal (d, p, e, s, ss, {ch with Terms.uses = []}, prov, lc)
+                | Terms.ILetRecVal (d, x, e, s, ts, ch, prov, lc) ->
+                  Terms.ILetRecVal (d, x, e, s, ts, {ch with Terms.uses = []}, prov, lc)
+                | item -> item) annot in
+            match Checker.check_program stripped with
+            | () -> assert_failure (ctor ^ ": stripping witness must fail checker")
+            | exception Checker.Rejected { refuted = true; msg; _ } ->
+              assert_bool msg (contains msg expected_refusal)
+            | exception Checker.Rejected { refuted = false; msg; _ } ->
+              assert_failure (ctor ^ ": expected refuted, got undecided:\n" ^ msg) in
+          check_phantom_witness "MkL"
+            (Terms.Alien (Terms.Order_term (OrderDefs.Const "P")))
+            "order existential requires a term witness" dead_ord_else;
+          check_phantom_witness "MkC"
+            (Terms.Alien (Terms.Lattice_term LatticeDefs.Bot))
+            "lattice existential requires a term witness" dead_lat_else);
       with_nodeadcode false (fun () ->
           assert_rejects "the dead arm must fit the written result" Type_abduction
             (replace_once ~sub:"else need_pos 0" ~by:"else \"bad\"" dc_spliced);
@@ -13789,32 +13833,51 @@ let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
         check "outer_lat_top" "e" ~same:false);
       "#594: a lattice join leaves the local input independent of the outer result" >:: (fun () ->
         let open Terms in
-        (* This checks scope at export. The checker separately requires
-           a term witness for the free join operand, even with fresh names. *)
-        let _, annot = infer_source ~check:false {|
+        let check_outer_join e_name g_name =
+          let src = Printf.sprintf {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
 datacons CTop : Cap Top
 external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
 external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
-let rec outer_join : ∀e, g[_]. Cap (e ⊔ g) → Cap ⊤ = fun _ ->
-  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+let rec outer_join : ∀%s, %s[_]. Cap (%s ⊔ %s) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
   h (make_cap_le_a True)
-|} in
-        match List.find_map (function
-            | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
-                          ([arg], [], _), _, _, _, _) -> Some (arg, inner)
-            | _ -> None) annot with
-        | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
-          let open LatticeDefs in
-          let e = Defs.VNam (Defs.Lattice_sort, "e") in
-          let free, _ = letrec_scope ~in_scope:((=) arg) inner in
-          assert_bool "the join operand is a local witness"
-            (Defs.VarSet.equal free (Defs.VarSet.singleton e));
-          assert_equal (Some e) (var_of_typ input);
-          assert_bool "the guard bounds the same operand"
-            (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard)
-        | _ -> assert_failure "expected a free join operand in h");
+|} e_name g_name e_name g_name e_name e_name in
+          let _, annot = infer_source src in
+          check_and_run annot;
+          match List.find_map (function
+              | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            ([arg], [], _), _, ch, _, _) -> Some (arg, inner, ch)
+              | _ -> None) annot with
+          | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner), ch) ->
+            let open LatticeDefs in
+            let e = Defs.VNam (Defs.Lattice_sort, e_name) in
+            let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+            assert_bool "the join operand is a local witness"
+              (Defs.VarSet.equal free (Defs.VarSet.singleton e));
+            assert_equal (Some e) (var_of_typ input);
+            assert_bool "the guard bounds the same operand"
+              (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard);
+            let h_defs = List.filter (fun ((k, _), _) -> k = "h") ch.definitions in
+            assert_equal ~msg:"outer_join exports a definition witness for h"
+              ~printer:string_of_int 1 (List.length h_defs);
+            let _, (ws, _) = List.hd h_defs in
+            assert_bool "definition witness targets the free operand"
+              (List.exists (fun { wvar; _ } -> wvar = e) ws);
+            let stripped = List.map (function
+                | ILetRecVal (d, x, body, sch, ts, c, prov, lc) when x = "outer_join" ->
+                  ILetRecVal (d, x, body, sch, ts, {c with definitions = []}, prov, lc)
+                | item -> item) annot in
+            (match Checker.check_program stripped with
+             | () -> assert_failure "stripping outer_join definition witness must fail checker"
+             | exception Checker.Rejected { refuted = true; msg; _ } ->
+               assert_bool msg (contains msg "lattice existential requires a term witness")
+             | exception Checker.Rejected { refuted = false; msg; _ } ->
+               assert_failure ("expected refuted, got undecided:\n" ^ msg))
+          | _ -> assert_failure "expected a free join operand in h" in
+        check_outer_join "e" "g";
+        check_outer_join "e1" "g1");
       "#594: a summand stays independent of the published sum" >:: (fun () ->
         (* With only VNil the checker can infer that every argument has
            index zero, masking capture of the summand by the sum. *)
