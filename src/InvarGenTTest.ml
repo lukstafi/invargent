@@ -10733,9 +10733,48 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
         let one = "  let _ = (match t with True -> le_zero x1) in\n" in
         let both = "  let _ = (match t with True -> le_zero x1 | False -> le_zero x2) in\n" in
         assert_cli_dead_arm_hint (header ^ one ^ arm);
+        let agreeing_tf = "  let _ = (match t with True -> le_zero x1 | False -> True) in\n" in
+        let agreeing_ft = "  let _ = (match t with False -> True | True -> le_zero x1) in\n" in
+        assert_cli_dead_arm_hint (header ^ agreeing_tf ^ arm);
+        assert_cli_dead_arm_hint (header ^ agreeing_ft ^ arm);
+        assert_cli_dead_arm_hint (header ^ agreeing_tf ^ "match B with B -> True | A -> (" ^ arm ^ ")");
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source (header ^ agreeing_tf ^ arm) in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1)" annot));
+        let returned_agreeing =
+          header ^
+          "  let r = (match t with True -> le_zero x1 | False -> True) in\n" ^
+          "  match B with B -> (True, True) | A -> (ge_one y, r)" in
+        assert_cli_dead_arm_hint returned_agreeing;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source returned_agreeing in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1 = (true, true))" annot));
+        let gadt_agreeing =
+          header ^
+          "  let _ = (match t with A -> le_zero x1 | B -> True) in\n" ^
+          arm in
+        assert_cli_dead_arm_hint gadt_agreeing;
         let refuse = assert_cli_dead_arm_located_refusal ~expect:"multiple enclosing branches" in
         refuse (header ^ both ^ arm);
-        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")"));
+        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")");
+        let disagreeing_result =
+          tag_decls ^
+          "external let add : ∀m1, m2, n [n = m1 + m2]. Integer m1 → Integer m2 → Integer n = \"fun a b -> a + b\"\n" ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let ge_one : ∀k [1 ≤ k]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let as_string : String → Bool = \"fun _ -> true\"\n" ^
+          "let g t x1 x2 z =\n" ^
+          "  let y = add x1 x2 in\n" ^
+          "  let _ = (match t with True -> le_zero x1 | False -> z) in\n" ^
+          "  match B with B -> True | A -> (ge_one y, as_string z)" in
+        refuse disagreeing_result;
+        let extra_sort_constraint =
+          header ^
+          "  let _ = (match t with True -> le_zero x1 | False -> let _ = le_zero x2 in True) in\n" ^
+          arm in
+        refuse extra_sort_constraint);
       "#604: each filter in a chain receives the preceding length" >:: (fun () ->
         let chain param input =
           input_file (example_path "filter" ^ ".gadt") ^ tag_decls ^
@@ -11228,8 +11267,8 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           "  | A -> (match box with MkBox (x, y) -> " ^ body ^ ")" in
         let step first second =
           "let z = " ^ first ^ " in (match True with True -> " ^ second ^ " z)" in
-        (* A match binder keeps the result index local across both checks.
-           A let binder can pin that index in the type substitution. *)
+        (* Ordinary local [let] and [match] binders both keep a fresh result
+           index local across witness checks. *)
         let local_step first second =
           "match " ^ first ^ " with z -> (match True with True -> " ^ second ^ ")" in
         let accept name header body =
@@ -11267,6 +11306,36 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           accept "refine local interval" (lift "[o <= p]") (local_step "lift y" "use_p z");
           accept "hidden interval before refinement" hidden_lift (local_step "lift x" "True");
           refuse "refine hidden interval" hidden_lift (local_step "lift x" "use_p z");
+          accept "#658: let hidden interval unused" hidden_lift "let z = lift x in True";
+          accept "#658: let hidden interval before refinement" hidden_lift
+            "let z = lift x in (match True with True -> True)";
+          refuse "#658: let refine hidden interval" hidden_lift "let z = lift x in use_p z";
+          refuse "#658: let refine hidden interval in match" hidden_lift (step "lift x" "use_p");
+          "#658: let hidden interval escapes match" >:: (fun () ->
+            assert_cli_dead_arm_located_refusal
+              ~expect:"cannot specialize opened existential witness"
+              (hidden_lift ^
+               "let g box = match B with B -> True\n" ^
+               "  | A -> let _ = (match box with MkBox (x, y) -> let z = lift x in z) in True"));
+          (let lat_hidden_lift =
+             "lattice P <= Q\n" ^ tag_decls ^
+             "datatype Cap : lattice\n" ^
+             "datacons MkP : Cap P\n" ^
+             "datatype Box : lattice\n" ^
+             "datacons MkBox : ∀e, f[e <= f && e <= Q]. Cap e * Cap f ⟶ Box f\n" ^
+             "external let use_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+             "external let lift_cap : ∀e, g[e <= g && g <= Q]. Cap e → Cap g = \"fun x -> x\"\n" in
+           "#658: let hidden lattice interval" >:: (fun () ->
+             let ok = program lat_hidden_lift "let z = lift_cap x in True" in
+             assert_cli_dead_arm_hint ok;
+             with_nodeadcode false (fun () ->
+                 let _, annot = infer_source ok in
+                 Checker.check_program annot;
+                 ignore (compile_exported_ml
+                           ~run_suffix:"let () = assert (g (MkBox (MkP, MkP)))" annot));
+             assert_cli_dead_arm_located_refusal
+               ~expect:"cannot specialize opened existential witness"
+               (program lat_hidden_lift "let z = lift_cap x in use_p z")));
         ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";

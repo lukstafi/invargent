@@ -730,6 +730,135 @@ let tests = "Infer" >::: [
       | vs ->
         assert_failure (Printf.sprintf "expected 2 verdicts, got %d" (List.length vs)));
 
+  "#658: dead-arm opening ancestry" >::: (
+    let open Defs in
+    let open Terms in
+    let loc = dummy_loc in
+    let bool_t = TCons (booltype, []) in
+    let str_t = TCons (stringtype, []) in
+    let noop () = () in
+    let run cn =
+      let q, cn = prenexize cn in
+      ignore (normalize_with_arms ~allow_dead:true q cn) in
+    let assert_mismatch label cn =
+      match run cn with
+      | () ->
+        assert_failure (label ^ ": expected Type mismatch, but dead-arm validation accepted")
+      | exception Contradiction (Type_sort, msg, _, _) ->
+        assert_equal ~printer:Fun.id "Type mismatch" msg
+      | exception exn ->
+        assert_failure (label ^ ": unexpected exception " ^ Printexc.to_string exn) in
+    let assert_multi label cn =
+      match run cn with
+      | () ->
+        assert_failure (label ^ ": expected multiple enclosing branches refusal")
+      | exception Report_toplevel (msg, _) ->
+        assert_equal ~printer:Fun.id
+          "Dead-arm validation cannot combine multiple enclosing branches" msg
+      | exception exn ->
+        assert_failure (label ^ ": unexpected exception " ^ Printexc.to_string exn) in
+    let lin v = NumDefs.Lin (1, 1, v) and cst n = NumDefs.Cst (n, 1) in
+    let le x y = Terms.A (Num_atom (NumDefs.Leq (x, y, loc))) in
+    let eq x y = Terms.A (Num_atom (NumDefs.Eq (x, y, loc))) in
+    let tv name = VNam (Type_sort, name) in
+    let iv name = VNam (Int_sort, name) in
+    [
+      "sibling openings with identical premises reject mismatch" >:: (fun () ->
+          let s = tv "s" and v = tv "v" and p_var = tv "p" in
+          let b1 = tv "b1" and b2 = tv "b2" in
+          let p = Eqty (TVar p_var, bool_t, loc) in
+          let clash = Eqty (TVar s, str_t, loc) in
+          let mk dead_ty =
+            Ex (VarSet.of_list [s; v; p_var],
+                And [
+                  A [Eqty (TVar s, bool_t, loc)];
+                  Or (b1, [VarSet.empty, A [], [p], noop],
+                      A [Eqty (TVar v, bool_t, loc)]);
+                  Or (b2, [VarSet.empty, A [], [p], noop],
+                      Impl ([clash], A [Eqty (TVar v, dead_ty, loc)]));
+                ]) in
+          assert_mismatch "conflicting sibling" (mk str_t);
+          run (mk bool_t));
+      "sibling opening with empty premise rejects mismatch" >:: (fun () ->
+          let s = tv "s" and v = tv "v" and b1 = tv "b1" in
+          let clash = Eqty (TVar s, str_t, loc) in
+          let mk dead_ty =
+            Ex (VarSet.of_list [s; v],
+                And [
+                  A [Eqty (TVar s, bool_t, loc)];
+                  Or (b1, [VarSet.empty, A [], [], noop],
+                      A [Eqty (TVar v, bool_t, loc)]);
+                  Impl ([clash], A [Eqty (TVar v, dead_ty, loc)]);
+                ]) in
+          assert_mismatch "empty-premise sibling" (mk str_t);
+          run (mk bool_t));
+      "sibling opening with subset premise under shared implication rejects mismatch" >:: (fun () ->
+          let s = tv "s" and v = tv "v" and p_var = tv "p" and q_var = tv "q" in
+          let b1 = tv "b1" in
+          let p = Eqty (TVar p_var, bool_t, loc) in
+          let q_atom = Eqty (TVar q_var, bool_t, loc) in
+          let clash = Eqty (TVar s, str_t, loc) in
+          let cn =
+            Ex (VarSet.of_list [s; v; p_var; q_var],
+                Impl ([q_atom],
+                      And [
+                        A [Eqty (TVar s, bool_t, loc)];
+                        Or (b1, [VarSet.empty, A [], [p], noop],
+                            A [Eqty (TVar v, bool_t, loc)]);
+                        Impl ([p; clash], A [Eqty (TVar v, str_t, loc)]);
+                      ])) in
+          assert_mismatch "subset-premise sibling" cn);
+      "nested and deferred ancestor openings do not double-count" >:: (fun () ->
+          let s = tv "s" and p1_var = tv "p1" and p2_var = tv "p2" and ps_var = tv "ps" in
+          let b1 = tv "b1" and b2 = tv "b2" in
+          let k1 = iv "k1" and k2 = iv "k2" and n = iv "n" in
+          let p1 = Eqty (TVar p1_var, bool_t, loc) in
+          let p2 = Eqty (TVar p2_var, bool_t, loc) in
+          let ps = Eqty (TVar ps_var, bool_t, loc) in
+          let clash = Eqty (TVar s, str_t, loc) in
+          let sum = eq (lin n) (NumDefs.Add [lin k1; lin k2]) in
+          let cn =
+            Ex (VarSet.of_list [s; p1_var; p2_var; ps_var; k1; k2; n],
+                And [
+                  A [Eqty (TVar s, bool_t, loc); sum];
+                  Or (b1, [VarSet.empty, A [], [p1], noop],
+                      And [
+                        A [le (lin k1) (cst 0)];
+                        Or (b2, [VarSet.empty, A [], [p2], noop],
+                            And [
+                              A [le (lin k1) (cst 0)];
+                              Impl ([ps], A [le (lin k1) (cst 0)]);
+                              Impl ([clash], A [le (cst 1) (lin n)]);
+                            ]);
+                      ]);
+                ]) in
+          run cn);
+      "nested dead arm excludes ancestor inner branch but keeps siblings" >:: (fun () ->
+          let s1 = tv "s1" and s2 = tv "s2" in
+          let p_anc = tv "pa" and p_s1 = tv "ps1" and p_s2 = tv "ps2" in
+          let k1 = iv "k1" and k2 = iv "k2" and n = iv "n" in
+          let clash1 = Eqty (TVar s1, str_t, loc) in
+          let clash2 = Eqty (TVar s2, str_t, loc) in
+          let sum = eq (lin n) (NumDefs.Add [lin k1; lin k2]) in
+          let mk extra_sib =
+            Ex (VarSet.of_list [s1; s2; p_anc; p_s1; p_s2; k1; k2; n],
+                And [
+                  A [Eqty (TVar s1, bool_t, loc); Eqty (TVar s2, bool_t, loc); sum];
+                  Impl ([clash1],
+                        And ([
+                          Impl ([Eqty (TVar p_s1, bool_t, loc)], A [le (lin k1) (cst 0)]);
+                          Impl ([Eqty (TVar p_anc, bool_t, loc)],
+                                And [
+                                  A [le (lin k1) (cst 5)];
+                                  Impl ([clash2], A [le (cst 1) (lin n)]);
+                                ]);
+                        ] @ extra_sib));
+                ]) in
+          run (mk []);
+          assert_multi "two inner siblings"
+            (mk [Impl ([Eqty (TVar p_s2, bool_t, loc)], A [le (lin k2) (cst 0)])]));
+    ]);
+
   (* FIXME: write some very simple test -- verifiable by reading. *)
 (*
   "constraints: eval" >::
