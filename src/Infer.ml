@@ -7782,6 +7782,17 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
   end in
   let open State in
   let max_rows = !GuardBudget.search_max_rows in
+  let dedup eq atoms =
+    List.rev
+      (List.fold_left (fun acc a ->
+           if List.exists (eq a) acc then acc else a :: acc)
+         [] atoms) in
+  let append_unique eq atoms existing =
+    List.fold_left (fun acc a ->
+        if List.exists (eq a) acc then acc else a :: acc)
+      existing atoms in
+  let non_sort_atoms atoms =
+    List.filter (function Terms.A _ -> false | _ -> true) atoms in
   let empty_ord = OrderLogic.satisfiable_exn (OrderDefs.current_order ()) [] in
   let empty_lat = LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) [] in
   let empty_state = {
@@ -7810,30 +7821,54 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
           | _ -> ())
         cnj_so;
     let is_obl = check_body || as_obligation in
+    let ord_poset = OrderDefs.current_order () in
+    let ord_new =
+      List.filter (fun a -> not (OrderLogic.implies_atom ord_poset ord_st a)) cnj_ord in
     let ord_st' =
-      if cnj_ord = [] then ord_st
-      else OrderLogic.satisfiable_exn (OrderDefs.current_order ()) ~state:ord_st cnj_ord in
+      if ord_new = [] then ord_st
+      else OrderLogic.satisfiable_exn ord_poset ~state:ord_st ord_new in
     let ord_assumptions' =
       if is_obl || cnj_ord = [] then st.ord_assumptions
-      else OrderLogic.satisfiable_exn (OrderDefs.current_order ())
-             ~state:st.ord_assumptions cnj_ord in
+      else
+        let a_new =
+          List.filter
+            (fun a -> not (OrderLogic.implies_atom ord_poset st.ord_assumptions a))
+            cnj_ord in
+        if a_new = [] then st.ord_assumptions
+        else OrderLogic.satisfiable_exn ord_poset ~state:st.ord_assumptions a_new in
     let ord_obligations' =
-      if is_obl then cnj_ord @ st.ord_obligations else st.ord_obligations in
+      if is_obl then append_unique OrderDefs.eq_atom cnj_ord st.ord_obligations
+      else st.ord_obligations in
+    let lat_poset = LatticeDefs.current_lattice () in
+    let lat_new =
+      List.filter (fun a -> not (LatticeLogic.implies_atom lat_poset lat_st a)) cnj_lat in
     let lat_st' =
-      if cnj_lat = [] then lat_st
-      else LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) ~state:lat_st cnj_lat in
+      if lat_new = [] then lat_st
+      else LatticeLogic.satisfiable_exn lat_poset ~state:lat_st lat_new in
     let lat_assumptions' =
       if is_obl || cnj_lat = [] then st.lat_assumptions
-      else LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ())
-             ~state:st.lat_assumptions cnj_lat in
+      else
+        let a_new =
+          List.filter
+            (fun a -> not (LatticeLogic.implies_atom lat_poset st.lat_assumptions a))
+            cnj_lat in
+        if a_new = [] then st.lat_assumptions
+        else LatticeLogic.satisfiable_exn lat_poset ~state:st.lat_assumptions a_new in
     let lat_obligations' =
-      if is_obl then cnj_lat @ st.lat_obligations else st.lat_obligations in
+      if is_obl then append_unique LatticeDefs.eq_atom cnj_lat st.lat_obligations
+      else st.lat_obligations in
+    let num_has_new =
+      List.exists (fun a -> not (List.exists (NumDefs.eq_atom a) (numeric st))) cnj_num in
     let st' = {
       sb = cnj_typ;
       ord = ord_st'; ord_assumptions = ord_assumptions'; ord_obligations = ord_obligations';
       lat = lat_st'; lat_assumptions = lat_assumptions'; lat_obligations = lat_obligations';
-      assumptions = if is_obl then st.assumptions else cnj_num @ st.assumptions;
-      obligations = if is_obl then cnj_num @ st.obligations else st.obligations;
+      assumptions =
+        if is_obl then st.assumptions
+        else append_unique NumDefs.eq_atom cnj_num st.assumptions;
+      obligations =
+        if is_obl then append_unique NumDefs.eq_atom cnj_num st.obligations
+        else st.obligations;
     } in
     let numeric_check f =
       let loc = match List.find_opt (fun a -> NumDefs.atom_loc a <> dummy_loc) cnj_num with
@@ -7845,7 +7880,7 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
       try f loc with
       | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> undecided ()
       | Failure msg when msg = "int_of_big_int" -> undecided () in
-    if cnj_num <> [] then
+    if num_has_new then
       numeric_check (fun loc -> NumQuery.check_num_inhabited ~max_rows loc (numeric st'));
     if check_body then (
       (* An ordinary [let] introduces a universal binder [b0] equated to its
@@ -8027,20 +8062,26 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
           match extend_state ~check_body:false st b_prem with
           | st_prem ->
             let body = strip_ret ret_vars b_concl in
-            Some (st_prem, body, close_equiv (fvs_formula body))
+            let body_vs = close_equiv (fvs_formula body) in
+            (* Include premise variables (such as local [let] opening aliases
+               [b0 = a0]) so a variable split between a sibling conclusion and
+               an opening premise stays visible in [live_shared_vs] and
+               [dep_vs]. *)
+            let all_vs = VarSet.union body_vs (close_equiv (fvs_formula b_prem)) in
+            Some (st_prem, body, body_vs, all_vs)
           | exception Contradiction _ -> None)
         outer_live in
     let rec expand_deps dep_vs =
       let next =
-        List.fold_left (fun acc (_, _, b_vs) ->
-            if VarSet.is_empty (VarSet.inter acc b_vs) then acc
-            else VarSet.union acc b_vs)
+        List.fold_left (fun acc (_, _, _, b_all_vs) ->
+            if VarSet.is_empty (VarSet.inter acc b_all_vs) then acc
+            else VarSet.union acc b_all_vs)
           dep_vs compat_outer in
       if VarSet.cardinal next = VarSet.cardinal dep_vs then dep_vs
       else expand_deps next in
     let _, live_shared_vs =
-      List.fold_left (fun (seen, shared) (_, _, b_vs) ->
-          VarSet.union seen b_vs, VarSet.union shared (VarSet.inter seen b_vs))
+      List.fold_left (fun (seen, shared) (_, _, _, b_all_vs) ->
+          VarSet.union seen b_all_vs, VarSet.union shared (VarSet.inter seen b_all_vs))
         (VarSet.empty, VarSet.empty) compat_outer in
     let shared_vs =
       List.fold_left VarSet.union (VarSet.union base_vs live_shared_vs) relations in
@@ -8063,7 +8104,7 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
       is_subsumable spec_b
       && let _, _, diff_b = spec_b in
          List.for_all (fun (v, t_b) -> List.assoc_opt v diff_a = Some t_b) diff_b in
-    List.iter (fun (st_prem, body, b_vs) ->
+    List.iter (fun (st_prem, body, b_vs, _) ->
         let sb_prem = st_prem.sb in
         let touches_dep = not (VarSet.is_empty (VarSet.inter dep_vs b_vs)) in
         let st_body, body_has_sort =
@@ -8130,18 +8171,23 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
     let st_uncond =
       extend_state ~check_body:true st_assume uncond_body in
     let sb_entry = st_entry.sb in
+    (* [outer_facts] and [outer_obls] carry only non-sort equations; sort
+       assumptions and obligations are carried once via [st_entry] so nested
+       dead arms do not double inherited sort atoms at each level. *)
     let uncond_assumptions =
-      uncond_opens @ to_formula sb_entry
-      @ NumLogic.formula_of_sort st_entry.assumptions
-      @ OrderLogic.formula_of_sort (OrderLogic.state_formula st_entry.ord_assumptions)
-      @ LatticeLogic.formula_of_sort (LatticeLogic.state_formula st_entry.lat_assumptions)
-      @ outer_facts in
+      dedup eq_atom
+        (uncond_opens @ to_formula sb_entry
+         @ NumLogic.formula_of_sort st_entry.assumptions
+         @ OrderLogic.formula_of_sort (OrderLogic.state_formula st_entry.ord_assumptions)
+         @ LatticeLogic.formula_of_sort (LatticeLogic.state_formula st_entry.lat_assumptions)
+         @ outer_facts) in
     let uncond_obls =
-      uncond_body
-      @ NumLogic.formula_of_sort st_entry.obligations
-      @ OrderLogic.formula_of_sort st_entry.ord_obligations
-      @ LatticeLogic.formula_of_sort st_entry.lat_obligations
-      @ outer_obls in
+      dedup eq_atom
+        (uncond_body
+         @ NumLogic.formula_of_sort st_entry.obligations
+         @ OrderLogic.formula_of_sort st_entry.ord_obligations
+         @ LatticeLogic.formula_of_sort st_entry.lat_obligations
+         @ outer_obls) in
     let live_groups = ref [] in
     let live_brs = ref [] in
     let split_groups = ref 0 in
@@ -8228,15 +8274,15 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
                else Some (b_prem, b_concl))
              !live_brs
            @ outer_live in
-         let outer = prior_opens @ uncond_assumptions in
-         let obls = prior_facts @ uncond_obls in
+         let outer = dedup eq_atom (prior_opens @ uncond_assumptions) in
+         let obls = dedup eq_atom (prior_facts @ uncond_obls) in
          let st_nested =
            unify_entry ~own_prem:dead_prem ~link:step_link
              ~ret_vars:step_ret ~obls outer in
          let all_rets = VarSet.union step_ret own_ret in
          check_group ~st_entry:st_nested
-           ~outer_facts:(strip_ret step_ret outer)
-           ~outer_obls:(strip_ret step_ret obls)
+           ~outer_facts:(non_sort_atoms (strip_ret step_ret outer))
+           ~outer_obls:(non_sort_atoms (strip_ret step_ret obls))
            ~outer_live:nested_live ~own_ret:all_rets nested_brs)
       nested_dead in
   Hashtbl.iter (fun arm_id arm_brs ->
@@ -8277,7 +8323,8 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
         List.map (fun (_, _, _, _, _, br_sids, steps, arm_opens, arm_facts, concl) ->
             br_sids, steps, arm_opens, arm_facts, concl)
           arm_brs in
-      check_group ~st_entry ~outer_facts:(strip_ret own_ret entry_facts)
+      check_group ~st_entry
+        ~outer_facts:(dedup eq_atom (non_sort_atoms (strip_ret own_ret entry_facts)))
         ~outer_obls:[] ~outer_live:top_live ~own_ret group_brs)
     by_arm
 

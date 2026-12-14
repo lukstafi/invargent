@@ -10774,7 +10774,36 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           header ^
           "  let _ = (match t with True -> le_zero x1 | False -> let _ = le_zero x2 in True) in\n" ^
           arm in
-        refuse extra_sort_constraint);
+        refuse extra_sort_constraint;
+        (* A local [let] alias split across an opening premise and conclusion
+           must stay visible in [live_shared_vs]/[dep_vs] so agreeing Boolean
+           results cannot subsume a joint mismatch on [z]. *)
+        let premise_alias_header =
+          tag_decls ^
+          "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
+          "datatype Pick : type\n" ^
+          "datacons L : ∀a. a ⟶ Pick a\n" ^
+          "datacons R : ∀a. a ⟶ Pick a\n" in
+        let premise_alias_mismatch =
+          premise_alias_header ^
+          "let g t x y z =\n" ^
+          "  let r = (match t with\n" ^
+          "    | L _ -> (let a = z in same (a, x))\n" ^
+          "    | R _ -> same (z, y)) in\n" ^
+          "  match B with\n" ^
+          "    | B -> True\n" ^
+          "    | A -> (same (r, r), same (x, True), same (y, \"s\"))" in
+        refuse premise_alias_mismatch;
+        let premise_alias_nested =
+          premise_alias_header ^
+          "let g t x y z =\n" ^
+          "  let r = (match t with\n" ^
+          "    | L _ -> (let a = z in let c = a in same (c, x))\n" ^
+          "    | R _ -> same (z, y)) in\n" ^
+          "  match B with\n" ^
+          "    | B -> True\n" ^
+          "    | A -> (same (r, r), same (x, True), same (y, \"s\"))" in
+        refuse premise_alias_nested);
       "#604: each filter in a chain receives the preceding length" >:: (fun () ->
         let chain param input =
           input_file (example_path "filter" ^ ".gadt") ^ tag_decls ^
@@ -11383,7 +11412,28 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
               "let g f box = match B with B -> True\n" ^
               "  | A -> (match box with MkBox (x, y) -> let z = raise_level y in\n" ^
               "            match B with B -> True | A -> f z)" in
-            assert_cli_dead_arm_hint visible_nested_ok);
+            assert_cli_dead_arm_hint visible_nested_ok;
+            (* Deeper dead-arm nesting must keep inherited sort obligations
+               deduplicated instead of doubling at each level. *)
+            let rec nest_dead n body =
+              if n <= 0 then body
+              else "match B with B -> True | A -> (" ^ nest_dead (n - 1) body ^ ")" in
+            let deep_esc decls call_expr =
+              decls ^
+              "let g f h = match B with B -> True\n" ^
+              "  | A -> (match h with Wrap x -> let z = " ^ call_expr ^ " in " ^
+              nest_dead 12 "f z" ^ ")" in
+            let deep_ok decls call_expr =
+              decls ^
+              "let g h = match B with B -> True\n" ^
+              "  | A -> (match h with Wrap x -> let z = " ^ call_expr ^ " in " ^
+              nest_dead 12 "True" ^ ")" in
+            refuse_esc (deep_esc ord_copy "copy x");
+            refuse_esc (deep_esc lat_copy "copy_cap x");
+            refuse_esc (deep_esc num_copy "add_zero x");
+            assert_cli_dead_arm_hint (deep_ok ord_copy "copy x");
+            assert_cli_dead_arm_hint (deep_ok lat_copy "copy_cap x");
+            assert_cli_dead_arm_hint (deep_ok num_copy "add_zero x"));
         ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
