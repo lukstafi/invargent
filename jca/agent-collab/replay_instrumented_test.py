@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -32,6 +33,30 @@ def has_git_commit(sha: str) -> bool:
         capture_output=True,
     )
     return proc.returncode == 0 and proc.stdout.strip() == sha
+
+
+def is_pid_running(pid: int) -> bool:
+    """Return False when `pid` is absent or a terminated zombie awaiting PID 1 reaping."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    proc = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], text=True, capture_output=True, check=False)
+    stat = proc.stdout.strip()
+    if not stat or stat.startswith("Z"):
+        return False
+    return True
+
+
+def wait_until_stopped(pid: int, timeout_s: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not is_pid_running(pid):
+            return True
+        time.sleep(0.05)
+    return not is_pid_running(pid)
 
 
 def test_ocaml5_compat_rewriter():
@@ -65,15 +90,16 @@ def test_inventory_and_replay_all_registration():
         assert (HERE / driver).is_file(), f"Missing driver file: {driver}"
     assert (HERE / "thesis-review-39-numeric.ml").is_file()
 
+    for short, full in ri.PINNED_REVISIONS.items():
+        assert len(full) == 40 and full.startswith(short)
+        assert ri.resolve_pinned_revision(short) == full
+
 
 def test_patch_applicability_and_isolation():
-    # Negative control against current HEAD always works even in a shallow clone.
     for patch in ri.ALL_PATCHES:
         res = ri.check_patch_series("HEAD", (patch,))
         assert res["status"] == "inapplicable_patch", (patch, res)
 
-    # Patch isolation: applying inside a nested subdirectory of another git repo
-    # must still apply to the exported tree instead of silently skipping paths.
     with TemporaryDirectory() as outer_tmp:
         outer = Path(outer_tmp)
         subprocess.run(["git", "init", "-q"], cwd=outer, check=True)
@@ -90,22 +116,21 @@ def test_patch_applicability_and_isolation():
         assert (nested / "foo.txt").read_text(encoding="utf-8") == "alpha\ngamma\n"
         assert not (nested / ".git").exists()
 
-    # History-dependent checks run when pinned historical commits are present;
-    # in a shallow checkout they skip cleanly instead of breaking default replay.
     all_pinned = [*ri.PINNED_REVISIONS.values(), ri.PRE_MIGRATION_FIXTURE_REV]
     if all(has_git_commit(sha) for sha in all_pinned):
         r34 = ri.check_patch_series("72c1ec3", (*ri.PATCHES_22_26, "thesis-review-34-keys.patch"))
+        assert r34["revision"] == ri.PINNED_REVISIONS["72c1ec3"]
         assert r34["status"] == "reproduced_with_offset", r34
         assert r34["patches"][-1]["status"] == "reproduced", r34["patches"][-1]
 
         r40_rows = ri.check_patch_series("ea0cf2c", ("thesis-review-40-rows.patch",))
+        assert r40_rows["revision"] == ri.PINNED_REVISIONS["ea0cf2c"]
         assert r40_rows["status"] == "reproduced", r40_rows
     else:
         print("Skipped pinned historical commit checks (shallow checkout without historical objects).", flush=True)
 
 
 def test_guards_classification_and_verdicts():
-    # Work dir inside worktree must be refused
     try:
         ri.assert_outside_repo(HERE / "tmp-work")
     except ValueError:
@@ -113,7 +138,6 @@ def test_guards_classification_and_verdicts():
     else:
         raise AssertionError("assert_outside_repo did not refuse a path inside the worktree")
 
-    # Fresh output dir check must refuse stale .ml or .gadti files
     with TemporaryDirectory() as tmp:
         d = Path(tmp)
         ri.assert_fresh_output_dir(d)
@@ -125,7 +149,6 @@ def test_guards_classification_and_verdicts():
         else:
             raise AssertionError("assert_fresh_output_dir did not reject stale.ml")
 
-    # Strict historical environment strips inherited replay-mode variables
     env = ri.strict_historical_env(
         {"JCA_TRACE_DEMAND": "1"},
         base={
@@ -133,12 +156,14 @@ def test_guards_classification_and_verdicts():
             "JCA_COMPILER_REVISION": "deadbeef",
             "JCA_SAVE_PROGRAMS": "/tmp/x",
             "JCA_CHECK_TIMEOUT_MS": "60000",
+            "PYTHONOPTIMIZE": "2",
         },
     )
-    assert "JCA_COMPILER_REVISION" not in env and "JCA_SAVE_PROGRAMS" not in env
+    assert "JCA_COMPILER_REVISION" not in env
+    assert "JCA_SAVE_PROGRAMS" not in env
+    assert "PYTHONOPTIMIZE" not in env
     assert env["JCA_TRACE_DEMAND"] == "1"
 
-    # Outcome classifier distinguishes timeout, input drift, exact marker line, and pass
     assert ri.classify_run_outcome(rc=124, timed_out=True, output="") == "timeout"
     drift_err = "Contradiction in type: Type mismatch\ntypes involved:\nInteger n55\nNum 4\n"
     assert ri.classify_run_outcome(rc=2, timed_out=False, output=drift_err, expected_rc=0) == "input_syntax_drift"
@@ -163,30 +188,89 @@ def test_guards_classification_and_verdicts():
         == "reproduced"
     )
 
-    # Review 35 budget sweep validator catches licensed proposals, true jumps, and 40 vs 10000 diffs
-    good_b = {"status": "reproduced", "key_counts": ["0", "2", "2"], "admission_rounds": ["0 1", "0 2"], "jumps_true": 0}
+    # Review 40 unpatched negative control distinguishes fixture drift from missing instrumentation.
+    drift_status = ri.evaluate_r40_unpatched_negative_control(
+        driver_res={"rc": 1, "timed_out": False, "stdout": "", "stderr": "in client_rows\nAssertionError: ('01', '')\n"},
+        direct_res={"rc": 2, "timed_out": False, "stdout": "", "stderr": drift_err},
+        expected_fn="client_rows",
+        expected_direct_rc=2,
+        expected_direct_markers=(r"numerical abduction failed",),
+        absent_markers=(r"^NUMROWS$", r"^ENDROWS$"),
+    )
+    assert drift_status == "input_syntax_drift", drift_status
+
+    patched_status = ri.evaluate_r40_unpatched_negative_control(
+        driver_res={"rc": 1, "timed_out": False, "stdout": "", "stderr": "in client_rows\nAssertionError\n"},
+        direct_res={"rc": 2, "timed_out": False, "stdout": "", "stderr": "NUMROWS\nENDROWS\nnumerical abduction failed\n"},
+        expected_fn="client_rows",
+        expected_direct_rc=2,
+        expected_direct_markers=(r"numerical abduction failed",),
+        absent_markers=(r"^NUMROWS$", r"^ENDROWS$"),
+    )
+    assert patched_status == "negative_control_failed", patched_status
+
+    good_r40_neg = ri.evaluate_r40_unpatched_negative_control(
+        driver_res={"rc": 1, "timed_out": False, "stdout": "", "stderr": "in client_rows\nAssertionError: ('01', '')\n"},
+        direct_res={"rc": 2, "timed_out": False, "stdout": "", "stderr": "No answer in num: numerical abduction failed\n"},
+        expected_fn="client_rows",
+        expected_direct_rc=2,
+        expected_direct_markers=(r"numerical abduction failed",),
+        absent_markers=(r"^NUMROWS$", r"^ENDROWS$"),
+    )
+    assert good_r40_neg == "negative_control_passed", good_r40_neg
+
+    # Review 35 budget sweep validator catches identical budget-2 traces, pass-3 after keys,
+    # licensed proposals, true jumps, and 40 vs 10000 diffs.
+    b2_good = {
+        "status": "reproduced",
+        "key_counts": ["0", "2", "2"],
+        "admission_rounds": ["0 1", "0 2"],
+        "jumps_true": 0,
+        "trace_events": 50,
+        "pass3_before_keys": 0,
+        "pass3_after_keys": 0,
+        "final_two_key_pass": "2",
+    }
+    b40_good = {
+        **b2_good,
+        "trace_events": 54,
+        "pass3_before_keys": 2,
+    }
     assert ri.evaluate_review_35_sweep_entry(
         is_traced=True,
-        per_budget={"2": good_b, "40": good_b, "10000": good_b},
+        per_budget={"2": b2_good, "40": b40_good, "10000": b40_good},
         diff_2_40_lines=81,
         diff_40_10000_lines=0,
     ) == "reproduced"
+    # Negative test: accidentally passing budget 2 three times (identical traces) must fail!
     assert ri.evaluate_review_35_sweep_entry(
         is_traced=True,
-        per_budget={"2": good_b, "40": good_b, "10000": good_b},
+        per_budget={"2": b2_good, "40": b2_good, "10000": b2_good},
+        diff_2_40_lines=0,
+        diff_40_10000_lines=0,
+    ) == "changed_result"
+    assert ri.evaluate_review_35_sweep_entry(
+        is_traced=True,
+        per_budget={"2": b2_good, "40": {**b40_good, "pass3_after_keys": 1}, "10000": b40_good},
+        diff_2_40_lines=81,
+        diff_40_10000_lines=0,
+    ) == "changed_result"
+    assert ri.evaluate_review_35_sweep_entry(
+        is_traced=True,
+        per_budget={"2": b2_good, "40": b40_good, "10000": b40_good},
         diff_2_40_lines=81,
         diff_40_10000_lines=1,
     ) == "changed_result"
     assert ri.evaluate_review_35_sweep_entry(
         is_traced=True,
-        per_budget={"2": good_b, "40": {**good_b, "admission_rounds": ["1 1", "0 2"]}, "10000": good_b},
-        diff_2_40_lines=0,
+        per_budget={"2": b2_good, "40": {**b40_good, "admission_rounds": ["1 1", "0 2"]}, "10000": b40_good},
+        diff_2_40_lines=81,
         diff_40_10000_lines=0,
     ) == "changed_result"
     assert ri.evaluate_review_35_sweep_entry(
         is_traced=True,
-        per_budget={"2": {**good_b, "jumps_true": 1}, "40": good_b, "10000": good_b},
-        diff_2_40_lines=0,
+        per_budget={"2": {**b2_good, "jumps_true": 1}, "40": b40_good, "10000": b40_good},
+        diff_2_40_lines=81,
         diff_40_10000_lines=0,
     ) == "changed_result"
 
@@ -211,30 +295,79 @@ def test_guards_classification_and_verdicts():
     assert ri.report_has_failures({"current_compiler_comparison": {"rc": 1, "timed_out": False}})
 
 
-def test_process_group_killed_on_timeout():
+def test_inner_timeout_preserved():
+    """An inner subprocess.TimeoutExpired before the outer cap must classify as timeout."""
     with TemporaryDirectory() as tmp:
-        pid_file = Path(tmp) / "child.pid"
+        inner_script = (
+            "import subprocess, sys\n"
+            "subprocess.run([sys.executable, '-c', 'import time; time.sleep(5)'], timeout=0.2, check=True)\n"
+        )
+        res = ri.run_bounded([sys.executable, "-c", inner_script], cwd=Path(tmp), timeout=10)
+        assert not res["timed_out"] and res["rc"] != 0
+        combined = res["stdout"] + res["stderr"]
+        info = ri.extract_inner_timeout(combined)
+        assert info is not None and abs(info["timeout_seconds"] - 0.2) < 1e-6, (info, combined)
+        assert ri.classify_run_outcome(rc=res["rc"], timed_out=res["timed_out"], output=combined, expected_rc=0) == "timeout"
+
+
+def test_separate_session_descendant_killed_on_timeout():
+    """A child that spawns a separate-session grandchild (like replay-all.py) must be cleaned up."""
+    with TemporaryDirectory() as tmp:
+        pid_file = Path(tmp) / "grandchild.pid"
         script = (
             "import pathlib, subprocess, sys, time\n"
-            f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
             f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
             "time.sleep(60)\n"
         )
         res = ri.run_bounded([sys.executable, "-c", script], cwd=Path(tmp), timeout=1)
         assert res["timed_out"] and res["rc"] == 124
         if pid_file.exists():
-            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            # Give the OS a brief moment to reap the killed descendant.
-            deadline = time.monotonic() + 2.0
-            alive = True
-            while time.monotonic() < deadline:
-                try:
-                    os.kill(child_pid, 0)
-                    time.sleep(0.05)
-                except ProcessLookupError:
-                    alive = False
-                    break
-            assert not alive, f"Descendant process {child_pid} survived timeout"
+            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            assert wait_until_stopped(grandchild_pid), f"Separate-session descendant {grandchild_pid} survived timeout"
+
+
+def test_build_failures_retained_without_crashing():
+    """Missing or failed builds skip dependent legs cleanly and preserve the recorded cause."""
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        builds = work / "builds"
+        builds.mkdir()
+        stage = work / "stage"
+        stage.mkdir()
+        for fname in (
+            "separated_result_keys.gadt",
+            "interior_result_key.gadt",
+            "punctured_key.gadt",
+            "staged_result_keys.gadt",
+            "tied_result_keys.gadt",
+            "fixed_result_input.gadt",
+        ):
+            (stage / fname).write_text((HERE / fname).read_text(encoding="utf-8"), encoding="utf-8")
+
+        failed_records = {
+            "b56ec02-trace": {"name": "b56ec02-trace", "status": "timeout", "detail": "ocamlbuild timed out"},
+            "ea0cf2c-control": {"name": "ea0cf2c-control", "status": "inapplicable_patch", "detail": "patch failed"},
+        }
+        sweep = ri.run_review_35_budget_sweep(builds, stage, timeout=5, build_records=failed_records)
+        assert sweep["b56ec02-trace:plain"]["status"] == "timeout"
+        assert sweep["b56ec02-trace:plain"]["skipped_due_to_build"] == "b56ec02-trace"
+        assert sweep["b56ec02-control:plain"]["status"] == "build_failure"
+        assert sweep["b56ec02-control:plain"]["skipped_due_to_build"] == "b56ec02-control"
+
+        negs = ri.run_negative_controls(builds, stage, timeout=5, build_records=failed_records)
+        by_name = {n["name"]: n for n in negs}
+        assert by_name["r40_rows_unpatched"]["status"] == "inapplicable_patch"
+        assert by_name["r40_rows_unpatched"]["skipped_due_to_build"] == "ea0cf2c-control"
+        assert by_name["r34_trace_unpatched"]["status"] == "build_failure"
+
+        # Verify main() writes --json and returns 1 when running against empty builds dir.
+        out_json = work / "report.json"
+        rc = ri.main(["--work-dir", str(work), "--run", "--review", "35", "--current-fixtures", "--json", str(out_json)])
+        assert rc == 1
+        saved = json.loads(out_json.read_text(encoding="utf-8"))
+        assert saved["runs"][0]["status"] == "build_failure"
+        assert saved["review_35_budgets"]["b56ec02-trace:plain"]["status"] == "build_failure"
 
 
 def main():
@@ -242,8 +375,13 @@ def main():
     test_inventory_and_replay_all_registration()
     test_patch_applicability_and_isolation()
     test_guards_classification_and_verdicts()
-    test_process_group_killed_on_timeout()
-    print("Checked OCaml 5 compat rewriter, inventory, isolated patch checks, guards, verdicts, and process-group timeouts.")
+    test_inner_timeout_preserved()
+    test_separate_session_descendant_killed_on_timeout()
+    test_build_failures_retained_without_crashing()
+    print(
+        "Checked OCaml 5 compat rewriter, inventory, isolated patch checks, guards, "
+        "verdicts, inner timeouts, separate-session cleanup, and build-failure retention."
+    )
 
 
 if __name__ == "__main__":

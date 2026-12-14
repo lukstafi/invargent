@@ -2,20 +2,24 @@
 
 Scope and boundaries:
 - Reads only tracked git revisions and patch/driver/fixture files under this repository.
-- Exports every historical revision via `git archive` into an isolated scratch
-  directory outside the repository worktree (never mutating the worktree or
-  reusing an existing output directory with pre-existing `.ml` or `.gadti` files).
+- Exports every historical revision by its full 40-character SHA from `PINNED_REVISIONS`
+  via `git archive` into an isolated scratch directory outside the repository worktree
+  (never mutating the worktree or reusing an existing output directory with pre-existing
+  `.ml` or `.gadti` files).
 - Isolates strict zero-fuzz `git apply` inside an ephemeral git root per export
   (preventing any enclosing repository from silently skipping patch paths),
   applies each patch before the mechanical OCaml 5 compatibility rewrite
   (`ae3b6fd`), and verifies that every patch actually modifies the exported tree.
-- Runs each historical driver in a new process group with explicit per-command
-  timeouts (terminating the entire process group on timeout), strips inherited
-  `JCA_*` replay-mode variables so historical drivers stay strict, stages the
-  pre-#158 `.gadt` fixture snapshot (`d2300500`, `c1a1ce11~1`) separately from
-  the current worktree's `Integer`-migrated fixtures, keeps a matching unmodified
-  control for every instrumented build, and separates any comparison with the
-  current compiler (`--current-compiler`) from the historical outcomes.
+- Runs every historical driver and current-compiler driver directly under one
+  timeout/cleanup layer (`run_bounded`, new process group + descendant-session
+  tree cleanup on timeout), strips inherited `JCA_*` replay variables and
+  `PYTHONOPTIMIZE` so historical assertions always execute, preserves inner
+  `subprocess.TimeoutExpired` failures as `timeout` with command and bound,
+  stages the pre-#158 `.gadt` fixture snapshot (`d2300500`, `c1a1ce11~1`)
+  separately from the current worktree's `Integer`-migrated fixtures, keeps a
+  matching unmodified control for every instrumented build, retains build failures
+  through combined runs so reports are always written, and separates any comparison
+  with the current compiler (`--current-compiler`) from the historical outcomes.
 - Does not modify any historical review note, patch, or fixture in the worktree,
   and does not claim wall-clock timings on shared hosts as measurements.
 """
@@ -38,6 +42,10 @@ from typing import Callable
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import replay_support
 
 # Commit immediately preceding c1a1ce11 ("Audit numeric fixtures and exercise
 # mixed checker obligations"), which migrated 9 of the 13 fixtures used by
@@ -85,6 +93,7 @@ REPLAY_ENV_VARS = (
     "JCA_CHECK_TIMEOUT_MS",
     "JCA_COMPILER_TIMEOUT_S",
     "JCA_COMPILER_TIMEOUT_APPLIED_S",
+    "PYTHONOPTIMIZE",
 )
 
 OUTCOME_STATUSES = frozenset({
@@ -110,9 +119,21 @@ _OCAML5_REPLACEMENTS = {
     "nonrec": "nonrecursive_branch",
 }
 
+_INNER_TIMEOUT_RE = re.compile(
+    r"subprocess\.TimeoutExpired:\s*Command\s+(.+?)\s+timed out after\s+([0-9.]+)\s+seconds"
+)
 
-def strict_historical_env(extra: dict[str, str] | None = None, base: dict[str, str] | None = None) -> dict[str, str]:
-    """Return an environment stripped of inherited replay-mode overrides."""
+
+def resolve_pinned_revision(rev: str) -> str:
+    """Resolve short inventory keys to their full 40-character pinned commit SHAs."""
+    return PINNED_REVISIONS.get(rev, rev)
+
+
+def strict_historical_env(
+    extra: dict[str, str] | None = None,
+    base: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Return an environment stripped of inherited replay-mode overrides and PYTHONOPTIMIZE."""
     env = dict(os.environ if base is None else base)
     for var in REPLAY_ENV_VARS:
         env.pop(var, None)
@@ -313,6 +334,19 @@ def verify_required_markers(output: str, required_patterns: tuple[str, ...]) -> 
     return [pat for pat in required_patterns if not re.search(pat, output, re.M)]
 
 
+def extract_inner_timeout(output: str) -> dict | None:
+    """Parse an uncaught `subprocess.TimeoutExpired` emitted by an inner driver."""
+    match = _INNER_TIMEOUT_RE.search(output)
+    if not match:
+        return None
+    return {"command": match.group(1), "timeout_seconds": float(match.group(2))}
+
+
+def has_input_syntax_drift(output: str) -> bool:
+    """Return True when the historical compiler rejected post-#158 `Integer` syntax."""
+    return bool(re.search(r"types involved:\s*\n(?:Integer [^\n]+\nNum |Num [^\n]+\nInteger )", output))
+
+
 def classify_run_outcome(
     *,
     rc: int,
@@ -322,9 +356,9 @@ def classify_run_outcome(
     required_patterns: tuple[str, ...] = (),
 ) -> str:
     """Classify a single run into one of the explicit outcome categories."""
-    if timed_out:
+    if timed_out or extract_inner_timeout(output) is not None:
         return "timeout"
-    if re.search(r"types involved:\s*\n(?:Integer [^\n]+\nNum |Num [^\n]+\nInteger )", output):
+    if has_input_syntax_drift(output):
         return "input_syntax_drift"
     missing = verify_required_markers(output, required_patterns)
     if missing:
@@ -334,27 +368,23 @@ def classify_run_outcome(
     return "reproduced"
 
 
-def export_revision(rev: str, dest: Path, *, repo_root: Path = REPO_ROOT) -> None:
-    """Export a clean git revision snapshot into `dest`."""
+def export_revision(rev: str, dest: Path, *, repo_root: Path = REPO_ROOT) -> str:
+    """Export a clean git revision snapshot into `dest` using its full pinned SHA."""
+    full_rev = resolve_pinned_revision(rev)
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     archive = subprocess.run(
-        ["git", "-C", str(repo_root), "archive", rev],
+        ["git", "-C", str(repo_root), "archive", full_rev],
         stdout=subprocess.PIPE,
         check=True,
     )
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive.stdout, check=True)
+    return full_rev
 
 
 def apply_patches_isolated(dest: Path, patches: tuple[str, ...], *, collab_dir: Path = HERE) -> list[dict]:
-    """Apply `patches` with strict zero-fuzz `git apply` inside an isolated git root.
-
-    Initializing an ephemeral `.git` directory inside `dest` (and removing it
-    before returning) guarantees `git apply` treats `dest` as the repository root
-    even when `dest` lies beneath another git checkout, and rejects any patch
-    that skips files or fails to apply cleanly.
-    """
+    """Apply `patches` with strict zero-fuzz `git apply` inside an isolated git root."""
     records = []
     git_dir = dest / ".git"
     env = dict(os.environ)
@@ -409,7 +439,7 @@ def check_patch_series(
     """Test strict zero-fuzz `git apply` applicability of `patches` onto `rev`."""
     with TemporaryDirectory() as tmp:
         dest = Path(tmp) / "src"
-        export_revision(rev, dest, repo_root=repo_root)
+        full_rev = export_revision(rev, dest, repo_root=repo_root)
         records = apply_patches_isolated(dest, patches, collab_dir=collab_dir)
     if any(r["status"] == "inapplicable_patch" for r in records) or len(records) != len(patches):
         overall = "inapplicable_patch"
@@ -417,13 +447,73 @@ def check_patch_series(
         overall = "reproduced_with_offset"
     else:
         overall = "reproduced"
-    return {"revision": rev, "status": overall, "patches": records}
+    return {"revision": full_rev, "status": overall, "patches": records}
 
 
 def _to_text(data: str | bytes | None) -> str:
     if data is None:
         return ""
     return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
+
+
+def _descendant_pids_and_pgids(root_pid: int) -> tuple[set[int], set[int]]:
+    """Collect all descendant PIDs and PGIDs rooted at `root_pid`, including separate sessions."""
+    try:
+        proc = subprocess.run(
+            ["ps", "-eo", "pid=,ppid=,pgid="],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return {root_pid}, {root_pid}
+    children: dict[int, list[int]] = {}
+    pgids: dict[int, int] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        try:
+            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        children.setdefault(ppid, []).append(pid)
+        pgids[pid] = pgid
+    seen: set[int] = set()
+    stack = [root_pid]
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        stack.extend(children.get(cur, ()))
+    target_pgids = {pgids[p] for p in seen if p in pgids and pgids[p] > 0}
+    target_pgids.add(root_pid)
+    return seen, target_pgids
+
+
+def kill_process_tree(root_pid: int) -> None:
+    """Terminate `root_pid`'s process group and any separate-session descendant process groups."""
+    pids, pgids = _descendant_pids_and_pgids(root_pid)
+    own_pgid = os.getpgrp()
+    for pgid in pgids:
+        if pgid == own_pgid:
+            continue
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            pass
+    for pid in pids:
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            pass
 
 
 def run_bounded(
@@ -433,7 +523,7 @@ def run_bounded(
     timeout: int,
     env: dict[str, str] | None = None,
 ) -> dict:
-    """Run one command in its own process group and kill the whole group on timeout."""
+    """Run one command in its own process group and kill its process tree on timeout."""
     t0 = time.monotonic()
     proc = subprocess.Popen(
         cmd,
@@ -454,10 +544,7 @@ def run_bounded(
             "stderr": stderr,
         }
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_process_tree(proc.pid)
         stdout, stderr = proc.communicate()
         return {
             "rc": 124,
@@ -467,10 +554,7 @@ def run_bounded(
             "stderr": _to_text(stderr),
         }
     except BaseException:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_process_tree(proc.pid)
         proc.communicate()
         raise
 
@@ -491,13 +575,13 @@ def build_spec(
     mutation = spec["mutation"]
     numeric_driver = bool(spec["numeric_driver"])
     dest = builds_dir / name
-    export_revision(rev, dest, repo_root=repo_root)
+    full_rev = export_revision(rev, dest, repo_root=repo_root)
     patch_records = apply_patches_isolated(dest, patches, collab_dir=collab_dir) if patches else []
     failed_patch = next((r for r in patch_records if r["status"] == "inapplicable_patch"), None)
     if failed_patch is not None:
         return {
             "name": name,
-            "revision": rev,
+            "revision": full_rev,
             "status": "inapplicable_patch",
             "failed_patch": failed_patch["patch"],
             "detail": failed_patch["detail"],
@@ -515,19 +599,19 @@ def build_spec(
         timeout=timeout,
     )
     if res["timed_out"]:
-        return {"name": name, "revision": rev, "status": "timeout", "sec": res["sec"]}
+        return {"name": name, "revision": full_rev, "status": "timeout", "sec": res["sec"]}
     if res["rc"] != 0:
         tail = "\n".join((res["stdout"] + res["stderr"]).strip().splitlines()[-12:])
         return {
             "name": name,
-            "revision": rev,
+            "revision": full_rev,
             "status": "build_failure",
             "sec": res["sec"],
             "detail": tail,
         }
     return {
         "name": name,
-        "revision": rev,
+        "revision": full_rev,
         "status": "reproduced_with_offset" if any(p["offsets"] for p in patch_records) else "reproduced",
         "sec": res["sec"],
         "compat_files": compat_files,
@@ -555,7 +639,7 @@ def stage_collab_dir(
             shutil.copy2(gadt, stage_dir / gadt.name)
     else:
         archive = subprocess.run(
-            ["git", "-C", str(repo_root), "archive", fixture_rev, "jca/agent-collab"],
+            ["git", "-C", str(repo_root), "archive", resolve_pinned_revision(fixture_rev), "jca/agent-collab"],
             stdout=subprocess.PIPE,
             check=True,
         )
@@ -564,6 +648,56 @@ def stage_collab_dir(
             for gadt in (Path(tmp) / "jca/agent-collab").glob("*.gadt"):
                 shutil.copy2(gadt, stage_dir / gadt.name)
     return stage_dir
+
+
+def resolve_required_builds(
+    required: tuple[tuple[str, str], ...],
+    builds_dir: Path,
+    build_records: dict[str, dict] | None = None,
+) -> dict | None:
+    """Return a failure record if any `(build_name, exe_name)` dependency failed or is absent."""
+    records = build_records or {}
+    for build_name, exe_name in required:
+        rec = records.get(build_name)
+        if rec is not None and rec.get("status") not in {"reproduced", "reproduced_with_offset"}:
+            return {
+                "status": rec.get("status", "build_failure"),
+                "skipped_due_to_build": build_name,
+                "detail": rec.get("detail", f"dependent build {build_name} did not succeed"),
+            }
+        exe_path = builds_dir / build_name / "_build/src" / exe_name
+        if not (exe_path.is_file() and os.access(exe_path, os.X_OK)):
+            return {
+                "status": "build_failure",
+                "skipped_due_to_build": build_name,
+                "detail": f"missing executable: {exe_path}",
+            }
+    return None
+
+
+def summarize_review_35_trace(combined: str) -> dict:
+    """Extract structured pass-3, key-count, and admission metrics from a review 35 trace."""
+    lines = combined.splitlines()
+    first_key_idx = next((i for i, l in enumerate(lines) if l.startswith("KEY_COUNT ")), len(lines))
+    before_keys = "\n".join(lines[:first_key_idx])
+    after_keys = "\n".join(lines[first_key_idx:])
+    pass3_before_keys = len(re.findall(r"^TRACE enter 3\n(?:DEMAND 3[^\n]*\n)?TRACE update 3$", before_keys, re.M))
+    pass3_after_keys = len(re.findall(r"^TRACE enter 3$", after_keys, re.M))
+    final_two_key_pass = None
+    last_two_key_idx = max((i for i, l in enumerate(lines) if l == "KEY_COUNT 2"), default=-1)
+    if last_two_key_idx >= 0:
+        updates = re.findall(r"^TRACE update (\d+)$", "\n".join(lines[last_two_key_idx:]), re.M)
+        if updates:
+            final_two_key_pass = updates[-1]
+    return {
+        "key_counts": re.findall(r"^KEY_COUNT (\d+)$", combined, re.M),
+        "admission_rounds": re.findall(r"^ADMISSION_ROUND (\d+ \d+)$", combined, re.M),
+        "jumps_true": len(re.findall(r"^JUMP \d+ true.*$", combined, re.M)),
+        "trace_events": len(re.findall(r"^TRACE (?:enter|update|fail) \d+$", combined, re.M)),
+        "pass3_before_keys": pass3_before_keys,
+        "pass3_after_keys": pass3_after_keys,
+        "final_two_key_pass": final_two_key_pass,
+    }
 
 
 def evaluate_review_35_sweep_entry(
@@ -582,18 +716,42 @@ def evaluate_review_35_sweep_entry(
         return "changed_result"
     if "40" in per_budget and "10000" in per_budget and diff_40_10000_lines != 0:
         return "changed_result"
-    if not is_traced and "2" in per_budget and "40" in per_budget and diff_2_40_lines != 0:
-        return "changed_result"
-    if is_traced:
-        for b in per_budget.values():
-            rounds = b.get("admission_rounds", [])
-            key_counts = b.get("key_counts", [])
-            if b.get("jumps_true", 0) != 0:
-                return "changed_result"
-            if not key_counts or key_counts[-2:] != ["2", "2"]:
-                return "changed_result"
-            if not rounds or rounds[-1] != "0 2" or any(not r.startswith("0 ") for r in rounds):
-                return "changed_result"
+    if not is_traced:
+        if "2" in per_budget and "40" in per_budget and diff_2_40_lines != 0:
+            return "changed_result"
+        return "reproduced"
+
+    # Traced series: budget 2 stops two unkeyed trials at pass 2, budgets 40 and
+    # 10,000 advance both unkeyed trials to pass 3 (+4 TRACE enter/update events)
+    # before the first KEY_COUNT, and every budget ends the final two-key trial
+    # at pass 2 with ADMISSION_ROUND 0 2 and zero true jumps.
+    if "2" in per_budget and "40" in per_budget:
+        if diff_2_40_lines <= 0:
+            return "changed_result"
+        if per_budget["2"].get("pass3_before_keys") != 0:
+            return "changed_result"
+        if per_budget["40"].get("pass3_before_keys") != 2:
+            return "changed_result"
+        if per_budget["40"].get("trace_events", 0) != per_budget["2"].get("trace_events", 0) + 4:
+            return "changed_result"
+    if "40" in per_budget and "10000" in per_budget:
+        if per_budget["10000"].get("pass3_before_keys") != 2:
+            return "changed_result"
+        if per_budget["10000"].get("trace_events") != per_budget["40"].get("trace_events"):
+            return "changed_result"
+    for b in per_budget.values():
+        rounds = b.get("admission_rounds", [])
+        key_counts = b.get("key_counts", [])
+        if b.get("jumps_true", 0) != 0:
+            return "changed_result"
+        if b.get("pass3_after_keys", 0) != 0:
+            return "changed_result"
+        if b.get("final_two_key_pass") != "2":
+            return "changed_result"
+        if not key_counts or key_counts[-2:] != ["2", "2"]:
+            return "changed_result"
+        if not rounds or rounds[-1] != "0 2" or any(not r.startswith("0 ") for r in rounds):
+            return "changed_result"
     return "reproduced"
 
 
@@ -603,15 +761,21 @@ def run_review_35_budget_sweep(
     *,
     budgets: tuple[int, ...] = (2, 40, 10000),
     timeout: int = 180,
+    build_records: dict[str, dict] | None = None,
 ) -> dict:
     """Sweep `-iterations_timeout` on `separated_result_keys.gadt` with all other flags fixed."""
     sep_src = (stage_dir / "separated_result_keys.gadt").read_text(encoding="utf-8")
     trace_env = strict_historical_env({"JCA_TRACE_DEMAND": "1", "JCA_TRACE_LIVE_GUARD": "1"})
     sweep: dict[str, dict] = {}
     for variant in ("b56ec02-control", "b56ec02-trace"):
-        exe = (builds_dir / variant / "_build/src/InvarGenT.native").resolve()
+        dep_failure = resolve_required_builds(((variant, "InvarGenT.native"),), builds_dir, build_records)
         is_traced = variant == "b56ec02-trace"
         for annot_label, annot_flags in (("plain", ()), ("full_annot", ("-full_annot",))):
+            series_key = f"{variant}:{annot_label}"
+            if dep_failure is not None:
+                sweep[series_key] = {**dep_failure, "budgets": {}, "diff_2_40_lines": 0, "diff_40_10000_lines": 0}
+                continue
+            exe = (builds_dir / variant / "_build/src/InvarGenT.native").resolve()
             per_budget: dict[str, dict] = {}
             normalized: dict[str, str] = {}
             for budget in budgets:
@@ -649,14 +813,12 @@ def run_review_35_budget_sweep(
                     expected_rc=2,
                     required_patterns=req,
                 )
+                metrics = summarize_review_35_trace(combined)
                 per_budget[str(budget)] = {
                     "status": status,
                     "rc": res["rc"],
                     "sec": res["sec"],
-                    "key_counts": re.findall(r"^KEY_COUNT (\d+)$", combined, re.M),
-                    "admission_rounds": re.findall(r"^ADMISSION_ROUND (\d+ \d+)$", combined, re.M),
-                    "jumps_true": len(re.findall(r"^JUMP \d+ true.*$", combined, re.M)),
-                    "trace_events": len(re.findall(r"^TRACE (?:enter|update|fail) \d+$", combined, re.M)),
+                    **metrics,
                 }
             diff_2_40 = (
                 list(difflib.unified_diff(normalized["2"].splitlines(), normalized["40"].splitlines(), lineterm=""))
@@ -674,7 +836,7 @@ def run_review_35_budget_sweep(
                 diff_2_40_lines=len(diff_2_40),
                 diff_40_10000_lines=len(diff_40_10k),
             )
-            sweep[f"{variant}:{annot_label}"] = {
+            sweep[series_key] = {
                 "status": series_status,
                 "budgets": per_budget,
                 "diff_2_40_lines": len(diff_2_40),
@@ -683,7 +845,40 @@ def run_review_35_budget_sweep(
     return sweep
 
 
-def run_negative_controls(builds_dir: Path, stage_dir: Path, *, timeout: int = 180) -> list[dict]:
+def evaluate_r40_unpatched_negative_control(
+    *,
+    driver_res: dict,
+    direct_res: dict,
+    expected_fn: str,
+    expected_direct_rc: int,
+    expected_direct_markers: tuple[str, ...],
+    absent_markers: tuple[str, ...],
+) -> str:
+    """Validate that an unpatched review 40 control fails specifically from missing markers."""
+    direct_out = direct_res["stdout"] + direct_res["stderr"]
+    driver_out = driver_res["stdout"] + driver_res["stderr"]
+    if direct_res["timed_out"] or driver_res["timed_out"] or extract_inner_timeout(driver_out) is not None:
+        return "timeout"
+    if has_input_syntax_drift(direct_out) or has_input_syntax_drift(driver_out):
+        return "input_syntax_drift"
+    if direct_res["rc"] != expected_direct_rc:
+        return "negative_control_failed"
+    if verify_required_markers(direct_out, expected_direct_markers):
+        return "negative_control_failed"
+    if len(verify_required_markers(direct_out, absent_markers)) != len(absent_markers):
+        return "negative_control_failed"
+    if driver_res["rc"] != 1 or "AssertionError" not in driver_out or f"in {expected_fn}" not in driver_out:
+        return "negative_control_failed"
+    return "negative_control_passed"
+
+
+def run_negative_controls(
+    builds_dir: Path,
+    stage_dir: Path,
+    *,
+    timeout: int = 180,
+    build_records: dict[str, dict] | None = None,
+) -> list[dict]:
     """Verify that unpatched/unmutated binaries fail for the expected reason and stale `.ml` persists."""
     checks = []
     hist_env = strict_historical_env()
@@ -692,25 +887,75 @@ def run_negative_controls(builds_dir: Path, stage_dir: Path, *, timeout: int = 1
     def bin_of(name: str, exe: str = "InvarGenT.native") -> str:
         return str((builds_dir / name / "_build/src" / exe).resolve())
 
-    # 1. Review 40 standalone driver flags must fail specifically on their trace assertions
-    for label, args, expected_fn in (
-        ("r40_rows_unpatched", ["thesis-review-40.py", "--rows", bin_of("ea0cf2c-control")], "client_rows"),
-        ("r40_trace_unpatched", ["thesis-review-40.py", "--trace", bin_of("f11480e-control")], "trace"),
-        ("r40_old_trace_unpatched", ["thesis-review-40.py", "--old-trace", bin_of("ea0cf2c-control")], "trace"),
-    ):
-        res = run_bounded([sys.executable, *args], cwd=stage_dir, env=hist_env, timeout=timeout)
-        combined = res["stdout"] + res["stderr"]
-        ok = (
-            not res["timed_out"]
-            and res["rc"] == 1
-            and "AssertionError" in combined
-            and f"in {expected_fn}" in combined
+    # 1. Review 40 standalone driver controls: verify both the underlying compiler
+    # verdict (no fixture drift, zero trace markers) AND the driver assertion.
+    src40 = (stage_dir / "interior_result_key.gadt").read_text(encoding="utf-8")
+    def40, cli40 = src40.split("test ", 1)
+    const40 = def40.split("  | S d ->", 1)[0] + "  | S d -> 0\n"
+    r40_specs = (
+        (
+            "r40_rows_unpatched",
+            "ea0cf2c-control",
+            ["thesis-review-40.py", "--rows"],
+            "client_rows",
+            const40 + "test " + cli40,
+            2,
+            (r"numerical abduction failed",),
+            (r"^NUMROWS$", r"^ENDROWS$"),
+        ),
+        (
+            "r40_trace_unpatched",
+            "f11480e-control",
+            ["thesis-review-40.py", "--trace"],
+            "trace",
+            src40,
+            0,
+            (),
+            (r"^TRACE update 2$", r"^TUPLE "),
+        ),
+        (
+            "r40_old_trace_unpatched",
+            "ea0cf2c-control",
+            ["thesis-review-40.py", "--old-trace"],
+            "trace",
+            src40,
+            2,
+            (r"Type mismatch",),
+            (r"^TRACE enter 0$", r"^TUPLE "),
+        ),
+    )
+    for label, build_name, driver_prefix, expected_fn, direct_src, direct_rc, direct_req, absent in r40_specs:
+        dep_failure = resolve_required_builds(((build_name, "InvarGenT.native"),), builds_dir, build_records)
+        if dep_failure is not None:
+            checks.append({"name": label, **dep_failure})
+            continue
+        exe = bin_of(build_name)
+        with TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            assert_fresh_output_dir(out_dir)
+            src = out_dir / f"{label}.gadt"
+            src.write_text(direct_src, encoding="utf-8")
+            direct_res = run_bounded(
+                [exe, "-iterations_timeout", "2", "-no_verif", "-no_ml", "-no_sig", str(src)],
+                cwd=out_dir,
+                env=hist_env,
+                timeout=timeout,
+            )
+        driver_res = run_bounded([sys.executable, *driver_prefix, exe], cwd=stage_dir, env=hist_env, timeout=timeout)
+        status = evaluate_r40_unpatched_negative_control(
+            driver_res=driver_res,
+            direct_res=direct_res,
+            expected_fn=expected_fn,
+            expected_direct_rc=direct_rc,
+            expected_direct_markers=direct_req,
+            absent_markers=absent,
         )
         checks.append({
             "name": label,
-            "status": "negative_control_passed" if ok else "negative_control_failed",
-            "rc": res["rc"],
-            "timed_out": res["timed_out"],
+            "status": status,
+            "rc": driver_res["rc"],
+            "direct_rc": direct_res["rc"],
+            "timed_out": driver_res["timed_out"] or direct_res["timed_out"],
         })
 
     # 2. Direct missing-patch marker checks: unmodified control must succeed cleanly with zero trace markers
@@ -719,6 +964,10 @@ def run_negative_controls(builds_dir: Path, stage_dir: Path, *, timeout: int = 1
         ("r35_trace_unpatched", "b56ec02-control", "staged_result_keys.gadt", (r"^ADMISSION_ROUND ", r"^KEY_COUNT ")),
         ("r39_trace_unpatched", "ea0cf2c-control", "tied_result_keys.gadt", (r"^TUPLE ",)),
     ):
+        dep_failure = resolve_required_builds(((build_name, "InvarGenT.native"),), builds_dir, build_records)
+        if dep_failure is not None:
+            checks.append({"name": label, **dep_failure})
+            continue
         with TemporaryDirectory() as tmp:
             out_dir = Path(tmp)
             assert_fresh_output_dir(out_dir)
@@ -730,11 +979,19 @@ def run_negative_controls(builds_dir: Path, stage_dir: Path, *, timeout: int = 1
                 env=trace_env,
                 timeout=timeout,
             )
-            missing = verify_required_markers(res["stdout"] + res["stderr"], markers)
-            ok = not res["timed_out"] and res["rc"] == 0 and len(missing) == len(markers)
+            combined = res["stdout"] + res["stderr"]
+            missing = verify_required_markers(combined, markers)
+            if res["timed_out"]:
+                status = "timeout"
+            elif has_input_syntax_drift(combined):
+                status = "input_syntax_drift"
+            elif res["rc"] == 0 and len(missing) == len(markers):
+                status = "negative_control_passed"
+            else:
+                status = "negative_control_failed"
             checks.append({
                 "name": label,
-                "status": "negative_control_passed" if ok else "negative_control_failed",
+                "status": status,
                 "rc": res["rc"],
                 "missing_markers": missing,
             })
@@ -755,6 +1012,10 @@ def run_negative_controls(builds_dir: Path, stage_dir: Path, *, timeout: int = 1
         ("r39_input_unmutated", "ea0cf2c-control", fixed39),
         ("r39_witness_unmutated", "ea0cf2c-control", private39),
     ):
+        dep_failure = resolve_required_builds(((build_name, "InvarGenT.native"),), builds_dir, build_records)
+        if dep_failure is not None:
+            checks.append({"name": label, **dep_failure})
+            continue
         with TemporaryDirectory() as tmp:
             out_dir = Path(tmp)
             assert_fresh_output_dir(out_dir)
@@ -767,42 +1028,127 @@ def run_negative_controls(builds_dir: Path, stage_dir: Path, *, timeout: int = 1
                 timeout=timeout,
             )
             combined = res["stdout"] + res["stderr"]
-            ok = (
-                not res["timed_out"]
-                and res["rc"] == 2
-                and "Type mismatch" in combined
-                and classify_run_outcome(rc=res["rc"], timed_out=False, output=combined, expected_rc=2) != "input_syntax_drift"
-            )
+            if res["timed_out"]:
+                status = "timeout"
+            elif has_input_syntax_drift(combined):
+                status = "input_syntax_drift"
+            elif res["rc"] == 2 and "Type mismatch" in combined:
+                status = "negative_control_passed"
+            else:
+                status = "negative_control_failed"
             checks.append({
                 "name": label,
-                "status": "negative_control_passed" if ok else "negative_control_failed",
+                "status": status,
                 "rc": res["rc"],
             })
 
     # 4. Stale `.ml` check: historical compiler leaves existing `.ml` untouched without `-overwrite_ml`
-    with TemporaryDirectory() as tmp:
-        out_dir = Path(tmp)
-        src = out_dir / "punctured_key.gadt"
-        src.write_text(src34, encoding="utf-8")
-        stale_ml = out_dir / "punctured_key.ml"
-        sentinel = 'let () = print_endline "STALE"\n'
-        stale_ml.write_text(sentinel, encoding="utf-8")
-        res = run_bounded(
-            [bin_of("72c1ec3-control"), "-iterations_timeout", "2", "-no_verif", str(src)],
-            cwd=out_dir,
-            env=hist_env,
-            timeout=timeout,
-        )
-        remained_stale = stale_ml.read_text(encoding="utf-8") == sentinel
-        ok = not res["timed_out"] and res["rc"] == 0 and remained_stale
-        checks.append({
-            "name": "stale_ml_preserved_without_overwrite",
-            "status": "negative_control_passed" if ok else "negative_control_failed",
-            "rc": res["rc"],
-            "ml_remained_stale": remained_stale,
-        })
+    dep_failure = resolve_required_builds((("72c1ec3-control", "InvarGenT.native"),), builds_dir, build_records)
+    if dep_failure is not None:
+        checks.append({"name": "stale_ml_preserved_without_overwrite", **dep_failure})
+    else:
+        with TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            src = out_dir / "punctured_key.gadt"
+            src.write_text(src34, encoding="utf-8")
+            stale_ml = out_dir / "punctured_key.ml"
+            sentinel = 'let () = print_endline "STALE"\n'
+            stale_ml.write_text(sentinel, encoding="utf-8")
+            res = run_bounded(
+                [bin_of("72c1ec3-control"), "-iterations_timeout", "2", "-no_verif", str(src)],
+                cwd=out_dir,
+                env=hist_env,
+                timeout=timeout,
+            )
+            combined = res["stdout"] + res["stderr"]
+            remained_stale = stale_ml.read_text(encoding="utf-8") == sentinel
+            if res["timed_out"]:
+                status = "timeout"
+            elif has_input_syntax_drift(combined):
+                status = "input_syntax_drift"
+            elif res["rc"] == 0 and remained_stale:
+                status = "negative_control_passed"
+            else:
+                status = "negative_control_failed"
+            checks.append({
+                "name": "stale_ml_preserved_without_overwrite",
+                "status": status,
+                "rc": res["rc"],
+                "ml_remained_stale": remained_stale,
+            })
 
     return checks
+
+
+def run_current_compiler_comparison(
+    compiler: Path,
+    *,
+    per_driver_timeout: int = 300,
+    check_timeout_ms: int = 60000,
+    repo_root: Path = REPO_ROOT,
+    collab_dir: Path = HERE,
+) -> dict:
+    """Run each review driver (34, 35, 39, 40) directly in report mode under one timeout layer."""
+    cur = compiler.resolve(strict=True)
+    head_rev = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout.strip()
+    env = strict_historical_env({
+        "JCA_COMPILER_REVISION": head_rev,
+        "JCA_CHECK_TIMEOUT_MS": str(check_timeout_ms),
+    })
+    per_driver = []
+    summary_lines = []
+    any_failed = False
+    any_timed_out = False
+    with TemporaryDirectory() as tmp:
+        wrapper = Path(tmp) / cur.name
+        wrapper.write_text(f'#!/bin/sh\nexec "{cur}" -check_timeout {check_timeout_ms} "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+        for review_key in ("34", "35", "39", "40"):
+            driver_name = DRIVERS[review_key]
+            driver_path = collab_dir / driver_name
+            contract = replay_support.guard_keywords(driver_path)
+            if contract is None:
+                raise RuntimeError(f"Expected replay_support.guard in {driver_path}")
+            cmd = [sys.executable, driver_name]
+            if contract["compiler"] == "positional":
+                cmd.append(str(wrapper))
+            else:
+                cmd.extend([contract["compiler"], str(wrapper)])
+            cmd.extend(contract.get("options", ()))
+            res = run_bounded(cmd, cwd=collab_dir, env=env, timeout=per_driver_timeout)
+            combined = res["stdout"] + res["stderr"]
+            replay_lines = [line.strip() for line in combined.splitlines() if line.startswith("replay:")]
+            inner_to = extract_inner_timeout(combined)
+            timed_out = res["timed_out"] or inner_to is not None
+            ok = (res["rc"] == 0) and not timed_out and bool(replay_lines)
+            if not ok:
+                any_failed = True
+            if timed_out:
+                any_timed_out = True
+            summary_lines.extend(replay_lines)
+            entry = {
+                "driver": driver_name,
+                "rc": res["rc"],
+                "timed_out": timed_out,
+                "sec": res["sec"],
+                "summary": replay_lines[-1] if replay_lines else "",
+            }
+            if inner_to is not None:
+                entry["inner_timeout"] = inner_to
+            per_driver.append(entry)
+    return {
+        "compiler": str(cur),
+        "revision": head_rev,
+        "rc": 1 if any_failed else 0,
+        "timed_out": any_timed_out,
+        "per_driver": per_driver,
+        "summary_lines": summary_lines,
+    }
 
 
 def report_has_failures(report: dict) -> bool:
@@ -873,7 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
         patch_matrix.append({"build": "HEAD-all-individual", "checks": [check_patch_series("HEAD", (p,)) for p in ALL_PATCHES]})
         report["patch_applicability"] = patch_matrix
         for entry in patch_matrix[:-1]:
-            print(f"[PATCH] {entry['build']:18s} @ {entry['revision']}: {entry['status']}", flush=True)
+            print(f"[PATCH] {entry['build']:18s} @ {entry['revision'][:8]}: {entry['status']}", flush=True)
         head_fail = sum(1 for c in patch_matrix[-1]["checks"] if c["status"] == "inapplicable_patch")
         print(f"[PATCH] HEAD individual checks: {head_fail}/{len(ALL_PATCHES)} inapplicable_patch", flush=True)
 
@@ -888,6 +1234,7 @@ def main(argv: list[str] | None = None) -> int:
         builds_dir = work_dir / "builds"
         builds_dir.mkdir(parents=True, exist_ok=True)
 
+    build_records: dict[str, dict] = {}
     if args.build:
         assert builds_dir is not None
         build_results = []
@@ -895,10 +1242,12 @@ def main(argv: list[str] | None = None) -> int:
             raw_spec = {"name": "72c1ec3-raw-nocompat", "rev": "72c1ec3", "patches": (), "mutation": None, "numeric_driver": False}
             res = build_spec(raw_spec, builds_dir, compat=False, timeout=cap_for(300))
             build_results.append(res)
+            build_records[res["name"]] = res
             print(f"[BUILD] {res['name']:24s}: {res['status']}", flush=True)
         for spec in BUILD_SPECS:
             res = build_spec(spec, builds_dir, compat=True, timeout=cap_for(300))
             build_results.append(res)
+            build_records[res["name"]] = res
             print(f"[BUILD] {res['name']:24s}: {res['status']}", flush=True)
         report["builds"] = build_results
 
@@ -918,10 +1267,17 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.run:
             runs = []
-            plan: list[tuple[str, list[str], int, int, tuple[str, ...]]] = []
+            plan: list[tuple[str, tuple[tuple[str, str], ...], list[str], int, int, tuple[str, ...]]] = []
             if "34" in selected:
                 plan.append((
                     "r34_full",
+                    (
+                        ("72c1ec3-control", "InvarGenT.native"),
+                        ("772b9b4-control", "InvarGenT.native"),
+                        ("4fd76e5-control", "InvarGenT.native"),
+                        ("72c1ec3-trace", "InvarGenT.native"),
+                        ("72c1ec3-unchecked", "InvarGenT.native"),
+                    ),
                     [
                         sys.executable, "thesis-review-34.py", bin_of("72c1ec3-control"),
                         "--original", bin_of("772b9b4-control"),
@@ -934,6 +1290,12 @@ def main(argv: list[str] | None = None) -> int:
             if "35" in selected:
                 plan.append((
                     "r35_full",
+                    (
+                        ("b56ec02-control", "InvarGenT.native"),
+                        ("72c1ec3-control", "InvarGenT.native"),
+                        ("b56ec02-trace", "InvarGenT.native"),
+                        ("b56ec02-circular", "InvarGenT.native"),
+                    ),
                     [
                         sys.executable, "thesis-review-35.py", bin_of("b56ec02-control"),
                         "--before", bin_of("72c1ec3-control"),
@@ -944,76 +1306,171 @@ def main(argv: list[str] | None = None) -> int:
                 ))
             if "39" in selected:
                 plan.extend([
-                    ("r39_numeric_control", [sys.executable, "thesis-review-39.py", "--numeric-driver", bin_of("ea0cf2c-control", "JointOracle.native")], cap_for(300), 0, ()),
-                    ("r39_prob548_trace", [sys.executable, "thesis-review-39.py", "--numeric-driver", bin_of("ea0cf2c-trace", "JointOracle.native"), "--problem", "548"], cap_for(60), 0, (r"^refuting cases projected 1$",)),
-                    ("r39_compiler_trace_mutants", [
-                        sys.executable, "thesis-review-39.py", bin_of("ea0cf2c-control"),
-                        "--trace", bin_of("ea0cf2c-trace"),
-                        "--input-mutant", bin_of("ea0cf2c-input-mutant"),
-                        "--witness-mutant", bin_of("ea0cf2c-witness-mutant"),
-                    ], cap_for(300), 0, ()),
-                    ("r39_double_hinge", [sys.executable, "thesis-review-39.py", bin_of("ea0cf2c-control"), "--double-hinge"], cap_for(300), 0, ()),
-                    ("r39_before_interior", [
-                        sys.executable, "thesis-review-39.py", bin_of("ea0cf2c-control"),
-                        "--interior", "--before", bin_of("e3b1348-control"),
-                        "--trace", bin_of("ea0cf2c-trace"),
-                    ], cap_for(600), 0, ()),
+                    (
+                        "r39_numeric_control",
+                        (("ea0cf2c-control", "JointOracle.native"),),
+                        [sys.executable, "thesis-review-39.py", "--numeric-driver", bin_of("ea0cf2c-control", "JointOracle.native")],
+                        cap_for(300), 0, (),
+                    ),
+                    (
+                        "r39_prob548_trace",
+                        (("ea0cf2c-trace", "JointOracle.native"),),
+                        [sys.executable, "thesis-review-39.py", "--numeric-driver", bin_of("ea0cf2c-trace", "JointOracle.native"), "--problem", "548"],
+                        cap_for(60), 0, (r"^refuting cases projected 1$",),
+                    ),
+                    (
+                        "r39_compiler_trace_mutants",
+                        (
+                            ("ea0cf2c-control", "InvarGenT.native"),
+                            ("ea0cf2c-trace", "InvarGenT.native"),
+                            ("ea0cf2c-input-mutant", "InvarGenT.native"),
+                            ("ea0cf2c-witness-mutant", "InvarGenT.native"),
+                        ),
+                        [
+                            sys.executable, "thesis-review-39.py", bin_of("ea0cf2c-control"),
+                            "--trace", bin_of("ea0cf2c-trace"),
+                            "--input-mutant", bin_of("ea0cf2c-input-mutant"),
+                            "--witness-mutant", bin_of("ea0cf2c-witness-mutant"),
+                        ],
+                        cap_for(300), 0, (),
+                    ),
+                    (
+                        "r39_double_hinge",
+                        (("ea0cf2c-control", "InvarGenT.native"),),
+                        [sys.executable, "thesis-review-39.py", bin_of("ea0cf2c-control"), "--double-hinge"],
+                        cap_for(300), 0, (),
+                    ),
+                    (
+                        "r39_before_interior",
+                        (
+                            ("ea0cf2c-control", "InvarGenT.native"),
+                            ("e3b1348-control", "InvarGenT.native"),
+                            ("ea0cf2c-trace", "InvarGenT.native"),
+                        ),
+                        [
+                            sys.executable, "thesis-review-39.py", bin_of("ea0cf2c-control"),
+                            "--interior", "--before", bin_of("e3b1348-control"),
+                            "--trace", bin_of("ea0cf2c-trace"),
+                        ],
+                        cap_for(600), 0, (),
+                    ),
                 ])
             if "40" in selected:
                 plan.extend([
-                    ("r40_rows", [sys.executable, "thesis-review-40.py", "--rows", bin_of("ea0cf2c-rows")], cap_for(120), 0, ()),
-                    ("r40_trace", [sys.executable, "thesis-review-40.py", "--trace", bin_of("f11480e-trace")], cap_for(240), 0, ()),
-                    ("r40_old_trace", [sys.executable, "thesis-review-40.py", "--old-trace", bin_of("ea0cf2c-trace")], cap_for(300), 0, ()),
-                    ("r40_numeric_f11480e", [sys.executable, "thesis-review-40.py", "--numeric-driver", bin_of("f11480e-control", "JointOracle.native")], cap_for(120), 0, ()),
-                    ("r40_compiler_chains_uncond", [
-                        sys.executable, "thesis-review-40.py",
-                        "--compiler", bin_of("f11480e-control"), "--chains",
-                        "--unconditional", bin_of("de5fd6a-control"),
-                    ], cap_for(360), 0, ()),
-                    ("r40_compiler_before", [
-                        sys.executable, "thesis-review-40.py",
-                        "--compiler", bin_of("f11480e-control"),
-                        "--before", bin_of("ea0cf2c-control"),
-                    ], cap_for(420), 0, ()),
+                    (
+                        "r40_rows",
+                        (("ea0cf2c-rows", "InvarGenT.native"),),
+                        [sys.executable, "thesis-review-40.py", "--rows", bin_of("ea0cf2c-rows")],
+                        cap_for(120), 0, (),
+                    ),
+                    (
+                        "r40_trace",
+                        (("f11480e-trace", "InvarGenT.native"),),
+                        [sys.executable, "thesis-review-40.py", "--trace", bin_of("f11480e-trace")],
+                        cap_for(240), 0, (),
+                    ),
+                    (
+                        "r40_old_trace",
+                        (("ea0cf2c-trace", "InvarGenT.native"),),
+                        [sys.executable, "thesis-review-40.py", "--old-trace", bin_of("ea0cf2c-trace")],
+                        cap_for(300), 0, (),
+                    ),
+                    (
+                        "r40_numeric_f11480e",
+                        (("f11480e-control", "JointOracle.native"),),
+                        [sys.executable, "thesis-review-40.py", "--numeric-driver", bin_of("f11480e-control", "JointOracle.native")],
+                        cap_for(120), 0, (),
+                    ),
+                    (
+                        "r40_compiler_chains_uncond",
+                        (
+                            ("f11480e-control", "InvarGenT.native"),
+                            ("de5fd6a-control", "InvarGenT.native"),
+                        ),
+                        [
+                            sys.executable, "thesis-review-40.py",
+                            "--compiler", bin_of("f11480e-control"), "--chains",
+                            "--unconditional", bin_of("de5fd6a-control"),
+                        ],
+                        cap_for(360), 0, (),
+                    ),
+                    (
+                        "r40_compiler_before",
+                        (
+                            ("f11480e-control", "InvarGenT.native"),
+                            ("ea0cf2c-control", "InvarGenT.native"),
+                        ),
+                        [
+                            sys.executable, "thesis-review-40.py",
+                            "--compiler", bin_of("f11480e-control"),
+                            "--before", bin_of("ea0cf2c-control"),
+                        ],
+                        cap_for(420), 0, (),
+                    ),
                 ])
-            for label, cmd, cap, expected_rc, req in plan:
+            for label, deps, cmd, cap, expected_rc, req in plan:
+                dep_failure = resolve_required_builds(deps, builds_dir, build_records)
+                if dep_failure is not None:
+                    runs.append({"name": label, **dep_failure})
+                    print(f"[RUN]   {label:28s}: {dep_failure['status']} (skipped: {dep_failure['skipped_due_to_build']})", flush=True)
+                    continue
                 res = run_bounded(cmd, cwd=stage_dir, env=hist_env, timeout=cap)
+                combined = res["stdout"] + res["stderr"]
+                inner_to = extract_inner_timeout(combined)
                 status = classify_run_outcome(
                     rc=res["rc"],
                     timed_out=res["timed_out"],
-                    output=res["stdout"] + res["stderr"],
+                    output=combined,
                     expected_rc=expected_rc,
                     required_patterns=req,
                 )
-                runs.append({"name": label, "status": status, "rc": res["rc"], "sec": res["sec"]})
-                print(f"[RUN]   {label:28s}: {status} (rc={res['rc']}, {res['sec']}s)", flush=True)
+                entry = {"name": label, "status": status, "rc": res["rc"], "sec": res["sec"]}
+                if inner_to is not None:
+                    entry["inner_timeout"] = inner_to
+                runs.append(entry)
+                extra_msg = f" inner_timeout={inner_to['timeout_seconds']}s" if inner_to else ""
+                print(f"[RUN]   {label:28s}: {status} (rc={res['rc']}, {res['sec']}s{extra_msg})", flush=True)
             if "39" in selected:
-                # Review 39 §supplier: 4785b90 fails on interior_exact before a810765.
-                with TemporaryDirectory() as tmp:
-                    out_dir = Path(tmp)
-                    assert_fresh_output_dir(out_dir)
-                    raw_sw = (stage_dir / "switched_result_band.gadt").read_text(encoding="utf-8")
-                    src_text = raw_sw.replace("n+2 + -k + -l", "n + -k").replace("∃l[", "∃l[l=0 ∧ ")
-                    src_path = out_dir / "interior_exact.gadt"
-                    src_path.write_text(src_text, encoding="utf-8")
-                    res = run_bounded(
-                        [bin_of("4785b90-control"), "-iterations_timeout", "2", "-no_sig", "-no_ml", "-no_verif", "-full_annot", str(src_path)],
-                        cwd=out_dir,
-                        env=hist_env,
-                        timeout=cap_for(120),
+                dep_failure = resolve_required_builds((("4785b90-control", "InvarGenT.native"),), builds_dir, build_records)
+                if dep_failure is not None:
+                    runs.append({"name": "r39_4785b90_interior_exact", **dep_failure})
+                    print(f"[RUN]   {'r39_4785b90_interior_exact':28s}: {dep_failure['status']} (skipped: {dep_failure['skipped_due_to_build']})", flush=True)
+                else:
+                    with TemporaryDirectory() as tmp:
+                        out_dir = Path(tmp)
+                        assert_fresh_output_dir(out_dir)
+                        raw_sw = (stage_dir / "switched_result_band.gadt").read_text(encoding="utf-8")
+                        src_text = raw_sw.replace("n+2 + -k + -l", "n + -k").replace("∃l[", "∃l[l=0 ∧ ")
+                        src_path = out_dir / "interior_exact.gadt"
+                        src_path.write_text(src_text, encoding="utf-8")
+                        res = run_bounded(
+                            [bin_of("4785b90-control"), "-iterations_timeout", "2", "-no_sig", "-no_ml", "-no_verif", "-full_annot", str(src_path)],
+                            cwd=out_dir,
+                            env=hist_env,
+                            timeout=cap_for(120),
+                        )
+                    combined = res["stdout"] + res["stderr"]
+                    inner_to = extract_inner_timeout(combined)
+                    status = classify_run_outcome(
+                        rc=res["rc"],
+                        timed_out=res["timed_out"],
+                        output=combined,
+                        expected_rc=2,
+                        required_patterns=(r"Type mismatch",),
                     )
-                status = classify_run_outcome(
-                    rc=res["rc"],
-                    timed_out=res["timed_out"],
-                    output=res["stdout"] + res["stderr"],
-                    expected_rc=2,
-                    required_patterns=(r"Type mismatch",),
-                )
-                runs.append({"name": "r39_4785b90_interior_exact", "status": status, "rc": res["rc"], "sec": res["sec"]})
-                print(f"[RUN]   {'r39_4785b90_interior_exact':28s}: {status} (rc={res['rc']}, {res['sec']}s)", flush=True)
+                    entry = {"name": "r39_4785b90_interior_exact", "status": status, "rc": res["rc"], "sec": res["sec"]}
+                    if inner_to is not None:
+                        entry["inner_timeout"] = inner_to
+                    runs.append(entry)
+                    print(f"[RUN]   {'r39_4785b90_interior_exact':28s}: {status} (rc={res['rc']}, {res['sec']}s)", flush=True)
             report["runs"] = runs
             if "35" in selected:
-                report["review_35_budgets"] = run_review_35_budget_sweep(builds_dir, stage_dir, timeout=cap_for(180))
+                report["review_35_budgets"] = run_review_35_budget_sweep(
+                    builds_dir,
+                    stage_dir,
+                    timeout=cap_for(180),
+                    build_records=build_records,
+                )
                 for key, entry in report["review_35_budgets"].items():
                     statuses = {b: d["status"] for b, d in entry["budgets"].items()}
                     print(
@@ -1023,35 +1480,24 @@ def main(argv: list[str] | None = None) -> int:
                     )
 
         if args.negative_controls:
-            negs = run_negative_controls(builds_dir, stage_dir, timeout=cap_for(180))
+            negs = run_negative_controls(
+                builds_dir,
+                stage_dir,
+                timeout=cap_for(180),
+                build_records=build_records,
+            )
             report["negative_controls"] = negs
             for entry in negs:
                 print(f"[NEG]   {entry['name']:36s}: {entry['status']}", flush=True)
 
     if args.current_compiler:
-        cur = args.current_compiler.resolve(strict=True)
-        cur_cap = cap_for(300)
-        res = run_bounded(
-            [
-                sys.executable,
-                str(HERE / "replay-all.py"),
-                "--compiler", str(cur),
-                "--check-timeout", "60000",
-                "--timeout", str(cur_cap),
-                "--only", r"^thesis-review-(34|35|39|40)\.py$",
-            ],
-            cwd=HERE,
-            timeout=cur_cap,
+        cur_report = run_current_compiler_comparison(
+            args.current_compiler,
+            per_driver_timeout=cap_for(300),
         )
-        report["current_compiler_comparison"] = {
-            "compiler": str(cur),
-            "rc": res["rc"],
-            "timed_out": res["timed_out"],
-            "sec": res["sec"],
-            "summary_lines": [line.strip() for line in res["stdout"].splitlines() if "replay:" in line],
-        }
-        print(f"[CUR]   replay-all (34,35,39,40): rc={res['rc']} ({res['sec']}s)", flush=True)
-        for line in report["current_compiler_comparison"]["summary_lines"]:
+        report["current_compiler_comparison"] = cur_report
+        print(f"[CUR]   current-compiler (34,35,39,40): rc={cur_report['rc']} timed_out={cur_report['timed_out']}", flush=True)
+        for line in cur_report["summary_lines"]:
             print(f"        {line}", flush=True)
 
     if args.json:
