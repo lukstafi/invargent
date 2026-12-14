@@ -262,7 +262,8 @@ used between 8 and 11\,GB of process memory before the 900\,s limit.
 To test whether tree expansion explains that peak, we profiled the
 annotated \code{fixed\_pair\_b} program and smaller controls alone on the
 same Apple M4 Pro at a later revision (\code{003b327}, flags
-\code{-no\_ml -time -trace}, default budgets, 900\,s limit).
+\code{-no\_ml -time -trace}, \code{INVARGENT\_PROFILE=60},
+\code{OCAMLRUNPARAM=v=0x400}, default budgets, 900\,s limit).
 The annotation writes out 3\,691 shared subterms as 205\,406 tree nodes
 of depth 426, enlarging the source from 145\,KB to 865\,KB.
 Source generation and parsing each finish in 0.14\,s, with under 6\,MiB
@@ -274,21 +275,23 @@ By contrast, the smaller annotated control for the empty word (29\,566
 tree nodes from 771 shared subterms) finishes in 36\,s at 1.2\,GiB peak
 resident memory and 68.5\,GiB allocated, and unannotated
 \code{fixed\_pair\_b} stays at 0.23\,GiB over a 60\,s cutoff.
-Over 99\% of sampled CPU ticks lie in the unsharing tree-traversal and
+Over 99\% of sampled CPU ticks fall in the unsharing tree-traversal and
 copying loops (\code{typ\_fold} and \code{typ\_map}).
-Because the built-in profiler caps stack traces at 200 frames, outer
-callers are clipped in over 90\% of samples on the 426-deep term; in the
-unclipped samples and on a shallow 41-deep control, those loops are
-driven by unification and substitution during normalization, search, and
-branch checking.
+Because the built-in stack sampler captures at most 200 frames, the
+entry-point frame appears in only 1\,732 of 29\,736 samples (5.8\%) on
+the 426-deep term, leaving outer callers clipped in 94\% of samples.
+Unification and substitution drive those loops in the unclipped samples
+and on a shallow 41-deep control, but the clipped traces do not establish
+which outer callers dominate the remaining ticks on \code{fixed\_pair\_b}.
 Tightening major garbage collection on the empty-word control
-(\code{OCAMLRUNPARAM=o=20}) still leaves 0.85\,GiB peak resident memory
-(0.82\,GiB peak OCaml heap against 15\,MiB live at exit), so the peak
-reflects live expanded trees rather than uncollected allocation alone.
-We did not profile revision \code{2ece434} directly or benchmark a
-sharing unifier, so the evidence supports tree-based unification and
-substitution as the dominant cost at \code{003b327} without isolating
-every factor behind the earlier timeout.
+(\code{OCAMLRUNPARAM=v=0x400,o=20}) still leaves 0.85\,GiB peak resident
+memory (0.82\,GiB peak OCaml heap, 15\,MiB heap at exit), showing that
+the peak persists under tighter collection without directly measuring
+live-object volume at the peak.
+We did not profile revision \code{2ece434} directly or test a sharing
+representation, so the profile establishes unsharing tree traversal and
+copying after parsing as the measured CPU hotspot at \code{003b327} and
+leaves exact attribution of the peak memory and the earlier timeout open.
 
 \subsection{What the translation leaves open}
 
