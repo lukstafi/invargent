@@ -551,10 +551,11 @@ accepted OCaml-executed controls,
 <code>min_single_B</code>) and 5 default-bound cases
 (<code>C_ind</code>, <code>B_ge0</code>, <code>B_ge_neg1</code>,
 <code>min_full_B</code>, <code>min_tri_B</code>), where
-<code>replay_support.compiler_timeout</code> adds 300 s headroom
-whenever <code>-check_timeout 0</code> is active (effective caps 390 s
-and 360 s in direct pinned runs; under
-<code>replay-all.py --check-timeout 60000</code>,
+<code>replay_support.compiler_timeout</code> computes
+<code>max(base_timeout, 60 + 300)</code> whenever
+<code>-check_timeout 0</code> is active (an effective cap of 360 s for
+both the 90 s review-43 and 60 s default base caps in direct pinned
+runs; under <code>replay-all.py --check-timeout 60000</code>,
 <code>JCA_CHECK_TIMEOUT_MS</code> overrides
 <code>-check_timeout</code>). The remaining 13 entries
 (<code>B_stage1</code>, <code>U_shift</code>, <code>notest_C/B</code> in
