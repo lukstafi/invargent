@@ -48,8 +48,8 @@ The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a
 The benchmark driver builds the tool, runs the programs and solvers, and writes the data for the tables.
 The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with Z3 \NZthreeVersion{}, Eldarica \NEldaricaVersion{} and Golem \NGolemVersion.
 A second-machine run at the same commit on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 cores) reproduces every non-timing field across all 1,177 paired rows of the four tables.
-That agreement covers every verdict, expected-type check, normalized signature digest, Horn export count, and CHC solver outcome across the 250 manifest programs, every outcome and signature across the 61 floor-division rows, every solver verdict, entry-clause comparison, answer check, and prediction across the 126 unconstrained-entry problems, and all 740 ablation rows (250 default runs and 490 non-default cells).
-Manifest runs taking at least 1\,s on the Mac take a median 1.01 times as long on Linux (0.87--1.12$\times$).
+That agreement covers every verdict, expected-type check, normalized signature digest, Horn export count, and CHC solver outcome across the 250 manifest programs, every outcome and signature across the 61 floor-division rows, every solver verdict, entry-clause comparison, answer check, and prediction across the 127 unconstrained-entry problems, and all 739 ablation rows (250 default runs and 489 non-default cells).
+Manifest runs taking at least 1\,s on the Mac take a median 1.00 times as long on Linux (0.85--1.09$\times$).
 
 \subsection{Q1: Coverage}
 \label{sec:eval-coverage}
@@ -88,7 +88,7 @@ The references come from the corresponding \texttt{\_annotated} rows in the Spri
 The checker certifies \NAllAccepted{} answers on the \NAllPrograms{} manifest programs.
 At the 60\,s solver time limit, it withholds certification on \NAllChecker{} programs (\NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks).
 
-The checker's role still shows up in the exact-division controls of \S\ref{sec:eval-liquid}, where it refutes all 14 controls whose search returns an answer.
+The checker's role still shows up in the exact-division controls of \S\ref{sec:eval-liquid}, where it refutes all 15 controls whose search returns an answer.
 An unchecked tool would have printed those types without being able to justify them.
 
 \subsection{Q3: Liquid types}
@@ -125,10 +125,10 @@ We wrote the ports, and a LiquidHaskell expert might need fewer lines by restruc
 Second, the five \texttt{fft} rows in the manifest state floor division universally rather than existentially, so the search reasons with a rational quotient while the checker certifies the integer floor.
 
 Our original DSolve corpus declared halving as exact division, which applies only to even arguments.
-With integer indices, the checker refutes 14 of the 15 exact-division controls that call a division primitive, all three whole programs (\texttt{bsearch}, \texttt{heapsort}, and \texttt{fft}) among them~(\S\ref{sec:threats}).
+With integer indices, the checker refutes all 15 exact-division controls that call a division primitive, all three whole programs (\texttt{bsearch}, \texttt{heapsort}, and \texttt{fft}) among them~(\S\ref{sec:threats}).
 Both the LiquidHaskell ports and the current manifest instead state floor division with bounds $2k \le n \le 2k + 1$ (and $4k \le n \le 4k + 3$ for \texttt{div4}).
 The floor-division rerun compares two contracts for these bounds: an existential contract, $\forall n.\,\Integer(n) \to \exists k[2k \le n \le 2k + 1].\,\Integer(k)$, and a universal contract, $\forall n, k[2k \le n \le 2k + 1].\,\Integer(n) \to \Integer(k)$.
-Under the existential contract, the eight programs without a division primitive and \texttt{bsearch} check unchanged without annotations, and 9 of the 15 division-calling tier programs check in generated form.
+Under the existential contract, the eight programs without a division primitive and \texttt{bsearch} check unchanged without annotations, and 10 of the 15 division-calling tier programs check in generated form.
 Inline calls in \texttt{heapsort} and \texttt{fft} fail to type until their existential results are opened with \texttt{let}.
 Once those calls are \texttt{let}-bound, both \texttt{heapsort} and \texttt{fft} check without type annotations.
 Under the universal contract, \texttt{heapsort} and all five \texttt{fft} fixtures check without \texttt{let}-binding or annotations, while \texttt{bsearch} fails to converge.
