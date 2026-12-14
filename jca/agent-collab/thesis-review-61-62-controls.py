@@ -13,10 +13,23 @@ Closed diagnostic classification boundary (fail-closed):
   stalled compiler cannot masquerade as a solver timeout).
 - ``undecided``: non-zero exit whose output contains ``Checker: [undecided]``
   without ``[the solver timed out:`` (for example Z3 ``rlimit`` cancellation).
-- ``refuted``: non-zero exit whose output contains
+- ``budget_exhausted``: non-zero exit whose output contains any
+  ``Perhaps increase the <flag> parameter`` hint from ``BUDGET_HINT_FLAGS``
+  (following ``bench/evaluate.py``'s ``extract_budget_hints`` convention; an
+  unrecognised ``Perhaps increase`` line raises ``AssertionError``). Checked
+  before ``refuted`` so numeric step/candidate/backtracking exhaustion never
+  masquerades as a refutation.
+- ``dead_code``: non-zero exit whose output contains
+  ``To allow unreachable branches, try -allow_dead_code.`` (checked before
+  ``refuted``).
+- ``refuted``: non-zero exit containing
   ``No answer in num: numerical abduction failed``,
-  ``is a contract, and the inferred type needs more:``, or ``Contradiction:``,
-  and does not match ``out_of_range`` or ``Checker: [undecided]``.
+  ``is a contract, and the inferred type needs more:``, or
+  ``Contradiction in ``, with none of ``out_of_range``, ``Checker: [undecided]``,
+  ``budget_exhausted``, or ``dead_code`` present. Note that ``refuted`` records
+  compiler search/contract failure without a budget, range, dead-code, or
+  checker-undecided limit; mathematical impossibility is established separately
+  by exact arithmetic, ``decide``, or Z3.
 - ``value_restriction``: non-zero exit whose output contains
   ``is not a value, so its type cannot be generalized over``.
 Any other compiler output raises ``AssertionError`` instead of falling into a
@@ -66,6 +79,22 @@ O3_NEAR_SAFE = (F(-63, 32), F(-9, 8), F(1))
 O3_WRONG = (F(-49, 24), F(-7, 6), F(1))
 
 DEFAULT_CHECK_FLAGS = ("-check_timeout", "60000")
+# Closed allowlist matching src/InvarGenT.ml:555-577 and bench/evaluate.py.
+BUDGET_HINT_FLAGS = (
+    "-term_abduction_timeout",
+    "-term_abduction_fail",
+    "-num_abduction_timeout",
+    "-num_abduction_candidates",
+    "-num_search_rows",
+    "-guard_abduction_work",
+    "-num_abduction_fail",
+    "-iterations_timeout",
+)
+BUDGET_HINT_LINE = re.compile(
+    r"^Perhaps increase the (-[a-z][a-z0-9_]*) parameter"
+    r"(?:\.| or try one of the options: .*\.)$"
+)
+DEAD_CODE_HINT = "To allow unreachable branches, try -allow_dead_code."
 OUTCOME_CLASSES = (
     "accepted",
     "refuted",
@@ -73,8 +102,30 @@ OUTCOME_CLASSES = (
     "out_of_range",
     "timed_out",
     "subprocess_timed_out",
+    "budget_exhausted",
+    "dead_code",
     "value_restriction",
 )
+
+
+def extract_budget_hints(output):
+    """Fail-closed extraction of `Perhaps increase` budget hints (cf. bench/evaluate.py)."""
+    hints = []
+    seen = set()
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("Perhaps increase"):
+            continue
+        m = BUDGET_HINT_LINE.match(line)
+        if not m:
+            raise AssertionError(f"Unrecognised budget hint line: {line!r}")
+        flag = m.group(1)
+        if flag not in BUDGET_HINT_FLAGS:
+            raise AssertionError(f"Unknown budget hint flag {flag!r} in line: {line!r}")
+        if flag not in seen:
+            seen.add(flag)
+            hints.append(flag)
+    return hints
 
 
 def classify(returncode, output, has_gadti):
@@ -89,12 +140,16 @@ def classify(returncode, output, has_gadti):
         if "[the solver timed out:" in output:
             return "timed_out"
         return "undecided"
+    if extract_budget_hints(output):
+        return "budget_exhausted"
+    if DEAD_CODE_HINT in output:
+        return "dead_code"
     if "is not a value, so its type cannot be generalized over" in output:
         return "value_restriction"
     if (
         "No answer in num: numerical abduction failed" in output
         or "is a contract, and the inferred type needs more:" in output
-        or "Contradiction:" in output
+        or "Contradiction in " in output
     ):
         return "refuted"
     raise AssertionError(
@@ -192,17 +247,77 @@ def verify_o3_geometry():
     assert plan_near is not None and plan_near[0] == 2
     assert R62["decide"](Q, [(O3_MAT, O3_RATE)], [((1, 0), 1)], [(O3_NEAR_SAFE[:2], O3_NEAR_SAFE[2])]) == ("typable", None)
 
-    # Per-pass fallback denominator growth: O9 overflows at pass 8, O3 stays well in range.
-    assert (9 * 64) ** 8 > MAX_INT
-    assert (3 * 4) ** 8 < MAX_INT
+    # Exact normalized pulled-back guard recurrence matching -trace_answers:
+    # normalizing the z-coefficient to 1 divides by r at each pass, so the
+    # pulled-back (x, y) row is (O^T / r)^(k-1) (1, 0).
+    # For O9 (denom 9, r = 65/64), pass k has x-denominator 585^(k-1):
+    # pass 7 has 585^6 = 40,080,690,652,640,625 <= MAX_INT (fits),
+    # pass 8 has 585^7 = 23,447,204,031,794,765,625 > MAX_INT (first crossing).
+    ax, ay = F(1), F(0)
+    for pass_num in range(1, 9):
+        assert ax.denominator == 585 ** (pass_num - 1), (pass_num, ax)
+        if pass_num <= 7:
+            assert ax.denominator <= MAX_INT and ay.denominator <= MAX_INT
+        else:
+            assert ax.denominator > MAX_INT
+        ax, ay = (
+            (O9_MAT[0][0] * ax + O9_MAT[1][0] * ay) / O9_RATE,
+            (O9_MAT[0][1] * ax + O9_MAT[1][1] * ay) / O9_RATE,
+        )
+    # For O3 (denom 3, r = 5/4), normalizing by 5/4 gives denominators dividing 15^(k-1).
+    bx, by = F(1), F(0)
+    for pass_num in range(1, 10):
+        assert bx.denominator <= 15 ** (pass_num - 1) and by.denominator <= 15 ** (pass_num - 1)
+        assert bx.denominator <= MAX_INT and by.denominator <= MAX_INT
+        bx, by = (
+            (O3_MAT[0][0] * bx + O3_MAT[1][0] * by) / O3_RATE,
+            (O3_MAT[0][1] * bx + O3_MAT[1][1] * by) / O3_RATE,
+        )
+
+
+def verify_n2_depth4_infeasible():
+    """Exact nonnegative linear combination proving n=2 written depth 4 fails at (2, 0, 1).
+
+    At (x, y, z) = (2, 0, 1) with rotation (15/17, 8/17), the written certificate
+    imposes X0 >= 30/17, Y0 >= 16/17, X_j = c_j X_{j-1} + s_j Y_{j-1}, and
+    Y_j >= |c_j Y_{j-1} - s_j X_{j-1}|. Choosing the lower bound
+    Y_j >= s_j X_{j-1} - c_j Y_{j-1} for j = 1, 2, 3 and the opposite bound
+    Y_4 >= c_4 Y_3 - s_4 X_3 at j = 4 yields a linear lower bound on X_4 + Y_4/16
+    with strictly positive multipliers on every lower-bound slack (excluding
+    relaxed openings as well as tight ones) and constant term
+    3869581/1931098 > 2049/1024 = 1 + 1025/1024.
+    """
+    (c0, s0), rate2, _ = R59["family"](2)
+    assert (c0, s0) == (F(15, 17), F(8, 17)) and rate2 == F(1025, 1024)
+
+    def lin_comb(lhs, rhs, sl=F(1), sr=F(1)):
+        return {k: lhs.get(k, F(0)) * sl + rhs.get(k, F(0)) * sr for k in set(lhs) | set(rhs)}
+
+    x_form = {"const": 2 * c0, "e0_x": F(1)}
+    y_form = {"const": 2 * s0, "e0_y": F(1)}
+    for j, sign in ((1, 1), (2, 1), (3, 1), (4, -1)):
+        a = F(1, 2**j)
+        cj, sj = (1 - a * a) / (1 + a * a), 2 * a / (1 + a * a)
+        nx = lin_comb(x_form, y_form, cj, sj)
+        if sign == 1:
+            ny = lin_comb(lin_comb(x_form, y_form, sj, -cj), {f"e{j}": F(1)})
+        else:
+            ny = lin_comb(lin_comb(y_form, x_form, cj, -sj), {f"e{j}": F(1)})
+        x_form, y_form = nx, ny
+
+    cap_form = lin_comb(x_form, y_form, F(1), F(1, 16))
+    for k, coeff in cap_form.items():
+        if k != "const":
+            assert coeff > 0, (k, coeff)
+    assert cap_form["const"] == F(3869581, 1931098)
+    assert cap_form["const"] > 1 + rate2
 
 
 def verify_folded_family_algebra():
     """Verify exact rational hypotheses of FoldedCycle (thesis-review-61.lean) for n=2..18."""
-    # Negative depth control at n=2: depth 4 violates delta <= r - 1 while depth 5 satisfies it.
+    verify_n2_depth4_infeasible()
     _, rate2, depth2 = R59["family"](2)
     assert depth2 == 5
-    assert F(1, 2 * 4**4) > rate2 - 1
     assert F(1, 2 * 4**5) <= rate2 - 1
 
     for n in (2, 3, 4, 8, 12, 18):
@@ -272,8 +387,20 @@ def verify_o3_export_with_z3(sch_text):
     assert sum(2 if op == "=" else 1 for op, _ in rows) == 19
 
 
-def verify_exported_folded_scheme(sch_text, field_cs, rate, caller=(F(2), F(0), F(1))):
-    """Verify every row of an exported unit-weight folded scheme against FoldedCycle hypotheses."""
+def verify_exported_folded_scheme(
+    sch_text, field_cs, rate, caller=(F(2), F(0), F(1)), *, variant="inferred"
+):
+    """Verify every row of an exported unit-weight folded scheme against FoldedCycle hypotheses.
+
+    Supports both:
+    - ``variant="inferred"`` (unannotated and re-entry exports): ``0 <= z``,
+      unrotated initial bounds ``|x| <= x0, |y| <= y0``, and two terminal caps
+      (``<= H*z`` and ``<= 1 + rate*z``).
+    - ``variant="written"`` (thesis-review-59.py ``fixed=True`` exports):
+      ``1 <= z``, rotated initial bounds ``|c*x - s*y| <= x0, |s*x + c*y| <= y0``,
+      and one terminal cap (``<= 1 + rate*z``).
+    """
+    assert variant in ("inferred", "written"), variant
     pub, rows = R61["scheme"](sch_text)
     assert len(pub) == 3
     px, py, pz = pub
@@ -281,6 +408,8 @@ def verify_exported_folded_scheme(sch_text, field_cs, rate, caller=(F(2), F(0), 
     leqs = [row for op, row in rows if op == "≤"]
     depth = len(eqs)
     assert depth >= 1
+    c_rot, s_rot = field_cs
+    assert c_rot * c_rot + s_rot * s_rot == 1
 
     # Track exact row multiset so zero rows go unaccounted for.
     remaining_leqs = list(leqs)
@@ -297,30 +426,48 @@ def verify_exported_folded_scheme(sch_text, field_cs, rate, caller=(F(2), F(0), 
                 return
         raise AssertionError(f"Expected inequality matching {target} not found in {remaining_leqs}")
 
-    # 1. Public guard x <= 1 + z and non-negative slack 0 <= z.
+    # 1. Public guard x <= 1 + z and slack lower bound (0 <= z or 1 <= z).
     pop_leq_matching({px: F(1), pz: F(-1), None: F(-1)})
-    pop_leq_matching({pz: F(-1)})
+    if variant == "inferred":
+        pop_leq_matching({pz: F(-1)})
+    else:
+        pop_leq_matching({pz: F(-1), None: F(1)})
 
-    # 2. Initial absolute-value bounds |x| <= x0 and |y| <= y0 on fresh private vars.
-    def find_abs_var(src_var):
+    # 2. Initial absolute-value bounds on fresh private vars.
+    def find_abs_var_linear(lin_coeffs):
+        """Find a fresh private var v with |sum(lin_coeffs)| <= v and remove both rows."""
+        expected_pub = set(lin_coeffs)
         candidates = []
         for row in remaining_leqs:
-            if set(row) - {src_var} and len(row) == 2 and None not in row and src_var in row:
-                other = next(v for v in row if v != src_var)
-                if other not in pub and row[other] < 0 and abs(row[src_var]) == abs(row[other]):
-                    candidates.append(other)
+            if None in row or len(row) != len(expected_pub) + 1:
+                continue
+            extras = set(row) - expected_pub
+            if len(extras) != 1:
+                continue
+            cand = next(iter(extras))
+            if cand not in pub and row[cand] < 0:
+                candidates.append(cand)
         for cand in sorted(set(candidates)):
+            pos = dict(lin_coeffs)
+            pos[cand] = F(-1)
+            neg = {k: -v for k, v in lin_coeffs.items()}
+            neg[cand] = F(-1)
+            saved = list(remaining_leqs)
             try:
-                pop_leq_matching({src_var: F(1), cand: F(-1)})
-                pop_leq_matching({src_var: F(-1), cand: F(-1)})
+                pop_leq_matching(pos)
+                pop_leq_matching(neg)
                 return cand
             except AssertionError:
-                pass
-        raise AssertionError(f"Missing initial abs pair for {src_var}")
+                remaining_leqs[:] = saved
+        raise AssertionError(f"Missing initial abs pair for {lin_coeffs}")
 
     seen_priv = set()
-    cur_x = find_abs_var(px)
-    cur_y = find_abs_var(py)
+    if variant == "inferred":
+        cur_x = find_abs_var_linear({px: F(1)})
+        cur_y = find_abs_var_linear({py: F(1)})
+    else:
+        cur_x = find_abs_var_linear({px: c_rot, py: -s_rot})
+        cur_y = find_abs_var_linear({px: s_rot, py: c_rot})
     assert cur_x != cur_y
     seen_priv.update((cur_x, cur_y))
 
@@ -353,13 +500,14 @@ def verify_exported_folded_scheme(sch_text, field_cs, rate, caller=(F(2), F(0), 
             if cur_x in row and cur_y in row and len(row) == 3 and None not in row:
                 cand = next(v for v in row if v not in (cur_x, cur_y))
                 if cand not in pub and cand not in seen_priv and row[cand] < 0:
+                    saved = list(remaining_leqs)
                     try:
                         pop_leq_matching({cur_y: cj, cur_x: -sj, cand: F(-1)})
                         pop_leq_matching({cur_y: -cj, cur_x: sj, cand: F(-1)})
                         next_y = cand
                         break
                     except AssertionError:
-                        pass
+                        remaining_leqs[:] = saved
         assert next_y is not None, (j, cur_x, cur_y)
         seen_priv.add(next_y)
 
@@ -372,13 +520,36 @@ def verify_exported_folded_scheme(sch_text, field_cs, rate, caller=(F(2), F(0), 
 
     assert not remaining_eqs, remaining_eqs
 
-    # 4. Terminal wedge cj * cur_y <= sj * cur_x (c_m y_m - s_m x_m <= 0).
+    # 4. Terminal wedge c_m * cur_y <= s_m * cur_x (c_m y_m - s_m x_m <= 0).
     a_m = F(1, 2**depth)
     c_m, s_m = (1 - a_m * a_m) / (1 + a_m * a_m), 2 * a_m / (1 + a_m * a_m)
     pop_leq_matching({cur_y: c_m, cur_x: -s_m})
     assert (1 - a_m * a_m) * prev_slope <= 2 * a_m
 
-    # 5. Terminal caps: cur_x + a_m * cur_y <= H * z and cur_x + a_m * cur_y <= 1 + L * z.
+    # 5. Terminal cap(s): exact variable sets and positive slopes.
+    delta = F(1, 2 * 4**depth)
+    cx, cy, ct = caller
+    r2_caller = cx * cx + cy * cy
+    assert len(seen_priv) == 2 * depth + 2
+
+    if variant == "written":
+        assert len(remaining_leqs) == 1, remaining_leqs
+        row = remaining_leqs[0]
+        assert set(row) == {cur_x, cur_y, pz, None}, row
+        scale = row[cur_x]
+        assert scale > 0 and row[cur_y] / scale == a_m
+        future_L = -row[pz] / scale
+        const = -row[None] / scale
+        assert const == 1 and future_L == rate and future_L > 0
+        # Exact closure for the 1-cap z >= 1 certificate:
+        # (1 + delta) * (1 + r*z) <= 1 + r^2*z on z >= 1 iff delta*(1 + r) <= r*(r - 1),
+        # and caller (2, 0, 1) opens under 1 + delta <= (1 + r) / 2.
+        assert ct >= 1 and 1 + future_L * ct >= 0
+        assert 2 * delta <= rate - 1
+        assert delta * (1 + rate) <= rate * (rate - 1)
+        assert (1 + delta) ** 2 * r2_caller <= (1 + future_L * ct) ** 2
+        return depth, None, future_L
+
     assert len(remaining_leqs) == 2, remaining_leqs
     cone_H = None
     future_L = None
@@ -399,20 +570,12 @@ def verify_exported_folded_scheme(sch_text, field_cs, rate, caller=(F(2), F(0), 
     assert cone_H is not None and future_L is not None, (cone_H, future_L)
     assert cone_H > 0 and future_L > 0, (cone_H, future_L)
     assert future_L == rate
-    assert len(seen_priv) == 2 * depth + 2
-
+    assert ct >= 0 and cone_H * ct >= 0 and 1 + future_L * ct >= 0
     # 6. Verify FoldedCycle.child_caps and FoldedCycle.caller_caps hypotheses.
-    delta = F(1, 2 * 4**depth)
-    cx, cy, ct = caller
-    assert ct >= 0
-    r2_caller = cx * cx + cy * cy
     assert delta <= rate - 1
     assert delta * cone_H <= future_L * (rate - 1)
-    assert cone_H * ct >= 0 and 1 + future_L * ct >= 0
     assert (1 + delta) ** 2 * r2_caller <= (cone_H * ct) ** 2
     assert (1 + delta) ** 2 * r2_caller <= (1 + future_L * ct) ** 2
-    c_rot, s_rot = field_cs
-    assert c_rot * c_rot + s_rot * s_rot == 1
     return depth, cone_H, future_L
 
 
@@ -471,9 +634,9 @@ def run_ocaml_check(ml_text, assertion):
     )
 
 
-def scale_fn_source(coeff, caller_line, int_type):
+def scale_fn_source(coeff, caller_line, int_type, *, impl="fun _ -> 0"):
     return (
-        f'external let scale : ∀i. {int_type} i → {int_type} ({coeff} i + {coeff} i) = "fun _ -> 0"\n'
+        f'external let scale : ∀i. {int_type} i → {int_type} ({coeff} i + {coeff} i) = "{impl}"\n'
         + caller_line
         + "\n"
     )
@@ -534,14 +697,47 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
             return inf_gadti, chk_gadti
 
     # ------------------------------------------------------------------
+    # 0. Discriminating controls separating search exhaustion & dead code from refutation
+    # ------------------------------------------------------------------
+    cand_src = (
+        "datatype T : int\n"
+        f"datacons C : ∀n[0 ≤ n]. {int_type} n ⟶ T n\n"
+        "let f = function C n -> n\n"
+        "let r = f (C 1)\n"
+    )
+    check_pair(
+        "Classifier", "compatible GADT with -num_abduction_candidates 0",
+        cand_src, "valid (budget-starved)", "budget_exhausted", "budget_exhausted",
+        base_flags=("-num_abduction_candidates", "0"),
+        note="search exhaustion != refutation",
+    )
+    dead_src = (
+        "datatype T : int\n"
+        f"datacons A : ∀n[0 ≤ n]. {int_type} n ⟶ T n\n"
+        f"let f : ∀n[0 ≤ n]. T n → {int_type} n = function\n"
+        "  | A n when n <= -1 -> n\n"
+        "  | A n -> n\n"
+    )
+    check_pair(
+        "Classifier", "unreachable arm without -allow_dead_code",
+        dead_src, "dead branch hint", "dead_code", "dead_code",
+        note="dead-code rejection != refutation",
+    )
+
+    # ------------------------------------------------------------------
     # 1. Review 61 arithmetic overflow: in-range M', boundary M_cross, stress M
     # ------------------------------------------------------------------
     check_pair(
-        "R61-overflow", "fn M' plain (scale 1)",
-        scale_fn_source(IN_RANGE_HALF, "let plain = scale 1", int_type),
+        "R61-overflow", "fn M' plain (scale 1, faithful impl)",
+        scale_fn_source(
+            IN_RANGE_HALF,
+            "let plain = scale 1",
+            int_type,
+            impl=f"fun x -> {IN_RANGE_HALF} * x + {IN_RANGE_HALF} * x",
+        ),
         "valid (2M' = M-1)", "accepted", "accepted",
-        ml_assert="let () = assert (plain = 0)",
-        note="in-range rescaling",
+        ml_assert=f"let () = assert (plain = {2 * IN_RANGE_HALF})",
+        note="in-range rescaling with faithful OCaml impl",
     )
     check_pair(
         "R61-overflow", "fn M' compatible (2M')",
@@ -797,15 +993,20 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
     cs2, rate2, depth2 = R59["family"](2)
     w2 = R59["folded_source"](cs2, rate2, 1, depth2, True, names=names)
     u2 = re.sub(r"let rec probe : [^\n]+", "let rec probe = Spin probe", w2)
-    check_pair("R61-folds", "family n=2 written (depth 5)", w2, "valid (FoldedCycle)", "accepted", "accepted")
-    inf2_gadti, _ = check_pair("R61-folds", "family n=2 unannot (depth 6)", u2, "valid (FoldedCycle)", "accepted", "accepted")
+    w2_inf_g, w2_chk_g = check_pair("R61-folds", "family n=2 written (depth 5)", w2, "valid (FoldedCycle)", "accepted", "accepted")
+    verify_exported_folded_scheme(R61["signature"](w2_inf_g, "probe"), cs2, rate2, variant="written")
+    verify_exported_folded_scheme(R61["signature"](w2_chk_g, "probe"), cs2, rate2, variant="written")
+    inf2_gadti, chk2_gadti = check_pair("R61-folds", "family n=2 unannot (depth 6)", u2, "valid (FoldedCycle)", "accepted", "accepted")
     sch2 = R61["signature"](inf2_gadti, "probe")
-    verify_exported_folded_scheme(sch2, cs2, rate2)
-    check_pair(
+    verify_exported_folded_scheme(sch2, cs2, rate2, variant="inferred")
+    verify_exported_folded_scheme(R61["signature"](chk2_gadti, "probe"), cs2, rate2, variant="inferred")
+    re2_inf_g, re2_chk_g = check_pair(
         "R61-folds", "family n=2 re-entry (depth 6)",
         u2.replace("let rec probe = Spin probe", f"let rec probe : {sch2} = Spin probe"),
         "valid (FoldedCycle)", "accepted", "accepted",
     )
+    verify_exported_folded_scheme(R61["signature"](re2_inf_g, "probe"), cs2, rate2, variant="inferred")
+    verify_exported_folded_scheme(R61["signature"](re2_chk_g, "probe"), cs2, rate2, variant="inferred")
     check_pair(
         "R61-folds", "family n=2 written bad caller (3,0,1)",
         w2.replace("Probe (2,0,1)", "Probe (3,0,1)"),
@@ -829,41 +1030,46 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
     cs3, rate3, depth3 = R59["family"](3)
     w3 = R59["folded_source"](cs3, rate3, 1, depth3, True, names=names)
     u3 = re.sub(r"let rec probe : [^\n]+", "let rec probe = Spin probe", w3)
-    check_pair("R61-folds", "family n=3 written (depth 7, 1 cap)", w3, "valid (FoldedCycle)", "accepted", "accepted")
+    w3_inf_g, w3_chk_g = check_pair("R61-folds", "family n=3 written (depth 7, 1 cap)", w3, "valid (FoldedCycle)", "accepted", "accepted")
+    verify_exported_folded_scheme(R61["signature"](w3_inf_g, "probe"), cs3, rate3, variant="written")
+    verify_exported_folded_scheme(R61["signature"](w3_chk_g, "probe"), cs3, rate3, variant="written")
     inf3_gadti, _ = check_pair(
         "R61-folds", "family n=3 unannot (depth 7, 2 caps, 1M)",
         u3, "valid (FoldedCycle)", "accepted", "undecided",
-        note="rlimit 10M cutoff on 2^9 sign branches",
+        note="rlimit 10M cutoff",
     )
     sch3 = R61["signature"](inf3_gadti, "probe")
-    verify_exported_folded_scheme(sch3, cs3, rate3)
-    check_pair(
+    verify_exported_folded_scheme(sch3, cs3, rate3, variant="inferred")
+    _, chk3_hi_g = check_pair(
         "R61-folds", "family n=3 unannot (-check_rlimit 5M)",
         u3, "valid (FoldedCycle)", "accepted", "accepted",
         check_flags=("-check_timeout", "60000", "-check_rlimit", "5000000"),
         note="isolates obstacle: 5M rlimit decides unsat",
     )
+    verify_exported_folded_scheme(R61["signature"](chk3_hi_g, "probe"), cs3, rate3, variant="inferred")
     re3 = u3.replace("let rec probe = Spin probe", f"let rec probe : {sch3} = Spin probe")
-    check_pair(
+    re3_inf_g, _ = check_pair(
         "R61-folds", "family n=3 re-entry (1M)",
         re3, "valid (FoldedCycle)", "accepted", "undecided",
         note="same rlimit cutoff on re-entry",
     )
-    check_pair(
+    verify_exported_folded_scheme(R61["signature"](re3_inf_g, "probe"), cs3, rate3, variant="inferred")
+    _, re3_chk_hi_g = check_pair(
         "R61-folds", "family n=3 re-entry (-check_rlimit 5M)",
         re3, "valid (FoldedCycle)", "accepted", "accepted",
         check_flags=("-check_timeout", "60000", "-check_rlimit", "5000000"),
         note="5M rlimit accepts re-entry",
     )
+    verify_exported_folded_scheme(R61["signature"](re3_chk_hi_g, "probe"), cs3, rate3, variant="inferred")
 
-    # Larger stress cases n=4, 8, 12, 18: always verify -no_check + exact algebraic FoldedCycle
-    # verification of exported schemes + re-entry under -no_check.
+    # Larger stress cases n=4, 8, 12, 18: verify EVERY exported scheme (written,
+    # unannotated, and re-entry) row-by-row against FoldedCycle hypotheses.
     for n in (4, 8, 12, 18):
         cs, rate, depth = R59["family"](n)
         w = R59["folded_source"](cs, rate, 1, depth, True, names=names)
         u = re.sub(r"let rec probe : [^\n]+", "let rec probe = Spin probe", w)
         if full_stress:
-            check_pair(
+            w_inf_g, _ = check_pair(
                 "R61-folds", f"family n={n} written (depth {depth})",
                 w, "valid (FoldedCycle)", "accepted", "undecided",
                 note="original stress: undecided at 60s/1M",
@@ -875,19 +1081,23 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
             )
         else:
             with TemporaryDirectory() as folder:
-                w_out, _, w_msg, _, _ = run_compiler(exe, folder, w, ["-no_check"])
+                w_out, _, w_msg, w_inf_g, _ = run_compiler(exe, folder, w, ["-no_check"])
                 assert w_out == "accepted", (n, "written -no_check", w_out, w_msg[:200])
                 u_out, _, u_msg, inf_g, _ = run_compiler(exe, folder, u, ["-no_check"])
                 assert u_out == "accepted", (n, "unannot -no_check", u_out, u_msg[:200])
                 record("R61-folds", f"family n={n} written/unannot (-no_check)", "valid (FoldedCycle)", "accepted", "skipped (--full-stress)", f"depth {depth}")
+        w_depth, _, _ = verify_exported_folded_scheme(R61["signature"](w_inf_g, "probe"), cs, rate, variant="written")
+        assert w_depth == depth
         sch = R61["signature"](inf_g, "probe")
-        inf_depth, _, _ = verify_exported_folded_scheme(sch, cs, rate)
+        inf_depth, _, _ = verify_exported_folded_scheme(sch, cs, rate, variant="inferred")
         re_src = u.replace("let rec probe = Spin probe", f"let rec probe : {sch} = Spin probe")
         with TemporaryDirectory() as folder:
-            re_out, _, re_msg, _, _ = run_compiler(exe, folder, re_src, ["-no_check"])
+            re_out, _, re_msg, re_inf_g, _ = run_compiler(exe, folder, re_src, ["-no_check"])
             assert re_out == "accepted", (n, "re-entry -no_check", re_out, re_msg[:200])
+        re_depth, _, _ = verify_exported_folded_scheme(R61["signature"](re_inf_g, "probe"), cs, rate, variant="inferred")
+        assert re_depth == inf_depth
         re_chk_label = "not run (n=3 pins re-entry)" if full_stress else "skipped (--full-stress)"
-        record("R61-folds", f"family n={n} re-entry (-no_check)", f"valid (depth {inf_depth})", "accepted", re_chk_label, "algebraic check passed")
+        record("R61-folds", f"family n={n} re-entry (-no_check)", f"valid (depth {inf_depth})", "accepted", re_chk_label, "written+unannot+re-entry verified")
 
     # Explicit solver-timeout control: n=12 written with -check_timeout 2000 -check_rlimit 0.
     cs12, rate12, depth12 = R59["family"](12)
@@ -915,9 +1125,9 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
     )
     assert re.search(r"∀(\w+)\[9 ≤ \1 ∧ \(1/7\) ≤ \1\]\. Probe \(10, 0, \1\)", R61["signature"](flex_gadti, "use"))
 
-    # Optional wall-clock inference-timeout stress case: n=2 written depth 4 (too shallow:
-    # delta = 1/512 > 1/1024 = r - 1), where rigid fallback search over 10 private vars
-    # outlives a 15 s cap.
+    # Optional wall-clock inference-timeout stress case: n=2 written depth 4 (proven
+    # infeasible at caller (2, 0, 1) by verify_n2_depth4_infeasible()), where rigid
+    # fallback search over 10 private vars outlives a 15 s cap.
     if include_inference_timeout:
         w2_shallow = R59["folded_source"](cs2, rate2, 1, 4, True, names=names)
         with TemporaryDirectory() as folder:
@@ -929,7 +1139,7 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
                 exe, folder, w2_shallow, list(DEFAULT_CHECK_FLAGS), timeout=15, allow_subprocess_timeout=True
             )
             assert t_chk == "subprocess_timed_out", t_chk
-            record("R61-folds", "family n=2 written depth 4 (15s cap)", "too shallow (delta > r-1)", t_inf, t_chk, "inference wall-clock timeout")
+            record("R61-folds", "family n=2 written depth 4 (15s cap)", "infeasible (Farkas witness)", t_inf, t_chk, "inference wall-clock timeout")
 
     # Summary table.
     print(f"\n{'Group':14} {'Case':56} {'Analysis':27} {'-no_check':18} {'Checked':22} Note")
@@ -937,7 +1147,10 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
     for group, case, analysis, inf_o, chk_o, note in rows:
         print(f"{group:14} {case:56} {analysis:27} {inf_o:18} {chk_o:22} {note}")
     seen_classes = {r[3] for r in rows} | {r[4] for r in rows}
-    required = {"accepted", "refuted", "undecided", "out_of_range", "timed_out"}
+    required = {
+        "accepted", "refuted", "undecided", "out_of_range",
+        "timed_out", "budget_exhausted", "dead_code",
+    }
     assert required.issubset(seen_classes), (required - seen_classes, seen_classes)
     print(f"\nVerified {len(rows)} cases covering all required outcome classes: {sorted(required)}.", flush=True)
 
