@@ -1,9 +1,9 @@
 # One word system for a family of monadic implications
 
-The [FSCD draft](../../../jca/paper/sections/conclusion.tex) (`sec:conclusion`, “Monadic signatures”) asks
-whether joint constraint abduction over two or more unary symbols and
+The [FSCD draft](../../../jca/paper/sections/monadic.tex) (`sec:monadic`) states
+that joint constraint abduction over two or more unary symbols and
 word equations reduce to each other in polynomial time. The two Lean
-compilers give an affirmative answer in the operation model below.
+compilers prove this in the operation model below.
 They use **the same alphabet** in both directions. The forward compiler
 also works with any order of universal and existential moves.
 

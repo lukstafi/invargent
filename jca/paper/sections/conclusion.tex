@@ -25,15 +25,24 @@ and under both the reflexive order of~\cite{Stafiniak15} and the strict
 order. \todo{decide whether the proofs in \code{designated-proofs.tex} go
 into an appendix or a companion paper}
 
+\subparagraph*{Rational and infinite trees.}
+The proof of \cref{thm:two} rests on the occurs check. Over rational trees,
+which may be infinite but have finitely many distinct subtrees, a value can
+contain itself and \cref{lem:slots} fails. A proof list can then repeat its
+first cell forever, and the instances of \cref{prop:binary} have spurious
+answers. A longer reduction proves undecidability there. It adds coordinates that
+monitor the proof lists and make a clock advance by one tick in each
+successive cell. A list that never ended would have infinitely many distinct
+subtrees, so every list that a rational answer describes is finite. Over
+every branching signature, answer existence for two implications with one
+equation on each side is therefore $\Sone$-complete over rational trees. It
+is $\Sone$-complete over arbitrary infinite trees as well, because a
+constraint is an answer there exactly when it is an answer over rational
+trees. The reduction and this transfer are checked in Lean
+(\cref{app:mech}).
+
 \subparagraph*{Open problems.}
 \begin{enumerate}
-\item \emph{Rational trees.} The undecidability proof rests on the occurs
-  check. Over rational or infinite trees a value can contain itself, and
-  \cref{lem:slots} fails. We do not know whether \Jca{} with two
-  implications is decidable there.
-\item \emph{Monadic signatures.} For two or more unary symbols the problem
-  lies between \NP{} and \PSPACE, like word equations. Is it equivalent to
-  word equations under polynomial-time reductions?
 \item \emph{Restricted declarations.} Which syntactic restrictions on the
   index terms of constructors make answer existence decidable for the
   constraints of \cref{sec:source}?

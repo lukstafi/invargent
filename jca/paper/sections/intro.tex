@@ -59,7 +59,9 @@ $\TS$ has at least two elements. \Cref{tab:results} lists the bounds.
   implications are fixed up to one ground subterm (\cref{cor:fixed}), and
   when one conclusion is empty (\cref{cor:example}). The reduction starts
   from simultaneous rigid $E$-unification with ground
-  hypotheses~\cite{Veanes96,Veanes97,GurevichVeanes99}.
+  hypotheses~\cite{Veanes96,Veanes97,GurevichVeanes99}. Two implications
+  remain $\Sone$-complete over rational and over arbitrary infinite trees,
+  where the occurs check is unavailable (\cref{sec:conclusion}).
 \item \textbf{One implication under a prefix is \NP-complete}
   (\cref{thm:one}), over every nontrivial signature, when a quantifier
   prefix binds the variables and the answer must be valid under it.
@@ -69,7 +71,9 @@ $\TS$ has at least two elements. \Cref{tab:results} lists the bounds.
   (\cref{prop:three-block}). Two such implications are undecidable again
   (\cref{thm:three-block-two}).
 \item \textbf{Monadic signatures are decidable} (\cref{thm:monadic}), in
-  \PSPACE{} for any number of implications, with or without a prefix.
+  \PSPACE{} for any number of implications, with or without a prefix. With
+  at least two unary symbols, the problem is equivalent to word equations
+  under polynomial-time reductions.
 \item \textbf{The second implication is hard because it needs a second
   witness} (\cref{sec:second}). If one assignment must satisfy all premises
   together, the problem is \NEXP-complete. If the prefix is

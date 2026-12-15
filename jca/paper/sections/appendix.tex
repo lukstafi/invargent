@@ -1571,6 +1571,40 @@ program codes (\code{Turing.Diagonal.Decider.Decides}) to a standalone
 decider on an independent serialization of target instances uses the
 external computability step of effective preprocessing.
 
+\emph{Rational and infinite trees (\cref{sec:conclusion}).} Two theorems in the file
+\code{lean/JCA/}\allowbreak\code{Halting/}\allowbreak\code{Trees.lean}, \code{branching} and
+\code{unrestricted}, state that the translated instance has an
+answer over rational and over arbitrary trees, respectively, exactly when a
+given Turing machine halts on a given input. The instance has two implications
+with one equation on each side, over any signature with a constant and a symbol
+of arity at least two. The reduction from simultaneous rigid $E$-unification is
+\code{BinaryCode/}\allowbreak\code{Branching.lean}: \code{rational} and
+\code{unrestricted}. The monitors are verified in
+\code{RationalTrees/}\allowbreak\code{Sound.lean}: \code{sound}, and
+\code{Complete.lean}: \code{complete}. For a fixed candidate answer,
+\code{Infinite/}\allowbreak\code{Transfer.lean}: \code{satisfies\_iff} transfers
+consistency and relevance between the two domains. Membership in $\Sone$ is the
+search of \code{RationalSearch/}\allowbreak\code{Search.lean}: \code{search\_iff}.
+The step from the halting equivalence to $\Sone$-hardness uses the same external
+computability step as above.
+
+\emph{Monadic signatures and word equations (\cref{sec:monadic}).}
+\code{Front/}\allowbreak\code{Compiler.lean}: \code{reduction} and
+\code{plain\_reduction} translate \Jcaqp{} and \Jca{} over a signature with a
+constant and at least two unary symbols into one system of word equations over
+the same unary symbols. For an input of size $L$ the output has size $O(L^5)$
+and the translation takes $O(L^{10})$ steps.
+\code{LowerRun/}\allowbreak\code{Bridge.lean}: \code{measured\_fast} gives the
+converse translation in linear time. The step counts are for a unit-cost model,
+whose simulation by a Turing machine remains outside Lean. The size $L$ counts
+terms written as trees, while \cref{sec:prelim} counts shared nodes. To pass from
+shared to written terms, name each shared node by a fresh existential variable
+at the end of the prefix, and equate the variable with its term in the
+conclusion of an additional implication with premise $\top$. The instance grows
+linearly. An answer extends to the new variables by their definitions, and
+restricting the pattern of an answer to the old variables gives an answer of the
+original instance. This step is on paper.
+
 Each undecidability and program-translation reduction also has an executable
 implementation that builds instances
 and explicit answers and checks them with an independent unifier on shared

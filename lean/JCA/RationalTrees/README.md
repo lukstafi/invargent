@@ -3,8 +3,8 @@
 A rational tree can contain itself as a proper subtree. In the
 [finite-tree proof](../../../jca/paper/sections/two.tex) (`lem:slots`) that
 possibility would let a proof slot occur inside its own protected data.
-The [open question](../../../jca/paper/sections/conclusion.tex) (`sec:conclusion`, “Rational trees”)
-asks what happens to two implications.
+The [FSCD draft](../../../jca/paper/sections/conclusion.tex) (`sec:conclusion`, “Rational and infinite trees”)
+reports that two implications remain undecidable.
 
 The construction here uses a different property. A rational tree has
 only finitely many distinct subtrees. Force a list to carry clocks
