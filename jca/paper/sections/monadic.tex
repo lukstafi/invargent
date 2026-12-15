@@ -18,9 +18,13 @@ $\Sigma$ reduces to \Jca{} over $\Sigma$ in polynomial time.
 \end{theorem}
 
 The upper bound guesses a polynomial amount of information and then solves
-one system of word equations. So monadic \Jca{} is in \NP{} if word equations
-are, and by the last statement every lower bound for word equations
-transfers to monadic \Jca. The exact complexity of word equations is open.
+one system of word equations. With at least two unary symbols the guesses can
+be written as word equations too. \Jca{} and \Jcaqp{} over $\Sigma$ then
+reduce in polynomial time to satisfiability of systems of word equations over
+the unary symbols of $\Sigma$. By the last statement of the theorem, all three
+problems are equivalent under polynomial-time reductions. We checked both
+directions in Lean (\cref{app:mech}). The exact complexity of word equations
+is open.
 
 \begin{proof}[Proof sketch]
 Let $\Gamma$ be the set of unary symbols. A term is a word over $\Gamma$

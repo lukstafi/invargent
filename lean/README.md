@@ -354,9 +354,9 @@ mechanizing that transfer and decoder in Lean remains open.
 
 ### Monadic signatures
 
-The [word compilers](JCA/Direct/README.md) answer the
-[question about polynomial reductions](../jca/paper/sections/conclusion.tex) (`sec:conclusion`, “Monadic signatures”)
-in the paper. With at least two unary symbols and a constant, joint
+The [word compilers](JCA/Direct/README.md) prove the
+[equivalence with word equations](../jca/paper/sections/monadic.tex) (`sec:monadic`)
+stated in the paper. With at least two unary symbols and a constant, joint
 abduction with or without a prefix and systems of word equations reduce
 to one another over the **same alphabet**. The proofs give polynomial
 output sizes and explicit work bounds for written inputs with unit-cost
