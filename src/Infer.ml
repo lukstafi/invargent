@@ -834,6 +834,16 @@ module Obs = HoleObs.Make (struct
   end)
 open Obs
 
+(* An ordinary let links the pattern to its RHS. Wait for the type of
+   the RHS before following the continuation across a possible opening. *)
+let rec collect_plain_lets add_atom (facts, openings as acc) = function
+  | A atoms -> List.fold_left add_atom facts atoms, openings
+  | And parts -> List.fold_left (collect_plain_lets add_atom) acc parts
+  | Ex (_, part) | Impl ([], part) -> collect_plain_lets add_atom acc part
+  | Or (v, (_, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: _, sub)
+    when x = v && t = rhs -> facts, (rhs, link, [], sub) :: openings
+  | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc
+
 (* Keep necessary first-order observations. Existential names are fresh per
    occurrence. A plain let binds the RHS itself. A package supplies its local
    witness only after entry into that let's body. *)
@@ -847,13 +857,7 @@ let guard_context contracts observations =
          let _, phi, arrow = freshen_val_scheme scheme in
          Eqty (t, arrow, loc) :: List.rev_append phi facts)
     | atom -> if guard_atom atom then atom :: facts else facts in
-  let rec collect (facts, openings as acc) = function
-    | A atoms -> List.fold_left add_atom facts atoms, openings
-    | And parts -> List.fold_left collect acc parts
-    | Ex (_, part) | Impl ([], part) -> collect acc part
-    | Or (v, (_, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: _, sub)
-      when x = v && t = rhs -> facts, (rhs, link, [], sub) :: openings
-    | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc in
+  let collect = collect_plain_lets add_atom in
   let observe acc = function
     | Evaluated cn -> collect acc cn
     | Entered_let (cn, rhs, plain, packages) ->
@@ -1089,6 +1093,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | TVar _ -> None
     | ret -> Some ([], is_trusted_scalar ret) in
   let contracts = Hashtbl.create 2 in
+  let local_uses = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
     | App (f, _, _) -> max 0 (known_arrows gamma f - 1)
@@ -1356,6 +1361,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             replace_loc_atom {origin with call_guards = []} atom
           | _ -> atom) phi in
       let cn = Ex (vars_of_list vs, cn_and (A [Eqty (res, t, loc)]) (A phi)) in
+      if holes <> None && not !detached_mode then
+        List.iter (function
+            | PredVarU (i, arg, _) -> Hashtbl.add local_uses i arg
+            | _ -> ()) phi;
       let cns_oe = mk_oe (Oe_cns [cn]) in
       let cns_ref =
         if phi = [] then None
@@ -1587,7 +1596,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         | Some (actual, facts) -> lazy (Evaluated (And [A [Eqty (t1, actual, loc)]; Lazy.force facts])) :: scope in
       let scope =
         if holes <> None then
-          lazy (Local_precond (Eqty (Fun (t1, t2), t, loc))) :: scope
+          lazy (Local_precond (Eqty (Fun (t1, t2), t, loc), None)) :: scope
         else scope in
       let all_neg = List.for_all (fun (_, _, e) -> single_assert_false e) cls in
       let (arms, shadowed_arms, _), checked = fold_map (fun (arms, shadowed_arms, shadowed) cl ->
@@ -1680,7 +1689,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       Hashtbl.replace arities chi_id (lambda_depth e1);
       let gamma = (x, ([b], [chi_b], tb))::gamma in
       let def_scope =
-        if holes <> None then lazy (Local_precond chi_b) :: scope else scope in
+        if holes <> None then
+          lazy (Local_precond (chi_b, Some (Hashtbl.find_all local_uses chi_id))) :: scope
+        else scope in
       let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma tb e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
       let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
@@ -1773,7 +1784,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (* A hole in the definition may assume its written precondition. Guard
          collection keeps its own observations. *)
       let def_scope = if holes <> None
-        then lazy (Local_precond chi_b)
+        then lazy (Local_precond (chi_b, None))
              :: lazy (Rigid (vars_of_list vs))
              :: lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope
         else scope in
@@ -2110,7 +2121,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             :: shallow_atoms (List.concat_map snd packages) cn
           | Rigid vs ->
             VarSet.fold (fun v acc -> Eqty (TVar v, TVar v, dummy_loc) :: acc) vs []
-          | Local_precond atom ->
+          | Local_precond (atom, _) ->
             if h.hole_cases <> None || h.hole_guard <> None then [atom] else [])
           h.hole_scope in
       let vs = List.fold_left (fun vs (_, (_, _, ty)) -> VarSet.union vs (fvs_typ ty))
@@ -3014,6 +3025,57 @@ let safe_projection_accessors ~constructors committed =
         acc)
     Strings.empty committed
 
+type guard_entry = {
+  local_preconds : formula;
+  open_result : VarSet.t;
+  linked : VarSet.t;
+  calls : (int * answer) list;
+  use_checks : formula;
+}
+
+let guard_scope_order rank v w =
+  let a = rank v and b = rank w in
+  if a < b then Left_of else if a > b then Right_of else Same_quant
+
+(* Discover the structure forced on an otherwise open input, without
+   assuming a branch's bounds. Each branch has its own result during this
+   projection only. The actual check must still agree on one result. *)
+let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
+  let rank v =
+    if VarSet.mem v fixed then 0 else if VarSet.mem v inputs then 1 else 2 in
+  let q = { empty_q with cmp_v = guard_scope_order rank;
+                         uni_v = (fun v -> VarSet.mem v fixed) } in
+  let collect = collect_plain_lets (fun acc -> function
+      | Eqty (a, b, _) as atom when typ_is_type a && typ_is_type b -> atom :: acc
+      | _ -> acc) in
+  let equations cn =
+    let _, rename = freshening (VarSet.elements result) in
+    let rec close previous (facts, openings) =
+      let facts = List.rev_append (hvsubst_formula rename (solve facts)) previous in
+      if openings = [] then facts else
+      let sep = unify ~use_quants:true q facts in
+      let more, waiting = List.fold_left (fun (added, waiting) ((rhs, link, _, sub) as op) ->
+          match subst_typ sep.cnj_typ rhs with
+          | TCons (CNam _, _) | Fun _ -> collect (link :: added, waiting) sub
+          | _ -> added, op :: waiting) ([], []) openings in
+      if more = [] then facts else close facts (more, waiting) in
+    close [] (collect ([], []) cn) in
+  let project () =
+    let facts = aliases @ equations gh.gh_then_cn @
+      (match gh.gh_else with Some (cn, _, false) -> equations cn | _ -> []) in
+    unify ~use_quants:true q facts in
+  match project () with
+  | exception Contradiction _ -> VarMap.empty
+  | sep ->
+    let shapes = VarMap.filter (fun v _ -> VarSet.mem v inputs) sep.cnj_typ in
+    (* A branch's existential binders cannot also bind variables of the
+       entry prefix. Keep shared element types, including captured ones. *)
+    let private_vs = VarSet.filter (fun v -> rank v = 2 && var_sort v = Type_sort)
+        (fvs_formula (to_formula shapes)) in
+    let _, rename = freshening (VarSet.elements private_vs) in
+    VarMap.map (fun (t, lc) ->
+        erase_index_args (ref VarSet.empty) (hvsubst_typ rename t), lc) shapes
+
 let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
@@ -3377,7 +3439,109 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
      split = None; guard = None},
     raw_scrut, scrut_shown, typ_sb, rename, raw_locals, raw_outer, requires_sep in
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
-  let resolve_branch_cn ~typ_sb ~local_chis:(chi_lo, chi_hi) cn =
+  let plain_entry = {local_preconds = []; open_result = VarSet.empty;
+                     linked = VarSet.empty; calls = chi_sb; use_checks = []} in
+  let guard_entry h gh given_sep requires =
+    let locals = if gh.gh_kind <> Guard_if || gh.gh_then_holes then [] else
+        List.filter_map (fun o -> match Lazy.force o with
+            | Local_precond (PredVarU (i, TVar b, _), Some uses) -> Some (i, (b, uses))
+            | _ -> None) h.hole_scope in
+    let fresh = ref VarSet.empty in
+    let links = resolve ~generalized:fresh (List.concat_map (fun o ->
+        match Lazy.force o with Local_precond (a, _) -> [a] | _ -> []) h.hole_scope) in
+    if locals = [] then given_sep, {plain_entry with local_preconds = links} else
+    (* The search marks the predicate's own generalized variables universal
+       too. A hole may determine their structure, but cannot specialize a
+       written binder or a pattern witness. Prefer those representatives. *)
+    let binders = List.fold_left (fun acc (i, _) ->
+        match List.assoc_opt i chi_sb with
+        | Some (vs, _) -> add_vars vs acc
+        | None -> acc) VarSet.empty locals in
+    let rigid = List.fold_left (fun acc o -> match Lazy.force o with
+        | Rigid vs -> VarSet.union vs acc
+        | _ -> acc) (if written then nice_names else VarSet.empty) h.hole_scope in
+    let images sub vs = VarSet.fold (fun v acc ->
+        VarSet.union acc (fvs_typ (subst_typ sub (subst_typ sb (TVar v)))))
+        vs VarSet.empty in
+    let rigid = images given_sep.cnj_typ rigid in
+    let candidates = VarSet.diff
+        (if written then binders else VarSet.union binders nice_names) rigid in
+    let rank v =
+      if VarSet.mem v !fresh then 2
+      else if VarSet.mem v candidates then 1 else 0 in
+    let entry_q = {empty_q with cmp_v = guard_scope_order rank} in
+    match unify ~use_quants:false ~sb:given_sep.cnj_typ entry_q links with
+    | exception Contradiction _ ->
+      given_sep, {plain_entry with local_preconds = [CFalse h.hole_loc]}
+    | entry ->
+      let req = unify ~use_quants:false entry_q (subst_formula entry.cnj_typ requires) in
+      let context = update_sb ~more_sb:req.cnj_typ entry.cnj_typ in
+      let solve t = subst_typ context (subst_typ sb t) in
+      let local_types = List.filter_map (function
+          | _, ([], _, ty) -> Some (solve ty)
+          | _ -> None) h.hole_gamma in
+      let visible = List.fold_left (fun acc t -> VarSet.union acc (fvs_typ t))
+          (images context rigid) local_types in
+      let goal = solve h.hole_goal in
+      let result = match goal with
+        | TVar v when var_sort v = Type_sort && VarSet.mem v binders
+                      && not (VarSet.mem v visible)
+                      && List.exists (fun (_, (b, _)) -> return_type (solve (TVar b)) = goal) locals ->
+          VarSet.singleton v
+        | _ -> VarSet.empty in
+      let inputs = List.fold_left (fun acc -> function
+          | TVar v when VarSet.mem v candidates && var_sort v = Type_sort ->
+            VarSet.add v acc
+          | _ -> acc) VarSet.empty local_types in
+      let fixed = VarSet.diff (VarSet.union visible (fvs_typ goal)) inputs in
+      (* A call can force the same structure on an open outer argument.
+         Erasure below still gives the two inputs independent indices. *)
+      let aliases = List.concat_map (fun (_, (b, uses)) ->
+          let formal = arg_types (solve (TVar b)) in
+          List.concat_map (fun use ->
+              let actual = arg_types (solve use) in
+              if List.length formal <> List.length actual then [] else
+              List.filter_map (function
+                  | (TVar formal_v, TVar actual_v)
+                    when VarSet.mem formal_v inputs && VarSet.mem actual_v inputs ->
+                    Some (Eqty (TVar formal_v, TVar actual_v, h.hole_loc))
+                  | _ -> None) (List.combine formal actual)) uses) locals in
+      let shapes =
+        if VarSet.is_empty inputs then VarMap.empty
+        else guard_input_shapes ~inputs ~fixed ~result ~aliases
+            ~solve:(fun phi -> subst_formula context (subst_formula sb phi)) gh in
+      let cnj_typ = update_sb ~more_sb:shapes entry.cnj_typ in
+      (* A recursive use instantiates its own argument indices. Share the
+         open result across uses so a call cannot choose a conflicting type. *)
+      let calls = List.map (fun (i, (vs, phi)) ->
+          if not (List.mem_assoc i locals) then i, (vs, phi) else
+          let extra = ref VarSet.empty in
+          let shape_sb = VarMap.filter (fun v _ -> List.mem v vs) shapes
+                         |> map_in_subst (erase_index_args extra) in
+          let params = VarSet.diff (add_vars vs !extra) result in
+          i, (VarSet.elements params, subst_formula shape_sb phi)) chi_sb in
+      (* A call at 1 cannot discharge [need_pos k]. The caller's required
+         result, including its indices, is an obligation of both arms. *)
+      let rec erase_arguments = function
+        | Fun (arg, res) -> Fun (erase_index_args (ref VarSet.empty) arg, erase_arguments res)
+        | res -> res in
+      let use_checks = List.concat_map (fun (i, (_, uses)) ->
+          match List.assoc_opt i calls with
+          | None -> []
+          | Some (vs, phi) ->
+            List.concat_map (fun use ->
+                let _, ren = freshening vs in
+                let actual = subst_typ cnj_typ (subst_typ sb use) in
+                sb_phi_unary actual (hvsubst_formula ren phi)
+                |> List.filter_map (function
+                    | Eqty (a, b, lc) when typ_is_type a && typ_is_type b ->
+                      Some (Eqty (erase_arguments a, erase_arguments b, lc))
+                    | _ -> None)) uses) locals in
+      let linked = fvs_formula (subst_formula cnj_typ links) in
+      {given_sep with cnj_typ},
+      {local_preconds = sep_formula entry @ entry.cnj_so; open_result = result;
+       linked = VarSet.union linked rigid; calls; use_checks} in
+  let resolve_branch_cn ~chi_sb ~typ_sb ~local_chis:(chi_lo, chi_hi) cn =
     let unresolved = ref false in
     let subst_t t = subst_typ typ_sb (subst_typ sb t) in
     let subst_f f = subst_formula typ_sb (subst_formula sb f) in
@@ -3656,6 +3820,9 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     let base_given = resolve (List.concat_map (fun o -> observed (Lazy.force o)) h.hole_scope) in
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
+    let base_given_sep, entry = match h.hole_guard with
+      | Some gh -> guard_entry h gh base_given_sep base_requires
+      | None -> base_given_sep, plain_entry in
     let extra_scrut = Option.map fst h.hole_cases in
     let max_rows =
       if h.hole_cases <> None || h.hole_guard <> None then
@@ -3666,10 +3833,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         ~requires:base_requires ~extra_scrut in
     match h.hole_guard with
     | Some gh ->
-      let local_preconds =
-        resolve (List.concat_map (fun o ->
-            match Lazy.force o with Local_precond a -> [a] | _ -> [])
-            h.hole_scope) in
+      let {local_preconds; open_result; linked; calls; use_checks} = entry in
       let mk_guard outcome ~comparisons ~carriers ~else_status ~edit ~reason =
         { outer_report with
           Holes.guard = Some {
@@ -3718,8 +3882,14 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
            let locals_fvs = List.fold_left (fun acc b ->
                VarSet.union acc (scheme_fvs_raw b.Holes.scheme))
                VarSet.empty raw_locals in
+           let use_checks = subst_formula typ_sb use_checks in
+           (* An inferred caller may itself return the still-open result.
+              A written caller fixes even an index absent from its inputs. *)
+           let caller_fixed = VarSet.inter linked (fvs_formula use_checks) in
+           let caller_fixed = if written then caller_fixed else
+               VarSet.diff caller_fixed nice_names in
            let enclosing_vars =
-             VarSet.union locals_fvs
+             VarSet.union (VarSet.union caller_fixed locals_fvs)
                (VarSet.union (fvs_typ raw_goal)
                   (VarSet.union (fvs_formula entry_prem_raw) (fvs_formula base_requires_raw))) in
            let rigid_raw = List.fold_left (fun acc o -> match Lazy.force o with
@@ -3734,17 +3904,22 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                  VarSet.mem v locals_fvs
                  || VarSet.mem v (fvs_formula entry_prem_raw)
                  || VarSet.mem v rigid_raw
-                 || q.uni_v v)
+                 || ((q.uni_v v || VarSet.mem v linked) && not (VarSet.mem v open_result)))
                enclosing_vars in
            let ex_enclosing = VarSet.diff enclosing_vars all_enclosing in
            let guard_vars = VarSet.filter (fun v -> var_sort v = Int_sort) locals_fvs in
            let build_body cn chis =
-             let resolved_cn, has_unres = resolve_branch_cn ~typ_sb ~local_chis:chis cn in
+             let resolved_cn, has_unres = resolve_branch_cn ~chi_sb:calls ~typ_sb ~local_chis:chis cn in
              let body_cn =
                if base_requires_raw = [] then resolved_cn
                else cn_and resolved_cn (A base_requires_raw) in
              body_cn, has_unres in
            let wrap_body (body_cn, has_unres) =
+             let body_cn = match use_checks with
+               | [] -> body_cn
+               | _ ->
+                 let private_vs = VarSet.diff (fvs_formula use_checks) enclosing_vars in
+                 Ex (private_vs, cn_and (A use_checks) body_cn) in
              let body_cn =
                if VarSet.is_empty ex_enclosing then body_cn
                else Ex (ex_enclosing, body_cn) in
@@ -3905,7 +4080,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         | Holes.Field { pat; _ } -> add_names base (pat_vars [] pat) in
       let local_preconds =
         resolve (List.concat_map (fun o ->
-            match Lazy.force o with Local_precond a -> [a] | _ -> [])
+            match Lazy.force o with Local_precond (a, _) -> [a] | _ -> [])
             h.hole_scope) in
       let arm_specs = match raw_scrut with
         | TCons (d, arg_tys) ->
