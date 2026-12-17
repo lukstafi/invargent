@@ -785,7 +785,8 @@ The fixed built-in types (\tmverbatim{Tuple}, \tmverbatim{Num},
 \tmverbatim{Bytes}, \tmverbatim{Char}, \tmverbatim{Bool} and
 \tmverbatim{String}) cannot be declared. \tmverbatim{Array} may be declared
 once with \tmverbatim{datatype} or \tmverbatim{type Array = ..} to give its
-index sorts, but not with \tmverbatim{external type}. A constructor
+index sorts, but not with \tmverbatim{external type}. A user constructor
+cannot have a built-in result type, including \tmverbatim{Array}. A constructor
 declaration may still precede its \tmverbatim{datatype}.
 
 Like in OCaml, types of arguments in declarations of constructors are

@@ -383,6 +383,13 @@ let cns_str = function
   | CNam c -> c
   | Extype i -> "Ex"^string_of_int i
 
+(* Declaring Array's index sorts does not give it a new representation. *)
+let check_constructor_result name parent loc =
+  if CNames.mem parent init_types then
+    raise (Report_toplevel
+             (Printf.sprintf "Cannot declare constructor %s: %s is a built-in type"
+                (cns_str name) (cns_str parent), Some loc))
+
 type alien_subterm =
   | Num_term of NumDefs.term
   | Order_term of OrderDefs.term
@@ -2227,6 +2234,7 @@ let check_source_sorts items =
       match item with
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
         declare_constructor declared name loc ();
+        check_constructor_result name cn loc;
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
         check_scheme_sorts lookup loc (vs, phi, TCons (tuple, result :: args));
         let used = ref (VarSet.union (vars_of_list vs)
