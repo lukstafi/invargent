@@ -116,6 +116,32 @@ let run_native q c brs =
     ans
   | Error (exn, _) -> assert_failure ("native abd failed: " ^ describe_exn exn)
 
+let make_local_q outer locals =
+  let is_local x = List.mem x locals in
+  make_q
+    ~uni_v:(fun x -> x = outer)
+    ~upward_of:(fun a b -> a = outer && is_local b)
+    ~cmp_v:(fun a b ->
+        if a = b then Same_quant
+        else if a = outer && is_local b then Left_of
+        else if is_local a && b = outer then Right_of
+        else Same_quant) ()
+
+let check_atomic_guard ?(chains = [["A"]; ["B"]]) prem concl expected =
+  let poset = poset_exn chains in
+  let e20 = VId (Lattice_sort, 20) in
+  let q = make_local_q e20 [v "f"; v "h"] and bvs = VarSet.singleton e20 in
+  LatticeDefs.with_lattice poset (fun () ->
+      let ans = run_native q (call ~upward_of:q.upward_of bvs) [(true, [], prem, concl)] in
+      let st = LatticeLogic.satisfiable_exn poset (ans @ prem) in
+      assert_bool ("answer must solve " ^ pr_formula concl ^ ", got " ^ pr_formula ans)
+        (LatticeLogic.implies_cnj poset st concl);
+      let _, more = N.abductive_holds q ~bvs N.empty_state ans in
+      assert_bool
+        (Printf.sprintf "answer %s projects to [%s], expected [%s]"
+           (pr_formula ans) (pr_formula more) (pr_formula expected))
+        (LatticeLogic.equiv_formula poset more expected))
+
 let tie_q tie ~unis ~bridge =
   make_q ~uni_v:(fun x -> List.mem x unis)
     ~cmp_v:(fun a b ->
@@ -781,20 +807,33 @@ let tests = "LatticeSort" >::: [
           assert_bool ("projecting f yields e <= C; got: " ^ pr_formula more_c)
             (LatticeLogic.equiv_formula p_abc more_c [leq (LVar e) (c "C")])));
 
+  "#760: an upper premise on a local witness preserves the outer join guard" >:: (fun () ->
+      let e = LVar (VId (Lattice_sort, 20)) and f = lv "f" and h = lv "h" in
+      let upper = join (c "A") e and goal = leq (c "B") f in
+      let guard = leq (c "B") upper in
+      check_atomic_guard [leq f upper] [goal] [guard];
+      check_atomic_guard [leq e f; leq f upper] [goal] [guard];
+      check_atomic_guard [leq e f; leq h upper] [goal; leq f h] [guard];
+      check_atomic_guard [leq e f; leq f upper; guard] [goal] [];
+      check_atomic_guard ~chains:[["A"; "C"]; ["B"; "C"]]
+        [leq e f; leq f (c "C")] [goal] []);
+
+  "#760: a lower premise on a local witness preserves the outer meet guard" >:: (fun () ->
+      let e = LVar (VId (Lattice_sort, 20)) and f = lv "f" and h = lv "h" in
+      let lower = meet (c "A") e and goal = leq f (c "B") in
+      let guard = leq lower (c "B") in
+      check_atomic_guard [leq lower f] [goal] [guard];
+      check_atomic_guard [leq f e; leq lower f] [goal] [guard];
+      check_atomic_guard [leq f e; leq lower h] [goal; leq h f] [guard];
+      check_atomic_guard [leq f e; leq lower f; guard] [goal] [];
+      check_atomic_guard ~chains:[["C"; "A"]; ["C"; "B"]]
+        [leq f e; leq (c "C") f] [goal] []);
+
   "#657: compound local-existential joins and meets stay independent of operand names" >:: (fun () ->
       let p_ab = poset_exn [["A"; "Top"]; ["B"; "Top"]] in
       let e20 = VId (Lattice_sort, 20) in
       let bvs = VarSet.singleton e20 in
-      let make_local_q locals =
-        let is_local x = List.mem x locals in
-        make_q
-          ~uni_v:(fun x -> x = e20)
-          ~upward_of:(fun a b -> a = e20 && is_local b)
-          ~cmp_v:(fun a b ->
-              if a = b then Same_quant
-              else if a = e20 && is_local b then Left_of
-              else if is_local a && b = e20 then Right_of
-              else Same_quant) () in
+      let make_local_q = make_local_q e20 in
       let run_local q brs =
         run_native q (call ~upward_of:q.upward_of bvs) brs in
       LatticeDefs.with_lattice p_ab (fun () ->
