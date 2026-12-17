@@ -127,12 +127,13 @@ let make_local_q outer locals =
         else if is_local a && b = outer then Right_of
         else Same_quant) ()
 
-let check_atomic_guard ?(chains = [["A"]; ["B"]]) prem concl expected =
+let check_atomic_guard ?(chains = [["A"]; ["B"]]) ?(prior = []) prem concl expected =
   let poset = poset_exn chains in
   let e20 = VId (Lattice_sort, 20) in
   let q = make_local_q e20 [v "f"; v "h"] and bvs = VarSet.singleton e20 in
   LatticeDefs.with_lattice poset (fun () ->
-      let ans = run_native q (call ~upward_of:q.upward_of bvs) [(true, [], prem, concl)] in
+      let ans = run_native q (call ~upward_of:q.upward_of bvs)
+          [(true, [], [], prior); (true, [], prem, concl)] in
       let st = LatticeLogic.satisfiable_exn poset (ans @ prem) in
       assert_bool ("answer must solve " ^ pr_formula concl ^ ", got " ^ pr_formula ans)
         (LatticeLogic.implies_cnj poset st concl);
@@ -815,6 +816,8 @@ let tests = "LatticeSort" >::: [
       check_atomic_guard [leq e f; leq f upper] [goal] [guard];
       check_atomic_guard [leq e f; leq h upper] [goal; leq f h] [guard];
       check_atomic_guard [leq e f; leq f upper; guard] [goal] [];
+      check_atomic_guard [leq f upper; leq (c "B") h; leq h upper] [goal] [];
+      check_atomic_guard ~prior:[leq (c "B") h] [leq f upper; leq h upper] [goal] [guard];
       check_atomic_guard ~chains:[["A"; "C"]; ["B"; "C"]]
         [leq e f; leq f (c "C")] [goal] []);
 
@@ -826,6 +829,8 @@ let tests = "LatticeSort" >::: [
       check_atomic_guard [leq f e; leq lower f] [goal] [guard];
       check_atomic_guard [leq f e; leq lower h] [goal; leq h f] [guard];
       check_atomic_guard [leq f e; leq lower f; guard] [goal] [];
+      check_atomic_guard [leq lower f; leq lower h; leq h (c "B")] [goal] [];
+      check_atomic_guard ~prior:[leq h (c "B")] [leq lower f; leq lower h] [goal] [guard];
       check_atomic_guard ~chains:[["C"; "A"]; ["C"; "B"]]
         [leq f e; leq (c "C") f] [goal] []);
 

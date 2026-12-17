@@ -635,16 +635,24 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
         (LatticeLogic.decompose_formula poset concl) in
     if VarSet.is_empty witnesses then None else
     let locals = connected witnesses (prem @ concl) in
-    let goals = List.filter (fun atom ->
-        not (VarSet.disjoint locals (fvs_atom atom))) concl in
-    match LatticeLogic.satisfiable poset (prem @ goals) with
+    let touches atom = not (VarSet.disjoint locals (fvs_atom atom)) in
+    let goals = List.filter touches concl in
+    match LatticeLogic.satisfiable poset prem with
     | Left _ -> None
+    | Right st when LatticeLogic.implies_cnj poset st goals -> None
+    | Right st when not (is_right (LatticeLogic.satisfiable poset ~state:st goals)) -> None
     | Right _ ->
-      let project = LatticeLogic.project_consequences poset
-          ~vars:(VarSet.union prem_locals locals) in
-      let guard = project prem in
-      let outer = LatticeLogic.collapse_atoms poset ~guard (project (prem @ goals)) in
-      if outer = [] then None else Some (true, [], guard, outer)
+      (* Resolving a disconnected component can multiply edges without
+         contributing a single bound on these witnesses. *)
+      let bounds = List.filter touches prem in
+      let project = LatticeLogic.project_consequences poset ~vars:locals in
+      let outer = LatticeLogic.collapse_atoms poset ~guard:prem (project (bounds @ goals)) in
+      if outer = [] then None else
+      (* The premise alone may discharge a guard. Leaving another local
+         in the new branch would let a bound from an earlier answer
+         discharge it there and disappear again in [abductive_holds]. *)
+      let assumptions = List.filter (fun a -> VarSet.disjoint prem_locals (fvs_atom a)) prem in
+      Some (true, [], assumptions @ project bounds, outer)
 
   let abduct ~(settings : Settings.t) q ~bvs ~upward_of ~nonparam_vars
       ~discard ~verif_cns brs =
