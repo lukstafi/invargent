@@ -4840,6 +4840,28 @@ let rec cast : ∀a, %s. Eq (a, Box (%s)) → a → Box (%s) = function Refl -> 
 |} int_vars int_prod int_prod in
         Checker.check_program (annotated cast_65_src);
         assert_equal None (verdict cast_65_src));
+    "#766: a polymorphic call keeps its 65x65 integer witness factored" >:: (fun () ->
+        let _, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
+        let source pre = Printf.sprintf {|
+external let need : ∀k[0 ≤ k]. Integer k → () = "fun _ -> ()"
+let rec call : ∀%s%s. Integer (%s) → () = fun x -> need x
+|} vars pre prod in
+        let valid = source ("[0 ≤ " ^ prod ^ "]") in
+        let lines = solver_log_lines (fun () -> Checker.check_program (annotated valid)) in
+        assert_bool "solver received a product of sums"
+          (List.exists (fun line -> contains line "(* (+ ") lines);
+        assert_equal None (verdict valid);
+        refutes_annotated (source "") "requirement of need" ());
+    "#766: an integer witness cannot depend on itself" >::
+      refutes_annotated {|
+external let impossible : ∀k[k = k * k + 1]. () → () = "fun _ -> ()"
+let rec call : () → () = fun () -> impossible ()
+|} "requirement of impossible";
+    "#766: a fractional product cannot witness an integer index" >::
+      refutes_annotated {|
+external let half : ∀k,n[(1/2) * n * n = k ∧ n = 1]. () → () = "fun _ -> ()"
+let rec call : () → () = fun () -> half ()
+|} "requirement of half";
     "#663: Smt structural printer keeps factored integer products and exact fractional scaling" >:: (fun () ->
         let n_vars, m_vars, prod65 = TestFixtures.make_int_prod_term "n" "m" 65 in
         let expected_prod65 =

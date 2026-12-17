@@ -1126,12 +1126,21 @@ let one_point_with ~blocked flex ls =
     (* Solve with the bindings so far applied: a solution must not mention
        a variable that is already eliminated. *)
     let a = subst_typ_safe a and b = subst_typ_safe b in
+    let ok v = VarSet.mem v st.flex && not (VarSet.mem v st.blocked) in
+    (* A direct integral witness needs no polynomial expansion. Keep products
+       factored for SMT and leave affine pivot selection to [Lin.solve]. *)
+    let direct v t =
+      ok v && subsort Int_sort (var_sort v) && Smt.has_mul t
+      && NumDefs.integer_summands t && not (NumDefs.has_var_term v t) in
     match num_term_of a, num_term_of b with
+    | Some (NumDefs.Lin (1, 1, v)), Some t when direct v t ->
+      eliminate leaf v (Alien (Num_term t))
+    | Some t, Some (NumDefs.Lin (1, 1, v)) when direct v t ->
+      eliminate leaf v (Alien (Num_term t))
     | Some a, Some b ->
       let form = Lin.add (Lin.of_term a) (Lin.scale (Num.num_of_int (-1)) (Lin.of_term b)) in
       if Lin.is_zero form then true
       else
-        let ok v = VarSet.mem v st.flex && not (VarSet.mem v st.blocked) in
         (match Lin.solve ok form with
          | Some (v, t) -> eliminate leaf v t
          | None -> false)
