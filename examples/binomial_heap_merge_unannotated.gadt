@@ -11,9 +11,8 @@
     by increasing rank, so [heap_of_forest] reverses, as Okasaki's
     [rev] does.
 
-    No type is written here, and the search gives no answer for [merge]
-    (#29). [binomial_heap_merge.gadt] is the same program with a written
-    type for [merge]. *)
+    InvarGenT infers the type of [merge] here (#29).
+    [binomial_heap_merge.gadt] gives it a written type. *)
 
 datatype Tree : type * int
 datatype Forest : type * int
