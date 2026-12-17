@@ -1365,13 +1365,14 @@ let pattern_printers ?(export_pat_type = fun _ -> None) name =
 
 let pr_pat, pr_more_pat, pr_one_pat = pattern_printers cns_str
 
-let export_cns bools = function
+let export_cns name bools = function
   | CNam "True" -> (try List.assoc true bools with Not_found -> "True")
   | CNam "False" -> (try List.assoc false bools with Not_found -> "False")
-  | k -> cns_str k
+  | k -> name k
 
-let pr_export_pat ?export_pat_type bools =
-  let print, _, _ = pattern_printers ?export_pat_type (export_cns bools) in print
+let pr_export_pat ?(export_cons_name=cns_str) ?export_pat_type bools =
+  let print, _, _ = pattern_printers ?export_pat_type (export_cns export_cons_name bools) in
+  print
 
 let is_field_split_hole = function
   | Hole (Field_split _, _) -> true
@@ -1405,7 +1406,7 @@ type ('a, 'b) pr_expr_annot =
   | LetInOpen of 'b
   | LetInNode of 'b
 
-let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
+let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str) ?export_progseq
     ?export_runtime_failure ?(branch_result_type=(fun _ -> false))
     ?(export_refutation=(fun _ -> None))
     ?(export_cons_type=(fun _ -> None))
@@ -1413,8 +1414,8 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
   let int_argument ppf i =
     if i < 0 then fprintf ppf "(%d)" i else fprintf ppf "%d" i in
   let cns_name_of = match export_bool with
-    | Some bools -> export_cns bools
-    | None -> cns_str in
+    | Some bools -> export_cns export_cons_name bools
+    | None -> export_cons_name in
   let pr_pat, pr_more_pat, pr_one_pat =
     pattern_printers ~export_pat_type cns_name_of in
   let bools_active = match export_bool with

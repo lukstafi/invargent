@@ -617,6 +617,7 @@ val preserving_fresh_ids : (unit -> 'a) -> 'a
 
 val catches_all : ('a, 'b) clause -> bool
 val pr_export_pat :
+  ?export_cons_name:(cns_name -> string) ->
   ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
   (bool * string) list -> Format.formatter -> pat -> unit
 val pr_pat : Format.formatter -> pat -> unit
@@ -636,6 +637,7 @@ val pr_expr :
   ?export_num:(string * string * string * string * string) ->
   ?export_if:(string * string * string) ->
   ?export_bool:((bool * string) list) ->
+  ?export_cons_name:(cns_name -> string) ->
   ?export_progseq:(string * string * string) ->
   ?export_runtime_failure:string ->
   ?branch_result_type:('b -> bool) ->
