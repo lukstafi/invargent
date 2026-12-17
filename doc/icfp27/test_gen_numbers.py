@@ -383,7 +383,8 @@ class GenNumbersCliTest(unittest.TestCase):
             results_dir.mkdir()
             for name in ("dsolve.tsv", "liquidhaskell.tsv"):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)
-            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt"):
+            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
+                         "invariant_retries.csv", "pre_witness.csv"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
@@ -398,6 +399,17 @@ class GenNumbersCliTest(unittest.TestCase):
                     (DOC_DIR / fn).read_bytes(),
                     fn,
                 )
+            # A fresh evaluation contains neither the historical baseline
+            # nor a replay of its own.
+            (results_dir / "pre_witness.csv").unlink()
+            (results_dir / "invariant_retries.csv").unlink()
+            proc = _run_gen_numbers(
+                ["--root", str(ROOT), "--results-dir", str(results_dir), "--out", str(out_dir)])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["InvariantPrograms"], r"\tbd{}")
+            self.assertEqual(macros["PreWitnessUndecided"], "14")
+
             empty_out = Path(tmp) / "out-empty-results-dir"
             empty_out.mkdir()
             empty_proc = _run_gen_numbers(
@@ -420,11 +432,71 @@ class GenNumbersCliTest(unittest.TestCase):
             proc, out_dir = _run_gen_numbers_on_raw(tmp, raw_csv)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
-                self.assertEqual(
-                    (out_dir / fn).read_bytes(),
-                    (DOC_DIR / fn).read_bytes(),
-                    fn,
-                )
+                expected = (DOC_DIR / fn).read_text(encoding="utf-8")
+                if fn == "numbers.tex":
+                    # Adding provenance changes the digest that binds the replay.
+                    count = _parse_tex_macros(expected)["InvariantPrograms"]
+                    expected = expected.replace(
+                        r"\NInvariantPrograms}{%s}" % count, r"\NInvariantPrograms}{\tbd{}}")
+                self.assertEqual((out_dir / fn).read_text(encoding="utf-8"), expected, fn)
+
+    def test_invariant_programs(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = _run_gen_numbers_on_results(tmp, label="retry")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros.get("InvariantPrograms"), "3")
+            replay = ROOT / "bench/results/invariant_retries.csv"
+            header, cols, rows = _read_csv_with_header(replay)
+            self.assertEqual(
+                {r["program"]: r["invariant_retries"] for r in rows
+                 if r["invariant_retries"] != "0"},
+                {"affine_quarters": "1", "constructor_value_bounds": "2", "matrix_flatten": "1"})
+            for bad, error in [
+                (rows[:-1], "one row per accepted program"),
+                (rows + rows[:1], "duplicate program"),
+                ([dict(rows[0], invariant_retries="")] + rows[1:], "invalid retry count"),
+            ]:
+                with self.subTest(error=error):
+                    proc, _ = run_gen_numbers_on_results(
+                        tmp, invariant_bytes=_serialize_csv(header, cols, bad),
+                        root_name=error, env=_resource_warning_env())
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(error, proc.stderr)
+
+    def test_pre_witness_verdicts(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        _, _, old = _read_csv_with_header(ROOT / "bench/results/pre_witness.csv")
+        cohort = {r["program"]: r for r in old if r["checker_verdict"] == "undecided"}
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows[::-1])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros.get("PreWitnessUndecided"), "14")
+            self.assertEqual(macros["PreWitnessAccepted"], "10")
+            self.assertEqual(macros["PreWitnessSearchFailed"], "4")
+            self.assertEqual(macros["PreWitnessChanged"], "14")
+            by_name = {r["program"]: r for r in rows}
+            tables = (out / "tables.tex").read_text(encoding="utf-8")
+            for name, before in cohort.items():
+                now = by_name[name]
+                self.assertNotEqual(before["fixture_sha256"], now["fixture_sha256"])
+                change = "source, flags" if before["flags"] != now["flags"] else "source"
+                verdict = now["checker_verdict"] or "search failed"
+                self.assertIn(r"\texttt{%s} & %s & %s \\" % (
+                    name.replace("_", r"\_"), verdict, change), tables)
+
+            name = "folded_cyclic_value"
+            by_name[name]["fixture_sha256"] = cohort[name]["fixture_sha256"]
+            by_name[name].update(invargent="checker rejects", checker_verdict="refuted")
+            proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            tables = (out / "tables.tex").read_text(encoding="utf-8")
+            self.assertIn(r"\texttt{folded\_cyclic\_value} & refuted & flags \\", tables)
+            by_name[name]["checker_verdict"] = ""
+            proc, _ = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("invalid checker verdict", proc.stderr)
 
     def test_accepts_archived_schema_without_golem(self):
         header, columns, rows = _read_csv_with_header(

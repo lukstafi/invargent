@@ -298,6 +298,18 @@ python3 -B bench/parity_tally.py classify-suite \
   cmp "$scratch/parity_suite_18e1ab6.csv" bench/results/parity_suite_18e1ab6.csv
 ```
 
+## Datatype invariants
+
+[`results/invariant_retries.csv`](results/invariant_retries.csv) records how many definitions the checker retried with datatype invariants in each accepted program. A retry follows a failed first check and adds premises from a datatype invariant. Deriving a bound alone does not count. The paper counts each program with a retry once.
+
+Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. It builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
+
+```bash
+python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"
+```
+
+After a successful replay, place the CSV beside `results.csv`. The paper leaves the count open if the replay is absent or its SHA-256 digest names a different results file. When updating the pinned revision in the script, check the retry line in `Checker.check_retrying` first.
+
 ## The pre-witness verdict baseline
 
 [`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. The comparison above displays the archived source and identifies which pairs use the same recorded fixture and options.
