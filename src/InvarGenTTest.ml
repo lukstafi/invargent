@@ -12267,7 +12267,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "review 43 guarded non-inductive packages exhaust inference budgets while neighbours pass (#698)" >:: (fun () ->
+      "review 43 guarded non-inductive packages fail before search (#698, #788)" >:: (fun () ->
         let base = input_file (example_path "limit_result_keys" ^ ".gadt") in
         let no_test =
           let marker = "test (" in
@@ -12281,10 +12281,22 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           String.sub base 0 idx in
         let one_test = "test (let p = run 1 2 (S Z) in observe p)\n" in
         let min_full_c = no_test ^ one_test in
-        let b_const_succ =
-          base
-          |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1"
-          |> replace_all ~sub:"r -> next x r" ~by:"_ -> x" in
+        let lower = replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1" in
+        let b = lower base in
+        let b_const_succ = replace_all ~sub:"r -> next x r" ~by:"_ -> x" b in
+        let b_captured = replace_all ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" b in
+        let neg1 = replace_all ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" base in
+        let stage1 = replace_all ~sub:"≤0]. Integer l"
+            ~by:"≤0 ∧ min(x + -l + -1,1 + -x)≤0]. Integer l" neg1 in
+        let shifted = base
+          |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)"
+          |> replace_all ~sub:"2*r-x" ~by:"2*r-x+1" in
+        (* At i=1, key 0 admits the bad payload 0. Opening at key 1
+           forces the payload to 1 and proves the step at every outer key. *)
+        let choice = min_full_c
+          |> replace_all ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+               ~by:"i=1 ∧ 0≤x ∧ x≤1"
+          |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1" in
         let tri_base =
           replace_all
             ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
@@ -12305,6 +12317,30 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[l=1")
           ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
         let neighbor_num = replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" neighbor_assert in
+        let refutes (name,source,bound) =
+          let reached,lines = Trace.capture (fun () ->
+              Strategy.without [] (fun () ->
+                  (match infer_source source with
+                   | exception Terms.Contradiction (Defs.Num_sort,msg,_,loc) ->
+                     assert_bool (name ^ ": " ^ msg)
+                       (starts_with "The recursive step violates the written result bound " msg &&
+                        contains msg bound);
+                     assert_equal ~msg:name 15 loc.beg_pos.pos_lnum
+                   | exception exn -> assert_failure (name ^ ": " ^ Terms.pr_to_str Terms.pr_exception exn)
+                   | _ -> assert_failure (name ^ " accepted"));
+                  assert_equal ~msg:name Defs.empty_solver_flags (Defs.save_solver_flags ());
+                  Strategy.reached ())) in
+          assert_bool name (List.memq Strategy.exclude_bands reached &&
+                            List.memq Strategy.guard_erasure reached &&
+                            not (List.memq Strategy.joint_retry reached));
+          assert_bool name (List.mem "TRACE item run" lines);
+          assert_bool name (not (List.exists (fun line ->
+              contains line "diagnostic_retry" || starts_with "TRACE pass" line) lines)) in
+        let zero = "0 ≤ -i for recursive result 0" and minus_one = "-1 ≤ -2 + -i for recursive result -1" in
+        let cases = [
+          "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
+          "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
+          "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero] in
         let saved_iter = !SearchConfig.iterations_timeout
         and saved_abd = !GuardBudget.abd_timeout_count in
         Fun.protect
@@ -12318,25 +12354,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               List.iter (fun src ->
                   let _, annot = infer_source src in
                   check_and_run annot)
-                [min_full_c; b_const_succ; min_tri_c; min_single_c; neighbor_num];
+                [min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c; neighbor_num; choice];
               (* Reachable guard fails definitely via call-key admission. *)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;
-              (* Non-inductive minimized packages fail inference without reaching
-                 the checker: min_tri_B's initial attempt fails without budget flags
-                 (Num_abduction), while min_single_B's initial attempt exhausts the
-                 abduction step and fail caps (Num_budget). *)
-              assert_rejects "min_tri_B fails numeric abduction at review-43 bounds"
-                Num_abduction min_tri_b;
-              assert_rejects "min_single_B exhausts abduction budget at review-43 bounds"
-                Num_budget min_single_b;
-              assert_bool "min_single_B sets num_abd_timeout_flag" !Defs.num_abd_timeout_flag;
-              assert_bool "min_single_B sets num_abd_fail_flag" !Defs.num_abd_fail_flag;
-              (* At default abduction step budget (1000) under a 1.5M guard-work
-                 cap, min_tri_C still succeeds (~222k work) while min_tri_B hits
-                 Guard_budget instead of Num_abduction. *)
+              List.iter refutes cases;
               SearchConfig.iterations_timeout := saved_iter;
               GuardBudget.abd_timeout_count := saved_abd;
+              List.iter refutes cases;
+              let status,out,err,_ = run_hole_cli (min_tri_b ^ "let later = fun x -> ?\n") in
+              assert_equal ~msg:(out ^ err) (Unix.WEXITED 2) status;
+              assert_bool out (contains out "Hole in later" && contains out zero);
               let saved_work = !GuardBudget.guard_abduction_work in
               Fun.protect
                 ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work)
@@ -12344,8 +12372,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                     GuardBudget.guard_abduction_work := 1_500_000;
                     let _, annot = infer_source min_tri_c in
                     check_and_run annot;
-                    assert_rejects "min_tri_B exhausts guard_abduction_work at default step budget"
-                      Guard_budget min_tri_b)));
+                    refutes ("min_tri_B",min_tri_b,zero);
+                    Strategy.without ["exclude_bands"] (fun () ->
+                        assert_rejects "disabled proof leaves the guarded search budget in force"
+                          Guard_budget min_tri_b))));
       run_example
         ~description:"an odd width requires a fractional phantom index"
         (take_fixture "scaled_result_key");

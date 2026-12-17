@@ -663,6 +663,34 @@ let constant_witness ~max_rows ~integer value phi loc =
    with Terms.Contradiction _ -> ());
   !found
 
+let refuted_package_bound ~max_rows ~result ~admission ~post ~bands ~required ~successor loc =
+  let complement = function
+    | [a] -> (match int_complement a with Some b -> b | None -> raise Not_found)
+    | _ -> raise Not_found in
+  try
+    if var_sort result <> Int_sort ||
+       List.exists is_nonlinear_atom (admission @ post @ required @ successor)
+    then None else
+    let live = List.map complement bands in
+    let premise = live @ required @ admission @ post in
+    List.find_map (fun bound ->
+        match int_complement bound with
+        | None -> None
+        | Some bad ->
+          match constant_witness ~max_rows ~integer:true (Lin (1,1,result))
+                  (bad :: premise) loc with
+          | None -> None
+          | Some payload ->
+            (* The sample chooses an outer key. Only its payload carries
+               over to the recursive call, which can choose any admitted key. *)
+            let sb = VarMap.singleton result (payload,loc) in
+            let opened = subst_num_formula sb post in
+            let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
+            if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
+            then Some (payload, subst_atom (fun _ _ t -> t) sb bound)
+            else None) successor
+  with Not_found | Projection_limit _ | Nonlinear_elimination -> None
+
 let bounded_integer_points ~max_rows ~max_points value formulas loc =
   let charge = row_charge (Some max_rows) in
   let coordinate = Terms.fresh_num_var () in
