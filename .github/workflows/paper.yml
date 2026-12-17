@@ -11,6 +11,8 @@ on:
       - 'dune-project'
       - 'dune'
       - 'doc/**'
+      - 'src/Checker.ml'
+      - 'src/Smt.ml'
       - 'jca/paper/**'
       - 'bench/results/**'
       - 'bench/dsolve.tsv'
