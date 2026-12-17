@@ -4852,14 +4852,26 @@ let rec call : ∀%s%s. Integer (%s) → () = fun x -> need x
           (List.exists (fun line -> contains line "(* (+ ") lines);
         assert_equal None (verdict valid);
         refutes_annotated (source "") "requirement of need" ());
+    "#766: a polymorphic result binds a 65x65 integer product" >:: (fun () ->
+        let _, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
+        let source = Printf.sprintf {|
+datatype Box : int
+datacons Box : ∀k. Box k
+external let mk : ∀k. () → Box k = "fun () -> Box"
+let rec build : ∀%s. () → Box (%s) = fun () -> mk ()
+|} vars prod in
+        Checker.check_program (annotated source);
+        assert_equal None (verdict source));
     "#766: an integer witness cannot depend on itself" >::
       refutes_annotated {|
 external let impossible : ∀k[k = k * k + 1]. () → () = "fun _ -> ()"
 let rec call : () → () = fun () -> impossible ()
 |} "requirement of impossible";
+    (* Bounds force n to one without giving one_point an equation that
+       could turn the product into a closed term before it sees k. *)
     "#766: a fractional product cannot witness an integer index" >::
       refutes_annotated {|
-external let half : ∀k,n[(1/2) * n * n = k ∧ n = 1]. () → () = "fun _ -> ()"
+external let half : ∀k,n[1 ≤ n ∧ n ≤ 1 ∧ (1/2) * n * n = k]. () → () = "fun _ -> ()"
 let rec call : () → () = fun () -> half ()
 |} "requirement of half";
     "#766: repeated squaring of one keeps a constant witness" >:: (fun () ->
