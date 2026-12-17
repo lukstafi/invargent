@@ -1243,7 +1243,7 @@ def main():
 
         f.write("\\newcommand{\\DsolveTable}{%\n")
         f.write("\\begin{tabular}{lrrrrrrr%s}\n\\toprule\n" % ("l" * n_solvers))
-        f.write(table_row(["", "", "\\multicolumn{5}{c}{Annotation (lines)}", "",
+        f.write(table_row(["", "", "\\multicolumn{5}{c}{Annotation}", "",
                            "\\multicolumn{%d}{c}{CHC solver on the export}" % n_solvers]))
         f.write("\\cmidrule(lr){3-7}\\cmidrule(lr){9-%d}\n" % (8 + n_solvers))
         f.write(table_row(["Program", "Lines", "DML", "DSolve", "LH", "Ref.", "\\tool",

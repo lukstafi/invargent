@@ -20,9 +20,12 @@ obligation. Run `python3 check.py` here for a fresh build and the controls.
 
 Both sets come from this project. The second pass used the eleven
 `examples/liquid_*.gadt` programs, the specifications in `Arr`, `Mat` and
-`Ext`, and LiquidHaskell documentation. The agent committed `Blind/`
-before reading the first ports in `src/`. It could rearrange
-loops and arguments while keeping the algorithms and primitives.
+`Ext`, and LiquidHaskell documentation. The agent read the counting
+rules and the first ports’ counts in the earlier version of this README.
+It committed `Blind/` before reading the first implementations in `src/`
+or the descriptions of the `tower` qualifier and `gauss` helper signature.
+It could rearrange loops and arguments while keeping the algorithms and
+primitives.
 
 We count one line per refinement signature or qualifier in the port.
 We exclude ordinary Haskell types and the library that supplies the
@@ -31,17 +34,17 @@ SAFE for each port. It deletes each refinement line separately and
 requires UNSAFE. For both unannotated binary searches it instead lets
 the high index reach the array length and requires UNSAFE.
 
-| Example | Original | Blind | Minimum | Upstream |
+| Example | Original | Blind | Minimum | Upstream signatures |
 |---|---:|---:|---:|---:|
-| dotprod | 1 | 1 | 1 | 3 |
+| dotprod | 1 | 1 | 1 | 1 |
 | bcopy | 1 | 1 | 1 | — |
-| bsearch | 0 | 0 | 0 | 7 |
-| queen | 1 | 1 | 1 | 0 |
-| isort | 1 | 1 | 1 | 10 |
+| bsearch | 0 | 0 | 0 | 1 |
+| queen | 1 | 1 | 1 | — |
+| isort | 1 | 1 | 1 | 2 |
 | tower | 2 | 1 | 1 | — |
-| matmult | 1 | 1 | 1 | 12 |
-| heapsort | 2 | 2 | 2 | 29 |
-| fft | 1 | 1 | 1 | 0 |
+| matmult | 1 | 1 | 1 | 6 |
+| heapsort | 2 | 2 | 2 | 6 |
+| fft | 1 | 1 | 1 | — |
 | simplex | 1 | 1 | 1 | — |
 | gauss | 2 | 1 | 1 | — |
 | Total | 13 | 11 | 11 | |
@@ -77,27 +80,29 @@ We searched the Haskell and literate Haskell sources of LiquidHaskell
 the [tutorial](https://github.com/ucsd-progsys/liquidhaskell-tutorial/blob/077437f37e77d13a28ffabbf9be0330f88055ba6/src/Tutorial_07_Measure_Int.lhs) and
 [Introduction to Refinement Types](https://github.com/ucsd-progsys/intro-refinement-types/blob/099e7ef508aa2b48de767762b36f06805e930b92/src-120/04-case-study-insertsort.lhs)
 by program and operation names, then read the matching definitions.
-A dash means we found no implementation in that search. In particular
+A dash means we found no annotated counterpart in that search. In particular
 the tutorial's [`memcpy`](https://github.com/ucsd-progsys/liquidhaskell-tutorial/blob/077437f37e77d13a28ffabbf9be0330f88055ba6/src/Tutorial_11_Case_Study_Pointers.lhs#L920-L934)
 calls a foreign primitive.
 
-The last column in `../dsolve.tsv` records one source per match.
-We counted nonblank lines of Liquid signatures for the corresponding
-operation and its local helpers, excluding delimiter-only lines,
-termination metrics, library operations, type aliases, invariants and
-unrelated entry points. These are source counts by inspection. We did
-not run the upstream programs or test whether their annotations are
-necessary.
+The last column in `../dsolve.tsv` counts each refinement signature
+for the operation and its helpers once, however many lines it spans.
+We exclude library operations, type aliases, invariants and unrelated
+entry points. We read these sources without running them or testing
+whether their annotations are necessary.
 
-| Example | Lines counted in the linked source | Scope |
-|---|---|---|
-| dotprod | [Vector2.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/pos/Vector2.hs#L48-L57) 48–50 | Exported dense product. The module also declares an invariant on `Int` at line 13. |
-| bsearch | [BinarySearch.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/pos/BinarySearch.hs#L18-L27) 19–25 | One signature for `loop`. Line 26 gives a termination metric. |
-| queen | [nofib queens](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/benchmarks/nofib/imaginary/queens/Main.hs) | Counts placements on lists. No Liquid specifications. |
-| isort | [Insertion.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/benchmarks/vector-algorithms-0.5.4.2/Data/Vector/Algorithms/Insertion.hs#L52-L99) 52–55, 71–76 | Range sort and its worker. |
-| matmult | [Tutorial 7](https://github.com/ucsd-progsys/liquidhaskell-tutorial/blob/077437f37e77d13a28ffabbf9be0330f88055ba6/src/Tutorial_07_Measure_Int.lhs#L525-L738) 525, 536–538, 547, 697–699, 731, 734–736 | Vector operations, product and transpose. The student must implement `txgo`. |
-| heapsort | [Heap.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/benchmarks/vector-algorithms-0.5.4.2/Data/Vector/Algorithms/Heap.hs#L68-L243) 68–71, 168–172, 189–193, 202–207, 221–226, 240–242 | Four-way heap. The module requests `--compile-spec`. |
-| fft | [fft.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/todo/fft.hs) | Recursive complex transform under `todo`. No Liquid specifications. |
+The source table also gives the physical line counts, excluding blank
+lines, delimiter-only lines and termination metrics. The unannotated
+queens and FFT programs fall outside the comparison.
+
+| Example | Lines | Source ranges | Scope |
+|---|---:|---|---|
+| dotprod | 3 | [Vector2.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/pos/Vector2.hs#L48-L57) 48–50 | Exported dense product. The module also declares an invariant on `Int` at line 13. |
+| bsearch | 7 | [BinarySearch.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/pos/BinarySearch.hs#L18-L27) 19–25 | One signature for `loop`. Line 26 gives a termination metric. |
+| queen | — | [nofib queens](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/benchmarks/nofib/imaginary/queens/Main.hs) | Counts placements on lists. No Liquid specifications. |
+| isort | 10 | [Insertion.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/benchmarks/vector-algorithms-0.5.4.2/Data/Vector/Algorithms/Insertion.hs#L52-L99) 52–55, 71–76 | Range sort and its worker. |
+| matmult | 12 | [Tutorial 7](https://github.com/ucsd-progsys/liquidhaskell-tutorial/blob/077437f37e77d13a28ffabbf9be0330f88055ba6/src/Tutorial_07_Measure_Int.lhs#L525-L738) 525, 536–538, 547, 697–699, 731, 734–736 | Vector operations, product and transpose. The student must implement `txgo`. |
+| heapsort | 29 | [Heap.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/benchmarks/vector-algorithms-0.5.4.2/Data/Vector/Algorithms/Heap.hs#L68-L243) 68–71, 168–172, 189–193, 202–207, 221–226, 240–242 | Four-way heap. The module requests `--compile-spec`. |
+| fft | — | [fft.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/todo/fft.hs) | Recursive complex transform under `todo`. No Liquid specifications. |
 
 Other versions illustrate the effect of the interface.
 [Vector1b](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/pos/Vector1b.hs) has no refinement signature and

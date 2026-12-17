@@ -8017,6 +8017,18 @@ class ToolOutputDecodingTest(unittest.TestCase):
         self.assertEqual(payload["rows"][0]["expected_rejection"], "note → \\xff")
         self.assertIn("boom → \\xff", payload["err_msg"])
 
+    def test_liquid_overview_preserves_measure_and_data(self):
+        from liquid import check
+
+        lines = [
+            "{-@ measure height @-}",
+            "{-@ data Tree = Leaf",
+            "              | Node { h :: Nat }",
+            "  @-}",
+            "{-@ height :: Tree -> Nat @-}",
+        ]
+        self.assertEqual(list(check.annotations("Overview.AvlTree", lines)), [4])
+
     def test_liquid_check_closes_files_and_uses_utf8(self):
         probe = textwrap.dedent(
             r"""

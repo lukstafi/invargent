@@ -96,7 +96,7 @@ An unchecked tool would have printed those types without being able to justify t
 \label{sec:eval-liquid}
 
 \begin{table}
-\caption{The eleven whole DSolve benchmarks. Lines of program and the DML and DSolve annotation are from Table~1 of Rondon et al.~\cite{rondon2008liquid}. LH gives the smaller of our two LiquidHaskell counts. Ref. counts signatures in upstream sources, with a dash where we found no counterpart. The solver columns use the exported clauses and a 60\,s limit.}
+\caption{The eleven whole DSolve benchmarks. Program size and the DML and DSolve annotation counts in lines come from Table~1 of Rondon et al.~\cite{rondon2008liquid}. LH and Ref. count refinement signatures. LH gives the smaller count from our two ports. Ref. gives the upstream count, with a dash where we found no annotated counterpart. The solver columns use the exported clauses and a 60\,s limit.}
 \label{tab:dsolve}
 \small
 \resizebox{\linewidth}{!}{\DsolveTable}
@@ -110,9 +110,11 @@ DSolve generates qualifiers from templates and from the program text, and needed
 We could not run DSolve, which targets an OCaml of its time, so its column describes its own version of each program and not our translation.
 
 We ported the eleven programs to LiquidHaskell twice.
-A second agent worked from the same examples and primitive specifications without seeing the first ports.
+The second agent worked from the same examples and primitive specifications.
+It knew the first ports' annotation counts but had seen neither their implementations nor the descriptions of their helper annotations.
 It could restructure the code while keeping the algorithms.
-We count lines of refinement signatures and qualifiers outside the primitive library.
+Each refinement signature or qualifier occupies one line in our ports.
+We exclude the primitive library.
 We turned termination checking off throughout.
 For both sets a script deletes each counted line in turn and requires an \textsc{unsafe} verdict.
 
@@ -123,12 +125,10 @@ The smaller counts sum to \NMainLiquidLines{} lines, all preconditions of entry 
 Only \texttt{bsearch} needs none.
 Both sets of ports come from this project.
 
-For comparison we counted the lines of refinement signatures in related LiquidHaskell tests, benchmarks and tutorial examples.\footnote{Source ranges and counting rules are in the artifact, \texttt{bench/liquid/README.md}.}
-These counts depend on layout and on the obligations the examples pose.
-The upstream binary search spreads one loop signature over several lines.
-The queens benchmark uses lists, and the FFT in the to-do directory carries no specifications.
-The matrix tutorial leaves a transpose helper undefined.
-We read these sources without checking them.
+We counted each refinement signature in the corresponding upstream operation and its helpers once, regardless of layout.\footnote{Source ranges and counting rules are in the artifact, \texttt{bench/liquid/README.md}.}
+These counts describe what the authors wrote.
+We did not check those programs or test whether the signatures were necessary.
+The matrix tutorial, for example, leaves a transpose helper undefined.
 
 \tool accepts \NMainAccepted{} of the eleven whole programs without annotations.
 Across the eleven runs, the compiler finishes in under a second for \NMainUnderOne{} and takes at most \NMainMaxTime\,s.
