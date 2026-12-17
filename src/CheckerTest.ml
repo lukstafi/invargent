@@ -4862,6 +4862,15 @@ let rec call : () → () = fun () -> impossible ()
 external let half : ∀k,n[(1/2) * n * n = k ∧ n = 1]. () → () = "fun _ -> ()"
 let rec call : () → () = fun () -> half ()
 |} "requirement of half";
+    "#766: repeated squaring of one keeps a constant witness" >:: (fun () ->
+        let open NumDefs in
+        let k i = VId (Int_sort, i) in
+        let eq i t = Checker.mk_leaf (a_num (Eq (Checker.lin (k i), t, dummy_loc))) in
+        let squares = List.init 8 (fun i ->
+            let x = Checker.lin (k i) in eq (i + 1) (Mul [x; x])) in
+        let _, sb, _ = Checker.one_point (vars_of_list (List.init 9 k))
+            (eq 0 (Cst (1, 1)) :: squares) in
+        assert_equal (Alien (Num_term (Cst (1, 1)))) (fst (VarMap.find (k 8) sb)));
     "#663: Smt structural printer keeps factored integer products and exact fractional scaling" >:: (fun () ->
         let n_vars, m_vars, prod65 = TestFixtures.make_int_prod_term "n" "m" 65 in
         let expected_prod65 =
