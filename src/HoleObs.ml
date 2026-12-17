@@ -556,28 +556,38 @@ end) = struct
         let v = Ov_lam (!next_val_id, oe_id, arms, shadowed_arms, cap_env, has_h, caller_dep) in
         Hashtbl.add lam_intern key v;
         v in
-    (* A partial application can return a closure that still holds its first
-       argument. Only the captures have been evaluated. Keep shared closures
-       shared when the result crosses an attachment. *)
-    let escaped_vals = Hashtbl.create 16 in
-    let rec escape = function
-      | Ov_result (h, In_spine) -> Ov_result (h, Escaped)
-      | Ov_bag (_, ids, vs, hl) ->
-        intern_bag_parts ids (List.map escape vs) hl
-      | Ov_ambiguous (_, vs) -> intern_ambiguous (List.map escape vs)
-      | Ov_lam (id, oid, arms, shadowed, caps, _, dep) as v ->
-        (match Hashtbl.find_opt escaped_vals id with
-         | Some r -> r
-         | None ->
-           let caps' = List.map (fun (x, cv) -> x, escape cv) caps in
-           let r =
-             if List.for_all2 (fun (_, a) (_, b) -> a == b) caps caps' then v
-             else
-               let r = intern_lam oid (List.map fst caps') arms shadowed caps' in
-               if dep then mark_caller_dep r else r in
-           Hashtbl.add escaped_vals id r;
-           r)
-      | v -> v in
+    (* A partial application can still hold its first argument. On exit
+       from its attachment and on entry to an enclosing one, follow the
+       evaluated captures and preserve sharing within that scope. *)
+    let map_results change =
+      let mapped = Hashtbl.create 8 in
+      let rec visit = function
+        | Ov_bag (_, ids, vs, hl) ->
+          intern_bag_parts ids (List.map visit vs) hl
+        | Ov_ambiguous (_, vs) -> intern_ambiguous (List.map visit vs)
+        | Ov_lam (id, oid, arms, shadowed, caps, _, dep) as v ->
+          (match Hashtbl.find_opt mapped id with
+           | Some r -> r
+           | None ->
+             let caps' = List.map (fun (x, cv) -> x, visit cv) caps in
+             let r =
+               if List.for_all2 (fun (_, a) (_, b) -> a == b) caps caps' then v
+               else
+                 let r = intern_lam oid (List.map fst caps') arms shadowed caps' in
+                 if dep then mark_caller_dep r else r in
+             Hashtbl.add mapped id r;
+             r)
+        | v -> change v in
+      visit in
+    let escape = map_results (function
+        | Ov_result (h, In_spine) -> Ov_result (h, Escaped)
+        | v -> v) in
+    let within_argument known_ids v =
+      if known_ids = [] then v
+      else map_results (function
+          | Ov_result (h, Escaped) when List.mem h.hole_id known_ids ->
+            Ov_result (h, In_spine)
+          | v -> v) v in
     let taint_val_for_branch v =
       if obs_val_caller_dep v then intern_ambiguous [v] else v in
     let taint_caller_dep_opt env =
@@ -1046,16 +1056,6 @@ end) = struct
        attachment still benefits from the same collection. *)
     let attached = Hashtbl.create 8 in
     let note_target h = Hashtbl.replace attached h.hole_id () in
-    (* An enclosing attachment can also cover the components of a result. *)
-    let within_argument known_ids v =
-      let protect = function
-        | Ov_result (h, Escaped) when List.mem h.hole_id known_ids ->
-          Ov_result (h, In_spine)
-        | v -> v in
-      match v with
-      | Ov_bag (_, ids, vs, hl) -> intern_bag_parts ids (List.map protect vs) hl
-      | Ov_ambiguous (_, vs) -> intern_ambiguous (List.map protect vs)
-      | _ -> protect v in
     let captures_result env oe =
       List.exists (fun x ->
           match List.assoc_opt x env with
@@ -1066,7 +1066,14 @@ end) = struct
         later_use h;
         (* Once refused, the source no longer distinguishes calls (#597). *)
         Ov_hole None
-      | (Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs)) as v ->
+      | Ov_bag (_, ids, vs, hl) ->
+        (* Retire forwarded results here, before opaque argument checks
+           can mistake their later use for an unresolved branch. *)
+        let keep = function
+          | Ov_result (h, Escaped) -> later_use h; false
+          | _ -> true in
+        intern_bag_parts ids (List.filter keep vs) hl
+      | Ov_ambiguous (_, vs) as v ->
         List.iter (function Ov_result (h, Escaped) -> later_use h | _ -> ()) vs;
         v
       | v -> v in
@@ -1320,7 +1327,15 @@ end) = struct
         let res =
           if v2 = Ov_none
              || (next_param_trusted_scalar params_opt
-                 && match v2 with Ov_unknown | Ov_hole _ | Ov_result _ -> true | _ -> false) then
+                 && match v2 with
+                    | Ov_unknown | Ov_hole _ | Ov_result _ -> true
+                    | Ov_bag (_, [], vs, _) | Ov_ambiguous (_, vs) ->
+                      (* Arithmetic can combine several covered operands.
+                         Keep bags containing callbacks on the opaque path. *)
+                      vs <> [] && List.for_all (function
+                          | Ov_result (_, In_spine) -> true
+                          | _ -> false) vs
+                    | _ -> false) then
             next_ref
           else
             let bag = intern_bag [next_ref; v2] in

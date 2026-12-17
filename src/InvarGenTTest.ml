@@ -3733,11 +3733,32 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
       "returned function", "let p = ? in fun y -> positive p";
       "returned alias", "let p = ? in let f = fun y -> positive p in f";
       "recursive capture", "let p = (fun x -> let rec k = fun y -> positive x in k) ? in p 0";
-   ] @ List.map (case "unresolved branch") [
       "pair", "let (p, _) = (?, 0) in positive p";
-      "branch", "let p = match u with True -> ? | False -> 0 in positive p";
       "forwarded", "let p = ? in positive (id p)";
+   ] @ List.map (case "unresolved branch") [
+      "branch", "let p = match u with True -> ? | False -> 0 in positive p";
    ]);
+  "#774: a scalar call discharges both arithmetic operands" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> let b = positive (? + ?) in (fun x -> x) b
+|hole} in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      assert_hole_goal_reqs rs [
+        "left", 0, Some "Integer n", [];
+        "right", 1, Some "Integer (n + -k)", ["0 ≤ n"];
+      ]);
+  "#774: an enclosing application covers a partial application's capture" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> (fun f -> f 0) ((fun x y -> positive x) ?)
+|hole} in
+      assert_equal ~printer:string_of_int 1 (List.length rs);
+      assert_hole_goal_req "enclosing" (Some "Integer n") ["0 ≤ n"] (List.hd rs));
+  "#774: the goal retains a written existential postcondition" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|let direct : Integer 0 → ∃n[0 ≤ n]. Integer n = fun u -> ?
+let bound : Integer 0 → ∃n[0 ≤ n]. Integer n = fun u -> let p = ? in p
+|hole} in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      List.iter (assert_hole_goal_req "existential" (Some "∃n[0 ≤ n].Integer n") []) rs);
   "#774: only the consumed result loses its goal" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let independent = fun u -> let a = ? in let b = ? in (positive a, b)
