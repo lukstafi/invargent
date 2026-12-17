@@ -1088,15 +1088,17 @@ let expand_mon_term c = function
     let ts = product_terms m fs in
     Mul (if c =/ !/1 then ts else expand_plain c [] :: ts)
 
+let pack_sum = function
+  | [] -> Cst (0,1)
+  | [t] -> t
+  | ts -> Add ts
+
 let expand_w (vars, cst, loc) =
   let vars = List.map (fun (m, c) -> expand_mon_term c m) vars in
   let cst =
     let j, k = frac_of_num cst in
     if j=0 then [] else [Cst (j, k)] in
-  match List.rev (cst @ vars) with
-  | [] -> Cst (0,1)
-  | [t] -> t
-  | ts -> Add ts
+  pack_sum (List.rev (cst @ vars))
 
 let split_signed_vars vars = partition_map (fun (m, c) ->
     let term = expand_mon_term (abs_num c) m in
@@ -1104,11 +1106,7 @@ let split_signed_vars vars = partition_map (fun (m, c) ->
 
 let expand_sides_cst (vars, cst, loc) =
   let left_vars, right_vars = split_signed_vars vars in
-  let pack vars =
-    match List.rev vars with
-    | [] -> Cst (0,1)
-    | [t] -> t
-    | ts -> Add ts in
+  let pack vars = pack_sum (List.rev vars) in
   pack left_vars, pack right_vars, cst, loc
 
 let unexpand_sides_cst ~cmp_v ((lhs, rhs), cst, lc) =
@@ -1131,22 +1129,30 @@ let unsplit_sides_w ~cmp_v ((lhs, rhs), cst, lc) =
   let combined = lhs @ List.map (fun (m, c) -> m, minus_num c) rhs in
   norm_w ~cmp_v (combined, cst, lc)
 
-let expand_sides (vars, cst, _) =
-  let left_vars, right_vars = split_signed_vars vars in
-  let left_cst, right_cst =
-    let j, k = frac_of_num (abs_num cst) in
-    if cst >/ !/0 then [Cst (j, k)], []
-    else if cst </ !/0 then [], [Cst (j, k)]
-    else [], [] in
-  let pack cst vars =
-    match List.rev (cst @ vars) with
-    | [] -> Cst (0,1)
-    | [t] -> t
-    | ts -> Add ts in
-  pack left_cst left_vars, pack right_cst right_vars
-
 let expand_cst cst =
   let j, k = frac_of_num cst in Cst (j, k)
+
+(* Two summands cover any pair of source integers while keeping a finite
+   range stop for growing rows. The largest magnitudes need [min_int] on
+   the opposite side, since its positive counterpart exceeds [max_int]. *)
+let expand_signed_sides ~split (vars, cst, _) =
+  let insert make c (left, right) =
+    let magnitude = abs_num c in
+    let place same other =
+      if not split || num_fits_int magnitude then make magnitude :: same, other
+      else if not (is_integer_num magnitude) then failwith "int_of_big_int"
+      else if magnitude <=/ !/max_int +/ !/max_int then
+        make !/max_int :: make (magnitude -/ !/max_int) :: same, other
+      else
+        same, make !/min_int :: make (minus_num magnitude -/ !/min_int) :: other in
+    if c >/ !/0 then place left right
+    else let right, left = place right left in left, right in
+  let initial = if cst =/ !/0 then [], [] else insert expand_cst cst ([], []) in
+  let left, right = List.fold_left (fun sides (m, c) ->
+      insert (fun k -> expand_mon_term k m) c sides) initial vars in
+  pack_sum left, pack_sum right
+
+let expand_sides row = expand_signed_sides ~split:false row
 
 let unexpand_sides ~cmp_v ((lhs, rhs), lc) =
   diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs)
@@ -1164,6 +1170,8 @@ let expand_atom_sides (vars, cst, loc) =
 let expand_atom_row equ (_, _, loc as row) =
   let left, right =
     if row_fits_sides row then expand_sides row
+    else if equ && not (row_fits_atom row || w_has_nonlinear row) then
+      expand_signed_sides ~split:true row
     else expand_atom_sides row in
   if equ then Eq (left, right, loc) else Leq (left, right, loc)
 
@@ -2985,7 +2993,9 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
   let expand_residual row =
     match expand_atom_opt true row with
     | Some eq -> eq
-    | None -> failwith "int_of_big_int" in
+    (* Keep the solved coefficients here. Clearing an oversized denominator
+       could turn a fractional binding into a pair of integer summands. *)
+    | None -> expand_atom_row true row in
   let expand_binding ~fits_int m lc w =
     if fits_int then
       Eq (expand_mon_term !/1 m, expand_w w, lc)

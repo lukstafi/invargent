@@ -8618,14 +8618,45 @@ let tests =
         let source = "external let scale : ∀i. Integer i → Integer ("^c^" i + "^c^" i) = \"fun _ -> 0\"\n" in
         assert_rejects "two maximal coefficients at one do not give minus two" Num_abduction
           (source ^ "let wrong : Integer (-2) = scale 1");
+        assert_rejects "the call cannot generalize its residual index" (Source "not a value")
+          (source ^ "let plain = scale 1");
         ignore (infer_source (source ^ "let at_origin : Integer 0 = scale 0")));
-      "a constructor can retain an oversized sum in its written guard" >:: (fun () ->
-        let c = string_of_int max_int in
-        let source = "datatype Input : int\ndatacons One : Input 1\ndatacons Origin : Input 0\n" ^
-          "datatype Output : int\ndatacons Scaled : ∀i. Input i ⟶ Output ("^c^" i + "^c^" i)\n" in
-        ignore (infer_source (source ^ "let at_origin : Output 0 = Scaled Origin"));
-        assert_rejects "a constructor result with two maximal coefficients cannot wrap" Range
-          (source ^ "let wrong : Output (-2) = Scaled One"));
+      "#789: exact constructor indices" >::: (
+        let cases (sort, v) m =
+          let source = Printf.sprintf
+              "datatype Input : %s\ndatacons One : Input 1\ndatacons Origin : Input 0\n\
+               datatype Output : %s\ndatacons Scaled : ∀%s. Input %s ⟶ Output (%d %s + %d %s)\n"
+              sort sort v v m v m v in
+          let check body =
+            let sigs, annot = infer_source ~check:true (source ^ body) in
+            check_and_run annot;
+            sigs in
+          Printf.sprintf "%s %d" sort m >::: [
+            "plain" >:: (fun () ->
+              let _, guard, ty as scheme = List.assoc "plain" (check "let plain = Scaled One") in
+              let printed = Terms.pr_to_str Terms.pr_typscheme scheme in
+              let index = match ty with
+                | Terms.TCons (Terms.CNam "Output", [t]) ->
+                  Terms.num_unbox ~t2:ty Defs.dummy_loc t
+                | _ -> assert_failure printed in
+              let expected = NumDefs.(Add [Cst (m, 1); Cst (m, 1)]) in
+              let state = NumLogic.satisfiable_exn (NumLogic.sort_formula guard) in
+              assert_bool printed (NumLogic.implies_cnj state
+                  [NumDefs.Eq (index, expected, Defs.dummy_loc)]);
+              ignore (infer_source ~check:true (source ^ "let again : " ^ printed ^ " = Scaled One")));
+            "exact sum" >:: (fun () ->
+              ignore (check (Printf.sprintf "let ok : Output (%d + %d) = Scaled One" m m)));
+            "wrong singleton" >:: (fun () ->
+              assert_rejects "two large coefficients cannot wrap" Num_abduction
+                (source ^ "let wrong : Output (-2) = Scaled One"));
+            "one unit off" >:: (fun () ->
+              assert_rejects "the sum is exact to one unit" Num_abduction
+                (source ^ Printf.sprintf "let wrong : Output (%d + %d) = Scaled One"
+                   m (if m = min_int then m + 1 else m - 1)));
+            "zero" >:: (fun () -> ignore (check "let at_origin : Output 0 = Scaled Origin"));
+          ] in
+        List.concat_map (fun sort -> List.map (cases sort) [max_int; max_int / 2 + 1; min_int])
+          ["num", "x"; "int", "i"]);
       "signed literals and denominators are checked at the source" >:: (fun () ->
         let literal n = "external let sample : Integer ("^n^") = \"0\"" in
         let lower = string_of_int min_int in
