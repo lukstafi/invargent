@@ -2,7 +2,7 @@
 """FSCD E1: extract typing-constraint shapes over the pinned InvarGenT corpus.
 
 Checked input boundary (closed allowlist, fail closed):
-- Manifest: `bench/programs.tsv`, five tab-separated columns
+- Manifest: `bench/programs_0014e1ea.tsv` by default, five tab-separated columns
   (`name`, `tier`, `flags`, `tags`, `note`), blank lines and column-1 `#`
   comments skipped. Any other column count, empty name, duplicate name,
   unknown tier, unknown/malformed tag, missing `examples/<name>.gadt`,
@@ -67,6 +67,8 @@ import evaluate  # noqa: E402
 HISTORICAL_REV = "decaa1eb21e2e58736cba3973faf25fd3ffe192c"
 PINNED_CORPUS_REV = "0014e1ea1de61a409e738308fa549aa640d03e7c"
 PINNED_MANIFEST_BLOB = "0f955283812cc1c72067a1a6f2e664537963f3d8"
+# Keep the corpus revision's programs.tsv available in shallow checkouts.
+PINNED_MANIFEST = BENCH_DIR / "programs_0014e1ea.tsv"
 
 DEFAULT_MAIN_BIN = ROOT / "_build" / "default" / "src" / "Main.exe"
 DEFAULT_PROBE_BIN = ROOT / "_build" / "default" / "src" / "ShapeProbe.exe"
@@ -131,8 +133,8 @@ def load_validated_manifest(
     manifest_path: Path | None = None,
     examples_dir: Path | None = None,
 ) -> list[dict]:
-    """Load bench/programs.tsv fail-closed with duplicate, tier, fixture, and flag checks."""
-    mpath = manifest_path or (BENCH_DIR / "programs.tsv")
+    """Load the manifest with duplicate, tier, fixture, and flag checks."""
+    mpath = manifest_path or PINNED_MANIFEST
     edir = examples_dir or (ROOT / "examples")
     raw_rows = evaluate.load_programs(str(mpath))
     if not raw_rows:
@@ -2470,7 +2472,7 @@ def run_corpus(args: argparse.Namespace) -> dict:
     provenance = {
         "corpus_rev": args.corpus_rev,
         "extractor_rev": git_output(["rev-parse", "HEAD"]).strip(),
-        "manifest_path": "bench/programs.tsv",
+        "manifest_path": os.path.relpath(manifest_path, ROOT),
         "manifest_git_blob": manifest_blob,
         "manifest_sha256": manifest_sha256,
         "historical_rev": args.historical_rev,
@@ -2533,7 +2535,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Extract FSCD E1 constraint shapes and E2 one-implication instances."
     )
-    p.add_argument("--manifest", default=str(BENCH_DIR / "programs.tsv"))
+    p.add_argument("--manifest", default=str(PINNED_MANIFEST))
     p.add_argument("--examples-dir", default=str(ROOT / "examples"))
     p.add_argument("--probe-bin", default=str(DEFAULT_PROBE_BIN))
     p.add_argument("--main-bin", default=str(DEFAULT_MAIN_BIN))
@@ -2552,7 +2554,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--verify-pin",
         action="store_true",
         default=True,
-        help="Verify bench/programs.tsv matches --corpus-rev (default: true).",
+        help="Verify the manifest matches bench/programs.tsv at --corpus-rev (default: true).",
     )
     p.add_argument(
         "--no-verify-pin",
