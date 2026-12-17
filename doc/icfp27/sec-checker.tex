@@ -181,10 +181,11 @@ Appendix~\ref{app:proofs} proves the theorem and shows why the rule preserves ty
 \pending{Report how many accepted programs need the invariant rule: \tbd{} of \NAllAccepted{}.}
 
 \paragraph{The trusted base}
-Acceptance rests on the following, and on nothing in \S\ref{sec:search}.
+Acceptance rests on the following, including the simplification of obligations, and on nothing in \S\ref{sec:search}.
 \begin{itemize}
-\item The checker's generator, simplifier and SMT-LIB printer.
-\item The SMT solver's \textsf{unsat} for counterexample queries and \textsf{sat} for direct existence queries. The checker can run with cvc5~\cite{barbosa2022cvc5} instead of Z3, and can log the session for replay in another solver.
+\item The checker's generator and its SMT-LIB printer, about 1,650 lines of OCaml.
+\item The SMT solver's answer \textsf{unsat}. The checker can run with cvc5~\cite{barbosa2022cvc5} instead of Z3, and can log the session for replay in another solver.
+For a direct existence query we also trust \textsf{sat}.
 \item The parser, and the printer that writes the checked program as OCaml.
 \item The declared types of primitives.
 \item The runtime representation of indexed integers and rationals, including assumptions about overflow and rounding~(\S\ref{sec:threats}).
