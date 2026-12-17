@@ -13,6 +13,11 @@ bench/liquidhaskell.tsv. --results-dir reads the first four from another
 directory. A count with missing measurements stays open until the table is
 rerun.
 
+Use a trusted output directory. The generator creates missing TeX files
+and truncates existing regular files. Plain open follows symlinks and
+leaves FIFOs, devices, descriptor paths and other special files to the OS,
+where opening them can block or fail.
+
 Rejection classification boundary: only rows with ``invargent`` in
 ``TABLE_VERDICTS`` (``accepts``, ``checker rejects``, ``rejects``, ``timeout``)
 can enter the paper tables; any other outcome (such as ``killed``) fails closed
@@ -55,14 +60,15 @@ Ablation boundary (``ablation.csv``): reads the single leading
 ``# limit: ...`` provenance lines, counts any ``# recheck ...:`` provenance
 lines, and reads structured CSV columns (``program``, ``tier``, ``strategy``,
 ``outcome``, ``baseline``, ``detail`` on ``none`` rows for its ``reached: ``
-prefix only, and ``first_outcome`` when one serial recheck is recorded);
+prefix only, and ``first_outcome`` when any serial recheck is recorded);
 free-text diagnostic ``detail`` on non-``none`` rows and ``budget_hints`` are
 deliberately not scanned. ``# ablation_flags:`` must include ``-no_check``,
-``# limit:`` must record ``InvarGenT <N> s per run``, and at most one serial
-``--recheck`` pass is accepted (0 recheck headers requires ``first_outcome`` to
-be absent; 1 recheck header requires ``first_outcome`` to be present; 2 or more
-recheck headers fail closed because overwriting ``first_outcome`` loses initial
-outcomes). Closed allowlists require ``tier`` in ``TIERS``, ``ablation_mode``
+``# limit:`` must record ``InvarGenT <N> s per run``, and ``first_outcome`` must
+be present exactly when there are recheck headers. The first pass can use
+the legacy format. Every later header must start with
+``# recheck (`--recheck`): [preserves first_outcome] ``. An unmarked later
+pass may have overwritten the initial outcomes. The rest of the line is
+ignored. Closed allowlists require ``tier`` in ``TIERS``, ``ablation_mode``
 in ``{"reached", "full"}``, unique ``(program, strategy)`` rows, a ``none``
 baseline row for every program, a row for every reached strategy (or every
 registered strategy when ``reached`` is ``unknown`` or ``ablation_mode`` is
@@ -122,6 +128,7 @@ ABLATION_MODES = frozenset({"reached", "full"})
 ENTRY_CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?:, |$)")
 ABLATION_LIMIT_RE = re.compile(r"^InvarGenT ([0-9]+) s per run(?:, |$)")
 ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
+PRESERVING_RECHECK = "recheck (`--recheck`): [preserves first_outcome] "
 ABDUCTION_STRATEGIES = (
     "unsplit_retry",
     "fixed_for_retry",
@@ -399,11 +406,12 @@ def load_ablation(csv_path):
             % meta["limit"]
         )
     ablation_timeout_sec = int(limit_match.group(1))
-    recheck_count = sum(bool(ABLATION_RECHECK_RE.match(h)) for h in header)
-    if recheck_count > 1:
+    rechecks = [h for h in header if ABLATION_RECHECK_RE.match(h)]
+    recheck_count = len(rechecks)
+    if any(not h.startswith(PRESERVING_RECHECK) for h in rechecks[1:]):
         raise ValueError(
-            "ablation.csv: found %d '--recheck' header lines; at most 1 serial "
-            "recheck is supported so initial outcomes stay recoverable"
+            "ablation.csv: found %d '--recheck' header lines, but a pass after "
+            "the first may have overwritten first_outcome. Rerun --ablation."
             % recheck_count
         )
     required = ["program", "tier", "strategy", "outcome", "baseline", "detail"]
@@ -414,7 +422,7 @@ def load_ablation(csv_path):
             % ", ".join(missing)
         )
     has_first_outcome = "first_outcome" in fieldnames
-    if recheck_count == 1 and not has_first_outcome:
+    if recheck_count and not has_first_outcome:
         raise ValueError(
             "ablation.csv: '# recheck' header is present without a 'first_outcome' column"
         )
@@ -984,7 +992,7 @@ def main():
         is_unstable_outcome(cell["outcome"]) for cell in ab_active_cells.values()
     )
     define("AblationUnstableCells", ab_unstable_cells)
-    if ablation_recheck_passes == 1:
+    if ablation_recheck_passes:
         define(
             "AblationUnstableSummary",
             "the number of initially unstable cells is %d (%d after serial rechecking)"

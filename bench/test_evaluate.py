@@ -81,10 +81,11 @@ SETUP_SH = os.path.join(BENCH_DIR, "setup.sh")
 sys.path.insert(0, BENCH_DIR)
 sys.path.insert(0, os.path.dirname(GEN_NUMBERS_PY))
 
-from gen_numbers_test_support import run_gen_numbers_on_raw  # noqa: E402
+from gen_numbers_test_support import run_gen_numbers_on_raw, run_gen_numbers_on_results  # noqa: E402
 
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
+import gen_numbers  # noqa: E402
 import parity_tally  # noqa: E402
 import pre_witness  # noqa: E402
 
@@ -1844,6 +1845,56 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(render.returncode, 0, render.stderr)
             self.assertEqual(read_text(md_path), first_md)
 
+    def test_two_rechecks_keep_initial_instability_in_paper(self):
+        # The initial run and its automatic retry disagree. Both serial
+        # rechecks then time out on the same cell.
+        # The other program first gets an "all" cell when its default recovers.
+        verdicts = {
+            ("broader_guard", "all"): iter(["timeout", "rejects", "timeout", "timeout"]),
+            ("liquid_bcopy", "none"): iter(["timeout", "accepts", "accepts"]),
+            ("liquid_bcopy", "all"): iter(["timeout", "rejects"]),
+        }
+
+        def infer(row, args, disable, source_bytes):
+            key = (row[0], disable[0] if disable else "none")
+            return {
+                "verdict": next(verdicts[key]) if key in verdicts else "accepts",
+                "time": 1.0, "signature": None, "reached": [],
+                "detail": "", "budget_hints": [],
+            }
+
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as out, mock.patch.object(
+            evaluate, "infer_alone", side_effect=infer
+        ), contextlib.redirect_stderr(io.StringIO()):
+            args = types.SimpleNamespace(out=out, jobs=1, infer_timeout=180, ablation_full=False)
+            programs = [r for r in evaluate.load_programs() if r[0] in SMOKE_PROGRAMS]
+            evaluate.ablation(programs, args, evaluate.toolchain())
+            path = Path(out, "ablation.csv")
+            for recovered in ("timeout", "rejects"):
+                evaluate.recheck_timeouts(args)
+                _, _, rows = evaluate.read_csv_with_header(path)
+                cells = {r["program"]: r for r in rows if r["strategy"] == "all"}
+                cell = cells["broader_guard"]
+                self.assertEqual(cell["first_outcome"], "unstable (timeout, then rejects)")
+                self.assertEqual(cell["outcome"], "timeout")
+                self.assertEqual(cells["liquid_bcopy"]["first_outcome"], "not run")
+                self.assertEqual(cells["liquid_bcopy"]["outcome"], recovered)
+            self.assertEqual(list(verdicts["broader_guard", "all"]), [])
+            self.assertIn(
+                "rejects, not run in the initial ablation", read_text(Path(out, "ablation.md"))
+            )
+
+            proc, paper = run_gen_numbers_on_results(out, ablation_bytes=path.read_bytes())
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros(read_text(paper / "numbers.tex"))
+            self.assertEqual(macros["AblationRecheckPasses"], "2")
+            self.assertEqual(macros["AblationInitialUnstableCells"], "1")
+            self.assertEqual(macros["AblationUnstableCells"], "0")
+            self.assertEqual(macros["AblationInitialTimeoutCells"], "0")
+            self.assertIn("1 (0 after serial rechecking)", macros["AblationUnstableSummary"])
+            self.assertEqual(evaluate.PRESERVING_RECHECK, gen_numbers.PRESERVING_RECHECK)
+            self.assertEqual(evaluate.ABLATION_RECHECK_RE, gen_numbers.ABLATION_RECHECK_RE)
+
     def test_ablation_recheck_positive_and_negative_controls(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-smoke-recheck-", dir=temp_parent()
@@ -1856,8 +1907,8 @@ class EvaluateSmokeTest(unittest.TestCase):
             csv_path = os.path.join(out, "ablation.csv")
             md_path = os.path.join(out, "ablation.md")
 
-            def rewrite_csv(target_dir, mutate_header=None, mutate_rows=None):
-                hdr, fnames, recs = evaluate.read_csv_with_header(csv_path)
+            def rewrite_csv(target_dir, mutate_header=None, mutate_rows=None, source=csv_path):
+                hdr, fnames, recs = evaluate.read_csv_with_header(source)
                 hdr = list(hdr)
                 recs = [dict(r) for r in recs]
                 if mutate_header:
@@ -1979,11 +2030,12 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertEqual(r["baseline_time"], none_ex["time"], r["strategy"])
 
             # Negative controls: each must fail closed BEFORE any write.
-            def assert_refused(label, expected_msg, mutate_header=None, mutate_rows=None):
+            def assert_refused(label, expected_msg, mutate_header=None, mutate_rows=None,
+                               source=csv_path):
                 neg_dir = os.path.join(out, "neg_" + label)
                 os.makedirs(neg_dir)
                 neg_csv, neg_md = rewrite_csv(
-                    neg_dir, mutate_header=mutate_header, mutate_rows=mutate_rows
+                    neg_dir, mutate_header=mutate_header, mutate_rows=mutate_rows, source=source
                 )
                 csv_before = read_text(neg_csv)
                 md_before = read_text(neg_md)
@@ -1992,6 +2044,16 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertIn(expected_msg, res.stderr, label)
                 self.assertEqual(read_text(neg_csv), csv_before, f"{label} modified csv")
                 self.assertEqual(read_text(neg_md), md_before, f"{label} modified md")
+
+            mismatch = "'# recheck' header and 'first_outcome' column must occur together"
+            assert_refused("lost_column", mismatch, mutate_header=lambda _: pos_hdr)
+            assert_refused("lost_header", mismatch, source=pos_csv,
+                           mutate_header=lambda h: [l for l in h if not l.startswith("recheck ")])
+            legacy = "recheck (`--recheck`): 1 cell rerun"
+            assert_refused(
+                "lost_history", "may have overwritten first_outcome", source=pos_csv,
+                mutate_header=lambda h: [legacy, legacy] + h,
+            )
 
             def change_flag(recs):
                 recs = mark_timeout(recs)
