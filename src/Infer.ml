@@ -5167,23 +5167,25 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
       (fun _ ~constructors ~rhs ~live ~scope ~key ~result ~admission ~post
           ~bands ~required ~successor loc ->
          let variable = function Var _ -> true | _ -> false in
-         if not (VarSet.mem key scope &&
+         if not (VarSet.mem key scope && VarSet.subset (vars_of_map fvs_typ inputs) scope &&
                  List.for_all variable (snd (unwind_app rhs)) &&
                  List.for_all variable (snd (unwind_app live))) then raise Not_found;
          List.iter (fun (_,args) ->
              if List.for_all (matches_arm args) constructors then
-               let fixed = List.filter_map Fun.id (List.map2 (fun ty arg ->
+               let fixed = List.fold_right2 (fun ty arg acc ->
                    match ty,arg with
                    | TCons (n,[t]), Num (c,_) when n=integertype && typ_is_numeric t ->
-                     Some (Eq (NumLogic.num_of t,Cst (c,1),loc))
-                   | _ when constructor_value ty arg -> None
-                   | _ -> raise Not_found) inputs args) in
+                     Eq (NumLogic.num_of t,Cst (c,1),loc) :: acc
+                   | _ when constructor_value ty arg -> acc
+                   | _ -> raise Not_found) inputs args [] in
+               if fixed = [] then raise Not_found;
                match NumQuery.refuted_package_bound ~max_rows:!GuardBudget.search_max_rows
                        ~result ~admission:(fixed @ admission) ~post ~bands ~required ~successor loc with
                | None -> ()
                | Some (payload,bound) ->
-                 let msg = Format.asprintf "%s%a for recursive result %a"
-                     successor_bound_msg NumDefs.pr_atom bound NumDefs.pr_term payload in
+                 let msg = Format.asprintf "%s%a for recursive result %a at %a"
+                     successor_bound_msg NumDefs.pr_atom bound NumDefs.pr_term payload
+                     NumDefs.pr_formula fixed in
                  raise (Refuted_step (msg,expr_loc live))) (Lazy.force calls));
     None
   with Refuted_step (msg,loc) -> Some (Contradiction (Num_sort,msg,None,loc))

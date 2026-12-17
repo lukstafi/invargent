@@ -21,7 +21,8 @@
     check yields no proposal, the site returns without marking the switch.
     Once a proposal or refutation is ready (a rewritten problem, candidate
     answer, exported guard, narrowed cap, recovered bound, input sample,
-    constant assignment, completed premise, call key, guard observation,
+    constant assignment, completed premise, call key, rigid successor
+    counterexample, guard observation,
     [Empty_cycle], or [Key_refuted]), the site marks the switch via {!on},
     [Proposer.is_enabled], [Infer.problem_enabled], or returning [Some thunk]
     to [Proposer], even if the subsequent retry fails or its candidate is

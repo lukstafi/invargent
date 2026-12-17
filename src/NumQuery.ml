@@ -668,11 +668,12 @@ let refuted_package_bound ~max_rows ~result ~admission ~post ~bands ~required ~s
     | [a] -> (match int_complement a with Some b -> b | None -> raise Not_found)
     | _ -> raise Not_found in
   try
-    if var_sort result <> Int_sort ||
-       List.exists is_nonlinear_atom (admission @ post @ required @ successor)
-    then None else
     let live = List.map complement bands in
     let premise = live @ required @ admission @ post in
+    if bands = [] || var_sort result <> Int_sort ||
+       VarSet.mem result (fvs_formula admission) ||
+       List.exists is_nonlinear_atom (premise @ successor)
+    then None else
     List.find_map (fun bound ->
         match int_complement bound with
         | None -> None
@@ -689,7 +690,8 @@ let refuted_package_bound ~max_rows ~result ~admission ~post ~bands ~required ~s
             if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
             then Some (payload, subst_atom (fun _ _ t -> t) sb bound)
             else None) successor
-  with Not_found | Projection_limit _ | Nonlinear_elimination -> None
+  with Not_found | Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
+     | Failure msg when msg = "int_of_big_int" -> None
 
 let bounded_integer_points ~max_rows ~max_points value formulas loc =
   let charge = row_charge (Some max_rows) in
