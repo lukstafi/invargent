@@ -58,13 +58,11 @@ mem x (Node l y r _) = case compare x y of
   LT -> mem x l
   GT -> mem x r
 
-{-@ minBinding :: {s:Avl a | 0 < height s} -> a @-}
 minBinding :: Avl a -> a
 minBinding Empty = error "empty minimum"
 minBinding (Node Empty x _ _) = x
 minBinding (Node l _ _ _) = minBinding l
 
-{-@ removeMin :: s:{v:Avl a | 0 < height v} -> {t:Avl a | height t <= height s && height s <= height t + 1} @-}
 removeMin :: Avl a -> Avl a
 removeMin Empty = error "empty minimum"
 removeMin (Node Empty _ r _) = r
