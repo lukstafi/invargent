@@ -49,6 +49,102 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 `liquid/` contains two LiquidHaskell ports of each of the eleven examples. `liquid/check.py` checks both by deleting each refinement line in turn and reports the smaller count per example. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
 
+## Mutation study with the checker on
+
+Build the compiler and probe with `dune build`. From the repository root, use
+OCaml 5.5.1, Z3 5.4.1 and GNU `timeout`. Choose an empty scratch directory for
+the CSVs and set `scratch` to its absolute path. The run executes code from
+the trusted examples. Use revision `b49d8bb8` for the [primary
+run](results/mutation/results.csv) and `ae97bf4a` for the [annotation
+replay](results/mutation/annotated.csv). Rebuild at each revision.
+Both runs used the same compiler binary. The study revisions matter even
+for `--plan`. The live examples `equal1_wrong` and `equal_assert` have
+since lost their `Zero : Int` declarations, and the current parser
+rejects the old declarations. Neither fixture had an eligible edit.
+Use a checkout with the study revisions in its Git history.
+
+```sh
+python3 -B bench/mutation_study.py --plan > "$scratch/plan.csv"
+cmp "$scratch/plan.csv" bench/results/mutation/plan.csv
+python3 -B bench/mutation_study.py --run > "$scratch/results.csv"
+# At ae97bf4a, replay the compile failures in the committed primary run.
+python3 -B bench/mutation_study.py --retry-exports > "$scratch/annotated.csv"
+```
+
+The [plan](results/mutation/plan.csv) covers the 250 manifest programs in the
+paper's results table. Later additions to `programs.tsv` fall outside that
+cohort. An `original` row gives the flags, source hash, number of
+explicit tests and candidate counts for an acceptance in the paper's
+`results.csv`. Each row below it up to the next program replaces the
+half-open byte range `[start,end)` of that original by `replacement`.
+An `excluded` row records a program the paper's run did not accept.
+
+GuardProbe reads parsed definitions and constructor declarations. A guard
+edit adds one to the left side of a single numeric comparison in `if`,
+`eif` or `when`. A literal edit adds one to an integer in executable code,
+including a guard operand or a coefficient. At the largest OCaml integer
+it subtracts one. An edit to a constructor replaces one explicit premise
+by `0 = 0` or changes one integer in its result indices by the literal
+rule. The parser turns result indices into constraints. The edits leave
+tests, static assertion predicates, schemes and external declarations intact.
+
+For each program take the first two available edits in each of the three
+families, ranked by SHA-256 of the compact ASCII JSON array
+`["mutation-v1",program,edit,start,end,replacement]` with Python's default
+Unicode escaping. Break ties by the last four fields in order. The constructor
+family pools `premise` and `index`. Each edit stands alone. A refusal or
+timeout uses up its place in the sample. GuardProbe parses every selected
+edit before inference. A malformed edit invalidates the plan.
+
+A compiler error on a mutant before the checker summary gets its own
+`tool_error` row. It uses up the draw and supplies no verdict on the
+program. A tool error on an original or an error after the checker
+summary stops the study. The driver cancels queued jobs on a stop and
+waits for the active jobs to finish.
+
+`--run` regenerates the plan and checks it byte for byte. It checks all
+originals first and stops on a new acceptance outside the sample. Two
+workers run independent jobs, each in a fresh directory. The compiler gets
+the fixture flags, `-check_timeout 60000` and `-keep_assert_false` so a
+reachable assertion cannot silently fall through to a later arm.
+`-time` supplies evidence that the checker ran. With `-no_verif` the
+driver can count acceptance before it invokes `ocamlc` to compile and link
+the export. Running the executable evaluates the top-level bindings and
+the original tests. Each compiler run gets 180 s, with a 600 s outer
+bound. Compilation, linking and execution each get 30 s.
+
+Only a complete run with exit zero supplies results. Discard partial
+output before restarting. A blank stage was never reached. A runtime
+`ok` with zero explicit tests means that initialization completed.
+An uncaught `Assert_failure` counts even if a Boolean test simply returned
+false. The type checker checks the type of the test, not its truth.
+Review failures against the source, the original run and the contracts
+of the external implementations. Static assertions erased on export
+cannot fail directly in this experiment.
+
+### What ran
+
+The checker accepted 401 of the 614 mutants. Search refused 192, the
+checker refuted 6 and 15 timed out. No compiler error interrupted a
+mutant. One of the 237 published acceptances, `guard_kills_sibling_arm`,
+failed inference with `-keep_assert_false`. Removing that flag restored
+acceptance. In `SearchWiring.ml` the flag also delays sorting negative
+constraints by one iteration. We retained every planned edit.
+
+The primary run executed 318 mutants. Four accepted mutants of
+`local_guard_helper` and `opaque_guard` failed OCaml compilation, as did
+their originals. After seeing those errors we replayed all failed
+compilations with `-full_annot`. All four mutants and nine originals then
+compiled and ran. The replay leaves the primary verdicts intact.
+The remaining 79 accepted mutants had no explicit tests and lacked
+implementations of external functions at link time.
+
+Of the 322 executions, 72 ran explicit tests. No assertion failed.
+Three edits of `only_guarded_arm` reproduced the original's match failure
+on `Pick 0`. See the [guard](https://github.com/lukstafi/invargent/issues/837),
+[literal](https://github.com/lukstafi/invargent/issues/838) and
+[premise](https://github.com/lukstafi/invargent/issues/839) reproducers.
+
 ## Guard holes
 
 `python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.

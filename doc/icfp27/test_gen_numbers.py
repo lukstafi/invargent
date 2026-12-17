@@ -392,6 +392,77 @@ class GenNumbersCliTest(unittest.TestCase):
                 self.assertIn("rerun bench/evaluate.py", proc.stderr)
                 self.assertNotIn("Traceback", proc.stderr)
 
+    def test_mutation_counts(self):
+        root = ROOT / "bench/results/mutation"
+        _, _, plan = _read_csv_with_header(root / "plan.csv")
+        _, _, rows = _read_csv_with_header(root / "results.csv")
+        _, _, retry = _read_csv_with_header(root / "annotated.csv")
+        baseline = {"original", "excluded"}
+        programs = {r["program"] for r in plan if r["edit"] == "original"}
+        tested = {r["program"] for r in plan if r["tests"] and int(r["tests"])}
+        planned = [r for r in plan if r["edit"] not in baseline]
+        for original in (r for r in plan if r["edit"] == "original"):
+            selected = [r["edit"] for r in planned if r["program"] == original["program"]]
+            for field, kinds in (("guards", {"guard"}), ("literals", {"literal"}),
+                                 ("constructors", {"premise", "index"})):
+                self.assertEqual(sum(e in kinds for e in selected), min(2, int(original[field])),
+                                 (original["program"], field))
+        primary = [r for r in rows if r["edit"] not in baseline]
+        executed = [r for r in rows + retry if r["edit"] not in baseline and r["runtime"]]
+        macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+        counts = {
+            "Originals": len(programs),
+            "Programs": len({r["program"] for r in planned}),
+            "Sample": len(planned),
+            "Accepted": sum(r["verdict"] == "accepted" for r in primary),
+            "Timeouts": sum(r["verdict"] == "timeout" for r in primary),
+            "Errors": sum(r["verdict"] == "tool_error" for r in primary),
+            "FirstRun": sum(bool(r["runtime"]) for r in primary),
+            "Retried": sum(r["edit"] not in baseline and bool(r["runtime"]) for r in retry),
+            "Unlinked": sum(r["link"] == "failed" for r in primary),
+            "Run": len(executed),
+            "Tested": sum(r["program"] in tested for r in executed),
+            "Assertions": sum(r["runtime"] == "assertion" for r in executed),
+            "Other": sum(r["runtime"] == "other" for r in executed),
+        }
+        for name, count in counts.items():
+            self.assertEqual(int(macros["Mutation" + name]), count, name)
+        self.assertEqual(counts["Accepted"], counts["Run"] + counts["Unlinked"])
+        self.assertTrue(all(r["program"] not in tested for r in primary if r["link"] == "failed"))
+        self.assertEqual({r["program"] for r in executed if r["runtime"] == "other"},
+                         {"only_guarded_arm"})
+
+    def test_mutation_coverage(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            results = Path(tmp) / "results"
+            shutil.copytree(ROOT / "bench/results/mutation", results / "mutation",
+                            copy_function=shutil.copyfile)
+            for table in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt"):
+                shutil.copy(ROOT / "bench/results" / table, results)
+            args = ["--root", str(ROOT), "--results-dir", str(results), "--out", tmp]
+            for name in ("results.csv", "annotated.csv"):
+                path = results / "mutation" / name
+                header, cols, rows = _read_csv_with_header(path)
+                for bad, message in [(rows[:-1], "incomplete"), (rows + rows[-1:], "duplicate"),
+                                     (rows[:-1] + [dict(rows[-1], runtime="unknown")],
+                                      "inconsistent")]:
+                    with self.subTest(name=name, message=message):
+                        path.write_bytes(_serialize_csv(header, cols, bad))
+                        proc = _run_gen_numbers(args)
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn("mutation: " + message, proc.stderr)
+                # A failed assertion in either run must change the paper's count.
+                target = next(r for r in rows if r["edit"] == "literal" and r["runtime"] == "ok")
+                target["runtime"] = "assertion"
+                path.write_bytes(_serialize_csv(header, cols, rows))
+                proc = _run_gen_numbers(args)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                updated = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text())
+                old = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+                self.assertEqual(int(updated["MutationAssertions"]),
+                                 int(old["MutationAssertions"]) + 1)
+                shutil.copy(ROOT / "bench/results/mutation" / name, path)
+
     def test_reads_results_dir(self):
         # --results-dir replaces <root>/bench/results, which this root lacks;
         # the manifests still come from <root>/bench, and generated TeX matches
@@ -405,6 +476,7 @@ class GenNumbersCliTest(unittest.TestCase):
             results_dir.mkdir()
             for name in ("dsolve.tsv", "liquidhaskell.tsv"):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)
+            shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
                          "invariant_retries.csv", "pre_witness.csv"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
@@ -423,6 +495,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 )
             # A fresh evaluation contains neither the historical baseline
             # nor a replay of its own.
+            (results_dir / "mutation").rename(Path(tmp) / "archived-mutation")
             (results_dir / "pre_witness.csv").unlink()
             (results_dir / "invariant_retries.csv").unlink()
             proc = _run_gen_numbers(
@@ -431,6 +504,8 @@ class GenNumbersCliTest(unittest.TestCase):
             macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual(macros["InvariantPrograms"], r"\tbd{}")
             self.assertEqual(macros["PreWitnessUndecided"], "14")
+            saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+            self.assertEqual(macros["MutationSample"], saved["MutationSample"])
 
             empty_out = Path(tmp) / "out-empty-results-dir"
             empty_out.mkdir()

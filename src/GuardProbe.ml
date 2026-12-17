@@ -1,9 +1,14 @@
-(* One fresh compiler process per source for bench/guard_holes.py. Only
+(* One fresh compiler process per source. For bench/guard_holes.py only
    numeric if/eif and guarded clauses in parsed bodies and tests count.
    Boolean conditions, assertions, comments and embedded OCaml do not.
    The parser keeps the entire numeric condition on the synthetic unit
    argument. For when, recover the surrounding delimiters from lexer tokens
-   since the outer operands alone can omit parentheses. *)
+   since the outer operands alone can omit parentheses.
+
+   For bench/mutation_study.py take individual numeric comparisons and
+   written integers in definitions, plus explicit constructor premises and
+   integers in constructor results. Skip tests, static assertion predicates,
+   schemes, primitives, strings, comments and parser-generated terms. *)
 open Defs
 open Terms
 
@@ -16,12 +21,25 @@ let parse source =
   let items = Parser.program token (Lexing.from_string source) in
   items, !tokens
 
-let sites items tokens =
+let sites ~mutations items tokens =
   let open Lexing in
   let forward = List.rev tokens in
   let found = ref [] in
+  let record kind a b =
+    found := (a.pos_cnum, b.pos_cnum, kind) :: !found in
   let add kind a b =
-    found := (a.pos_cnum, b.pos_cnum, Holes.guard_kind_str kind) :: !found in
+    if not mutations then record (Holes.guard_kind_str kind) a b in
+  let within loc (_, a, b) =
+    loc.beg_pos.pos_cnum <= a.pos_cnum && b.pos_cnum <= loc.end_pos.pos_cnum in
+  let constructor loc atom =
+    let span = atom_loc atom in
+    (* extract_datatyp gives each implicit equality the range of the
+       entire result type. Only explicit premises can be dropped whole. *)
+    if span.end_pos = loc.end_pos then
+      List.iter (function
+        | (Parser.INT _, a, b) as t when within span t -> record "index" a b
+        | _ -> ()) forward
+    else record "premise" span.beg_pos span.end_pos in
   let rec adjacent delimiter edge = function
     | next :: t :: _ when delimiter t -> edge next
     | _ :: tail -> adjacent delimiter edge tail
@@ -43,6 +61,7 @@ let sites items tokens =
       List.iter (fun (_, gs, body) ->
           (match gs with
            | [] -> ()
+           | _ when mutations -> operands gs
            | (lhs, _) :: _ ->
              let rhs = snd (List.hd (List.rev gs)) in
              let before = (expr_loc lhs).beg_pos.pos_cnum in
@@ -58,26 +77,53 @@ let sites items tokens =
           visit body) clauses
     | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
     | Letrec (_, _, _, a, b, _) -> visit a; visit b
-    | AssertEqty (a, b, c, _) | AssertLeq (a, b, c, _) -> visit a; visit b; visit c
+    | AssertEqty (a, b, c, _) | AssertLeq (a, b, c, _) ->
+      if not mutations then (visit a; visit b);
+      visit c
     | Cons (_, args, _) -> List.iter visit args
-    | RuntimeFailure (a, _) | NumCoef (_, a, _) -> visit a
-    | Var _ | Num _ | String _ | AssertFalse _ -> ()
+    | Num (_, loc) ->
+      if mutations then record "literal" loc.beg_pos loc.end_pos
+    | NumCoef (_, a, loc) ->
+      (* Subtraction also desugars to NumCoef, but starts with MINUS. *)
+      if mutations then (
+        match List.find (fun ((t, _, _) as token) ->
+            t <> Parser.LPAREN && within loc token) forward with
+        | Parser.INT _, p, q -> record "literal" p q
+        | Parser.MINUS, _, _ -> ()
+        | _ -> failwith "missing coefficient");
+      visit a
+    | RuntimeFailure (a, _) -> visit a
+    | Var _ | String _ | AssertFalse _ -> ()
     | Hole _ -> failwith "fixture already contains a hole"
-  and operands gs = List.iter (fun (a, b) -> visit a; visit b) gs in
+  and operands gs = List.iter (fun (a, b) ->
+      if mutations then (
+        let _, p, q = List.find (fun (t, p, q) ->
+            t = Parser.LESSEQUAL &&
+            (expr_loc a).end_pos.pos_cnum <= p.pos_cnum &&
+            q.pos_cnum <= (expr_loc b).beg_pos.pos_cnum) forward in
+        record "guard" p q);
+      visit a; visit b) gs in
+  let test_count = ref 0 in
   List.iter (function
       | LetVal (_, _, e, _, _) -> visit e
-      | LetRecVal (_, _, e, _, tests, _) -> visit e; List.iter visit tests
+      | LetRecVal (_, _, e, _, tests, _) ->
+        visit e;
+        test_count := !test_count + List.length tests;
+        if not mutations then List.iter visit tests
+      | ValConstr (_, CNam _, _, phi, _, _, _, loc) when mutations ->
+        List.iter (constructor loc) phi
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _
       | ValConstr _ | PrimVal _ -> ()) items;
-  List.sort_uniq compare !found
+  let ranges = List.sort_uniq compare !found
   |> List.map (fun (a, b, kind) -> Printf.sprintf "[%d,%d,\"%s\"]" a b kind)
-  |> Holes.json_list
+  |> Holes.json_list in
+  if mutations then Printf.sprintf "[%d,%s]" !test_count ranges else ranges
 
 let () =
   let options, _ = InvarGenT.cli_options () in
   let args = ref [] in
   Arg.parse (List.map fst options) (fun s -> args := s :: !args)
-    "GuardProbe (baseline|report|check) NAME [fixture flags]";
+    "GuardProbe (baseline|report|check|mutations) NAME [fixture flags]";
   let name, mode = match !args with
     | [name; mode] -> name, mode
     | _ -> invalid_arg "expected mode and fixture name" in
@@ -86,6 +132,7 @@ let () =
   try
     let items, tokens = parse source in
     match mode with
+    | "mutations" -> print_endline (sites ~mutations:true items tokens)
     | "report" -> InvarGenT.report_holes ~json:true ~source name items
     | "baseline" | "check" ->
       (* Like process_file, apply the CLI's file-local annotation option
@@ -95,7 +142,7 @@ let () =
         Infer.annotating_letin := true);
       let _, annot = InvarGenT.infer ~check:true (Infer.normalize_program items) in
       Checker.check_program annot;
-      print_endline (if mode = "baseline" then sites items tokens else "\"accepted\"")
+      print_endline (if mode = "baseline" then sites ~mutations:false items tokens else "\"accepted\"")
     | _ -> invalid_arg mode
   with
   | InvarGenT.Incomplete_program _ | InvarGenT.Incomplete_program_failed _ -> ()

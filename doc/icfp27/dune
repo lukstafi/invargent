@@ -22,6 +22,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  (glob_files %{project_root}/bench/results/mutation/*.csv)
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
   %{project_root}/bench/liquidhaskell.tsv
@@ -56,6 +57,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  (glob_files %{project_root}/bench/results/mutation/*.csv)
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
   %{project_root}/bench/liquidhaskell.tsv
@@ -82,6 +84,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  (glob_files %{project_root}/bench/results/mutation/*.csv)
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
   %{project_root}/bench/liquidhaskell.tsv)

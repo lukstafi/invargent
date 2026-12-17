@@ -1,0 +1,1166 @@
+# date: 2026-12-17T21:44:47
+# invargent: b49d8bb8e5dd22fb311ef999abf3d9562837d282
+# compiler_sha256: 99426f30c8c340826348454a1fe8adf549bde40ff2d43779be230b2a6c08f3c9
+# ocaml: 5.5.1
+# z3: Z3 version 5.4.1 - 64 bit - build hashcode 145c0c51570a357cc558ce898ce77573ba9d4fbf
+# box: minix-amd-linux
+# machine: Linux-7.0.0-48-generic-x86_64-with-glibc2.43, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, 32 cores
+# plan_sha256: c5744356d1fe5d6e57dfdb8b9af9f717e7496760dcaa508cb546cba7aaae6f04
+# limits: inference 180 s, checker 60000 ms, compile/link/run 30 s each
+program,edit,start,end,verdict,compile,link,runtime,detail
+affine_cyclic_values,original,,,accepted,ok,ok,ok,
+affine_quarters,original,,,accepted,ok,ok,ok,
+affine_tag,original,,,accepted,ok,ok,ok,
+avl_delmin_simpler,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function empty is not available"
+avl_tree,original,,,accepted,ok,ok,ok,
+avl_tree_merge3_annotated,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function min_binding is not available"
+binary_plus,original,,,accepted,ok,ok,ok,
+binary_plus_harder,original,,,accepted,ok,ok,ok,
+binary_plus_harder_annotated,original,,,accepted,ok,ok,ok,
+binary_upper_bound,original,,,accepted,ok,ok,ok,
+binomial_heap,original,,,accepted,ok,ok,ok,
+binomial_heap_merge,original,,,accepted,ok,ok,ok,
+binomial_heap_nonrec,original,,,accepted,ok,ok,ok,
+broader_guard,original,,,accepted,ok,ok,ok,
+callback_input,original,,,accepted,failed,,,"File ""case.ml"", line 25, characters 50-51:
+25 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+caller_cyclic_value,original,,,accepted,ok,ok,ok,
+capped_climb,original,,,accepted,ok,ok,ok,
+capped_pair,original,,,accepted,ok,ok,ok,
+choice_arms,original,,,accepted,ok,ok,ok,
+coherent_negative_guards,original,,,accepted,ok,ok,ok,
+compact_array,original,,,accepted,ok,ok,ok,
+compare_term_indices,original,,,accepted,ok,ok,ok,
+concat_strings,original,,,accepted,ok,ok,ok,
+constructor_value_bounds,original,,,accepted,ok,ok,ok,
+constructor_value_view,original,,,accepted,ok,ok,ok,
+crossing_caps,original,,,accepted,ok,ok,ok,
+crossing_caps_annotated,original,,,accepted,ok,ok,ok,
+diverging_result,excluded,,,value_restriction,,,,"The definition of diverge is not a value, so its type cannot be generalized over a"
+double_rate_supplier,original,,,accepted,ok,ok,ok,
+equal1_wrong,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function forall2 is not available"
+equal_assert,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function forall2 is not available"
+equal_test,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function forall2 is not available"
+equal_triple,original,,,accepted,ok,ok,ok,
+equational_reas,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function compare is not available"
+erased_interval,excluded,,,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+eval,original,,,accepted,ok,ok,ok,
+eval_alt_syntax,original,,,accepted,ok,ok,ok,
+ex_config_pc,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function config_mem_board is not available"
+exported_max_precondition,original,,,accepted,ok,ok,ok,
+exported_min_precondition,original,,,accepted,ok,ok,ok,
+extremum_split_live,original,,,accepted,ok,ok,ok,
+filter,original,,,accepted,ok,ok,ok,
+filter_map,original,,,accepted,ok,ok,ok,
+fixed_orbit,original,,,accepted,ok,ok,ok,
+flatten_pairs,original,,,accepted,ok,ok,ok,
+flatten_quadrs,original,,,accepted,ok,ok,ok,
+flatten_septs,original,,,accepted,ok,ok,ok,
+folded_cyclic_value,original,,,accepted,ok,ok,ok,
+folded_quadratic_cycle,original,,,accepted,ok,ok,ok,
+four_state_interval,original,,,accepted,ok,ok,ok,
+fractional_guard_result,original,,,accepted,ok,ok,ok,
+function_alias,original,,,accepted,failed,,,"File ""case.ml"", line 28, characters 50-51:
+28 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+guard_contract,original,,,accepted,ok,ok,ok,
+guard_kills_sibling_arm,original,,,search_failure,,,,No answer in num: assert false is reachable
+guard_overflow,original,,,accepted,ok,ok,ok,
+guarded_client_key,original,,,accepted,ok,ok,ok,
+guarded_interval_bands,original,,,accepted,ok,ok,ok,
+guarded_payload,original,,,accepted,failed,,,"File ""case.ml"", line 28, characters 50-51:
+28 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+impossible_maximum,original,,,accepted,ok,ok,ok,
+inferred_folded_cycle,original,,,accepted,ok,ok,ok,
+interior_interval,original,,,accepted,ok,ok,ok,
+interior_result_key,original,,,accepted,ok,ok,ok,
+issue2,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function plusF is not available"
+joint_affine_abduction,original,,,accepted,ok,ok,ok,
+joint_native_guard,original,,,accepted,ok,ok,ok,
+kept_discarded_retry,original,,,accepted,ok,ok,ok,
+lattice_guard,original,,,accepted,ok,ok,ok,
+limit_result_keys,original,,,accepted,ok,ok,ok,
+liquid_bcopy,original,,,accepted,ok,ok,ok,
+liquid_bcopy_simpler,original,,,accepted,ok,ok,ok,
+liquid_bsearch,original,,,accepted,ok,ok,ok,
+liquid_bsearch2,original,,,accepted,ok,ok,ok,
+liquid_bsearch2_harder1,original,,,accepted,ok,ok,ok,
+liquid_bsearch2_harder2,original,,,accepted,ok,ok,ok,
+liquid_bsearch2_harder3,original,,,accepted,ok,ok,ok,
+liquid_bsearch2_harder4,original,,,accepted,ok,ok,ok,
+liquid_bsearch2_harder4_annotated,original,,,accepted,ok,ok,ok,
+liquid_bsearch2_harder4_annotated_inplace,original,,,accepted,ok,ok,ok,
+liquid_bsearch2_simpler,original,,,accepted,ok,ok,ok,
+liquid_bsearch2_simpler2,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function look is not available"
+liquid_bsearch_harder,original,,,accepted,ok,ok,ok,
+liquid_bsearch_simpler,original,,,accepted,ok,ok,ok,
+liquid_dotprod,original,,,accepted,ok,ok,ok,
+liquid_dotprod_simpler,original,,,accepted,ok,ok,ok,
+liquid_fft,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft_ffor,original,,,accepted,ok,ok,ok,
+liquid_fft_full,original,,,accepted,ok,ok,ok,
+liquid_fft_full_asserted,original,,,accepted,ok,ok,ok,
+liquid_fft_simpler,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft_tests,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fft is not available"
+liquid_gauss,original,,,accepted,ok,ok,ok,
+liquid_gauss2,original,,,accepted,ok,ok,ok,
+liquid_gauss_asserted,original,,,accepted,ok,ok,ok,
+liquid_gauss_harder,excluded,,,search_failure,,,,Note: Callee guard originates here.
+liquid_gauss_harder_annotated,original,,,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated_inplace,original,,,accepted,ok,ok,ok,
+liquid_gauss_harder_asserted,original,,,accepted,ok,ok,ok,
+liquid_gauss_rowElim,original,,,accepted,ok,ok,ok,
+liquid_gauss_rowMax_2,original,,,accepted,ok,ok,ok,
+liquid_gauss_rowMax_annotated,original,,,accepted,ok,ok,ok,
+liquid_gauss_rowSwap,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler_asserted,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_heapsort,original,,,accepted,ok,ok,ok,
+liquid_heapsort_heapify,original,,,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler,original,,,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler2,original,,,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler3,original,,,accepted,ok,ok,ok,
+liquid_heapsort_heapsort,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function heapify is not available"
+liquid_heapsort_heapsort_simpler,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function heapify is not available"
+liquid_isort,original,,,accepted,ok,ok,ok,
+liquid_isort_full,original,,,accepted,ok,ok,ok,
+liquid_isort_harder,original,,,accepted,ok,ok,ok,
+liquid_isort_simpler,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler1,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler2,original,,,accepted,ok,ok,ok,
+liquid_isort_simpler3,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_matmult,original,,,accepted,ok,ok,ok,
+liquid_queen,original,,,accepted,ok,ok,ok,
+liquid_queen_simpler,original,,,accepted,ok,ok,ok,
+liquid_quicksort,excluded,,,parse_error,,,,Syntax error
+liquid_simplex,original,,,accepted,ok,ok,ok,
+liquid_simplex_harder,original,,,accepted,ok,ok,ok,
+liquid_simplex_step_2,original,,,accepted,ok,ok,ok,
+liquid_simplex_step_2a,original,,,accepted,ok,ok,ok,
+liquid_simplex_step_3,original,,,accepted,ok,ok,ok,
+liquid_simplex_step_3_annotated,original,,,accepted,ok,ok,ok,
+liquid_simplex_step_3a,original,,,accepted,ok,ok,ok,
+liquid_simplex_step_4_annotated,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4_annotated_inplace,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4a,original,,,accepted,ok,ok,ok,
+liquid_simplex_step_5a,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6_2,original,,,accepted,ok,ok,ok,
+liquid_simplex_step_6_3,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function row_op_aux2 is not available"
+liquid_simplex_step_6a,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_1,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_2,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_3,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function row_op_aux2 is not available"
+liquid_simplex_step_7a,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function is_neg is not available"
+liquid_tower,original,,,accepted,ok,ok,ok,
+liquid_tower_asserted,original,,,accepted,ok,ok,ok,
+liquid_tower_harder,original,,,accepted,ok,ok,ok,
+liquid_tower_showposts,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function showpiece is not available"
+liquid_tower_simpler,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function showposts is not available"
+liquid_vecswap,original,,,accepted,ok,ok,ok,
+liquid_vecswap_simpler,original,,,accepted,ok,ok,ok,
+list_head,original,,,accepted,ok,ok,ok,
+local_guard_helper,original,,,accepted,failed,,,"File ""case.ml"", line 30, characters 50-51:
+30 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+local_guard_pair,original,,,accepted,ok,ok,ok,
+local_packed_guards,original,,,accepted,ok,ok,ok,
+marked_calls,original,,,accepted,failed,,,"File ""case.ml"", line 25, characters 50-51:
+25 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+matrix_flatten,original,,,accepted,ok,ok,ok,
+max_capped_climb,original,,,accepted,ok,ok,ok,
+moving_cap_interval,original,,,accepted,ok,ok,ok,
+moving_floor,original,,,accepted,ok,ok,ok,
+moving_floor_calls,original,,,accepted,ok,ok,ok,
+moving_floor_rising_test,original,,,accepted,ok,ok,ok,
+moving_interval_guard,original,,,accepted,ok,ok,ok,
+moving_native_menu,original,,,accepted,ok,ok,ok,
+mutual_recursion_eval,original,,,accepted,ok,ok,ok,
+mutual_recursion_eval_docs,original,,,accepted,ok,ok,ok,
+mutual_simple_recursion_eval,original,,,accepted,ok,ok,ok,
+non_outsidein_rx,original,,,accepted,ok,ok,ok,
+non_pointwise_avl,original,,,accepted,ok,ok,ok,
+non_pointwise_avl_delmin,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function rotl is not available"
+non_pointwise_avl_delmin2,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function rotl is not available"
+non_pointwise_avl_delmin_modified,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function rotl is not available"
+non_pointwise_avl_small,original,,,accepted,ok,ok,ok,
+non_pointwise_avl_small_rec,original,,,accepted,ok,ok,ok,
+non_pointwise_fd_comp,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fd_fun is not available"
+non_pointwise_fd_comp2,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fd_fun is not available"
+non_pointwise_fd_comp_harder,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fd_fun is not available"
+non_pointwise_fd_comp_harder_annotated,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fd_fun is not available"
+non_pointwise_leq,original,,,accepted,ok,ok,ok,
+non_pointwise_run_state,original,,,accepted,ok,ok,ok,
+non_pointwise_run_state2,original,,,accepted,ok,ok,ok,
+non_pointwise_split,original,,,accepted,ok,ok,ok,
+non_pointwise_vary,excluded,,,search_failure,,,,No answer in type: term abduction failed
+non_pointwise_zip1,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function zip_with is not available"
+non_pointwise_zip1_modified,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function zip_with is not available"
+non_pointwise_zip1_simpler,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function zip_apply is not available"
+non_pointwise_zip1_simpler2,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function apply is not available"
+oblique_guard,original,,,accepted,ok,ok,ok,
+observed_coordinate,original,,,accepted,ok,ok,ok,
+observed_tag,original,,,accepted,failed,,,"File ""case.ml"", line 22, characters 49-52:
+22 |         let x = (match tag with M -> Mark | C -> Box) in
+                                                      ^^^
+Error: This variant expression is expected to have type marker
+       There is no constructor Box within type marker"
+only_guarded_arm,original,,,accepted,ok,ok,other,"Fatal error: exception Match_failure(""case.ml"", 6, 4)"
+opaque_guard,original,,,accepted,failed,,,"File ""case.ml"", line 30, characters 50-51:
+30 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+opposite_result_bands,original,,,accepted,ok,ok,ok,
+ordered_calls,original,,,accepted,failed,,,"File ""case.ml"", line 25, characters 50-51:
+25 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+packed_closure,original,,,accepted,ok,ok,ok,
+packed_payload,original,,,accepted,ok,ok,ok,
+pattern_written_precondition,original,,,accepted,ok,ok,ok,
+pointwise_avl_ins,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function rotl is not available"
+pointwise_avl_rotl,original,,,accepted,ok,ok,ok,
+pointwise_extract,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function map is not available"
+pointwise_extract0,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function map is not available"
+pointwise_extract1,original,,,accepted,ok,ok,ok,
+pointwise_extract2,original,,,accepted,ok,ok,ok,
+pointwise_head,excluded,,,search_failure,,,,No answer in type: assert false is reachable
+pointwise_rbtree_rotate,original,,,accepted,ok,ok,ok,
+pointwise_refine,original,,,accepted,ok,ok,ok,
+pointwise_run_state,original,,,accepted,ok,ok,ok,
+pointwise_zip2,original,,,accepted,ok,ok,ok,
+pointwise_zip2_harder,excluded,,,value_restriction,,,,"The right-hand side of let rec z2 is not a value: a function, a constructor applied to values, or another variable"
+pointwise_zip2_simpler1,original,,,accepted,ok,ok,ok,
+pointwise_zip2_simpler2,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function zipZ is not available"
+pointwise_zip2_simpler3,original,,,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function zipS is not available"
+pointwise_zip2_simpler4,original,,,accepted,ok,ok,ok,
+private_result_key,original,,,accepted,ok,ok,ok,
+public_interval_bound,original,,,accepted,ok,ok,ok,
+punctured_two_keys,original,,,accepted,ok,ok,ok,
+redundant_supplier,original,,,accepted,ok,ok,ok,
+reflected_floor,original,,,accepted,ok,ok,ok,
+reflected_result_key,excluded,,,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+result_dependent_key,excluded,,,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+scaled_coordinate,original,,,accepted,ok,ok,ok,
+scaled_result_key,original,,,accepted,ok,ok,ok,
+separate_precondition,original,,,accepted,ok,ok,ok,
+separated_result_keys,excluded,,,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+separating_pair,original,,,accepted,ok,ok,ok,
+shared_result_allowance,original,,,accepted,ok,ok,ok,
+shared_result_allowance_2,original,,,accepted,ok,ok,ok,
+shifted_capped_climb,original,,,accepted,ok,ok,ok,
+signed_tag,original,,,accepted,ok,ok,ok,
+simple_eval,original,,,accepted,ok,ok,ok,
+simple_when,original,,,accepted,ok,ok,ok,
+skew_floor,original,,,accepted,ok,ok,ok,
+spectral_cyclic_value,original,,,accepted,ok,ok,ok,
+split_shifted_climb,original,,,accepted,ok,ok,ok,
+staged_result_keys,excluded,,,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+state_coordinate,original,,,accepted,ok,ok,ok,
+state_dependent_interval,original,,,accepted,ok,ok,ok,
+switched_result_band,original,,,accepted,ok,ok,ok,
+symbolic_floor_hint,original,,,accepted,ok,ok,ok,
+tagged_floor,original,,,accepted,ok,ok,ok,
+tied_result_keys,original,,,accepted,ok,ok,ok,
+tighter_supplier,original,,,accepted,ok,ok,ok,
+toplevel_pattern_hidden,original,,,accepted,ok,ok,ok,
+translated_coordinate,original,,,accepted,ok,ok,ok,
+two_input_interval,original,,,accepted,ok,ok,ok,
+unconstrained_result,excluded,,,value_restriction,,,,"The right-hand side of let rec y is not a value: a function, a constructor applied to values, or another variable"
+unit_floor_shift,original,,,accepted,ok,ok,ok,
+unreachable_payload,original,,,accepted,ok,ok,ok,
+unused_result_key,excluded,,,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+variable_width_interval,original,,,accepted,ok,ok,ok,
+weighted_prefix_cycle,original,,,accepted,ok,ok,ok,
+word_guard_cycle,original,,,accepted,ok,ok,ok,
+written_callback,original,,,accepted,failed,,,"File ""case.ml"", line 25, characters 50-51:
+25 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+written_precondition,original,,,accepted,ok,ok,ok,
+written_precondition_linear,original,,,accepted,ok,ok,ok,
+affine_cyclic_values,premise,276,281,accepted,ok,ok,ok,
+affine_cyclic_values,premise,677,682,accepted,ok,ok,ok,
+affine_quarters,literal,281,282,refuted,,,,Checker: [refuted] 2 obligations fail:
+affine_quarters,literal,272,273,refuted,,,,Checker: [refuted] 2 obligations fail:
+affine_quarters,index,40,41,refuted,,,,Checker: [refuted] 2 obligations fail:
+affine_quarters,index,61,62,accepted,ok,ok,ok,
+affine_tag,literal,285,287,search_failure,,,,No answer in num: numerical abduction failed
+affine_tag,literal,345,346,search_failure,,,,No answer in num: numerical abduction failed
+avl_tree,guard,3234,3236,accepted,ok,ok,ok,
+avl_tree,guard,2859,2861,accepted,ok,ok,ok,
+avl_tree,literal,789,790,search_failure,,,,No answer in num: numerical abduction failed
+avl_tree,literal,1706,1707,search_failure,,,,No answer in num: numerical abduction failed
+avl_tree,premise,265,270,timeout,,,,
+avl_tree,premise,275,282,search_failure,,,,Note: Callee guard originates here.
+avl_tree_merge3_annotated,guard,1860,1862,search_failure,,,,Contradiction in num: Unreachable match arm
+avl_tree_merge3_annotated,guard,1803,1805,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function min_binding is not available"
+avl_tree_merge3_annotated,literal,1910,1911,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function min_binding is not available"
+avl_tree_merge3_annotated,literal,1810,1811,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function min_binding is not available"
+avl_tree_merge3_annotated,premise,297,307,timeout,,,,
+avl_tree_merge3_annotated,premise,344,351,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function min_binding is not available"
+binary_plus,premise,92,97,accepted,ok,ok,ok,
+binary_plus,index,181,182,accepted,ok,ok,ok,
+binary_plus_harder,index,120,121,timeout,,,,
+binary_plus_harder,index,232,233,timeout,,,,
+binary_plus_harder_annotated,premise,254,259,timeout,,,,
+binary_plus_harder_annotated,index,229,230,timeout,,,,
+binary_upper_bound,index,159,160,accepted,ok,ok,ok,
+binary_upper_bound,index,45,46,accepted,ok,ok,ok,
+binomial_heap,guard,1763,1765,accepted,ok,ok,ok,
+binomial_heap,guard,1801,1803,search_failure,,,,Contradiction in num: Unreachable match arm
+binomial_heap,literal,1862,1863,accepted,ok,ok,ok,
+binomial_heap,literal,1545,1546,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap,premise,1037,1042,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap,premise,1185,1190,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap_merge,guard,2448,2450,accepted,ok,ok,ok,
+binomial_heap_merge,guard,2638,2640,accepted,ok,ok,ok,
+binomial_heap_merge,literal,2073,2074,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap_merge,literal,2637,2638,accepted,ok,ok,ok,
+binomial_heap_merge,premise,1268,1273,accepted,ok,ok,ok,
+binomial_heap_merge,index,1231,1232,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap_nonrec,literal,458,459,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap_nonrec,literal,498,499,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap_nonrec,premise,164,169,accepted,ok,ok,ok,
+binomial_heap_nonrec,index,217,218,search_failure,,,,No answer in num: numerical abduction failed
+broader_guard,literal,407,408,accepted,ok,ok,ok,
+broader_guard,literal,392,393,accepted,ok,ok,ok,
+broader_guard,premise,66,71,search_failure,,,,Note: Callee guard originates here.
+broader_guard,premise,56,61,search_failure,,,,Note: Callee guard originates here.
+caller_cyclic_value,premise,395,402,accepted,ok,ok,ok,
+caller_cyclic_value,premise,58,65,accepted,ok,ok,ok,
+capped_climb,premise,113,118,search_failure,,,,Note: Callee guard originates here.
+capped_climb,premise,135,143,search_failure,,,,No answer in type: Answers do not converge
+capped_pair,literal,346,347,accepted,ok,ok,ok,
+capped_pair,literal,344,345,accepted,ok,ok,ok,
+capped_pair,premise,95,105,search_failure,,,,Note: Callee guard originates here.
+choice_arms,premise,117,124,accepted,ok,ok,ok,
+choice_arms,premise,178,185,accepted,ok,ok,ok,
+coherent_negative_guards,index,100,101,accepted,ok,ok,ok,
+coherent_negative_guards,index,77,78,accepted,ok,ok,ok,
+concat_strings,index,57,58,accepted,ok,ok,ok,
+concat_strings,index,123,124,accepted,ok,ok,ok,
+constructor_value_bounds,literal,774,775,accepted,ok,ok,ok,
+constructor_value_bounds,index,823,824,accepted,ok,ok,ok,
+constructor_value_bounds,premise,544,549,accepted,ok,ok,ok,
+constructor_value_view,premise,86,93,search_failure,,,,"Write the atoms in the precondition, or add _ to let inference add them."
+constructor_value_view,index,57,58,search_failure,,,,No answer in type: Answers do not converge
+crossing_caps,literal,637,639,search_failure,,,,No answer in num: numerical abduction failed
+crossing_caps,premise,166,185,search_failure,,,,Note: Callee guard originates here.
+crossing_caps,premise,141,148,accepted,ok,ok,ok,
+crossing_caps_annotated,literal,849,851,accepted,ok,ok,ok,
+crossing_caps_annotated,premise,131,136,timeout,,,,
+crossing_caps_annotated,premise,141,148,accepted,ok,ok,ok,
+double_rate_supplier,literal,637,639,accepted,ok,ok,ok,
+double_rate_supplier,premise,166,185,accepted,ok,ok,ok,
+double_rate_supplier,premise,153,161,search_failure,,,,No answer in type: Answers do not converge
+equal_triple,literal,207,208,search_failure,,,,No answer in num: numerical abduction failed
+equal_triple,literal,220,221,search_failure,,,,No answer in num: numerical abduction failed
+equational_reas,premise,431,434,search_failure,,,,No answer in type: term abduction failed
+exported_max_precondition,literal,250,251,search_failure,,,,Note: Callee guard originates here.
+exported_min_precondition,literal,148,149,search_failure,,,,Note: Callee guard originates here.
+extremum_split_live,premise,51,65,search_failure,,,,Note: Callee guard originates here.
+extremum_split_live,premise,70,81,search_failure,,,,Note: Callee guard originates here.
+filter,index,57,58,accepted,ok,ok,ok,
+filter,index,123,124,accepted,ok,ok,ok,
+filter_map,index,57,58,accepted,ok,ok,ok,
+filter_map,index,123,124,accepted,ok,ok,ok,
+fixed_orbit,premise,102,115,accepted,ok,ok,ok,
+flatten_pairs,premise,86,91,accepted,ok,ok,ok,
+flatten_pairs,index,57,58,search_failure,,,,No answer in num: numerical abduction failed
+flatten_quadrs,premise,86,91,accepted,ok,ok,ok,
+flatten_quadrs,index,57,58,search_failure,,,,No answer in num: numerical abduction failed
+flatten_septs,premise,86,91,accepted,ok,ok,ok,
+flatten_septs,index,57,58,search_failure,,,,No answer in num: numerical abduction failed
+folded_cyclic_value,premise,60,68,accepted,ok,ok,ok,
+folded_quadratic_cycle,premise,50,55,accepted,ok,ok,ok,
+four_state_interval,guard,702,704,search_failure,,,,No answer in num: assert false is reachable
+four_state_interval,guard,659,661,search_failure,,,,No answer in num: assert false is reachable
+four_state_interval,literal,657,658,accepted,ok,ok,ok,
+four_state_interval,literal,342,344,search_failure,,,,No answer in num: numerical abduction failed
+four_state_interval,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+four_state_interval,index,61,62,search_failure,,,,No answer in num: numerical abduction failed
+fractional_guard_result,guard,566,568,accepted,ok,ok,ok,
+fractional_guard_result,guard,576,578,accepted,ok,ok,ok,
+fractional_guard_result,literal,475,476,search_failure,,,,No answer in num: numerical abduction failed
+fractional_guard_result,literal,564,565,accepted,ok,ok,ok,
+guard_contract,literal,1113,1115,accepted,ok,ok,ok,
+guard_contract,premise,535,540,search_failure,,,,No answer in num: assert false is reachable
+guard_kills_sibling_arm,guard,63,65,accepted,ok,ok,ok,
+guard_kills_sibling_arm,literal,131,132,search_failure,,,,No answer in num: assert false is reachable
+guard_kills_sibling_arm,literal,61,62,accepted,ok,ok,ok,
+guard_overflow,guard,325,327,accepted,ok,ok,ok,
+guard_overflow,literal,323,324,accepted,ok,ok,ok,
+guard_overflow,premise,97,102,search_failure,,,,Note: Callee guard originates here.
+guard_overflow,premise,35,40,accepted,ok,ok,ok,
+guarded_client_key,literal,403,404,search_failure,,,,No answer in num: numerical abduction failed
+guarded_client_key,literal,390,391,search_failure,,,,No answer in num: numerical abduction failed
+guarded_interval_bands,guard,575,577,accepted,ok,ok,ok,
+guarded_interval_bands,guard,608,610,accepted,ok,ok,ok,
+guarded_interval_bands,literal,444,445,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+guarded_interval_bands,literal,647,648,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+guarded_interval_bands,index,61,62,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+guarded_interval_bands,index,40,41,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+impossible_maximum,premise,75,80,search_failure,,,,No answer in num: assert false is reachable
+impossible_maximum,premise,85,90,search_failure,,,,No answer in num: assert false is reachable
+inferred_folded_cycle,premise,57,64,accepted,ok,ok,ok,
+interior_interval,guard,610,612,search_failure,,,,No answer in num: assert false is reachable
+interior_interval,guard,578,580,search_failure,,,,No answer in num: assert false is reachable
+interior_interval,literal,435,436,search_failure,,,,"Write the atoms in the precondition, or add _ to let inference add them."
+interior_interval,literal,564,566,accepted,ok,ok,ok,
+interior_interval,index,61,62,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+interior_interval,index,40,41,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+interior_result_key,guard,473,475,accepted,ok,ok,ok,
+interior_result_key,guard,483,485,accepted,ok,ok,ok,
+interior_result_key,literal,390,391,search_failure,,,,No answer in num: numerical abduction failed
+interior_result_key,literal,514,515,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+issue2,premise,86,91,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function plusF is not available"
+issue2,index,240,241,refuted,,,,"Checker: [refuted] n%116 = -2 n%140 + 2 k%139 does not follow (type), in the arm at line 16, column 4 of the definition of eval"
+joint_affine_abduction,literal,599,600,search_failure,,,,No answer in num: numerical abduction failed
+joint_affine_abduction,literal,622,623,search_failure,,,,No answer in num: numerical abduction failed
+joint_affine_abduction,index,79,80,accepted,ok,ok,ok,
+joint_affine_abduction,premise,757,762,search_failure,,,,Note: Callee guard originates here.
+joint_native_guard,guard,649,651,accepted,ok,ok,ok,
+joint_native_guard,guard,639,641,accepted,ok,ok,ok,
+joint_native_guard,literal,678,679,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+joint_native_guard,literal,637,638,accepted,ok,ok,ok,
+kept_discarded_retry,literal,1190,1191,search_failure,,,,Note: Callee guard originates here.
+kept_discarded_retry,literal,1134,1135,search_failure,,,,Note: Callee guard originates here.
+kept_discarded_retry,premise,608,615,accepted,ok,ok,ok,
+kept_discarded_retry,premise,585,603,accepted,ok,ok,ok,
+lattice_guard,guard,815,817,accepted,ok,ok,ok,
+lattice_guard,guard,825,827,accepted,ok,ok,ok,
+lattice_guard,literal,854,855,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+lattice_guard,literal,813,814,accepted,ok,ok,ok,
+limit_result_keys,guard,635,637,search_failure,,,,No answer in num: numerical abduction failed
+liquid_bcopy,guard,691,693,accepted,ok,ok,ok,
+liquid_bcopy,guard,720,722,accepted,ok,ok,ok,
+liquid_bcopy,literal,913,914,accepted,ok,ok,ok,
+liquid_bcopy,literal,718,719,accepted,ok,ok,ok,
+liquid_bcopy_simpler,guard,691,693,accepted,ok,ok,ok,
+liquid_bcopy_simpler,guard,720,722,accepted,ok,ok,ok,
+liquid_bcopy_simpler,literal,718,719,accepted,ok,ok,ok,
+liquid_bcopy_simpler,literal,863,864,accepted,ok,ok,ok,
+liquid_bsearch,guard,1090,1092,accepted,ok,ok,ok,
+liquid_bsearch,literal,1415,1417,search_failure,,,,Note: Callee guard originates here.
+liquid_bsearch,literal,1392,1393,accepted,ok,ok,ok,
+liquid_bsearch2,guard,1017,1019,accepted,ok,ok,ok,
+liquid_bsearch2,literal,1262,1264,accepted,ok,ok,ok,
+liquid_bsearch2,literal,1163,1165,accepted,ok,ok,ok,
+liquid_bsearch2_harder1,guard,1017,1019,accepted,ok,ok,ok,
+liquid_bsearch2_harder1,literal,1252,1254,accepted,ok,ok,ok,
+liquid_bsearch2_harder1,literal,1262,1264,accepted,ok,ok,ok,
+liquid_bsearch2_harder2,guard,1045,1047,accepted,ok,ok,ok,
+liquid_bsearch2_harder2,literal,1240,1241,accepted,ok,ok,ok,
+liquid_bsearch2_harder2,literal,1316,1318,accepted,ok,ok,ok,
+liquid_bsearch2_harder3,guard,1058,1060,accepted,ok,ok,ok,
+liquid_bsearch2_harder3,literal,1305,1307,accepted,ok,ok,ok,
+liquid_bsearch2_harder3,literal,1338,1339,accepted,ok,ok,ok,
+liquid_bsearch2_harder4,guard,1020,1022,accepted,ok,ok,ok,
+liquid_bsearch2_harder4,literal,1300,1301,accepted,ok,ok,ok,
+liquid_bsearch2_harder4,literal,1323,1325,search_failure,,,,No answer in type: Answers do not converge
+liquid_bsearch2_harder4_annotated,guard,1555,1557,accepted,ok,ok,ok,
+liquid_bsearch2_harder4_annotated,literal,1750,1751,accepted,ok,ok,ok,
+liquid_bsearch2_harder4_annotated,literal,1814,1816,search_failure,,,,"Write the atoms in the precondition, or add _ to let inference add them."
+liquid_bsearch2_harder4_annotated_inplace,guard,1475,1477,accepted,ok,ok,ok,
+liquid_bsearch2_harder4_annotated_inplace,literal,1680,1681,accepted,ok,ok,ok,
+liquid_bsearch2_harder4_annotated_inplace,literal,1769,1770,accepted,ok,ok,ok,
+liquid_bsearch2_simpler,guard,1043,1045,accepted,ok,ok,ok,
+liquid_bsearch2_simpler,literal,1288,1290,accepted,ok,ok,ok,
+liquid_bsearch2_simpler,literal,1228,1229,search_failure,,,,No answer in type: Answers do not converge
+liquid_bsearch2_simpler2,literal,1016,1017,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function look is not available"
+liquid_bsearch2_simpler2,literal,1039,1041,search_failure,,,,Note: Callee guard originates here.
+liquid_bsearch_harder,guard,1108,1110,accepted,ok,ok,ok,
+liquid_bsearch_harder,literal,1253,1255,accepted,ok,ok,ok,
+liquid_bsearch_harder,literal,1403,1405,search_failure,,,,No answer in type: Answers do not converge
+liquid_bsearch_simpler,guard,1162,1164,accepted,ok,ok,ok,
+liquid_bsearch_simpler,guard,1434,1436,accepted,ok,ok,ok,
+liquid_bsearch_simpler,literal,1309,1311,accepted,ok,ok,ok,
+liquid_bsearch_simpler,literal,1462,1463,accepted,ok,ok,ok,
+liquid_dotprod,guard,692,694,search_failure,,,,No answer in type: Answers do not converge
+liquid_dotprod,literal,792,793,accepted,ok,ok,ok,
+liquid_dotprod,literal,828,829,accepted,ok,ok,ok,
+liquid_dotprod_simpler,guard,719,721,search_failure,,,,No answer in type: Answers do not converge
+liquid_dotprod_simpler,literal,817,818,accepted,ok,ok,ok,
+liquid_dotprod_simpler,literal,835,836,accepted,ok,ok,ok,
+liquid_fft,guard,4651,4653,search_failure,,,,No answer in type: Answers do not converge
+liquid_fft,guard,2513,2515,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft,literal,4525,4526,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft,literal,5073,5075,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft,premise,2092,2099,timeout,,,,
+liquid_fft,premise,2104,2111,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft_ffor,guard,152,154,accepted,ok,ok,ok,
+liquid_fft_ffor,literal,189,190,accepted,ok,ok,ok,
+liquid_fft_ffor,premise,66,71,accepted,ok,ok,ok,
+liquid_fft_ffor,premise,56,61,accepted,ok,ok,ok,
+liquid_fft_full,guard,4386,4388,accepted,ok,ok,ok,
+liquid_fft_full,guard,5211,5213,search_failure,,,,Note: Callee guard originates here.
+liquid_fft_full,literal,2276,2277,accepted,ok,ok,ok,
+liquid_fft_full,literal,6454,6455,search_failure,,,,Note: Callee guard originates here.
+liquid_fft_full,premise,2152,2159,accepted,ok,ok,ok,
+liquid_fft_full,premise,2140,2147,timeout,,,,
+liquid_fft_full_asserted,guard,2665,2667,accepted,ok,ok,ok,
+liquid_fft_full_asserted,guard,6053,6055,accepted,ok,ok,ok,
+liquid_fft_full_asserted,literal,6688,6689,search_failure,,,,Note: Callee guard originates here.
+liquid_fft_full_asserted,literal,6998,7000,accepted,ok,ok,ok,
+liquid_fft_full_asserted,premise,2152,2159,accepted,ok,ok,ok,
+liquid_fft_full_asserted,premise,2140,2147,timeout,,,,
+liquid_fft_simpler,guard,5329,5331,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft_simpler,guard,2591,2593,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft_simpler,literal,5179,5180,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft_simpler,literal,5596,5597,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft_simpler,premise,2092,2099,timeout,,,,
+liquid_fft_simpler,premise,2104,2111,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function ffor is not available"
+liquid_fft_tests,guard,3863,3865,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fft is not available"
+liquid_fft_tests,guard,2915,2917,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fft is not available"
+liquid_fft_tests,literal,3860,3862,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fft is not available"
+liquid_fft_tests,literal,3713,3714,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fft is not available"
+liquid_fft_tests,premise,2140,2147,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fft is not available"
+liquid_fft_tests,premise,2152,2159,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function fft is not available"
+liquid_gauss,guard,3359,3361,accepted,ok,ok,ok,
+liquid_gauss,guard,3549,3551,accepted,ok,ok,ok,
+liquid_gauss,literal,2517,2518,accepted,ok,ok,ok,
+liquid_gauss,literal,3178,3179,accepted,ok,ok,ok,
+liquid_gauss2,guard,2346,2348,accepted,ok,ok,ok,
+liquid_gauss2,guard,2059,2061,accepted,ok,ok,ok,
+liquid_gauss2,literal,3670,3671,accepted,ok,ok,ok,
+liquid_gauss2,literal,2057,2058,accepted,ok,ok,ok,
+liquid_gauss_asserted,guard,3190,3192,accepted,ok,ok,ok,
+liquid_gauss_asserted,guard,2346,2348,accepted,ok,ok,ok,
+liquid_gauss_asserted,literal,2723,2724,accepted,ok,ok,ok,
+liquid_gauss_asserted,literal,3653,3654,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated,guard,2744,2746,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated,guard,2457,2459,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated,literal,2611,2612,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated,literal,4321,4322,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated_inplace,guard,2543,2545,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated_inplace,guard,2830,2832,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated_inplace,literal,3280,3281,accepted,ok,ok,ok,
+liquid_gauss_harder_annotated_inplace,literal,4359,4360,accepted,ok,ok,ok,
+liquid_gauss_harder_asserted,guard,2346,2348,accepted,ok,ok,ok,
+liquid_gauss_harder_asserted,guard,2725,2727,accepted,ok,ok,ok,
+liquid_gauss_harder_asserted,literal,3725,3726,accepted,ok,ok,ok,
+liquid_gauss_harder_asserted,literal,2242,2243,accepted,ok,ok,ok,
+liquid_gauss_rowElim,guard,2030,2032,accepted,ok,ok,ok,
+liquid_gauss_rowElim,literal,2028,2029,accepted,ok,ok,ok,
+liquid_gauss_rowElim,literal,2155,2156,accepted,ok,ok,ok,
+liquid_gauss_rowMax_2,guard,2567,2569,accepted,ok,ok,ok,
+liquid_gauss_rowMax_2,literal,2565,2566,accepted,ok,ok,ok,
+liquid_gauss_rowMax_2,literal,2737,2738,accepted,ok,ok,ok,
+liquid_gauss_rowMax_annotated,guard,3002,3004,accepted,ok,ok,ok,
+liquid_gauss_rowMax_annotated,literal,3000,3001,accepted,ok,ok,ok,
+liquid_gauss_rowMax_annotated,literal,3116,3117,accepted,ok,ok,ok,
+liquid_gauss_simpler,guard,2901,2903,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler,guard,2722,2724,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler,literal,3023,3024,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler,literal,2982,2983,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler_asserted,guard,2777,2779,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler_asserted,guard,2956,2958,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler_asserted,literal,3144,3145,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_gauss_simpler_asserted,literal,2954,2955,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function getRow is not available"
+liquid_heapsort,guard,1556,1558,accepted,ok,ok,ok,
+liquid_heapsort,guard,1696,1698,accepted,ok,ok,ok,
+liquid_heapsort,literal,2457,2458,accepted,ok,ok,ok,
+liquid_heapsort,literal,2180,2181,accepted,ok,ok,ok,
+liquid_heapsort_heapify,guard,1265,1267,search_failure,,,,Note: Callee guard originates here.
+liquid_heapsort_heapify,guard,1406,1408,accepted,ok,ok,ok,
+liquid_heapsort_heapify,literal,1404,1405,accepted,ok,ok,ok,
+liquid_heapsort_heapify,literal,1226,1227,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler,guard,1572,1574,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler,guard,1432,1434,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler,literal,1430,1431,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler,literal,1225,1226,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler2,guard,1326,1328,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler2,guard,1467,1469,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler2,literal,1324,1325,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler2,literal,1465,1466,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler3,guard,1305,1307,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler3,guard,1446,1448,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler3,literal,1584,1585,accepted,ok,ok,ok,
+liquid_heapsort_heapify_simpler3,literal,1231,1232,accepted,ok,ok,ok,
+liquid_heapsort_heapsort,guard,1447,1449,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function heapify is not available"
+liquid_heapsort_heapsort,literal,1558,1559,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function heapify is not available"
+liquid_heapsort_heapsort,literal,1445,1446,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function heapify is not available"
+liquid_heapsort_heapsort_simpler,guard,1442,1444,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function heapify is not available"
+liquid_heapsort_heapsort_simpler,literal,1528,1529,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function heapify is not available"
+liquid_heapsort_heapsort_simpler,literal,1553,1554,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function heapify is not available"
+liquid_isort,guard,1080,1082,accepted,ok,ok,ok,
+liquid_isort,guard,1021,1023,accepted,ok,ok,ok,
+liquid_isort,literal,1254,1255,accepted,ok,ok,ok,
+liquid_isort,literal,1105,1106,accepted,ok,ok,ok,
+liquid_isort_full,guard,1028,1030,search_failure,,,,No answer in type: Answers do not converge
+liquid_isort_full,guard,1246,1248,accepted,ok,ok,ok,
+liquid_isort_full,literal,1085,1086,search_failure,,,,No answer in type: Answers do not converge
+liquid_isort_full,literal,1408,1409,accepted,ok,ok,ok,
+liquid_isort_harder,guard,1035,1037,accepted,ok,ok,ok,
+liquid_isort_harder,guard,1094,1096,accepted,ok,ok,ok,
+liquid_isort_harder,literal,1119,1120,accepted,ok,ok,ok,
+liquid_isort_harder,literal,1207,1208,accepted,ok,ok,ok,
+liquid_isort_simpler,guard,1076,1078,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler,guard,1017,1019,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler,literal,1211,1212,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler,literal,1173,1174,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler1,guard,1074,1076,search_failure,,,,Note: Callee guard originates here.
+liquid_isort_simpler1,guard,1015,1017,search_failure,,,,No answer in type: Answers do not converge
+liquid_isort_simpler1,literal,1220,1221,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler1,literal,1248,1249,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler2,guard,1108,1110,search_failure,,,,Note: Callee guard originates here.
+liquid_isort_simpler2,guard,1049,1051,search_failure,,,,No answer in type: Answers do not converge
+liquid_isort_simpler2,literal,1232,1233,accepted,ok,ok,ok,
+liquid_isort_simpler2,literal,1260,1261,accepted,ok,ok,ok,
+liquid_isort_simpler3,guard,1023,1025,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler3,guard,1082,1084,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler3,literal,1260,1261,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_isort_simpler3,literal,1021,1022,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function swap is not available"
+liquid_matmult,guard,1918,1920,accepted,ok,ok,ok,
+liquid_matmult,guard,1375,1377,accepted,ok,ok,ok,
+liquid_matmult,literal,2113,2114,accepted,ok,ok,ok,
+liquid_matmult,literal,1916,1917,accepted,ok,ok,ok,
+liquid_queen,guard,1947,1949,search_failure,,,,No answer in type: Answers do not converge
+liquid_queen,guard,1247,1249,search_failure,,,,No answer in type: Answers do not converge
+liquid_queen,literal,1632,1633,accepted,ok,ok,ok,
+liquid_queen,literal,1735,1736,accepted,ok,ok,ok,
+liquid_queen_simpler,guard,1873,1875,search_failure,,,,Note: Callee guard originates here.
+liquid_queen_simpler,guard,1361,1363,accepted,ok,ok,ok,
+liquid_queen_simpler,literal,1554,1555,accepted,ok,ok,ok,
+liquid_queen_simpler,literal,1686,1687,accepted,ok,ok,ok,
+liquid_simplex,guard,2455,2457,search_failure,,,,Contradiction in num: Unreachable match arm
+liquid_simplex,guard,2724,2726,accepted,ok,ok,ok,
+liquid_simplex,literal,3180,3181,accepted,ok,ok,ok,
+liquid_simplex,literal,1493,1494,accepted,ok,ok,ok,
+liquid_simplex_harder,guard,2527,2529,accepted,ok,ok,ok,
+liquid_simplex_harder,guard,1689,1691,accepted,ok,ok,ok,
+liquid_simplex_harder,literal,1915,1916,accepted,ok,ok,ok,
+liquid_simplex_harder,literal,2120,2121,accepted,ok,ok,ok,
+liquid_simplex_step_2,guard,1779,1781,accepted,ok,ok,ok,
+liquid_simplex_step_2,guard,1639,1641,accepted,ok,ok,ok,
+liquid_simplex_step_2,literal,1565,1566,accepted,ok,ok,ok,
+liquid_simplex_step_2,literal,1747,1748,accepted,ok,ok,ok,
+liquid_simplex_step_2a,guard,1856,1858,accepted,ok,ok,ok,
+liquid_simplex_step_2a,guard,1422,1424,accepted,ok,ok,ok,
+liquid_simplex_step_2a,literal,1854,1855,accepted,ok,ok,ok,
+liquid_simplex_step_2a,literal,1420,1421,accepted,ok,ok,ok,
+liquid_simplex_step_3,guard,1689,1691,accepted,ok,ok,ok,
+liquid_simplex_step_3,literal,1687,1688,accepted,ok,ok,ok,
+liquid_simplex_step_3,literal,1786,1787,accepted,ok,ok,ok,
+liquid_simplex_step_3_annotated,guard,2176,2178,accepted,ok,ok,ok,
+liquid_simplex_step_3_annotated,literal,2215,2216,search_failure,,,,"Write the atoms in the precondition, or add _ to let inference add them."
+liquid_simplex_step_3_annotated,literal,2174,2175,accepted,ok,ok,ok,
+liquid_simplex_step_3a,guard,1774,1776,accepted,ok,ok,ok,
+liquid_simplex_step_3a,literal,1972,1973,accepted,ok,ok,ok,
+liquid_simplex_step_3a,literal,1772,1773,accepted,ok,ok,ok,
+liquid_simplex_step_4_annotated,guard,3128,3130,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4_annotated,guard,2536,2538,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4_annotated,literal,3456,3457,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4_annotated,literal,2820,2821,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4_annotated_inplace,guard,2513,2515,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4_annotated_inplace,guard,3134,3136,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4_annotated_inplace,literal,3437,3438,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4_annotated_inplace,literal,2763,2764,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_4a,guard,1803,1805,accepted,ok,ok,ok,
+liquid_simplex_step_4a,literal,2101,2102,accepted,ok,ok,ok,
+liquid_simplex_step_4a,literal,2019,2020,accepted,ok,ok,ok,
+liquid_simplex_step_5a,guard,2296,2298,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_5a,guard,1970,1972,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_5a,literal,2087,2089,search_failure,,,,Note: Callee guard originates here.
+liquid_simplex_step_5a,literal,2537,2538,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6_2,guard,2428,2430,accepted,ok,ok,ok,
+liquid_simplex_step_6_2,literal,2426,2427,accepted,ok,ok,ok,
+liquid_simplex_step_6_2,literal,2657,2658,accepted,ok,ok,ok,
+liquid_simplex_step_6_3,guard,2617,2619,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function row_op_aux2 is not available"
+liquid_simplex_step_6_3,guard,2649,2651,search_failure,,,,Contradiction in num: Unreachable match arm
+liquid_simplex_step_6_3,literal,2615,2616,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function row_op_aux2 is not available"
+liquid_simplex_step_6_3,literal,2763,2764,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function row_op_aux2 is not available"
+liquid_simplex_step_6a,guard,2869,2871,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a,guard,2590,2592,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a,literal,2867,2868,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a,literal,2361,2362,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_1,guard,2363,2365,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_1,literal,2582,2583,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_1,literal,2620,2621,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_2,guard,2369,2371,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_2,literal,2716,2717,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_2,literal,2641,2642,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function enter_var is not available"
+liquid_simplex_step_6a_3,guard,2718,2720,search_failure,,,,Contradiction in num: Unreachable match arm
+liquid_simplex_step_6a_3,guard,2696,2698,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function row_op_aux2 is not available"
+liquid_simplex_step_6a_3,literal,2694,2695,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function row_op_aux2 is not available"
+liquid_simplex_step_6a_3,literal,2940,2941,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function row_op_aux2 is not available"
+liquid_simplex_step_7a,literal,2669,2670,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function is_neg is not available"
+liquid_simplex_step_7a,literal,2797,2798,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function is_neg is not available"
+liquid_tower,guard,2106,2108,search_failure,,,,Note: Callee guard originates here.
+liquid_tower,guard,1778,1780,accepted,ok,ok,ok,
+liquid_tower,literal,1358,1359,accepted,ok,ok,ok,
+liquid_tower,literal,1776,1777,accepted,ok,ok,ok,
+liquid_tower_asserted,guard,2134,2136,search_failure,,,,Note: Callee guard originates here.
+liquid_tower_asserted,guard,1283,1285,accepted,ok,ok,ok,
+liquid_tower_asserted,literal,2436,2437,accepted,ok,ok,ok,
+liquid_tower_asserted,literal,2269,2270,accepted,ok,ok,ok,
+liquid_tower_harder,guard,1654,1656,search_failure,,,,Note: Callee guard originates here.
+liquid_tower_harder,guard,1145,1147,accepted,ok,ok,ok,
+liquid_tower_harder,literal,2004,2005,search_failure,,,,Note: Callee guard originates here.
+liquid_tower_harder,literal,1216,1217,accepted,ok,ok,ok,
+liquid_tower_showposts,guard,1330,1332,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function showpiece is not available"
+liquid_tower_showposts,literal,1579,1580,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function showpiece is not available"
+liquid_tower_showposts,literal,1338,1339,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function showpiece is not available"
+liquid_tower_simpler,guard,1248,1250,search_failure,,,,Note: Callee guard originates here.
+liquid_tower_simpler,literal,1479,1480,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function showposts is not available"
+liquid_tower_simpler,literal,1514,1515,accepted,ok,failed,,"File ""_none_"", line 1:
+Error: Error while linking case.cmo:
+       The external function showposts is not available"
+liquid_vecswap,guard,727,729,search_failure,,,,No answer in type: Answers do not converge
+liquid_vecswap,literal,776,777,search_failure,,,,No answer in type: Answers do not converge
+liquid_vecswap,literal,792,793,accepted,ok,ok,ok,
+liquid_vecswap_simpler,guard,796,798,search_failure,,,,No answer in type: Answers do not converge
+liquid_vecswap_simpler,literal,845,846,accepted,ok,ok,ok,
+liquid_vecswap_simpler,literal,799,800,accepted,ok,ok,ok,
+list_head,index,123,124,accepted,ok,ok,ok,
+list_head,premise,86,91,accepted,ok,ok,ok,
+local_guard_helper,literal,1102,1104,accepted,failed,,,"File ""case.ml"", line 30, characters 50-51:
+30 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+local_guard_helper,premise,535,540,accepted,failed,,,"File ""case.ml"", line 30, characters 50-51:
+30 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+local_guard_pair,literal,1063,1065,accepted,ok,ok,ok,
+local_guard_pair,premise,535,540,search_failure,,,,No answer in num: assert false is reachable
+local_packed_guards,literal,1482,1484,accepted,ok,ok,ok,
+local_packed_guards,literal,1462,1464,accepted,ok,ok,ok,
+local_packed_guards,premise,535,540,search_failure,,,,No answer in num: numerical abduction failed
+matrix_flatten,premise,185,192,accepted,ok,ok,ok,
+matrix_flatten,premise,237,244,accepted,ok,ok,ok,
+max_capped_climb,premise,135,151,search_failure,,,,No answer in type: Answers do not converge
+max_capped_climb,premise,123,130,accepted,ok,ok,ok,
+moving_cap_interval,literal,538,539,search_failure,,,,No answer in num: numerical abduction failed
+moving_cap_interval,literal,669,670,accepted,ok,ok,ok,
+moving_cap_interval,premise,122,127,search_failure,,,,Note: Callee guard originates here.
+moving_cap_interval,premise,132,139,accepted,ok,ok,ok,
+moving_floor,literal,542,543,search_failure,,,,Note: Callee guard originates here.
+moving_floor,literal,629,630,search_failure,,,,Note: Callee guard originates here.
+moving_floor,premise,132,139,accepted,ok,ok,ok,
+moving_floor,premise,144,152,search_failure,,,,No answer in type: Answers do not converge
+moving_floor_calls,premise,144,152,timeout,,,,
+moving_floor_calls,premise,122,127,timeout,,,,
+moving_floor_rising_test,literal,685,686,search_failure,,,,Note: Callee guard originates here.
+moving_floor_rising_test,literal,689,690,search_failure,,,,Note: Callee guard originates here.
+moving_floor_rising_test,premise,122,127,search_failure,,,,Note: Callee guard originates here.
+moving_floor_rising_test,premise,132,139,accepted,ok,ok,ok,
+moving_interval_guard,guard,917,919,accepted,ok,ok,ok,
+moving_interval_guard,guard,907,909,accepted,ok,ok,ok,
+moving_interval_guard,index,43,45,search_failure,,,,No answer in num: numerical abduction failed
+moving_interval_guard,index,68,69,search_failure,,,,No answer in num: numerical abduction failed
+moving_native_menu,guard,746,748,search_failure,,,,No answer in num: numerical abduction failed
+moving_native_menu,literal,744,745,search_failure,,,,No answer in num: numerical abduction failed
+oblique_guard,premise,103,108,search_failure,,,,Contradiction in num: Unreachable match arm
+oblique_guard,index,697,698,accepted,ok,ok,ok,
+observed_coordinate,guard,471,473,accepted,ok,ok,ok,
+observed_coordinate,literal,350,351,search_failure,,,,No answer in num: numerical abduction failed
+observed_coordinate,literal,474,475,search_failure,,,,No answer in num: numerical abduction failed
+observed_coordinate,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+observed_coordinate,index,61,62,refuted,,,,"Checker: [refuted] n%76 = 2 k%85 does not follow (type), in the arm at line 10, column 4 of the definition of run"
+only_guarded_arm,guard,302,304,accepted,ok,ok,other,"Fatal error: exception Match_failure(""case.ml"", 6, 4)"
+only_guarded_arm,literal,300,301,accepted,ok,ok,other,"Fatal error: exception Match_failure(""case.ml"", 6, 4)"
+only_guarded_arm,literal,340,341,search_failure,,,,No answer in num: numerical abduction failed
+only_guarded_arm,premise,241,246,accepted,ok,ok,other,"Fatal error: exception Match_failure(""case.ml"", 6, 4)"
+opaque_guard,literal,1019,1021,accepted,failed,,,"File ""case.ml"", line 30, characters 50-51:
+30 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+opaque_guard,premise,535,540,accepted,failed,,,"File ""case.ml"", line 30, characters 50-51:
+30 |         First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in
+                                                       ^
+Error: The value x has type a but an expression was expected of type marker"
+opposite_result_bands,guard,571,573,search_failure,,,,No answer in num: assert false is reachable
+opposite_result_bands,guard,561,563,accepted,ok,ok,ok,
+opposite_result_bands,literal,478,479,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+opposite_result_bands,literal,559,560,accepted,ok,ok,ok,
+packed_closure,literal,141,142,accepted,ok,ok,ok,
+pattern_written_precondition,premise,35,40,accepted,ok,ok,ok,
+pattern_written_precondition,premise,79,86,accepted,ok,ok,ok,
+private_result_key,guard,504,506,accepted,ok,ok,ok,
+private_result_key,guard,514,516,accepted,ok,ok,ok,
+private_result_key,literal,545,546,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+private_result_key,literal,421,422,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+public_interval_bound,guard,751,753,accepted,ok,ok,ok,
+public_interval_bound,guard,741,743,accepted,ok,ok,ok,
+public_interval_bound,literal,380,382,search_failure,,,,No answer in num: numerical abduction failed
+public_interval_bound,literal,310,311,search_failure,,,,No answer in num: numerical abduction failed
+public_interval_bound,index,82,83,search_failure,,,,No answer in num: numerical abduction failed
+public_interval_bound,index,61,62,search_failure,,,,No answer in num: numerical abduction failed
+punctured_two_keys,guard,423,425,accepted,ok,ok,ok,
+punctured_two_keys,guard,413,415,search_failure,,,,"Write the atoms in the precondition, or add _ to let inference add them."
+punctured_two_keys,literal,336,337,search_failure,,,,No answer in num: numerical abduction failed
+punctured_two_keys,literal,454,455,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+redundant_supplier,literal,601,603,accepted,ok,ok,ok,
+redundant_supplier,premise,141,148,accepted,ok,ok,ok,
+redundant_supplier,premise,131,136,timeout,,,,
+reflected_floor,literal,543,545,accepted,ok,ok,ok,
+reflected_floor,premise,144,152,timeout,,,,
+reflected_floor,premise,132,139,accepted,ok,ok,ok,
+scaled_coordinate,guard,471,473,accepted,ok,ok,ok,
+scaled_coordinate,literal,350,351,search_failure,,,,No answer in num: numerical abduction failed
+scaled_coordinate,literal,499,500,search_failure,,,,No answer in num: numerical abduction failed
+scaled_coordinate,index,61,62,accepted,ok,ok,ok,
+scaled_coordinate,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+scaled_result_key,guard,486,488,accepted,ok,ok,ok,
+scaled_result_key,guard,496,498,accepted,ok,ok,ok,
+scaled_result_key,literal,403,404,search_failure,,,,No answer in num: numerical abduction failed
+scaled_result_key,literal,484,485,accepted,ok,ok,ok,
+separate_precondition,guard,217,219,accepted,ok,ok,ok,
+separate_precondition,guard,186,188,accepted,ok,ok,ok,
+separate_precondition,literal,204,205,search_failure,,,,Note: Callee guard originates here.
+separate_precondition,literal,220,221,accepted,ok,ok,ok,
+separating_pair,literal,91,92,search_failure,,,,Note: Callee guard originates here.
+separating_pair,literal,94,95,search_failure,,,,Note: Callee guard originates here.
+shared_result_allowance,literal,556,557,search_failure,,,,No answer in num: numerical abduction failed
+shared_result_allowance,literal,679,681,search_failure,,,,Note: Callee guard originates here.
+shared_result_allowance_2,literal,617,619,search_failure,,,,Note: Callee guard originates here.
+shared_result_allowance_2,literal,679,681,search_failure,,,,Note: Callee guard originates here.
+shifted_capped_climb,literal,520,523,accepted,ok,ok,ok,
+shifted_capped_climb,literal,517,518,search_failure,,,,Note: Callee guard originates here.
+shifted_capped_climb,premise,113,118,search_failure,,,,Note: Callee guard originates here.
+shifted_capped_climb,premise,135,151,search_failure,,,,Note: Callee guard originates here.
+signed_tag,literal,509,510,search_failure,,,,Note: Callee guard originates here.
+signed_tag,literal,915,916,search_failure,,,,Note: Callee guard originates here.
+signed_tag,premise,132,139,accepted,ok,ok,ok,
+signed_tag,premise,122,127,search_failure,,,,Note: Callee guard originates here.
+simple_when,guard,163,165,accepted,ok,ok,ok,
+simple_when,guard,197,199,accepted,ok,ok,ok,
+simple_when,literal,180,182,search_failure,,,,No answer in num: numerical abduction failed
+simple_when,literal,200,201,accepted,ok,ok,ok,
+simple_when,premise,43,50,accepted,ok,ok,ok,
+simple_when,premise,97,104,accepted,ok,ok,ok,
+skew_floor,literal,603,604,search_failure,,,,Note: Callee guard originates here.
+skew_floor,literal,561,562,search_failure,,,,Note: Callee guard originates here.
+skew_floor,premise,144,152,search_failure,,,,No answer in num: numeric extremum case split exhausted its projection row limit
+skew_floor,premise,132,139,accepted,ok,ok,ok,
+spectral_cyclic_value,premise,572,581,accepted,ok,ok,ok,
+spectral_cyclic_value,premise,355,361,accepted,ok,ok,ok,
+split_shifted_climb,literal,590,591,search_failure,,,,Note: Callee guard originates here.
+split_shifted_climb,literal,636,637,accepted,ok,ok,ok,
+split_shifted_climb,premise,135,143,search_failure,,,,Note: Callee guard originates here.
+split_shifted_climb,premise,113,118,search_failure,,,,Note: Callee guard originates here.
+state_coordinate,guard,388,390,accepted,ok,ok,ok,
+state_coordinate,literal,391,392,search_failure,,,,No answer in num: numerical abduction failed
+state_coordinate,literal,416,417,search_failure,,,,No answer in num: numerical abduction failed
+state_coordinate,index,61,62,accepted,ok,ok,ok,
+state_coordinate,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+state_dependent_interval,guard,540,542,search_failure,,,,No answer in num: assert false is reachable
+state_dependent_interval,guard,550,552,search_failure,,,,No answer in num: assert false is reachable
+state_dependent_interval,literal,553,554,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+state_dependent_interval,literal,271,272,search_failure,,,,No answer in num: numerical abduction failed
+state_dependent_interval,index,61,62,search_failure,,,,No answer in num: numerical abduction failed
+state_dependent_interval,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+switched_result_band,guard,480,482,accepted,ok,ok,ok,
+switched_result_band,guard,490,492,accepted,ok,ok,ok,
+switched_result_band,literal,478,479,accepted,ok,ok,ok,
+switched_result_band,literal,521,522,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+symbolic_floor_hint,literal,871,872,search_failure,,,,Note: Callee guard originates here.
+symbolic_floor_hint,literal,835,838,accepted,ok,ok,ok,
+symbolic_floor_hint,premise,122,127,search_failure,,,,No answer in num: numerical abduction failed
+symbolic_floor_hint,premise,132,139,accepted,ok,ok,ok,
+tagged_floor,literal,611,613,search_failure,,,,Note: Callee guard originates here.
+tagged_floor,literal,604,606,search_failure,,,,Note: Callee guard originates here.
+tagged_floor,premise,144,152,search_failure,,,,Note: Callee guard originates here.
+tagged_floor,premise,132,139,accepted,ok,ok,ok,
+tied_result_keys,guard,502,504,accepted,ok,ok,ok,
+tied_result_keys,guard,512,514,accepted,ok,ok,ok,
+tied_result_keys,literal,500,501,accepted,ok,ok,ok,
+tied_result_keys,literal,543,544,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
+tighter_supplier,literal,633,635,accepted,ok,ok,ok,
+tighter_supplier,premise,141,148,accepted,ok,ok,ok,
+tighter_supplier,premise,166,183,accepted,ok,ok,ok,
+toplevel_pattern_hidden,literal,640,641,accepted,ok,ok,ok,
+toplevel_pattern_hidden,literal,621,622,accepted,ok,ok,ok,
+toplevel_pattern_hidden,premise,286,293,accepted,ok,ok,ok,
+toplevel_pattern_hidden,premise,406,413,accepted,ok,ok,ok,
+translated_coordinate,guard,471,473,accepted,ok,ok,ok,
+translated_coordinate,literal,350,351,search_failure,,,,No answer in num: numerical abduction failed
+translated_coordinate,literal,397,398,accepted,ok,ok,ok,
+translated_coordinate,index,61,62,refuted,,,,"Checker: [refuted] n%76 = 2 k%85 + -2 does not follow (type), in the arm at line 10, column 4 of the definition of run"
+translated_coordinate,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+two_input_interval,guard,720,722,search_failure,,,,No answer in num: assert false is reachable
+two_input_interval,guard,730,732,search_failure,,,,No answer in num: assert false is reachable
+two_input_interval,literal,733,734,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+two_input_interval,literal,718,719,accepted,ok,ok,ok,
+two_input_interval,index,61,62,search_failure,,,,No answer in num: numerical abduction failed
+two_input_interval,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+unit_floor_shift,literal,633,634,search_failure,,,,Note: Callee guard originates here.
+unit_floor_shift,literal,636,639,accepted,ok,ok,ok,
+unit_floor_shift,premise,144,152,search_failure,,,,Note: Callee guard originates here.
+unit_floor_shift,premise,132,139,accepted,ok,ok,ok,
+unreachable_payload,guard,1264,1266,search_failure,,,,Contradiction in num: Unreachable match arm
+unreachable_payload,guard,1150,1152,accepted,ok,ok,ok,
+unreachable_payload,literal,1262,1263,search_failure,,,,Contradiction in num: Unreachable match arm
+unreachable_payload,literal,1302,1303,search_failure,,,,No answer in num: numerical abduction failed
+unreachable_payload,premise,535,540,search_failure,,,,No answer in num: assert false is reachable
+variable_width_interval,guard,688,690,accepted,ok,ok,ok,
+variable_width_interval,guard,678,680,accepted,ok,ok,ok,
+variable_width_interval,literal,691,692,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
+variable_width_interval,literal,676,677,accepted,ok,ok,ok,
+variable_width_interval,index,43,45,search_failure,,,,No answer in num: numerical abduction failed
+variable_width_interval,index,68,69,search_failure,,,,No answer in num: numerical abduction failed
+weighted_prefix_cycle,premise,298,305,accepted,ok,ok,ok,
+weighted_prefix_cycle,premise,543,550,accepted,ok,ok,ok,
+word_guard_cycle,premise,281,288,accepted,ok,ok,ok,
+word_guard_cycle,premise,65,74,search_failure,,,,No answer in num: numerical abduction failed
+written_precondition,literal,194,195,search_failure,,,,Note: Callee guard originates here.
+written_precondition_linear,literal,172,173,search_failure,,,,Note: Callee guard originates here.
