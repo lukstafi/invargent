@@ -1382,6 +1382,22 @@ class ExportOnlyTest(unittest.TestCase):
                 meta = evaluate.parse_header_meta(header)
                 self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(base / "Main.exe"))
 
+    def test_compiler_rejects_broken_symlink_before_parent(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch) / "Main.exe"
+            compiler.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            compiler.chmod(0o755)
+            link = Path(scratch) / "link"
+            link.symlink_to("missing/../Main.exe")
+            out = Path(scratch) / "results"
+            proc = run_evaluate([
+                "--export-only", "--compiler", str(link), "--solvers", "",
+                "--out", str(out), "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(f"compiler is not an executable file: {link}", proc.stderr)
+            self.assertFalse(out.exists())
+
     def test_compiler_solver_error_fails_without_writing_table(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler = os.path.join(scratch, "supplied compiler")
