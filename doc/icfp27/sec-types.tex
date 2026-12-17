@@ -82,14 +82,12 @@ They may not occur as the type of a function argument.
 \and
 \inferrule[Clause]
   {C \vdash p : \tau_1 \longrightarrow \exists \bar{\beta}\,[D]\,\Gamma' \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
-   C \wedge D, \Gamma\Gamma' \vdash m_i : \Integer(\mu_i) \\ C \wedge D, \Gamma\Gamma' \vdash n_i : \Integer(\nu_i) \\
-   C \wedge D \wedge \textstyle\bigwedge_i \mu_i \le \nu_i,\ \Gamma\Gamma' \vdash e : \tau_2}
+   C \wedge D,\ \Gamma\Gamma' \vdash_g \overline{m_i\le n_i}\ .\ e : \tau_2}
   {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ e : \tau_1 \to \tau_2}
 \and
 \inferrule[NegClause]
   {\exists \bar{\beta}\,[D]\,\Gamma' = \sem{p \uparrow \tau_1} \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
-   \text{guards as in \rulename{Clause}} \\
-   C \wedge D \wedge \textstyle\bigwedge_i \mu_i \le \nu_i,\ \Gamma\Gamma' \vdash e^- : \tau_2}
+   C \wedge D,\ \Gamma\Gamma' \vdash_g \overline{m_i\le n_i}\ .\ e^- : \tau_2}
   {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ e^- : \tau_1 \to \tau_2}
 \and
 \inferrule[LetRec]
@@ -111,7 +109,16 @@ Figure~\ref{fig:rules} shows the rules that matter in what follows.
 
 \rulename{Clause} is where a GADT earns its name.
 The pattern provides the facts $D$ of the constructors it matches, and the body is typed under $C \wedge D$.
-A guard adds its inequality in the same way.
+The auxiliary judgment $B,\Delta\vdash_g\overline{m_i\le n_i}\ .\ e:t$ checks guards and body together.
+It requires each pair of operand typings and one body typing, even when the guard list is empty.
+\[
+ \forall i.\ B,\Delta\vdash m_i:\Integer(\mu_i)
+ \qquad \forall i.\ B,\Delta\vdash n_i:\Integer(\nu_i)
+ \qquad B\wedge\textstyle\bigwedge_i\mu_i\le\nu_i,\Delta\vdash e:t .
+\]
+It admits hiding. If $B\models\exists\bar z.\,F$ and the joint judgment holds under $B\wedge F$, it holds under $B$ when $\bar z$ is fresh for $B,\Delta,t$ and the guarded expression.
+The indices $\mu_i,\nu_i$ may mention $\bar z$.
+For instance, a guard can use the integer part of half a hidden index without a term for division in the type language.
 
 \rulename{NegClause} uses just the facts of a successful match, written $\sem{p \uparrow \tau_1}$ in Figure~\ref{fig:gen}.
 These include the equation between the scrutinee type and the constructor result at each constructor pattern.
@@ -197,11 +204,12 @@ The second half says that the reduction loses no typings.
 It does not say that the search finds them.
 
 \paragraph{What a typing guarantees}
-\mmg embeds into \hmg by adding the inferred schemes as annotations and declaring the datatypes $\varepsilon_K$~\cite{thesis}.
-Type soundness is then that of \hmg~\cite{simonet2007constraint}: evaluation of a well-typed program does not go wrong.
+The thesis translates schemes and existential types to annotations and datatype declarations in \hmg~\cite{thesis,simonet2007constraint}.
+Its erasure of unreachable arms does not apply to an outer arm that returns a function.
+Appendix~\ref{app:receipt} keeps these arms and proves soundness directly for the extended rules.
 In our setting the useful consequences are two.
 A well-typed program never evaluates $\kw{assert\ false}$.
 It calls every primitive with arguments that satisfy the constraint of the primitive's declared type, so an array access declared as in \S\ref{sec:ov-dotprod} is in bounds.
 Both are statements about mathematical integers.
 They hold of a run on native integers only as long as no addition or multiplication overflows: the type $\Integer(n + n)$ of a sum does not describe a sum that wrapped around.
-\pending{State this as a corollary with the exact hypotheses, in particular how a match that is not exhaustive is treated, and whether exhaustiveness is checked or left to the OCaml compiler. Give the proof by reference to the embedding, in the appendix.}
+\pending{State this as a corollary with the exact hypotheses, in particular how a match that is not exhaustive is treated, and whether exhaustiveness is checked or left to the OCaml compiler. Give the proof in the appendix.}
