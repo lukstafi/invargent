@@ -52,7 +52,8 @@ Implication premises are conjunctions of atoms.
 Conjunction preserves the implication, a universal ranges over at least the embedded values, and an integer witness works unchanged.
 This proves the assertion by induction.
 If nonlinear terms use only integer variables and no rational variable occurs in the query, their values are shared discrete data.
-One can fix the integer operands at each valuation and use linear transfer for the tree fields, with these rational coefficients cleared of denominators.
+After clearing denominators these contributions are integer-valued functions of the shared integer environment, as allowed by linear transfer (\texttt{Monomial.linear} in \texttt{Rational.Normalize}).
+Each function reads that environment under the original quantifier prefix.
 
 \paragraph{Undoing preprocessing}
 Splitting a conjunction in the scope of universals and implications preserves validity by distribution.
@@ -142,7 +143,10 @@ Besides fit, the obligation is
 \]
 where $H$ conjoins the operand goals of Figure~\ref{fig:gen}.
 Take arbitrary $\bar b$ under $C\wedge D_p\wedge J$.
-Extend by the guard witnesses, derive the operands from $H$ and the body under the extra inequalities by induction.
+The operand and body premises form one auxiliary judgment in this match context.
+Extend it by the guard witnesses, derive the operands from $H$ and the body under the extra inequalities by induction.
+Hide the indices in the joint judgment here, before discharging the match premises.
+Thus the same indices serve throughout and may depend on the hidden fields.
 The guard indices are private to this derivation and $\bar b$ cannot escape into $t$ or $\Gamma$.
 This gives \rulename{Clause} with the additional premises.
 For \rulename{NegClause} the same reasoning needs only the upward fragment.
@@ -230,6 +234,8 @@ A clause judgment thus covers every ground match fragment satisfying its premise
 An environment $\rho$ realizes $\Gamma$ in a relation $R$ when
 $R(\rho(x),t)$ for every $x$ and every $t\in\Gamma(x)$.
 
+Assume distinct constructor tags of fixed arities and the separation in Figure~\ref{fig:syntax} between datatype results and built-in literal types.
+In particular, only an integer literal can represent an observed $\Integer(m)$.
 Use addresses so that a field can point back to its enclosing block.
 A heap $H$ holds literals, constructor blocks with field addresses and closures $(\rho,\lambda(\bar c))$.
 A store typing $W$ records the types of foreign objects, including primitive functions and abstract objects such as arrays.
@@ -258,6 +264,8 @@ Each supplied binding realizes its declared scheme.
 At each admitted arrow $s\to t$, a call on a value at $s$ is within the primitive's domain.
 The primitive preserves the old typings, may extend the store typing for fresh objects, and on return supplies a value at $t$ in the resulting store.
 It makes callbacks only at their admitted instances with arguments of the indicated types.
+At every transfer of control to a callback the store realizes the extended typing and $P$ is empty.
+The primitive resumes with the same obligations in the store left by the callback.
 The contract applies also to partial applications.
 It is required at the instance used for that call.
 For example a fresh array may acquire one element type there, which later writes must preserve.
@@ -336,7 +344,9 @@ These outcomes and failed initialization do not supply a value to a continuation
 Variables use realization.
 Literals, constructed blocks and closures give the corresponding observations, using induction on all fields at their respective families of types.
 A closure stores its environment without entering its body.
-Arithmetic gets the indicated integers by induction and literal inversion, hence produces the computed index.
+For arithmetic and comparisons, forcing a reserved operand stops initialization.
+After successful forcing, inversion gives exactly the integer at the indicated index.
+Arithmetic therefore produces the computed index.
 A type assertion checks both operands at the same type.
 For an inequality assertion inversion gives precisely the two indices whose order the typing proved.
 Continue by induction.
@@ -398,9 +408,10 @@ The core exempts only a direct negative body from fit.
 The correspondence with OCaml, including normalization, cascades and the SMT printer, is by hand.
 
 \texttt{datatype\_invariants} and \texttt{Closure.checked\_with\_search} check the round argument and its use with a finite pool.
-\texttt{Invariants.Scope.actual\_premise} treats witness scope and \texttt{Invariants.Examples.can\_hide} shows how a guard can restrict the domain.
+\texttt{Invariants.Scope.allow\_iff} and \texttt{Scope.actual\_premise} treat witness scope and \texttt{Invariants.Examples.can\_hide} shows how a guard can restrict the domain.
+In that development \texttt{Examples.nested\_control} treats an enclosing guard and \texttt{Block.checked} and \texttt{Block.safe} treat sequences of local definitions.
 In \texttt{Runtime}, \texttt{heap\_unfolds}, \texttt{accurate\_round}, \texttt{Matches.typed}, \texttt{Clause.enter}, \texttt{recursive\_allocation}, \texttt{Eval.preserves} and \texttt{Install.models} cover the immutable heap with structural recursive allocation.
-\texttt{Progress.Alias.accepted} and \texttt{Progress.Alias.force} exhibit the allocation boundary.
+\texttt{Progress.build\_iff} characterizes that allocation grammar, and \texttt{Progress.Alias.accepted} and \texttt{Progress.Alias.force} exhibit the allocation boundary.
 The proof above adds the store contract, callbacks and reservations for local bindings inside recursive values.
 
 \pending{State the safety corollary of \S\ref{sec:types}.}

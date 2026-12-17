@@ -160,7 +160,7 @@ A definition is first checked without it.
 If that fails, it is checked again with the invariant of the type of each function argument, and of each variable that the argument's pattern binds, added to the premises of the clause.
 The checker follows the arrows given by a definition's scheme.
 At a local recursive definition it stops if the type mentions a witness chosen there or by an enclosing definition.
-Even then a witness in a constraint can restrict the inputs the scheme admits.
+A witness confined to the constraint can still restrict the inputs the scheme admits.
 The justification for the added facts is that an actual call supplies values.
 A match written as an immediate application gets no such premise.
 Nor does a recursive reference during construction.
