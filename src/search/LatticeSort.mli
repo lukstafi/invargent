@@ -32,7 +32,9 @@
       neither over-strengthened nor collapsed by variable order. For atomic
       witnesses linked to the premise, a separate branch requires the outer
       consequences of the connected goals under the projected premise (#760).
-      This keeps the guard when the joint solver trims the answer.
+      This keeps the guard when the joint solver trims the answer. If no
+      answer in scope supplies the guard, abduction fails at the goals
+      that require it.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)

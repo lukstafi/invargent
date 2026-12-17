@@ -834,6 +834,26 @@ let tests = "LatticeSort" >::: [
       check_atomic_guard ~chains:[["C"; "A"]; ["C"; "B"]]
         [leq f e; leq (c "C") f] [goal] []);
 
+  "#760: an inexpressible foreign guard reports the local goal" >:: (fun () ->
+      let poset = poset_exn [["B"]] in
+      let u = v "e_u" and f = v "f" in
+      let q = make_local_q u [f] in
+      let prem = [Leq (LVar f, LVar u, at 10)] in
+      let goal = [Leq (c "B", LVar f, at 20)] in
+      let brs = [true, [], prem, goal] in
+      LatticeDefs.with_lattice poset (fun () ->
+          let foreign = call ~upward_of:q.upward_of VarSet.empty in
+          (match N.abd ~settings:Settings.default q foreign ~discard:[] ~negatives:[] brs with
+           | Error (Terms.NoAnswer (Lattice_sort, "lattice abduction failed", None, lc), _) ->
+             assert_equal ~printer:pr_loc (at 20) lc
+           | Error (exn, _) -> assert_failure (describe_exn exn)
+           | Ok ((_, ans), _) -> assert_failure ("lost the foreign guard in " ^ pr_formula ans));
+          let bvs = VarSet.singleton u in
+          let ans = run_native q (call ~upward_of:q.upward_of bvs) brs in
+          let _, more = N.abductive_holds q ~bvs N.empty_state ans in
+          assert_bool "the same guard is expressible when u is owned"
+            (LatticeLogic.equiv_formula poset more [leq (c "B") (LVar u)])));
+
   "#657: compound local-existential joins and meets stay independent of operand names" >:: (fun () ->
       let p_ab = poset_exn [["A"; "Top"]; ["B"; "Top"]] in
       let e20 = VId (Lattice_sort, 20) in

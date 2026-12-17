@@ -652,6 +652,9 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
          in the new branch would let a bound from an earlier answer
          discharge it there and disappear again in [abductive_holds]. *)
       let assumptions = List.filter (fun a -> VarSet.disjoint prem_locals (fvs_atom a)) prem in
+      (* Report a guard the caller cannot express at the goals that need
+         it. Resolution can otherwise extend the span into the premise. *)
+      let outer = replace_loc (LatticeLogic.formula_loc goals) outer in
       Some (true, [], assumptions @ project bounds, outer)
 
   let abduct ~(settings : Settings.t) q ~bvs ~upward_of ~nonparam_vars
