@@ -1363,7 +1363,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let cn = Ex (vars_of_list vs, cn_and (A [Eqty (res, t, loc)]) (A phi)) in
       if holes <> None && not !detached_mode then
         List.iter (function
-            | PredVarU (i, _, _) -> Hashtbl.add local_uses i res
+            | PredVarU (i, arg, _) -> Hashtbl.add local_uses i arg
             | _ -> ()) phi;
       let cns_oe = mk_oe (Oe_cns [cn]) in
       let cns_ref =
@@ -3502,8 +3502,9 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
               let actual = arg_types (solve use) in
               if List.length formal <> List.length actual then [] else
               List.filter_map (function
-                  | (TVar a, TVar b) when VarSet.mem a inputs && VarSet.mem b inputs ->
-                    Some (Eqty (TVar a, TVar b, h.hole_loc))
+                  | (TVar formal_v, TVar actual_v)
+                    when VarSet.mem formal_v inputs && VarSet.mem actual_v inputs ->
+                    Some (Eqty (TVar formal_v, TVar actual_v, h.hole_loc))
                   | _ -> None) (List.combine formal actual)) uses) locals in
       let shapes =
         if VarSet.is_empty inputs then VarMap.empty
