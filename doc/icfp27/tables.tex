@@ -28,25 +28,25 @@ All & 150 & 23 & 127 & 109 & 109 & 115 & 123 & 125 & 2 \\
 \end{tabular}}
 
 \newcommand{\DsolveTable}{%
-\begin{tabular}{lrrrrrrllll}
+\begin{tabular}{lrrrrrrrllll}
 \toprule
- &  & \multicolumn{4}{c}{Annotation (lines)} &  & \multicolumn{4}{c}{CHC solver on the export} \\
-\cmidrule(lr){3-6}\cmidrule(lr){8-11}
-Program & Lines & DML & DSolve & LH & \tool & Time (s) & Spacer & Spacer (Int) & Eldarica & Golem \\
+ &  & \multicolumn{5}{c}{Annotation (lines)} &  & \multicolumn{4}{c}{CHC solver on the export} \\
+\cmidrule(lr){3-7}\cmidrule(lr){9-12}
+Program & Lines & DML & DSolve & LH & Ref. & \tool & Time (s) & Spacer & Spacer (Int) & Eldarica & Golem \\
 \midrule
-dotprod & 7 & 3 & 0 & 1 & 0 & 0.02 & sat & sat & sat & sat \\
-bcopy & 8 & 3 & 0 & 1 & 0 & 0.03 & sat & sat & sat & sat \\
-bsearch & 24 & 3 & 0 & 0 & 0 & 0.03 & sat & sat & sat & sat \\
-queen & 30 & 7 & 0 & 1 & 0 & 0.14 & sat & sat & sat & sat \\
-isort & 33 & 12 & 0 & 1 & 0 & 0.09 & sat & sat & sat & sat \\
-tower & 36 & 8 & 1 & 2 & 0 & 0.26 & sat & sat & sat & sat \\
-matmult & 43 & 10 & 0 & 1 & 0 & 0.11 & sat & sat & sat & sat \\
-heapsort & 84 & 11 & 0 & 2 & 0 & 0.77 & sat & sat & sat & sat \\
-fft & 107 & 13 & 1 & 1 & 0 & 7.30 & not CHC & not CHC & not CHC & not CHC \\
-simplex & 118 & 33 & 0 & 1 & 0 & 1.95 & sat & sat & sat & sat \\
-gauss & 142 & 22 & 1 & 2 & 0 & 0.60 & sat & sat & sat & sat \\
+dotprod & 7 & 3 & 0 & 1 & 3 & 0 & 0.02 & sat & sat & sat & sat \\
+bcopy & 8 & 3 & 0 & 1 & -- & 0 & 0.03 & sat & sat & sat & sat \\
+bsearch & 24 & 3 & 0 & 0 & 7 & 0 & 0.03 & sat & sat & sat & sat \\
+queen & 30 & 7 & 0 & 1 & 0 & 0 & 0.14 & sat & sat & sat & sat \\
+isort & 33 & 12 & 0 & 1 & 10 & 0 & 0.09 & sat & sat & sat & sat \\
+tower & 36 & 8 & 1 & 1 & -- & 0 & 0.26 & sat & sat & sat & sat \\
+matmult & 43 & 10 & 0 & 1 & 12 & 0 & 0.11 & sat & sat & sat & sat \\
+heapsort & 84 & 11 & 0 & 2 & 29 & 0 & 0.77 & sat & sat & sat & sat \\
+fft & 107 & 13 & 1 & 1 & 0 & 0 & 7.30 & not CHC & not CHC & not CHC & not CHC \\
+simplex & 118 & 33 & 0 & 1 & -- & 0 & 1.95 & sat & sat & sat & sat \\
+gauss & 142 & 22 & 1 & 1 & -- & 0 & 0.60 & sat & sat & sat & sat \\
 \midrule
-Total & 632 & 125 & 3 & 13 & 0 &  &  &  &  &  \\
+Total & 632 & 125 & 3 & 11 &  & 0 &  &  &  &  &  \\
 \bottomrule
 \end{tabular}}
 

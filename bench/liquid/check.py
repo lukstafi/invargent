@@ -95,7 +95,7 @@ def controls(root, module):
         if module in MUTATIONS:
             old, new = MUTATIONS[module]
             if source.count(old) != 1:
-                raise ValueError(f"{module}: cannot identify upper bound")
+                raise ValueError(f"{module}: cannot identify mutation site")
             file.write_text(source.replace(old, new), encoding="utf-8")
             build(root, {module: "UNSAFE"})
     finally:

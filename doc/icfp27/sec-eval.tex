@@ -96,7 +96,7 @@ An unchecked tool would have printed those types without being able to justify t
 \label{sec:eval-liquid}
 
 \begin{table}
-\caption{The eleven whole DSolve benchmarks. Lines of program and the DML and DSolve annotation are from Table~1 of Rondon et al.~\cite{rondon2008liquid}. LH is the number of lines of refinement annotation in our LiquidHaskell port. The solver columns use the exported clauses and a 60\,s limit.}
+\caption{The eleven whole DSolve benchmarks. Lines of program and the DML and DSolve annotation are from Table~1 of Rondon et al.~\cite{rondon2008liquid}. LH gives the smaller of our two LiquidHaskell counts. Ref. counts signatures in upstream sources, with a dash where we found no counterpart. The solver columns use the exported clauses and a 60\,s limit.}
 \label{tab:dsolve}
 \small
 \resizebox{\linewidth}{!}{\DsolveTable}
@@ -109,21 +109,32 @@ DML is a type checker, and its \NMainDmlLines{} lines are the dependent types of
 DSolve generates qualifiers from templates and from the program text, and needed one extra qualifier for each of three programs.
 We could not run DSolve, which targets an OCaml of its time, so its column describes its own version of each program and not our translation.
 
-The LH column is first-hand.
-We ported each of our eleven programs to LiquidHaskell, keeping the structure, and added refinement signatures and qualifiers until the port checked.
-A script then removes each annotation line in turn and confirms that the port no longer checks, so no counted line is redundant.
-The library that states the primitives is not counted, and termination checking is off, as DSolve and \tool check safety only.
-The ports need \NMainLiquidLines{} lines in total.
-One program needs none.
-Eleven of the lines are the signatures of roots, which state the preconditions that \tool infers~(\S\ref{sec:ov-dotprod}).
-The other two are a qualifier for \texttt{tower}, as in DSolve, and the signature of a helper function for \texttt{gauss}.
+We ported the eleven programs to LiquidHaskell twice.
+A second agent worked from the same examples and primitive specifications without seeing the first ports.
+It could restructure the code while keeping the algorithms.
+We count lines of refinement signatures and qualifiers outside the primitive library.
+We turned termination checking off throughout.
+For both sets a script deletes each counted line in turn and requires an \textsc{unsafe} verdict.
+
+The first ports used \NMainLiquidOriginal{} lines.
+Tracking the last disk of each block in \texttt{tower} saved a qualifier.
+Keeping row extraction local to \texttt{gauss} saved a helper signature.
+The smaller counts sum to \NMainLiquidLines{} lines, all preconditions of entry points.
+Only \texttt{bsearch} needs none.
+Both sets of ports come from this project.
+
+For comparison we counted the lines of refinement signatures in related LiquidHaskell tests, benchmarks and tutorial examples.\footnote{Source ranges and counting rules are in the artifact, \texttt{bench/liquid/README.md}.}
+These counts depend on layout and on the obligations the examples pose.
+The upstream binary search spreads one loop signature over several lines.
+The queens benchmark uses lists, and the FFT in the to-do directory carries no specifications.
+The matrix tutorial leaves a transpose helper undefined.
+We read these sources without checking them.
 
 \tool accepts \NMainAccepted{} of the eleven whole programs without annotations.
 Across the eleven runs, the compiler finishes in under a second for \NMainUnderOne{} and takes at most \NMainMaxTime\,s.
 
-The comparison has two known asymmetries, and both favour \tool.
-We wrote the ports, and a LiquidHaskell expert might need fewer lines by restructuring a program.
-Second, the five \texttt{fft} rows in the manifest state floor division universally rather than existentially, so the search reasons with a rational quotient while the checker certifies the integer floor.
+One asymmetry favours \tool.
+The five \texttt{fft} rows in the manifest state floor division universally rather than existentially, so the search reasons with a rational quotient while the checker certifies the integer floor.
 
 Our original DSolve corpus declared halving as exact division, which applies only to even arguments.
 With integer indices, the checker refutes all 15 exact-division controls that call a division primitive, all three whole programs (\texttt{bsearch}, \texttt{heapsort}, and \texttt{fft}) among them~(\S\ref{sec:threats}).
@@ -137,7 +148,7 @@ Across the 15 division-calling tier programs, 9 generated universal variants che
 For universal rows, the search works over the rationals and may choose a fractional quotient in the band; the checker drops fractional witnesses and certifies the unique integer floor over $\mathbb{Z}$.
 Table~\ref{tab:dsolve} uses the existential contract for \texttt{bsearch} and \texttt{heapsort} (keeping both ordinary CHC problems) and the universal contract for \texttt{fft} (whose four inline-calling tier rows therefore export existential heads, while \texttt{liquid\_\allowbreak fft\_\allowbreak tests} exports a quantified body).
 For the floor-division variants, the checker verified every answer the search returned under the stated types of the external primitives.
-\pending{Have the ports reviewed by a LiquidHaskell user. Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
+\pending{Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
 
 \subsection{Q4: CHC solvers}
 \label{sec:eval-chc}

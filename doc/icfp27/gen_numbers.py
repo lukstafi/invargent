@@ -802,6 +802,7 @@ def main():
     define("MainDmlLines", sum(int(dsolve[p][4]) for p in MAIN))
     define("MainDsolveLines", sum(int(dsolve[p][6]) for p in MAIN))
     define("MainLiquidLines", sum(int(liquid[p][3]) for p in MAIN))
+    define("MainLiquidOriginal", sum(int(liquid[p][5]) for p in MAIN))
     define("MainLiquidZero", sum(int(liquid[p][3]) == 0 for p in MAIN))
     define("MainLines", sum(int(dsolve[p][2]) for p in MAIN))
     define("MainUnderOne", sum(float(by_name[p]["infer_time"]) < 1 for p in MAIN))
@@ -1241,17 +1242,17 @@ def main():
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
 
         f.write("\\newcommand{\\DsolveTable}{%\n")
-        f.write("\\begin{tabular}{lrrrrrr%s}\n\\toprule\n" % ("l" * n_solvers))
-        f.write(table_row(["", "", "\\multicolumn{4}{c}{Annotation (lines)}", "",
+        f.write("\\begin{tabular}{lrrrrrrr%s}\n\\toprule\n" % ("l" * n_solvers))
+        f.write(table_row(["", "", "\\multicolumn{5}{c}{Annotation (lines)}", "",
                            "\\multicolumn{%d}{c}{CHC solver on the export}" % n_solvers]))
-        f.write("\\cmidrule(lr){3-6}\\cmidrule(lr){8-%d}\n" % (7 + n_solvers))
-        f.write(table_row(["Program", "Lines", "DML", "DSolve", "LH", "\\tool",
+        f.write("\\cmidrule(lr){3-7}\\cmidrule(lr){9-%d}\n" % (8 + n_solvers))
+        f.write(table_row(["Program", "Lines", "DML", "DSolve", "LH", "Ref.", "\\tool",
                            "Time (s)", *solver_names]))
         f.write("\\midrule\n")
         for p in MAIN:
             r, d, l = by_name[p], dsolve[p], liquid[p]
             f.write(table_row([
-                tex(d[0]), d[2], d[4], d[6], l[3], r["annotations"], time(r["infer_time"]),
+                tex(d[0]), d[2], d[4], d[6], l[3], d[9], r["annotations"], time(r["infer_time"]),
                 *(cell(r[s]) for s in solvers)]))
         f.write("\\midrule\n")
         f.write(table_row([
@@ -1259,7 +1260,7 @@ def main():
             sum(int(dsolve[p][2]) for p in MAIN),
             sum(int(dsolve[p][4]) for p in MAIN),
             sum(int(dsolve[p][6]) for p in MAIN),
-            sum(int(liquid[p][3]) for p in MAIN),
+            sum(int(liquid[p][3]) for p in MAIN), "",
             sum(int(by_name[p]["annotations"]) for p in MAIN),
             *([""] * (1 + n_solvers))]))
         f.write("\\bottomrule\n\\end{tabular}}\n\n")

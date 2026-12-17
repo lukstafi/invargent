@@ -43,9 +43,9 @@ The report compares each definite verdict with the prediction for its arithmetic
 - `gadt`: the other examples written before the November 2026 sprint, among them the AVL trees, the red-black rotation, the evaluators and `equational_reas`.
 - `sprint`: the examples added during the November sprint or alongside a later compiler change.
 
-`dsolve.tsv` holds Table 1 of the Liquid Types paper (Rondon, Kawaguchi, Jhala, PLDI 2008): program size, the manual annotation of the DML version, and the manual annotation DSolve needs. It is the source of the DSolve columns.
+`dsolve.tsv` holds Table 1 of the Liquid Types paper (Rondon, Kawaguchi, Jhala, PLDI 2008): program size, the manual annotation of the DML version, and the manual annotation DSolve needs. Its last column gives separate counts for upstream LiquidHaskell examples.
 
-`liquid/` ports the eleven InvarGenT examples of those benchmarks to LiquidHaskell, and `liquid/check.py` counts the annotation each port needs and shows that every counted line is needed. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
+`liquid/` contains two LiquidHaskell ports of each of the eleven examples. `liquid/check.py` checks both by deleting each refinement line in turn and reports the smaller count per example. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
 
 ## Guard holes
 
