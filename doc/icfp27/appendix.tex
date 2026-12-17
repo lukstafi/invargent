@@ -14,7 +14,407 @@ In the solver columns, ``t/o'' is a timeout at 60\,s, ``unk.'' is the answer \te
 \section{Appendix: Proofs}
 \label{app:proofs}
 
-\pending{Full proofs of Theorem~\ref{thm:checked} and of type soundness for the datatype-invariant rule, and the statement of the safety corollary of \S\ref{sec:types}.}
+\subsection{From acceptance to typing}
+\label{app:acceptance}
+
+Write $G_\Gamma(e,t)$ for the checker's formula before simplification.
+Read the annotation after package insertion, with the chosen schemes and openings in place.
+All binders below are fresh.
+We first recover $G$ from the solver answers, then derive the judgment under any constraint implying $G$.
+
+\paragraph{Two ways to discharge a goal}
+The validity query for $\forall\bar u.\,P\Rightarrow B$ asserts $P\wedge\neg B$ with fresh constants for $\bar u$ and any free variables.
+A model would give a counterexample and conversely.
+Thus \textsf{unsat} proves the implication, including for invariant queries with an empty explicit binder list.
+For a closed goal $\exists\bar v.\,B$ with no premises and quantifier-free body, asserting $B$ at fresh constants and obtaining \textsf{sat} supplies the witnesses directly.
+In the numeric language the scheme-inhabitation marker $\textsf{SatEx}$ means ordinary existence.
+An incorrect positive answer here could admit a contradictory scheme even if every negative answer were correct.
+An undecided query establishes neither an obligation nor a candidate bound.
+
+We assume the printed queries faithfully represent the sorted formulas over integers, reals and finite type trees, including the interpretation of type quantifiers when the printer restricts the signature to constructors in use.
+To pass to $\mathcal M$, use the linear transfer theorem
+(\texttt{Rational.Typed.linear\_iff} in the companion development).
+It preserves truth between the rational part of a divisible ordered number line with integer ceilings and the line itself, with shared discrete sorts and finite trees bearing numeric fields.
+Here the line is $\mathbb R$, its rational part consists of the numbers some positive integer multiple of which is integral, and the shared sorts include $\mathbb Z$.
+Integer fields can be included in constructor tags.
+The signature has bounded arities and a leaf (the empty tuple).
+Expand minima and maxima by cases and clear positive denominators.
+Linear comparisons and tree equations then have precisely the theorem's form, including under alternating quantifiers.
+Apply it to the closed implication or to the existential closure of the direct query.
+
+For a nonlinear comparison involving rational variables the checker declines a direct positive answer.
+For instance $x^2=2$ has real solutions only outside $\mathbb Q$.
+On the validity path the checker declines a remaining existential over numbers of rational sort or over types anywhere in the goal of such a query.
+A type witness too could contain an irrational field.
+For the remaining goals, truth over the reals implies truth at the embedded rational valuations.
+Indeed atoms agree there by evaluation, including equality of finite trees by injectivity of the embedding.
+Implication premises are conjunctions of atoms.
+Conjunction preserves the implication, a universal ranges over at least the embedded values, and an integer witness works unchanged.
+This proves the assertion by induction.
+If nonlinear terms use only integer variables and no rational variable occurs in the query, their values are shared discrete data.
+After clearing denominators these contributions are integer-valued functions of the shared integer environment, as allowed by linear transfer (\texttt{Monomial.linear} in \texttt{Rational.Normalize}).
+Each function reads that environment under the original quantifier prefix.
+
+\paragraph{Undoing preprocessing}
+Splitting a conjunction in the scope of universals and implications preserves validity by distribution.
+The splitter stops at an existential.
+The simplifier may first move independent conjuncts out of its scope or partition them into groups with disjoint bound variables.
+Witnesses for the groups combine by disjoint union, and a joint witness restricts to each group.
+Unused coordinates can be filled since the sorts are inhabited.
+Opposite inequalities are equivalent to equality by antisymmetry.
+Equal applications of a type constructor decompose into equal arguments by injectivity, and different constructors cannot be equal.
+Reflexive equations impose no condition.
+
+For $v$ absent from $t$, a sort-correct, capture-free substitution gives
+\[
+  \exists v.\,(v\eqd t\wedge B) \quad\Longleftrightarrow\quad B[t/v].
+\]
+The forward direction uses equality and the reverse uses $t$ as witness.
+If substitution would overflow, the defining equation can stay.
+Hoisting replaces the left side by $\forall v.\,v\eqd t\Rightarrow B$, equivalent by existence and uniqueness.
+The numeric version isolates a variable with nonzero constant coefficient and no other occurrence, checking integrality of the solution for an integer binder.
+Successive definitions depend only on parameters and earlier solutions.
+
+For a supplied definition $E(v)$ we need just existence to infer $\exists v.\,B$ from $\forall v.\,E(v)\Rightarrow B$.
+At a use, \texttt{instance\_witnesses} allows the outer scope, available instance parameters and earlier definitions.
+Induction along this list gives a simultaneous solution.
+An equation fixes the value of its term, and the extremum defining absolute value fixes $\max(t,-t)$.
+A hidden variable occurs only in the requirement, so guarding that requirement suffices.
+Equations for witnessed parameters occurring in the type are instead conjoined under the existential, hence may simply be forgotten (this case concerns the additional index sorts).
+A supplied package type instantiates the scrutinee type in both the call and the opening.
+For a conditional key, one of $a<b$ and $b\le a$ holds and selects a well-sorted value before the payload is bound.
+A further term-witness check can only reject.
+All these implications lift through the positive goal positions of the formula.
+
+\paragraph{Reconstruction}
+We use the constraint rules of \hmg as in the forward reduction of \S\ref{sec:types}.
+In particular, if $C\models\exists\bar v.\,B$, we may derive a judgment under $C\wedge B$ and hide $\bar v$ provided they are fresh for $C$, the environment and the conclusion.
+Indeed existentially closing that assumption gives an equivalent constraint.
+This convention extends the context by \emph{all} solutions of $B$ and requires a lift of every old valuation.
+It makes no choice of a witness term as a function of the old variables.
+In an impossible context use the absurdity rule.
+
+For patterns, \texttt{pat\_fits} generates $\sem{p\downarrow s}$ and
+\texttt{pat\_binds} returns $\sem{p\uparrow s}=\exists\bar b\,[D_p]\Delta$.
+Prove both claims by induction.
+A wildcard fits and contributes nothing.
+A variable also fits and binds its name at $s$.
+An alias combines the two results at the same type.
+A tuple uses fresh component types and the tuple equation.
+For a constructor, replace its result arguments $\bar r$ by distinct fresh parameters $\bar a$ with equations $\bar a\eqd\bar r$.
+This preserves its instances in both directions by substitution.
+Fit chooses the result parameters equalizing the result with $s$.
+For every choice of the remaining variables satisfying the constraint, the induction hypotheses establish fit of all fields.
+This is the constructor pattern rule, hiding the fresh result parameters.
+Upward generation retains all the variables, the result equation and the constructor constraint, then takes the conjunction of the field premises and union of their bindings.
+Thus the downward test suffices for the pattern judgment with precisely this fragment, and the upward computation alone records the conditions on a successful match.
+
+We prove $C\models G_\Gamma(e,t)$ implies $C,\Gamma\vdash e:t$ by induction on expressions and their clauses.
+At each existential below, extend the context by its body as above, apply the indicated rules there, convert along the result equation and hide the fresh variables.
+\begin{itemize}
+\item A use freshens just the quantified variables of its scheme.
+Its requirement gives \rulename{Var}.
+A constructor supplies its constraint and the hypotheses for the fields at a single common instance, giving \rulename{Cstr}.
+Tuples use the unconstrained constructor.
+An application shares one intermediate type between function and operand, giving \rulename{App}.
+\item An integer literal gives its singleton type.
+Addition and scaling type the operands at the fresh integer indices and equate the result index to their sum or multiple.
+For an inequality assertion the comparison is a conclusion alongside the operand and continuation typings.
+For a type assertion the two operand types are equated.
+These give the respective assertion rules.
+A bare $\kw{assert\ false}$ or a binding with that right-hand side generates false, so the latter needs no continuation typing.
+For the implementation's string literals use $\tc{String}$.
+Explicit failure with a string message has any result type, and a binding with this right-hand side abbreviates the failure itself.
+Its pattern and continuation are never evaluated.
+\item An abstraction chooses a domain and codomain and equates their arrow to $t$.
+If the annotation already gives an arrow, injectivity permits using its two components directly.
+Apply \rulename{Abs} to the clauses.
+The checker reads a normalized \texttt{ExLam} as this same abstraction.
+Its returning branches already construct $K$, so \rulename{Cstr} checks the postcondition wherever a package is made.
+The search row for $\lambda[K]$ in Figure~\ref{fig:gen} also specifies the final result shape.
+The checker derives the normalized term directly, without inferring that additional equation from, for example, an abstraction with no live return.
+\item For a clause at $s\to t$, put $J$ equal to the conjunction of the available bounds at $s$ and at the types in $\Delta$ when the clause receives an argument under the invariant rule.
+Else put $J=\mathbf T$.
+Besides fit, the obligation is
+\[
+ \forall\bar b.\ D_p\wedge J\Rightarrow
+ \exists\bar\mu\bar\nu.\ H\wedge
+       ((\textstyle\bigwedge_i\mu_i\le\nu_i)\Rightarrow G_{\Gamma\Delta}(e,t)),
+\]
+where $H$ conjoins the operand goals of Figure~\ref{fig:gen}.
+Take arbitrary $\bar b$ under $C\wedge D_p\wedge J$.
+The operand and body premises form one auxiliary judgment in this match context.
+Extend it by the guard witnesses, derive the operands from $H$ and the body under the extra inequalities by induction.
+Hide the indices in the joint judgment here, before discharging the match premises.
+Thus the same indices serve throughout and may depend on the hidden fields.
+The guard indices are private to this derivation and $\bar b$ cannot escape into $t$ or $\Gamma$.
+This gives \rulename{Clause} with the additional premises.
+For \rulename{NegClause} the same reasoning needs only the upward fragment.
+The checker drops fit only when the current guard list is empty and the body has the negative grammar of \S\ref{sec:types}.
+It follows ordinary single-clause lambdas through their inner guards and stops at an existential abstraction.
+Each inner clause undergoes its own check.
+\item A local binding shares the scrutinee type with the selected clause, using $p$ or $K\,p$ as recorded.
+Apply the ordinary binding rule or \rulename{ExLetIn}.
+Neither match receives $J$ beyond truth.
+For a local recursive scheme, first hide any new free parameters around the whole rule.
+With those fixed, the predicate in Figure~\ref{fig:gen} denotes membership in the scheme, that is, $\exists\bar a.\,D\wedge\beta\eqd\tau$ for $\forall\bar a[D].\tau$.
+Thus checking every member amounts to checking $\tau$ for arbitrary $\bar a$ under $D$.
+The body and continuation use the extended environment.
+The separate existence goal gives an instance and the syntactic check supplies the recursive-value premise of \rulename{LetRec}.
+\end{itemize}
+
+\paragraph{Toplevel items}
+Write $\sigma=\forall\bar a[D].\tau$ for the closed definition scheme.
+Figure~\ref{fig:gen} extends to items as follows.
+Constructor declarations extend the signature by the normalization above and a primitive adds its closed scheme as an axiom.
+For a recursive value $x=e$ with tests $q_i$, put $\Gamma'=\Gamma\{x\mapsto\sigma\}$.
+The checker (\texttt{definition}) asks for
+\[
+  (\forall\bar a.\ D\Rightarrow G_{\Gamma'}(e,\tau))
+  \ \wedge\ (\exists\bar a.\ D)
+  \ \wedge\ \bigwedge_i G_{\Gamma'}(q_i,\tc{Bool}).
+\]
+The first two conjuncts and the recursive-value check give the definition premises of \rulename{LetRec}.
+Reconstruction gives each test type $\tc{Bool}$ in $\Gamma'$ without assuming $D$.
+A test can use the definition at a fresh instance.
+
+For a nonrecursive binding $p=e$, \texttt{gen\_item} uses the old environment and requires
+\[
+  (\forall\bar a.\ D\Rightarrow(\sem{p\downarrow\tau}\wedge G_\Gamma(e,\tau)))
+  \ \wedge\ (\exists\bar a.\ D).
+\]
+Thus the right-hand side has every instance and the pattern fits each one.
+For a non-value, the types of the definition and of all exports must be ground.
+Write $\sigma_j=\forall\bar a_j[D_j].\tau_j$ for an export of $x_j$.
+With the upward fragment at $\tau$ as above, \texttt{bound\_schemes} checks $x_j\in\mathrm{dom}(\Delta)$ and
+\[
+ \forall\bar a_j.\ D_j\Rightarrow
+ \exists\bar a.\ \bigl(D\wedge
+    (\forall\bar b.\ D_p\Rightarrow\Delta(x_j)\eqd\tau_j)\bigr).
+\]
+To derive the export, take an arbitrary instance of $\sigma_j$.
+Hide the chosen definition parameters around the projection of $x_j$ by the pattern.
+In that match every hidden choice gives the requested type by conversion.
+The result type mentions none of the hidden variables, so generalization gives $\sigma_j$.
+This is a typing of a projection of the same value, with no second evaluation.
+For $p=x_j$ and identical schemes, take $\bar a=\bar a_j$ and use reflexivity, the omitted check.
+Only the definition must have an instance.
+An empty export admits no use.
+The environment for the rest of the program adds exactly the exports.
+
+\begin{proof}[Proof of Theorem~\ref{thm:checked}]
+For each item take the successful attempt.
+A retry regenerates the whole item, tests included.
+The preceding steps recover and type all its conjuncts.
+A derivation without argument bounds remains valid with them by weakening the assumptions at clause entry.
+Induct on the list, beginning with the initial signature and using the environment just derived for the tail.
+The empty list has no obligations.
+\end{proof}
+
+\subsection{Soundness of the datatype invariant rule}
+\label{app:receipt}
+
+\paragraph{Where the premise is available}
+Mark the start of a definition checked at its scheme.
+Carry the mark to the body of a local binding and from a marked abstraction at a known arrow to its clause bodies.
+An eligible marked abstraction may use $J$ for its argument and pattern bindings.
+An application passes no mark to either child, and a binding gives none to its pattern.
+Other expression children start unmarked except that a nested recursive definition starts its own check.
+In \texttt{gen}, \texttt{chain} tracks the mark and \texttt{gen\_clause} receives the permission as \texttt{receives}.
+The checker can withhold permission, in particular for a local recursive type mentioning a free witness.
+What matters below is that a match written $(\lambda(\bar c))\,e$ gets no permission.
+Such matches can run during recursive initialization.
+
+\paragraph{Values}
+Fix a valuation satisfying the current constraint.
+Interpret each type as a ground type and each scheme as the set of its instances satisfying its constraint.
+A derivation gives the corresponding ground judgment.
+Indeed induction on the derivation instantiates a use at the given member, specializes a universal premise, and at a hiding step lifts the valuation to a witness.
+A clause judgment thus covers every ground match fragment satisfying its premises.
+An environment $\rho$ realizes $\Gamma$ in a relation $R$ when
+$R(\rho(x),t)$ for every $x$ and every $t\in\Gamma(x)$.
+
+Assume distinct constructor tags of fixed arities and the separation in Figure~\ref{fig:syntax} between datatype results and built-in literal types.
+In particular, only an integer literal can represent an observed $\Integer(m)$.
+Use addresses so that a field can point back to its enclosing block.
+A heap $H$ holds literals, constructor blocks with field addresses and closures $(\rho,\lambda(\bar c))$.
+A store typing $W$ records the types of foreign objects, including primitive functions and abstract objects such as arrays.
+The private mutable state must realize $W$.
+A provisional assignment $P$ records types promised at reserved addresses while a recursive value is being built.
+These three domains are disjoint.
+Addresses identified on closing a reservation denote the same object.
+
+Let $V$ be the greatest relation whose pairs $(v,t)$ admit one of the following observations, using the relation itself on children.
+\begin{itemize}
+\item A literal has its literal type, in particular $m$ has type $\Integer(m)$.
+\item A block has a declared constructor instance with true constraint, result $t$ and related fields at the instance's argument types.
+\item At $s\to u$, a closure has some ground typing of its abstraction at $s\to u$ in an environment realized by its saved $\rho$.
+The derivation may differ from one arrow to another.
+\item A foreign or reserved address has $t$ in its entry in $W$ or $P$, respectively.
+Foreign entries are confined to primitive arrows and opaque types without constructor observations.
+\end{itemize}
+The observation operator is monotone since the relation is used only to require pairs.
+The union of all relations justifying their pairs therefore justifies its own pairs.
+Conversely, adjoining a pair justified in that union still gives such a relation.
+This proves both inversion and introduction for $V$.
+Extending the heap and store typing while preserving old entries preserves $V$, since the old relation still justifies its pairs.
+
+\paragraph{Primitive contract}
+Each supplied binding realizes its declared scheme.
+At each admitted arrow $s\to t$, a call on a value at $s$ is within the primitive's domain.
+The primitive preserves the old typings, may extend the store typing for fresh objects, and on return supplies a value at $t$ in the resulting store.
+It makes callbacks only at their admitted instances with arguments of the indicated types.
+At every transfer of control to a callback the store realizes the extended typing and $P$ is empty.
+The primitive resumes with the same obligations in the store left by the callback.
+The contract applies also to partial applications.
+It is required at the instance used for that call.
+For example a fresh array may acquire one element type there, which later writes must preserve.
+The contract concerns ordinary value typing.
+In particular, a result of a covered datatype must expose a block with its field typings, even if a primitive allocated it or read it from an array.
+A foreign token labelled with the result indices would not suffice.
+
+\paragraph{Completed values}
+Suppose $P$ is empty.
+For every pair in $V$ at a family on which the checker derives bounds, inversion now gives a constructor observation.
+Use the full signature, including constructors declared later.
+Round zero requires nothing.
+Suppose all pairs satisfy the preceding round.
+At the observed instance the normalized result equations identify its parameters with the original result arguments.
+The constructor constraint implies its numeric part, the weaker premise used by \texttt{solve\_invariants\_status}.
+Every field bound used by the query holds by induction at that field's type.
+The proved implication for this constructor therefore gives the new bound at the actual result arguments.
+Old bounds persist.
+This simultaneous induction proves Lemma~\ref{lem:inv} for the heap, including cycles.
+The finite pool limits the number of strict increases.
+No bound is inferred for a family without constructors, for a literal type or from an arrow's domain.
+
+\paragraph{Entering a clause}
+Suppose $V(v,s)$ and matching $p$ against $v$ succeeds with bindings $\eta$.
+Then some assignment to $\bar b$ satisfies $D_p$ and $\eta$ realizes $\Delta$.
+Induct on the finite pattern.
+The wildcard needs nothing, and a variable binds the given address at $s$.
+An alias adds that same pair to the inductive result.
+For a tuple or constructor, matching inspects the block and finds the specified tag.
+Inversion at $s$ supplies the instance, including its hidden parameters, true constraint and result equation.
+Apply induction to the fields and combine the fresh assignments and disjoint bindings.
+An inspection of a reservation cannot succeed.
+This argument uses no fit premise, so it applies also to \rulename{NegClause}.
+
+If the clause uses $J$ and $P$ is empty, the completed-value result applies to $(v,s)$ and to every pair just obtained for $\eta$.
+Consequently the clause derivation supplies typings of the guard operands in the saved environment extended by $\eta$.
+It supplies a typing of the body once the comparisons hold.
+The same conclusion needs no condition on $P$ for clauses checked without the extra facts.
+
+\paragraph{Recursive initialization}
+Reserve a fresh address $a$ for $x$ and use it for recursive occurrences.
+A variable can pass the address on, a closure can capture it and a constructor can store it.
+An operation demanding the contents of a reserved address stops initialization.
+On return of the right-hand side at address $v$, require $v$ itself to be outside the current reservation set.
+Identify $a$ with $v$ everywhere and remove $a$ from $P$.
+Thus an alias of a foreign object retains its identity, and a block may now point to itself.
+Returning an enclosing reservation directly fails this initialization condition, as does returning $x$ through $\kw{let}\ y=x\ \kw{in}\ y$.
+This condition is a premise for successful allocation, beyond the syntactic value check.
+
+Here is the closing argument.
+Suppose $V(v,t)$ for every $t\in P(a)$ before identification.
+Map every old pair along $a\mapsto v$.
+For pairs away from $a$, the old observation still holds with the mapped fields and captured environment.
+For a pair at $a$, use the observation of $v$ at that type.
+It is an actual heap or foreign observation since $v$ is outside the reservation set.
+Thus the image relation justifies itself and is contained in the new $V$.
+No cycle of bare forwarding pointers can justify a type.
+
+\begin{theorem}[Soundness of the extra premise]
+\label{thm:inv-sound}
+Under the preceding contracts, extending the clause rule as above preserves typing on return and supplies true additional premises whenever execution uses them.
+\end{theorem}
+\begin{proof}
+Consider a nonempty family of ground typings $(\Gamma_i,e,t_i)$ of the same expression and one environment realizing them all.
+Require a singleton family unless $e$ is a syntactic value.
+With reservations outstanding require a syntactic value.
+We show for every finite execution prefix that each evaluation entered has its required typing in a realizing environment, and a return has all the $t_i$ simultaneously.
+Old typings persist up to the address identifications above.
+
+Use induction on evaluation depth, cutting off at any finite depth before taking a further step.
+At depth zero there is nothing to check.
+Evaluate operands by value and try arms in order.
+A failed match passes to the next arm, a failed binding or exhausted list gives match failure, and an explicit failure propagates after evaluating its string.
+These outcomes and failed initialization do not supply a value to a continuation.
+
+Variables use realization.
+Literals, constructed blocks and closures give the corresponding observations, using induction on all fields at their respective families of types.
+A closure stores its environment without entering its body.
+For arithmetic and comparisons, forcing a reserved operand stops initialization.
+After successful forcing, inversion gives exactly the integer at the indicated index.
+Arithmetic therefore produces the computed index.
+A type assertion checks both operands at the same type.
+For an inequality assertion inversion gives precisely the two indices whose order the typing proved.
+Continue by induction.
+A reached $\kw{assert\ false}$ would require a valuation satisfying false.
+
+For a binding, evaluate the right-hand side once.
+For each typing, the selected match supplies the fragment proved above at its own scrutinee type.
+The actual bindings are common to the whole family, so the extended environment realizes every resulting context.
+Apply induction to the body.
+The same argument treats an immediate lambda application, with guard evaluation as below.
+Neither case requires completed values.
+In particular, when a syntactic value evaluates such an application, its operand, guards and selected body are themselves syntactic values.
+
+For a recursive binding let $\sigma_i$ be the local scheme at typing $i$.
+Set $P(a)=\bigcup_i\sigma_i$.
+The single extended environment realizes each $\Gamma_i,x:\sigma_i$ by the reservation observation.
+Evaluate the recursive right-hand side once with the family indexed by $(i,u)$ for $u\in\sigma_i$.
+It is a syntactic value and inhabitation makes this family nonempty.
+Induction gives every promised type on return.
+The closing argument therefore realizes each extended context for the continuation, to which induction applies.
+
+Any other application is outside the syntactic values.
+It has one typing and no outstanding reservation.
+Its function and argument return at $s\to t$ and $s$ by induction.
+A primitive uses the contract at this arrow, including for calls back into the language, which enter at smaller remaining depth.
+For a closure, inversion gives the saved environment and the clause derivations.
+This is the only way to enter an abstraction using the extra premise.
+No unfinished address is present.
+
+In either kind of application, take each successful pattern match in turn.
+The clause-entry argument gives the operand typings before any comparison.
+Induction and integer inversion identify each evaluated operand with its index in every typing.
+On a false comparison skip the arm.
+If all pass, the common runtime bindings realize the contexts for the body and the inequalities hold in each.
+Induction gives the result at every required type.
+A cutoff inside a guard needs only the operand typing already obtained.
+This completes the induction.
+
+Finally install items in order.
+Primitives use their supplied typings and recursive items use the reservation argument.
+For a nonrecursive definition take all its admitted types together, a nonempty set and a singleton for a non-value.
+For each published instance use the definition instance given by the export formula.
+The successful match at that type supplies one of the hidden assignments covered by the universal quantifier.
+The bound address therefore has the published type.
+Thus installation preserves realization for later items and for each test.
+\end{proof}
+
+\paragraph{Machine-checked steps}
+The following names are in the companion Lean library \texttt{InvarGenT}.
+\texttt{Formula.split\_iff}, \texttt{Prepare.reflect} and \texttt{accepted\_holds} check the logical steps.
+The \texttt{Symbolic} modules prove \texttt{simplify\_iff}, \texttt{hoist}, \texttt{mini\_iff}, \texttt{opposite\_iff}, \texttt{route\_iff} and \texttt{SortModel.accepted} for their sorted model.
+\texttt{Rational.checked} covers the arithmetic translation.
+\texttt{Typed.linear\_iff} and \texttt{Typed.filter\_correct} in that namespace cover trees, with \texttt{Hidden.type\_witness} giving the nonlinear control.
+
+In the interpreted core, \texttt{Pat.down\_iff}, \texttt{Pat.up\_iff}, \texttt{gen\_iff}, \texttt{Context.correctness} and \texttt{Context.Derives.realize} cover patterns, reconstruction and specialization.
+\texttt{Package.pack\_iff} checks actual returns.
+\texttt{publication\_iff}, \texttt{Item.goal\_iff} and \texttt{checked\_programs\_are\_typable} cover exports, tests and retries.
+The core exempts only a direct negative body from fit.
+The correspondence with OCaml, including normalization, cascades and the SMT printer, is by hand.
+
+\texttt{datatype\_invariants} and \texttt{Closure.checked\_with\_search} check the round argument and its use with a finite pool.
+\texttt{Invariants.Scope.allow\_iff} and \texttt{Scope.actual\_premise} treat witness scope and \texttt{Invariants.Examples.can\_hide} shows how a guard can restrict the domain.
+In that development \texttt{Examples.nested\_control} treats an enclosing guard and \texttt{Block.checked} and \texttt{Block.safe} treat sequences of local definitions.
+In \texttt{Runtime}, \texttt{heap\_unfolds}, \texttt{accurate\_round}, \texttt{Matches.typed}, \texttt{Clause.enter}, \texttt{recursive\_allocation}, \texttt{Eval.preserves} and \texttt{Install.models} cover the immutable heap with structural recursive allocation.
+\texttt{Progress.build\_iff} characterizes that allocation grammar, and \texttt{Progress.Alias.accepted} and \texttt{Progress.Alias.force} exhibit the allocation boundary.
+The proof above adds the store contract, callbacks and reservations for local bindings inside recursive values.
+
+\pending{State the safety corollary of \S\ref{sec:types}.}
 
 \ifdraft
 \section{Draft Notes: Experiments and Proofs Still Owed}
@@ -37,7 +437,7 @@ Each item names the claim it supports.
 \item \textbf{GHC and OCaml signatures for the non-numeric GADT tier} (C2).
 \item \textbf{A held-out tier of external programs} (threats).
 \item \textbf{Model round trip through the checker} (export validity).
-\item \textbf{Proofs}: Theorem~\ref{thm:checked} in full, soundness of the invariant rule, the safety corollary and the treatment of non-exhaustive matches.
+\item \textbf{Proofs}: the safety corollary and the treatment of non-exhaustive matches.
 \item \textbf{Bibliography}: the entries were written from memory and must be checked.
 \item \textbf{Anonymity}: the tool's name and repository identify the author; decide whether to rename the tool in the submitted text.
 \end{enumerate}
