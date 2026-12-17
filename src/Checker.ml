@@ -728,7 +728,7 @@ let bound_schemes st p sch schs loc =
 
 (* A view only changes the guard. Prove it pointwise at the same hidden
    indices, in both directions, even for packages in argument position. *)
-let check_views st bindings loc body =
+let check_views collect st bindings loc body =
   let invalid () = malformed "for an exported package" loc in
   let check (name, views) =
     let ((vs, pre, ty) as scheme) = match List.assoc_opt name bindings with
@@ -757,7 +757,11 @@ let check_views st bindings loc body =
       views in
   match st.choices.views with
   | [] -> body
-  | views -> Conj (body :: List.concat_map check views)
+  | views ->
+    let proofs = List.concat_map check views in
+    match collect with
+    | None -> Conj (body :: proofs)
+    | Some emit -> emit (st.ctx.item, Conj proofs, loc); body
 
 (* A toplevel [let] generalizes only a value (#261). A toplevel scheme is
    closed, so every variable in a type would be generalized. The scheme of
@@ -773,7 +777,7 @@ let ungeneralized_unless_value ~values e schs loc =
         | [] -> ()
         | vs -> reject (non_value_generalized_msg x vs) loc) schs
 
-let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattice lookup constructors env item =
+let gen_item ?collect_views ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattice lookup constructors env item =
   let item_name, item_loc = annot_item_name_loc item in
   locate_limit item_name item_loc @@ fun () ->
   let st ctx choices =
@@ -805,7 +809,7 @@ let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed
     let sch = close sch in
     let env = (x, sch) :: env in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
-    env, [x, check_views st [x, sch] loc (definition st env x sch e tests loc)]
+    env, [x, check_views collect_views st [x, sch] loc (definition st env x sch e tests loc)]
   | ILetVal (_, (PVar (x, _) as p), e, sch, schs, choices, _, loc) ->
     check_sch loc sch;
     List.iter (fun (_, s) -> check_sch loc s) schs;
@@ -813,7 +817,7 @@ let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed
     let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
     let f = definition st env x sch e [] loc in
-    schs @ env, [x, check_views st schs loc (Conj (f :: bound_schemes st p sch schs loc))]
+    schs @ env, [x, check_views collect_views st schs loc (Conj (f :: bound_schemes st p sch schs loc))]
   | ILetVal (_, p, e, sch, schs, choices, _, loc) ->
     check_sch loc sch;
     List.iter (fun (_, s) -> check_sch loc s) schs;
@@ -827,7 +831,7 @@ let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed
     let body = all ws (imp phi' (Conj [pat_fits st p ty';
                                        gen {st with ren = own; chain = invariants <> []}
                                          env e ty'])) in
-    schs @ env, [name, check_views st schs loc
+    schs @ env, [name, check_views collect_views st schs loc
                    (Conj (body :: inhabited st name sch loc
                           :: bound_schemes st p sch schs loc))]
 
@@ -2170,7 +2174,7 @@ let empty_state () = {
   env = builtin_gamma;
 }
 
-let extend_state ?(locate_limit = reject_item_size_limit) ?invariants ?values st annot =
+let extend_state ?collect_views ?(locate_limit = reject_item_size_limit) ?invariants ?values st annot =
   let order, has_order_decl =
     List.fold_left (fun (order, has_decl) -> function
         | IOrderDecl (_, chains, loc) ->
@@ -2213,7 +2217,7 @@ let extend_state ?(locate_limit = reject_item_size_limit) ?invariants ?values st
       | _ ->
         let assumed = ref false in
         let _, item_loc = annot_item_name_loc item in
-        let env, fs = gen_item ~locate_limit ?invariants ~assumed ?values ~order ~lattice lookup constructors env item in
+        let env, fs = gen_item ?collect_views ~locate_limit ?invariants ~assumed ?values ~order ~lattice lookup constructors env item in
         lattice, env,
         List.rev_append (List.map (fun (x, f) -> x, f, !assumed, lattice, item_loc) fs) acc)
       (st.lattice, st.env, []) annot in
@@ -2587,13 +2591,15 @@ let close_session session =
 
 (** Check [candidate_items] in the context of committed items without
     mutating [session.state]. *)
-let check_candidate session candidate_items =
+let check_candidate ?(on_undecided_views=raise) session candidate_items =
   let start = Unix.gettimeofday () in
   Fun.protect
     ~finally:(fun () ->
         stats.time <- stats.time +. (Unix.gettimeofday () -. start))
     (fun () ->
-      let next_st, lookup, gen_items = extend_state session.state candidate_items in
+      let views = ref [] in
+      let collect_views proof = views := proof :: !views in
+      let next_st, lookup, gen_items = extend_state ~collect_views session.state candidate_items in
       let runs = group_by_lattice
           (List.map (fun (x, f, assumed, lat, lc) -> x, f, assumed, lat, Some lc) gen_items) in
       if runs <> [] then (
@@ -2615,7 +2621,7 @@ let check_candidate session candidate_items =
                     (fst pair);
                 session.invariants <- Some pair;
                 pair in
-            let _, _, items_with_inv = extend_state ~invariants session.state candidate_items in
+            let _, _, items_with_inv = extend_state ~collect_views:ignore ~invariants session.state candidate_items in
             let pair = Array.of_list items_with_inv, complete in
             inv_items_cache := Some pair;
             pair in
@@ -2630,7 +2636,16 @@ let check_candidate session candidate_items =
               let locs = Array.of_list (List.map (fun (_, _, _, _, lc) -> lc) run_items) in
               let item_loc_of i = locs.(i) in
               check_items_in_solver ~order:next_st.order ~lattice:lat ~lookup ~item_loc_of ~retry
-                ~declared:session.declared solver items) runs
+                ~declared:session.declared solver items) runs;
+          (* Only the optional guard proofs may time out without losing the
+             candidate. All definition obligations have already passed. *)
+          if !views <> [] then (
+            let proofs = List.rev !views in
+            let items = List.map (fun (x, f, _) -> x, f) proofs in
+            let item_loc_of i = let _, _, loc = List.nth proofs i in Some loc in
+            try check_items_in_solver ~order:next_st.order ~lattice:next_st.lattice
+                  ~lookup ~item_loc_of ~declared:session.declared solver items
+            with Rejected {refuted = false; _} as exn -> on_undecided_views exn)
         with Smt.Solver_failure msg -> solver_error ?hint:session.solver_hint msg))
 
 let commit_items session items =

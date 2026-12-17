@@ -1013,6 +1013,22 @@ let rec f : ∀n. Integer n → Integer (n + 1) = fun x ->
         match verdict ([a], [], TVar a) with
         | None -> assert_failure "the checker accepted String as ∀a. a"
         | Some msg -> assert_bool msg (contains msg "the type of s"));
+    "#754: an undecided simplification leaves the original signature" >:: (fun () ->
+        let source = {|
+external let mk : ∀n,k. Integer n → Integer k → ∃i[i≤max(n,k)].Integer i = "max"
+let same x = mk x (x + 1)
+|} in
+        let run () =
+          let _, annot = InvarGenTTest.infer_source ~check:true source in
+          Format.asprintf "%a" pr_signature [List.hd (List.rev annot)] in
+        assert_equal ~cmp:InvarGenTTest.equal_signature_tokens ~printer:Fun.id
+          "val same : ∀n. Integer n → ∃k[k ≤ n + 1].Integer k" (run ());
+        with_mock_z3 ~plain:("unknown", "(:reason-unknown \"timeout\")") @@ fun script ->
+        let saved = !Checker.solver_command in
+        Fun.protect ~finally:(fun () -> Checker.solver_command := saved) @@ fun () ->
+        Checker.solver_command := script;
+        assert_equal ~cmp:InvarGenTTest.equal_signature_tokens ~printer:Fun.id
+          "val same : ∀n. Integer n → ∃i[min (i, i + -1)≤n].Integer i" (run ()));
     "#754: the exported package guard must hold in both directions" >:: (fun () ->
         let items = infer_example "liquid_bsearch2_harder4" in
         Checker.check_program items;
