@@ -8131,10 +8131,36 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         let _, annot = infer_source (spliced ^ "let positive = f 2\nlet zero = f 0\n") in
         check_and_run annot in
       check "parameter" "k" "let rec g k = if ? then need_pos k else () in g x";
+      check "plain let" "k" "let rec g k = if ? then (let _ = () in need_pos k) else () in g x";
       check "capture" "x" "let rec g k = if ? then need_pos x else () in g x";
       check "countdown" "k" "let rec g k = if ? then (need_pos k; g (k - 1)) else () in g x";
       check "nested" "k" {hole|let rec outer : ∀i. Integer i → () = fun y ->
     let rec g k = if ? then need_pos k else () in g y; () in outer x|hole});
+  "#773 guard: respect inferred inputs and indexed caller results" >:: (fun () ->
+      let header = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
+|hole} in
+      let check body =
+        let spliced = apply_guard (header ^ body ^ "\n") in
+        assert_bool spliced (contains spliced "if 1 <= k then");
+        let _, annot = infer_source (spliced ^ "let positive = f 2\nlet zero = f 0\n") in
+        check_and_run annot in
+      check "let f x = let rec g k = if ? then need_pos k else () in g x; ()";
+      check "let f x = let rec g k = if ? then need_pos k else () in g x";
+      let indexed n = Printf.sprintf
+          "let f : ∀n. Integer n → Integer %d = fun x -> let rec g k = if ? then (need_pos k; 0) else 0 in (); g x" n in
+      check (indexed 0);
+      let _, bad = single_guard (header ^ indexed 1) in
+      assert_equal None bad.Holes.guard_edit;
+      assert_equal (Some "no satisfiable comparison guard suffices") bad.guard_reason;
+      (* A fresh unconstrained result at each call would lose the relation
+         between the input and output indices. Only full inference knows it. *)
+      let recursive = header ^
+        "let f x = let rec g k = if ? then (need_pos k; g (k - 1) + 1) else k in g x\n" in
+      let _, g = single_guard recursive in
+      assert_equal None g.Holes.guard_edit;
+      assert_equal (Some "no satisfiable comparison guard suffices") g.guard_reason;
+      let _, annot = infer_source (replace_once ~sub:"?" ~by:"1 <= k" recursive ^ "let run = f 2\n") in
+      check_and_run annot);
   "#773 guard: incompatible calls and results withhold the edit" >:: (fun () ->
       let guard body =
         let _, g = single_guard ({hole|external need_pos : ∀k[1 ≤ k]. Integer k → ()

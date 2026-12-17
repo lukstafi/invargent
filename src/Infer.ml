@@ -834,6 +834,16 @@ module Obs = HoleObs.Make (struct
   end)
 open Obs
 
+(* An ordinary let links the pattern to its RHS. Wait for the type of
+   the RHS before following the continuation across a possible opening. *)
+let rec collect_plain_lets add_atom (facts, openings as acc) = function
+  | A atoms -> List.fold_left add_atom facts atoms, openings
+  | And parts -> List.fold_left (collect_plain_lets add_atom) acc parts
+  | Ex (_, part) | Impl ([], part) -> collect_plain_lets add_atom acc part
+  | Or (v, (_, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: _, sub)
+    when x = v && t = rhs -> facts, (rhs, link, [], sub) :: openings
+  | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc
+
 (* Keep necessary first-order observations. Existential names are fresh per
    occurrence. A plain let binds the RHS itself. A package supplies its local
    witness only after entry into that let's body. *)
@@ -847,13 +857,7 @@ let guard_context contracts observations =
          let _, phi, arrow = freshen_val_scheme scheme in
          Eqty (t, arrow, loc) :: List.rev_append phi facts)
     | atom -> if guard_atom atom then atom :: facts else facts in
-  let rec collect (facts, openings as acc) = function
-    | A atoms -> List.fold_left add_atom facts atoms, openings
-    | And parts -> List.fold_left collect acc parts
-    | Ex (_, part) | Impl ([], part) -> collect acc part
-    | Or (v, (_, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: _, sub)
-      when x = v && t = rhs -> facts, (rhs, link, [], sub) :: openings
-    | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc in
+  let collect = collect_plain_lets add_atom in
   let observe acc = function
     | Evaluated cn -> collect acc cn
     | Entered_let (cn, rhs, plain, packages) ->
@@ -3036,20 +3040,31 @@ let guard_scope_order rank v w =
 (* Discover the structure forced on an otherwise open input, without
    assuming a branch's bounds. Each branch has its own result during this
    projection only. The actual check must still agree on one result. *)
-let guard_input_shapes ~inputs ~fixed ~result ~solve gh =
-  let equations cn =
-    let _, rename = freshening (VarSet.elements result) in
-    shallow_atoms [] cn |> List.filter (function
-        | Eqty (a, b, _) -> typ_is_type a && typ_is_type b
-        | _ -> false)
-    |> solve |> hvsubst_formula rename in
-  let facts = equations gh.gh_then_cn @
-    (match gh.gh_else with Some (cn, _, false) -> equations cn | _ -> []) in
+let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
   let rank v =
     if VarSet.mem v fixed then 0 else if VarSet.mem v inputs then 1 else 2 in
   let q = { empty_q with cmp_v = guard_scope_order rank;
                          uni_v = (fun v -> VarSet.mem v fixed) } in
-  match unify ~use_quants:true q facts with
+  let collect = collect_plain_lets (fun acc -> function
+      | Eqty (a, b, _) as atom when typ_is_type a && typ_is_type b -> atom :: acc
+      | _ -> acc) in
+  let equations cn =
+    let _, rename = freshening (VarSet.elements result) in
+    let rec close previous (facts, openings) =
+      let facts = List.rev_append (hvsubst_formula rename (solve facts)) previous in
+      if openings = [] then facts else
+      let sep = unify ~use_quants:true q facts in
+      let more, waiting = List.fold_left (fun (added, waiting) ((rhs, link, _, sub) as op) ->
+          match subst_typ sep.cnj_typ rhs with
+          | TCons (CNam _, _) | Fun _ -> collect (link :: added, waiting) sub
+          | _ -> added, op :: waiting) ([], []) openings in
+      if more = [] then facts else close facts (more, waiting) in
+    close [] (collect ([], []) cn) in
+  let project () =
+    let facts = aliases @ equations gh.gh_then_cn @
+      (match gh.gh_else with Some (cn, _, false) -> equations cn | _ -> []) in
+    unify ~use_quants:true q facts in
+  match project () with
   | exception Contradiction _ -> VarMap.empty
   | sep ->
     let shapes = VarMap.filter (fun v _ -> VarSet.mem v inputs) sep.cnj_typ in
@@ -3479,9 +3494,20 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
             VarSet.add v acc
           | _ -> acc) VarSet.empty local_types in
       let fixed = VarSet.diff (VarSet.union visible (fvs_typ goal)) inputs in
+      (* A call can force the same structure on an open outer argument.
+         Erasure below still gives the two inputs independent indices. *)
+      let aliases = List.concat_map (fun (_, (b, uses)) ->
+          let formal = arg_types (solve (TVar b)) in
+          List.concat_map (fun use ->
+              let actual = arg_types (solve use) in
+              if List.length formal <> List.length actual then [] else
+              List.filter_map (function
+                  | (TVar a, TVar b) when VarSet.mem a inputs && VarSet.mem b inputs ->
+                    Some (Eqty (TVar a, TVar b, h.hole_loc))
+                  | _ -> None) (List.combine formal actual)) uses) locals in
       let shapes =
         if VarSet.is_empty inputs then VarMap.empty
-        else guard_input_shapes ~inputs ~fixed ~result
+        else guard_input_shapes ~inputs ~fixed ~result ~aliases
             ~solve:(fun phi -> subst_formula context (subst_formula sb phi)) gh in
       let cnj_typ = update_sb ~more_sb:shapes entry.cnj_typ in
       (* A recursive use instantiates its own argument indices. Share the
@@ -3493,8 +3519,11 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                          |> map_in_subst (erase_index_args extra) in
           let params = VarSet.diff (add_vars vs !extra) result in
           i, (VarSet.elements params, subst_formula shape_sb phi)) chi_sb in
-      (* Only the structure of a caller constrains the proposed arrow.
-         In particular, a call at 1 cannot discharge [need_pos k]. *)
+      (* A call at 1 cannot discharge [need_pos k]. The caller's required
+         result, including its indices, is an obligation of both arms. *)
+      let rec erase_arguments = function
+        | Fun (arg, res) -> Fun (erase_index_args (ref VarSet.empty) arg, erase_arguments res)
+        | res -> res in
       let use_checks = List.concat_map (fun (i, (_, uses)) ->
           match List.assoc_opt i calls with
           | None -> []
@@ -3505,8 +3534,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                 sb_phi_unary actual (hvsubst_formula ren phi)
                 |> List.filter_map (function
                     | Eqty (a, b, lc) when typ_is_type a && typ_is_type b ->
-                      let erase = erase_index_args (ref VarSet.empty) in
-                      Some (Eqty (erase a, erase b, lc))
+                      Some (Eqty (erase_arguments a, erase_arguments b, lc))
                     | _ -> None)) uses) locals in
       let linked = fvs_formula (subst_formula cnj_typ links) in
       {given_sep with cnj_typ},
@@ -3853,8 +3881,14 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
            let locals_fvs = List.fold_left (fun acc b ->
                VarSet.union acc (scheme_fvs_raw b.Holes.scheme))
                VarSet.empty raw_locals in
+           let use_checks = subst_formula typ_sb use_checks in
+           (* An inferred caller may itself return the still-open result.
+              A written caller fixes even an index absent from its inputs. *)
+           let caller_fixed = VarSet.inter linked (fvs_formula use_checks) in
+           let caller_fixed = if written then caller_fixed else
+               VarSet.diff caller_fixed nice_names in
            let enclosing_vars =
-             VarSet.union locals_fvs
+             VarSet.union (VarSet.union caller_fixed locals_fvs)
                (VarSet.union (fvs_typ raw_goal)
                   (VarSet.union (fvs_formula entry_prem_raw) (fvs_formula base_requires_raw))) in
            let rigid_raw = List.fold_left (fun acc o -> match Lazy.force o with
@@ -3883,9 +3917,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
              let body_cn = match use_checks with
                | [] -> body_cn
                | _ ->
-                 let checks = subst_formula typ_sb use_checks in
-                 let private_vs = VarSet.diff (fvs_formula checks) enclosing_vars in
-                 Ex (private_vs, cn_and (A checks) body_cn) in
+                 let private_vs = VarSet.diff (fvs_formula use_checks) enclosing_vars in
+                 Ex (private_vs, cn_and (A use_checks) body_cn) in
              let body_cn =
                if VarSet.is_empty ex_enclosing then body_cn
                else Ex (ex_enclosing, body_cn) in
