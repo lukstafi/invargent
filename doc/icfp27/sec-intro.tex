@@ -87,7 +87,7 @@ We claim that the problem \tool solves is larger than the one they are given, an
 
 \paragraph{Contributions}
 \begin{itemize}
-\item A type system for GADTs with numeric indices and inferred existential types, and its reduction to a constraint with predicate unknowns~(\S\ref{sec:types}). The reduction is from the thesis~\cite{thesis}. We restate it because the checker is defined by it.
+\item A type system for GADTs with numeric indices and inferred existential types, and its reduction to a constraint with predicate unknowns~(\S\ref{sec:types}). We adapt the reduction of the thesis~\cite{thesis} to guarded and negative clauses.
 \item A search that solves such constraints by joint constraint abduction and constraint generalization, with no completeness claim~(\S\ref{sec:search}).
 \item An independent checker for the answers of the search~(\S\ref{sec:checker}). We state what it trusts, prove typability for the numeric language (Theorem~\ref{thm:checked}), and report what it found.
 \item An export of the typing problem to constrained Horn clauses, validated in both directions: our answer solves the exported clauses, and a solver's solution passes our checker~(\S\ref{sec:horn}).
