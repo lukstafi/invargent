@@ -1496,16 +1496,22 @@ let assert_guard_cli ?args ?(msg = "") ?(stderr = "") source =
   assert_equal ~msg ~printer:Fun.id stderr err;
   out, produced
 
-let apply_guard source =
+let guard_reports source =
   Terms.reset_state ();
   Infer.reset_state ();
   let reports = ref [] in
   ignore (infer_program ~check:false
             ~on_holes:(fun rs -> reports := rs @ !reports)
             (InvarGenT.parse (Lexing.from_string source)));
-  let r = match List.filter (fun r -> r.Holes.guard <> None) !reports with
-    | [r] -> r
-    | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d" (List.length rs)) in
+  List.filter_map (fun r -> Option.map (fun g -> r, g) r.Holes.guard) !reports
+
+let single_guard source =
+  match guard_reports source with
+  | [pair] -> pair
+  | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d in %s" (List.length rs) source)
+
+let apply_guard source =
+  let r, _ = single_guard source in
   match Holes.guard_replacement ~source r with
   | None -> assert_failure "expected a single-comparison guard replacement"
   | Some rep ->
@@ -8071,11 +8077,12 @@ let nested n =
     if ? then () else () in
   loop2 1 4; ()
 |hole} in
-      let rs, _ = run_hole_obs_test fft_shapes in
+      let rs = guard_reports fft_shapes in
       assert_equal ~printer:string_of_int 2 (List.length rs);
-      List.iteri (fun i r ->
+      List.iteri (fun i (r, g) ->
           assert_equal ~msg:(Printf.sprintf "fft_shape %d status" i) Holes.Goal r.Holes.status;
-          assert_bool (Printf.sprintf "fft_shape %d guard" i) (r.Holes.guard <> None))
+          assert_equal ~msg:(Printf.sprintf "fft_shape %d guard" i)
+            Holes.Guard_not_needed g.Holes.guard_outcome)
         rs;
       (* 4. Cached reach under a second ';' still recovers, while ordinary frames,
             shadowed/partial/operator sequencing, and caller-dependent calls stay Unavailable. *)
@@ -8114,6 +8121,79 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
       assert_hole_unavail "cached then ordinary frame guard" "invoked local closure" (List.nth ref_rs 2);
       assert_hole_unavail "partial builtin_progseq guard" "invoked local closure" (List.nth ref_rs 3);
       assert_hole_unavail "overapplied builtin_progseq guard" "unresolved branch" (List.nth ref_rs 4));
+  "#773 guard: inferred countdown checks every input and recursive call" >:: (fun () ->
+      let check name operand body =
+        let source = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  |hole} ^ body ^ "; 0\n" in
+        let spliced = apply_guard source in
+        assert_bool (name ^ spliced) (contains spliced ("if 1 <= " ^ operand ^ " then"));
+        let _, annot = infer_source (spliced ^ "let positive = f 2\nlet zero = f 0\n") in
+        check_and_run annot in
+      check "parameter" "k" "let rec g k = if ? then need_pos k else () in g x";
+      check "capture" "x" "let rec g k = if ? then need_pos x else () in g x";
+      check "countdown" "k" "let rec g k = if ? then (need_pos k; g (k - 1)) else () in g x";
+      check "nested" "k" {hole|let rec outer : ∀i. Integer i → () = fun y ->
+    let rec g k = if ? then need_pos k else () in g y; () in outer x|hole});
+  "#773 guard: incompatible calls and results withhold the edit" >:: (fun () ->
+      let guard body =
+        let _, g = single_guard ({hole|external need_pos : ∀k[1 ≤ k]. Integer k → ()
+let f : ∀n. Integer n → () = fun x ->
+  let rec g k = if ? then |hole} ^ body ^ "\n") in
+        assert_equal ~msg:body None g.Holes.guard_edit;
+        g in
+      List.iter (fun body ->
+          let g = guard body in
+          assert_equal ~msg:body Holes.Guard_failed g.guard_outcome;
+          assert_equal ~msg:body (Some "Type mismatch") g.guard_reason)
+        ["(need_pos k; g ()) else () in g x; ()";
+         "need_pos k else () in g (); ()";
+         "(let _ = g (k - 1) + 1 in need_pos k) else () in g x; ()"];
+      (* No caller fixes the result. Each branch checks on its own. *)
+      List.iter (fun body ->
+          let g = guard body in
+          assert_equal ~msg:body Holes.Guard_abduced g.guard_outcome;
+          assert_equal ~msg:body (Some (Holes.Else_fails (Some "Type mismatch"))) g.else_status)
+        ["need_pos x else 0 in ()"; "need_pos k else 0 in ()"]);
+  "#773 guard: input shapes retain array bounds and shared element types" >:: (fun () ->
+      let guard body =
+        let _, g = single_guard ({hole|datatype Array : type * int
+external get : ∀n, k, a[0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Integer k → ()
+external put : ∀n, k, a[0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Integer k → a → ()
+|hole} ^ body ^ "\n") in
+        assert_equal ~msg:body Holes.Guard_abduced g.Holes.guard_outcome;
+        assert_equal ~msg:body (Some Holes.Else_checks) g.else_status;
+        assert_equal ~msg:body None g.guard_edit;
+        g in
+      let g = guard "let f arr = let rec g k = if ? then get arr k else () in g 1; ()" in
+      assert_equal (Some "conjunction of 2 comparisons; single-comparison edits only") g.guard_reason;
+      assert_equal ["arr"; "k"] (List.concat_map (fun c ->
+          List.map fst c.Holes.carrier_bindings) g.carriers |> List.sort compare);
+      List.iter (fun body ->
+          let g = guard body in
+          assert_equal ~msg:body 1 (List.length g.comparisons))
+        ["let f : ∀a. a → () = fun x -> let rec g arr = if ? then put arr 0 x else () in ()";
+         "let f x = let rec g arr y = if ? then put arr 0 y else () in ()"]);
+  "#773 guard: written binders and other guard forms keep their roles" >:: (fun () ->
+      let guard body = snd (single_guard
+          ("external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" ^ body ^ "\n")) in
+      List.iter (fun body ->
+          let g = guard body in
+          assert_equal ~msg:body None g.Holes.guard_edit;
+          assert_equal ~msg:body Holes.Guard_failed g.guard_outcome;
+          assert_equal ~msg:body (Some "Quantifier violation") g.guard_reason)
+        ["let f : ∀a. a → () = fun x -> let rec g k = if ? then need_pos x else () in g x; ()";
+         "let f : ∀a[_]. a → () = fun x -> let rec g k = if ? then need_pos k else () in g x; ()";
+         "let f x = let rec h : ∀a[_]. a → () = fun y -> let rec g k = if ? then need_pos y else () in g y; () in h x; ()";
+         "let f k = if ? then need_pos k else ()";
+         "let f x = let rec g k = eif ? then need_pos k else () in g x; ()";
+         "let f x = let rec g = function | k when ? -> need_pos k | _ -> () in ()"];
+      let written_result = guard
+          "let f x = let rec h : ∀k,m. Integer k → Integer m = fun y -> if ? then y else y in h x" in
+      assert_equal Holes.Guard_failed written_result.guard_outcome;
+      assert_equal (Some "no satisfiable comparison guard suffices") written_result.guard_reason;
+      let g = guard "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> let rec g k = if ? then need_pos x else () in g x; ()" in
+      assert_equal Holes.Guard_not_needed g.guard_outcome);
 ]
 
 (** {2 The -allow_dead_code hint (#389)}

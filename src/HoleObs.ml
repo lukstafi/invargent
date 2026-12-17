@@ -55,9 +55,10 @@ end) = struct
     | Rigid of VarSet.t
     (** The variables of an enclosing local written scheme, which a hole in
         its definition cannot choose (#432); built only for hole reports. *)
-    | Local_precond of atom
-    (** Enclosing local [let rec] predicate or lambda-type link, used only for
-        split arm feasibility inside that local body (#432). *)
+    | Local_precond of atom * typ list option
+    (** Enclosing predicate or lambda link. An inferred local predicate
+        carries its uses outside detached branches, so a recovered guard
+        cannot specialize its arrow against an existing caller. *)
 
   type guard_hole_info = {
     gh_kind : guard_hole_kind;
