@@ -29,6 +29,7 @@ binary_plus_harder_annotated	sprint
 binary_upper_bound	gadt			
 binomial_heap	gadt			
 binomial_heap_merge	sprint			
+binomial_heap_merge_unannotated	gadt			
 binomial_heap_nonrec	gadt			
 broader_guard	sprint			
 callback_input	sprint			
