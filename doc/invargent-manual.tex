@@ -269,8 +269,14 @@ existential type inferred, we have to use \tmverbatim{efunction} or
 use a value of an existential type, we have to bind it with a
 \tmverbatim{let}..\tmverbatim{in} expression. Otherwise, the existential type
 will not be unpacked. An existential type will be automatically unpacked
-before being ``repackaged'' as another existential type. In the following
-artificial example, we abstract away the particular resulting location.
+before being ``repackaged'' as another existential type.
+
+An inferred signature can simplify an existential constraint when two
+parameters coincide or one bound implies another. The checker verifies that
+the two constraints are equivalent under the enclosing precondition.
+
+In the following artificial example, we abstract away the particular
+resulting location.
 \begin{code}
 datatype Room
 datatype Yard

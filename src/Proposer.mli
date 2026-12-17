@@ -17,8 +17,10 @@ type finished_candidate = {
   reusable_schemes : Terms.typ_scheme list;
 }
 
-(** The checker's three-way verdict on a candidate.
+(** The checker's verdict on a candidate.
     - [Accepted]: all obligations hold.
+    - [Accepted_original]: the definition checks but the simplified guards
+      are undecided. Commit the original guards.
     - [Refuted exn]: a definite counterexample with complete invariant
       derivation; the driver rolls back and tries the next candidate.
     - [Undecided exn]: the solver ran out of its limit or invariant derivation
@@ -26,6 +28,7 @@ type finished_candidate = {
       strategy selection (#39). *)
 type verdict =
   | Accepted
+  | Accepted_original
   | Refuted of exn
   | Undecided of exn
 
@@ -133,7 +136,7 @@ val create :
   ?enabled:(Strategy.t -> bool) ->
   ?accept:(Terms.annot_item list -> verdict) ->
   ?on_commit:(Terms.annot_item list -> unit) ->
-  ?report:(string -> Terms.typ_scheme -> unit) ->
+  ?report:(Terms.annot_item list -> string -> Terms.typ_scheme -> unit) ->
   unit ->
   driver
 

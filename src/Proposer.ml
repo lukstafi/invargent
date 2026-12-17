@@ -11,6 +11,7 @@ type finished_candidate = {
 
 type verdict =
   | Accepted
+  | Accepted_original
   | Refuted of exn
   | Undecided of exn
 
@@ -128,7 +129,7 @@ type driver = {
   enabled : Strategy.t -> bool;
   accept : Terms.annot_item list -> verdict;
   on_commit : Terms.annot_item list -> unit;
-  report : string -> Terms.typ_scheme -> unit;
+  report : Terms.annot_item list -> string -> Terms.typ_scheme -> unit;
 }
 
 let create
@@ -136,7 +137,7 @@ let create
     ?(enabled = Strategy.default_enabled)
     ?(accept = fun _ -> Accepted)
     ?(on_commit = ignore)
-    ?(report = fun _ _ -> ())
+    ?(report = fun _ _ _ -> ())
     () =
   {
     gamma = initial_gamma;
@@ -150,8 +151,10 @@ let create
 
 let checker_accept session items =
   try
-    Checker.check_candidate session items;
-    Accepted
+    let verdict = ref Accepted in
+    let on_undecided_views _ = verdict := Accepted_original in
+    Checker.check_candidate ~on_undecided_views session items;
+    !verdict
   with
   | Checker.Rejected { refuted = true; _ } as exn -> Refuted exn
   | Checker.Rejected { refuted = false; _ } as exn -> Undecided exn
@@ -170,6 +173,15 @@ let is_search_failure = function
   | Terms.NoAnswer _ | Terms.Contradiction _ | Checker.Rejected _ -> true
   | Failure msg when msg = "int_of_big_int" -> true
   | _ -> false
+
+let original_guards items =
+  let open Terms in
+  List.map (function
+      | ILetVal (d,p,e,s,b,c,prov,lc) ->
+        ILetVal (d,p,e,s,b,{c with views = []},prov,lc)
+      | ILetRecVal (d,x,e,s,t,c,prov,lc) ->
+        ILetRecVal (d,x,e,s,t,{c with views = []},prov,lc)
+      | item -> item) items
 
 let solve driver ~finish ~leaf ~layers problem =
   let item_snap = save () in
@@ -192,7 +204,9 @@ let solve driver ~finish ~leaf ~layers problem =
            packing in LetVal) so commit retains them and rollback removes them. *)
         let post_finish_state = save () in
         match driver.accept finished.items with
-        | Accepted ->
+        | (Accepted | Accepted_original) as verdict ->
+          let finished = if verdict = Accepted then finished
+            else {finished with items = original_guards finished.items} in
           let cc = { finished; state = post_finish_state } in
           f.checked <- Some cc;
           Ok cc
@@ -392,7 +406,7 @@ let commit driver (cc : checked_candidate) =
   driver.reusable_cycle_schemes <-
     cc.finished.reusable_schemes @ driver.reusable_cycle_schemes;
   driver.rev_items <- List.rev_append cc.finished.items driver.rev_items;
-  List.iter (fun (x, sch) -> driver.report x sch) cc.finished.bindings
+  List.iter (fun (x, sch) -> driver.report cc.finished.items x sch) cc.finished.bindings
 
 let item ?(selected = ignore) driver ~finish ~leaf ~layers problem =
   let cc = solve driver ~finish ~leaf ~layers problem in

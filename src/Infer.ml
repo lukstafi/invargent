@@ -7137,7 +7137,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       solve_wf ~ren:VarMap.empty ~opened_envs:[] ~univ_vars:VarSet.empty
         ~prem_num:[] ~prem_ord:[] ~prem_lat:[]
         ~sb_outer:VarMap.empty ~forced_ty:VarMap.empty test_wf) tests;
-  { opened = elim_extypes; packages = pkg_ws; uses = !uses; definitions = !definitions }
+  { opened = elim_extypes; packages = pkg_ws; uses = !uses; definitions = !definitions;
+    views = [] }
 
 type item_kind =
   | Item_letrec
@@ -7232,10 +7233,37 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let check_guards = not !force_nodeadcode && can_use_assertion_goals prog in
     let ntime = ref (Sys.time ()) in
     let start_time = !ntime in
-    let report_value x scheme =
-      if !inform_toplevel then
+    let with_views prov items bindings choices =
+      if prov = Written then choices else
+      let instance ((_, premise, _) as scheme) = function
+        | TCons ((Extype _ as tag), args) as ty ->
+          let current = List.find_map (function
+              | IValConstr (_, k, vs, phi, fields, cn, params, _, _) when k = tag ->
+                Some (vs, phi, fields, cn, params)
+              | _ -> None) items in
+          let decl = match current with
+            | Some _ -> current
+            | None -> Hashtbl.find_opt cns_table tag in
+          (try
+             let body = Option.bind decl (package_body scheme args) in
+             Option.bind body (Contract.simplify_package ~premise)
+             |> Option.map (fun body -> ty, body)
+           with NumDefs.Projection_limit _ -> None
+              | Failure msg when msg = "int_of_big_int" -> None)
+        | _ -> None in
+      let views = List.filter_map (fun (x, ((_, _, ty) as scheme)) ->
+          match List.filter_map (instance scheme) (package_instances ty) with
+          | [] -> None
+          | views -> Some (x, views)) bindings in
+      { choices with views } in
+    let report_value items x scheme =
+      if !inform_toplevel then (
+        let views = List.concat_map (function
+            | ILetRecVal (_, _, _, _, _, choices, _, _)
+            | ILetVal (_, _, _, _, _, choices, _, _) -> choices.views
+            | _ -> []) items in
         Format.printf "@[<2>val@ %s :@ %a@]@\n%!"
-          x pr_typscheme_unique_conjuncts scheme;
+          x (pr_binding views x) scheme);
       if !inform_toplevel && !time_toplevel then (
         let time = Sys.time () in
         Format.printf "(t=%.3fs)@\n" (time -. !ntime);
@@ -7652,6 +7680,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     else p.ctx.gamma in
                   solved_index_witnesses ~typ_sorts ~cns_table ~extra_items:ex_items
                     ~gamma:gamma_item ~elim_extypes ~pkg_ws ~scheme:typ_sch ~e ~tests () in
+              let choices = with_views prov ex_items [x, typ_sch] choices in
               let annot_item = match pat_loc with
                 | Some lc ->
                   ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
@@ -8048,6 +8077,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     ~extra_items:(ex_items @ List.rev !more_items)
                     ~gamma:p.ctx.gamma ~elim_extypes ~pkg_ws ~scheme:top_sch ~e () in
               let prov = if defsig <> None then Written else Inferred in
+              let choices = with_views prov (ex_items @ List.rev !more_items) typ_schs choices in
               let hole_reports = lazy (match holes with
                   | None -> []
                   | Some recorded ->
@@ -8111,7 +8141,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             ~enabled:(Proposer.peek_enabled driver)
             ~accept:(fun _ -> Proposer.Accepted)
             ~on_commit:ignore
-            ~report:(fun _ _ -> ())
+            ~report:(fun _ _ _ -> ())
             () in
         hole_diag_driver := Some d;
         d in
@@ -8218,7 +8248,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                            ~enabled:(Proposer.peek_enabled driver)
                            ~accept:(fun _ -> Proposer.Accepted)
                            ~on_commit:ignore
-                           ~report:(fun _ _ -> ())
+                           ~report:(fun _ _ _ -> ())
                            () in
                        try
                          infer_one ~ordinal ~driver:diag_driver ~reusable_cycle_schemes

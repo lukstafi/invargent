@@ -4,8 +4,7 @@ datacons Z : Nat
 
 datacons S : Nat ⟶ Nat
 
-val pair :
-   Nat → ∃n, k[0 ≤ n ∧ k ≤ 2 n ∧ n=min (1, k)].(Integer n, Integer k)
+val pair : Nat → ∃n, k[n ≤ 2 k ∧ k=min (1, n)].(Integer k, Integer n)
 
 external val bounds :
    ∀i, j[0 ≤ i ∧ j ≤ 2 i ∧ i=min (1, j)]. (Integer i, Integer j) → Bool

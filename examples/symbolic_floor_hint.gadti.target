@@ -20,6 +20,6 @@ val climb :
    Integer j → Integer i → Integer n → Integer k → Nat → ∃i[n ≤ i ∧
      i≤max (n, k + 19)].Integer i
 
-val stationary : ∃n[3 ≤ n ∧ n≤max (3, 1)].Integer n
+val stationary : ∃n[3 ≤ n ∧ n ≤ 3].Integer n
 
-val rising : ∃n[3 ≤ n ∧ n≤max (3, 3)].Integer n
+val rising : ∃n[3 ≤ n ∧ n ≤ 3].Integer n

@@ -1173,6 +1173,10 @@ type package_witness =
   | WParams of typ list
   | WIfLt of NumDefs.term * NumDefs.term * NumDefs.term * NumDefs.term
 
+(** A published binding can use the same package at several arguments.
+    Each replacement pairs the instance with its simplified existential body. *)
+type package_views = (string * (typ * typ_scheme) list) list
+
 (** The choices of the search in one toplevel definition: which package
     each [let ... in] opens, the parameters of an opened package, the
     witnesses at uses of variables or constructors keyed by name and
@@ -1180,13 +1184,14 @@ type package_witness =
     introduced at local [let rec] definitions keyed by bound name and
     definition location. *)
 type choices = {
+  views : package_views;
   opened : (pat * int option) list;
   packages : (pat * (package_witness * wrefs)) list;
   uses : ((string * loc) * (witness list * wrefs)) list;
   definitions : ((string * loc) * (witness list * wrefs)) list;
 }
 
-let no_choices = { opened = []; packages = []; uses = []; definitions = [] }
+let no_choices = { views = []; opened = []; packages = []; uses = []; definitions = [] }
 
 let var_of_typ = function
   | TVar v
@@ -1721,7 +1726,7 @@ let rec pr_atom_with pr_conj ppf = function
   | A a -> pr_alien_atom ppf a
 
 and pr_formula_with pr_conj ppf atoms =
-  pr_conj (pr_atom_with pr_conj) ppf atoms
+  (fst pr_conj) (pr_atom_with pr_conj) ppf atoms
 
 and pr_ty_with pr_conj ppf = function
   | TVar v -> fprintf ppf "%s" (var_str v)
@@ -1759,9 +1764,10 @@ and pr_fun_ty pr_conj ppf ty = match ty with
     fprintf ppf "(%a)" (pr_ty_with pr_conj) ty
   | _ -> pr_ty_with pr_conj ppf ty
 
-let pr_atom = pr_atom_with pr_conjuncts
-let pr_formula = pr_formula_with pr_conjuncts
-let pr_ty = pr_ty_with pr_conjuncts
+let plain = pr_conjuncts, []
+let pr_atom = pr_atom_with plain
+let pr_formula = pr_formula_with plain
+let pr_ty = pr_ty_with plain
 
 let pr_sort ppf sort = fprintf ppf "%s" (sort_str sort)
 
@@ -1777,12 +1783,18 @@ let pr_typscheme_with pr_conj ppf scheme =
   | vs, phi, ty ->
     fprintf ppf "@[<0>∀%a[%a].@ %a@]"
       (pr_sep_list "," pr_tyvar) vs
-      (pr_formula_with pr_conj) phi pr_ty ty
+      (pr_formula_with (fst pr_conj, [])) phi pr_ty ty
 
-let pr_typscheme = pr_typscheme_with pr_conjuncts
+let pr_typscheme = pr_typscheme_with plain
+
+let binding_style (print, _) views name =
+  print, Option.value ~default:[] (List.assoc_opt name views)
 
 let pr_typscheme_unique_conjuncts ppf scheme =
-  pr_typscheme_with (pr_unique_conjuncts ()) ppf scheme
+  pr_typscheme_with (pr_unique_conjuncts (), []) ppf scheme
+
+let pr_binding views name =
+  pr_typscheme_with (binding_style (pr_unique_conjuncts (), []) views name)
 
 let pr_ans ppf = function
   | [], ans -> pr_formula ppf ans
@@ -2342,22 +2354,24 @@ let pr_sig_item_with pr_conj ppf item =
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>external val@ %s@ :@ %a@]" name pr_typscheme tysch
-  | ILetRecVal (docu, name, expr, tysch, tests, _, _, _) ->
+  | ILetRecVal (docu, name, expr, tysch, tests, choices, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
-    fprintf ppf "@[<2>val@ %s :@ %a@]" name pr_typscheme tysch
+    fprintf ppf "@[<2>val@ %s :@ %a@]" name
+      (pr_typscheme_with (binding_style pr_conj choices.views name)) tysch
   | ILetVal (_, _, _, _, [], _, _, _) -> ()
-  | ILetVal (docu, _, _, _, tyschs, _, _, _) ->
+  | ILetVal (docu, _, _, _, tyschs, choices, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     pr_line_list "\n" 
       (fun ppf (name,tysch) ->
-         fprintf ppf "@[<2>val@ %s :@ %a@]" name pr_typscheme tysch)
+         fprintf ppf "@[<2>val@ %s :@ %a@]" name
+           (pr_typscheme_with (binding_style pr_conj choices.views name)) tysch)
       ppf tyschs
 
-let pr_sig_item = pr_sig_item_with pr_conjuncts
+let pr_sig_item = pr_sig_item_with plain
 
 let constructor_presentation = function
   | IValConstr (docu, name, vs, phi, args, c_n, c_args, prov, lc) as item ->
@@ -2394,7 +2408,7 @@ let pr_signature ppf p =
       | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _)
         when not !show_extypes -> false
       | _ -> true) p in
-  let pr_item = pr_sig_item_with (pr_unique_conjuncts ()) in
+  let pr_item = pr_sig_item_with (pr_unique_conjuncts (), []) in
   pr_line_list "\n" (fun ppf item -> pr_item ppf (constructor_presentation item)) ppf p
 
 let pr_struct_item ppf = function
@@ -2789,10 +2803,17 @@ let nice_ans ?sb ?(fvs=VarSet.empty) (vs, phi) =
   let sb = add_to_varmap rn sb in
   sb, (named_vs @ rvs, hvsubst_formula sb phi)
 
-let () = pr_exty :=
-  fun pr_conj ppf (i, args) ->
-    let vs, phi, ty, ety_n, pvs = Hashtbl.find sigma (Extype i) in
-    let ty = match ty with [ty] -> ty | _ -> assert false in
+let package_instances ty =
+  let rec collect acc = function
+    | TCons (Extype _, _) as t -> if List.mem t acc then acc else t :: acc
+    | TCons (_, ts) -> List.fold_left collect acc ts
+    | Fun (a, b) -> collect (collect acc a) b
+    | TVar _ | Alien _ -> acc in
+  collect [] ty
+
+(* A published instance uses canonical names fresh for the entire scheme.
+   Plain printing keeps the constructor's names unless they capture an argument. *)
+let open_package ?avoid args (vs, phi, ty, pvs) =
     let sb =
       if List.length pvs = List.length args then
         varmap_of_assoc (List.map2 (fun v t -> v, (t, dummy_loc)) pvs args)
@@ -2804,9 +2825,11 @@ let () = pr_exty :=
     let names vs = VarSet.fold (fun v acc ->
         VarSet.add (VNam (Num_sort, var_str v)) acc) vs VarSet.empty in
     let free = names (fvs_typs args) in
-    let reserved = VarSet.union free (names (vars_of_list vs)) in
+    let reserved = match avoid with
+      | None -> VarSet.union free (names (vars_of_list vs))
+      | Some scope -> VarSet.union free (names scope) in
     let (_, sb), evs = fold_map (fun (used, sb) v ->
-        if VarSet.mem (VNam (Num_sort, var_str v)) free then
+        if Option.is_some avoid || VarSet.mem (VNam (Num_sort, var_str v)) free then
           let name = var_str (next_var used (var_sort v)) in
           let w = VNam (var_sort v, name) in
           (VarSet.add (VNam (Num_sort, name)) used,
@@ -2814,11 +2837,33 @@ let () = pr_exty :=
         else (used, sb), v) (reserved, sb) evs in
     let phi, ty = subst_formula sb phi, subst_typ sb ty in
     let phi = Eqty (ty, ty, dummy_loc)::phi in
-    let _, (evs, phi) = nice_ans (evs, phi) in
+    let _, (evs, phi) = nice_ans ?fvs:avoid (evs, phi) in
     let ty, phi = match phi with
       | Eqty (ty, tv, _)::phi -> ty, phi
       | _ -> assert false in
-    (* TODO: "@[<2>∃%d:%a[%a].%a@]" better? *)
+    evs, phi, ty
+
+let package_body (vs, pre, ty) args (ws, guard, fields, _, params) =
+  let pvs = List.filter_map (function TVar v -> Some v | _ -> None) params in
+  match fields with
+  | [payload] when List.length pvs = List.length params &&
+                   List.length args = List.length params &&
+                   VarSet.cardinal (vars_of_list pvs) = List.length pvs ->
+    let avoid = add_vars vs (VarSet.union (fvs_formula pre) (fvs_typ ty)) in
+    Some (open_package ~avoid args (ws, guard, payload, pvs))
+  | _ -> None
+
+let () = pr_exty :=
+  fun (print, views) ppf (i, args) ->
+    let evs, phi, ty =
+      match List.assoc_opt (TCons (Extype i, args)) views with
+      | Some body -> body
+      | None ->
+        let vs, phi, ty, _, pvs = Hashtbl.find sigma (Extype i) in
+        let ty = match ty with [ty] -> ty | _ -> assert false in
+        open_package args (vs, phi, ty, pvs) in
+    (* A package body introduces a new scope. *)
+    let pr_conj = print, [] in
     if !show_extypes then fprintf ppf "∃%d:" i else fprintf ppf "∃";
     (* DOT binds more tightly than ARROW in the source grammar. *)
     if phi = [] then

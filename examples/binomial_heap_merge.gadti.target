@@ -43,13 +43,13 @@ val link : ∀n, a. (Tree (a, n), Tree (a, n)) → Tree (a, n + 1)
 
 val ins_tree :
    ∀i, k, n, a[0 ≤ i].
-   Tree (a, i) → Heap (a, n, k) → ∃j, m[1 ≤ j ∧ 0 ≤ m ∧ i + 1 ≤ j ∧
-     m + 1 ≤ j ∧ n + m ≤ k + i ∧ m≤max (i, k) ∧ min (i, n)≤m].Heap (a, m, j)
+   Tree (a, i) → Heap (a, n, k) → ∃j, m[0 ≤ m ∧ i + 1 ≤ j ∧ m + 1 ≤ j ∧
+     m + n ≤ i + k ∧ m≤max (i, k) ∧ min (i, n)≤m].Heap (a, m, j)
 
 val insert :
    ∀k, n, a.
-   a → Heap (a, n, k) → ∃i, j[1 ≤ i ∧ 0 ≤ j ∧ j + 1 ≤ i ∧ n + j ≤ k ∧
-     j≤max (0, k) ∧ min (0, n)≤j].Heap (a, j, i)
+   a → Heap (a, n, k) → ∃i, j[0 ≤ j ∧ j + 1 ≤ i ∧ j + n ≤ k ∧ j≤max (0, k) ∧
+     min (0, n)≤j].Heap (a, j, i)
 
 val merge :
    ∀k, l, m, n, a.
