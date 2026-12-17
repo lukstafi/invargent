@@ -481,8 +481,8 @@ from tempfile import TemporaryDirectory
 
 
 def check_ocaml(args, **kwargs):
-    subprocess.run(["ocaml", "-noinit", *args], check=True, capture_output=True,
-                   text=True, timeout=15, **kwargs)
+    return subprocess.run(["ocaml", "-noinit", *args], check=True, capture_output=True,
+                          text=True, timeout=15, **kwargs)
 
 
 with TemporaryDirectory() as tmp:
@@ -520,7 +520,11 @@ with TemporaryDirectory() as tmp:
     subprocess.run([sys.argv[1], "-no_ml", "-ml_file", "alpha_export.ml", "beta.gadt"],
                    cwd=work, check=True, capture_output=True, timeout=10)
     with replay_support.probe_source("alpha_export.ml"):
-        check_ocaml(["-stdin"], input="let () = exit 21\\n", cwd=work)
+        failed = check_ocaml(["-stdin"], input="let () = exit 21\\n", cwd=work)
+    int(failed.stdout)
+    (work / "script.ml").write_text("let () = exit 24\\n", encoding="utf-8")
+    with replay_support.probe_source(work / "alpha_export.ml"):
+        check_ocaml(["script.ml", "-stdin"], cwd=work)
     with replay_support.probe_source("uncompiled.ml"):
         check_ocaml(["-stdin"], input="let () = exit 22\\n", cwd=work)
     check_ocaml(["-stdin"], input="let () = exit 23\\n")
@@ -529,28 +533,32 @@ with TemporaryDirectory() as tmp:
     assert res.returncode == 0, res.stdout + res.stderr
     data = json.loads(res.stdout)
     runs = data["ocaml_runs"]
-    assert [run["returncode"] for run in runs] == [0] * 13 + [21, 22, 23], runs
+    assert [run["returncode"] for run in runs] == [0] * 13 + [21, 24, 22, 23], runs
     assert [(run["stdin"], run["compile_index"]) for run in runs] == [
         (True, None), (False, 1), (True, 1), (False, 2), (True, 2),
         (False, 3), (True, 3), (False, 2), (True, 3),
         (True, 2), (True, 2), (True, None), (True, 3),
-        (True, 2), (True, None), (True, 4),
+        (True, 2), (True, None), (True, None), (True, 4),
     ], runs
     assert [run["attribution"] for run in runs] == (
         [None]
         + ["output-path", "latest-compile"] * 4
         + ["output-path", "output-path", None, "latest-compile"]
-        + ["output-path", None, "latest-compile"]
+        + ["output-path", None, None, "latest-compile"]
     ), runs
     resolved = str(compiler.resolve())
     assert [run["compiler"] for run in runs] == (
-        [None] + [resolved] * 8 + [resolved, resolved, None, resolved] + [resolved, None, resolved]
+        [None] + [resolved] * 8 + [resolved, resolved, None, resolved]
+        + [resolved, None, None, resolved]
     ), runs
     report = data["report"]
     assert [(p["label"].split()[0], p["differences"]) for p in report["programs"]] == [
         ("alpha", []), ("alpha", ["ocaml exited with 21"]),
-        ("beta", ["ocaml exited with 23"]), ("(unattributed)", ["ocaml exited with 22"]),
+        ("beta", ["ocaml exited with 24", "ocaml exited with 23"]),
+        ("(unattributed)", ["ocaml exited with 22"]),
     ], report
+    unfinished = report["programs"][1]["unfinished"]
+    assert len(unfinished) == 1 and unfinished[0].endswith(": ValueError"), report
     assert "1 differences under no program" in report["summary"], report
 
     # Interleave two threads' compiles and verify per-thread output-path and latest-compile chains.
@@ -570,7 +578,7 @@ def compile_one(work, stem):
     source.write_text("ok\\n", encoding="utf-8")
     export = work / f"{stem}_export.ml"
     subprocess.run(
-        [sys.argv[1], "-overwrite_ml", "-ml_file", export.name, source],
+        [sys.argv[1], "-overwrite_ml", "-ml_file", export.name.encode(), source],
         cwd=work, check=True, capture_output=True, timeout=10,
     )
     return export

@@ -873,8 +873,8 @@ def _run_ocaml_shim(state_dir, argv):
     real_ocaml = config["real_ocaml"]
     token = os.environ.pop("JCA_CONTROL_COMPILE_TOKEN", "")
     declared_source = os.environ.pop("JCA_CONTROL_PROBE_SOURCE", "") or None
-    probe = next((arg for arg in argv if arg != "-noinit"), "")
-    script = os.path.realpath(probe) if probe.endswith(".ml") and not probe.startswith("-") else None
+    probe = replay_support._ocaml_script(argv)
+    script = os.path.realpath(probe) if probe is not None else None
     lock_path = state_dir / "ocaml.lock"
     seq_path = state_dir / "ocaml_seq.txt"
     log_path = state_dir / "ocaml.jsonl"
