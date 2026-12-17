@@ -784,8 +784,8 @@ let gen_item ?collect_views ?(locate_limit = reject_item_size_limit) ?(invariant
     {order; lattice; constructors; lookup; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
      chain = false; witnessed = VarSet.empty; assumed} in
   let check_sch loc sch =
-    check_scheme_sorts lookup loc sch;
     try
+      check_scheme_sorts lookup loc sch;
       check_order_consts_scheme order loc sch;
       check_lattice_consts_scheme lattice loc sch
     with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc) in
