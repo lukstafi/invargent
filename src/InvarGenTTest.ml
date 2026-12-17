@@ -1834,17 +1834,16 @@ let snapshot_split_report label src =
     outer, split
   | _ -> assert_failure (label ^ ": expected 1 report")
 
-let assert_split_parity ?(check_given = true) ?drop_binder ~label ~actual_src ~ref_src () =
+let assert_split_parity ?drop_binder ~label ~actual_src ~ref_src () =
   let a_outer, (a_scrut, a_reason, a_arms) = snapshot_split_report (label ^ " actual") actual_src in
   let r_outer, (r_scrut, r_reason, r_arms) = snapshot_split_report (label ^ " ref") ref_src in
-  let assert_body ~cmp_given ctx
+  let assert_body ctx
       (a_st, a_any, a_goal, a_given, a_req, a_locals)
       (r_st, r_any, r_goal, r_given, r_req, r_locals) =
     assert_equal ~msg:(ctx ^ " status") a_st r_st;
     assert_equal ~msg:(ctx ^ " any_type") ~printer:string_of_bool a_any r_any;
     assert_equal ~msg:(ctx ^ " goal") ~printer:(Option.value ~default:"None") a_goal r_goal;
-    if cmp_given then
-      assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") a_given r_given;
+    assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") a_given r_given;
     assert_equal ~msg:(ctx ^ " requires") ~printer:(String.concat " ∧ ") a_req r_req;
     let r_locals = match drop_binder with
       | None -> r_locals
@@ -1857,7 +1856,7 @@ let assert_split_parity ?(check_given = true) ?drop_binder ~label ~actual_src ~r
     assert_equal ~msg:(ctx ^ " locals")
       ~printer:(fun xs -> String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) xs))
       a_locals r_locals in
-  assert_body ~cmp_given:true (label ^ " outer") a_outer r_outer;
+  assert_body (label ^ " outer") a_outer r_outer;
   assert_equal ~msg:(label ^ " scrutinee") ~printer:Fun.id a_scrut r_scrut;
   assert_equal ~msg:(label ^ " reason") a_reason r_reason;
   assert_equal ~msg:(label ^ " arm count") ~printer:string_of_int
@@ -1867,7 +1866,7 @@ let assert_split_parity ?(check_given = true) ?drop_binder ~label ~actual_src ~r
       match aa, ra with
       | None, None -> ()
       | Some ar, Some rr ->
-        assert_body ~cmp_given:check_given (label ^ " arm " ^ ap_s) ar rr
+        assert_body (label ^ " arm " ^ ap_s) ar rr
       | _ -> assert_failure (label ^ " arm " ^ ap_s ^ ": mismatch on Impossible vs Open"))
     a_arms r_arms
 
@@ -1989,6 +1988,13 @@ let check_rec_branch label body =
   assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
   assert_hole_unavail label "unresolved branch" (List.hd rs)
 
+let assert_hole_given src expected =
+  match fst (run_hole_obs_test src) with
+  | [r] ->
+    assert_hole_goal_req src None [] r;
+    assert_equal ~msg:src ~printer:(String.concat " ∧ ") expected (Holes.atoms_str r.Holes.given)
+  | _ -> assert_failure ("expected one hole in " ^ src)
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       let expected = {hole|File "<src>", line 2, characters 13-14:
@@ -2053,6 +2059,12 @@ let pick : ∀m, n[m = n + 1 ∧ _]. Integer m → Integer n → Bool = fun x y 
             String.concat "; " (List.map (fun (v, bs) ->
                 v ^ ": " ^ String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) bs)) cs))
         ["n", ["x", "Integer (n + 1)"; "y", "Integer n"]] carriers);
+  "#775: a hole keeps an index used only in the rigid precondition" >:: (fun () ->
+      assert_hole_given "let f : ∀n[1 ≤ n]. Bool = ?\n" ["1 ≤ n"]);
+  "#775: a pattern refines an index used only in the rigid input type" >:: (fun () ->
+      assert_hole_given (avl_before "let height" ^
+          "let f : ∀n. Avl (Bool, n) → Bool = function | Empty -> ? | Node (_, _, _, _) -> True\n")
+        ["0 = n"]);
   "#432: a hole nothing constrains has any type" >:: (fun () ->
       assert_hole_report {hole|let bad = fun a b -> ?
 |hole} {hole|File "<src>", line 1, characters 21-22:
@@ -2350,6 +2362,10 @@ Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
   x : Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#775: a local rigid precondition stays visible when the argument is ignored" >:: (fun () ->
+      assert_hole_given
+        "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> ? in g 1\n"
+        ["1 ≤ n"]);
   "#432: a later failure keeps the reports already made" >:: (fun () ->
       let status, out, err, produced = run_hole_cli {hole|let f = ?
 let g = missing
@@ -5717,8 +5733,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         (Source "The written type of height is a contract, and the inferred type needs more:\n  1 ≤ n")
         (fun () -> ignore (infer_source ~check:true wrong_empty)));
   "#678: parity between function ?/efunction ? and explicit match/ematch splits" >:: (fun () ->
-      let assert_split_parity ?check_given ~label ~binder ~fn_src ~match_src () =
-        assert_split_parity ?check_given ~drop_binder:binder ~label
+      let assert_split_parity ~label ~binder ~fn_src ~match_src () =
+        assert_split_parity ~drop_binder:binder ~label
           ~actual_src:fn_src ~ref_src:match_src () in
       let avl_hdr = avl_before "let height" in
       (* 1. Unrestricted AVL height: both arms open. *)
@@ -5729,16 +5745,16 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_split_parity ~label:"avl pos height function" ~binder:"t"
         ~fn_src:(avl_hdr ^ "let pos_height : ∀n, a[1 ≤ n]. Avl (a, n) → Integer n = function ?\n")
         ~match_src:(avl_hdr ^ "let pos_height : ∀n, a[1 ≤ n]. Avl (a, n) → Integer n = fun t -> match t with ?\n") ();
-      (* 2b. Positive-height AVL min_binding (input-only n): Empty refuted, Node simplifies n to k + 1; splice, reparse, fill, check. *)
+      (* 2b. The Node arm keeps the input height even though the goal is just a. *)
       let pos_fn_src = avl_hdr ^ "let min_binding : ∀n, a[1 ≤ n]. Avl (a, n) → a = function ?\n" in
       let pos_m_src = avl_hdr ^ "let min_binding : ∀n, a[1 ≤ n]. Avl (a, n) → a = fun t -> match t with ?\n" in
-      assert_split_parity ~check_given:false ~label:"avl pos min_binding function" ~binder:"t"
+      assert_split_parity ~label:"avl pos min_binding function" ~binder:"t"
         ~fn_src:pos_fn_src ~match_src:pos_m_src ();
       (match fst (run_hole_obs_test pos_fn_src) with
        | [{ Holes.split = Some { Holes.arms = [_, Holes.Impossible; _, Holes.Open node_r]; _ }; _ }] ->
-         assert_equal ~msg:"min_binding Node given simplifies input-only n"
+         assert_equal ~msg:"min_binding Node given keeps input-only n"
            ~printer:(String.concat " ∧ ")
-           ["1 ≤ k + 1"; "k=max (i, j)"; "i ≤ j + 2"; "j ≤ i + 2"; "0 ≤ j"; "0 ≤ i"]
+           ["k + 1 = n"; "1 ≤ n"; "k=max (i, j)"; "i ≤ j + 2"; "j ≤ i + 2"; "0 ≤ j"; "0 ≤ i"]
            (Holes.atoms_str node_r.Holes.given)
        | _ -> assert_failure "expected refuted Empty and open Node for min_binding");
       let _, _, pos_arms, _, pos_spliced = decode_and_splice_split_cli pos_fn_src in

@@ -3016,7 +3016,7 @@ let safe_projection_accessors ~constructors committed =
 
 let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     ?(pure_accessors = lazy Strings.empty)
-    ~top_elim ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observations =
+    ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   (* Display substitutions run in three stages:
      1. provisional naming ([nice_sb]);
      2. published eliminations ([top_elim]), keeping products factored when a
@@ -3097,6 +3097,10 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     | Rigid _ | Local_precond _ -> [] in
   let nice_names = VarMap.fold (fun v _ acc -> VarSet.add v acc) nice_sb VarSet.empty in
   let _, sch_phi, sch_ty = scheme in
+  let scheme_names = VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty) in
+  (* A rigid answer keeps its written names, so [nice_sb] has no keys
+     for them. They stay in scope even when no pattern binds the input. *)
+  let body_names = if rigid_top then VarSet.union nice_names scheme_names else nice_names in
   let numeric phi = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
   let others phi = List.filter (function Terms.A (Num_atom _) | Eqty _ -> false | _ -> true) phi in
   let sep_formula sep =
@@ -3269,9 +3273,11 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
       | TVar v -> VarSet.mem v rigid
       | _ -> false in
     let base_visible =
+      let names = if h.hole_in_body then body_names else nice_names in
+      let vs = VarSet.union names (VarSet.union rigid (fvs_typ goal)) in
       match raw_scrut with
-      | None -> VarSet.union nice_names (fvs_typ goal)
-      | Some s -> VarSet.union (fvs_typ s) (VarSet.union nice_names (fvs_typ goal)) in
+      | None -> vs
+      | Some s -> VarSet.union vs (fvs_typ s) in
     let visible = List.fold_left (fun vs b ->
         VarSet.union vs (scheme_fvs b.Holes.scheme))
         base_visible locals in
@@ -3327,8 +3333,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         [VNam (Num_sort, b.Holes.name); VNam (Type_sort, b.Holes.name)]) locals in
     let rename, _ = nice_ans
         ~fvs:(add_vars (unnamed @ program_names)
-                (VarSet.union named
-                   (VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty))))
+                (VarSet.union named scheme_names))
         (unnamed, []) in
     let rn_typ t = norm_num_typ (hvsubst_typ rename t) in
     let rn phi = List.map norm_num_atom (hvsubst_formula rename phi) in
@@ -3348,8 +3353,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         VarSet.union acc (scheme_fvs b.Holes.scheme))
         (add_vars program_names
            (VarSet.union (fvs_typ goal)
-              (VarSet.union (fvs_formula (given @ requires))
-                 (VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty))))) locals) in
+              (VarSet.union (fvs_formula (given @ requires)) scheme_names))) locals) in
     let locals = List.map (fun b ->
         match b.Holes.scheme with
         | [], _, _ -> b
@@ -7809,7 +7813,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     constructors_of ~committed ~all_decls:declarations in
                   let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
                   hole_reports ?guard_solver ~solved_packages ~pure_accessors ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
-                    ~constructors q sb sb_chi nice_sb !recorded) in
+                    ~rigid_top:is_rigid_top ~constructors q sb sb_chi nice_sb !recorded) in
             Solved_letrec {
               packages;
               scheme;
@@ -8181,7 +8185,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       constructors_of ~committed ~all_decls:declarations in
                     let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
                     hole_reports ?guard_solver ~solved_packages ~pure_accessors ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
-                      ~written:(defsig <> None) ~constructors
+                      ~written:(defsig <> None) ~rigid_top:is_rigid_top ~constructors
                       q sb_raw sb_chi nice_sb !recorded) in
               let solved =
                 if rigid_without_chi || (defsig_sch = None && not has_local_w) then
