@@ -10,6 +10,9 @@ Inputs read:
   - bench/results/constraint_shapes/programs.csv
   - bench/results/constraint_shapes/summary.json
   - bench/programs_0014e1ea.tsv by default (SHA-256 verified against provenance.json)
+  - Manifest fixtures selected by constraint_shapes.load_validated_manifest.
+    An explicit --examples-dir supplies all fixtures, including the two
+    equality examples that otherwise come from the pinned corpus.
   - Optional: ShapeProbe.exe (--verify-stubs) for omitted instantiation-stub checks
   - Optional: `lake env lean --stdin` in lean/ (--lean-replay) for Problem.solve and
     JCA.DAG.check / JCA.DAG.Family.verify replay.
@@ -265,7 +268,7 @@ def load_and_reconcile_e1(
     *,
     e1_dir: Path = DEFAULT_E1_DIR,
     manifest_path: Path = cs.PINNED_MANIFEST,
-    examples_dir: Path = ROOT / "examples",
+    examples_dir: Path | None = None,
     verify_pin: bool = False,
     expected_jsonl_sha256: str | None = PINNED_E1_JSONL_SHA256,
 ) -> dict[str, Any]:
@@ -2592,7 +2595,7 @@ def replay_saved_results(
     e1_dir: Path = DEFAULT_E1_DIR,
     out_dir: Path = DEFAULT_OUT_DIR,
     manifest_path: Path = cs.PINNED_MANIFEST,
-    examples_dir: Path = ROOT / "examples",
+    examples_dir: Path | None = None,
     use_lean: bool = False,
     lean_dir: Path = DEFAULT_LEAN_DIR,
     timeout_s: float = 30.0,
@@ -2922,7 +2925,7 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
     e1_dir = Path(args.e1_dir).resolve()
     out_dir = Path(args.out_dir).resolve()
     manifest_path = Path(args.manifest).resolve()
-    examples_dir = Path(args.examples_dir).resolve()
+    examples_dir = Path(args.examples_dir).resolve() if args.examples_dir is not None else None
     lean_dir = Path(args.lean_dir).resolve()
     probe_bin = Path(args.probe_bin).resolve()
 
@@ -3183,7 +3186,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--e1-dir", default=str(DEFAULT_E1_DIR))
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
     p.add_argument("--manifest", default=str(cs.PINNED_MANIFEST))
-    p.add_argument("--examples-dir", default=str(ROOT / "examples"))
+    p.add_argument("--examples-dir", help="Read all fixtures from this directory.")
     p.add_argument("--lean-dir", default=str(DEFAULT_LEAN_DIR))
     p.add_argument("--probe-bin", default=str(cs.DEFAULT_PROBE_BIN))
     p.add_argument("--verify-pin", action="store_true")

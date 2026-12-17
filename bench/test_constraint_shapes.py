@@ -168,7 +168,7 @@ class HistoricalAndManifestTests(unittest.TestCase):
     def test_explicit_examples_dir_supplies_the_equality_fixtures(self) -> None:
         rows = cs.load_validated_manifest(examples_dir=ROOT / "examples")
         paths = {r["program"]: r["gadt_path"] for r in rows}
-        for name in ("equal1_wrong", "equal_assert"):
+        for name in cs.PINNED_OVERRIDE_NAMES:
             self.assertEqual(paths[name], ROOT / "examples" / f"{name}.gadt")
 
     def test_manifest_fail_closed_controls(self) -> None:

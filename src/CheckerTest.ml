@@ -1007,7 +1007,7 @@ let pick = efunction
       refutes_annotated invariant_phantom "requirement of need";
     "#37: a function domain gives no invariant" >::
       refutes_annotated invariant_domain "requirement of need";
-    "#37: a declared constructor of Integer gives it no invariant" >:: (fun () ->
+    "#37: derive_invariants skips Integer even with a declared constructor" >:: (fun () ->
       refutes_annotated invariant_literal "assert false is reachable" ();
       (* A literal need not satisfy NZero's index, even if a malformed
          program supplies both declarations to the invariant pass. *)

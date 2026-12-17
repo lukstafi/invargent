@@ -72,6 +72,9 @@ PINNED_CORPUS_REV = "0014e1ea1de61a409e738308fa549aa640d03e7c"
 PINNED_MANIFEST_BLOB = "0f955283812cc1c72067a1a6f2e664537963f3d8"
 # Keep the corpus revision's programs.tsv available in shallow checkouts.
 PINNED_MANIFEST = BENCH_DIR / "programs_0014e1ea.tsv"
+# The live examples no longer declare Zero on the built-in Int.
+PINNED_EXAMPLE_OVERRIDES = BENCH_DIR / "examples_0014e1ea"
+PINNED_OVERRIDE_NAMES = frozenset({"equal1_wrong", "equal_assert"})
 
 DEFAULT_MAIN_BIN = ROOT / "_build" / "default" / "src" / "Main.exe"
 DEFAULT_PROBE_BIN = ROOT / "_build" / "default" / "src" / "ShapeProbe.exe"
@@ -152,10 +155,9 @@ def load_validated_manifest(
             raise ValueError(f"{mpath}: {name}: unknown tier {tier!r}")
         flags = validate_flags(name, flags_str)
         tags = sorted(evaluate.parse_tags(tags_str, program=name))
-        # The live examples no longer declare Zero on the built-in Int.
         if (examples_dir is None and mpath == PINNED_MANIFEST
-                and name in {"equal1_wrong", "equal_assert"}):
-            gadt_path = BENCH_DIR / "examples_0014e1ea" / f"{name}.gadt"
+                and name in PINNED_OVERRIDE_NAMES):
+            gadt_path = PINNED_EXAMPLE_OVERRIDES / f"{name}.gadt"
         else:
             gadt_path = edir / f"{name}.gadt"
         if not gadt_path.is_file():
