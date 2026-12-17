@@ -7570,7 +7570,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 Option.bind (Hashtbl.find_opt ex_type_chi eid) (fun cid ->
                     Option.map (fun s -> cid, s) (Hashtbl.find_opt sigma (Extype eid))))
                 packages in
-            let answer_tuple = lazy (
+            (* A tentative cycle can inspect [scheme] before [finished]. *)
+            let answer_tuple = lazy (with_numeric_range_error p.expr @@ fun () ->
               if is_rigid_top then answer_fn chi_id solution
               else
                 let rp = match rigid_params with Some r -> !r | None -> VarSet.empty in
