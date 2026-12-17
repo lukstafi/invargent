@@ -778,7 +778,9 @@ class GenNumbersCliTest(unittest.TestCase):
             int(macros["AblationStrategies"]),
         )
         self.assertEqual(macros["AblationTimeoutSec"], "180")
-        self.assertEqual(macros["AblationRecheckPasses"], "1")
+        self.assertEqual(
+            int(macros["AblationRecheckPasses"]), sum(h.startswith("recheck ") for h in header)
+        )
         self.assertIn("after serial rechecking", macros["AblationUnstableSummary"])
         self.assertIn("are recorded as timeouts:", macros["AblationTimeoutSummary"])
         self.assertIn("Serial rechecking rules out", macros["AblationTimeoutCaveat"])
@@ -969,11 +971,18 @@ class GenNumbersCliTest(unittest.TestCase):
                     r["outcome"] = "killed"
                     r["baseline"] = "killed"
                     r["detail"] = "reached: unknown"
+            # A single legacy pass still records the initial outcome. Later
+            # passes must each attest that they kept it.
+            no_recheck_header = [h for h in header if not h.startswith("recheck ")]
+            legacy = "recheck (`--recheck`): 1 cell rerun"
+            preserving = "recheck (`--recheck`): [preserves first_outcome] 1 cell rerun"
+            mixed = no_recheck_header + [legacy, preserving]
             proc, out_dir = _run_gen_numbers_on_results(
-                tmp, label="mutated", ablation_bytes=_serialize_csv(header, cols, mutated)
+                tmp, label="mutated", ablation_bytes=_serialize_csv(mixed, cols, mutated)
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(got["AblationRecheckPasses"], "2")
             self.assertEqual(int(got["AblationNonAbductionOutsideSprintChanged"]), 1)
             self.assertEqual(int(got["AblationStrategiesOutsideSprint"]), 3)
             self.assertEqual(int(got["AblationDsolveChanged"]), int(macros["AblationDsolveChanged"]) + 1)
@@ -1019,9 +1028,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 "limit: 4 runs in parallel" if h.startswith("limit:") else h
                 for h in header
             ]
-            recheck_line = next(h for h in header if h.startswith("recheck "))
-            twice_rechecked_header = header + [recheck_line]
-            no_recheck_header = [h for h in header if not h.startswith("recheck ")]
+            twice_legacy = no_recheck_header + [legacy, legacy]
             full_mode_header = [
                 "ablation_mode: full" if h.startswith("ablation_mode:") else h
                 for h in header
@@ -1062,7 +1069,9 @@ class GenNumbersCliTest(unittest.TestCase):
                 ("flags-without-no-check", _serialize_csv(checked_flags_header, cols, rows), "must include '-no_check'"),
                 ("missing-limit-header", _serialize_csv(no_limit_header, cols, rows), "missing '# limit:' header"),
                 ("bad-limit-header", _serialize_csv(bad_limit_header, cols, rows), "lacks 'InvarGenT <N> s per run'"),
-                ("twice-rechecked", _serialize_csv(twice_rechecked_header, cols, rows), "found 2 '--recheck' header lines"),
+                ("twice-legacy", _serialize_csv(twice_legacy, cols, rows), "found 2 '--recheck' header lines"),
+                ("lost-history", _serialize_csv(twice_legacy + [preserving], cols, rows), "may have overwritten first_outcome"),
+                ("mixed-no-col", _serialize_csv(mixed, no_first_cols, rows), "'# recheck' header is present without a 'first_outcome' column"),
                 ("recheck-header-no-col", _serialize_csv(header, no_first_cols, rows), "'# recheck' header is present without a 'first_outcome' column"),
                 ("first-outcome-no-header", _serialize_csv(no_recheck_header, cols, rows), "'first_outcome' column is present without a '# recheck' header"),
                 ("full-mode-missing-cells", _serialize_csv(full_mode_header, cols, rows), "missing ablation cells for reached strategies"),

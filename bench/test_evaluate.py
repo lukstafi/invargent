@@ -81,7 +81,7 @@ SETUP_SH = os.path.join(BENCH_DIR, "setup.sh")
 sys.path.insert(0, BENCH_DIR)
 sys.path.insert(0, os.path.dirname(GEN_NUMBERS_PY))
 
-from gen_numbers_test_support import run_gen_numbers_on_raw  # noqa: E402
+from gen_numbers_test_support import run_gen_numbers_on_raw, run_gen_numbers_on_results  # noqa: E402
 
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
@@ -1843,6 +1843,41 @@ class EvaluateSmokeTest(unittest.TestCase):
             render = run_evaluate(["--no-build", "--ablation-render", "--out", out])
             self.assertEqual(render.returncode, 0, render.stderr)
             self.assertEqual(read_text(md_path), first_md)
+
+    def test_two_rechecks_keep_initial_instability_in_paper(self):
+        # The initial run and its automatic retry disagree. Both serial
+        # rechecks then time out on the same cell.
+        verdicts = iter(["timeout", "rejects", "timeout", "timeout"])
+
+        def infer(row, args, disable, source_bytes):
+            return {
+                "verdict": next(verdicts) if disable == ["all"] else "accepts",
+                "time": 1.0, "signature": None, "reached": [],
+                "detail": "", "budget_hints": [],
+            }
+
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as out, mock.patch.object(
+            evaluate, "infer_alone", side_effect=infer
+        ), contextlib.redirect_stderr(io.StringIO()):
+            args = types.SimpleNamespace(out=out, jobs=1, infer_timeout=180, ablation_full=False)
+            row = next(r for r in evaluate.load_programs() if r[0] == "broader_guard")
+            evaluate.ablation([row], args, evaluate.toolchain())
+            path = Path(out, "ablation.csv")
+            for _ in range(2):
+                evaluate.recheck_timeouts(args)
+                _, _, rows = evaluate.read_csv_with_header(path)
+                cell = next(r for r in rows if r["strategy"] == "all")
+                self.assertEqual(cell["first_outcome"], "unstable (timeout, then rejects)")
+                self.assertEqual(cell["outcome"], "timeout")
+            self.assertEqual(list(verdicts), [])
+
+            proc, paper = run_gen_numbers_on_results(out, ablation_bytes=path.read_bytes())
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros(read_text(paper / "numbers.tex"))
+            self.assertEqual(macros["AblationRecheckPasses"], "2")
+            self.assertEqual(macros["AblationInitialUnstableCells"], "1")
+            self.assertEqual(macros["AblationUnstableCells"], "0")
+            self.assertIn("1 (0 after serial rechecking)", macros["AblationUnstableSummary"])
 
     def test_ablation_recheck_positive_and_negative_controls(self):
         with tempfile.TemporaryDirectory(

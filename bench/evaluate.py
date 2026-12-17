@@ -136,6 +136,14 @@ normalized `flags` and `tags` in bench/programs.tsv and `fixture_sha256` in
 examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
 `load average` to match (ablation runs with `-no_check`). Legacy
 ablation.csv files without these provenance fields are refused.
+Each recheck appends a `# recheck` line marked `[preserves first_outcome]`.
+For each rerun, `first_outcome` keeps the earliest recorded verdict (or `not run` for
+a cell added after the default recovered) and `outcome` holds the latest one.
+Intermediate verdicts are not recorded.
+Rechecking requires an existing ablation.csv. It truncates regular output
+files and creates ablation.md if absent. Use a trusted output directory.
+Plain open follows symlinks and leaves FIFOs, devices, descriptor paths and
+other special files to the OS, where opening them can block or fail.
 
 Only the Python standard library is needed. Every tool-capturing subprocess
 call reads raw bytes and decodes them as UTF-8 with `backslashreplace` and
@@ -2139,8 +2147,7 @@ def verify_ablation_inputs(path, by_name):
 
 
 def recheck_timeouts(args):
-    """Run every timed-out cell of ablation.csv again, alone, and record both
-    outcomes. A cell that finishes the second time takes that verdict."""
+    """Rerun timed-out cells alone, keeping the first and latest outcomes."""
     path = os.path.join(args.out, "ablation.csv")
     by_name = {fields[0]: fields for fields in load_programs()}
     prior_header, records, names, sources, hashes, infer_timeout, ablation_full = (
@@ -2177,7 +2184,8 @@ def recheck_timeouts(args):
                 outcome = compare(base, again)
             print("%-40s %-22s %s -> %s" % (name, r["strategy"], r["outcome"], outcome),
                   file=sys.stderr)
-            r["first_outcome"] = r["outcome"]
+            if not r.get("first_outcome"):
+                r["first_outcome"] = r["outcome"]
             r["outcome"] = outcome
             r["time"] = "%.2f" % again["time"]
             r["budget_hints"] = format_budget_hints(again["budget_hints"])
@@ -2219,7 +2227,8 @@ def recheck_timeouts(args):
                     "first_outcome": "not run",
                     "flags": norm, "fixture_sha256": fhash, "tags": tags})
     header = prior_header + [
-        "recheck (`--recheck`): %d cells that timed out were run again, one at a "
+        "recheck (`--recheck`): [preserves first_outcome] "
+        "%d cells that timed out were run again, one at a "
         "time, on %s (box %s); load average %s at the start, %s at the end"
         % (count, datetime.datetime.now().isoformat(timespec="seconds"),
            current_box(), load_start, load_average())]
