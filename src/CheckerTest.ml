@@ -69,7 +69,7 @@ let solver_log_lines k = snd (capture_solver_log k)
 (** Writes a mock SMT solver script answering [(echo "ready")], optional
     portfolio tactics ([default], [qsat], [qe]), optional plain [(check-sat)],
     and [(get-info :reason-unknown)], then invokes [f script] and cleans up. *)
-let with_mock_z3 ?(name="z3") ?plain
+let with_mock_z3 ?(name="z3") ?plain ?(stall_reason=false)
     ?(default=("unknown", "(:reason-unknown \"incomplete\")")) ?qsat ?qe f =
   let dir = Filename.temp_dir "invargent_mock_smt_" "" in
   let script = Filename.concat dir name in
@@ -89,6 +89,11 @@ let with_mock_z3 ?(name="z3") ?plain
       Option.iter (emit "'(check-sat-using '*qsat*") qsat;
       Option.iter (emit "'(check-sat-using '*qe*") qe;
       Option.iter (emit "'(check-sat)'") plain;
+      if stall_reason then
+        output_string oc
+          "    '(get-info :reason-unknown)')\n\
+               printf '\\n(:reason-unknown '\n\
+               exec python3 -c 'import sys, time; time.sleep(1); print(\"incomplete)\", flush=True); sys.stdin.readline()' ;;\n";
       output_string oc
         "    '(check-sat'*)\n\
                printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
@@ -1517,6 +1522,44 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
             let logged = String.concat "\n" lines in
             assert_bool ("solver was invoked:\n" ^ logged)
               (not (contains logged "check-sat"))));
+    "#139: cvc5 stops at the diagnosis deadline and checks the next obligation" >:: (fun () ->
+        skip_if (not (Smt.in_path "cvc5")) "cvc5 is not on PATH";
+        let solver = Smt.start "cvc5 --incremental" ~rlimit:0 ~timeout_ms:3000 in
+        Fun.protect ~finally:(fun () -> Smt.close solver) @@ fun () ->
+        Smt.assert_ solver "false";
+        Smt.reset solver;
+        Smt.declare solver "(declare-const a Int)";
+        Smt.assert_ solver "(> a 1)";
+        assert_equal Smt.Sat (Smt.check ~deadline:(Unix.gettimeofday () +. 2.) solver);
+        Smt.push solver;
+        Smt.declare solver "(declare-const b Int)";
+        Smt.declare solver "(declare-const c Int)";
+        Smt.assert_ solver
+          "(and (> b 1) (> c 1) (= (+ (* a a a) (* b b b)) (* c c c)))";
+        let (answer, elapsed), lines = capture_solver_log (fun () ->
+            let start = Unix.gettimeofday () in
+            let answer = Smt.check ~deadline:(start +. 0.1) solver in
+            answer, Unix.gettimeofday () -. start) in
+        assert_bool "the query must start before expiry" (List.mem "(check-sat)" lines);
+        assert_equal (Smt.Unknown (Smt.Single "timeout")) answer;
+        (* Allow for scheduling delays on a shared runner, well short of 3 s. *)
+        assert_bool (Printf.sprintf "100 ms left, but cvc5 took %.3f s" elapsed)
+          (elapsed >= 0.09 && elapsed < 1.);
+        Smt.pop solver;
+        Smt.push solver;
+        Smt.assert_ solver "(= a 1)";
+        assert_equal Smt.Unsat (Smt.check solver);
+        Smt.pop solver;
+        assert_equal Smt.Sat (Smt.check solver));
+    "#139: cvc5 deadline covers a partial reason for unknown" >:: (fun () ->
+        with_mock_z3 ~name:"cvc5" ~plain:("unknown", "") ~stall_reason:true
+          (fun script ->
+             let solver = Smt.start script ~rlimit:0 ~timeout_ms:3000 in
+             Fun.protect ~finally:(fun () -> Smt.close solver) @@ fun () ->
+             let answer, lines = capture_solver_log (fun () ->
+                 Smt.check ~deadline:(Unix.gettimeofday () +. 0.2) solver) in
+             assert_bool "missing reason request" (List.mem "(get-info :reason-unknown)" lines);
+             assert_equal (Smt.Unknown (Smt.Single "timeout")) answer));
     "#136: deep dyadic substitution overflow hoists defining equations without quantifiers" >:: (fun () ->
         let ok_source = {|
 datatype D : num
