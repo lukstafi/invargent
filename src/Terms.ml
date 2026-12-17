@@ -1783,7 +1783,7 @@ let pr_typscheme_with pr_conj ppf scheme =
   | vs, phi, ty ->
     fprintf ppf "@[<0>∀%a[%a].@ %a@]"
       (pr_sep_list "," pr_tyvar) vs
-      (pr_formula_with pr_conj) phi pr_ty ty
+      (pr_formula_with (fst pr_conj, [])) phi pr_ty ty
 
 let pr_typscheme = pr_typscheme_with plain
 
@@ -2811,6 +2811,8 @@ let package_instances ty =
     | TVar _ | Alien _ -> acc in
   collect [] ty
 
+(* A published instance uses canonical names fresh for the entire scheme.
+   Plain printing keeps the constructor's names unless they capture an argument. *)
 let open_package ?avoid args (vs, phi, ty, pvs) =
     let sb =
       if List.length pvs = List.length args then

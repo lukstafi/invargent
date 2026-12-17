@@ -7194,9 +7194,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let with_views prov items bindings choices =
       if prov = Written then choices else
       let instance ((_, premise, _) as scheme) = function
-        | TCons ((Extype i as tag), args) as ty when Hashtbl.mem ex_type_chi i ->
+        | TCons ((Extype _ as tag), args) as ty ->
           let current = List.find_map (function
-              | IValConstr (_, k, vs, phi, fields, cn, params, Inferred, _) when k = tag ->
+              | IValConstr (_, k, vs, phi, fields, cn, params, _, _) when k = tag ->
                 Some (vs, phi, fields, cn, params)
               | _ -> None) items in
           let decl = match current with
