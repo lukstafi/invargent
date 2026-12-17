@@ -149,17 +149,18 @@ href="thesis-review-43.lean">thesis-review-43.lean</a>, <a
 href="limit_result_keys.gadt">limit_result_keys.gadt</a>, and <a
 href="thesis-review-43-trace.patch">thesis-review-43-trace.patch</a>)
 remain untouched.</p>
-<p><strong>Main finding.</strong> Separating candidate checking from
-proposal search gives a definite verdict on every non-inductive variant.
-With the explicit <code>WIfLt</code> conditional key witness,
-<code>Checker.check_program</code> refutes the minimal non-inductive
-reconstruction <span class="math inline">\(B\)</span> and every contrast
-variant with zero quantified queries (<code>refuted = true</code>),
-naming only the failing successor package obligation
-(<code>0 ≤ 2 l + -i</code>, <code>-1 ≤ 2 l + -i</code>, or
-<code>2 l + -i + 1 ≤ 1</code>) while accepting every inductive neighbour
-with zero quantified queries. Even without a supplied key witness,
-quantified checking in <code>Checker</code> still refutes <span
+<p><strong>Main finding at <code>3afa055</code>.</strong> Separating
+candidate checking from proposal search gives a definite verdict on
+every non-inductive variant. With the explicit <code>WIfLt</code>
+conditional key witness, <code>Checker.check_program</code> refutes the
+minimal non-inductive reconstruction <span
+class="math inline">\(B\)</span> and every contrast variant with zero
+quantified queries (<code>refuted = true</code>), naming only the
+failing successor package obligation (<code>0 ≤ 2 l + -i</code>,
+<code>-1 ≤ 2 l + -i</code>, or <code>2 l + -i + 1 ≤ 1</code>) while
+accepting every inductive neighbour with zero quantified queries. Even
+without a supplied key witness, quantified checking in
+<code>Checker</code> still refutes <span
 class="math inline">\(B\)</span> on the same obligation
 (<code>q = 7</code>). End-to-end inference (<code>invargent</code> /
 <code>ShapeProbe.exe</code>), by contrast, never reaches
@@ -531,6 +532,23 @@ obligations, including <code>requirement of run</code> and reachable
 </section>
 <section id="inference" class="level2">
 <h2>End-to-end inference phase diagnosis</h2>
+<p><strong>Since <a
+href="https://github.com/lukstafi/invargent/issues/788">#788</a>.</strong>
+Inference now refutes the seven guarded non-inductive packages with
+tests before the first search attempt. At input <span
+class="math inline">\(i=1\)</span>, every admitted recursive key permits
+the same bad payload in each variant. The payload is <span
+class="math inline">\(0\)</span> for <code>B_ge0</code>,
+<code>min_full_B</code>, <code>min_tri_B</code> and
+<code>min_single_B</code>, <span class="math inline">\(-1\)</span> for
+<code>B_ge_neg1</code> and <code>B_stage1</code>, and <span
+class="math inline">\(1\)</span> for <code>U_shift</code>. The compiler
+reports
+<code>Contradiction in num: The recursive step violates the written result bound</code>
+and names the bound and payload. The test-free <code>notest_B</code>
+supplies no concrete call to fix the input, so it still goes through
+search. The tables below record the earlier behaviour at
+<code>3afa055</code>.</p>
 <p>The full 32-entry phase matrix (18 review-43 cases and 14
 default-bound cases) was run through
 <code>_build/default/src/ShapeProbe.exe</code> (<code>-shape_out</code>,
@@ -994,17 +1012,22 @@ failure alone.</p>
 <span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">-only-name</span> <span class="st">&#39;recursive opening needs&#39;</span> <span class="dt">\</span></span>
 <span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">-only-name</span> <span class="st">&#39;review 43 guarded non-inductive&#39;</span></span>
 <span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="co"># 3. End-to-end compiler replay (strict pinned mode) and ShapeProbe phase table</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="co"># 3. Current compiler and ShapeProbe (since #788)</span></span>
 <span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-43-guarded.py <span class="dt">\</span></span>
-<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">--compiler</span> _build/install/default/bin/invargent</span>
-<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-43-guarded.py <span class="dt">\</span></span>
-<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">--shape-probe</span> _build/default/src/ShapeProbe.exe</span>
-<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a><span class="co"># 4. Replay-all integration and failure-injection negative control</span></span>
-<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/replay-all.py <span class="dt">\</span></span>
-<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>  <span class="at">--only</span> <span class="st">&#39;thesis-review-43&#39;</span> <span class="dt">\</span></span>
-<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>  <span class="at">--compiler</span> _build/install/default/bin/invargent <span class="dt">\</span></span>
-<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>  <span class="at">--check-timeout</span> 60000</span></code></pre></div>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">--refute-successors</span> <span class="dt">\</span></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">--compiler</span> _build/install/default/bin/invargent <span class="dt">\</span></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">--shape-probe</span> _build/default/src/ShapeProbe.exe</span></code></pre></div>
+<p>To reproduce the historical tables, replace step 3 with these
+commands using the binaries built at <code>3afa055</code>.</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-43-guarded.py <span class="dt">\</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--compiler</span> _build/install/default/bin/invargent</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-43-guarded.py <span class="dt">\</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">--shape-probe</span> _build/default/src/ShapeProbe.exe</span></code></pre></div>
+<div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 4. Replay-all integration and failure-injection negative control</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/replay-all.py <span class="dt">\</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--only</span> <span class="st">&#39;thesis-review-43&#39;</span> <span class="dt">\</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">--compiler</span> _build/install/default/bin/invargent <span class="dt">\</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">--check-timeout</span> 60000</span></code></pre></div>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>
