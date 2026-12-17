@@ -4,6 +4,17 @@ on:
   pull_request:
     paths: &lean-inputs
       - 'lean/**'
+      # BinaryNotes and OpeningNotes in lean/lakefile.toml import these
+      # proofs from the notes. The other notes belong to a separate project.
+      - 'jca/agent-collab/round-17-proof.lean'
+      - 'jca/agent-collab/round-25-marker.lean'
+      - 'jca/agent-collab/round-46-probes.lean'
+      - 'jca/agent-collab/thesis-review-33.lean'
+      - 'jca/agent-collab/thesis-review-34.lean'
+      - 'jca/agent-collab/thesis-review-35.lean'
+      - 'jca/agent-collab/thesis-review-36.lean'
+      - 'jca/agent-collab/thesis-review-39.lean'
+      - 'jca/agent-collab/thesis-review-40.lean'
       - 'jca/paper/sections/appendix.tex'
       - '.github/workflows/lean.yml'
   push:
