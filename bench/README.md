@@ -51,16 +51,23 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 Build the compiler and probe with `dune build`. From the repository root, use
 OCaml 5.5.1, Z3 5.4.1 and GNU `timeout`. Choose an empty scratch directory for
-the two CSVs. The run executes code from the trusted examples.
+the CSVs and set `scratch` to its absolute path. The run executes code from
+the trusted examples. Use revision `b49d8bb8` for the [primary
+run](results/mutation/results.csv) and `ae97bf4a` for the [annotation
+replay](results/mutation/annotated.csv). Rebuild at each revision.
+Both runs used the same compiler binary.
 
 ```sh
 python3 -B bench/mutation_study.py --plan > "$scratch/plan.csv"
 cmp "$scratch/plan.csv" bench/results/mutation/plan.csv
 python3 -B bench/mutation_study.py --run > "$scratch/results.csv"
+# At ae97bf4a, replay the compile failures in the committed primary run.
+python3 -B bench/mutation_study.py --retry-exports > "$scratch/annotated.csv"
 ```
 
-The [plan](results/mutation/plan.csv) records every program in
-`programs.tsv`. An `original` row gives the flags, source hash, number of
+The [plan](results/mutation/plan.csv) covers the 250 manifest programs in the
+paper's results table. Later additions to `programs.tsv` fall outside that
+cohort. An `original` row gives the flags, source hash, number of
 explicit tests and candidate counts for an acceptance in the paper's
 `results.csv`. Each row below it up to the next program replaces the
 half-open byte range `[start,end)` of that original by `replacement`.
@@ -108,6 +115,29 @@ false. The type checker checks the type of the test, not its truth.
 Review failures against the source, the original run and the contracts
 of the external implementations. Static assertions erased on export
 cannot fail directly in this experiment.
+
+### What ran
+
+The checker accepted 401 of the 614 mutants. Search refused 192, the
+checker refuted 6 and 15 timed out. No compiler error interrupted a
+mutant. One of the 237 published acceptances, `guard_kills_sibling_arm`,
+failed inference with `-keep_assert_false`. Removing that flag restored
+acceptance. In `SearchWiring.ml` the flag also delays sorting negative
+constraints by one iteration. We retained every planned edit.
+
+The primary run executed 318 mutants. Four accepted mutants of
+`local_guard_helper` and `opaque_guard` failed OCaml compilation, as did
+their originals. After seeing those errors we replayed all failed
+compilations with `-full_annot`. All four mutants and nine originals then
+compiled and ran. The replay leaves the primary verdicts intact.
+The remaining 79 accepted mutants had no explicit tests and lacked
+implementations of external functions at link time.
+
+Of the 322 executions, 72 ran explicit tests. No assertion failed.
+Three edits of `only_guarded_arm` reproduced the original's match failure
+on `Pick 0`. See the [guard](https://github.com/lukstafi/invargent/issues/837),
+[literal](https://github.com/lukstafi/invargent/issues/838) and
+[premise](https://github.com/lukstafi/invargent/issues/839) reproducers.
 
 ## Guard holes
 

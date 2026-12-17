@@ -1,0 +1,24 @@
+# retry: -full_annot on compile failures
+# date: 2026-12-17T22:33:06
+# invargent: ae97bf4a11d36716c294b527f25d6ac51ba856bc
+# compiler_sha256: 99426f30c8c340826348454a1fe8adf549bde40ff2d43779be230b2a6c08f3c9
+# ocaml: 5.5.1
+# z3: Z3 version 5.4.1 - 64 bit - build hashcode 145c0c51570a357cc558ce898ce77573ba9d4fbf
+# box: minix-amd-linux
+# machine: Linux-7.0.0-48-generic-x86_64-with-glibc2.43, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, 32 cores
+# plan_sha256: c5744356d1fe5d6e57dfdb8b9af9f717e7496760dcaa508cb546cba7aaae6f04
+# limits: inference 180 s, checker 60000 ms, compile/link/run 30 s each
+program,edit,start,end,verdict,compile,link,runtime,detail
+callback_input,original,,,accepted,ok,ok,ok,
+function_alias,original,,,accepted,ok,ok,ok,
+guarded_payload,original,,,accepted,ok,ok,ok,
+local_guard_helper,original,,,accepted,ok,ok,ok,
+marked_calls,original,,,accepted,ok,ok,ok,
+observed_tag,original,,,accepted,ok,ok,ok,
+opaque_guard,original,,,accepted,ok,ok,ok,
+ordered_calls,original,,,accepted,ok,ok,ok,
+written_callback,original,,,accepted,ok,ok,ok,
+local_guard_helper,literal,1102,1104,accepted,ok,ok,ok,
+local_guard_helper,premise,535,540,accepted,ok,ok,ok,
+opaque_guard,literal,1019,1021,accepted,ok,ok,ok,
+opaque_guard,premise,535,540,accepted,ok,ok,ok,

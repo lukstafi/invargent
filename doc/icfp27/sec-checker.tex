@@ -212,7 +212,21 @@ It refuted six of them, of the first and third kind below, and the second kind c
 \noindent
 None of the six kinds was found by testing the search on its examples, and four of them made accepted programs wrong.
 A mutation run before the checker existed changed one literal in each of a set of accepted programs and found two more unsound acceptances among about seventy accepted mutants.
-\pending{Repeat the mutation study with the checker on, at scale: mutate guards, literals and constructor constraints of every accepted benchmark; for each mutant the tool accepts, compile the exported OCaml and run its tests. Report the number of accepted mutants that fail an assertion at run time. The claim C1 predicts zero.}
+
+\paragraph{Mutation with the checker on}
+Of the \NMutationOriginals{} programs accepted in the benchmark table, \NMutationPrograms{} had a site for at least one of our edits.
+We tightened a numeric guard, shifted an integer literal by one, or changed a constructor constraint by dropping a premise or shifting a result index.
+For each program we took up to two edits of each kind in a fixed hash order, each applied alone.
+We left the tests intact and kept $\kw{assert\ false}$ arms in the OCaml export.
+
+At revision \texttt{\NMutationRevision}, \tool accepted \NMutationAccepted{} of the \NMutationSample{} mutants.
+\NMutationTimeouts{} searches timed out and \NMutationErrors{} runs reported a tool error.
+We ran \NMutationFirstRun{} exports directly and \NMutationRetried{} more after requesting full OCaml annotations.
+The remaining \NMutationUnlinked{} lacked implementations of external functions.
+Of the \NMutationRun{} executions, \NMutationTested{} ran explicit tests and the rest evaluated only the top-level bindings.
+We observed \NMutationAssertions{} assertion failures.
+All \NMutationOther{} other exceptions were match failures in variants of \texttt{only\_guarded\_arm}.
+The original fails on the same call because its only guard excludes the argument zero.
 
 \subsection{What the checker cannot decide}
 \label{sec:undecided}

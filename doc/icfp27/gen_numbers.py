@@ -10,8 +10,13 @@ that rerunning bench/evaluate.py and then this script refreshes the paper.
 Inputs: bench/results/results.csv, bench/results/entry_any.csv,
 bench/results/ablation.csv, bench/results/toolchain.txt, bench/dsolve.tsv and
 bench/liquidhaskell.tsv. --results-dir reads the first four from another
-directory. A count with missing measurements stays open until the table is
-rerun.
+directory, together with mutation/{plan,results,annotated}.csv. A count with
+missing measurements stays open until the table is rerun.
+
+Mutation counts use the plan digest, compiler hash and revision, plan keys
+and explicit test counts, and the verdict and three stage columns. The
+diagnostic detail is opaque. Only failed compilations enter the separate
+annotation replay. Each sampled mutant contributes at most one execution.
 
 Rejection classification boundary: only rows with ``invargent`` in
 ``TABLE_VERDICTS`` (``accepts``, ``checker rejects``, ``rejects``, ``timeout``)
@@ -77,6 +82,7 @@ file.
 """
 import argparse
 import csv
+import hashlib
 import itertools
 import os
 import re
@@ -599,6 +605,85 @@ def programs_with(values):
     return sum(v > 0 for v in values)
 
 
+def mutation_counts(directory):
+    """Join each result to one frozen edit, then replay failed compiles only."""
+    plan_path = os.path.join(directory, "plan.csv")
+    with open(plan_path, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    _, _, plan = read_csv_table(plan_path, "mutation/plan.csv")
+
+    def indexed(rows, fields):
+        data = {}
+        for r in rows:
+            if any(r.get(f) is None for f in ("program", "edit", "start", "end", *fields)):
+                raise ValueError("mutation: missing cell")
+            key = (r["program"], r["edit"], r["start"], r["end"])
+            if key in data:
+                raise ValueError(f"mutation: duplicate row {key}")
+            data[key] = r
+        if not data:
+            raise ValueError("mutation: empty table")
+        return data
+
+    planned = indexed(plan, ["tests"])
+    originals = {r["program"]: r for r in plan if r["edit"] == "original"}
+    edits = {key for key in planned if key[1] not in ("original", "excluded")}
+    if (not edits or any(k[0] not in originals or k[1] not in
+                         ("guard", "literal", "premise", "index") for k in edits)
+            or any(not r["tests"].isdigit() for r in originals.values())):
+        raise ValueError("mutation: invalid plan")
+
+    def load(name, expected):
+        header, _, rows = read_csv_table(os.path.join(directory, name), name)
+        meta = parse_header_meta(header, {"invargent", "plan_sha256", "compiler_sha256"}, name)
+        if (meta.get("plan_sha256") != digest or
+                not re.fullmatch("[a-f0-9]{40}", meta.get("invargent", "")) or
+                not re.fullmatch("[a-f0-9]{64}", meta.get("compiler_sha256", ""))):
+            raise ValueError(f"mutation: wrong plan or missing provenance in {name}")
+        data = indexed(rows, ["verdict", "compile", "link", "runtime"])
+        if data.keys() != expected:
+            raise ValueError(f"mutation: incomplete or unexpected rows in {name}")
+        for k, r in data.items():
+            v, c, link, run = (r[f] for f in ("verdict", "compile", "link", "runtime"))
+            if v == "accepted":
+                valid = (c == "ok" and link == "ok" and
+                         run in {"ok", "assertion", "other", "signal", "timeout"}
+                         or c == "ok" and link in {"failed", "timeout"} and not run
+                         or c in {"failed", "timeout"} and not link and not run)
+            else:
+                valid = (v in {"search_failure", "value_restriction", "refuted", "undecided",
+                               "timeout", "tool_error"} or
+                         (v == "parse_error" and k[1] == "excluded")) and not (c or link or run)
+            if not valid:
+                raise ValueError(f"mutation: inconsistent stages for {k}")
+        return meta, data
+
+    meta, primary = load("results.csv", planned.keys())
+    retry_meta, retry = load("annotated.csv", {k for k, r in primary.items()
+                                               if r["compile"] == "failed"})
+    if retry_meta["compiler_sha256"] != meta["compiler_sha256"]:
+        raise ValueError("mutation: compiler changed between runs")
+    accepted = {k for k in edits if primary[k]["verdict"] == "accepted"}
+    ran = {k: retry.get(k, primary[k]) for k in accepted}
+    ran = {k: r for k, r in ran.items() if r["runtime"]}
+    return {
+        "Revision": meta["invargent"][:8],
+        "Originals": len(originals),
+        "Programs": len({k[0] for k in edits}),
+        "Sample": len(edits),
+        "Accepted": len(accepted),
+        "Timeouts": sum(primary[k]["verdict"] == "timeout" for k in edits),
+        "Errors": sum(primary[k]["verdict"] == "tool_error" for k in edits),
+        "FirstRun": sum(bool(primary[k]["runtime"]) for k in accepted),
+        "Retried": len(ran.keys() & retry.keys()),
+        "Unlinked": sum(primary[k]["link"] == "failed" for k in accepted),
+        "Run": len(ran),
+        "Tested": sum(int(originals[k[0]]["tests"]) > 0 for k in ran),
+        "Assertions": sum(r["runtime"] == "assertion" for r in ran.values()),
+        "Other": sum(r["runtime"] == "other" for r in ran.values()),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -661,13 +746,14 @@ def main():
     solvers = SOLVERS + (["golem"] if rows and "golem" in fieldnames else [])
 
     try:
+        mutation = mutation_counts(os.path.join(results_dir, "mutation"))
         entry_solvers, entry_rows, entry_chc_timeout_sec = load_entry_any(
             os.path.join(results_dir, "entry_any.csv")
         )
         ablation_strats, ablation_base, ablation_cells, ablation_timeout_sec, ablation_recheck_passes = load_ablation(
             os.path.join(results_dir, "ablation.csv")
         )
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         sys.exit("gen_numbers.py: %s" % e)
 
     toolchain = {}
@@ -773,6 +859,8 @@ def main():
     define("ParseErrorList",
            ", ".join(r"\texttt{%s}" % brk(p) for p in parse_err_programs))
     define("ResultsCommit", toolchain.get("invargent", "?")[:7])
+    for name, count in mutation.items():
+        define("Mutation" + name, count)
     define("ResultsDate", toolchain.get("date", "?")[:10])
     define("ResultsMachine", toolchain.get("machine", "?").split(",", 1)[-1].strip())
     define("ZthreeVersion", re.sub(r"^Z3 version (\S+).*", r"\1", toolchain.get("spacer", "?")))
@@ -1201,7 +1289,7 @@ def main():
 
     out = args.out
     with open(os.path.join(out, "numbers.tex"), "w", encoding="utf-8") as f:
-        f.write("% Generated by gen_numbers.py from bench/results/{results,entry_any,ablation}.csv. Do not edit.\n")
+        f.write("% Generated by gen_numbers.py from bench/results/{results,entry_any,ablation,mutation/*}.csv. Do not edit.\n")
         for name, value in macros:
             f.write("\\newcommand{\\N%s}{%s}\n" % (name, value))
 

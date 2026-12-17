@@ -48,6 +48,8 @@ def run_gen_numbers_on_results(
         dst = fake_root / rel
         if not dst.exists():
             shutil.copy(ROOT / rel, dst)
+    if not (results_dir / "mutation").exists():
+        shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
     sources = {
         "results.csv": results_bytes,
         "entry_any.csv": entry_any_bytes,
