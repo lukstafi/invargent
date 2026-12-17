@@ -119,6 +119,18 @@ let mk_inferred_letrec ?(loc = dummy_loc) ?(has_free = false) name scheme rhs bo
 let mk_outer_letrec ?(loc = dummy_loc) ?(decls = []) ?(prov = Written) name scheme body =
   decls @ [ILetRecVal (None, name, body, scheme, [], no_choices, prov, loc)]
 
+let refutes_scheme_equality program () =
+  let at = TestFixtures.constructor_loc 3 in
+  let eq = Eqty (ty_string, num (NumDefs.Cst (0, 1)), at) in
+  let scheme = [], [eq], TCons (booltype, []) in
+  let items = program (TestFixtures.constructor_loc 2) scheme in
+  match Checker.check_program items with
+  | () -> assert_failure "checker accepted an equality between a type and a number"
+  | exception Checker.Rejected {refuted = true; msg; loc} ->
+    assert_equal at loc;
+    assert_equal ~printer:Fun.id
+      "Checker: [refuted] Sort mismatch in equality: type vs num" msg
+
 (** {2 Programs without inference} *)
 
 (* An annotated program written directly: every [let rec], local ones
@@ -5007,17 +5019,14 @@ let rec cast : ∀a, %s. Eq (a, Box (%s)) → a → Box (%s) = function Refl -> 
             Checker.commit_items session [ty 2];
             refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_candidate session [ty 4]);
             refused TestFixtures.duplicate_a 4 (fun () -> Checker.commit_items session [prim 4])));
-    "#764: a scheme sort mismatch points to the offending equality" >:: (fun () ->
-        let at = TestFixtures.constructor_loc 3 in
-        let eq = Eqty (ty_string, num (NumDefs.Cst (0, 1)), at) in
-        let item = IPrimVal (None, "x", ([], [eq], ty_string), Aux.Right "x",
-                             TestFixtures.constructor_loc 2) in
-        match Checker.check_program [item] with
-        | () -> assert_failure "checker accepted an equality between a type and a number"
-        | exception Checker.Rejected {refuted = true; msg; loc} ->
-          assert_equal at loc;
-          assert_equal ~printer:Fun.id
-            "Checker: [refuted] Sort mismatch in equality: type vs num" msg);
+    "#764: an external scheme sort mismatch points to the offending equality" >::
+      refutes_scheme_equality (fun loc scheme ->
+          [IPrimVal (None, "x", scheme, Aux.Right "x", loc)]);
+    "#764: a local let rec sort mismatch points to the offending equality" >::
+      refutes_scheme_equality (fun loc scheme ->
+          let body = mk_inferred_letrec ~loc "y" scheme
+              (Cons (CNam "True", [], loc)) (Var ("y", loc)) in
+          mk_outer_letrec "x" ([], [], TCons (booltype, [])) body);
     "#540: checker refuses programmatic IValConstr named Tuple" >:: (fun () ->
         let lc = dummy_loc in
         let prog = [

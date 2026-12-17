@@ -481,6 +481,13 @@ let inhabited st name sch loc =
                ("satisfiability of the type of " ^ name)
                (replace_loc loc phi))
 
+let check_scheme ~order ~lattice lookup loc sch =
+  try
+    check_scheme_sorts lookup loc sch;
+    check_order_consts_scheme order loc sch;
+    check_lattice_consts_scheme lattice loc sch
+  with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc)
+
 let rec gen st env e t : f =
   (* Only the cases below that keep [t] pass [chain] on. *)
   let chain = st.chain in
@@ -570,21 +577,17 @@ let rec gen st env e t : f =
       (Conj [leaves st.ctx "assertion" [Eqty (TVar a1, TVar a2, loc)];
              gen st env e1 (TVar a1); gen st env e2 (TVar a2);
              gen st env e3 t])
-  | Letrec (_, ((vs, phi, ty), _, _), x, e1, e2, loc) ->
+  | Letrec (_, (scheme, _, _), x, e1, e2, loc) ->
     (* The rule for [let rec] generalizes, which is sound only for a value:
        the thesis's [μx.v] (#261). *)
     if not (is_rec_value x e1) then reject (non_value_letrec_msg x) loc;
-    check_scheme_sorts st.lookup loc (vs, phi, ty);
-    (try
-       check_order_consts_scheme st.order loc (vs, phi, ty);
-       check_lattice_consts_scheme st.lattice loc (vs, phi, ty)
-     with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
+    check_scheme ~order:st.order ~lattice:st.lattice st.lookup loc scheme;
     (* A variable of the scheme that is neither generalized nor in scope
        stands for a type of the enclosing code: a witness chosen here. *)
     let { lr_witnesses = witnesses; lr_witness_sb = witness_sb;
           lr_ren_e2 = ren; lr_ren_def = ren_def;
           lr_sch = sch; lr_ws = ws; lr_phi_def = phi_def; lr_ty_def = ty_def } =
-      letrec_bind ~renaming st.ren (vs, phi, ty) in
+      letrec_bind ~renaming st.ren scheme in
     let defined, defs = local_witnesses st x loc witness_sb in
     let remaining = List.filter (fun w -> not (List.mem w defined)) witnesses in
     let env = (x, sch) :: env in
@@ -783,12 +786,7 @@ let gen_item ?collect_views ?(locate_limit = reject_item_size_limit) ?(invariant
   let st ctx choices =
     {order; lattice; constructors; lookup; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
      chain = false; witnessed = VarSet.empty; assumed} in
-  let check_sch loc sch =
-    try
-      check_scheme_sorts lookup loc sch;
-      check_order_consts_scheme order loc sch;
-      check_lattice_consts_scheme lattice loc sch
-    with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc) in
+  let check_sch = check_scheme ~order ~lattice lookup in
   match item with
   | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, _, loc) ->
