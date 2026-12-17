@@ -1427,13 +1427,13 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
          fprintf ppf "@[<2>%s%s %a@ %s@ %a%s@]" lbr fname int_argument x op factor a rbr)
     | Cons (CNam "Tuple", exps, _) ->
       fprintf ppf "@[<2>(%a)@]"
-        (pr_sep_list "," tuple_elem) exps
+        (pr_sep_list "," before_separator) exps
     | App (App (Var (f, _), e1, _), e2, _) when f = builtin_progseq ->
       let kwd_beg, kwd_mid, kwd_end =
         try unsome export_progseq
         with Not_found -> "(", ";", ")" in
       fprintf ppf "@[<0>(%s%a@ %s@ %a%s)@]"
-        kwd_beg aux e1 kwd_mid aux e2 kwd_end
+        kwd_beg before_separator e1 kwd_mid aux e2 kwd_end
     | App (Lam (_, [PCons (CNam "True", [], _), [], e1;
                     PCons (CNam "False", [], _), [], e2], _),
            cond, _) when export_if <> None && bools_active ->
@@ -1488,7 +1488,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         | [exp] -> fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
         | exps ->
           fprintf ppf "@[<2>%s@ (%a)@]" (cns_name_of x)
-            (pr_sep_list "," tuple_elem) exps in
+            (pr_sep_list "," before_separator) exps in
       (match export_cons_type e with
        | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
        | None -> pr_bare ppf)
@@ -1630,7 +1630,8 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | e when tight e -> aux ppf e
     | e -> fprintf ppf "(%a)" aux e
 
-  and tuple_elem ppf = function
+  (* A binding printed as [let] would extend past a comma or semicolon. *)
+  and before_separator ppf = function
     | (Letin _ | Letrec _ | AssertLeq _ | AssertEqty _) as e ->
       fprintf ppf "(%a)" aux e
     | App (Lam (_, [(_, [], body)], _), _, _) as e when not (is_field_split_hole body) ->

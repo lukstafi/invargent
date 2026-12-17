@@ -11749,6 +11749,16 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         ignore (infer_source (guard ^ "let safe = f 1"));
         assert_rejects "reachable assertion at zero" Num_abduction
           (guard ^ "let unsafe = f 0"));
+      "#776: bindings on the left of an exported sequence stay local" >:: (fun () ->
+        let _, annot = infer_source {|
+external let emit : ∀n. Integer n → () = "print_int"
+let z = 7
+let two = 2
+let _ = emit ((let z = 1 in emit z); z)
+let _ = emit ((let rec z = two in emit z); z)
+let _ = emit ((match 3 with z -> emit z); z)
+|} in
+        check_and_run ~expect_output:"172737" annot);
       "signed arguments and arithmetic grouping in exported OCaml" >:: (fun () ->
         Terms.reset_state (); Infer.reset_state ();
         let source = "let rec scale x = -2 * (x + -1)\nlet result = 2 * (let y = scale (-3) in y) + -8" in
