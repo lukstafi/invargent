@@ -201,6 +201,21 @@ def _prepare_workdir(work):
 
 
 class BuildPaperTest(unittest.TestCase):
+    def test_failed_count_preserves_checker_macro(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as td:
+            work = Path(td) / "work"
+            _prepare_workdir(work)
+            macro = work / "checker-lines.tex"
+            previous = b"\\newcommand{\\NCheckerLines}{42}\n"
+            macro.write_bytes(previous)
+            (work / "count_checker.ml").write_text(
+                'print_endline "partial output"; exit 23\n', encoding="utf-8")
+            proc = subprocess.run(
+                ["sh", "build-paper.sh", str(ROOT)], cwd=work,
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 23, proc.stderr)
+            self.assertEqual(macro.read_bytes(), previous)
+
     def test_acmart_font_fallback_rejected_despite_latexmkrc_outdir(self):
         # Without libertine, acmart falls back to Computer Modern and exits 0.
         # build-paper.sh must still read paper.log in '.' (overriding any
