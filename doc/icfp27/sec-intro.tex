@@ -96,7 +96,7 @@ We claim that the problem \tool solves is larger than the one they are given, an
 
 \paragraph{The claims, stated so that they can be checked}
 \begin{description}
-\item[C1 (soundness by checking).] If \tool accepts a program, the annotated program satisfies the typing rules of \S\ref{sec:types}. This rests on the checker's constraint generator, on its rule for datatype invariants, and on the SMT solver's answer \textsf{unsat}. It does not rest on the search.
+\item[C1 (soundness by checking).] If \tool accepts a program, the annotated program satisfies the typing rules of \S\ref{sec:types}. This rests on the checker's constraint generator, on its rule for datatype invariants, and on the SMT solver's answers to validity and satisfiability queries. It does not rest on the search.
 \item[C2 (annotation).] The accepted programs of the DSolve and GADT tiers carry no type annotation, qualifier or template. \S\ref{sec:eval-setup} lists what they do carry: a keyword that marks where an existential type is introduced, assertions in \NAllHints{} programs, and a non-default search option in \NNondefaultFlags{}.
 \item[C3 (what Liquid types need).] The same eleven programs need annotation in all but \NMainLiquidZero{} of our LiquidHaskell ports, and each counted line is necessary for its port to check.
 \item[C4 (what Horn solvers are given).] With the type shapes and entry preconditions supplied, current Horn solvers solve most of the remaining numeric problems. They fail on \NAllNone{} and cannot be given \NAllExhead{}.

@@ -87,10 +87,10 @@ They may not occur as the type of a function argument.
   {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ e : \tau_1 \to \tau_2}
 \and
 \inferrule[NegClause]
-  {C \vdash p : \tau_3 \longrightarrow \exists \bar{\beta}\,[D]\,\Gamma' \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
+  {\exists \bar{\beta}\,[D]\,\Gamma' = \sem{p \uparrow \tau_1} \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
    \text{guards as in \rulename{Clause}} \\
-   C \wedge D \wedge \tau_1 \eqd \tau_3 \wedge \textstyle\bigwedge_i \mu_i \le \nu_i \vDash \mathbf{F}}
-  {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ \kw{assert\ false} : \tau_1 \to \tau_2}
+   C \wedge D \wedge \textstyle\bigwedge_i \mu_i \le \nu_i,\ \Gamma\Gamma' \vdash e^- : \tau_2}
+  {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ e^- : \tau_1 \to \tau_2}
 \and
 \inferrule[LetRec]
   {\sigma = \forall \bar{\alpha}\,[D].\,\tau_1 \\ \Gamma' = \Gamma\{x \mapsto \sigma\} \\ \bar{\alpha} \mathrel{\#} \FV(C, \Gamma) \\
@@ -113,10 +113,17 @@ Figure~\ref{fig:rules} shows the rules that matter in what follows.
 The pattern provides the facts $D$ of the constructors it matches, and the body is typed under $C \wedge D$.
 A guard adds its inequality in the same way.
 
-\rulename{NegClause} treats a clause whose body is $\kw{assert\ false}$.
-Such a clause is well typed when its premises are contradictory, and the type of the pattern is allowed to differ from the type of the argument, since that difference may be the contradiction.
-The programmer uses these clauses to say that a case cannot happen.
-The search uses them as negative information.
+\rulename{NegClause} uses just the facts of a successful match, written $\sem{p \uparrow \tau_1}$ in Figure~\ref{fig:gen}.
+These include the equation between the scrutinee type and the constructor result at each constructor pattern.
+A mismatch can therefore prove that the arm is unreachable.
+The negative bodies are
+\[
+ e^- ::= \kw{assert\ false} \mid \kw{let}\ p = \kw{assert\ false}\ \kw{in}\ e
+       \mid \lambda(p\ \kw{when}\ g\ .\ e^-) ,
+\]
+where $g$ is any list of guards, possibly empty.
+The last form may return a function.
+Only the path all the way to the assertion must be contradictory.
 
 \rulename{LetRec} gives the definition a scheme and uses the scheme at every occurrence, including those inside the definition.
 The recursion is polymorphic, and the rule asks that the scheme's constraint be satisfiable, so that a contradictory precondition cannot make the body vacuously well typed.
@@ -161,7 +168,7 @@ With updatable arrays behind \texttt{external}, generalizing a call such as \tex
    \quad \text{where } \exists \bar{\beta}_i\,[D_i]\,\Gamma_i = \sem{p_i \uparrow \tau_i'}
 \end{array}
 \]
-\caption{Constraint generation. In the rules for $K$, the constructor is $K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \bar{\tau} \longrightarrow \varepsilon(\bar{\alpha})$ and a prime marks renaming to fresh variables. A clause whose body is $\kw{assert\ false}$ omits $\sem{p \downarrow \tau_1}$. $\bar{c}_K$ wraps each result of $\bar{c}$ in $K$, and $\mathrm{Result}(\tau)$ is the type after the last arrow of $\tau$. \draftnote{Reconcile the rule for $\lambda[K]$ with the thesis's table, which also asserts $\chi_K$ at the introduction.}}
+\caption{Constraint generation. In the rules for $K$, the constructor is $K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \bar{\tau} \longrightarrow \varepsilon(\bar{\alpha})$ and a prime marks renaming to fresh variables. A clause with negative body $e^-$ may omit $\sem{p \downarrow \tau_1}$. $\bar{c}_K$ wraps each result of $\bar{c}$ in $K$, and $\mathrm{Result}(\tau)$ is the type after the last arrow of $\tau$. \draftnote{Reconcile the rule for $\lambda[K]$ with the thesis's table, which also asserts $\chi_K$ at the introduction.}}
 \label{fig:gen}
 \end{figure}
 

@@ -58,12 +58,16 @@ Because the checker leaves the quantifiers where the rules put them, the solver 
 
 \paragraph{The solver}
 Each obligation is printed in SMT-LIB and decided by an external solver, Z3~\cite{demoura2008z3} by default.
-The sort of types is an SMT datatype with one constructor for each type constructor of the program.
+The sort of types is an SMT datatype with constructors for the type constructors in use.
 Integer indices are \textsf{Int} and rational indices are \textsf{Real}. The printer expands $\min$ and $\max$.
 The checker asserts $P$ and the negation of $G$ and asks for satisfiability.
 The obligation holds if the answer is \textsf{unsat}.
-On \textsf{sat} the program is rejected, and the message names the atom of $G$ that fails and the arm it belongs to.
+On \textsf{sat} in this query the program is rejected, and the message names the atom of $G$ that fails and the arm it belongs to.
 On \textsf{unknown}, or when a resource limit is reached, the program is rejected as well, with a message that says the obligation was not decided.
+For a closed existential with a quantifier-free body and no premises, the checker can instead ask whether the body is satisfiable.
+Here \textsf{sat} proves the goal.
+Appendix~\ref{app:proofs} gives the conditions under which these answers transfer from real to rational indices.
+
 The resource limit counts solver steps and not seconds, so that a verdict does not depend on the machine.
 A time limit backs it up, because one of the solver's tactics counts its steps unevenly.
 
@@ -138,7 +142,8 @@ Every implication is decided by the same solver.
 
 \begin{lemma}[Datatype invariants]
 \label{lem:inv}
-Let $v$ be a value of type $\varepsilon(\bar{t})$ that is a constructor of $\varepsilon$ applied to values, at an instance whose constraint holds.
+Let $v$ be a completed value of type $\varepsilon(\bar{t})$ in a family for which the checker derives bounds.
+Every such value, including a primitive result, must expose a declared constructor at an instance whose constraint holds, with values of the indicated field types.
 Then $\bar{t}$ satisfies every bound of every round.
 \end{lemma}
 \begin{proof}
@@ -153,33 +158,33 @@ A bound that a constructor can establish only from the same bound on its own fie
 The rule is used sparingly.
 A definition is first checked without it.
 If that fails, it is checked again with the invariant of the type of each function argument, and of each variable that the argument's pattern binds, added to the premises of the clause.
-The argument's indices are universally quantified by the scheme, so the added premise cannot be discharged by a choice of the solver.
-The invariant is assumed nowhere else.
-In particular it is not assumed for a variable, and so not for a recursive value inside its own definition.
+The checker follows the arrows given by a definition's scheme.
+At a local recursive definition it stops if the type mentions a witness chosen there or by an enclosing definition.
+Even then a witness in a constraint can restrict the inputs the scheme admits.
+The justification for the added facts is that an actual call supplies values.
+A match written as an immediate application gets no such premise.
+Nor does a recursive reference during construction.
 
 \subsection{What acceptance means}
 \label{sec:trust}
 
 \begin{theorem}[Checked programs are typable]
 \label{thm:checked}
-Let $\hat{P}$ be an annotated program that the checker accepts, and assume that every \textsf{unsat} answer of the solver is correct in $\mathcal{M}$.
-Then every toplevel definition of $\hat{P}$ has its annotated scheme in the system of Figure~\ref{fig:rules} extended by the datatype invariant rule.
-A function argument of type $\varepsilon(\bar{t})$ provides the invariant of $\varepsilon$ at $\bar{t}$.
+Let $\hat{P}$ be a well-formed annotated program of the numeric language of \S\ref{sec:types} accepted by the checker.
+Assume faithful translation of the obligations and correctness of the solver answers used for acceptance in the SMT model.
+Then each definition has its annotated scheme, each published name its published scheme and each test type $\tc{Bool}$ in Figure~\ref{fig:rules} extended by the datatype invariant rule.
 \end{theorem}
 
-\begin{proof}[Proof sketch]
-The formula the checker generates is $\I(\sem{\Gamma \vdash e : \tau})$ for the answer $\I$ that $\hat{P}$ records, with datatype invariants added to the premises of function arguments.
-Splitting, decomposition and the one-point rule preserve equivalence, and a witness replaces an obligation by one that implies it, so if every obligation holds the formula holds.
-Theorem~\ref{thm:reduction} then gives the derivation.
-\end{proof}
+The rule adds the bounds of the received argument and of each binding of its pattern to the premises for the guards and body.
+Appendix~\ref{app:proofs} proves the theorem and shows why the rule preserves type soundness.
 
-\pending{(1) Write the proof in full, including the correspondence between the checker's generator and Figure~\ref{fig:gen} for toplevel pattern bindings and tests. (2) Prove type soundness for the extended rule: by Lemma~\ref{lem:inv} the added premise is true of every argument value, so the semantic soundness argument of \hmg goes through; this needs to be written against the semantics, including values returned by primitives. (3) Report how many accepted programs need the invariant rule: \tbd{} of \NAllAccepted{}.}
+\pending{Report how many accepted programs need the invariant rule: \tbd{} of \NAllAccepted{}.}
 
 \paragraph{The trusted base}
 Acceptance rests on the following, and on nothing in \S\ref{sec:search}.
 \begin{itemize}
-\item The checker's generator and its SMT-LIB printer, about 1,650 lines of OCaml.
-\item The SMT solver's answer \textsf{unsat}. The checker can run with cvc5~\cite{barbosa2022cvc5} instead of Z3, and can log the session for replay in another solver.
+\item The checker's generator, simplifier and SMT-LIB printer.
+\item The SMT solver's \textsf{unsat} for counterexample queries and \textsf{sat} for direct existence queries. The checker can run with cvc5~\cite{barbosa2022cvc5} instead of Z3, and can log the session for replay in another solver.
 \item The parser, and the printer that writes the checked program as OCaml.
 \item The declared types of primitives.
 \item The runtime representation of indexed integers and rationals, including assumptions about overflow and rounding~(\S\ref{sec:threats}).
