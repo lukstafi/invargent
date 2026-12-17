@@ -575,15 +575,15 @@ let rec f : T 0 → Bool → Integer 0 = fun t b ->
   | B _ -> let y = assert false in match b with ?
 |}
 
-let guarded_lattice_tests =
-  let witnessed count source =
+let guarded_witness_tests =
+  let witnessed constructor count source =
     let items, uses = attach_solved_index_witnesses (annotated source) in
-    assert_equal ~msg:"MkC sites with witnesses" ~printer:string_of_int count
-      (List.length (List.filter (fun ((k, _), _) -> k = "MkC") uses));
+    assert_equal ~msg:(constructor ^ " sites with witnesses") ~printer:string_of_int count
+      (List.length (List.filter (fun ((k, _), _) -> k = constructor) uses));
     items in
   let check count source () =
     refutes_annotated source "lattice existential requires a term witness" ();
-    Checker.check_program (witnessed count source) in
+    Checker.check_program (witnessed "MkC" count source) in
   (* Each arm alone seeds A or B. Neither seed satisfies the other arm. *)
   let two_arms constants bindings req_a req_b =
     let consume name req = Printf.sprintf {|
@@ -623,7 +623,7 @@ let rec check_gate : Bool → Bool = fun _ ->
     case "join reversed" "A, B, C, D" reverse join;
     "incompatible live arms" >:: (fun () ->
         let src = two_arms "A, B" forward (join "A" ^ " ∧ e1 ≤ A") (join "B") in
-        match Checker.check_program (witnessed 0 src) with
+        match Checker.check_program (witnessed "MkC" 0 src) with
         | () -> assert_failure "accepted incompatible arms"
         | exception Checker.Rejected {refuted = true; msg; _} ->
           assert_bool msg (contains msg "requirement of use_a" && contains msg "requirement of use_b")
@@ -641,6 +641,21 @@ let rec check_gate : Bool → Bool = fun _ ->
   | Gate -> impossible y
   | MkC -> True
 |};
+    "avoidable order arm" >:: (fun () ->
+        let src = {|
+order A, B
+datatype Level : order
+datacons MkL : ∀o. Level o
+datacons Gate : ∀o[A ≤ o]. Level o
+external let impossible : ∀o[B ≤ o ∧ o ≤ A]. Level o → Bool = "fun _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let x = MkL in let y = MkL in
+  match x with
+  | Gate -> impossible y
+  | MkL -> True
+|} in
+        refutes_annotated src "order existential requires a term witness" ();
+        Checker.check_program (witnessed "MkL" 2 src));
   ]
 
 let tests = "Checker" >::: [
@@ -4612,7 +4627,7 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         match Checker.check_program (annotated ~normalize:true global_const_run) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
-    guarded_lattice_tests;
+    guarded_witness_tests;
     "#545: Checker converts NumDefs.Projection_limit Expansion into undecided Rejected naming the item" >:: (fun () ->
         let _, _, rat_vars, rat_prod = TestFixtures.make_prod_source "x" "y" 65 in
         let _, _, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in
