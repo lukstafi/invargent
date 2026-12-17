@@ -165,6 +165,12 @@ class HistoricalAndManifestTests(unittest.TestCase):
                     cs.PINNED_MANIFEST, cs.PINNED_CORPUS_REV, [first]
                 )
 
+    def test_explicit_examples_dir_supplies_the_equality_fixtures(self) -> None:
+        rows = cs.load_validated_manifest(examples_dir=ROOT / "examples")
+        paths = {r["program"]: r["gadt_path"] for r in rows}
+        for name in ("equal1_wrong", "equal_assert"):
+            self.assertEqual(paths[name], ROOT / "examples" / f"{name}.gadt")
+
     def test_manifest_fail_closed_controls(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test_e1_manifest_") as td:
             ex = Path(td) / "examples"
@@ -742,7 +748,7 @@ class PublishedArtifactConsistencyTests(unittest.TestCase):
 
         # Independently verify fixture SHA-256s and E2 record validity.
         for csv_r, man_r in zip(csv_rows, manifest):
-            _, expected_sha = evaluate.read_fixture(man_r["program"])
+            expected_sha = evaluate.file_sha256(man_r["gadt_path"])
             self.assertEqual(csv_r["fixture_sha256"], expected_sha)
 
         e2_path = out_dir / "e2_one_implication.jsonl"

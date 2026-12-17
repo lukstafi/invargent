@@ -1,0 +1,20 @@
+datatype Ty : type
+datatype List : type
+datacons Zero : Int
+datacons Nil : ∀a. List a
+datacons TInt : Ty Int
+datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
+datacons TList : ∀a. Ty a ⟶ Ty (List a)
+external let eq_int : Int → Int → Bool = "(=)"
+external let b_and : Bool → Bool → Bool = "(&&)"
+external let b_not : Bool → Bool = "not"
+external forall2 : ∀a, b. (a → b → Bool) → List a → List b → Bool
+
+let rec equal1 = function
+  | TInt, TInt -> fun x y -> eq_int x y
+  | TPair (t1, t2), TPair (u1, u2) ->  
+    (fun (x1, x2) (y1, y2) ->
+        b_and (equal1 (t1, u1) x1 y1)
+              (equal1 (t2, u2) x2 y2))
+  | TList t, TList u -> forall2 (equal1 (t, u))
+  | _ -> fun _ _ -> False
