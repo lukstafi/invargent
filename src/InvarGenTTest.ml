@@ -8534,6 +8534,8 @@ let tests =
         let source = "external let scale : ∀i. Integer i → Integer ("^c^" i + "^c^" i) = \"fun _ -> 0\"\n" in
         assert_rejects "two maximal coefficients at one do not give minus two" Num_abduction
           (source ^ "let wrong : Integer (-2) = scale 1");
+        assert_rejects "the call cannot generalize its residual index" (Source "not a value")
+          (source ^ "let plain = scale 1");
         ignore (infer_source (source ^ "let at_origin : Integer 0 = scale 0")));
       "#789: exact constructor indices" >::: (
         let cases (sort, v) m =
@@ -8563,12 +8565,13 @@ let tests =
             "wrong singleton" >:: (fun () ->
               assert_rejects "two large coefficients cannot wrap" Num_abduction
                 (source ^ "let wrong : Output (-2) = Scaled One"));
-            "one less" >:: (fun () ->
+            "one unit off" >:: (fun () ->
               assert_rejects "the sum is exact to one unit" Num_abduction
-                (source ^ Printf.sprintf "let wrong : Output (%d + %d) = Scaled One" m (m - 1)));
+                (source ^ Printf.sprintf "let wrong : Output (%d + %d) = Scaled One"
+                   m (if m = min_int then m + 1 else m - 1)));
             "zero" >:: (fun () -> ignore (check "let at_origin : Output 0 = Scaled Origin"));
           ] in
-        List.concat_map (fun sort -> List.map (cases sort) [max_int; max_int / 2 + 1])
+        List.concat_map (fun sort -> List.map (cases sort) [max_int; max_int / 2 + 1; min_int])
           ["num", "x"; "int", "i"]);
       "signed literals and denominators are checked at the source" >:: (fun () ->
         let literal n = "external let sample : Integer ("^n^") = \"0\"" in
