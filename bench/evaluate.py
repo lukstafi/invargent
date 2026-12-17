@@ -136,7 +136,8 @@ normalized `flags` and `tags` in bench/programs.tsv and `fixture_sha256` in
 examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
 `load average` to match (ablation runs with `-no_check`). Legacy
 ablation.csv files without these provenance fields are refused.
-Each recheck appends a `# recheck` line marked `[preserves first_outcome]`.
+The `first_outcome` column and leading `# recheck ...:` lines must occur
+together. Each recheck appends a line marked `[preserves first_outcome]`.
 For each rerun, `first_outcome` keeps the earliest recorded verdict (or `not run` for
 a cell added after the default recovered) and `outcome` holds the latest one.
 Intermediate verdicts are not recorded.
@@ -2034,6 +2035,11 @@ def verify_ablation_inputs(path, by_name):
     missing_cols = [c for c in ABLATION_REQUIRED_COLS if c not in fieldnames]
     if missing_cols:
         errors.append("missing CSV columns: %s" % ", ".join(missing_cols))
+    # Match gen_numbers.load_ablation. Recreating a lost column or header
+    # would make an incomplete history look intact on the next pass.
+    has_recheck = any(re.match(r"^recheck\b[^:]*:", h.strip()) for h in csv_header)
+    if has_recheck != ("first_outcome" in fieldnames):
+        errors.append("'# recheck' header and 'first_outcome' column must occur together")
     if not records:
         errors.append("no rows recorded")
     meta = {}
@@ -2526,7 +2532,7 @@ def render_ablation(out_dir, header):
             first = r.get("first_outcome") or ""
             cells[(r["program"], r["strategy"])] = r["outcome"] + (
                 "" if not first else ", rechecked" if first == r["outcome"]
-                else ", run when the default finished" if first == "not run"
+                else ", not run in the initial ablation" if first == "not run"
                 else ", rechecked: first %s" % first)
     # A program whose default run times out has no verdict to compare with,
     # so it is outside the ablation.

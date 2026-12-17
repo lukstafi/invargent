@@ -1847,11 +1847,17 @@ class EvaluateSmokeTest(unittest.TestCase):
     def test_two_rechecks_keep_initial_instability_in_paper(self):
         # The initial run and its automatic retry disagree. Both serial
         # rechecks then time out on the same cell.
-        verdicts = iter(["timeout", "rejects", "timeout", "timeout"])
+        # The other program first gets an "all" cell when its default recovers.
+        verdicts = {
+            ("broader_guard", "all"): iter(["timeout", "rejects", "timeout", "timeout"]),
+            ("liquid_bcopy", "none"): iter(["timeout", "accepts", "accepts"]),
+            ("liquid_bcopy", "all"): iter(["timeout", "rejects"]),
+        }
 
         def infer(row, args, disable, source_bytes):
+            key = (row[0], disable[0] if disable else "none")
             return {
-                "verdict": next(verdicts) if disable == ["all"] else "accepts",
+                "verdict": next(verdicts[key]) if key in verdicts else "accepts",
                 "time": 1.0, "signature": None, "reached": [],
                 "detail": "", "budget_hints": [],
             }
@@ -1860,16 +1866,22 @@ class EvaluateSmokeTest(unittest.TestCase):
             evaluate, "infer_alone", side_effect=infer
         ), contextlib.redirect_stderr(io.StringIO()):
             args = types.SimpleNamespace(out=out, jobs=1, infer_timeout=180, ablation_full=False)
-            row = next(r for r in evaluate.load_programs() if r[0] == "broader_guard")
-            evaluate.ablation([row], args, evaluate.toolchain())
+            programs = [r for r in evaluate.load_programs() if r[0] in SMOKE_PROGRAMS]
+            evaluate.ablation(programs, args, evaluate.toolchain())
             path = Path(out, "ablation.csv")
-            for _ in range(2):
+            for recovered in ("timeout", "rejects"):
                 evaluate.recheck_timeouts(args)
                 _, _, rows = evaluate.read_csv_with_header(path)
-                cell = next(r for r in rows if r["strategy"] == "all")
+                cells = {r["program"]: r for r in rows if r["strategy"] == "all"}
+                cell = cells["broader_guard"]
                 self.assertEqual(cell["first_outcome"], "unstable (timeout, then rejects)")
                 self.assertEqual(cell["outcome"], "timeout")
-            self.assertEqual(list(verdicts), [])
+                self.assertEqual(cells["liquid_bcopy"]["first_outcome"], "not run")
+                self.assertEqual(cells["liquid_bcopy"]["outcome"], recovered)
+            self.assertEqual(list(verdicts["broader_guard", "all"]), [])
+            self.assertIn(
+                "rejects, not run in the initial ablation", read_text(Path(out, "ablation.md"))
+            )
 
             proc, paper = run_gen_numbers_on_results(out, ablation_bytes=path.read_bytes())
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -1877,6 +1889,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(macros["AblationRecheckPasses"], "2")
             self.assertEqual(macros["AblationInitialUnstableCells"], "1")
             self.assertEqual(macros["AblationUnstableCells"], "0")
+            self.assertEqual(macros["AblationInitialTimeoutCells"], "0")
             self.assertIn("1 (0 after serial rechecking)", macros["AblationUnstableSummary"])
 
     def test_ablation_recheck_positive_and_negative_controls(self):
@@ -1891,8 +1904,8 @@ class EvaluateSmokeTest(unittest.TestCase):
             csv_path = os.path.join(out, "ablation.csv")
             md_path = os.path.join(out, "ablation.md")
 
-            def rewrite_csv(target_dir, mutate_header=None, mutate_rows=None):
-                hdr, fnames, recs = evaluate.read_csv_with_header(csv_path)
+            def rewrite_csv(target_dir, mutate_header=None, mutate_rows=None, source=csv_path):
+                hdr, fnames, recs = evaluate.read_csv_with_header(source)
                 hdr = list(hdr)
                 recs = [dict(r) for r in recs]
                 if mutate_header:
@@ -2014,11 +2027,12 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertEqual(r["baseline_time"], none_ex["time"], r["strategy"])
 
             # Negative controls: each must fail closed BEFORE any write.
-            def assert_refused(label, expected_msg, mutate_header=None, mutate_rows=None):
+            def assert_refused(label, expected_msg, mutate_header=None, mutate_rows=None,
+                               source=csv_path):
                 neg_dir = os.path.join(out, "neg_" + label)
                 os.makedirs(neg_dir)
                 neg_csv, neg_md = rewrite_csv(
-                    neg_dir, mutate_header=mutate_header, mutate_rows=mutate_rows
+                    neg_dir, mutate_header=mutate_header, mutate_rows=mutate_rows, source=source
                 )
                 csv_before = read_text(neg_csv)
                 md_before = read_text(neg_md)
@@ -2027,6 +2041,11 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertIn(expected_msg, res.stderr, label)
                 self.assertEqual(read_text(neg_csv), csv_before, f"{label} modified csv")
                 self.assertEqual(read_text(neg_md), md_before, f"{label} modified md")
+
+            mismatch = "'# recheck' header and 'first_outcome' column must occur together"
+            assert_refused("lost_column", mismatch, mutate_header=lambda _: pos_hdr)
+            assert_refused("lost_header", mismatch, source=pos_csv,
+                           mutate_header=lambda h: [l for l in h if not l.startswith("recheck ")])
 
             def change_flag(recs):
                 recs = mark_timeout(recs)
