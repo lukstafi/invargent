@@ -947,6 +947,8 @@ type admission = Admitted | Unavailable | Refuted
 let unavailable_key_msg =
   "No admitted call key avoids every guarded band"
 
+let successor_bound_msg = "The recursive step violates the written result bound "
+
 (* The bands an opening avoids, and the fresh instance it opens: a package
    type, its variables, and the premises tying it to the call's arguments. *)
 type replay = Outside_bands of cns_name * numeric_band list * (typ * VarSet.t * formula)
@@ -2484,6 +2486,8 @@ let check_type_declarations (prog : program) =
   List.iter (function
       | _, TypConstr (_, name, _, lc) -> declare_type ~prim:false declared_types name lc ()
       | _, PrimTyp (_, name, _, _, lc) -> declare_type ~prim:true declared_types name lc ()
+      | _, ValConstr (_, name, _, _, _, parent, _, lc) ->
+        check_constructor_result name parent lc
       | _ -> ()) prog
 
 let infer_prog_mockup (prog : program) =
@@ -3012,7 +3016,7 @@ let safe_projection_accessors ~constructors committed =
 
 let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     ?(pure_accessors = lazy Strings.empty)
-    ~top_elim ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observations =
+    ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   (* Display substitutions run in three stages:
      1. provisional naming ([nice_sb]);
      2. published eliminations ([top_elim]), keeping products factored when a
@@ -3093,6 +3097,10 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     | Rigid _ | Local_precond _ -> [] in
   let nice_names = VarMap.fold (fun v _ acc -> VarSet.add v acc) nice_sb VarSet.empty in
   let _, sch_phi, sch_ty = scheme in
+  let scheme_names = VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty) in
+  (* A rigid answer keeps its written names, so [nice_sb] has no keys
+     for them. They stay in scope even when no pattern binds the input. *)
+  let body_names = if rigid_top then VarSet.union nice_names scheme_names else nice_names in
   let numeric phi = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
   let others phi = List.filter (function Terms.A (Num_atom _) | Eqty _ -> false | _ -> true) phi in
   let sep_formula sep =
@@ -3265,9 +3273,11 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
       | TVar v -> VarSet.mem v rigid
       | _ -> false in
     let base_visible =
+      let names = if h.hole_in_body then body_names else nice_names in
+      let vs = VarSet.union names (VarSet.union rigid (fvs_typ goal)) in
       match raw_scrut with
-      | None -> VarSet.union nice_names (fvs_typ goal)
-      | Some s -> VarSet.union (fvs_typ s) (VarSet.union nice_names (fvs_typ goal)) in
+      | None -> vs
+      | Some s -> VarSet.union vs (fvs_typ s) in
     let visible = List.fold_left (fun vs b ->
         VarSet.union vs (scheme_fvs b.Holes.scheme))
         base_visible locals in
@@ -3323,8 +3333,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         [VNam (Num_sort, b.Holes.name); VNam (Type_sort, b.Holes.name)]) locals in
     let rename, _ = nice_ans
         ~fvs:(add_vars (unnamed @ program_names)
-                (VarSet.union named
-                   (VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty))))
+                (VarSet.union named scheme_names))
         (unnamed, []) in
     let rn_typ t = norm_num_typ (hvsubst_typ rename t) in
     let rn phi = List.map norm_num_atom (hvsubst_formula rename phi) in
@@ -3344,8 +3353,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         VarSet.union acc (scheme_fvs b.Holes.scheme))
         (add_vars program_names
            (VarSet.union (fvs_typ goal)
-              (VarSet.union (fvs_formula (given @ requires))
-                 (VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty))))) locals) in
+              (VarSet.union (fvs_formula (given @ requires)) scheme_names))) locals) in
     let locals = List.map (fun b ->
         match b.Holes.scheme with
         | [], _, _ -> b
@@ -4777,16 +4785,14 @@ let iter_unconditional_arms written body visit =
     | _ -> () in
   walk [] [] [] arg_tys body
 
-(* Conditional keys are proposed for a direct paired opening in an
+(* Both the conditional key and its induction check need a direct opening in an
    unconditional arm, with unchanged numeric arguments. The package has one
    numeric parameter and a numeric payload. The continuation matches that
    payload with leading guarded assertions and one live affine return. *)
-let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
-  if paired=[] then [] else
-  preserving_fresh_ids @@ fun () ->
+let iter_package_steps ~gamma ~name ~scheme ~body ~opening visit =
   let open NumDefs in
   let num_index = function
-    | TCons (n,[t]) when n=integertype -> NumLogic.num_of t
+    | TCons (n,[t]) when n=integertype && typ_is_numeric t -> NumLogic.num_of t
     | _ -> raise Not_found in
   let bare = function
     | Lin (1,1,v) when is_numeric_sort (var_sort v) -> v
@@ -4795,16 +4801,15 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
     varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) pairs) in
   let substitute loc pairs = NumLogic.subst_num_formula (substitution loc pairs) in
   let vs,admission,arrow = scheme in
-  let scope = vars_of_list vs and found = ref [] in
-  iter_unconditional_arms arrow body (fun params bound _ -> function
+  let scope = vars_of_list vs in
+  iter_unconditional_arms arrow body (fun params bound constructors -> function
       | Letin (_, (PVar (prior,_) as p), rhs, continuation, loc)
-        when List.mem_assq p paired && not (List.mem name bound) ->
+        when not (List.mem name bound) ->
         (try
-           let i = List.assq p paired in
-           if List.assq p opened <> Some i then raise Not_found;
+           let i = opening p in
            let tag = Extype i in
            let key = match return_type arrow with
-             | TCons (t,[k]) when t=tag -> bare (NumLogic.num_of k)
+             | TCons (t,[k]) when t=tag && typ_is_numeric k -> bare (NumLogic.num_of k)
              | _ -> raise Not_found in
            let _,phi,fields,_,formals = freshen_cns_scheme (Hashtbl.find sigma tag) in
            let result,formal = match fields,formals with
@@ -4862,19 +4867,34 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
                let sb = substitution loc (List.combine formals (List.map operand args)) in
                NumLogic.subst_num_formula sb pre, NumDefs.subst_term (fun _ _ t -> t) sb output
              | _ -> raise Not_found in
-           let required = required @ substitute loc [result,output] post in
+           let successor = substitute loc [result,output] post in
            let admission = numeric_admission admission in
            let indices = VarSet.add key (vars_of_map fvs_typ (arg_types arrow)) in
            if not (VarSet.subset (fvs_formula admission) (VarSet.inter scope indices)) then
              raise Not_found;
-           match NumQuery.conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc with
-           | None -> ()
-           | Some witness ->
-             let refs = VarSet.elements scope |> List.map (fun v -> v,WScope v) in
-             found := (p,(witness,refs)) :: !found
+           visit p ~constructors ~rhs ~live ~scope ~key ~result ~admission ~post
+             ~bands ~required ~successor loc
          with Not_found | Contradiction _ -> ()
             | Failure msg when msg = "int_of_big_int" -> ())
-      | _ -> ());
+      | _ -> ())
+
+let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
+  if paired=[] then [] else
+  preserving_fresh_ids @@ fun () ->
+  let found = ref [] in
+  let opening p =
+    let i = List.assq p paired in
+    if List.assq p opened <> Some i then raise Not_found;
+    i in
+  iter_package_steps ~gamma ~name ~scheme ~body ~opening
+    (fun p ~constructors:_ ~rhs:_ ~live:_ ~scope ~key ~result ~admission ~post
+        ~bands ~required ~successor loc ->
+       let required = required @ successor in
+       match NumQuery.conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc with
+       | None -> ()
+       | Some witness ->
+         let refs = VarSet.elements scope |> List.map (fun v -> v,WScope v) in
+         found := (p,(witness,refs)) :: !found);
   !found
 
 (* Tests can pick a fixed key for a concrete call when the opened value
@@ -5120,6 +5140,76 @@ let concrete_test_calls name written tests =
     | Var _ | Num _ | String _ | AssertFalse _ | Hole _ | Lam _ | ExLam _ | Letrec _ -> acc in
   List.fold_left collect [] tests
 
+(* Both proofs need a constructor tree with closed, index-free types. *)
+let closed_constructor = function
+  | [],[],fields,parent,[] -> Some (fields,parent)
+  | _ -> None
+
+let closed_fields c = Option.bind (Hashtbl.find_opt sigma c) closed_constructor
+
+let rec constructor_value ty expr = match ty,expr with
+  | TCons (tag,fields), Cons (c,args,_) when tag = tuple && c = tuple ->
+    List.length fields = List.length args && List.for_all2 constructor_value fields args
+  | TCons (tag,[]), Cons (c,args,_) ->
+    (match closed_fields c with
+     | Some (fields,parent) when parent = tag && List.length fields = List.length args ->
+       List.for_all2 constructor_value fields args
+     | _ -> false)
+  | _ -> false
+
+let matches_arm args (position,ty,tag) =
+  match List.nth_opt args position with
+  | Some (Cons (c,_,_) as arg) when c = tag -> constructor_value ty arg
+  | _ -> false
+
+(* A concrete call witnesses the input and the constructor arm, never the
+   recursive payload. The live arm must pack its own result even if
+   [branch_packages] moves the introduction inside the match. *)
+let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~tests =
+  preserving_fresh_ids @@ fun () ->
+  let open NumDefs in
+  let exception Refuted_step of string * loc in
+  let calls = lazy (concrete_test_calls name arrow tests) in
+  let inputs = arg_types arrow in
+  let opening _ = match return_type arrow with
+    | TCons (Extype i,[_]) -> i
+    | _ -> raise Not_found in
+  (* A test can pass an unindexed argument by name. Only a constructor
+     tree witnesses its type here, so keep looking at the other calls. *)
+  let fixed_inputs loc args =
+    try
+      let fixed = List.fold_right2 (fun ty arg acc ->
+          match ty,arg with
+          | TCons (n,[t]), Num (c,_) when n=integertype && typ_is_numeric t ->
+            Eq (NumLogic.num_of t,Cst (c,1),loc) :: acc
+          | _ when constructor_value ty arg -> acc
+          | _ -> raise Not_found) inputs args [] in
+      if fixed = [] then None else Some fixed
+    with Not_found -> None in
+  try
+    iter_package_steps ~gamma ~name ~scheme ~body ~opening
+      (fun _ ~constructors ~rhs ~live ~scope ~key ~result ~admission ~post
+          ~bands ~required ~successor loc ->
+         let variable = function Var _ -> true | _ -> false in
+         if not (VarSet.mem key scope && VarSet.subset (vars_of_map fvs_typ inputs) scope &&
+                 List.for_all variable (snd (unwind_app rhs)) &&
+                 List.for_all variable (snd (unwind_app live))) then raise Not_found;
+         let check fixed =
+           match NumQuery.refuted_package_bound ~max_rows:!GuardBudget.search_max_rows
+                   ~result ~admission:(fixed @ admission) ~post ~bands ~required ~successor loc with
+           | None -> ()
+           | Some (payload,bound) ->
+             let msg = Format.asprintf "%s%a for recursive result %a at %a"
+                 successor_bound_msg NumDefs.pr_atom bound NumDefs.pr_term payload
+                 NumDefs.pr_formula fixed in
+             raise (Refuted_step (msg,expr_loc live)) in
+         List.iter (fun (_,args) ->
+             if List.for_all (matches_arm args) constructors then
+               Option.iter check (fixed_inputs loc args)) (Lazy.force calls));
+    None
+  with Refuted_step (msg,loc) -> Some (Contradiction (Num_sort,msg,None,loc))
+     | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None
+
 (* A fresh typing must match every numeric position of the arrow. Each scheme
    may choose its own quantified witnesses for that tuple. *)
 let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound signature written inferred loc =
@@ -5186,24 +5276,6 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
     let admitted_input pre =
       try Option.is_some (NumQuery.constant_witness ~max_rows ~integer:true zero pre loc)
       with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false in
-    (* Both proofs need a constructor tree with closed, index-free types. *)
-    let closed_constructor = function
-      | [],[],fields,parent,[] -> Some (fields,parent)
-      | _ -> None in
-    let closed_fields c = Option.bind (Hashtbl.find_opt sigma c) closed_constructor in
-    let rec constructor_value ty expr = match ty,expr with
-      | TCons (tag,fields), Cons (c,args,_) when tag = tuple && c = tuple ->
-        List.length fields = List.length args && List.for_all2 constructor_value fields args
-      | TCons (tag,[]), Cons (c,args,_) ->
-        (match closed_fields c with
-         | Some (fields,parent) when parent = tag && List.length fields = List.length args ->
-           List.for_all2 constructor_value fields args
-         | _ -> false)
-      | _ -> false in
-    let matches_arm args (position,ty,tag) =
-      match List.nth_opt args position with
-      | Some (Cons (c,_,_) as arg) when c = tag -> constructor_value ty arg
-      | _ -> false in
     let rec inhabited known = function
       | TCons (tag,fields) when tag = tuple -> List.for_all (inhabited known) fields
       | TCons (tag,[]) -> CNames.mem tag known
@@ -7202,9 +7274,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   OrderDefs.with_order (order_of_struct_items (List.map snd prog)) @@ fun () ->
   LatticeDefs.with_lattice LatticeDefs.empty_poset @@ fun () ->
   let has_index_sorts = program_has_index_sorts prog in
+  reset_user_constructors ();
+  check_type_declarations prog;
   let run_with accept on_commit =
-    reset_user_constructors ();
-    check_type_declarations prog;
     let declared = Hashtbl.create 32 in
     let family_counts = family_constructor_counts prog in
     let shadowed_scalars = shadowed_builtin_scalars prog in
@@ -7576,6 +7648,27 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 ignore (base_p.ctx.enabled Strategy.guard_erasure);
                 true)
               else false)) in
+        let successor_layer =
+          if not (is_rigid_top && pat_loc = None && tests <> [] && check_guards &&
+                  new_ex_types = [] && signature_target defsig <> None &&
+                  struct_item_holes it = []) then []
+          else
+            let open Proposer in
+            [make_layer [{
+                switch = Some Strategy.exclude_bands;
+                ask = Instead (fun p ->
+                    if not (p.ctx.peek_enabled Strategy.guard_erasure &&
+                            p.ctx.peek_enabled Strategy.exclude_bands) then None
+                    else match refute_package_step ~gamma:p.ctx.gamma ~name:x
+                                 ~scheme:(bvs,sig_cn,t) ~body:e ~tests with
+                      | None -> None
+                      | Some exn ->
+                        Some (fun () ->
+                            ignore (p.ctx.enabled Strategy.guard_erasure);
+                            if Lazy.force refutation then
+                              Refuse (Contradiction (Num_sort,unavailable_key_msg,None,expr_loc e))
+                            else Refuse exn))
+              }]] in
         let admitted policy ans = match policy with
           | No_call_policy -> Admitted
           | Exclude_bands bands ->
@@ -7720,7 +7813,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     constructors_of ~committed ~all_decls:declarations in
                   let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
                   hole_reports ?guard_solver ~solved_packages ~pure_accessors ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
-                    ~constructors q sb sb_chi nice_sb !recorded) in
+                    ~rigid_top:is_rigid_top ~constructors q sb sb_chi nice_sb !recorded) in
             Solved_letrec {
               packages;
               scheme;
@@ -7890,7 +7983,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | _ -> [] in
         let layers =
           base_layers @ layer6 @ layer7 @ [guard_limit_boundary] @
-          alias_layer @ extra_layers in
+          alias_layer @ successor_layer @ extra_layers in
         Fun.protect
           ~finally:(fun () ->
               Option.iter (fun b ->
@@ -8092,7 +8185,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       constructors_of ~committed ~all_decls:declarations in
                     let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
                     hole_reports ?guard_solver ~solved_packages ~pure_accessors ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
-                      ~written:(defsig <> None) ~constructors
+                      ~written:(defsig <> None) ~rigid_top:is_rigid_top ~constructors
                       q sb_raw sb_chi nice_sb !recorded) in
               let solved =
                 if rigid_without_chi || (defsig_sch = None && not has_local_w) then
@@ -8126,6 +8219,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                           | "Unsatisfiable integer precondition"), _, _) -> true
       | NoAnswer (_, "Could not witness satisfiability of numeric precondition", _, _) -> true
       | Contradiction (_, msg, _, _) when msg = unavailable_key_msg -> true
+      | Contradiction (Num_sort, msg, _, _) when String.starts_with ~prefix:successor_bound_msg msg -> true
       | NoAnswer (_, msg, _, _) when msg = NumDefs.guard_search_limit_msg -> true
       | _ -> false in
     let prog_has_holes =

@@ -9,7 +9,10 @@ Read numeric (default N) markers in the CLI section's description list.
 Each marker needs a literal \tmverbatim option label and a matching numeric
 default on that option's -help line. Prose outside the list, qualitative
 defaults, other TeX forms and other code samples are outside the check.
-The binary search sample is selected by its bsearch definition.
+For binary search, require one code block containing the bsearch definition
+and one starting with "val bsearch :". Compare the full displayed signature
+with -inform for both the displayed program and its annotated variant,
+allowing whitespace changes but no omissions. The prose is outside the check.
 """
 
 from decimal import Decimal
@@ -200,20 +203,21 @@ def check_bsearch(blocks, invargent, examples, cwd):
     )
     require_run(["ocaml", "compare.ml"], cwd, 0, lambda _: True, "comparator assertions")
 
-    (cwd / "bsearch.gadt").write_text(program, encoding="utf-8")
-    diagnostic = "Answers do not converge"
-    require_run(
-        [invargent, "-inform", "bsearch.gadt"], cwd, 2,
-        lambda output: diagnostic in output, diagnostic,
-    )
-    annotated = "liquid_bsearch2_harder4_annotated_inplace.gadt"
+    signatures = [block for _, block in blocks if block.startswith("val bsearch :")]
+    if len(signatures) != 1 or "[...]" in signatures[0]:
+        raise SystemExit("Expected one complete displayed binary search signature.")
+    displayed = Path("bsearch.gadt")
+    annotated = Path("liquid_bsearch2_harder4_annotated_inplace.gadt")
+    (cwd / displayed).write_text(program, encoding="utf-8")
     shutil.copyfile(examples / annotated, cwd / annotated)
-    result_type = "∃k[0 ≤ k + 1 ∧ k + 1 ≤ n].Integer k"
-    require_run(
-        [invargent, "-inform", annotated], cwd, 0,
-        lambda output: result_type in output, result_type,
-    )
-    print("Matched both binary search outcomes and checked the comparator.", flush=True)
+    for source in (displayed, annotated):
+        interface = source.with_suffix(".gadti")
+        expected = f"[...]\n{signatures[0]}\nInvarGenT: Generated file {interface}\n[...]"
+        require_run(
+            [invargent, "-inform", source], cwd, 0,
+            lambda output: check_excerpt(expected, output), expected,
+        )
+    print("Matched both binary search signatures and checked the comparator.", flush=True)
 
 
 def main():

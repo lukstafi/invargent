@@ -1468,6 +1468,15 @@ let run_hole_cli ?(args = []) source =
         TestFixtures.substitute_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
       status, clean out, clean err, produced)
 
+let assert_decl_cli source expected_loc expected_msg =
+  List.iter (fun args ->
+      let status, out, _, files = run_hole_cli ~args source in
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_equal ~printer:(String.concat ", ") [] files;
+      assert_bool out (contains out expected_loc);
+      assert_bool out (contains out expected_msg))
+    [["-no_ml"]; []; ["-no_check"]]
+
 let incomplete_note n =
   Printf.sprintf "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
                   checked and no file was written.\n" n (if n = 1 then "" else "s")
@@ -1825,17 +1834,16 @@ let snapshot_split_report label src =
     outer, split
   | _ -> assert_failure (label ^ ": expected 1 report")
 
-let assert_split_parity ?(check_given = true) ?drop_binder ~label ~actual_src ~ref_src () =
+let assert_split_parity ?drop_binder ~label ~actual_src ~ref_src () =
   let a_outer, (a_scrut, a_reason, a_arms) = snapshot_split_report (label ^ " actual") actual_src in
   let r_outer, (r_scrut, r_reason, r_arms) = snapshot_split_report (label ^ " ref") ref_src in
-  let assert_body ~cmp_given ctx
+  let assert_body ctx
       (a_st, a_any, a_goal, a_given, a_req, a_locals)
       (r_st, r_any, r_goal, r_given, r_req, r_locals) =
     assert_equal ~msg:(ctx ^ " status") a_st r_st;
     assert_equal ~msg:(ctx ^ " any_type") ~printer:string_of_bool a_any r_any;
     assert_equal ~msg:(ctx ^ " goal") ~printer:(Option.value ~default:"None") a_goal r_goal;
-    if cmp_given then
-      assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") a_given r_given;
+    assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") a_given r_given;
     assert_equal ~msg:(ctx ^ " requires") ~printer:(String.concat " ∧ ") a_req r_req;
     let r_locals = match drop_binder with
       | None -> r_locals
@@ -1848,7 +1856,7 @@ let assert_split_parity ?(check_given = true) ?drop_binder ~label ~actual_src ~r
     assert_equal ~msg:(ctx ^ " locals")
       ~printer:(fun xs -> String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) xs))
       a_locals r_locals in
-  assert_body ~cmp_given:true (label ^ " outer") a_outer r_outer;
+  assert_body (label ^ " outer") a_outer r_outer;
   assert_equal ~msg:(label ^ " scrutinee") ~printer:Fun.id a_scrut r_scrut;
   assert_equal ~msg:(label ^ " reason") a_reason r_reason;
   assert_equal ~msg:(label ^ " arm count") ~printer:string_of_int
@@ -1858,7 +1866,7 @@ let assert_split_parity ?(check_given = true) ?drop_binder ~label ~actual_src ~r
       match aa, ra with
       | None, None -> ()
       | Some ar, Some rr ->
-        assert_body ~cmp_given:check_given (label ^ " arm " ^ ap_s) ar rr
+        assert_body (label ^ " arm " ^ ap_s) ar rr
       | _ -> assert_failure (label ^ " arm " ^ ap_s ^ ": mismatch on Impossible vs Open"))
     a_arms r_arms
 
@@ -1980,6 +1988,13 @@ let check_rec_branch label body =
   assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
   assert_hole_unavail label "unresolved branch" (List.hd rs)
 
+let assert_hole_given src expected =
+  match fst (run_hole_obs_test src) with
+  | [r] ->
+    assert_hole_goal_req src None [] r;
+    assert_equal ~msg:src ~printer:(String.concat " ∧ ") expected (Holes.atoms_str r.Holes.given)
+  | _ -> assert_failure ("expected one hole in " ^ src)
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       let expected = {hole|File "<src>", line 2, characters 13-14:
@@ -2044,6 +2059,12 @@ let pick : ∀m, n[m = n + 1 ∧ _]. Integer m → Integer n → Bool = fun x y 
             String.concat "; " (List.map (fun (v, bs) ->
                 v ^ ": " ^ String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) bs)) cs))
         ["n", ["x", "Integer (n + 1)"; "y", "Integer n"]] carriers);
+  "#775: a hole keeps an index used only in the rigid precondition" >:: (fun () ->
+      assert_hole_given "let f : ∀n[1 ≤ n]. Bool = ?\n" ["1 ≤ n"]);
+  "#775: a pattern refines an index used only in the rigid input type" >:: (fun () ->
+      assert_hole_given (avl_before "let height" ^
+          "let f : ∀n. Avl (Bool, n) → Bool = function | Empty -> ? | Node (_, _, _, _) -> True\n")
+        ["0 = n"]);
   "#432: a hole nothing constrains has any type" >:: (fun () ->
       assert_hole_report {hole|let bad = fun a b -> ?
 |hole} {hole|File "<src>", line 1, characters 21-22:
@@ -2341,6 +2362,10 @@ Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
   x : Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#775: a local rigid precondition stays visible when the argument is ignored" >:: (fun () ->
+      assert_hole_given
+        "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> ? in g 1\n"
+        ["1 ≤ n"]);
   "#432: a later failure keeps the reports already made" >:: (fun () ->
       let status, out, err, produced = run_hole_cli {hole|let f = ?
 let g = missing
@@ -4345,7 +4370,7 @@ Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole}));
   "#432 split: unsplittable types, primitive with constructor, later constructor, and empty datatype" >:: (fun () ->
-      let source = {hole|datacons NZero : Integer 0
+      let source = {hole|
 let f_int : Integer 0 → Bool = fun x -> match x with ?
 external type Ext = "int"
 datacons MkExt : Ext
@@ -4729,35 +4754,18 @@ datacons K : T
 datacons K : Bool ⟶ T
 let f : T → Bool = fun x -> match x with ?
 |hole};
-      (* Custom constructors on Bool or Tuple, and singleton Tuple Bool. *)
-      let custom_and_single = {hole|datacons Maybe : Bool
-let f : Bool → Bool = fun b -> match b with ?
-datacons Other : ()
-let g : () → Bool = fun u -> match u with ?
-let h : Tuple Bool → Bool = fun t -> match t with ?
-|hole} in
-      assert_hole_report custom_and_single {hole|File "<src>", line 2, characters 46-47:
-Hole in f : Bool → Bool
-  goal: Bool
-  b : Bool
-  split on Bool: built-in type Bool has custom constructors
-File "<src>", line 4, characters 44-45:
-Hole in g : () → Bool
-  goal: Bool
-  u : ()
-  split on (): built-in type Tuple has custom constructors
-  in scope:
-    f : Bool → Bool
-File "<src>", line 5, characters 52-53:
-Hole in h : (Bool) → Bool
-  goal: Bool
-  t : (Bool)
-  split on (Bool): built-in type Tuple has custom constructors
-  in scope:
-    g : () → Bool
-    f : Bool → Bool
-InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole};
+      (* The declaration checks keep custom built-in constructors out
+         of source programs. Exercise the split guard on its own input. *)
+      let open Terms in
+      let refuse_split name parent args reason =
+        let decls = [IValConstr (None, CNam name, [], [], [], parent, args,
+                                 Written, Defs.dummy_loc)] in
+        assert_equal (Infer.Unsplittable reason)
+          (Infer.constructors_of ~committed:decls ~all_decls:decls parent) in
+      refuse_split "Maybe" booltype [] "built-in type Bool has custom constructors";
+      refuse_split "Other" tuple [] "built-in type Tuple has custom constructors";
+      refuse_split "NZero" integertype [Alien (Num_term (NumDefs.Cst (0, 1)))]
+        "primitive type Integer cannot be split";
       assert_hole_report "let h : Tuple Bool → Bool = fun t -> match t with ?\n" {hole|File "<src>", line 1, characters 52-53:
 Hole in h : (Bool) → Bool
   goal: Bool
@@ -5475,23 +5483,21 @@ let r_nested_hold : Bool = (let Hold f = Hold lt in f) X Y
       Infer.reset_state ();
       let prog = List.map (fun item -> [], item) TestFixtures.duplicate_program in
       TestFixtures.assert_duplicate_program (fun () -> Infer.infer_prog_mockup prog));
+  "#763: CLI refuses a constructor on Bool before export" >:: (fun () ->
+      assert_decl_cli "datacons Light : Bool\nlet x : Bool = Light\n"
+        "File \"<src>\", line 1, characters 17-21:"
+        "Cannot declare constructor Light: Bool is a built-in type");
+  "#763: CLI refuses a constructor on indexed Array before export" >:: (fun () ->
+      assert_decl_cli "datatype Array : type * int\ntype Array += Empty : Array (Bool, 0)\n"
+        "File \"<src>\", line 2, characters 22-37:"
+        "Cannot declare constructor Empty: Array is a built-in type");
   "#660: CLI refuses repeated datatype and built-in Bool before writing files" >:: (fun () ->
-      let check_cli ?args source expected_loc expected_msg =
-        let status, out, _, files = run_hole_cli ?args source in
-        assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_equal ~printer:(String.concat ", ") [] files;
-        assert_bool out (contains out expected_loc);
-        assert_bool out (contains out expected_msg) in
-      let dup_a = "datatype A\ndatacons K : A\ndatatype A\nlet x : A = K\n" in
-      let user_bool = "datatype Bool\ndatacons Light : Bool\nlet x : Bool = True\n" in
-      List.iter (fun args ->
-          check_cli ~args dup_a
-            "File \"<src>\", line 3, characters 9-10:"
-            "Cannot declare type A: A is already declared at line 1, characters 9-10";
-          check_cli ~args user_bool
-            "File \"<src>\", line 1, characters 9-13:"
-            "Cannot declare type Bool: Bool is a built-in type")
-        [[]; ["-no_ml"]]);
+      assert_decl_cli "datatype A\ndatacons K : A\ndatatype A\nlet x : A = K\n"
+        "File \"<src>\", line 3, characters 9-10:"
+        "Cannot declare type A: A is already declared at line 1, characters 9-10";
+      assert_decl_cli "datatype Bool\ndatacons Light : Bool\nlet x : Bool = True\n"
+        "File \"<src>\", line 1, characters 9-13:"
+        "Cannot declare type Bool: Bool is a built-in type");
   "#660: forward declarations, single Array and distinct neighbors compile and run" >:: (fun () ->
       let run source run_suffix =
         let _, annot = infer_source ~check:true source in
@@ -5528,25 +5534,26 @@ external let array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n) = "
 external let array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 let n : Integer 3 = array_length (array_make 3 True)
 |} "let () = assert (n = 3)");
-  "#660: unchecked inference and mockup refuse duplicate and built-in types" >:: (fun () ->
-      let run_infer items =
+  "#660 #763: inference and mockup refuse invalid declarations" >:: (fun () ->
+      let run_infer check items =
         Terms.reset_state ();
         Infer.reset_state ();
         let prog = List.map (fun item -> [], item) items in
-        ignore (InvarGenT.infer ~check:false ~check_excluded:(fun xs -> selected_solve xs) prog) in
+        ignore (InvarGenT.infer ~check ~check_excluded:(fun xs -> selected_solve xs) prog) in
       let run_mockup items =
         Terms.reset_state ();
         Infer.reset_state ();
         let prog = List.map (fun item -> [], item) items in
         ignore (Infer.infer_prog_mockup prog) in
       List.iter (fun run ->
+          TestFixtures.assert_builtin_result_refused run;
           TestFixtures.assert_duplicate_type_program (fun () ->
               run TestFixtures.duplicate_type_program);
           TestFixtures.assert_builtin_type_program "Bool" (fun () ->
               run TestFixtures.builtin_bool_program);
           TestFixtures.assert_builtin_type_program "Array" (fun () ->
               run TestFixtures.external_array_program))
-        [run_infer; run_mockup]);
+        [run_infer false; run_infer true; run_mockup]);
   "#540: programmatic Tuple constructor refused in unchecked inference and mockup" >:: (fun () ->
       let tuple_prog = [
         [], Terms.TypConstr (None, Terms.CNam "T", [], Defs.dummy_loc);
@@ -5726,8 +5733,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         (Source "The written type of height is a contract, and the inferred type needs more:\n  1 ≤ n")
         (fun () -> ignore (infer_source ~check:true wrong_empty)));
   "#678: parity between function ?/efunction ? and explicit match/ematch splits" >:: (fun () ->
-      let assert_split_parity ?check_given ~label ~binder ~fn_src ~match_src () =
-        assert_split_parity ?check_given ~drop_binder:binder ~label
+      let assert_split_parity ~label ~binder ~fn_src ~match_src () =
+        assert_split_parity ~drop_binder:binder ~label
           ~actual_src:fn_src ~ref_src:match_src () in
       let avl_hdr = avl_before "let height" in
       (* 1. Unrestricted AVL height: both arms open. *)
@@ -5738,16 +5745,16 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_split_parity ~label:"avl pos height function" ~binder:"t"
         ~fn_src:(avl_hdr ^ "let pos_height : ∀n, a[1 ≤ n]. Avl (a, n) → Integer n = function ?\n")
         ~match_src:(avl_hdr ^ "let pos_height : ∀n, a[1 ≤ n]. Avl (a, n) → Integer n = fun t -> match t with ?\n") ();
-      (* 2b. Positive-height AVL min_binding (input-only n): Empty refuted, Node simplifies n to k + 1; splice, reparse, fill, check. *)
+      (* 2b. The Node arm keeps the input height even though the goal is just a. *)
       let pos_fn_src = avl_hdr ^ "let min_binding : ∀n, a[1 ≤ n]. Avl (a, n) → a = function ?\n" in
       let pos_m_src = avl_hdr ^ "let min_binding : ∀n, a[1 ≤ n]. Avl (a, n) → a = fun t -> match t with ?\n" in
-      assert_split_parity ~check_given:false ~label:"avl pos min_binding function" ~binder:"t"
+      assert_split_parity ~label:"avl pos min_binding function" ~binder:"t"
         ~fn_src:pos_fn_src ~match_src:pos_m_src ();
       (match fst (run_hole_obs_test pos_fn_src) with
        | [{ Holes.split = Some { Holes.arms = [_, Holes.Impossible; _, Holes.Open node_r]; _ }; _ }] ->
-         assert_equal ~msg:"min_binding Node given simplifies input-only n"
+         assert_equal ~msg:"min_binding Node given keeps input-only n"
            ~printer:(String.concat " ∧ ")
-           ["1 ≤ k + 1"; "k=max (i, j)"; "i ≤ j + 2"; "j ≤ i + 2"; "0 ≤ j"; "0 ≤ i"]
+           ["k + 1 = n"; "1 ≤ n"; "k=max (i, j)"; "i ≤ j + 2"; "j ≤ i + 2"; "0 ≤ j"; "0 ≤ i"]
            (Holes.atoms_str node_r.Holes.given)
        | _ -> assert_failure "expected refuted Empty and open Node for min_binding");
       let _, _, pos_arms, _, pos_spliced = decode_and_splice_split_cli pos_fn_src in
@@ -8618,14 +8625,45 @@ let tests =
         let source = "external let scale : ∀i. Integer i → Integer ("^c^" i + "^c^" i) = \"fun _ -> 0\"\n" in
         assert_rejects "two maximal coefficients at one do not give minus two" Num_abduction
           (source ^ "let wrong : Integer (-2) = scale 1");
+        assert_rejects "the call cannot generalize its residual index" (Source "not a value")
+          (source ^ "let plain = scale 1");
         ignore (infer_source (source ^ "let at_origin : Integer 0 = scale 0")));
-      "a constructor can retain an oversized sum in its written guard" >:: (fun () ->
-        let c = string_of_int max_int in
-        let source = "datatype Input : int\ndatacons One : Input 1\ndatacons Origin : Input 0\n" ^
-          "datatype Output : int\ndatacons Scaled : ∀i. Input i ⟶ Output ("^c^" i + "^c^" i)\n" in
-        ignore (infer_source (source ^ "let at_origin : Output 0 = Scaled Origin"));
-        assert_rejects "a constructor result with two maximal coefficients cannot wrap" Range
-          (source ^ "let wrong : Output (-2) = Scaled One"));
+      "#789: exact constructor indices" >::: (
+        let cases (sort, v) m =
+          let source = Printf.sprintf
+              "datatype Input : %s\ndatacons One : Input 1\ndatacons Origin : Input 0\n\
+               datatype Output : %s\ndatacons Scaled : ∀%s. Input %s ⟶ Output (%d %s + %d %s)\n"
+              sort sort v v m v m v in
+          let check body =
+            let sigs, annot = infer_source ~check:true (source ^ body) in
+            check_and_run annot;
+            sigs in
+          Printf.sprintf "%s %d" sort m >::: [
+            "plain" >:: (fun () ->
+              let _, guard, ty as scheme = List.assoc "plain" (check "let plain = Scaled One") in
+              let printed = Terms.pr_to_str Terms.pr_typscheme scheme in
+              let index = match ty with
+                | Terms.TCons (Terms.CNam "Output", [t]) ->
+                  Terms.num_unbox ~t2:ty Defs.dummy_loc t
+                | _ -> assert_failure printed in
+              let expected = NumDefs.(Add [Cst (m, 1); Cst (m, 1)]) in
+              let state = NumLogic.satisfiable_exn (NumLogic.sort_formula guard) in
+              assert_bool printed (NumLogic.implies_cnj state
+                  [NumDefs.Eq (index, expected, Defs.dummy_loc)]);
+              ignore (infer_source ~check:true (source ^ "let again : " ^ printed ^ " = Scaled One")));
+            "exact sum" >:: (fun () ->
+              ignore (check (Printf.sprintf "let ok : Output (%d + %d) = Scaled One" m m)));
+            "wrong singleton" >:: (fun () ->
+              assert_rejects "two large coefficients cannot wrap" Num_abduction
+                (source ^ "let wrong : Output (-2) = Scaled One"));
+            "one unit off" >:: (fun () ->
+              assert_rejects "the sum is exact to one unit" Num_abduction
+                (source ^ Printf.sprintf "let wrong : Output (%d + %d) = Scaled One"
+                   m (if m = min_int then m + 1 else m - 1)));
+            "zero" >:: (fun () -> ignore (check "let at_origin : Output 0 = Scaled Origin"));
+          ] in
+        List.concat_map (fun sort -> List.map (cases sort) [max_int; max_int / 2 + 1; min_int])
+          ["num", "x"; "int", "i"]);
       "signed literals and denominators are checked at the source" >:: (fun () ->
         let literal n = "external let sample : Integer ("^n^") = \"0\"" in
         let lower = string_of_int min_int in
@@ -12373,7 +12411,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "review 43 guarded non-inductive packages exhaust inference budgets while neighbours pass (#698)" >:: (fun () ->
+      "review 43 guarded non-inductive packages fail before search (#698, #788)" >:: (fun () ->
         let base = input_file (example_path "limit_result_keys" ^ ".gadt") in
         let no_test =
           let marker = "test (" in
@@ -12387,10 +12425,22 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           String.sub base 0 idx in
         let one_test = "test (let p = run 1 2 (S Z) in observe p)\n" in
         let min_full_c = no_test ^ one_test in
-        let b_const_succ =
-          base
-          |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1"
-          |> replace_all ~sub:"r -> next x r" ~by:"_ -> x" in
+        let lower = replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1" in
+        let b = lower base in
+        let b_const_succ = replace_all ~sub:"r -> next x r" ~by:"_ -> x" b in
+        let b_captured = replace_all ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" b in
+        let neg1 = replace_all ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" base in
+        let stage1 = replace_all ~sub:"≤0]. Integer l"
+            ~by:"≤0 ∧ min(x + -l + -1,1 + -x)≤0]. Integer l" neg1 in
+        let shifted = base
+          |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)"
+          |> replace_all ~sub:"2*r-x" ~by:"2*r-x+1" in
+        (* At i=1, key 0 admits the bad payload 0. Opening at key 1
+           forces the payload to 1 and proves the step at every outer key. *)
+        let choice = min_full_c
+          |> replace_all ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+               ~by:"i=1 ∧ 0≤x ∧ x≤1"
+          |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1" in
         let tri_base =
           replace_all
             ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
@@ -12411,6 +12461,30 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[l=1")
           ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
         let neighbor_num = replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" neighbor_assert in
+        let refutes (name,source,bound) =
+          let reached,lines = Trace.capture (fun () ->
+              Strategy.without [] (fun () ->
+                  (match infer_source source with
+                   | exception Terms.Contradiction (Defs.Num_sort,msg,_,loc) ->
+                     assert_bool (name ^ ": " ^ msg)
+                       (starts_with "The recursive step violates the written result bound " msg &&
+                        contains msg bound);
+                     assert_equal ~msg:name 15 loc.beg_pos.pos_lnum
+                   | exception exn -> assert_failure (name ^ ": " ^ Terms.pr_to_str Terms.pr_exception exn)
+                   | _ -> assert_failure (name ^ " accepted"));
+                  assert_equal ~msg:name Defs.empty_solver_flags (Defs.save_solver_flags ());
+                  Strategy.reached ())) in
+          assert_bool name (List.memq Strategy.exclude_bands reached &&
+                            List.memq Strategy.guard_erasure reached &&
+                            not (List.memq Strategy.joint_retry reached));
+          assert_bool name (List.mem "TRACE item run" lines);
+          assert_bool name (not (List.exists (fun line ->
+              contains line "diagnostic_retry" || starts_with "TRACE pass" line) lines)) in
+        let zero = "0 ≤ -i for recursive result 0" and minus_one = "-1 ≤ -2 + -i for recursive result -1" in
+        let cases = [
+          "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
+          "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
+          "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero] in
         let saved_iter = !SearchConfig.iterations_timeout
         and saved_abd = !GuardBudget.abd_timeout_count in
         Fun.protect
@@ -12424,25 +12498,26 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               List.iter (fun src ->
                   let _, annot = infer_source src in
                   check_and_run annot)
-                [min_full_c; b_const_succ; min_tri_c; min_single_c; neighbor_num];
+                [min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c; neighbor_num; choice];
               (* Reachable guard fails definitely via call-key admission. *)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;
-              (* Non-inductive minimized packages fail inference without reaching
-                 the checker: min_tri_B's initial attempt fails without budget flags
-                 (Num_abduction), while min_single_B's initial attempt exhausts the
-                 abduction step and fail caps (Num_budget). *)
-              assert_rejects "min_tri_B fails numeric abduction at review-43 bounds"
-                Num_abduction min_tri_b;
-              assert_rejects "min_single_B exhausts abduction budget at review-43 bounds"
-                Num_budget min_single_b;
-              assert_bool "min_single_B sets num_abd_timeout_flag" !Defs.num_abd_timeout_flag;
-              assert_bool "min_single_B sets num_abd_fail_flag" !Defs.num_abd_fail_flag;
-              (* At default abduction step budget (1000) under a 1.5M guard-work
-                 cap, min_tri_C still succeeds (~222k work) while min_tri_B hits
-                 Guard_budget instead of Num_abduction. *)
+              List.iter refutes cases;
+              let extra_arg = lower no_test
+                |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
+                |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
+                |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
+              let calls a b = extra_arg ^
+                "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
+                "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
+              refutes ("concrete call first",calls "Z" "z",zero);
+              refutes ("concrete call last",calls "z" "Z",zero);
               SearchConfig.iterations_timeout := saved_iter;
               GuardBudget.abd_timeout_count := saved_abd;
+              List.iter refutes cases;
+              let status,out,err,_ = run_hole_cli (min_tri_b ^ "let later = fun x -> ?\n") in
+              assert_equal ~msg:(out ^ err) (Unix.WEXITED 2) status;
+              assert_bool out (contains out "Hole in later" && contains out zero);
               let saved_work = !GuardBudget.guard_abduction_work in
               Fun.protect
                 ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work)
@@ -12450,8 +12525,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                     GuardBudget.guard_abduction_work := 1_500_000;
                     let _, annot = infer_source min_tri_c in
                     check_and_run annot;
-                    assert_rejects "min_tri_B exhausts guard_abduction_work at default step budget"
-                      Guard_budget min_tri_b)));
+                    refutes ("min_tri_B",min_tri_b,zero);
+                    Strategy.without ["exclude_bands"] (fun () ->
+                        assert_rejects "disabled proof leaves the guarded search budget in force"
+                          Guard_budget min_tri_b))));
       run_example
         ~description:"an odd width requires a fractional phantom index"
         (take_fixture "scaled_result_key");

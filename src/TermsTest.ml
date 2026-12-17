@@ -1455,6 +1455,19 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       TestFixtures.assert_duplicate_program (fun () ->
           check_source_sorts TestFixtures.duplicate_program));
 
+  "#763: check_source_sorts refuses constructors of built-in types" >::
+    (fun () -> TestFixtures.assert_builtin_result_refused check_source_sorts);
+  "#763: signature refuses a constructor at its built-in result" >::
+    (fun () ->
+      Terms.reset_state ();
+      let buf = Lexing.from_string "datacons NZero : Integer 0\n" in
+      match Parser.signature Lexer.token buf with
+      | _ -> assert_failure "accepted NZero in a signature"
+      | exception Report_toplevel (msg, Some loc) ->
+        assert_equal ~printer:Fun.id
+          "Cannot declare constructor NZero: Integer is a built-in type" msg;
+        assert_equal 17 loc.beg_pos.pos_cnum;
+        assert_equal 26 loc.end_pos.pos_cnum);
   "#660: parser refuses type redeclarations at the identifier" >::
     (fun () ->
       let refuse = TestFixtures.assert_type_refused in

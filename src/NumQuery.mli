@@ -68,6 +68,16 @@ val constant_witness :
   max_rows:int -> integer:bool -> NumDefs.term -> NumDefs.formula -> Defs.loc ->
   NumDefs.term option
 
+(** At fixed inputs, find an integer payload allowed by [post] at every
+    admitted key that reaches the live arm, satisfies its call requirements
+    and violates a successor inequality at some admitted outer key. Each
+    band must be a single integer comparison. Return the payload and the
+    violated inequality instantiated at it, or [None] on a miss or limit. *)
+val refuted_package_bound :
+  max_rows:int -> result:Defs.var_name -> admission:NumDefs.formula ->
+  post:NumDefs.formula -> bands:NumDefs.formula list -> required:NumDefs.formula ->
+  successor:NumDefs.formula -> Defs.loc -> (NumDefs.term * NumDefs.atom) option
+
 (** All integer values in the rational projection of the disjuncts onto the
     term. Raises [NumLogic.Projection_limit] for unbounded or oversized
     projections. *)

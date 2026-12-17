@@ -5,8 +5,11 @@ Checked input boundary (closed allowlist, fail closed):
 - Manifest: `bench/programs_0014e1ea.tsv` by default, five tab-separated columns
   (`name`, `tier`, `flags`, `tags`, `note`), blank lines and column-1 `#`
   comments skipped. Any other column count, empty name, duplicate name,
-  unknown tier, unknown/malformed tag, missing `examples/<name>.gadt`,
+  unknown tier, unknown/malformed tag, missing fixture,
   or unrecognized compiler flag token fails closed.
+- The pinned manifest reads `equal1_wrong` and `equal_assert` from
+  `bench/examples_0014e1ea/` and all other fixtures from `examples/`.
+  An explicit --examples-dir supplies the entire corpus.
 - Historical comparison: reads `decaa1eb21e2e58736cba3973faf25fd3ffe192c`
   from local Git objects (`examples/*.gadt` and its four-column
   `bench/programs.tsv`: `name`, `tier`, `flags`, `note`). Fails closed if
@@ -69,6 +72,9 @@ PINNED_CORPUS_REV = "0014e1ea1de61a409e738308fa549aa640d03e7c"
 PINNED_MANIFEST_BLOB = "0f955283812cc1c72067a1a6f2e664537963f3d8"
 # Keep the corpus revision's programs.tsv available in shallow checkouts.
 PINNED_MANIFEST = BENCH_DIR / "programs_0014e1ea.tsv"
+# The live examples no longer declare Zero on the built-in Int.
+PINNED_EXAMPLE_OVERRIDES = BENCH_DIR / "examples_0014e1ea"
+PINNED_OVERRIDE_NAMES = frozenset({"equal1_wrong", "equal_assert"})
 
 DEFAULT_MAIN_BIN = ROOT / "_build" / "default" / "src" / "Main.exe"
 DEFAULT_PROBE_BIN = ROOT / "_build" / "default" / "src" / "ShapeProbe.exe"
@@ -149,7 +155,11 @@ def load_validated_manifest(
             raise ValueError(f"{mpath}: {name}: unknown tier {tier!r}")
         flags = validate_flags(name, flags_str)
         tags = sorted(evaluate.parse_tags(tags_str, program=name))
-        gadt_path = edir / f"{name}.gadt"
+        if (examples_dir is None and mpath == PINNED_MANIFEST
+                and name in PINNED_OVERRIDE_NAMES):
+            gadt_path = PINNED_EXAMPLE_OVERRIDES / f"{name}.gadt"
+        else:
+            gadt_path = edir / f"{name}.gadt"
         if not gadt_path.is_file():
             raise ValueError(f"{mpath}: {name}: missing fixture {gadt_path}")
         rows.append(
@@ -2403,7 +2413,7 @@ def verify_corpus_pin(
 
 def run_corpus(args: argparse.Namespace) -> dict:
     manifest_path = Path(args.manifest).resolve()
-    examples_dir = Path(args.examples_dir).resolve()
+    examples_dir = Path(args.examples_dir).resolve() if args.examples_dir is not None else None
     probe_bin = Path(args.probe_bin).resolve()
     main_bin = Path(args.main_bin).resolve() if args.main_bin else None
     out_dir = Path(args.out_dir).resolve()
@@ -2536,7 +2546,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Extract FSCD E1 constraint shapes and E2 one-implication instances."
     )
     p.add_argument("--manifest", default=str(PINNED_MANIFEST))
-    p.add_argument("--examples-dir", default=str(ROOT / "examples"))
+    p.add_argument("--examples-dir", help="Read all fixtures from this directory.")
     p.add_argument("--probe-bin", default=str(DEFAULT_PROBE_BIN))
     p.add_argument("--main-bin", default=str(DEFAULT_MAIN_BIN))
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))

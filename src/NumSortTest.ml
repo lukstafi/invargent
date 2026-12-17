@@ -161,7 +161,17 @@ let r3_min_int_tests =
           assert_raises (Failure "int_of_big_int") (fun () -> negate_j atom))
         [Opti (vi, bound, loc); Subopti (vi, bound, loc)]);
 
-    "#664: solved_form keeps base overflow contract and disjelim preserves min_int answers" >:: (fun () ->
+    "#789: a required equation retains a doubled coefficient outside the substitution" >:: (fun () ->
+      let l = iv "l" in
+      let input = parse_num_formula ("l = 2 k ∧ k = " ^ string_of_int max_int ^ " i") in
+      let bvs = vars_of_list [i; k; l] in
+      let check (sb, rem) =
+        assert_bool "the doubled coefficient stays in the residual" (not (VarMap.mem l sb));
+        assert_equiv "doubled coefficient" input (NumLogic.sort_of_subst sb @ rem) in
+      check (N.solved_form empty_q ~keep:VarSet.empty ~bvs input);
+      check (N.separate_subst empty_q ~keep:VarSet.empty ~apply:true input));
+
+    "#664: solved_form limits oversized rows and disjelim preserves min_int answers" >:: (fun () ->
       let l = iv "l" and m = iv "m" and n = iv "n" in
       let min_s = string_of_int min_int and max_s = string_of_int max_int in
       let check_disj label ~target_vs ~preserve ~param_bvs source =
@@ -190,9 +200,7 @@ let r3_min_int_tests =
       check_disj "residual equation overflow j = 2 k ∧ l + min_int * j = min_int * i"
         ~target_vs:ijkl ~preserve:ijkl ~param_bvs:VarSet.empty
         ("j = 2 k ∧ l + " ^ min_s ^ " j = " ^ min_s ^ " i");
-      (* Raw solved_form and separate_subst stay on origin/master's overflow
-         path for fractional residuals, unrelated oversized integers, and
-         overflowing repivots with undirected extrema. *)
+      (* Three maximal summands exceed the two available in a residual. *)
       let assert_solved_overflow label bvs source =
         let inp = parse_num_formula source in
         match N.solved_form empty_q ~keep:VarSet.empty ~bvs inp with
@@ -201,8 +209,8 @@ let r3_min_int_tests =
       let x = rv "x" in
       assert_solved_overflow "fractional residual 1/2 = min_int * x"
         (VarSet.singleton x) ("1/2 = " ^ min_s ^ " x");
-      assert_solved_overflow "unrelated oversized integer l = 2 k ∧ k = max_int * i"
-        (vars_of_list [i; k; l]) ("l = 2 k ∧ k = " ^ max_s ^ " i");
+      assert_solved_overflow "unrelated oversized integer l = 3 k ∧ k = max_int * i"
+        (vars_of_list [i; k; l]) ("l = 3 k ∧ k = " ^ max_s ^ " i");
       let bvs_ext = vars_of_list [i; j; k; l; m; n] in
       assert_solved_overflow "undirected Opti min|max(l, m)"
         bvs_ext ("j = 2 k ∧ i ≤ " ^ min_s ^ " j ∧ l = m + n ∧ min|max(l, m)");
@@ -215,8 +223,8 @@ let r3_min_int_tests =
         | exception Failure msg when msg = "int_of_big_int" -> () in
       assert_sep_overflow "fractional residual 1/2 = min_int * x"
         ("1/2 = " ^ min_s ^ " x");
-      assert_sep_overflow "unrelated oversized integer l = 2 k ∧ k = max_int * i"
-        ("l = 2 k ∧ k = " ^ max_s ^ " i"));
+      assert_sep_overflow "unrelated oversized integer l = 3 k ∧ k = max_int * i"
+        ("l = 3 k ∧ k = " ^ max_s ^ " i"));
   ]
 
 let r6_integrality_tests =

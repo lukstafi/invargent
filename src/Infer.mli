@@ -101,6 +101,17 @@ val solved_index_witnesses :
     annotated items used by {!Checker.open_session}. *)
 val program_declarations : program -> Terms.annot_item list
 
+(** Case splits use the constructors in scope only when they cover the
+    whole family. *)
+type cns_decl
+type constructor_family =
+  | Tuple_family
+  | Constructors of cns_decl list
+  | Unsplittable of string
+val constructors_of :
+  committed:Terms.annot_item list -> all_decls:Terms.annot_item list ->
+  Terms.cns_name -> constructor_family
+
 (** Problem and answer types exposed to outer proposer plugins such as
     {!Cycles}. *)
 type problem

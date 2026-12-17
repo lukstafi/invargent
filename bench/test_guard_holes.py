@@ -20,16 +20,17 @@ MAXIMUM = """let maximum : ∀m, n, k [k=max (m, n)]. Integer m → Integer n �
 HEADER = "program\tstart\tend\tkind\toutcome\tedit\tunavailable_reason\n"
 BASELINE = "example\t\t\tbaseline\taccepted\t\t\n"
 SITE = "example\t1\t4\tif\taccepted\tb <= a\t\n"
+SUMMARY = "# eligible=1 offered=1 accepted=1 index_only=0 undecided=0\n"
 
 
 class GuardReportComparison(unittest.TestCase):
-    def compare(self, before, after):
+    def compare(self, before, after, *options):
         with tempfile.TemporaryDirectory() as directory:
             base, head = (Path(directory, name) for name in ("base.tsv", "head.tsv"))
             base.write_text(before, encoding="utf-8")
             head.write_text(after, encoding="utf-8")
             return subprocess.run(
-                [sys.executable, "-B", gh.__file__, "--compare", base, head],
+                [sys.executable, "-B", gh.__file__, "--compare", base, head, *options],
                 capture_output=True, text=True, timeout=15,
             )
 
@@ -41,6 +42,48 @@ class GuardReportComparison(unittest.TestCase):
         proc = self.compare(before.replace("\n", "\r\n"), after)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("No baseline, edit or outcome differences.", proc.stdout)
+
+    def test_identical_excerpts_need_a_summary_only_in_strict_mode(self):
+        excerpt = HEADER + BASELINE + SITE
+        proc = self.compare(excerpt, excerpt)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self.compare(excerpt, excerpt, "--strict")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("base.tsv: missing complete # eligible summary line", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_strict_requires_the_whole_summary_in_each_footer(self):
+        excerpt = HEADER + BASELINE + SITE
+        for partial in (SUMMARY + excerpt, excerpt + "# sites {}\nexit=0\n",
+                        excerpt + "# eligible=1\n", excerpt + SUMMARY.rstrip("\n")):
+            with self.subTest(partial=partial):
+                proc = self.compare(excerpt + SUMMARY, partial, "--strict")
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn("head.tsv: missing complete # eligible summary line", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+
+    def test_strict_accepts_driver_output_and_checks_trailing_status(self):
+        output = io.StringIO()
+        result = ("accepted", [((1, 4, "if"), "accepted", "b <= a", None)])
+        with patch.object(gh, "evaluate_fixture", return_value=result), contextlib.redirect_stdout(output):
+            gh.run([ROW], jobs=1)
+        report = output.getvalue()
+        wrapped = report.replace("\n", "\r\n") + "EXECUTION LEG minix-amd-linux: done\n"
+        proc = self.compare(report, wrapped + "exit=0\n", "--strict")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self.compare(report, report.replace("b <= a", "b < a"), "--strict")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("edit changed", proc.stdout)
+        proc = self.compare(report, wrapped + "exit=1\n", "--strict")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("failed guard report (exit=1)", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_strict_requires_compare(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exc:
+            gh.main(["--strict"])
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("--strict requires --compare", err.getvalue())
 
     def test_baseline_offer_and_outcome_changes(self):
         no_offer = "example\t5\t8\twhen\tindex_only\t\t\n"

@@ -140,6 +140,18 @@ let builtin_bool_program =
   let open Terms in
   [TypConstr (None, CNam "Bool", [], constructor_loc 2)]
 
+let assert_builtin_result_refused run =
+  let open Terms in
+  let loc = constructor_loc 2 in
+  CNames.iter (fun parent ->
+      let item = ValConstr (None, CNam "K", [], [], [], parent, [], loc) in
+      match run [item] with
+      | _ -> OUnit.assert_failure ("accepted constructor of " ^ cns_str parent)
+      | exception Defs.Report_toplevel (msg, Some at) ->
+        OUnit.assert_equal ~printer:Fun.id
+          ("Cannot declare constructor K: " ^ cns_str parent ^ " is a built-in type") msg;
+        OUnit.assert_equal loc at) init_types
+
 let external_array_program =
   let open Terms in
   [PrimTyp (None, CNam "Array", [Defs.Type_sort], "'a array", constructor_loc 2)]

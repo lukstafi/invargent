@@ -6,6 +6,8 @@ This directory holds the evaluation of #17: InvarGenT's results on its examples,
 python3 bench/evaluate.py
 ```
 
+Whenever you update `results/results.csv`, [regenerate `results/invariant_retries.csv`](#datatype-invariants) before generating the paper's numbers. The replay records the SHA-256 of the entire results file, so even an edit to an annotation count changes the digest.
+
 The script builds InvarGenT, runs every program in `programs.tsv`, and writes [`results/results.csv`](results/results.csv), [`results/results.md`](results/results.md) and `results/toolchain.txt`. Every result CSV records its run provenance in leading `# key: value` lines (`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`, solver versions where applicable, and limits) and per-row `flags` and `fixture_sha256`. A solver provenance line records `not run` when the solver is on `PATH` but omitted via `--solvers`, and `not installed` when it is absent (older files use `not installed` for both). Unknown names in `--solvers`, or a non-empty list with no installed solver on `PATH`, fail before any run. Pass `--solvers ''` to run InvarGenT without CHC solvers in the default evaluation; `--entry any` requires at least one installed solver from the list. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. `python3 bench/evaluate.py --ablation` writes the ablation instead. `python3 bench/evaluate.py --reached-only` runs only the default ablation pass and writes `reached.csv`.
 
 `bench/setup.sh` installs the tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. On x86_64 Linux it puts z3 5.4.1 there too, the release build CI uses; elsewhere z3 comes from the package manager. `bench/setup.sh --solvers` stops there. `bench/setup.sh --eldarica` and `bench/setup.sh --golem` run only that solver's step, exiting with an error instead of skipping when the requested version is missing from `PATH` and the platform has no release build. With ghcup present (`brew install ghcup`), the default mode also installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. Any other or extra argument is an error. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
@@ -155,6 +157,8 @@ An `unavailable` site's `unavailable_reason` column carries the hole report's ex
 
 Save two runs as TSV and pass them to `python3 -B bench/guard_holes.py --compare base.tsv head.tsv`. The comparison pairs rows by program and byte offsets, using empty offsets for baseline rows. It reports changes in baseline verdicts, edit text and site outcomes, as well as rows unique to either report. Exit 0 means agreement, exit 1 means a difference, and exit 2 means invalid input such as a duplicate key or conflicting guard kinds.
 
+For fresh captures, add `--strict`. If either report lacks the driver's final `# eligible=…` line with all five counts and a terminating newline, the comparison exits 2. The line shows that the driver reached the end of its selection. The comparison does not verify the selection or recount the rows. Omit `--strict` to compare archived excerpts. Both modes reject a recorded nonzero exit.
+
 On `minix-amd-linux`, after #675 allowed unattached guard holes in unused-result position through non-operator saturated unshadowed `;` sequencing frames (on base `00fcde94`), 237 of 250 originals passed. Inference failed on 12 and one was untranslated. Of the 237, 114 had a numeric guard. Relative to #668's recount at `ed198cef` (`8a4d241a`), `liquid_bsearch2_harder4` moved from `inference_failed` to `accepted` (already at base `00fcde94`), adding one `eif` site (`failed`). On the 287 shared sites, #675 changed 55, all from the 58-site invoked-local-closure group: 48 to `failed`, 4 to `no_guard_needed`, 1 to `undecided`, and 2 to `unresolved branch`.
 
 | Guard | Eligible sites | Edits offered | Edits accepted | Index only | Undecided |
@@ -176,6 +180,8 @@ The 62 unavailable reports gave four explanations.
 | Hole requirement depends on an invoked local closure | 3 | 0 | 0 | 3 |
 
 ## Constraint shapes (FSCD E1)
+
+To reproduce the published results, run these commands in a checkout of extractor revision `727dad90`. Its compiler accepts the pinned fixtures. The current compiler rejects the old `Zero : Int` declarations in `equal1_wrong` and `equal_assert`. The artifact check reads those two sources from [the pinned copies](examples_0014e1ea/).
 
 ```bash
 dune build src/Main.exe src/ShapeProbe.exe

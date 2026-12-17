@@ -980,7 +980,6 @@ let rec eval = function
        test_case "equal1 wrong type"
 "datatype Ty : type
 datatype List : type
-datacons Zero : Int
 datacons Nil : ∀a. List a
 datacons TInt : Ty Int
 datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
@@ -1007,7 +1006,7 @@ let rec equal1 = function
        test_case "equal terms"
 "datatype Ty : type
 datatype List : type
-datacons Zero : Int
+external let zero_int : Int = \"0\"
 datacons Nil : ∀a. List a
 datacons TInt : Ty Int
 datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
@@ -1025,7 +1024,7 @@ let rec equal = function
               (equal (t2, u2) x2 y2))
   | TList t, TList u -> forall2 (equal (t, u))
   | _ -> fun _ _ -> False
-test b_not (equal (TInt, TList TInt) Zero Nil)"
+test b_not (equal (TInt, TList TInt) zero_int Nil)"
         [1, "∃a, b. δ = ((Ty a, Ty b) → a → b → Bool)"]
     );
 
@@ -1035,7 +1034,6 @@ test b_not (equal (TInt, TList TInt) Zero Nil)"
        test_case "equal terms"
 "datatype Ty : type
 datatype List : type
-datacons Zero : Int
 datacons Nil : ∀a. List a
 datacons TInt : Ty Int
 datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
@@ -1064,7 +1062,7 @@ let rec equal = function
        test_case "equal terms"
 "datatype Ty : type
 datatype List : type
-datacons Zero : Int
+external let zero_int : Int = \"0\"
 datacons Nil : ∀a. List a
 datacons TInt : Ty Int
 datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
@@ -1084,7 +1082,7 @@ let rec equal = function
   | _ -> fun _ _ -> False
   | TInt, TList l -> (function Nil -> assert false)
   | TList l, TInt -> (fun _ -> function Nil -> assert false)
-test b_not (equal (TInt, TList TInt) Zero Nil)"
+test b_not (equal (TInt, TList TInt) zero_int Nil)"
         [1, "∃a, b. δ = ((Ty a, Ty b) → a → b → Bool)"]
     );
 
