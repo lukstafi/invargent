@@ -196,6 +196,7 @@ def _prepare_workdir(work):
     work.mkdir(parents=True)
     shutil.copy(BUILD_PAPER_SH, work / "build-paper.sh")
     shutil.copy(GEN_NUMBERS_PY, work / "gen_numbers.py")
+    shutil.copy(DOC_DIR / "count_checker.ml", work / "count_checker.ml")
     (work / "paper.tex").write_text(MINIMAL_ACMART_TEX, encoding="utf-8")
 
 

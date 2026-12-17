@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Regression tests for doc/icfp27/gen_numbers.py and Ubuntu TeX package list sync.
+r"""Regression tests for the paper's numbers and Ubuntu TeX package list sync.
 
 Boundary for the Ubuntu TeX package list parsers (`_parse_readme_apt_tex_packages`
 and `_parse_workflow_apt_tex_packages`):
@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -338,6 +339,27 @@ def _parse_workflow_apt_tex_packages(text):
             f"paper.yml: expected 1 `Install TeX packages from README.md` step, found {len(matches)}"
         )
     return matches[0]
+
+
+class CheckerLinesTest(unittest.TestCase):
+    def test_counts_nonblank_lines_outside_ocaml_comments(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "Checker.ml").write_text(
+                "(** Documentation *)\n  \t\n"
+                "let x = 1 (* outer\n"
+                "  (* inner *)\n"
+                "  still in the comment\n"
+                "*) let y = 2 (* trailing *)\n", encoding="utf-8")
+            (src / "Smt.ml").write_text(
+                'let mul = "(* "\n'
+                'let literal = {|\n\n(* text *)\n|}', encoding="utf-8")
+            proc = subprocess.run(
+                ["ocaml", str(DOC_DIR / "count_checker.ml"), tmp],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, "\\newcommand{\\NCheckerLines}{6}\n")
 
 
 class GenNumbersCliTest(unittest.TestCase):

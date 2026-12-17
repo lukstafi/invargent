@@ -1,6 +1,7 @@
 ; `dune build @paper` regenerates the paper's numbers and tables from the
-; benchmark results and builds the PDF (needs Python 3 and the TeX Live packages
-; that README.md lists). build-paper.sh names the missing ones when it fails.
+; benchmark results and checker sources and builds the PDF (needs OCaml,
+; Python 3 and the TeX Live packages in README.md). build-paper.sh names
+; missing packages when it fails.
 ; It copies the outputs to the source tree only after the build succeeds.
 ; `@paper-check` runs the same build and keeps the outputs in the sandbox.
 ; These rules declare no targets, so `dune build @all` skips them.
@@ -12,6 +13,9 @@
   (universe)
   (sandbox always)
   build-paper.sh
+  count_checker.ml
+  %{project_root}/src/Checker.ml
+  %{project_root}/src/Smt.ml
   gen_numbers.py
   %{project_root}/bench/results/results.csv
   %{project_root}/bench/results/entry_any.csv
@@ -30,6 +34,7 @@
     sh
     %{dep:../copy-to-source.sh}
     %{workspace_root}
+    checker-lines.tex
     numbers.tex
     tables.tex
     paper.pdf))))
@@ -40,6 +45,9 @@
   (universe)
   (sandbox always)
   build-paper.sh
+  count_checker.ml
+  %{project_root}/src/Checker.ml
+  %{project_root}/src/Smt.ml
   gen_numbers.py
   %{project_root}/bench/results/results.csv
   %{project_root}/bench/results/entry_any.csv
@@ -57,6 +65,7 @@
  (alias runtest)
  (deps
   test_gen_numbers.py
+  count_checker.ml
   gen_numbers_test_support.py
   gen_numbers.py
   numbers.tex

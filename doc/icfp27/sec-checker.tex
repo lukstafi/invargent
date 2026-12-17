@@ -178,7 +178,7 @@ Theorem~\ref{thm:reduction} then gives the derivation.
 \paragraph{The trusted base}
 Acceptance rests on the following, and on nothing in \S\ref{sec:search}.
 \begin{itemize}
-\item The checker's generator and its SMT-LIB printer, about 1,650 lines of OCaml.
+\item The checker and its SMT-LIB interface. Together, \texttt{src/Checker.ml} and \texttt{src/Smt.ml} contain \NCheckerLines{} lines of OCaml. We count every line in both files that remains nonblank after removing comments.
 \item The SMT solver's answer \textsf{unsat}. The checker can run with cvc5~\cite{barbosa2022cvc5} instead of Z3, and can log the session for replay in another solver.
 \item The parser, and the printer that writes the checked program as OCaml.
 \item The declared types of primitives.
