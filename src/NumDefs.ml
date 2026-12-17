@@ -380,11 +380,11 @@ let add_fraction j k m n =
   then j*n + m*k, k*n
   else source_fraction (Num.add_num (rational j k) (rational m n))
 
-let scale_term j k t =
+let scale_term_with convert j k t =
   let times m n =
     if small_component j && small_component k && small_component m && small_component n
     then m*j, n*k
-    else source_fraction (Num.mult_num (rational j k) (rational m n)) in
+    else convert (Num.mult_num (rational j k) (rational m n)) in
   let scale make m n =
     (* The opposite of min_int needs one more unit than max_int. Its sum
        representation is available even inside a min/max argument. *)
@@ -398,6 +398,8 @@ let scale_term j k t =
     | Mul ((Cst _ | Lin _ as t) :: ts) -> Mul (aux t :: ts)
     | Mul ts -> Mul (Cst (j, k) :: ts) in
   if j=1 && k=1 then t else aux t
+
+let scale_term = scale_term_with source_fraction
 
 let scale_term_big_int k t =
   let open Big_int in
@@ -445,12 +447,12 @@ let subst_term ?(scale = scale_term) unbox sb t =
     | Mul cmb -> Mul (List.map aux cmb) in
   aux t
 
-let nsubst_term sb t =
+let nsubst_term ?(scale = scale_term) sb t =
   let rec aux = function
     | Cst _ as i -> i
     | Lin (j, k, v) as t ->
       (try
-         scale_term j k (VarMap.find v sb)
+         scale j k (VarMap.find v sb)
        with Not_found -> t)
     | Add cmb -> Add (List.map aux cmb)
     | Mul cmb -> Mul (List.map aux cmb) in
@@ -505,11 +507,58 @@ let subst_atom ?scale unbox sb =
   | Opti (t1, t2, loc) -> Opti (subst t1, subst t2, loc)
   | Subopti (t1, t2, loc) -> Subopti (subst t1, subst t2, loc)
 
+let sum_terms = function
+  | [] -> Cst (0, 1)
+  | [t] -> t
+  | ts -> Add ts
+
+let nsubst_sides =
+  let exception Overflow in
+  let scale = scale_term_with (fun q ->
+      match source_fraction_opt q with
+      | Some p -> p
+      | None -> raise Overflow) in
+  fun sb lhs rhs ->
+  try nsubst_term ~scale sb lhs, nsubst_term ~scale sb rhs
+  with Overflow ->
+    (* Only whole summands can cross a comparison. Split sums in both
+       the operand and its replacement, leaving product factors together. *)
+    let summand j k (stay, move) t =
+      match scale j k t with
+      | term -> term :: stay, move
+      | exception Overflow ->
+        (* Scaling a single summand multiplies just one coefficient.
+           If neither sign fits, source_fraction reports the overflow. *)
+        let term = scale_term_with (fun q -> source_fraction (Num.minus_num q)) j k t in
+        stay, term :: move in
+    let rec side t =
+      List.fold_left (fun (stay, move) t ->
+          match t with
+          | Lin (j, k, v) when VarMap.mem v sb ->
+            List.fold_left (summand j k) (stay, move)
+              (additive_summands [] (VarMap.find v sb))
+          | Mul ts ->
+            let neg, ts = List.fold_left_map factor false ts in
+            if neg then stay, Mul ts :: move else Mul ts :: stay, move
+          | _ -> t :: stay, move)
+        ([], []) (additive_summands [] t)
+    and factor neg t =
+      (* A negative factor reverses the whole product. Keep a difference
+         inside its factor so substitution never distributes a product. *)
+      match side t with
+      | stay, [] -> neg, sum_terms stay
+      | [], move -> not neg, sum_terms move
+      | stay, move -> neg, diff (sum_terms stay) (sum_terms move) in
+    let left, to_right = side lhs and right, to_left = side rhs in
+    sum_terms (left @ to_left), sum_terms (right @ to_right)
+
 let nsubst_atom sb = function
   | Eq (t1, t2, loc) ->
-    Eq (nsubst_term sb t1, nsubst_term sb t2, loc)
+    let lhs, rhs = nsubst_sides sb t1 t2 in
+    Eq (lhs, rhs, loc)
   | Leq (t1, t2, loc) ->
-    Leq (nsubst_term sb t1, nsubst_term sb t2, loc)
+    let lhs, rhs = nsubst_sides sb t1 t2 in
+    Leq (lhs, rhs, loc)
   | Opti (t1, t2, loc) ->
     Opti (nsubst_term sb t1, nsubst_term sb t2, loc)
   | Subopti (t1, t2, loc) ->
@@ -703,16 +752,12 @@ let leq_zero_sides t =
   else
     let left, right =
       List.partition (fun (j, k, _) -> positive (j, k)) (List.rev vars) in
-    let pack ts = match ts with
-      | [] -> Cst (0, 1)
-      | [t] -> t
-      | ts -> Add ts in
     let cst_left, cst_right =
       if j = 0 then [], []
       else if positive (j, k) then [Cst (j, k)], []
       else [], [Cst (-j, k)] in
-    pack (List.map (fun (j, k, v) -> Lin (j, k, v)) left @ extra @ cst_left),
-    pack (List.map (fun (j, k, v) -> Lin (-j, k, v)) right @ cst_right)
+    sum_terms (List.map (fun (j, k, v) -> Lin (j, k, v)) left @ extra @ cst_left),
+    sum_terms (List.map (fun (j, k, v) -> Lin (-j, k, v)) right @ cst_right)
 
 (* The two sides of the inequality that [Opti (t1, t2)] states when one of
    its terms is zero, [None] when neither is. When splitting the other
