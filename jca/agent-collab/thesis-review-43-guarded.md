@@ -7,7 +7,7 @@ In the referee pass for issue `#20` (carried into `#360`), three guarded non-ind
 This companion note separates the mathematical refutation, independent checker verification of a supplied candidate, and end-to-end inference phase diagnosis at base revision `3afa055216ce8dee71181400658a1f4a25edcfe4` on `macbook-pro` (OCaml 5.5.1, Z3 5.4.1).
 The historical review files ([thesis-review-43.md](thesis-review-43.md), `thesis-review-43.html`, [thesis-review-43.py](thesis-review-43.py), [thesis-review-43.lean](thesis-review-43.lean), [limit_result_keys.gadt](limit_result_keys.gadt), and [thesis-review-43-trace.patch](thesis-review-43-trace.patch)) remain untouched.
 
-**Main finding.**
+**Main finding at `3afa055`.**
 Separating candidate checking from proposal search gives a definite verdict on every non-inductive variant.
 With the explicit `WIfLt` conditional key witness, `Checker.check_program` refutes the minimal non-inductive reconstruction $B$ and every contrast variant with zero quantified queries (`refuted = true`), naming only the failing successor package obligation (`0 ≤ 2 l + -i`, `-1 ≤ 2 l + -i`, or `2 l + -i + 1 ≤ 1`) while accepting every inductive neighbour with zero quantified queries.
 Even without a supplied key witness, quantified checking in `Checker` still refutes $B$ on the same obligation (`q = 7`).
@@ -113,6 +113,14 @@ That cleanly separates successor non-inductiveness from an invalid key (which fa
 
 ## End-to-end inference phase diagnosis {#inference}
 
+**Since [#788](https://github.com/lukstafi/invargent/issues/788).**
+Inference now refutes the seven guarded non-inductive packages with tests before the first search attempt.
+At input $i=1$, every admitted recursive key permits the same bad payload in each variant.
+The payload is $0$ for `B_ge0`, `min_full_B`, `min_tri_B` and `min_single_B`, $-1$ for `B_ge_neg1` and `B_stage1`, and $1$ for `U_shift`.
+The compiler reports `Contradiction in num: The recursive step violates the written result bound` and names the bound and payload.
+The test-free `notest_B` supplies no concrete call to fix the input, so it still goes through search.
+The tables below record the earlier behaviour at `3afa055`.
+
 The full 32-entry phase matrix (18 review-43 cases and 14 default-bound cases) was run through `_build/default/src/ShapeProbe.exe` (`-shape_out`, `-check_log`, `-trace -trace_answers -reached`, `-check_timeout 0 -check_rlimit 1000000 -full_annot -no_ml`) with explicit 90 s (review-43) and 60 s (default) process caps at revision `3afa055216ce8dee71181400658a1f4a25edcfe4` (re-verified on the rebased branch head) on `macbook-pro`.
 Separately, the ordinary compiler replay (`thesis-review-43-guarded.py --compiler _build/install/default/bin/invargent`) runs 19 cases against `Main.exe` (`-check_verbose -trace -trace_answers -reached`, omitting transient `-check_log` paths so `--save-programs` stays self-contained): 14 review-43 cases (`hist_bool`, 7 accepted OCaml-executed controls, `neighbor_reachable_assert`, `B_ge0`, `B_ge_neg1`, `min_full_B`, `min_tri_B`, `min_single_B`) and 5 default-bound cases (`C_ind`, `B_ge0`, `B_ge_neg1`, `min_full_B`, `min_tri_B`), where `replay_support.compiler_timeout` computes `max(base_timeout, 60 + 300)` whenever `-check_timeout 0` is active (an effective cap of 360 s for both the 90 s review-43 and 60 s default base caps in direct pinned runs; under `replay-all.py --check-timeout 60000`, `JCA_CHECK_TIMEOUT_MS` overrides `-check_timeout`).
 The remaining 13 entries (`B_stage1`, `U_shift`, `notest_C/B` in both regimes, plus default-bound `B_ge0_const_succ`, `min_full_C`, `min_tri_C`, `min_single_C`, `min_single_B`) are verified directly by `--shape-probe`.
@@ -186,12 +194,23 @@ env OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 \
   -only-name 'recursive opening needs' \
   -only-name 'review 43 guarded non-inductive'
 
-# 3. End-to-end compiler replay (strict pinned mode) and ShapeProbe phase table
+# 3. Current compiler and ShapeProbe (since #788)
+~/.venvs/invargent-jca/bin/python3 jca/agent-collab/thesis-review-43-guarded.py \
+  --refute-successors \
+  --compiler _build/install/default/bin/invargent \
+  --shape-probe _build/default/src/ShapeProbe.exe
+```
+
+To reproduce the historical tables, replace step 3 with these commands using the binaries built at `3afa055`.
+
+```sh
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/thesis-review-43-guarded.py \
   --compiler _build/install/default/bin/invargent
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/thesis-review-43-guarded.py \
   --shape-probe _build/default/src/ShapeProbe.exe
+```
 
+```sh
 # 4. Replay-all integration and failure-injection negative control
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/replay-all.py \
   --only 'thesis-review-43' \
