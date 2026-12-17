@@ -401,6 +401,8 @@ We cannot appeal to progress in \hmg, which assumes exhaustive matches.
 Nor can we erase an outer arm that returns a function merely because the assertion inside the function is unreachable.
 
 Take any finite prefix of item installation and test evaluation.
+The environment after each definition realizes the context in which its tests have type $\tc{Bool}$.
+Such a test may return false.
 The induction in the proof of Theorem~\ref{thm:inv-sound} gives each evaluation entered a ground typing in an environment realized by the current bindings.
 This includes the evaluation of guards and calls back into the program.
 Entering $\kw{assert\ false}$ would therefore require a valuation satisfying false.

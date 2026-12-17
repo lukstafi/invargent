@@ -211,11 +211,12 @@ The checker retains fit when the current arm has guards.
 These extra conjuncts can exclude a typing.
 
 \paragraph{What a typing guarantees}
-We consider the installation of the program's definitions and the evaluation of its tests.
+We consider the installation of the source program's definitions and the evaluation of its tests.
 
 \begin{corollary}[Safety]
 \label{cor:safety}
 Let $P$ be a well-typed program of the numeric language, allowing the datatype invariant rule of \S\ref{sec:invariants}.
+Require each test to have type $\tc{Bool}$ in the environment after its definition, without assuming the definition's precondition.
 Run $P$ on mathematical integers under the representation, initialization and primitive contracts of Appendix~\ref{app:receipt}.
 In every finite prefix of the run, $P$ never evaluates $\kw{assert\ false}$.
 Whenever both operands of an inequality assertion return, their values satisfy the asserted inequality.
@@ -231,9 +232,14 @@ For example, each access by \texttt{array\_get} in \S\ref{sec:ov-dotprod} has $0
 Neither inference nor checking requires an exhaustive match.
 A pattern mismatch or a false guard passes control to the next clause.
 Running out of clauses or failing a pattern binding gives match failure.
-When \tool compiles the generated file, it leaves exhaustiveness warnings to OCaml, which sees the exported patterns without their numeric indices.
 Writing the missing case as an $\kw{assert\ false}$ arm instead obliges the checker to prove the assertion unreachable.
 
-On native integers the guarantee extends only up to the first overflow.
+When \tool compiles the generated file, it leaves exhaustiveness warnings to OCaml.
+OCaml sees the exported patterns without their numeric indices.
+If the exporter discards every arm as type-impossible, it can emit a wildcard arm raising $\kw{assert\ false}$.
+Then a source match failure can raise an assertion failure without a partial-match warning.
+The corollary covers source assertions only.
+
+With native arithmetic in the source semantics the guarantee extends only up to the first overflow.
 The type $\Integer(n+n)$ no longer describes a sum that wrapped around.
 Primitives must still meet their contracts, including when they represent rationals by floats~(\S\ref{sec:threats}).
