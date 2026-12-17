@@ -1,0 +1,42 @@
+name: Lean
+
+on:
+  pull_request:
+    paths: &lean-inputs
+      - 'lean/**'
+      - 'jca/paper/sections/appendix.tex'
+      - '.github/workflows/lean.yml'
+  push:
+    branches: [master]
+    paths: *lean-inputs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lean:
+    name: Lean axiom audit and FSCD declarations
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: lean
+    steps:
+      - uses: actions/checkout@v4
+
+      # Elan reads the Lean 4.19.0 pin from lean/lean-toolchain.
+      - name: Install Elan
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build both libraries and audit their axioms
+        run: lake build
+
+      - name: Check FSCD declaration maps
+        run: python3 -B check_paper_declarations.py
