@@ -1430,7 +1430,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         if holes <> None then
           let direct, per_arm, crossed = split_arg_list oes in
           let known_ids = known_target_ids direct per_arm crossed in
-          let scoped_oes = List.map (wrap_arg_scope known_ids) oes in
+          let scoped_oes = match k, args with
+            (* [pack_value] forwards a completed branch through a fresh
+               binding. The existential postcondition belongs to the
+               result type, outside the call and constructor requirements
+               collected for a hole. *)
+            | Extype _, [Var _] -> oes
+            | _ -> List.map (wrap_arg_scope known_ids) oes in
           let oe = mk_oe (Oe_bag (mk_oe (Oe_cns [head]) :: scoped_oes)) in
           wrap_attach_parts direct per_arm crossed oe
         else oe_empty in
