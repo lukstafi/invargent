@@ -58,6 +58,19 @@ test (f 8)
             with self.assertRaisesRegex(ValueError, "probe failed"):
                 study.make_plan()
 
+    def test_retry_only_failed_compiles(self):
+        cases = [dict(program="x", edit="literal", start=str(i), end=str(i+1), compile=c)
+                 for i, c in enumerate(["failed", "ok", ""])]
+        jobs = [(row, b"source", []) for row in cases]
+        with patch.object(study.ev, "read_csv_with_header",
+                          return_value=(["plan_sha256: abc"], [], cases)):
+            self.assertEqual(study.retry_exports(jobs, "abc"),
+                             [(cases[0], b"source", ["-full_annot"])])
+            with self.assertRaisesRegex(ValueError, "different plan"):
+                study.retry_exports(jobs, "def")
+            with self.assertRaisesRegex(ValueError, "exactly once"):
+                study.retry_exports(jobs[1:], "abc")
+
     def test_changed_plan(self):
         with self.assertRaisesRegex(ValueError, "differs"):
             study.run_study("")
