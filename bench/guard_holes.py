@@ -12,9 +12,12 @@ explanation. The driver groups equal strings without interpreting their prose.
 --compare reads the seven-column TSV emitted below. Before the exact header it
 skips non-TSV preamble lines. After the header it reads rows, blank lines and
 trailing footers marked by #, EXECUTION SLOT, EXECUTION HOLD, EXECUTION LEG
-or exit=N. A recorded nonzero exit invalidates the report. It compares
-baseline verdicts, edit strings and site outcomes by byte range. Unavailable
-explanations and footer totals are opaque. It opens no fixtures and runs no
+or exit=N. A recorded nonzero exit invalidates the report. With --strict,
+each report must include the driver's newline-terminated # eligible summary
+in its footer. This checks the line's format only. It neither recounts the
+rows nor checks which fixtures ran. The comparison pairs baseline verdicts,
+edit strings and site outcomes by byte range. Unavailable explanations and
+footer totals do not affect agreement. It opens no fixtures and runs no
 compiler. Exit 1 means a difference, and exit 2 means invalid input.
 """
 
@@ -34,14 +37,17 @@ PROBE = Path(ev.ROOT) / "_build/default/src/GuardProbe.exe"
 REPORT_HEADER = "program\tstart\tend\tkind\toutcome\tedit\tunavailable_reason"
 SITE_KINDS = {"if", "eif", "when"}
 FOOTER_PREFIXES = ("#", "EXECUTION SLOT ", "EXECUTION HOLD ", "EXECUTION LEG ")
+REPORT_SUMMARY = re.compile(
+    r"# eligible=[0-9]+ offered=[0-9]+ accepted=[0-9]+ index_only=[0-9]+ undecided=[0-9]+\n"
+)
 
 
-def read_report(path):
+def read_report(path, *, strict=False):
     rows = {}
-    header = footer = False
+    header = footer = complete = False
     with open(path, encoding="utf-8") as report:
-        for lineno, line in enumerate(report, 1):
-            line = line.rstrip("\n")
+        for lineno, raw in enumerate(report, 1):
+            line = raw.rstrip("\n")
             where = f"{path}:{lineno}"
             if not header:
                 if line == REPORT_HEADER:
@@ -56,6 +62,8 @@ def read_report(path):
                 raise ValueError(f"{where}: failed guard report ({line})")
             if status is not None or ("\t" not in line and line.startswith(FOOTER_PREFIXES)):
                 footer = True
+                if strict and REPORT_SUMMARY.fullmatch(raw):
+                    complete = True
                 continue
             if footer:
                 raise ValueError(f"{where}: unexpected content after guard report footer")
@@ -83,6 +91,8 @@ def read_report(path):
         raise ValueError(f"{path}: missing guard report header")
     if not rows:
         raise ValueError(f"{path}: guard report has no rows")
+    if strict and not complete:
+        raise ValueError(f"{path}: missing complete # eligible summary line")
     return rows
 
 
@@ -224,12 +234,17 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, help="parallel probes (default: 2)")
     parser.add_argument("--compare", nargs=2, metavar=("BASE", "HEAD"),
                         help="compare two saved guard-hole TSV reports")
+    parser.add_argument("--strict", action="store_true",
+                        help="require the final summary in both --compare reports")
     args = parser.parse_args(argv)
+    if args.strict and not args.compare:
+        parser.error("--strict requires --compare")
     if args.compare:
         if args.programs or args.jobs is not None:
             parser.error("--compare takes only two saved reports")
         try:
-            return int(compare_reports(*(read_report(path) for path in args.compare)))
+            base, head = (read_report(path, strict=args.strict) for path in args.compare)
+            return int(compare_reports(base, head))
         except (OSError, ValueError) as e:
             parser.error(str(e))
     selection = ev.select_programs(ev.load_programs(), args.programs)
