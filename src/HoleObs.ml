@@ -1046,6 +1046,16 @@ end) = struct
        attachment still benefits from the same collection. *)
     let attached = Hashtbl.create 8 in
     let note_target h = Hashtbl.replace attached h.hole_id () in
+    (* An enclosing attachment can also cover the components of a result. *)
+    let within_argument known_ids v =
+      let protect = function
+        | Ov_result (h, Escaped) when List.mem h.hole_id known_ids ->
+          Ov_result (h, In_spine)
+        | v -> v in
+      match v with
+      | Ov_bag (_, ids, vs, hl) -> intern_bag_parts ids (List.map protect vs) hl
+      | Ov_ambiguous (_, vs) -> intern_ambiguous (List.map protect vs)
+      | _ -> protect v in
     let captures_result env oe =
       List.exists (fun x ->
           match List.assoc_opt x env with
@@ -1271,11 +1281,7 @@ end) = struct
             | _ when has_seq_eligible && inner_unused -> Ov_unknown
             | _ -> intern_bag [Ov_unknown; res] in
           seq_res, br
-        end else
-          (match res with
-           | Ov_result (h, Escaped) when List.mem h.hole_id known_ids ->
-             Ov_result (h, In_spine), br
-           | _ -> res, br)
+        end else within_argument known_ids res, br
       | Oe_app (e1, e2) ->
         let v1, b1 = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env e1 in
         let env2 = if b1 then taint_caller_dep env else env in
