@@ -531,14 +531,24 @@ let nsubst_sides =
            If neither sign fits, source_fraction reports the overflow. *)
         let term = scale_term_with (fun q -> source_fraction (Num.minus_num q)) j k t in
         stay, term :: move in
-    let side t =
+    let rec side t =
       List.fold_left (fun (stay, move) t ->
           match t with
           | Lin (j, k, v) when VarMap.mem v sb ->
             List.fold_left (summand j k) (stay, move)
               (additive_summands [] (VarMap.find v sb))
-          | _ -> nsubst_term sb t :: stay, move)
-        ([], []) (additive_summands [] t) in
+          | Mul ts ->
+            let neg, ts = List.fold_left_map factor false ts in
+            if neg then stay, Mul ts :: move else Mul ts :: stay, move
+          | _ -> t :: stay, move)
+        ([], []) (additive_summands [] t)
+    and factor neg t =
+      (* A negative factor reverses the whole product. Keep a difference
+         inside its factor so substitution never distributes a product. *)
+      match side t with
+      | stay, [] -> neg, sum_terms stay
+      | [], move -> not neg, sum_terms move
+      | stay, move -> neg, diff (sum_terms stay) (sum_terms move) in
     let left, to_right = side lhs and right, to_left = side rhs in
     sum_terms (left @ to_left), sum_terms (right @ to_right)
 

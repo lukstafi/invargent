@@ -141,6 +141,16 @@ let r3_min_int_tests =
       assert_equal (Eq (Add [vi; moved], Cst (min_int, 1), loc))
         (subst (Eq (vi, bound, loc))));
 
+    "#768: nsubst_atom moves a product only for an odd number of sign reversals" >:: (fun () ->
+      let x = vterm (rv "x") in
+      let subst factors = negate_j (Leq (vi, Mul factors, loc)) in
+      assert_equal (Leq (Add [vi; Mul [moved; x]], Cst (0, 1), loc))
+        (subst [bound; x]);
+      assert_equal (Leq (vi, Mul [moved; moved], loc))
+        (subst [bound; bound]);
+      assert_equal (Leq (vi, Mul [diff vi moved; x], loc))
+        (subst [Add [vi; bound]; x]));
+
     "#768: nsubst_atom preserves coefficient overflow diagnostics" >:: (fun () ->
       List.iter (fun scale ->
           assert_raises (Failure "int_of_big_int") (fun () ->
