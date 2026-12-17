@@ -582,6 +582,89 @@ let rec f : T 0 → Bool → Integer 0 = fun t b ->
   | B _ -> let y = assert false in match b with ?
 |}
 
+let guarded_witness_tests =
+  let witnessed constructor count source =
+    let items, uses = attach_solved_index_witnesses (annotated source) in
+    assert_equal ~msg:(constructor ^ " sites with witnesses") ~printer:string_of_int count
+      (List.length (List.filter (fun ((k, _), _) -> k = constructor) uses));
+    items in
+  let check count source () =
+    refutes_annotated source "lattice existential requires a term witness" ();
+    Checker.check_program (witnessed "MkC" count source) in
+  (* Each arm alone seeds A or B. Neither seed satisfies the other arm. *)
+  let two_arms constants bindings req_a req_b =
+    let consume name req = Printf.sprintf {|
+external let %s :
+  ∀e1, e2, e3, e4, e5, e6, f[%s].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+|} name req in
+    Printf.sprintf {|
+lattice %s
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons GateA : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+datacons GateB : ∀e, f[e ≤ f ∧ B ≤ f]. Cap f ⟶ Cap e
+%s%s
+let rec check_gate : Bool → Bool = fun _ ->
+  %s
+  match v1 with
+  | GateA y -> use_a v1 v2 v3 v4 v5 v6 y
+  | GateB y -> use_b v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|} constants (consume "use_a" req_a) (consume "use_b" req_b)
+      (String.concat " " (List.map (Printf.sprintf "let v%d = MkC in") bindings)) in
+  let join c = c ^ " ⊔ e2 ⊔ e3 ⊔ e4 ⊔ e5 ⊔ e6 ≤ e1" in
+  let meet c = c ^ " ≤ e1 ⊓ e2 ⊓ e3 ⊓ e4 ⊓ e5 ⊓ e6" in
+  let forward = [1; 2; 3; 4; 5; 6] in
+  let reverse = List.rev forward in
+  let case label constants bindings req =
+    label >:: check 6 (two_arms constants bindings (req "A") (req "B")) in
+  "#759: bounds before guarded witness search" >::: [
+    case "meet" "A, B, C" forward meet;
+    case "meet with extra candidate" "A, B, C, D" forward meet;
+    case "meet with extra candidate reversed" "A, B, C, D" reverse meet;
+    "join" >::: List.init 6 (fun i ->
+        let bindings = List.init 6 (fun j -> (i + j) mod 6 + 1) in
+        case (string_of_int i) "A, B, C, D" bindings join);
+    case "join reversed" "A, B, C, D" reverse join;
+    "incompatible live arms" >:: (fun () ->
+        let src = two_arms "A, B" forward (join "A" ^ " ∧ e1 ≤ A") (join "B") in
+        match Checker.check_program (witnessed "MkC" 0 src) with
+        | () -> assert_failure "accepted incompatible arms"
+        | exception Checker.Rejected {refuted = true; msg; _} ->
+          assert_bool msg (contains msg "requirement of use_a" && contains msg "requirement of use_b")
+        | exception Checker.Rejected {msg; _} -> assert_failure msg);
+    (* The bound on y applies only if the choice for x makes Gate reachable. *)
+    "avoidable arm" >:: check 2 {|
+lattice A, B
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e[e ≤ A]. Cap e
+external let impossible : ∀e[B ≤ e ∧ e ≤ A]. Cap e → Bool = "fun _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let x = MkC in let y = MkC in
+  match x with
+  | Gate -> impossible y
+  | MkC -> True
+|};
+    "avoidable order arm" >:: (fun () ->
+        let src = {|
+order A, B
+datatype Level : order
+datacons MkL : ∀o. Level o
+datacons Gate : ∀o[A ≤ o]. Level o
+external let impossible : ∀o[B ≤ o ∧ o ≤ A]. Level o → Bool = "fun _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let x = MkL in let y = MkL in
+  match x with
+  | Gate -> impossible y
+  | MkL -> True
+|} in
+        refutes_annotated src "order existential requires a term witness" ();
+        Checker.check_program (witnessed "MkL" 2 src));
+  ]
+
 let tests = "Checker" >::: [
     "#432: Checker.gen refuses a hole it reaches" >::
     refuses_hole ~filled:{|
@@ -4590,6 +4673,7 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         match Checker.check_program (annotated ~normalize:true global_const_run) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
+    guarded_witness_tests;
     "#545: Checker converts NumDefs.Projection_limit Expansion into undecided Rejected naming the item" >:: (fun () ->
         let _, _, rat_vars, rat_prod = TestFixtures.make_prod_source "x" "y" 65 in
         let _, _, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in

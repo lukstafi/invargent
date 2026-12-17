@@ -6574,19 +6574,29 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         hidden_vars in
     groups @ isolated in
 
+  let order_bounds lo hi =
+    let open OrderDefs in
+    let edge s t loc = Leq (osubst_term lo s, osubst_term hi t, loc) in
+    function
+    | Leq (s, t, loc) -> [edge s t loc]
+    | Eq (s, t, loc) -> [edge s t loc; edge t s loc] in
+  let lattice_bounds lo hi =
+    let open LatticeDefs in
+    let edge s t loc = Leq (lsubst_term lo s, lsubst_term hi t, loc) in
+    function
+    | Leq (s, t, loc) -> [edge s t loc]
+    | Eq (s, t, loc) -> [edge s t loc; edge t s loc] in
+
   let search_guarded ~step_limit ?(reorder=false) ?(seed_assignments=[]) ~atom_fvs ~formula_fvs
-      ~subst_atom ~sat ~implies ~candidates ~premise ~uncond ~branches comp_vars =
+      ~subst_atom ~bounds ~bot ~top ~sat ~implies ~candidates ~premise ~uncond ~branches comp_vars =
     let comp_set = vars_of_list comp_vars in
-    let base_st = match sat premise with
-      | Right st -> Some st
-      | Left _ -> None in
     let static_branches, dynamic_branches =
       List.partition (fun (bp, _) ->
           VarSet.is_empty (VarSet.inter comp_set (formula_fvs bp))) branches in
     let static_sts = List.filter_map (fun (bp, br) ->
         match sat (bp @ premise) with
         | Right st -> Some (st, br)
-        | Left _ -> None) static_branches in
+        | Left _ -> None) (([], uncond) :: static_branches) in
     (* Keep the original [comp_vars] order by default so the first pass
        dominates the unpruned search. When [reorder] is enabled on fallback,
        assign dynamic-premise variables first so branch premises instantiate
@@ -6599,51 +6609,68 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
             VarSet.empty dynamic_branches in
         let bp_first, bp_rest = List.partition (fun v -> VarSet.mem v dyn_bp_vars) comp_vars in
         bp_first @ bp_rest in
-    let vars = Array.of_list ordered_vars in
-    let n = Array.length vars in
-    let ready_at assigned fvs =
-      VarSet.subset (VarSet.inter comp_set fvs) assigned in
-    let check_partial assigned sb =
-      let ok_base = match base_st with
-        | None -> true
-        | Some st ->
-          let ready = List.filter (fun a -> ready_at assigned (atom_fvs a)) uncond in
-          ready = [] || implies st (List.map (subst_atom sb) ready) in
-      ok_base
-      && List.for_all (fun (st, br) ->
-          let ready = List.filter (fun a -> ready_at assigned (atom_fvs a)) br in
-          ready = [] || implies st (List.map (subst_atom sb) ready)) static_sts
+    let check ~guard ~goals =
+      let entails st br =
+        let req = goals br in
+        req = [] || implies st req in
+      List.for_all (fun (st, br) -> entails st br) static_sts
       && List.for_all (fun (bp, br) ->
-          if not (ready_at assigned (formula_fvs bp)) then true
-          else
-            match sat (List.map (subst_atom sb) bp @ premise) with
+          match guard bp with
+          | None -> true
+          | Some bp ->
+            match sat (bp @ premise) with
             | Left _ -> true
-            | Right st ->
-              let ready = List.filter (fun a -> ready_at assigned (atom_fvs a)) br in
-              ready = [] || implies st (List.map (subst_atom sb) ready)) dynamic_branches in
+            | Right st -> entails st br) dynamic_branches in
+    let check_partial assigned sb =
+      let ready fvs = VarSet.subset (VarSet.inter comp_set fvs) assigned in
+      check
+        ~guard:(fun bp ->
+            if ready (formula_fvs bp) then Some (List.map (subst_atom sb) bp) else None)
+        ~goals:(fun br ->
+            List.filter_map (fun a ->
+                if ready (atom_fvs a) then Some (subst_atom sb a) else None) br) in
+    (* With v fixed, every completion lies between lo and hi. Monotonicity
+       weakens a goal s ≤ t to s[lo] ≤ t[hi]. Reversing the bounds in a guard
+       restricts the test to cases where every completion enters the arm. *)
+    let domains () =
+      let extreme t = varmap_of_assoc (List.map (fun v -> v, (t, dummy_loc)) comp_vars) in
+      let low = extreme bot and high = extreme top in
+      (* Share each trial across prefixes. Large pools can contain many unused
+         constants, so stop filtering at the cap and search the rest as is. *)
+      let trials_left = ref step_limit in
+      List.map (fun v ->
+          let possible t =
+            if !trials_left = 0 then true
+            else begin
+              decr trials_left;
+              let lo = VarMap.add v (t, dummy_loc) low in
+              let hi = VarMap.add v (t, dummy_loc) high in
+              check ~guard:(fun bp -> Some (List.concat_map (bounds hi lo) bp))
+                ~goals:(List.concat_map (bounds lo hi))
+            end in
+          v, Seq.memoize (Seq.filter possible (List.to_seq candidates))) ordered_vars in
     let steps = ref 0 in
-    let rec go i assigned sb =
-      if i = n then (
+    let rec go assigned sb = function
+      | [] ->
         incr steps;
-        if check_partial assigned sb then Some sb else None)
-      else if !steps >= step_limit then None
-      else
-        let v = vars.(i) in
+        if check_partial assigned sb then Some sb else None
+      | (v, domain) :: remaining ->
         let assigned' = VarSet.add v assigned in
-        let rec try_cands = function
-          | [] -> None
-          | _ when !steps >= step_limit -> None
-          | t :: rest ->
+        let rec try_cands ts =
+          if !steps >= step_limit then None else
+          match ts () with
+          | Seq.Nil -> None
+          | Seq.Cons (t, rest) ->
             let sb' = VarMap.add v (t, dummy_loc) sb in
             let next =
-              if i + 1 < n && not (check_partial assigned' sb') then (
+              if remaining <> [] && not (check_partial assigned' sb') then (
                 incr steps;
                 None)
-              else go (i + 1) assigned' sb' in
+              else go assigned' sb' remaining in
             match next with
             | Some _ as ans -> ans
             | None -> try_cands rest in
-        try_cands candidates in
+        try_cands domain in
     let check_seed defs =
       let sb = List.fold_left (fun acc (v, t) ->
           if VarSet.mem v comp_set then VarMap.add v (t, dummy_loc) acc else acc)
@@ -6655,7 +6682,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     let found =
       match List.find_map check_seed seed_assignments with
       | Some _ as ans -> ans
-      | None -> go 0 VarSet.empty VarMap.empty in
+      | None when step_limit = 0 -> None
+      | None ->
+        let ds = domains () in
+        if List.exists (fun (_, ts) -> Seq.is_empty ts) ds then None
+        else go VarSet.empty VarMap.empty ds in
     Option.map (fun sb ->
         List.map (fun v -> v, fst (VarMap.find v sb)) comp_vars)
       found in
@@ -6842,6 +6873,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                   ~atom_fvs:OrderDefs.fvs_atom
                   ~formula_fvs:OrderDefs.fvs_formula
                   ~subst_atom:OrderDefs.osubst_atom
+                  ~bounds:order_bounds ~bot:OrderDefs.Bot ~top:OrderDefs.Top
                   ~sat:(OrderLogic.satisfiable poset)
                   ~implies:(OrderLogic.implies_cnj poset)
                   ~candidates:(scope_terms @ const_terms)
@@ -6895,6 +6927,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                   ~atom_fvs:LatticeDefs.fvs_atom
                   ~formula_fvs:LatticeDefs.fvs_formula
                   ~subst_atom:LatticeDefs.lsubst_atom
+                  ~bounds:lattice_bounds ~bot:LatticeDefs.Bot ~top:LatticeDefs.Top
                   ~sat:(LatticeLogic.satisfiable poset)
                   ~implies:(LatticeLogic.implies_cnj poset)
                   ~candidates
