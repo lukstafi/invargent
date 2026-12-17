@@ -133,7 +133,7 @@ val create :
   ?enabled:(Strategy.t -> bool) ->
   ?accept:(Terms.annot_item list -> verdict) ->
   ?on_commit:(Terms.annot_item list -> unit) ->
-  ?report:(string -> Terms.typ_scheme -> unit) ->
+  ?report:(Terms.annot_item list -> string -> Terms.typ_scheme -> unit) ->
   unit ->
   driver
 

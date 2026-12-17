@@ -2971,7 +2971,7 @@ let rec min_binding = function
   "avl_tree--rotr-simple" >::
     (fun () ->
        skip_if !debug "debug";
-       test_case "avl_tree--rotr-simple"
+       let source =
 "datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
@@ -3002,7 +3002,8 @@ let rotr = efunction (* hl = hr + 3 *)
           let l' = create ll lx lrl in
           let r' = create lrr x r in
           create l' lrx r'))
-"
+" in
+       test_case "avl_tree--rotr-simple" source
         (* Converges at pass 3 once unchanged [tpar] preserves [Extype]
            instantiation (#652), instead of stalling until pass-8 widening;
            under [0 ≤ n], [3 ≤ k ∧ n + 3 ≤ k ∧ k ≤ max (n + 4, n + 3)] is
@@ -3012,6 +3013,12 @@ let rotr = efunction (* hl = hr + 3 *)
     ((Avl (a, n + 3), a, Avl (a, n)) → ∃k[3 ≤ k ∧ n + 3 ≤ k ∧
        k≤max (n + 4, n + 3)].Avl (a, k)) ∧
   0 ≤ n"];
+       let _, annot = InvarGenTTest.infer_source ~check:true source in
+       let last = List.hd (List.rev annot) in
+       assert_equal ~cmp:InvarGenTTest.equal_signature_tokens ~printer:Fun.id
+         "val rotr : ∀n, a[0 ≤ n].
+          (Avl (a, n + 3), a, Avl (a, n)) → ∃k[n + 3 ≤ k ∧ k ≤ n + 4].Avl (a, k)"
+         (Format.asprintf "%a" pr_signature [last])
     );
 
   "avl_tree--rotr-simple2" >::
@@ -3140,7 +3147,7 @@ let rotr = fun l x r -> (* hl = hr + 3 *)
   "avl_tree--rotl-simple" >::
     (fun () ->
        skip_if !debug "debug";
-       test_case "avl_tree--rotl-simple"
+       let source =
 "datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
@@ -3171,7 +3178,8 @@ let rotl = efunction (* hl + 3 = hr *)
           let l' = create l x rll in
           let r' = create rlr rx rr in
           create l' rlx r'))
-"
+" in
+       test_case "avl_tree--rotl-simple" source
         (* Converges at pass 3 (#652); equivalent to [n + 3 ≤ k ∧ k ≤ n + 4]
            under [0 ≤ n]. *)
         [2,"∃n, a.
@@ -3179,6 +3187,12 @@ let rotl = efunction (* hl + 3 = hr *)
     ((Avl (a, n), a, Avl (a, n + 3)) → ∃k[3 ≤ k ∧ k ≤ n + 4 ∧ n + 3 ≤ k ∧
        k≤max (n + 4, n + 3)].Avl (a, k)) ∧
   0 ≤ n"];
+       let _, annot = InvarGenTTest.infer_source ~check:true source in
+       let last = List.hd (List.rev annot) in
+       assert_equal ~cmp:InvarGenTTest.equal_signature_tokens ~printer:Fun.id
+         "val rotl : ∀n, a[0 ≤ n].
+          (Avl (a, n), a, Avl (a, n + 3)) → ∃k[n + 3 ≤ k ∧ k ≤ n + 4].Avl (a, k)"
+         (Format.asprintf "%a" pr_signature [last])
     );
 
   "avl_tree--rotl-simple2" >::

@@ -726,6 +726,39 @@ let bound_schemes st p sch schs loc =
                                          (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
     schs
 
+(* A view only changes the guard. Prove it pointwise at the same hidden
+   indices, in both directions, even for packages in argument position. *)
+let check_views st bindings loc body =
+  let invalid () = malformed "for an exported package" loc in
+  let check (name, views) =
+    let ((vs, pre, ty) as scheme) = match List.assoc_opt name bindings with
+      | Some s -> s | None -> invalid () in
+    let instances = package_instances ty in
+    List.map (fun (instance, (hidden, guard, payload)) ->
+        let tag, args = match instance with
+          | TCons ((Extype _ as tag), args) when List.mem instance instances -> tag, args
+          | _ -> invalid () in
+        let original = match Hashtbl.find_opt st.constructors tag with
+          | Some (_, decl) -> package_body scheme args decl
+          | None -> None in
+        let original = match original with
+          | Some (ws, phi, t) when ws = hidden && t = payload -> phi
+          | _ -> invalid () in
+        let scope = add_vars hidden (vars_of_list vs) in
+        if not (VarSet.for_all (fun v -> is_numeric_sort (var_sort v) && VarSet.mem v scope)
+                  (fvs_formula guard) &&
+                List.for_all (function A (Num_atom _) -> true | _ -> false) guard)
+        then invalid ();
+        let ws, sb = renaming (VarSet.elements scope) in
+        let before = hvsubst_formula sb original and after = hvsubst_formula sb guard in
+        all ws (imp (hvsubst_formula sb pre)
+                  (Conj [imp before (leaves st.ctx "exported package guard" after);
+                         imp after (leaves st.ctx "original package guard" before)])))
+      views in
+  match st.choices.views with
+  | [] -> body
+  | views -> Conj (body :: List.concat_map check views)
+
 (* A toplevel [let] generalizes only a value (#261). A toplevel scheme is
    closed, so every variable in a type would be generalized. The scheme of
    the definition is tested with the schemes it publishes: each published
@@ -772,7 +805,7 @@ let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed
     let sch = close sch in
     let env = (x, sch) :: env in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
-    env, [x, definition st env x sch e tests loc]
+    env, [x, check_views st [x, sch] loc (definition st env x sch e tests loc)]
   | ILetVal (_, (PVar (x, _) as p), e, sch, schs, choices, _, loc) ->
     check_sch loc sch;
     List.iter (fun (_, s) -> check_sch loc s) schs;
@@ -780,7 +813,7 @@ let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed
     let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
     let f = definition st env x sch e [] loc in
-    schs @ env, [x, Conj (f :: bound_schemes st p sch schs loc)]
+    schs @ env, [x, check_views st schs loc (Conj (f :: bound_schemes st p sch schs loc))]
   | ILetVal (_, p, e, sch, schs, choices, _, loc) ->
     check_sch loc sch;
     List.iter (fun (_, s) -> check_sch loc s) schs;
@@ -794,8 +827,9 @@ let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed
     let body = all ws (imp phi' (Conj [pat_fits st p ty';
                                        gen {st with ren = own; chain = invariants <> []}
                                          env e ty'])) in
-    schs @ env, [name, Conj (body :: inhabited st name sch loc
-                             :: bound_schemes st p sch schs loc)]
+    schs @ env, [name, check_views st schs loc
+                   (Conj (body :: inhabited st name sch loc
+                          :: bound_schemes st p sch schs loc))]
 
 (** {2 One-point elimination} *)
 

@@ -1013,6 +1013,31 @@ let rec f : ∀n. Integer n → Integer (n + 1) = fun x ->
         match verdict ([a], [], TVar a) with
         | None -> assert_failure "the checker accepted String as ∀a. a"
         | Some msg -> assert_bool msg (contains msg "the type of s"));
+    "#754: the exported package guard must hold in both directions" >:: (fun () ->
+        let items = infer_example "liquid_bsearch2_harder4" in
+        Checker.check_program items;
+        let change transform choices =
+          match choices.views with
+          | ["bsearch", [instance, ([i], guard, payload)]] ->
+            let views = ["bsearch", [instance, ([i], transform i guard, payload)]] in
+            {choices with views}
+          | _ -> assert_failure "missing binary search view" in
+        let refuses reason transform =
+          let altered = List.map (function
+              | ILetVal (d,p,e,s,b,c,prov,lc) ->
+                ILetVal (d,p,e,s,b,change transform c,prov,lc)
+              | ILetRecVal (d,x,e,s,t,c,prov,lc) ->
+                ILetRecVal (d,x,e,s,t,change transform c,prov,lc)
+              | item -> item) items in
+          match Checker.check_program altered with
+          | () -> assert_failure ("accepted a bad " ^ reason)
+          | exception Checker.Rejected {refuted; msg; _} ->
+            assert_bool msg (refuted && contains msg reason) in
+        let force_zero v guard =
+          A (Num_atom (NumDefs.Eq (Lin (1,1,v), Cst (0,1), dummy_loc))) :: guard in
+        refuses "exported package guard" force_zero;
+        refuses "original package guard" (fun _ _ -> []);
+        refuses "malformed" (fun _ -> force_zero (VNam (Int_sort, "n99"))));
     "a right witness leaves no quantifier" >:: (fun () ->
         let items = with_use "q" abs_witness abs_refs (annotated hidden_index) in
         match counted items with

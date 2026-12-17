@@ -80,6 +80,10 @@ val unimplied_checked :
   ?max_rows:int -> ?round_int:bool ->
   Terms.formula -> Terms.formula -> entailment
 
+(** Suggest an equivalent guard for one instantiated linear numeric package.
+    The checker proves both implications before export. *)
+val simplify_package : premise:Terms.formula -> Terms.typ_scheme -> Terms.typ_scheme option
+
 (** Compare [written] against [published] under enclosing facts [ambient].
     Returns [(outcome, sigma, goal)] where [sigma] maps original binders of
     [published] to terms in [written]'s variables and [goal] holds the

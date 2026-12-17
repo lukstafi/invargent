@@ -250,6 +250,57 @@ let unimplied_checked ?(max_rows = 4096) ?(round_int = false) premise goal =
     | NumLogic.Nonlinear_elimination -> Limit "nonlinear elimination limit"
     | Failure msg when msg = "int_of_big_int" -> Limit "numeric coefficient overflow"
 
+(* The arguments are now those of one occurrence, so two formal parameters
+   can have become equal or differ by a constant. *)
+let simplify_package ~premise (hidden, guard, payload) =
+  let exception Skip in
+  let numeric_atom = function
+    | A (Num_atom a) -> not (NumDefs.is_nonlinear_atom a)
+    | _ -> false in
+  let implies facts atom =
+    match unimplied_checked facts [A (Num_atom atom)] with
+    | Unimplied [] -> true
+    | Unimplied _ -> false
+    | Unsat_premise | Limit _ -> raise Skip in
+  (* Each step may use the surviving earlier atoms and the untouched
+     later ones. In particular two duplicates cannot erase each other. *)
+  let pass f atoms =
+    let rec loop left = function
+      | [] -> List.rev left
+      | a :: rest ->
+        let facts () = premise @ List.rev_append left rest in
+        match f facts a with
+        | None -> loop left rest
+        | Some b -> loop (b :: left) rest in
+    loop [] atoms in
+  let settle facts = function
+    | A (Num_atom ((NumDefs.Opti (a,b,lc) | Subopti (a,b,lc)) as atom)) as original ->
+      let leq a b = match canonical_linear_diff a b with
+        | Some ([], c) -> Num.sign_num c <= 0
+        | _ -> implies (facts ()) (Leq (a,b,lc)) in
+      let replace smaller larger =
+        let result = match atom with
+          | NumDefs.Subopti _ -> leq_of_nonpositive smaller lc
+          | _ ->
+            let l, r = NumDefs.leq_zero_sides (norm_num_term larger) in
+            if VarSet.is_empty (VarSet.inter (vars_of_list hidden) (NumDefs.fvs_term l))
+            then NumDefs.Eq (r,l,lc) else NumDefs.Eq (l,r,lc) in
+        Some (A (Num_atom result)) in
+      if leq a b then replace a b
+      else if leq b a then replace b a
+      else Some original
+    | a -> Some a in
+  let prune facts = function
+    | A (Num_atom (NumDefs.Leq _ as a)) when implies (facts ()) a -> None
+    | a -> Some a in
+  try
+    if not (List.for_all numeric_atom guard && List.for_all numeric_atom premise)
+    then None else
+    let simplified = pass prune (pass settle guard) in
+    if simplified = guard then None else Some (hidden, simplified, payload)
+  with Skip | NumDefs.Projection_limit _ -> None
+     | Failure msg when msg = "int_of_big_int" -> None
+
 (* Certify feasibility / counterexamples before declaring [Strengthened],
    so incomplete entailment proofs (order diamonds, integer parity, nonlinear
    products) never produce false missing-atom reports. *)

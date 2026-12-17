@@ -128,7 +128,7 @@ type driver = {
   enabled : Strategy.t -> bool;
   accept : Terms.annot_item list -> verdict;
   on_commit : Terms.annot_item list -> unit;
-  report : string -> Terms.typ_scheme -> unit;
+  report : Terms.annot_item list -> string -> Terms.typ_scheme -> unit;
 }
 
 let create
@@ -136,7 +136,7 @@ let create
     ?(enabled = Strategy.default_enabled)
     ?(accept = fun _ -> Accepted)
     ?(on_commit = ignore)
-    ?(report = fun _ _ -> ())
+    ?(report = fun _ _ _ -> ())
     () =
   {
     gamma = initial_gamma;
@@ -392,7 +392,7 @@ let commit driver (cc : checked_candidate) =
   driver.reusable_cycle_schemes <-
     cc.finished.reusable_schemes @ driver.reusable_cycle_schemes;
   driver.rev_items <- List.rev_append cc.finished.items driver.rev_items;
-  List.iter (fun (x, sch) -> driver.report x sch) cc.finished.bindings
+  List.iter (fun (x, sch) -> driver.report cc.finished.items x sch) cc.finished.bindings
 
 let item ?(selected = ignore) driver ~finish ~leaf ~layers problem =
   let cc = solve driver ~finish ~leaf ~layers problem in

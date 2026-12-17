@@ -15876,15 +15876,16 @@ let check_half : ∀x. Num x → Bool = fun x ->
       test_case ~around:skip_debug_fixture (take_fixture "liquid_bsearch2_harder4_annotated");
       test_case ~around:skip_debug_fixture (take_fixture "liquid_bsearch2_harder4_annotated_inplace");
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
-        assert_scheme ~check:true
-          "∀n. Integer n → ∃k[k=min (n, n)].(Integer k, Integer (n + n + -k))"
-          "test_wrap"
-          {|
+        let _, annot = infer_source ~check:true {|
 let test_wrap n =
   let rec mk a b = eif a <= b then (a, b) else (b, a) in
   let rec wrap k = mk k k in
   wrap n
-|});
+|} in
+        check_and_run annot;
+        assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+          "val test_wrap : ∀n. Integer n → ∃k[k = n].(Integer k, Integer (n + n + -k))"
+          (Format.asprintf "%a" Terms.pr_signature annot));
       test_case ~around:skip_debug_fixture (take_fixture "liquid_queen_simpler");
       test_case ~around:skip_debug_fixture (take_fixture "liquid_queen");
       test_case ~around:skip_debug_fixture (take_fixture "liquid_isort_simpler1");
