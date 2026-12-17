@@ -608,6 +608,24 @@ let tests = "NumLogic" >::: [
     let at_one = satisfiable_exn [Eq (Lin (1,1,v),Cst (1,1),dummy_loc)] in
     assert_bool "a sum too large for one literal stays positive"
       (implies_cnj at_one [Leq (Cst (1,1),oversized,dummy_loc)]));
+  "#789: required affine equalities round-trip two signed summands" >:: (fun () ->
+    let i = Coord.of_var (VNam (Int_sort, "i")) in
+    let j = Coord.of_var (VNam (Int_sort, "j")) in
+    let cmp_v = Stdlib.compare in
+    let twice = Num.(!/max_int +/ !/max_int) in
+    let row c = [i, !/1; j, c], Num.minus_num twice, dummy_loc in
+    let check w =
+      assert_equal None (expand_atom_opt true w);
+      assert_raises (Failure "int_of_big_int") (fun () -> expand_atom false w);
+      match flatten ~cmp_v (expand_atom true w) with
+      | Eq_w actual -> assert_bool "exact signed coefficients" (equal_w ~cmp_v w actual)
+      | _ -> assert_failure "expected an equation" in
+    List.iter (fun c ->
+        check (row c);
+        check (mult !/(-1) (row c)))
+      [twice; Num.(twice -/ !/1)];
+    let beyond = row Num.(twice +/ !/1) in
+    assert_raises (Failure "int_of_big_int") (fun () -> expand_atom true beyond));
   "denom and negation_elim stay in big numbers past max_int (#187)" >:: (fun () ->
     let m = max_int and ms = string_of_int max_int and ms1 = string_of_int (max_int - 1) in
     let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") and n = VNam (Int_sort, "n") in

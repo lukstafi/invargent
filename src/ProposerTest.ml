@@ -443,12 +443,12 @@ let tests = "Proposer" >::: [
     "coefficient overflow during publication rolls back the solved package" >:: (fun () ->
         Terms.reset_state ();
         Infer.reset_state ();
-        (* The pattern combines two representable equations into n = 2 * max_int.
+        (* The pattern combines two representable equations into n = 3 * max_int.
            The efunction gives the solver a package to update before that step. *)
         let source = Printf.sprintf {|
 datatype Box
-datacons Hide : ∀n,k[n=%d k ∧ k=2]. Integer k ⟶ Box
-external let box : Box = "Hide 2"
+datacons Hide : ∀n,k[n=%d k ∧ k=3]. Integer k ⟶ Box
+external let box : Box = "Hide 3"
 let (Hide x, f) = (box, efunction True -> 0 | False -> 1)
 |} max_int in
         let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
@@ -487,7 +487,7 @@ let rec forever = Grow forever
         (* Add the equations after search so the first overflow occurs when
            the affine cycle strategy forces the tentative answer's scheme. *)
         let equations = Parser.formula Lexer.token
-            (Lexing.from_string (Printf.sprintf "n=%d k ∧ k=2" max_int)) in
+            (Lexing.from_string (Printf.sprintf "n=%d k ∧ k=3" max_int)) in
         let solver ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
           let q, residual, predicates = InvarGenT.solver ?written ?rigid_params
               ~uses_pos_assertions ~new_ex_types ~preserve cn in

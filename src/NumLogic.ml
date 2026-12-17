@@ -1161,9 +1161,34 @@ let expand_atom_sides (vars, cst, loc) =
     if num_fits_int cst then cst, !/0 else !/0, minus_num cst in
   expand_w (left_vars, left_cst, loc), expand_w (right_vars, right_cst, loc)
 
+(* A constructor index can name the same variable twice at max_int.
+   Preserve that sum when a required equation has no single-coefficient
+   spelling. Two summands keep a finite range stop for growing rows. *)
+let expand_sum_sides (vars, cst, _) =
+  let insert make c (left, right) =
+    let magnitude = abs_num c in
+    let terms rest =
+      if num_fits_int magnitude then make magnitude :: rest
+      else if is_integer_num magnitude then
+        make !/max_int :: make (magnitude -/ !/max_int) :: rest
+      else failwith "int_of_big_int" in
+    if c >/ !/0 then terms left, right
+    else if c </ !/0 then left, terms right
+    else left, right in
+  let left, right = List.fold_left (fun sides (m, c) ->
+      insert (fun k -> expand_mon_term k m) c sides)
+      (insert expand_cst cst ([], [])) vars in
+  let pack = function
+    | [] -> Cst (0, 1)
+    | [t] -> t
+    | ts -> Add ts in
+  pack left, pack right
+
 let expand_atom_row equ (_, _, loc as row) =
   let left, right =
     if row_fits_sides row then expand_sides row
+    else if equ && not (row_fits_atom row || w_has_nonlinear row) then
+      expand_sum_sides row
     else expand_atom_sides row in
   if equ then Eq (left, right, loc) else Leq (left, right, loc)
 
@@ -2985,7 +3010,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
   let expand_residual row =
     match expand_atom_opt true row with
     | Some eq -> eq
-    | None -> failwith "int_of_big_int" in
+    | None -> expand_atom true row in
   let expand_binding ~fits_int m lc w =
     if fits_int then
       Eq (expand_mon_term !/1 m, expand_w w, lc)

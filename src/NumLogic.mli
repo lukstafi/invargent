@@ -338,6 +338,9 @@ val unexpand_sides :
 val expand_atom_row :
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
+(** A required affine equation can spell an oversized integer coefficient
+    or constant as two summands of magnitude at most [max_int] each.
+    [expand_atom_opt] keeps the single-coefficient limit for optional rows. *)
 val expand_atom :
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
