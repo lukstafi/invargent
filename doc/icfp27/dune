@@ -18,6 +18,8 @@
   %{project_root}/src/Smt.ml
   gen_numbers.py
   %{project_root}/bench/results/results.csv
+  (glob_files %{project_root}/bench/results/invariant_retries.csv)
+  %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
   %{project_root}/bench/results/toolchain.txt
@@ -50,6 +52,8 @@
   %{project_root}/src/Smt.ml
   gen_numbers.py
   %{project_root}/bench/results/results.csv
+  (glob_files %{project_root}/bench/results/invariant_retries.csv)
+  %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
   %{project_root}/bench/results/toolchain.txt
@@ -74,6 +78,8 @@
   %{project_root}/README.md
   %{project_root}/.github/workflows/paper.yml
   %{project_root}/bench/results/results.csv
+  %{project_root}/bench/results/invariant_retries.csv
+  %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
   %{project_root}/bench/results/toolchain.txt

@@ -155,7 +155,7 @@ A bound of round $r$ follows from the constraint of the constructor of $v$ and t
 The induction is on the round because values can be cyclic: $\kw{let\ rec}\ t = \texttt{Step}\ t$ is a value.
 A bound that a constructor can establish only from the same bound on its own field, such as $0 \le n$ for a tower of successors with no base requirement, never enters a round, and the cyclic tower indeed has every index.
 
-The rule is used sparingly.
+In a replay of the \NAllAccepted{} accepted benchmarks, the checker used the invariant rule in \NInvariantPrograms{} programs.
 A definition is first checked without it.
 If that fails, it is checked again with the invariant of the type of each function argument, and of each variable that the argument's pattern binds, added to the premises of the clause.
 The checker follows the arrows given by a definition's scheme.
@@ -177,8 +177,6 @@ Then each definition has its annotated scheme, each published name its published
 
 The rule adds the bounds of the received argument and of each binding of its pattern to the premises for the guards and body.
 Appendix~\ref{app:proofs} proves the theorem and shows why the rule preserves type soundness.
-
-\pending{Report how many accepted programs need the invariant rule: \tbd{} of \NAllAccepted{}.}
 
 \paragraph{The trusted base}
 Acceptance rests on the following, including the simplification of obligations, and on nothing in \S\ref{sec:search}.
@@ -230,14 +228,25 @@ This is the case for about 420 of the 439 programs of the test suite.
 
 The others keep an existential under a universal quantifier.
 The solver must then eliminate quantifiers, and it sometimes runs out of its limit.
-Before the certificate carried witnesses, the solver ran out of its limit on several programs in the benchmark set.
+Before the certificate carried witnesses, the checker left \NPreWitnessUndecided{} benchmarks undecided.
+Table~\ref{tab:pre-witness} matches these programs by name to the current benchmarks.
+The current run yielded \NPreWitnessOutcomes{}.
+A failed search leaves the checker no answer to verify.
+The inputs changed for \NPreWitnessChanged{} of the \NPreWitnessUndecided{} programs.
+Comparing two versions of the tool cannot isolate the effect of adding witnesses.
+
+\begin{table}
+\caption{Programs the checker left undecided before the certificate carried witnesses. We compare the SHA-256 hashes of the source files and the compiler flags recorded for each program. The checker ran with \NPreWitnessLimit{} per query in the earlier run and \NCurrentCheckerLimit{} in the current run.}
+\label{tab:pre-witness}
+\small
+\PreWitnessTable
+\end{table}
 
 The certificate now records witnesses that remove some of these quantifiers.
 On seven programs measured by hand, the queries that keep a quantifier went from between two and eleven per program to none for six of them, and two programs that had been undecided are accepted.
 Two groups remain.
 A witness chosen with hindsight is not a witness in the order of the rules, so those programs keep their existential.
 And the search validates a witness before exporting it, at a cost that grows with the number of absolute values in it, so it exports none for one cyclic value with ten of them.
-\pending{Compare the pre-witness and current runs by program. Report the verdicts of the programs the pre-witness checker left undecided.}
 
 The checker costs little.
 The test suite takes the same wall-clock time with and without it on a 16-core machine, and 14\% more CPU time.
