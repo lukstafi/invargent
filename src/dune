@@ -198,6 +198,16 @@
  (deps ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py)
  (action (run python3 -B ../bench/test_guard_holes.py %{exe:GuardProbe.exe})))
 
+(alias
+ (name runtest)
+ (deps (alias mutation-check)))
+
+(rule
+ (alias mutation-check)
+ (deps ../bench/test_mutation_study.py ../bench/mutation_study.py ../bench/evaluate.py
+       ../bench/results/mutation/plan.csv ../examples/liquid_bsearch2_harder4_exact.gadt)
+ (action (run python3 -B ../bench/test_mutation_study.py %{exe:GuardProbe.exe} %{exe:Main.exe})))
+
 (test
  (name CheckNativeLink)
  (modules CheckNativeLink)

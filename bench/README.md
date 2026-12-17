@@ -47,6 +47,61 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 `liquid/` ports the eleven InvarGenT examples of those benchmarks to LiquidHaskell, and `liquid/check.py` counts the annotation each port needs and shows that every counted line is needed. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
 
+## Mutation study with the checker on
+
+Build the compiler and probe with `dune build`. From the repository root, use
+OCaml 5.5.1, Z3 5.4.1 and GNU `timeout`. Choose an empty scratch directory for
+the two CSVs. The run executes code from the trusted examples.
+
+```sh
+python3 -B bench/mutation_study.py --plan > "$scratch/plan.csv"
+cmp "$scratch/plan.csv" bench/results/mutation/plan.csv
+python3 -B bench/mutation_study.py --run > "$scratch/results.csv"
+```
+
+The [plan](results/mutation/plan.csv) records every program in
+`programs.tsv`. An `original` row gives the flags, source hash, number of
+explicit tests and candidate counts for an acceptance in the paper's
+`results.csv`. Each row below it up to the next program replaces the
+half-open byte range `[start,end)` of that original by `replacement`.
+An `excluded` row records a program the paper's run did not accept.
+
+GuardProbe reads parsed definitions and constructor declarations. A guard
+edit adds one to the left side of a single numeric comparison in `if`,
+`eif` or `when`. A literal edit adds one to an integer in executable code,
+including a guard operand or a coefficient. At the largest OCaml integer
+it subtracts one. An edit to a constructor replaces one explicit premise
+by `0 = 0` or changes one integer in its result indices by the literal
+rule. The parser turns result indices into constraints. The edits leave
+tests, static assertion predicates, schemes and external declarations intact.
+
+For each program take the first two available edits in each of the three
+families, ranked by SHA-256 of the compact ASCII JSON array
+`["mutation-v1",program,edit,start,end,replacement]` with Python's default
+Unicode escaping. Break ties by the last four fields in order. The constructor
+family pools `premise` and `index`. Each edit stands alone. A refusal or
+timeout uses up its place in the sample.
+
+`--run` regenerates the plan and checks it byte for byte. It checks all
+originals first and stops on a new acceptance outside the sample. Two
+workers run independent jobs, each in a fresh directory. The compiler gets
+the fixture flags, `-check_timeout 60000` and `-keep_assert_false` so a
+reachable assertion cannot silently fall through to a later arm.
+`-time` supplies evidence that the checker ran. With `-no_verif` the
+driver can count acceptance before it invokes `ocamlc` to compile and link
+the export. Running the executable evaluates the top-level bindings and
+the original tests. Each compiler run gets 180 s, with a 600 s outer
+bound. Compilation, linking and execution each get 30 s.
+
+Only a complete run with exit zero supplies results. Discard partial
+output before restarting. A blank stage was never reached. A runtime
+`ok` with zero explicit tests means that initialization completed.
+An uncaught `Assert_failure` counts even if a Boolean test simply returned
+false. The type checker checks the type of the test, not its truth.
+Review failures against the source, the original run and the contracts
+of the external implementations. Static assertions erased on export
+cannot fail directly in this experiment.
+
 ## Guard holes
 
 `python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.

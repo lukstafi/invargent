@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Controls for single-source mutation, checking and execution."""
+
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+import mutation_study as study
+
+
+class Sampling(unittest.TestCase):
+    def test_sites(self):
+        raw = """(* 333 ≤ 7 *)
+datatype D : int
+datacons A : ∀n, m, k[k=max(m,n) ∧ 0≤n]. Integer k ⟶ D (n+2)
+type D += B : D 3
+external let p : Integer 99 = "98"
+let rec f : Integer 9 → Bool = fun n ->
+  assert num 5 <= n;
+  if (n) <= 4 && n ≤ 6 then True else
+    match n with x when (-1)*x ≤ (x - 7) -> True | _ -> False
+test (f 8)
+""".encode()
+        tests, sites = study.probe("control", raw, [])
+        self.assertEqual(tests, 1)
+        self.assertEqual([(kind, raw[a:b].decode()) for a, b, kind in sites], [
+            ("premise", "k=max(m,n)"), ("premise", "0≤n"),
+            ("index", "2"), ("index", "3"),
+            ("guard", "<="), ("literal", "4"), ("guard", "≤"), ("literal", "6"),
+            ("literal", "-1"), ("guard", "≤"), ("literal", "7")])
+        counts, edits = study.sample("control", raw, sites)
+        self.assertEqual(counts, [3, 4, 4])
+        self.assertEqual(len(edits), 6)
+        self.assertEqual(study.sample("control", raw, reversed(sites)), (counts, edits))
+
+    def test_replacements(self):
+        self.assertEqual(study.replacement("guard", "≤"), " + 1 ≤")
+        self.assertEqual(study.replacement("premise", "n=max(m,k)"), "0 = 0")
+        self.assertEqual(study.replacement("literal", "-1"), "0")
+        self.assertEqual(study.replacement("index", str(2**62 - 1)), str(2**62 - 2))
+        self.assertEqual(study.sample("empty", b"let x = True", []), ([0, 0, 0], []))
+
+    def test_independent_edits(self):
+        plan = ("program,edit,start,end,replacement,flags,fixture_sha256\n"
+                "x,original,,,,,id\nx,literal,0,1,2,,\nx,literal,2,3,3,,\n")
+        with patch.object(study.ev, "read_fixture", return_value=(b"1+2", "id")):
+            self.assertEqual([src for _, src, _ in study.jobs(plan)],
+                             [b"1+2", b"2+2", b"1+3"])
+
+    def test_changed_plan(self):
+        with self.assertRaisesRegex(ValueError, "differs"):
+            study.run_study("")
+
+
+class Execution(unittest.TestCase):
+    def check(self, source, *flags):
+        row = dict(program="control", edit="original", start="", end="")
+        return study.run_job((row, source.encode(), flags))[4:]
+
+    def test_checker_on(self):
+        self.assertEqual(self.check("let x = 1")[:4], ["accepted", "ok", "ok", "ok"])
+        with self.assertRaisesRegex(ValueError, "no checker summary"):
+            self.check("let x = 1", "-no_check")
+
+    def test_checker_refusal(self):
+        source = study.ev.read_fixture("liquid_bsearch2_harder4_exact")[0].decode()
+        self.assertEqual(self.check(source)[:4], ["refuted", "", "", ""])
+
+    def test_false_test(self):
+        result = self.check("let rec f x = x\ntest (f False)")
+        self.assertEqual(result[:4], ["accepted", "ok", "ok", "assertion"], result)
+
+    def test_keep_false_arm(self):
+        # The trusted primitive lies about its result so the clause is
+        # reachable despite its index. Dropping it would return True.
+        source = """datatype Tag : int
+datacons A : Tag 0
+datacons B : Tag 1
+external let bad : Tag 1 = "A"
+let rec f : Tag 1 → Bool = function A -> assert false | _ -> True
+test (f bad)
+"""
+        result = self.check(source)
+        self.assertEqual(result[:4], ["accepted", "ok", "ok", "assertion"], result)
+
+    def test_primitive_assertion(self):
+        result = self.check('external let x : Bool = "assert false"')
+        self.assertEqual(result[:4], ["accepted", "ok", "ok", "assertion"], result)
+
+    def test_other_exception(self):
+        result = self.check('external let x : Integer 1 = "1 / 0"')
+        self.assertEqual(result[:4], ["accepted", "ok", "ok", "other"], result)
+
+    def test_compile_and_link_failures(self):
+        self.assertEqual(self.check('external let x : Bool = "1"')[:4],
+                         ["accepted", "failed", "", ""])
+        self.assertEqual(self.check("external absent_prim : Bool → Bool\nlet x = absent_prim True")[:4],
+                         ["accepted", "ok", "failed", ""])
+
+    def test_timeout_is_not_success(self):
+        with patch.object(study.ev, "run_split", side_effect=[
+                (0, "", "", 0), (0, "", "", 0), (None, "", "", 30)]):
+            self.assertEqual(study.run_export(".")[:3], ["ok", "ok", "timeout"])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1].endswith(".exe"):
+        study.PROBE = Path(sys.argv.pop(1)).resolve()
+        study.ev.EXE = str(Path(sys.argv.pop(1)).resolve())
+    unittest.main()

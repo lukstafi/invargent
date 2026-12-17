@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Plan and run single edits of the paper's accepted benchmarks.
+
+Read only the trusted manifest, its .gadt sources, the paper's results.csv
+and the committed plan. GuardProbe locates source tokens in parsed definitions
+and constructor declarations. It excludes test clauses, static assertion
+predicates, schemes, primitives, strings, comments and implicit guard terms.
+Only literal, guard, premise and index ranges below are eligible.
+
+Each job creates its own empty temporary directory. Its input and all compiler
+outputs start absent, with fixed filenames. No existing file, link, FIFO,
+device, descriptor path or other destination is accepted from the caller.
+CSV goes to stdout. Discard a partial output and rerun from the plan.
+Only a zero exit after all jobs gives a complete table.
+
+Read checker verdicts and the -time summary using evaluate.py. An assertion
+is the OCaml 5.5.1 runtime's uncaught Assert_failure on stderr. Other
+abnormal exits remain visible for inspection. Do not classify their cause
+or infer the truth of a test from its Boolean type.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import csv
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+import evaluate as ev
+
+
+PROBE = Path(ev.ROOT) / "_build/default/src/GuardProbe.exe"
+RESULTS = Path(ev.ROOT) / "bench/results"
+PLAN = RESULTS / "mutation/plan.csv"
+FAMILIES = ("guard", "literal", "constructor")
+PLAN_FIELDS = ("program", "edit", "start", "end", "replacement", "tests",
+               "guards", "literals", "constructors", "flags", "fixture_sha256")
+RESULT_FIELDS = ("program", "edit", "start", "end", "verdict", "compile",
+                 "link", "runtime", "detail")
+
+
+def replacement(kind, original):
+    if kind == "guard" and original in ("<=", "≤"):
+        return " + 1 " + original
+    if kind == "premise":
+        return "0 = 0"
+    if kind in ("literal", "index") and re.fullmatch(r"-?[0-9]+", original):
+        n = int(original)
+        return str(n - 1 if n == (1 << 62) - 1 else n + 1)
+    raise ValueError(f"unexpected {kind} site: {original!r}")
+
+
+def sample(name, raw, sites):
+    def rank(edit):
+        key = json.dumps(["mutation-v1", name, *edit], separators=(",", ":"))
+        return sha256(key.encode()).digest(), edit
+
+    candidates = {family: set() for family in FAMILIES}
+    for start, end, kind in sites:
+        if not 0 <= start < end <= len(raw):
+            raise ValueError(f"{name}: invalid {kind} range")
+        old = raw[start:end].decode()
+        new = replacement(kind, old)
+        family = "constructor" if kind in ("premise", "index") else kind
+        if new != old:
+            candidates[family].add((kind, start, end, new))
+    counts = [len(group) for group in candidates.values()]
+    edits = [edit for group in candidates.values() for edit in sorted(group, key=rank)[:2]]
+    return counts, edits
+
+
+def probe(name, raw, flags):
+    status, output, err, _ = ev.run_split(
+        [PROBE, "mutations", name, *flags], 30, stdin=raw.decode())
+    if status != 0:
+        raise ValueError(f"{name}: probe failed: {err}")
+    return json.loads(output)
+
+
+def make_plan():
+    _, _, published = ev.read_csv_with_header(RESULTS / "results.csv", strict=True)
+    by_name = {r["program"]: r["invargent"] for r in published}
+    programs = ev.load_programs()
+    if (len(by_name) != len(published) or
+            sorted(by_name) != sorted(row[0] for row in programs)):
+        raise ValueError("manifest and paper must name the same programs exactly once")
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(PLAN_FIELDS)
+    for name, _, flags, _, _ in programs:
+        raw, digest = ev.read_fixture(name)
+        if set(flags.split()) & {"-no_check", "-no_ml", "-no_sig"}:
+            raise ValueError(f"{name}: incompatible flags")
+        if by_name[name] != "accepts":
+            writer.writerow([name, "excluded", "", "", "", "", "", "", "", flags, digest])
+            continue
+        tests, sites = probe(name, raw, flags.split())
+        counts, edits = sample(name, raw, sites)
+        writer.writerow([name, "original", "", "", "", tests, *counts, flags, digest])
+        for edit in edits:
+            writer.writerow([name, *edit, "", "", "", "", "", ""])
+    return buf.getvalue()
+
+
+def jobs(plan):
+    for row in csv.DictReader(io.StringIO(plan)):
+        name = row["program"]
+        if row["edit"] in ("original", "excluded"):
+            raw, digest = ev.read_fixture(name)
+            if digest != row["fixture_sha256"]:
+                raise ValueError(f"{name}: fixture changed")
+            flags = row["flags"].split()
+            source = raw
+        else:
+            a, b = int(row["start"]), int(row["end"])
+            source = raw[:a] + row["replacement"].encode() + raw[b:]
+        yield row, source, flags
+
+
+def run_export(work):
+    for step, cmd in enumerate((["ocamlc", "-w", "-25", "-c", "case.ml"],
+                                ["ocamlc", "-o", "case.exe", "case.cmo"],
+                                ["./case.exe"])):
+        status, out, err, _ = ev.run_split(cmd, 30, cwd=work)
+        if status == 0:
+            continue
+        detail = ev.join_output(out, err).strip()
+        outcome = "timeout" if status is None else "failed"
+        if step == 2 and status is not None:
+            if re.search(r'^Fatal error: exception Assert_failure\(".*", \d+, \d+\)$',
+                         err, re.M):
+                outcome = "assertion"
+            elif status < 0:
+                outcome = "signal"
+            else:
+                outcome = "other"
+        return ["ok"] * step + [outcome] + [""] * (2 - step) + [detail[-400:]]
+    return ["ok", "ok", "ok", ""]
+
+
+def run_job(job):
+    row, source, flags = job
+    key = [row[k] for k in RESULT_FIELDS[:4]]
+    with tempfile.TemporaryDirectory(prefix="invargent-mutation-") as temp:
+        work = Path(temp)
+        (work / "case.gadt").write_bytes(source)
+        cmd = ["timeout", "-k", "5", "600", "timeout", "-k", "5", "180",
+               ev.EXE, "-time", "-no_verif",
+               "-keep_assert_false", *flags, *ev.checker_timeout_flags(None), "case.gadt"]
+        status, out, _ = ev.run(cmd, 610, cwd=work)
+        if status in (124, 137):
+            return key + ["timeout", "", "", "", ""]
+        if status != 0:
+            headline, verdict = ev.checker_failure(out)
+            if (status != 2 or (headline and not verdict) or "Fatal error:" in out
+                    or "Internal error while inferring" in out):
+                raise ValueError(f"{key}: compiler error ({status}): {out[-500:]}")
+            return key + [verdict or ev.classify_rejection(out), "", "", "",
+                          headline or ev.rejection_detail(out)]
+        if not any(ev.CHECKER_TIMING.fullmatch(line) for line in out.splitlines()):
+            raise ValueError(f"{key}: no checker summary")
+        if not all((work / f"case.{ext}").is_file() for ext in ("gadti", "ml")):
+            raise ValueError(f"{key}: missing export")
+        if row["edit"] == "excluded":
+            raise ValueError(f"{key}: new acceptance, extend the cohort before running")
+        return key + ["accepted", *run_export(work)]
+
+
+def run_study(plan):
+    if plan.encode() != PLAN.read_bytes():
+        raise ValueError("committed plan differs from regenerated sample")
+    for line in ev.toolchain():
+        print("#", line)
+    print("# plan_sha256:", sha256(plan.encode()).hexdigest())
+    print("# limits: inference 180 s, checker 60000 ms, compile/link/run 30 s each")
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(RESULT_FIELDS)
+    all_jobs = list(jobs(plan))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for original in (True, False):
+            group = (job for job in all_jobs
+                     if (job[0]["edit"] in ("original", "excluded")) == original)
+            for result in pool.map(run_job, group):
+                writer.writerow(result)
+                sys.stdout.flush()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plan", action="store_true")
+    mode.add_argument("--run", action="store_true")
+    args = parser.parse_args()
+    plan = make_plan()
+    if args.plan:
+        sys.stdout.write(plan)
+    else:
+        run_study(plan)
+
+
+if __name__ == "__main__":
+    main()
