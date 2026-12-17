@@ -130,6 +130,15 @@ instances against both `HasPrefixAnswer` and `Problem.solve`, and verifies
 `certificateBound 3 4 2 = 122015` on the satisfiable instance's `Decision.written`
 graph.
 
+[Transfer](Transfer.lean) gives the signature change in
+[the appendix](../../../jca/paper/sections/appendix.tex) (app:lower).
+Each constructor becomes a pair of its tag and its argument list.
+The decoder accepts arbitrary target trees in the argument positions.
+It returns a dummy variable wherever it finds no matching frame.
+The source signature can therefore lack constants. The theorem
+`Hardness.transfer_iff` equates source unifiability with answer existence over
+any target with a constant and a branching symbol.
+
 ## Several implications
 
 [Common](Common.lean) applies the [joint depth bound](../Certificate/Pool.lean)
