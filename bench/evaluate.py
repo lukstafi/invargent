@@ -137,7 +137,9 @@ examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
 `load average` to match (ablation runs with `-no_check`). Legacy
 ablation.csv files without these provenance fields are refused.
 The `first_outcome` column and leading `# recheck ...:` lines must occur
-together. Each recheck appends a line marked `[preserves first_outcome]`.
+together. Each recheck appends a line starting with
+``# recheck (`--recheck`): [preserves first_outcome] ``. Only the first pass
+may lack that prefix. The rest of each recheck line is ignored.
 For each rerun, `first_outcome` keeps the earliest recorded verdict (or `not run` for
 a cell added after the default recovered) and `outcome` holds the latest one.
 Intermediate verdicts are not recorded.
@@ -2006,6 +2008,8 @@ ABLATION_SINGLE_PASS_COLS = (
     "budget_hints", "flags", "fixture_sha256", "tags",
 )
 SINGLE_PASS_ABLATION_MODES = frozenset({"single-pass", "single-pass-full"})
+ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
+PRESERVING_RECHECK = "recheck (`--recheck`): [preserves first_outcome] "
 ABLATION_REQUIRED_META = (
     "invargent", "compiler_sha256", "box", "strategies", "ablation_flags",
     "ablation_mode", "limit",
@@ -2037,9 +2041,11 @@ def verify_ablation_inputs(path, by_name):
         errors.append("missing CSV columns: %s" % ", ".join(missing_cols))
     # Match gen_numbers.load_ablation. Recreating a lost column or header
     # would make an incomplete history look intact on the next pass.
-    has_recheck = any(re.match(r"^recheck\b[^:]*:", h.strip()) for h in csv_header)
-    if has_recheck != ("first_outcome" in fieldnames):
+    rechecks = [h.strip() for h in csv_header if ABLATION_RECHECK_RE.match(h.strip())]
+    if bool(rechecks) != ("first_outcome" in fieldnames):
         errors.append("'# recheck' header and 'first_outcome' column must occur together")
+    if any(not h.startswith(PRESERVING_RECHECK) for h in rechecks[1:]):
+        errors.append("a pass after the first may have overwritten first_outcome")
     if not records:
         errors.append("no rows recorded")
     meta = {}
@@ -2233,7 +2239,7 @@ def recheck_timeouts(args):
                     "first_outcome": "not run",
                     "flags": norm, "fixture_sha256": fhash, "tags": tags})
     header = prior_header + [
-        "recheck (`--recheck`): [preserves first_outcome] "
+        PRESERVING_RECHECK +
         "%d cells that timed out were run again, one at a "
         "time, on %s (box %s); load average %s at the start, %s at the end"
         % (count, datetime.datetime.now().isoformat(timespec="seconds"),

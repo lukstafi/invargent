@@ -85,6 +85,7 @@ from gen_numbers_test_support import run_gen_numbers_on_raw, run_gen_numbers_on_
 
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
+import gen_numbers  # noqa: E402
 import parity_tally  # noqa: E402
 import pre_witness  # noqa: E402
 
@@ -1891,6 +1892,8 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(macros["AblationUnstableCells"], "0")
             self.assertEqual(macros["AblationInitialTimeoutCells"], "0")
             self.assertIn("1 (0 after serial rechecking)", macros["AblationUnstableSummary"])
+            self.assertEqual(evaluate.PRESERVING_RECHECK, gen_numbers.PRESERVING_RECHECK)
+            self.assertEqual(evaluate.ABLATION_RECHECK_RE, gen_numbers.ABLATION_RECHECK_RE)
 
     def test_ablation_recheck_positive_and_negative_controls(self):
         with tempfile.TemporaryDirectory(
@@ -2046,6 +2049,11 @@ class EvaluateSmokeTest(unittest.TestCase):
             assert_refused("lost_column", mismatch, mutate_header=lambda _: pos_hdr)
             assert_refused("lost_header", mismatch, source=pos_csv,
                            mutate_header=lambda h: [l for l in h if not l.startswith("recheck ")])
+            legacy = "recheck (`--recheck`): 1 cell rerun"
+            assert_refused(
+                "lost_history", "may have overwritten first_outcome", source=pos_csv,
+                mutate_header=lambda h: [legacy, legacy] + h,
+            )
 
             def change_flag(recs):
                 recs = mark_timeout(recs)
