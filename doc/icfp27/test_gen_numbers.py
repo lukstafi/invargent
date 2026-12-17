@@ -476,6 +476,8 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(macros["PreWitnessAccepted"], "10")
             self.assertEqual(macros["PreWitnessSearchFailed"], "4")
             self.assertEqual(macros["PreWitnessChanged"], "14")
+            self.assertEqual(macros["PreWitnessLimit"], r"10\,s")
+            self.assertEqual(macros["CurrentCheckerLimit"], r"60\,s")
             by_name = {r["program"]: r for r in rows}
             tables = (out / "tables.tex").read_text(encoding="utf-8")
             for name, before in cohort.items():
@@ -489,8 +491,11 @@ class GenNumbersCliTest(unittest.TestCase):
             name = "folded_cyclic_value"
             by_name[name]["fixture_sha256"] = cohort[name]["fixture_sha256"]
             by_name[name].update(invargent="checker rejects", checker_verdict="refuted")
+            header = [h.replace("60000 (60 s)", "0 (resource limit alone)") for h in header]
             proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows)
             self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["CurrentCheckerLimit"], "no time limit")
             tables = (out / "tables.tex").read_text(encoding="utf-8")
             self.assertIn(r"\texttt{folded\_cyclic\_value} & refuted & flags \\", tables)
             by_name[name]["checker_verdict"] = ""

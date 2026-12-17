@@ -30,8 +30,9 @@ REVISION = "33ce3607032a5040c717e244de7b6aa72ccdc699"
 def replay(compiler, source, scratch, row, args):
     name = row["program"]
     flags = row["flags"].split()
-    if not re.fullmatch(r"[a-zA-Z0-9_]+", name) or "-no_check" in flags:
-        raise ValueError(f"unexpected program or flags for {name!r}")
+    if (not re.fullmatch(r"[a-zA-Z0-9_]+", name) or "-no_check" in flags
+            or row["checker_verdict"] != "accepted"):
+        raise ValueError(f"expected a checked program for {name!r}")
     work = scratch / name
     work.mkdir()
     gadt = name + ".gadt"
@@ -68,9 +69,10 @@ def main():
     archive = scratch / "source.tar"
     git("archive", f"--output={archive}", REVISION)
     subprocess.run(["tar", "-xf", archive, "-C", source], check=True)
-    subprocess.run(["dune", "build", "--root", source, "src/Main.exe"],
+    build_dir = source / "_build"
+    subprocess.run(["dune", "build", "--root", source, "--build-dir", build_dir, "src/Main.exe"],
                    cwd=source, stdout=sys.stderr, check=True)
-    compiler = source / "_build/default/src/Main.exe"
+    compiler = build_dir / "default/src/Main.exe"
     counts = [replay(compiler, source, scratch, row, args)
               for row in rows if row["invargent"] == "accepts"]
     if digest != ev.file_sha256(results):

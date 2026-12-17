@@ -14,7 +14,9 @@ historical baseline still comes from <root>/bench/results. The manifests
 stay in bench/{dsolve,liquidhaskell}.tsv.
 
 The checker comparison reads program, invargent and checker_verdict, plus
-flags and fixture_sha256 for the formerly undecided programs. A compiler
+flags and fixture_sha256 for the formerly undecided programs. In the limits
+header it reads only "checker N ms" or "checker -check_timeout N" with
+milliseconds as written by the archive and evaluator. A compiler
 failure has no checker verdict. Only the structured rejection_kind tells
 where it failed. The invariant count reads one nonnegative retry count per
 accepted program, only for the exact results.csv identified by the replay.
@@ -635,9 +637,21 @@ def invariant_programs(results_dir, accepted):
     return recorded(rows, "invariant_retries", programs_with)
 
 
+def checker_limit(header, label):
+    limits = parse_header_meta(header, {"limits"}, label).get("limits", "")
+    matches = re.findall(r"(?:^|, )checker (?:([0-9]+) ms|-check_timeout ([0-9]+))(?= |,|$)",
+                         limits)
+    if len(matches) != 1:
+        raise ValueError(f"{label}: expected one checker time limit")
+    ms = int(matches[0][0] or matches[0][1])
+    if not ms:
+        return "no time limit"
+    return (r"%d\,ms" % ms) if ms % 1000 else (r"%d\,s" % (ms // 1000))
+
+
 def pre_witness_comparison(csv_path, current):
     label = "pre_witness.csv"
-    _, _, rows = read_csv_table(csv_path, label)
+    header, _, rows = read_csv_table(csv_path, label)
     baseline = index_programs(rows, label)
     verdicts = {"accepts": {"accepted"}, "checker rejects": {"refuted", "undecided"},
                 "rejects": {""}, "timeout": {""}}
@@ -670,7 +684,7 @@ def pre_witness_comparison(csv_path, current):
         comparison.append((name, verdict, ", ".join(changes)))
     if not comparison:
         raise ValueError(f"{label}: no undecided programs")
-    return comparison
+    return checker_limit(header, label), comparison
 
 
 def main():
@@ -698,7 +712,7 @@ def main():
     )
 
     try:
-        _, fieldnames, rows = read_csv_table(
+        results_header, fieldnames, rows = read_csv_table(
             os.path.join(results_dir, "results.csv"), "results.csv"
         )
     except ValueError as e:
@@ -834,7 +848,9 @@ def main():
         baseline = os.path.join(results_dir, "pre_witness.csv")
         if args.results_dir and not os.path.exists(baseline):
             baseline = path("bench", "results", "pre_witness.csv")
-        comparison = pre_witness_comparison(baseline, by_name)
+        old_limit, comparison = pre_witness_comparison(baseline, by_name)
+        define("PreWitnessLimit", old_limit)
+        define("CurrentCheckerLimit", checker_limit(results_header, "results.csv"))
     except (OSError, ValueError) as e:
         sys.exit("gen_numbers.py: %s" % e)
     define("PreWitnessUndecided", len(comparison))

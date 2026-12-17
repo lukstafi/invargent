@@ -231,7 +231,7 @@ For \NPreWitnessSearchFailed{} others the search failed before the checker could
 The inputs changed for \NPreWitnessChanged{} of the \NPreWitnessUndecided{} programs, so the comparison cannot isolate the effect of witnesses.
 
 \begin{table}
-\caption{Programs the checker left undecided before the certificate carried witnesses. We compare the SHA-256 hashes of the source files and the compiler flags recorded for each program. The checker time limit per query rose from 10 to 60 seconds.}
+\caption{Programs the checker left undecided before the certificate carried witnesses. We compare the SHA-256 hashes of the source files and the compiler flags recorded for each program. The checker ran with \NPreWitnessLimit{} per query in the earlier run and \NCurrentCheckerLimit{} in the current run.}
 \label{tab:pre-witness}
 \small
 \PreWitnessTable
