@@ -57,7 +57,11 @@ the CSVs and set `scratch` to its absolute path. The run executes code from
 the trusted examples. Use revision `b49d8bb8` for the [primary
 run](results/mutation/results.csv) and `ae97bf4a` for the [annotation
 replay](results/mutation/annotated.csv). Rebuild at each revision.
-Both runs used the same compiler binary.
+Both runs used the same compiler binary. The study revisions matter even
+for `--plan`. The live examples `equal1_wrong` and `equal_assert` have
+since lost their `Zero : Int` declarations, and the current parser
+rejects the old declarations. Neither fixture had an eligible edit.
+Use a checkout with the study revisions in its Git history.
 
 ```sh
 python3 -B bench/mutation_study.py --plan > "$scratch/plan.csv"
