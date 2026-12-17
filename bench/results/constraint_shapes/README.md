@@ -4,6 +4,8 @@ This directory holds the committed measurements and E2 exports for FSCD E1 (#688
 
 ## Regeneration and provenance
 
+Run these commands at extractor revision `727dad90`. Its compiler accepts the original `Zero : Int` declarations in the two equality examples.
+
 ```sh
 dune build src/Main.exe src/ShapeProbe.exe
 python3 bench/constraint_shapes.py --parity --jobs 2 --timeout 180 --check-timeout 60000

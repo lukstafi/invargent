@@ -429,6 +429,7 @@ let finalize_program raw_items =
                     ("Syntax error: mismatch between declared and actual type of constructor",
                      Some decl_loc))
          | _ -> ());
+        check_constructor_result n c_n res_loc;
         let more_phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice res_loc more_phi in
         let vs = Aux.unique_sorted (c_args @ vs) in
         let phi = more_phi @ phi in

@@ -324,7 +324,6 @@ let rec g : ∀n. (Cargo n → Bool) → Bool = fun h -> need h
 
 (* A literal is a number that no constructor builds. *)
 let invariant_literal = {|
-datacons NZero : Integer 0
 let rec bad : Integer (-1) → Bool = fun _ -> assert false
 |}
 
@@ -1008,10 +1007,10 @@ let pick = efunction
       refutes_annotated invariant_phantom "requirement of need";
     "#37: a function domain gives no invariant" >::
       refutes_annotated invariant_domain "requirement of need";
-    "#37: a declared constructor of Integer gives it no invariant" >:: (fun () ->
+    "#37: derive_invariants skips Integer even with a declared constructor" >:: (fun () ->
       refutes_annotated invariant_literal "assert false is reachable" ();
-      (* Even on a malformed AST that includes ITypConstr Integer, derive_invariants
-         must still skip built-in Integer. *)
+      (* A literal need not satisfy NZero's index, even if a malformed
+         program supplies both declarations to the invariant pass. *)
       let malformed = [
         ITypConstr (None, integertype, [Int_sort], dummy_loc);
         IValConstr (None, CNam "NZero", [], [], [], integertype,
@@ -4949,6 +4948,29 @@ let rec cast : ∀a, %s. Eq (a, Box (%s)) → a → Box (%s) = function Refl -> 
             Checker.commit_items session [k 2];
             refused (fun () -> Checker.check_candidate session [k 4]);
             refused (fun () -> Checker.commit_items session [k 4])));
+    "#763: checker refutes constructors on Bool and indexed Array" >:: (fun () ->
+        let loc = TestFixtures.constructor_loc 2 in
+        let array = CNam "Array" in
+        let ty = ITypConstr (None, array, [Type_sort; Int_sort], dummy_loc) in
+        let refuse name parent args prefix =
+          let item = IValConstr (None, CNam name, [], [], [], parent, args, Written, loc) in
+          let items = prefix @ [item] in
+          let refused run =
+            match run () with
+            | () -> assert_failure ("checker accepted " ^ name)
+            | exception Checker.Rejected {refuted = true; msg; loc = at} ->
+              assert_equal loc at;
+              assert_equal ~printer:Fun.id
+                (Printf.sprintf "Checker: [refuted] Cannot declare constructor %s: %s is a built-in type"
+                   name (cns_str parent)) msg in
+          refused (fun () -> Checker.check_program items);
+          refused (fun () -> Checker.with_session ~declarations:items ignore);
+          Checker.with_session (fun session ->
+              Checker.commit_items session prefix;
+              refused (fun () -> Checker.check_candidate session [item]);
+              refused (fun () -> Checker.commit_items session [item])) in
+        refuse "Light" booltype [] [];
+        refuse "Empty" array [TCons (booltype, []); Alien (Num_term (NumDefs.Cst (0, 1)))] [ty]);
     "#660: checker refutes duplicate and built-in type items and isolates candidates" >:: (fun () ->
         let ty line =
           ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc line) in

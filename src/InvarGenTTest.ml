@@ -1468,6 +1468,15 @@ let run_hole_cli ?(args = []) source =
         TestFixtures.substitute_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
       status, clean out, clean err, produced)
 
+let assert_decl_cli source expected_loc expected_msg =
+  List.iter (fun args ->
+      let status, out, _, files = run_hole_cli ~args source in
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_equal ~printer:(String.concat ", ") [] files;
+      assert_bool out (contains out expected_loc);
+      assert_bool out (contains out expected_msg))
+    [["-no_ml"]; []; ["-no_check"]]
+
 let incomplete_note n =
   Printf.sprintf "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
                   checked and no file was written.\n" n (if n = 1 then "" else "s")
@@ -4345,7 +4354,7 @@ Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole}));
   "#432 split: unsplittable types, primitive with constructor, later constructor, and empty datatype" >:: (fun () ->
-      let source = {hole|datacons NZero : Integer 0
+      let source = {hole|
 let f_int : Integer 0 → Bool = fun x -> match x with ?
 external type Ext = "int"
 datacons MkExt : Ext
@@ -4729,35 +4738,18 @@ datacons K : T
 datacons K : Bool ⟶ T
 let f : T → Bool = fun x -> match x with ?
 |hole};
-      (* Custom constructors on Bool or Tuple, and singleton Tuple Bool. *)
-      let custom_and_single = {hole|datacons Maybe : Bool
-let f : Bool → Bool = fun b -> match b with ?
-datacons Other : ()
-let g : () → Bool = fun u -> match u with ?
-let h : Tuple Bool → Bool = fun t -> match t with ?
-|hole} in
-      assert_hole_report custom_and_single {hole|File "<src>", line 2, characters 46-47:
-Hole in f : Bool → Bool
-  goal: Bool
-  b : Bool
-  split on Bool: built-in type Bool has custom constructors
-File "<src>", line 4, characters 44-45:
-Hole in g : () → Bool
-  goal: Bool
-  u : ()
-  split on (): built-in type Tuple has custom constructors
-  in scope:
-    f : Bool → Bool
-File "<src>", line 5, characters 52-53:
-Hole in h : (Bool) → Bool
-  goal: Bool
-  t : (Bool)
-  split on (Bool): built-in type Tuple has custom constructors
-  in scope:
-    g : () → Bool
-    f : Bool → Bool
-InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole};
+      (* The declaration checks keep custom built-in constructors out
+         of source programs. Exercise the split guard on its own input. *)
+      let open Terms in
+      let refuse_split name parent args reason =
+        let decls = [IValConstr (None, CNam name, [], [], [], parent, args,
+                                 Written, Defs.dummy_loc)] in
+        assert_equal (Infer.Unsplittable reason)
+          (Infer.constructors_of ~committed:decls ~all_decls:decls parent) in
+      refuse_split "Maybe" booltype [] "built-in type Bool has custom constructors";
+      refuse_split "Other" tuple [] "built-in type Tuple has custom constructors";
+      refuse_split "NZero" integertype [Alien (Num_term (NumDefs.Cst (0, 1)))]
+        "primitive type Integer cannot be split";
       assert_hole_report "let h : Tuple Bool → Bool = fun t -> match t with ?\n" {hole|File "<src>", line 1, characters 52-53:
 Hole in h : (Bool) → Bool
   goal: Bool
@@ -5475,23 +5467,21 @@ let r_nested_hold : Bool = (let Hold f = Hold lt in f) X Y
       Infer.reset_state ();
       let prog = List.map (fun item -> [], item) TestFixtures.duplicate_program in
       TestFixtures.assert_duplicate_program (fun () -> Infer.infer_prog_mockup prog));
+  "#763: CLI refuses a constructor on Bool before export" >:: (fun () ->
+      assert_decl_cli "datacons Light : Bool\nlet x : Bool = Light\n"
+        "File \"<src>\", line 1, characters 17-21:"
+        "Cannot declare constructor Light: Bool is a built-in type");
+  "#763: CLI refuses a constructor on indexed Array before export" >:: (fun () ->
+      assert_decl_cli "datatype Array : type * int\ntype Array += Empty : Array (Bool, 0)\n"
+        "File \"<src>\", line 2, characters 22-37:"
+        "Cannot declare constructor Empty: Array is a built-in type");
   "#660: CLI refuses repeated datatype and built-in Bool before writing files" >:: (fun () ->
-      let check_cli ?args source expected_loc expected_msg =
-        let status, out, _, files = run_hole_cli ?args source in
-        assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_equal ~printer:(String.concat ", ") [] files;
-        assert_bool out (contains out expected_loc);
-        assert_bool out (contains out expected_msg) in
-      let dup_a = "datatype A\ndatacons K : A\ndatatype A\nlet x : A = K\n" in
-      let user_bool = "datatype Bool\ndatacons Light : Bool\nlet x : Bool = True\n" in
-      List.iter (fun args ->
-          check_cli ~args dup_a
-            "File \"<src>\", line 3, characters 9-10:"
-            "Cannot declare type A: A is already declared at line 1, characters 9-10";
-          check_cli ~args user_bool
-            "File \"<src>\", line 1, characters 9-13:"
-            "Cannot declare type Bool: Bool is a built-in type")
-        [[]; ["-no_ml"]]);
+      assert_decl_cli "datatype A\ndatacons K : A\ndatatype A\nlet x : A = K\n"
+        "File \"<src>\", line 3, characters 9-10:"
+        "Cannot declare type A: A is already declared at line 1, characters 9-10";
+      assert_decl_cli "datatype Bool\ndatacons Light : Bool\nlet x : Bool = True\n"
+        "File \"<src>\", line 1, characters 9-13:"
+        "Cannot declare type Bool: Bool is a built-in type");
   "#660: forward declarations, single Array and distinct neighbors compile and run" >:: (fun () ->
       let run source run_suffix =
         let _, annot = infer_source ~check:true source in
@@ -5528,25 +5518,26 @@ external let array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n) = "
 external let array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 let n : Integer 3 = array_length (array_make 3 True)
 |} "let () = assert (n = 3)");
-  "#660: unchecked inference and mockup refuse duplicate and built-in types" >:: (fun () ->
-      let run_infer items =
+  "#660 #763: inference and mockup refuse invalid declarations" >:: (fun () ->
+      let run_infer check items =
         Terms.reset_state ();
         Infer.reset_state ();
         let prog = List.map (fun item -> [], item) items in
-        ignore (InvarGenT.infer ~check:false ~check_excluded:(fun xs -> selected_solve xs) prog) in
+        ignore (InvarGenT.infer ~check ~check_excluded:(fun xs -> selected_solve xs) prog) in
       let run_mockup items =
         Terms.reset_state ();
         Infer.reset_state ();
         let prog = List.map (fun item -> [], item) items in
         ignore (Infer.infer_prog_mockup prog) in
       List.iter (fun run ->
+          TestFixtures.assert_builtin_result_refused run;
           TestFixtures.assert_duplicate_type_program (fun () ->
               run TestFixtures.duplicate_type_program);
           TestFixtures.assert_builtin_type_program "Bool" (fun () ->
               run TestFixtures.builtin_bool_program);
           TestFixtures.assert_builtin_type_program "Array" (fun () ->
               run TestFixtures.external_array_program))
-        [run_infer; run_mockup]);
+        [run_infer false; run_infer true; run_mockup]);
   "#540: programmatic Tuple constructor refused in unchecked inference and mockup" >:: (fun () ->
       let tuple_prog = [
         [], Terms.TypConstr (None, Terms.CNam "T", [], Defs.dummy_loc);

@@ -32,6 +32,18 @@ def _load_e1_records() -> tuple[list[dict], dict[str, dict]]:
 
 
 class ArtifactReconciliationTests(unittest.TestCase):
+    def test_pinned_examples_and_explicit_override(self) -> None:
+        parser = e2.build_arg_parser()
+        self.assertIsNone(parser.parse_args(["--verify-pin"]).examples_dir)
+        pinned = e2.load_and_reconcile_e1()["manifest_by_program"]
+        live_dir = ROOT / "examples"
+        live = e2.load_and_reconcile_e1(examples_dir=live_dir)["manifest_by_program"]
+        for name in cs.PINNED_OVERRIDE_NAMES:
+            self.assertEqual(
+                pinned[name]["gadt_path"], cs.PINNED_EXAMPLE_OVERRIDES / f"{name}.gadt"
+            )
+            self.assertEqual(live[name]["gadt_path"], live_dir / f"{name}.gadt")
+
     def test_committed_artifacts_reconcile_with_e1_and_manifest(self) -> None:
         e1 = e2.load_and_reconcile_e1(verify_pin=False)
         recs = e1["records"]

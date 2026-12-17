@@ -29,6 +29,7 @@ val cnames_of_list : cns_name list -> CNames.t
 val add_cnames : cns_name list -> CNames.t -> CNames.t
 
 val init_types : CNames.t
+val check_constructor_result : cns_name -> cns_name -> Defs.loc -> unit
 val check_type_name :
   ?prim:bool -> (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> unit
 val declare_type :

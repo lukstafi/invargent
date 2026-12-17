@@ -792,7 +792,8 @@ let gen_item ?collect_views ?(locate_limit = reject_item_size_limit) ?(invariant
   match item with
   | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, _, loc) ->
-    (try check_constructor_name constructors name loc
+    (try check_constructor_name constructors name loc;
+         check_constructor_result name c_n loc
      with Report_toplevel (msg, _) -> reject msg loc);
     check_sch loc (vs, phi, TCons (tuple, TCons (c_n, c_args) :: args));
     let ps, eqs = constructor_parameters lookup fresh c_n c_args loc in
@@ -2562,7 +2563,14 @@ type session = {
 
 let open_session ?(declarations=[]) ?(solver_hint="Use -no_check to skip the program check.") () =
   let init_order =
-    try order_of_annot_items declarations
+    try
+      (* A retry can use the whole file's constructors before their items
+         reach [gen_item]. *)
+      List.iter (function
+          | IValConstr (_, name, _, _, _, parent, _, _, loc) ->
+            check_constructor_result name parent loc
+          | _ -> ()) declarations;
+      order_of_annot_items declarations
     with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:dummy_loc) in
   {
     declarations;

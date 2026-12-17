@@ -1,6 +1,5 @@
 datatype Ty : type
 datatype List : type
-datacons Zero : Int
 datacons Nil : ∀a. List a
 datacons TInt : Ty Int
 datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
