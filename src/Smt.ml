@@ -847,10 +847,10 @@ let read_answer ?input s =
     `Unknown (parse_reason_unknown (read_line ?input s))
   | line -> raise (Solver_failure (s.name ^ " answered " ^ line))
 
-(* cvc5 1.5 accepts a new [:tlimit-per] after [check-sat], but older
-   versions can refuse it. Bound the whole reply, including partial lines
-   and the reason for [unknown]. Drain buffered bytes before waiting on
-   the descriptor. After expiry no late reply may reach the next query. *)
+(* A single client deadline bounds the whole reply, including partial
+   lines and the reason for [unknown], independently of [:tlimit-per].
+   Drain buffered bytes before waiting on the descriptor. After expiry
+   no late reply may reach the next query. *)
 let cvc5_answer s deadline now =
   let exception Expired in
   let fd = Unix.descr_of_in_channel s.ic in

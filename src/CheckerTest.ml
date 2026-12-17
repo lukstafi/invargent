@@ -89,6 +89,8 @@ let with_mock_z3 ?(name="z3") ?plain ?(stall_reason=false)
       Option.iter (emit "'(check-sat-using '*qsat*") qsat;
       Option.iter (emit "'(check-sat-using '*qe*") qe;
       Option.iter (emit "'(check-sat)'") plain;
+      (* Keep the delay in the mock's own process. Killing a shell
+         waiting for an external sleep would leave that child running. *)
       if stall_reason then
         output_string oc
           "    '(get-info :reason-unknown)')\n\
@@ -1552,6 +1554,7 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
         Smt.pop solver;
         assert_equal Smt.Sat (Smt.check solver));
     "#139: cvc5 deadline covers a partial reason for unknown" >:: (fun () ->
+        skip_if (not (Smt.in_path "python3")) "python3 is not on PATH";
         with_mock_z3 ~name:"cvc5" ~plain:("unknown", "") ~stall_reason:true
           (fun script ->
              let solver = Smt.start script ~rlimit:0 ~timeout_ms:3000 in
