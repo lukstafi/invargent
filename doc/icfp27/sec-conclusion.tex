@@ -8,21 +8,24 @@ The value restriction~(\S\ref{sec:types}) refuses another \NAllValueRestriction{
 
 \paragraph{Search limits versus type expressiveness}
 Failure to infer a type does not separate what the search misses from what the type system cannot state.
-To separate the two, we added type annotations to eight test-suite programs skipped because the search fails, degrades the type, or takes too long (five of them in the benchmark set), and ran them with the checker under Z3's resource limit alone.
-Three of them first needed stale encodings aligned with sibling fixtures, two needed \texttt{efunction} on an existential result, and \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} checks step~4's \texttt{enter\_\allowbreak var} contract rather than its under-constrained suggested target.
-With those baselines set, all eight check with type annotations alone.
-None of the eight exceeds the type system or the checker.
+We took eight programs that the test suite once skipped because inference failed, lost part of the intended type, or took too long.
+Five are in the benchmark set.
+We first aligned three stale encodings with those of related examples and used \texttt{efunction} for two existential results.
+For \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} we used step~4's \texttt{enter\_\allowbreak var} contract in place of the under-constrained suggested target.
+We then added type annotations and ran the checker under Z3's resource limit alone.
+All eight programs checked.
 
-The eight programs split into two groups.
-One (\texttt{binary\_\allowbreak plus\_\allowbreak harder}) is not a search failure: unannotated inference already accepts and checks it, and the test suite skips it only for run time.
-Adding its type annotation avoids that cost.
-The other seven hit the search: unannotated inference fails to find an answer, drops an existential postcondition to $\exists n.\,\Integer(n)$, or over-specializes a polymorphic type.
-In an earlier revision, \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4} also hit the rational relaxation of integer arithmetic: even with floor division, \texttt{efunction}, and a type annotation on its local loop \texttt{look}, the search's rational solver admitted a fractional midpoint $m = -1/2$ when $\mathit{lo} = \mathit{hi} = 0$, requiring a run-time test $\mathit{lo} \le m$ with an $\kw{assert\ false}$ fallback.
-At the measured revision, pre-abduction integer entailment and hidden-witness bound completion remove both obstacles: the annotated twins check without any run-time test, and adding \texttt{efunction} alone already infers and checks the target type, while the original fixture still fails because it uses \texttt{fun} rather than \texttt{efunction}.
-Removing the type annotations leaves the remaining six search-limited programs failing inference or losing the intended type, even with the aligned encodings and \texttt{efunction} in place.
+At the measured revision, two of the eight check at the expected type without annotations.
+The test suite skips \texttt{binary\_\allowbreak plus\_\allowbreak harder} only for the time inference takes.
+For \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}, the search infers that the result on an array of length $n$ lies between $-1$ and $n-1$.
+The search needs neither a type annotation on the local loop \texttt{look} nor \texttt{efunction} on \texttt{bsearch}.
+Disabling hidden-witness bound completion makes this search time out in the ablation~(\S\ref{sec:ablation}).
 
-Three of the seven annotated twins carry type annotations on nested $\kw{let\ rec}$ helpers rather than on their enclosing functions alone: \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4}, and \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}.
-Because a type annotation may sit on a local $\kw{let\ rec}$ binding, all three check in place without hoisting the helper.
+Without annotations, the search still misses the intended type on the other six programs, even with the revised encodings and existential markers in place.
+The search finds no answer, drops an existential postcondition to $\exists n.\,\Integer(n)$, or over-specializes a polymorphic type.
+
+We annotated nested $\kw{let\ rec}$ helpers in three of the eight programs (\texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4}, and \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}).
+All three check without hoisting the helpers.
 For \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, keeping \texttt{rowMax} local narrows the caller precondition of \texttt{gauss} from $0 \le n$ to $1 \le n$, because \rulename{LetRec} requires the local scheme's constraint to be satisfiable where it is defined.
 
 \paragraph{The checker rejects answers that may be right}

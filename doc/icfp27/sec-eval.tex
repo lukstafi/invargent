@@ -88,7 +88,8 @@ The references come from the corresponding \texttt{\_annotated} rows in the Spri
 The checker certifies \NAllAccepted{} answers on the \NAllPrograms{} manifest programs.
 At the 60\,s solver time limit, it withholds certification on \NAllChecker{} programs (\NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks).
 
-The checker's role still shows up in the exact-division controls of \S\ref{sec:eval-liquid}, where it refutes all 15 controls whose search returns an answer.
+The search returns a type for each of the 15 exact-division controls that call a division primitive~(\S\ref{sec:eval-liquid}).
+The checker refutes all 15.
 An unchecked tool would have printed those types without being able to justify them.
 
 \subsection{Q3: Liquid types}
@@ -135,7 +136,7 @@ Under the universal contract, \texttt{heapsort} and all five \texttt{fft} fixtur
 Across the 15 division-calling tier programs, 9 generated universal variants check, including three \texttt{bsearch} variants that narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 7/2$, \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$, and \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} to arrays of length~$1$).
 For universal rows, the search works over the rationals and may choose a fractional quotient in the band; the checker drops fractional witnesses and certifies the unique integer floor over $\mathbb{Z}$.
 Table~\ref{tab:dsolve} uses the existential contract for \texttt{bsearch} and \texttt{heapsort} (keeping both ordinary CHC problems) and the universal contract for \texttt{fft} (whose four inline-calling tier rows therefore export existential heads, while \texttt{liquid\_\allowbreak fft\_\allowbreak tests} exports a quantified body).
-Whenever inference returned an answer, the checker verified it under the stated types of the external primitives.
+For the floor-division variants, the checker verified every answer the search returned under the stated types of the external primitives.
 \pending{Have the ports reviewed by a LiquidHaskell user. Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
 
 \subsection{Q4: CHC solvers}
@@ -215,7 +216,7 @@ A weaker tier boundary holds: every individually disabled strategy that changes 
 The \NAblationNonAbductionStrategies{} strategies outside numeric abduction change \NAblationNonAbductionOutsideSprintChanged{} DSolve or GADT programs.
 Only \NAblationStrategiesOutsideSprint{} of the \NAblationStrategies{} strategies change any program outside Sprint, both inside numeric abduction.
 First, \texttt{hidden\_\allowbreak witness\_\allowbreak bounds} is reached by \NAblationHwbReached{} programs and changes \NAblationHwbChanged{} (\NAblationHwbDsolveChanged{} in DSolve).
-In DSolve, disabling it turns \NAblationHwbDsolveRejects{} to rejection, \NAblationHwbDsolveTimeout{} to a \NAblationTimeoutSec{}\,s timeout (including \NAblationHwbDsolveTimeoutFromRejects{} whose default run already rejects), and \NAblationHwbDsolveOtherType{} to a different signature.
+With this strategy disabled, the search rejects \NAblationHwbDsolveRejects{} of the affected DSolve programs, times out after \NAblationTimeoutSec{}\,s on \NAblationHwbDsolveTimeout{}, and infers a different signature for \NAblationHwbDsolveOtherType{}.
 Second, \texttt{fixed\_\allowbreak for\_\allowbreak retry} is reached by \NAblationFixedForReached{} programs and changes \NAblationFixedForChanged{} (\NAblationFixedForChangedList{}, \NAblationFixedForGadtChanged{} in GADT), with \NAblationFixedForGadtTimeout{} hitting the \NAblationTimeoutSec{}\,s timeout in GADT when disabled alone (\NAblationGadtAllOffTimeout{} in GADT under \texttt{-disable all}).
 The other two abduction retries, \texttt{unsplit\_\allowbreak retry} (\NAblationUnsplitReached{} reached, \NAblationUnsplitChanged{} changed) and \texttt{keep\_\allowbreak discarded\_\allowbreak retry} (\NAblationKeepDiscardedReached{} reached, \NAblationKeepDiscardedChanged{} changed), change \NAblationUnsplitSprintChanged{} and \NAblationKeepDiscardedSprintChanged{} in Sprint.
 Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reached (\NAblationStrategiesUnreached{} unreached) and \NAblationStrategiesChanged{} change at least one program (\NAblationStrategiesUnneeded{} reached but unneeded), while \NAblationOnlyAllOff{} programs (\NAblationOnlyAllOffList) change only under \texttt{-disable all}, where strategies cover for one another.
