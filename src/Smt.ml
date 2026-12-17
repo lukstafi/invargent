@@ -562,13 +562,19 @@ type unknown_reason =
 
 type answer = Sat | Unsat | Unknown of unknown_reason
 
+type solver_state = Running | Timed_out | Closed
+
 type solver = {
+  command : string;
   name : string;
   rlimit : int;
   timeout_ms : int;
-  ic : in_channel;
-  oc : out_channel;
-  mutable closed : bool;
+  mutable ic : in_channel;
+  mutable oc : out_channel;
+  mutable state : solver_state;
+  (* Live cvc5 commands, newest first. Each push saves the previous tail. *)
+  mutable context : string list;
+  mutable saved : string list list;
 }
 
 exception Solver_failure of string
@@ -599,13 +605,13 @@ let send ?(record=true) s cmd =
    an earlier command that printed nothing, so it is logged as a diagnostic
    rather than as the answer to the last command. [input_line] returns one
    line, so either stays one comment. *)
-let rec read_line ?(record=true) s =
-  match input_line s.ic with
+let rec read_line ?(input=input_line) ?(record=true) s =
+  match input s.ic with
   | exception End_of_file ->
     raise (Solver_failure (s.name ^ " stopped responding"))
   | line ->
     let line = String.trim line in
-    if line = "" then read_line ~record s
+    if line = "" then read_line ~input ~record s
     else
       let is_error = String.starts_with ~prefix:"(error" line in
       (match !log with
@@ -646,7 +652,8 @@ let start command ~rlimit ~timeout_ms =
   if not (in_path prog) then raise Not_found;
   let ic, oc = Unix.open_process_args prog (Array.of_list argv) in
   let name = Filename.basename prog in
-  let s = {name; rlimit; timeout_ms; ic; oc; closed = false} in
+  let s = {command; name; rlimit; timeout_ms; ic; oc; state = Running;
+           context = []; saved = []} in
   try
   (* Start each recorded session with fresh declarations and options. *)
   Option.iter (fun ch -> output_string ch "(reset)\n") !log;
@@ -664,16 +671,43 @@ let start command ~rlimit ~timeout_ms =
      with Unix.Unix_error _ | Sys_error _ -> ());
     raise exn
 
-let declare s decl = send s decl
+(* A timed-out cvc5 process has been reaped. Keep tracking scope changes
+   until the next check, so a popped diagnosis never needs replaying. *)
+let add_to_context s cmd =
+  if is_cvc5 s then s.context <- cmd :: s.context;
+  if s.state = Running then send s cmd
+
+let resume s =
+  if s.state = Timed_out then (
+    let fresh = start s.command ~rlimit:s.rlimit ~timeout_ms:s.timeout_ms in
+    s.ic <- fresh.ic;
+    s.oc <- fresh.oc;
+    s.state <- Running;
+    List.iter (send s) (List.rev s.context))
+
+let declare = add_to_context
 
 (** Forget every declaration and assertion, and set the options again: the
     session continues as if just started, in the same transcript. *)
-let reset s = send s "(reset)"; configure s
-let push s = send s "(push 1)"
-let pop s = send s "(pop 1)"
-let assert_ s term = send s ("(assert " ^ term ^ ")")
+let reset s =
+  s.context <- [];
+  s.saved <- [];
+  if s.state = Running then (send s "(reset)"; configure s)
+
+let push s =
+  if is_cvc5 s then s.saved <- s.context :: s.saved;
+  add_to_context s "(push 1)"
+
+let pop s =
+  if is_cvc5 s then (
+    match s.saved with
+    | context :: rest -> s.context <- context; s.saved <- rest
+    | [] -> raise (Solver_failure "cvc5: pop without push"));
+  if s.state = Running then send s "(pop 1)"
+
+let assert_ s term = add_to_context s ("(assert " ^ term ^ ")")
 let declare_const s v =
-  send s ("(declare-const " ^ var_sym v ^ " " ^ smt_sort (var_sort v) ^ ")");
+  declare s ("(declare-const " ^ var_sym v ^ " " ^ smt_sort (var_sort v) ^ ")");
   match valid_var v with Some g -> assert_ s g | None -> ()
 
 (** Classification of a solver's [unknown] reason. *)
@@ -802,17 +836,52 @@ let format_unknown_reason = function
   | Portfolio steps ->
     String.concat "; " (List.map format_step steps)
 
-let reason_unknown s =
-  send s "(get-info :reason-unknown)";
-  flush s.oc;
-  parse_reason_unknown (read_line s)
+let read_answer ?input s =
+  match read_line ?input s with
+  | "sat" -> `Sat
+  | "unsat" -> `Unsat
+  | "timeout" -> `Unknown "timeout"
+  | "unknown" ->
+    send s "(get-info :reason-unknown)";
+    flush s.oc;
+    `Unknown (parse_reason_unknown (read_line ?input s))
+  | line -> raise (Solver_failure (s.name ^ " answered " ^ line))
 
-(* When [deadline] is given (a Unix timestamp in seconds), bound this check
-   and every step of its portfolio to finish by [deadline]. Per-query
-   timeouts are sent only to z3: cvc5 forbids changing [:tlimit-per] after
-   [set-logic] / [check-sat], so non-z3 solvers rely on [deadline] being
-   checked before each query. [now] defaults to [Unix.gettimeofday] and can
-   be injected by tests. *)
+(* A single client deadline bounds the whole reply, including partial
+   lines and the reason for [unknown], independently of [:tlimit-per].
+   Drain buffered bytes before waiting on the descriptor. After expiry
+   no late reply may reach the next query. *)
+let cvc5_answer s deadline now =
+  let exception Expired in
+  let fd = Unix.descr_of_in_channel s.ic in
+  let input ic =
+    let buf = Buffer.create 64 in
+    let rec loop () =
+      let remaining = deadline -. now () in
+      if remaining <= 0. then raise Expired;
+      match input_char ic with
+      | '\n' -> Buffer.contents buf
+      | c -> Buffer.add_char buf c; loop ()
+      | exception Sys_blocked_io ->
+        match Unix.select [fd] [] [] remaining with
+        | [], _, _ -> raise Expired
+        | _ | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop () in
+    loop () in
+  Unix.set_nonblock fd;
+  try
+    Fun.protect ~finally:(fun () -> Unix.clear_nonblock fd)
+      (fun () -> read_answer ~input s)
+  with Expired ->
+    let proc = s.ic, s.oc in
+    Unix.kill (Unix.process_pid proc) Sys.sigkill;
+    s.state <- Timed_out;
+    ignore (Unix.close_process proc);
+    Option.iter (fun ch -> output_string ch "; diagnosis deadline expired\n") !log;
+    `Unknown "timeout"
+
+(* [deadline] is a Unix timestamp in seconds. Each z3 portfolio step
+   gets the remaining allowance. Other backends besides z3 and cvc5
+   only check for expiry before starting a query. *)
 let check ?(quantified=false) ?(default_first=false) ?deadline ?(now=Unix.gettimeofday) s =
   let remaining_ms () = match deadline with
     | None -> Some s.timeout_ms
@@ -828,12 +897,9 @@ let check ?(quantified=false) ?(default_first=false) ?deadline ?(now=Unix.gettim
       send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")"));
     send s (make_cmd ms);
     flush s.oc;
-    match read_line s with
-    | "sat" -> `Sat
-    | "unsat" -> `Unsat
-    | "timeout" -> `Unknown "timeout"
-    | "unknown" -> `Unknown (reason_unknown s)
-    | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
+    match deadline with
+    | Some d when is_cvc5 s -> cvc5_answer s d now
+    | _ -> read_answer s in
   let tactic t ms =
     let t = if ms = 0 then t else "(try-for " ^ t ^ " " ^ string_of_int ms ^ ")" in
     "(check-sat-using " ^ t ^ ")" in
@@ -874,14 +940,16 @@ let check ?(quantified=false) ?(default_first=false) ?deadline ?(now=Unix.gettim
     match remaining_ms () with
     | None -> Unknown (Single "timeout")
     | Some ms ->
+      resume s;
       match run_step ~scale:10 ~ms plain with
       | `Sat -> Sat
       | `Unsat -> Unsat
       | `Unknown reason -> Unknown (Single reason)
 
 let close s =
-  if not s.closed then (
-    s.closed <- true;
+  let running = s.state = Running in
+  s.state <- Closed;
+  if running then (
     (try send ~record:false s "(exit)"; flush s.oc with Sys_error _ -> ());
     ignore (try Unix.close_process (s.ic, s.oc)
             with Unix.Unix_error _ | Sys_error _ -> Unix.WEXITED 0))

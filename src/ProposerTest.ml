@@ -9,6 +9,9 @@ open Terms
 
 let int_ty t = TCons (integertype, [t])
 
+let range_error loc =
+  NoAnswer (Num_sort, "Numeric inference exceeded the source coefficient range", None, loc)
+
 let sound_and_unsound_candidates () =
   let n = VNam (Int_sort, "n") in
   let x = PVar ("x", dummy_loc) in
@@ -436,6 +439,63 @@ let tests = "Proposer" >::: [
           !committed in
         assert_bool "on_commit invoked when check=true" (run ~check:true > 0);
         assert_bool "on_commit invoked when check=false" (run ~check:false > 0));
+
+    "coefficient overflow during publication rolls back the solved package" >:: (fun () ->
+        Terms.reset_state ();
+        Infer.reset_state ();
+        (* The pattern combines two representable equations into n = 2 * max_int.
+           The efunction gives the solver a package to update before that step. *)
+        let source = Printf.sprintf {|
+datatype Box
+datacons Hide : ∀n,k[n=%d k ∧ k=2]. Integer k ⟶ Box
+external let box : Box = "Hide 2"
+let (Hide x, f) = (box, efunction True -> 0 | False -> 1)
+|} max_int in
+        let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+        let loc = match List.rev prog with
+          | (_, LetVal (_, _, e, _, _)) :: _ -> expr_loc e
+          | _ -> assert_failure "expected a pattern binding" in
+        assert_bool "the binding has a source location" (loc <> dummy_loc);
+        let before = Proposer.save () in
+        let solved = ref false in
+        let solver ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
+          let solution = InvarGenT.solver ?written ?rigid_params
+              ~uses_pos_assertions ~new_ex_types ~preserve cn in
+          solved := Proposer.save () <> before;
+          solution in
+        let committed = ref [] in
+        let on_commit items = committed := List.rev_append items !committed in
+        assert_raises (range_error loc)
+          (fun () -> InvarGenT.infer ~check:true ~solver ~on_commit prog);
+        assert_bool "the solver updated the package before publication" !solved;
+        assert_equal ~msg:"restore the unsolved package" before (Proposer.save ());
+        match !committed with
+        | [IPrimVal _; IValConstr _; ITypConstr _] -> ()
+        | _ -> assert_failure "only the three preceding declarations should commit");
+
+    "coefficient overflow during tentative cycle scheme inspection is located" >:: (fun () ->
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let prog = InvarGenT.parse (Lexing.from_string {|
+datatype Scale : num
+datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
+let rec forever = Grow forever
+|}) in
+        let loc = match List.rev prog with
+          | LetRecVal (_, _, e, _, _, _) :: _ -> expr_loc e
+          | _ -> assert_failure "expected a recursive binding" in
+        (* Add the equations after search so the first overflow occurs when
+           the affine cycle strategy forces the tentative answer's scheme. *)
+        let equations = Parser.formula Lexer.token
+            (Lexing.from_string (Printf.sprintf "n=%d k ∧ k=2" max_int)) in
+        let solver ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
+          let q, residual, predicates = InvarGenT.solver ?written ?rigid_params
+              ~uses_pos_assertions ~new_ex_types ~preserve cn in
+          q, equations @ residual, predicates in
+        let (), reached = TestFixtures.reached_during (fun () ->
+            assert_raises (range_error loc)
+              (fun () -> InvarGenTTest.infer_program ~solver prog)) in
+        assert_bool "the affine cycle strategy ran" (List.memq Strategy.cycle_affine reached));
 
     "Tentative propagates through inner Problem layers before the checker gate runs" >:: (fun () ->
         let checked_count = ref 0 in

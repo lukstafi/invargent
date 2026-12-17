@@ -424,11 +424,14 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
     | Promote_exact_equiv
     | Promote_exact_goal
 
+  let is_local_ex q ~bvs f = not (q.uni_v f) && not (VarSet.mem f bvs)
+
   (* Classify whether [(a, b)] qualifies for candidate promotion ahead of
      strict jumps onto enclosing parameters or single operands:
      - [Promote_exact_equiv] (#541): pure lower or upper bound on a local
        existential [f] whose pure join or meet witness stays in scope of every
-       variable it depends on.
+       variable it depends on. [atomic_guard_branch] protects the outer
+       guard when the premise bounds the witness on the opposite side.
      - [Promote_exact_goal] (#657): compound join or meet bound with an
        in-scope local existential witness, provided no connected local
        existential occurs in the branch premise [prem] (so premise-dependent
@@ -436,7 +439,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
        introduces no foreign-universal or [nonparam_vars] consequence. *)
   let local_witness_promotion q ~bvs ~upward_of ~nonparam_vars
       poset ~ans ~prem prem_st concl a b =
-    let is_local_ex f = not (q.uni_v f) && not (VarSet.mem f bvs) in
+    let is_local_ex = is_local_ex q ~bvs in
     let is_forbidden w =
       (q.uni_v w && not (VarSet.mem w bvs)) || VarSet.mem w nonparam_vars in
     let dep_in_scope f w =
@@ -555,7 +558,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
     let poset = P.poset () in
     let eq_concl, leq_concl = List.partition (function Eq _ -> true | Leq _ -> false) concl in
     let is_ex_var = function
-      | LVar v -> not (q.uni_v v) && not (VarSet.mem v bvs)
+      | LVar v -> is_local_ex q ~bvs v
       | _ -> false in
     let is_foreign_uni = function
       | LVar v -> q.uni_v v && not (VarSet.mem v bvs)
@@ -612,9 +615,52 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
     | Some (ans, states) -> JointAbd.Solved (ans, states)
     | None -> JointAbd.Unsolved
 
+  (* [abductive_holds] sees the answer alone. For example, [B ≤ f] loses
+     [B ≤ A ⊔ e] when [f ≤ A ⊔ e] occurs only in the premise. Give the
+     projected guard its own branch so trimming the answer must preserve
+     it. A later goal can link the witness to a premise through another
+     local. Facts already in the projected premise stay assumptions. *)
+  let atomic_guard_branch poset q ~bvs (_, _, prem, concl) =
+    let is_local = is_local_ex q ~bvs in
+    let prem_locals = VarSet.filter is_local (fvs_formula prem) in
+    if VarSet.is_empty prem_locals then None else
+    let connected rigid atoms =
+      OrderClosure.restricted_vars ~rigid ~is_local ~fvs:fvs_atom atoms in
+    let linked = connected prem_locals concl in
+    let witness vs = function
+      | LVar f when VarSet.mem f linked -> VarSet.add f vs
+      | _ -> vs in
+    let witnesses = List.fold_left (fun vs (a, b, _) ->
+        witness (witness vs a) b) VarSet.empty
+        (LatticeLogic.decompose_formula poset concl) in
+    if VarSet.is_empty witnesses then None else
+    let locals = connected witnesses (prem @ concl) in
+    let touches atom = not (VarSet.disjoint locals (fvs_atom atom)) in
+    let goals = List.filter touches concl in
+    match LatticeLogic.satisfiable poset prem with
+    | Left _ -> None
+    | Right st when LatticeLogic.implies_cnj poset st goals -> None
+    | Right st when not (is_right (LatticeLogic.satisfiable poset ~state:st goals)) -> None
+    | Right _ ->
+      (* Resolving a disconnected component can multiply edges without
+         contributing a single bound on these witnesses. *)
+      let bounds = List.filter touches prem in
+      let project = LatticeLogic.project_consequences poset ~vars:locals in
+      let outer = LatticeLogic.collapse_atoms poset ~guard:prem (project (bounds @ goals)) in
+      if outer = [] then None else
+      (* The premise alone may discharge a guard. Leaving another local
+         in the new branch would let a bound from an earlier answer
+         discharge it there and disappear again in [abductive_holds]. *)
+      let assumptions = List.filter (fun a -> VarSet.disjoint prem_locals (fvs_atom a)) prem in
+      (* Report a guard the caller cannot express at the goals that need
+         it. Resolution can otherwise extend the span into the premise. *)
+      let outer = replace_loc (LatticeLogic.formula_loc goals) outer in
+      Some (true, [], assumptions @ project bounds, outer)
+
   let abduct ~(settings : Settings.t) q ~bvs ~upward_of ~nonparam_vars
       ~discard ~verif_cns brs =
     let poset = P.poset () in
+    let guards = List.filter_map (atomic_guard_branch poset q ~bvs) brs in
     (* Finite answer space + semantic discard exclusion terminate without a
        fail cap, and [abd_simple] never returns [Out_of_budget], so [note]
        has no timeout or fail flag to record. *)
@@ -631,7 +677,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       ~attempt:(fun ~discard ~validation acc br ->
           abd_simple q ~bvs ~upward_of ~nonparam_vars
             ~verif_cns ~discard ~validation acc br)
-      ~discard ~verif_cns brs
+      ~discard ~verif_cns (brs @ guards)
 
   let abd ~settings q (call : Sort.abd_call) ~discard ~negatives brs =
     let negatives = List.map (fun Sort.{cell; loc; _} -> cell, loc) negatives in

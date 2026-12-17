@@ -9,7 +9,7 @@ Inputs read:
   - bench/results/constraint_shapes/provenance.json
   - bench/results/constraint_shapes/programs.csv
   - bench/results/constraint_shapes/summary.json
-  - bench/programs.tsv (SHA-256 verified against provenance.json)
+  - bench/programs_0014e1ea.tsv by default (SHA-256 verified against provenance.json)
   - Optional: ShapeProbe.exe (--verify-stubs) for omitted instantiation-stub checks
   - Optional: `lake env lean --stdin` in lean/ (--lean-replay) for Problem.solve and
     JCA.DAG.check / JCA.DAG.Family.verify replay.
@@ -264,7 +264,7 @@ def unfold_dag(nodes: list[dict], n_vars: int, arities: list[int]) -> list[tuple
 def load_and_reconcile_e1(
     *,
     e1_dir: Path = DEFAULT_E1_DIR,
-    manifest_path: Path = BENCH_DIR / "programs.tsv",
+    manifest_path: Path = cs.PINNED_MANIFEST,
     examples_dir: Path = ROOT / "examples",
     verify_pin: bool = False,
     expected_jsonl_sha256: str | None = PINNED_E1_JSONL_SHA256,
@@ -372,7 +372,7 @@ def load_and_reconcile_e1(
             f"programs.csv has {len(csv_rows)} rows != manifest {len(manifest_rows)}"
         )
     if [r["program"] for r in csv_rows] != [r["program"] for r in manifest_rows]:
-        raise ValueError("programs.csv program order diverges from bench/programs.tsv")
+        raise ValueError(f"programs.csv program order diverges from {manifest_path}")
 
     by_prog_def: Counter[str] = Counter()
     by_prog_cond: Counter[str] = Counter()
@@ -2591,7 +2591,7 @@ def replay_saved_results(
     *,
     e1_dir: Path = DEFAULT_E1_DIR,
     out_dir: Path = DEFAULT_OUT_DIR,
-    manifest_path: Path = BENCH_DIR / "programs.tsv",
+    manifest_path: Path = cs.PINNED_MANIFEST,
     examples_dir: Path = ROOT / "examples",
     use_lean: bool = False,
     lean_dir: Path = DEFAULT_LEAN_DIR,
@@ -2845,7 +2845,7 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
         "```",
         "",
         f"- **Corpus revision**: `{provenance['corpus_rev']}`",
-        f"- **Manifest**: `bench/programs.tsv` (Git blob `{provenance['manifest_git_blob']}`, SHA-256 `{provenance['manifest_sha256']}`)",
+        f"- **Manifest**: `{provenance['manifest_path']}` (Git blob `{provenance['manifest_git_blob']}`, SHA-256 `{provenance['manifest_sha256']}`)",
         f"- **E1 JSONL**: `bench/results/constraint_shapes/e2_one_implication.jsonl` (SHA-256 `{provenance['e1_jsonl_sha256']}`)",
         f"- **Lean toolchain**: `{provenance['toolchain']['lean'] or 'not run'}`",
         f"- **Python**: `{provenance['toolchain']['python']}`",
@@ -3136,7 +3136,7 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
 
     provenance = {
         "corpus_rev": e1["e1_provenance"]["corpus_rev"],
-        "manifest_path": "bench/programs.tsv",
+        "manifest_path": os.path.relpath(manifest_path, ROOT),
         "manifest_git_blob": e1["e1_provenance"]["manifest_git_blob"],
         "manifest_sha256": e1["manifest_sha256"],
         "e1_jsonl_path": "bench/results/constraint_shapes/e2_one_implication.jsonl",
@@ -3182,7 +3182,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="FSCD E2 certificate search & Lean replay")
     p.add_argument("--e1-dir", default=str(DEFAULT_E1_DIR))
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
-    p.add_argument("--manifest", default=str(BENCH_DIR / "programs.tsv"))
+    p.add_argument("--manifest", default=str(cs.PINNED_MANIFEST))
     p.add_argument("--examples-dir", default=str(ROOT / "examples"))
     p.add_argument("--lean-dir", default=str(DEFAULT_LEAN_DIR))
     p.add_argument("--probe-bin", default=str(cs.DEFAULT_PROBE_BIN))

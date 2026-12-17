@@ -1,4 +1,8 @@
 #!/bin/sh
+# Dune runs this script in a private directory with absent TeX outputs.
+# A manual build may overwrite regular files. No other destination kinds
+# are supported or checked (redirection follows links and opens FIFOs,
+# devices and descriptor paths). Only @paper copies sandbox outputs back.
 set -eu
 
 if ! command -v latexmk >/dev/null 2>&1; then
@@ -8,6 +12,9 @@ if ! command -v latexmk >/dev/null 2>&1; then
 fi
 
 python3 gen_numbers.py --root "$1" --out .
+# A failed count must leave the previous macro intact in a manual build.
+checker_lines=$(ocaml count_checker.ml "$1")
+printf '%s\n' "$checker_lines" > checker-lines.tex
 # -outdir and -auxdir override any .latexmkrc, so paper.log and paper.pdf
 # land here, where the font check and the @paper copy look for them.
 if latexmk -pdf -interaction=nonstopmode -halt-on-error -outdir=. -auxdir=. \

@@ -257,9 +257,7 @@ let fixtures = [
   fixture "avl_tree_merge3_annotated";
   fixture "binomial_heap";
   fixture "binomial_heap_merge";
-  fixture
-    ~todo_reason:"#29: no answer for merge"
-    "binomial_heap_merge_unannotated";
+  fixture "binomial_heap_merge_unannotated";
   fixture "liquid_dotprod_simpler";
   fixture "liquid_dotprod";
   fixture "liquid_bcopy_simpler";

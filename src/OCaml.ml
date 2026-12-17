@@ -42,7 +42,21 @@ let pr_tyvar ppf v =
     assert (not !altsyn);
     fprintf ppf "_"
 
-let type_name c = String.uncapitalize_ascii (cns_str c)
+(* OCaml 5.5 reserves word operators as well as keywords. Ordinary datatype
+   names and locally abstract types start with a letter, so a leading [_]
+   keeps the escape distinct even when the source declares Match_ or Match'. *)
+let type_name c =
+  match String.uncapitalize_ascii (cns_str c) with
+  | ("and" | "as" | "assert" | "asr" | "begin" | "class" | "constraint"
+    | "do" | "done" | "downto" | "effect" | "else" | "end" | "exception"
+    | "external" | "false" | "for" | "fun" | "function" | "functor" | "if"
+    | "in" | "include" | "inherit" | "initializer" | "land" | "lazy" | "let"
+    | "lor" | "lsl" | "lsr" | "lxor" | "match" | "method" | "mod" | "module"
+    | "mutable" | "new" | "nonrec" | "object" | "of" | "open" | "or"
+    | "private" | "rec" | "sig" | "struct" | "then" | "to" | "true" | "try"
+    | "type" | "val" | "virtual" | "when" | "while" | "with") as name ->
+    "_" ^ name
+  | name -> name
 
 let pr_tycns ppf c = pp_print_string ppf (type_name c)
 

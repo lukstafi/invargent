@@ -19,4 +19,4 @@ val climb :
    ∀i, j, k, n[j + k ≤ n + 20 ∧ j ≤ i ∧ 0 ≤ j ∧ i ≤ 1].
    Integer j → Integer i → Integer k → Integer n → Nat → ∃i[k ≤ i ∧ i≤max (k, n + 19)].Integer i
 
-val result : ∃n[3 ≤ n ∧ n≤max (3, 2)].Integer n
+val result : ∃n[3 ≤ n ∧ n ≤ 3].Integer n

@@ -43,9 +43,9 @@ The report compares each definite verdict with the prediction for its arithmetic
 - `gadt`: the other examples written before the November 2026 sprint, among them the AVL trees, the red-black rotation, the evaluators and `equational_reas`.
 - `sprint`: the examples added during the November sprint or alongside a later compiler change.
 
-`dsolve.tsv` holds Table 1 of the Liquid Types paper (Rondon, Kawaguchi, Jhala, PLDI 2008): program size, the manual annotation of the DML version, and the manual annotation DSolve needs. It is the source of the DSolve columns.
+`dsolve.tsv` holds Table 1 of the Liquid Types paper (Rondon, Kawaguchi, Jhala, PLDI 2008): program size, the manual annotation of the DML version, and the manual annotation DSolve needs. Its last column gives separate counts for upstream LiquidHaskell examples.
 
-`liquid/` ports the eleven InvarGenT examples of those benchmarks to LiquidHaskell, and `liquid/check.py` counts the annotation each port needs and shows that every counted line is needed. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
+`liquid/` contains two LiquidHaskell ports of each of the eleven examples. `liquid/check.py` checks both by deleting each refinement line in turn and reports the smaller count per example. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
 
 ## Mutation study with the checker on
 
@@ -182,7 +182,7 @@ dune build src/Main.exe src/ShapeProbe.exe
 python3 bench/constraint_shapes.py --parity --jobs 2 --timeout 180 --check-timeout 60000
 ```
 
-`bench/constraint_shapes.py` runs `ShapeProbe.exe` (with optional `Main.exe` parity checks) across the pinned 250-row `programs.tsv` manifest under `-no_verif -no_ml -check_timeout 60000` and each row's manifest flags. It measures constructor index-term depth and cross-index variable sharing from `Infer.program_declarations`, observes each definition's first ordinary solver attempt between `Infer.normalize_with_arms` and `Infer.simplify`, reconciles the manifest against the 244-file `decaa1eb` snapshot from Git, and writes the committed tables and E2 one-implication JSONL export to [`results/constraint_shapes/`](results/constraint_shapes/README.md). `bench/test_constraint_shapes.py` checks hand calculations, fail-closed negative controls, compiler parity, and artifact consistency under `dune test`.
+`bench/constraint_shapes.py` runs `ShapeProbe.exe` (with optional `Main.exe` parity checks) across the 250 programs in [the manifest at `0014e1ea`](programs_0014e1ea.tsv) under `-no_verif -no_ml -check_timeout 60000` and each row's manifest flags. It measures constructor index-term depth and cross-index variable sharing from `Infer.program_declarations`, observes each definition's first ordinary solver attempt between `Infer.normalize_with_arms` and `Infer.simplify`, reconciles the manifest against the 244-file `decaa1eb` snapshot from Git, and writes the committed tables and E2 one-implication JSONL export to [`results/constraint_shapes/`](results/constraint_shapes/README.md). `bench/test_constraint_shapes.py` checks hand calculations, fail-closed negative controls, compiler parity, and artifact consistency under `dune test`.
 
 ## Certificate search (FSCD E2)
 
@@ -192,7 +192,7 @@ cd lean && lake build && cd ..
 python3 bench/certificate_search.py --verify-stubs --lean-replay --instance-timeout 30
 ```
 
-`bench/certificate_search.py` consumes E1's pinned 189-record export (`results/constraint_shapes/e2_one_implication.jsonl`), reconciles it against `programs.tsv` and E1's `programs.csv` / `summary.json`, verifies omitted instantiation stubs via `ShapeProbe.exe`, proposes certificates by unify-and-ground, validates every witness against the original equations, and replays Lean's `JCA.Decision.Syntax.Problem.solve` together with `JCA.DAG.check` (on the 12 one-implication rows) and `JCA.DAG.Family.verify` (on the 6 pure type-only two-row single-case matches). Committed results, controls, and provenance live in [`results/certificate_search/`](results/certificate_search/README.md). `bench/test_certificate_search.py` runs artifact reconciliation, stub verification, original-equation validation, and negative controls under `dune test` without requiring Lean; from the source tree on a host with Lean 4.19, `E2_LEAN_REPLAY=1 python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe` runs live Lean replay as well.
+`bench/certificate_search.py` consumes E1's pinned 189-record export (`results/constraint_shapes/e2_one_implication.jsonl`), reconciles it against the same [pinned manifest](programs_0014e1ea.tsv) and E1's `programs.csv` / `summary.json`, verifies omitted instantiation stubs via `ShapeProbe.exe`, proposes certificates by unify-and-ground, validates every witness against the original equations, and replays Lean's `JCA.Decision.Syntax.Problem.solve` together with `JCA.DAG.check` (on the 12 one-implication rows) and `JCA.DAG.Family.verify` (on the 6 pure type-only two-row single-case matches). Committed results, controls, and provenance live in [`results/certificate_search/`](results/certificate_search/README.md). `bench/test_certificate_search.py` runs artifact reconciliation, stub verification, original-equation validation, and negative controls under `dune test` without requiring Lean; from the source tree on a host with Lean 4.19, `E2_LEAN_REPLAY=1 python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe` runs live Lean replay as well.
 
 ## What the CHC solvers are asked
 
@@ -390,6 +390,18 @@ python3 -B bench/parity_tally.py classify-suite \
   cmp "$scratch/parity_suite_18e1ab6.csv" bench/results/parity_suite_18e1ab6.csv
 ```
 
+## Datatype invariants
+
+[`results/invariant_retries.csv`](results/invariant_retries.csv) records how many definitions the checker retried with datatype invariants in each accepted program. A retry follows a failed first check and adds premises from a datatype invariant. Deriving a bound alone does not count. The paper counts each program with a retry once.
+
+Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. It builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
+
+```bash
+python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"
+```
+
+After a successful replay, place the CSV beside `results.csv`. The paper leaves the count open if the replay is absent or its SHA-256 digest names a different results file. When updating the pinned revision in the script, check the retry line in `Checker.check_retrying` first.
+
 ## The pre-witness verdict baseline
 
 [`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. The comparison above displays the archived source and identifies which pairs use the same recorded fixture and options.
@@ -432,7 +444,7 @@ The search falls back on proposal strategies when its first attempt fails. `inva
 - **What runs.** InvarGenT alone, with `-no_check`, on every program of `programs.tsv` with its flags there. The question is what the search infers, and the checker's verdicts depend on the machine's load.
 - **What is compared.** First the default run of each program. Then each strategy off in turn, `-no_cycles` on programs tagged `cyclic` or reaching a cyclic strategy (`no_cycles` in the CSV and report; all programs under `--ablation-full`), and every strategy off at once. A run is compared with the default run of the same program, not with the `.gadti.target`: the verdict (accepts, rejects or timeout), and for an accepted program its signature. In `ablation.csv`, `budget_hints` lists the `-…` budget parameters a rejecting run asked to raise, in emission order; it is blank when no budget hint was printed.
 - **Which runs are needed.** The driver of `Proposer` consults item-level switches when a strategy applies. At solver sites, `Strategy.on` records reach and queries selection in one call. Sites that query selection with `Strategy.is_enabled` record reach separately with `Strategy.mark` when the strategy has work to do. The search is deterministic for a given program and flags, with budgets counted in steps. The per-strategy runs use the default run's reach marks (`invargent -reached`) to select which strategies to disable. A program whose default run times out has no verdict to compare with, so the table lists it apart. `--ablation-full` runs every strategy on every program. On the `dsolve` tier it gives the same table.
-- **Load.** The search counts steps, so a verdict reached before the limit does not depend on the machine. The time limit is wall-clock, so a `timeout` does. A run that differs from the default is run a second time, alone, and a cell whose two runs disagree is marked unstable. `python3 bench/evaluate.py --recheck` runs every cell that timed out again, one at a time, and the table records both outcomes. The header gives the load average at the start and the end of the run. Only verdicts and types are claimed; the times are not comparable across rows, nor with `results.md`.
+- **Load.** The search counts steps, so a verdict reached before the limit does not depend on the machine. The time limit is wall-clock, so a `timeout` does. A run that differs from the default is run a second time, alone, and a cell whose two runs disagree is marked unstable. `python3 bench/evaluate.py --recheck` runs every cell that timed out again, one at a time. Across rechecks, `first_outcome` keeps the initial result and `outcome` gives the latest. The paper generator requires the `[preserves first_outcome]` marker on every recheck header after the first. If an older run lost the initial results, regenerate the table with `--ablation`. The header gives the load average at the start and the end of the run. Only verdicts and types are claimed; the times are not comparable across rows, nor with `results.md`.
 - **For a decision**, regenerate the table on a quiet machine: `python3 bench/evaluate.py --ablation --jobs 4 && python3 bench/evaluate.py --recheck`. `--recheck` verifies the recorded compiler revision, binary hash (`compiler_sha256`), `box` (stripping any trailing `.local`), strategy registry, `ablation_flags`, `ablation_mode`, timeout limit, and every recorded program's `flags`, `tags` and `fixture_sha256` against the live checkout before running any program or writing any file, and refuses on a mismatch or missing provenance. `python3 bench/evaluate.py --ablation-render` rebuilds `ablation.md` from `ablation.csv`.
 
 The table lists, per strategy, the programs that reach it and the programs that change without it. It lists per program the strategies it needs. A strategy that some program reaches and no program needs is named as such. The rows that change are what a rewrite of the search (#18, #24) must reproduce, and the strategies no row needs are what it may drop.

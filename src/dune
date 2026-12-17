@@ -172,7 +172,7 @@
   ../bench/test_constraint_shapes.py
   ../bench/constraint_shapes.py
   ../bench/evaluate.py
-  ../bench/programs.tsv
+  ../bench/programs_0014e1ea.tsv
   ../jca/paper/programs/example43.gadt
   (glob_files ../bench/results/constraint_shapes/*)
   (source_tree ../examples))
@@ -186,7 +186,7 @@
   ../bench/certificate_search.py
   ../bench/constraint_shapes.py
   ../bench/evaluate.py
-  ../bench/programs.tsv
+  ../bench/programs_0014e1ea.tsv
   (glob_files ../bench/results/constraint_shapes/*)
   (glob_files ../bench/results/certificate_search/*)
   (source_tree ../examples))

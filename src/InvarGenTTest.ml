@@ -3704,6 +3704,90 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
           "f_uninvoked_letrec", 15, None, [];
           "f_tuple_local", 17, Some "Integer n", ["0 ≤ n"];
         ]);
+  ("#774: later use of a hole result" >:::
+   let case reason (label, body) =
+     label >:: (fun () ->
+         let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let id : ∀a. a → a = "fun x -> x"
+datatype W : int
+datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
+|hole} ^ "let f = fun u -> " ^ body ^ "\n" in
+         let rs, _ = run_hole_obs_test src in
+         assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
+         assert_hole_unavail label reason (List.hd rs)) in
+   List.map (case "later use") [
+      "bound argument", "let p = ? in positive p";
+      "local call result", "let p = (let g = fun z -> ? in g 0) in positive p";
+      "local recursive result", "let p = (let rec g = fun z -> ? in g 0) in positive p";
+      "bound operator", "let p = ? in p 0";
+      "returned operator", "let g = fun z -> ? in g 0 1";
+      "bound partial application", "let p = (fun x y -> positive x) ? in p 0";
+      "returned partial application", "let g = fun z -> (fun x y -> positive x) ? in g 0 1";
+      "cached result alias", "let g = fun z -> ? in let _ = g 0 in let p = g 0 in let q = p in positive q";
+      "constructor argument", "let p = ? in Wrap p";
+      "arithmetic argument", "let p = ? in positive (p + 1)";
+      "arithmetic result", "let p = ? + 1 in positive p";
+      "opaque consumer", "let p = ? in u p";
+      "guard result", "let p = if ? then 0 else 1 in positive p";
+      "captured argument", "let p = ? in let f = fun y -> positive p in f 0";
+      "returned function", "let p = ? in fun y -> positive p";
+      "returned alias", "let p = ? in let f = fun y -> positive p in f";
+      "recursive capture", "let p = (fun x -> let rec k = fun y -> positive x in k) ? in p 0";
+      "pair", "let (p, _) = (?, 0) in positive p";
+      "forwarded", "let p = ? in positive (id p)";
+   ] @ List.map (case "unresolved branch") [
+      "branch", "let p = match u with True -> ? | False -> 0 in positive p";
+   ]);
+  "#774: a scalar call discharges both arithmetic operands" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> let b = positive (? + ?) in (fun x -> x) b
+|hole} in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      assert_hole_goal_reqs rs [
+        "left", 0, Some "Integer n", [];
+        "right", 1, Some "Integer (n + -k)", ["0 ≤ n"];
+      ]);
+  "#774: an enclosing application covers a partial application's capture" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> (fun f -> f 0) ((fun x y -> positive x) ?)
+|hole} in
+      assert_equal ~printer:string_of_int 1 (List.length rs);
+      assert_hole_goal_req "enclosing" (Some "Integer n") ["0 ≤ n"] (List.hd rs));
+  "#774: the goal retains a written existential postcondition" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|let direct : Integer 0 → ∃n[0 ≤ n]. Integer n = fun u -> ?
+let bound : Integer 0 → ∃n[0 ≤ n]. Integer n = fun u -> let p = ? in p
+|hole} in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      List.iter (assert_hole_goal_req "existential" (Some "∃n[0 ≤ n].Integer n") []) rs);
+  "#774: only the consumed result loses its goal" >:: (fun () ->
+      let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let independent = fun u -> let a = ? in let b = ? in (positive a, b)
+let discarded = fun u -> let g = fun z -> ? in let _ = g 0 in positive 0
+let shadowed = fun u -> let p = ? in let p = 0 in positive p
+let returned = fun u -> let p = ? in let _ = positive u in p
+let attached = fun u -> let p = positive ? in p
+let curried = fun u -> (fun x y -> positive x) ? 0
+let alias = fun u -> (fun x -> let p = x in positive p) ?
+let unused = fun u -> let p = ? in let f = fun y -> positive p in 0
+|hole} in
+      let rs, _ = run_hole_obs_test src in
+      assert_equal ~printer:string_of_int 9 (List.length rs);
+      assert_hole_unavail "consumed" "later use" (List.hd rs);
+      assert_hole_goal_reqs rs [
+        "independent", 1, None, [];
+        "discarded", 2, None, [];
+        "shadowed", 3, None, [];
+        "returned", 4, None, [];
+        "attached", 5, Some "Integer n", ["0 ≤ n"];
+        "curried", 6, Some "Integer n", ["0 ≤ n"];
+        "alias", 7, Some "Integer n", ["0 ≤ n"];
+        "unused", 8, None, [];
+      ];
+      let _, annot = infer_source {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let filled = fun u -> let p = (let g = fun z -> 0 in g 0) in positive p
+let result = filled 0
+|hole} in
+      check_and_run annot);
   "#675: sequencing frames retain ordinary expression-hole refusals and keep guard-hole boundaries" >:: (fun () ->
       let declarations = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let positive_unit : ∀n[0 ≤ n]. Integer n → () = "fun _ -> ()"
@@ -9440,6 +9524,28 @@ test (let rec g : Integer = 1 in g)
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
         ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
+      "#778: keyword datatype names stay distinct in OCaml" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+datatype Match
+datacons MkMatch : Match
+datatype Match_
+datacons Under : Match_
+datatype Match'
+datacons Prime : Match'
+datatype Val
+datacons MkVal : Match * Match_ * Match' ⟶ Val
+datatype Effect
+datacons Wrap : Val ⟶ Effect
+external type Mod = "int"
+datatype A
+datacons Box : Effect * Mod ⟶ A
+let keep : ∀a. a → A → a = fun x _ -> x
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let v : _val = MkVal ((MkMatch : _match), (Under : match_), (Prime : match'))
+let box : a = Box ((Wrap v : _effect), (42 : _mod))
+let () = assert (keep v box = v)
+|} annot));
       "#593: external type with two type parameters compiles" >:: (fun () ->
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
@@ -11749,6 +11855,16 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         ignore (infer_source (guard ^ "let safe = f 1"));
         assert_rejects "reachable assertion at zero" Num_abduction
           (guard ^ "let unsafe = f 0"));
+      "#776: bindings on the left of an exported sequence stay local" >:: (fun () ->
+        let _, annot = infer_source {|
+external let emit : ∀n. Integer n → () = "print_int"
+let z = 7
+let two = 2
+let _ = emit ((let z = 1 in emit z); z)
+let _ = emit ((let rec z = two in emit z); z)
+let _ = emit ((match 3 with z -> emit z); z)
+|} in
+        check_and_run ~expect_output:"172737" annot);
       "signed arguments and arithmetic grouping in exported OCaml" >:: (fun () ->
         Terms.reset_state (); Infer.reset_state ();
         let source = "let rec scale x = -2 * (x + -1)\nlet result = 2 * (let y = scale (-3) in y) + -8" in
@@ -15865,16 +15981,28 @@ let check_half : ∀x. Num x → Bool = fun x ->
       test_case ~around:skip_debug_fixture (take_fixture "liquid_bsearch2_harder4_exact");
       test_case ~around:skip_debug_fixture (take_fixture "liquid_bsearch2_harder4_annotated");
       test_case ~around:skip_debug_fixture (take_fixture "liquid_bsearch2_harder4_annotated_inplace");
+      "#754: a specialized call preserves the shared package" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+external let mk : ∀n,k. Integer n → Integer k → ∃i[i=min(n,k)]. Integer i = "min"
+let same x = mk x x
+let general x y = mk x y
+|} in
+        assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+          "external val mk : ∀n,k. Integer n → Integer k → ∃i[i=min(n,k)]. Integer i
+           val same : ∀n. Integer n → ∃k[k = n].Integer k
+           val general : ∀k,n. Integer k → Integer n → ∃i[i=min(k,n)].Integer i"
+          (Format.asprintf "%a" Terms.pr_signature annot));
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
-        assert_scheme ~check:true
-          "∀n. Integer n → ∃k[k=min (n, n)].(Integer k, Integer (n + n + -k))"
-          "test_wrap"
-          {|
+        let _, annot = infer_source ~check:true {|
 let test_wrap n =
   let rec mk a b = eif a <= b then (a, b) else (b, a) in
   let rec wrap k = mk k k in
   wrap n
-|});
+|} in
+        check_and_run annot;
+        assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+          "val test_wrap : ∀n. Integer n → ∃k[k = n].(Integer k, Integer (n + n + -k))"
+          (Format.asprintf "%a" Terms.pr_signature annot));
       test_case ~around:skip_debug_fixture (take_fixture "liquid_queen_simpler");
       test_case ~around:skip_debug_fixture (take_fixture "liquid_queen");
       test_case ~around:skip_debug_fixture (take_fixture "liquid_isort_simpler1");

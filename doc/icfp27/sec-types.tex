@@ -2,9 +2,8 @@
 \label{sec:types}
 
 The system is \hmg of Simonet and Pottier~\cite{simonet2007constraint}, instantiated with a numeric sort, stripped of its type annotations, and extended with existential types.
-Stafiniak~\cite{thesis} calls it \mmg and proves the two theorems we cite below.
-We restate it for two reasons.
-The search of \S\ref{sec:search} solves the constraint this section derives, and the checker of \S\ref{sec:checker} is an implementation of Figure~\ref{fig:gen}.
+We adapt Stafiniak's \mmg and its reduction to constraints~\cite{thesis}.
+Figure~\ref{fig:gen} gives the mathematical generator from which the search and the checker start.
 
 \subsection{Types and constraints}
 
@@ -82,15 +81,13 @@ They may not occur as the type of a function argument.
 \and
 \inferrule[Clause]
   {C \vdash p : \tau_1 \longrightarrow \exists \bar{\beta}\,[D]\,\Gamma' \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
-   C \wedge D, \Gamma\Gamma' \vdash m_i : \Integer(\mu_i) \\ C \wedge D, \Gamma\Gamma' \vdash n_i : \Integer(\nu_i) \\
-   C \wedge D \wedge \textstyle\bigwedge_i \mu_i \le \nu_i,\ \Gamma\Gamma' \vdash e : \tau_2}
+   C \wedge D,\ \Gamma\Gamma' \vdash_g \overline{m_i\le n_i}\ .\ e : \tau_2}
   {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ e : \tau_1 \to \tau_2}
 \and
 \inferrule[NegClause]
-  {C \vdash p : \tau_3 \longrightarrow \exists \bar{\beta}\,[D]\,\Gamma' \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
-   \text{guards as in \rulename{Clause}} \\
-   C \wedge D \wedge \tau_1 \eqd \tau_3 \wedge \textstyle\bigwedge_i \mu_i \le \nu_i \vDash \mathbf{F}}
-  {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ \kw{assert\ false} : \tau_1 \to \tau_2}
+  {\exists \bar{\beta}\,[D]\,\Gamma' = \sem{p \uparrow \tau_1} \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
+   C \wedge D,\ \Gamma\Gamma' \vdash_g \overline{m_i\le n_i}\ .\ e^- : \tau_2}
+  {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ e^- : \tau_1 \to \tau_2}
 \and
 \inferrule[LetRec]
   {\sigma = \forall \bar{\alpha}\,[D].\,\tau_1 \\ \Gamma' = \Gamma\{x \mapsto \sigma\} \\ \bar{\alpha} \mathrel{\#} \FV(C, \Gamma) \\
@@ -111,12 +108,28 @@ Figure~\ref{fig:rules} shows the rules that matter in what follows.
 
 \rulename{Clause} is where a GADT earns its name.
 The pattern provides the facts $D$ of the constructors it matches, and the body is typed under $C \wedge D$.
-A guard adds its inequality in the same way.
+The auxiliary judgment $B,\Delta\vdash_g\overline{m_i\le n_i}\ .\ e:t$ checks guards and body together.
+It requires each pair of operand typings and one body typing, even when the guard list is empty.
+\[
+ \forall i.\ B,\Delta\vdash m_i:\Integer(\mu_i)
+ \qquad \forall i.\ B,\Delta\vdash n_i:\Integer(\nu_i)
+ \qquad B\wedge\textstyle\bigwedge_i\mu_i\le\nu_i,\Delta\vdash e:t .
+\]
+It admits hiding. If $B\models\exists\bar z.\,F$ and the joint judgment holds under $B\wedge F$, it holds under $B$ when $\bar z$ is fresh for $B,\Delta,t$ and the guarded expression.
+The indices $\mu_i,\nu_i$ may mention $\bar z$.
+For instance, a guard can use the integer part of half a hidden index without a term for division in the type language.
 
-\rulename{NegClause} treats a clause whose body is $\kw{assert\ false}$.
-Such a clause is well typed when its premises are contradictory, and the type of the pattern is allowed to differ from the type of the argument, since that difference may be the contradiction.
-The programmer uses these clauses to say that a case cannot happen.
-The search uses them as negative information.
+\rulename{NegClause} uses just the facts of a successful match, written $\sem{p \uparrow \tau_1}$ in Figure~\ref{fig:gen}.
+These include the equation between the scrutinee type and the constructor result at each constructor pattern.
+A mismatch can therefore prove that the arm is unreachable.
+The negative bodies are
+\[
+ e^- ::= \kw{assert\ false} \mid \kw{let}\ p = \kw{assert\ false}\ \kw{in}\ e
+       \mid \lambda(p\ \kw{when}\ g\ .\ e^-) ,
+\]
+where $g$ is any list of guards, possibly empty.
+The last form may return a function.
+Only the path all the way to the assertion must be contradictory.
 
 \rulename{LetRec} gives the definition a scheme and uses the scheme at every occurrence, including those inside the definition.
 The recursion is polymorphic, and the rule asks that the scheme's constraint be satisfiable, so that a contradictory precondition cannot make the body vacuously well typed.
@@ -161,7 +174,7 @@ With updatable arrays behind \texttt{external}, generalizing a call such as \tex
    \quad \text{where } \exists \bar{\beta}_i\,[D_i]\,\Gamma_i = \sem{p_i \uparrow \tau_i'}
 \end{array}
 \]
-\caption{Constraint generation. In the rules for $K$, the constructor is $K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \bar{\tau} \longrightarrow \varepsilon(\bar{\alpha})$ and a prime marks renaming to fresh variables. A clause whose body is $\kw{assert\ false}$ omits $\sem{p \downarrow \tau_1}$. $\bar{c}_K$ wraps each result of $\bar{c}$ in $K$, and $\mathrm{Result}(\tau)$ is the type after the last arrow of $\tau$. \draftnote{Reconcile the rule for $\lambda[K]$ with the thesis's table, which also asserts $\chi_K$ at the introduction.}}
+\caption{Constraint generation. In the rules for $K$, the constructor is $K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \bar{\tau} \longrightarrow \varepsilon(\bar{\alpha})$ and a prime marks renaming to fresh variables. A clause with negative body $e^-$ omits $\sem{p \downarrow \tau_1}$. $\bar{c}_K$ wraps each result of $\bar{c}$ in $K$, and $\mathrm{Result}(\tau)$ is the type after the last arrow of $\tau$. \draftnote{Reconcile the rule for $\lambda[K]$ with the thesis's table, which also asserts $\chi_K$ at the introduction.}}
 \label{fig:gen}
 \end{figure}
 
@@ -178,23 +191,32 @@ The conclusion $C$ collects what that point requires.
 An \emph{answer} $\I$ maps each predicate variable to a formula $\exists \bar{\alpha}.A$ with $A$ a conjunction of atoms, and selects one disjunct for each $\kw{let}$.
 Applying an answer leaves a first-order formula, and the answer is a \emph{solution} if that formula holds in $\mathcal{M}$.
 
-\begin{theorem}[Reduction~\cite{thesis}]
+\begin{theorem}[Reduction]
 \label{thm:reduction}
 If $\I$ is a solution of $\sem{\Gamma \vdash e : \tau}$, then $\I(\sem{\Gamma \vdash e : \tau}), \I(\Gamma) \vdash e : \tau$ is derivable with the existential types that $\I$ defines.
-Conversely, if $C, \Gamma \vdash e : \tau$ is derivable and $C$ is satisfiable, some answer $\I$ makes $C \Rightarrow \I(\sem{\Gamma \vdash e : \tau})$ valid.
 \end{theorem}
 
 \noindent
-The first half is what the checker relies on.
-The second half says that the reduction loses no typings.
-It does not say that the search finds them.
+The forward reduction extends the thesis argument in two places.
+\rulename{Clause} hides the guard indices jointly inside the scope of the pattern.
+\rulename{NegClause} uses the upward fragment alone for every $e^-$, including a cascade with guarded inner clauses.
+Appendix~\ref{app:acceptance} proves these cases by reconstruction.
+For Figure~\ref{fig:gen} use $J=\mathbf T$ throughout that proof.
+
+The converse in the thesis~\cite{thesis} concerns its own rules and generator.
+For a typing problem with no initial predicate unknowns, a derivation under $C$ in that system yields interpretations of the fresh predicates making its constraint follow from $C$.
+We use only the forward direction here.
+In particular, the search can still require fit for a guarded negative arm or one returning a function.
+The checker retains fit when the current arm has guards.
+These extra conjuncts can exclude a typing.
 
 \paragraph{What a typing guarantees}
-\mmg embeds into \hmg by adding the inferred schemes as annotations and declaring the datatypes $\varepsilon_K$~\cite{thesis}.
-Type soundness is then that of \hmg~\cite{simonet2007constraint}: evaluation of a well-typed program does not go wrong.
+The thesis translates schemes and existential types to annotations and datatype declarations in \hmg~\cite{thesis,simonet2007constraint}.
+Its erasure of unreachable arms does not apply to an outer arm that returns a function.
+Appendix~\ref{app:receipt} keeps these arms and proves soundness directly for the extended rules.
 In our setting the useful consequences are two.
 A well-typed program never evaluates $\kw{assert\ false}$.
 It calls every primitive with arguments that satisfy the constraint of the primitive's declared type, so an array access declared as in \S\ref{sec:ov-dotprod} is in bounds.
 Both are statements about mathematical integers.
 They hold of a run on native integers only as long as no addition or multiplication overflows: the type $\Integer(n + n)$ of a sum does not describe a sum that wrapped around.
-\pending{State this as a corollary with the exact hypotheses, in particular how a match that is not exhaustive is treated, and whether exhaustiveness is checked or left to the OCaml compiler. Give the proof by reference to the embedding, in the appendix.}
+\pending{State this as a corollary with the exact hypotheses, in particular how a match that is not exhaustive is treated, and whether exhaustiveness is checked or left to the OCaml compiler. Give the proof in the appendix.}

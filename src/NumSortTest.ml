@@ -86,6 +86,8 @@ let r3_min_int_tests =
   let i = iv "i" and j = iv "j" and k = iv "k" in
   let vi = vterm i and vj = vterm j and vk = vterm k in
   let offset = string_of_int min_int in
+  let bound = Lin (min_int, 1, j) and moved = Lin (min_int, 1, k) in
+  let negate_j = nsubst_atom (VarMap.singleton j (Lin (-1, 1, k))) in
   [
     "R3: native separate_subst retains min_int equations when solved RHS exceeds max_int" >:: (fun () ->
       List.iter (fun (source, keep) ->
@@ -125,6 +127,39 @@ let r3_min_int_tests =
           let out_n = N.transitive_cl empty_q inp in
           assert_equiv (Printf.sprintf "tcl min_int %d" idx) inp out_n)
         cases);
+
+    "#768: nsubst_atom moves a sign-reversed min_int from the right" >:: (fun () ->
+      let lc = at 17 in
+      assert_equal (Leq (Add [vi; moved], Cst (0, 1), lc)) (negate_j (Leq (vi, bound, lc))));
+
+    "#768: nsubst_atom moves a sign-reversed min_int from the left" >:: (fun () ->
+      let lc = at 19 in
+      assert_equal (Leq (Cst (0, 1), Add [vi; moved], lc)) (negate_j (Leq (bound, vi, lc))));
+
+    "#768: nsubst_atom moves only the overflowing summand of an equation" >:: (fun () ->
+      let subst = nsubst_atom (VarMap.singleton j (Add [Lin (-1, 1, k); Cst (1, 1)])) in
+      assert_equal (Eq (Add [vi; moved], Cst (min_int, 1), loc))
+        (subst (Eq (vi, bound, loc))));
+
+    "#768: nsubst_atom moves a product only for an odd number of sign reversals" >:: (fun () ->
+      let x = vterm (rv "x") in
+      let subst factors = negate_j (Leq (vi, Mul factors, loc)) in
+      assert_equal (Leq (Add [vi; Mul [moved; x]], Cst (0, 1), loc))
+        (subst [bound; x]);
+      assert_equal (Leq (vi, Mul [moved; moved], loc))
+        (subst [bound; bound]);
+      assert_equal (Leq (vi, Mul [diff vi moved; x], loc))
+        (subst [Add [vi; bound]; x]));
+
+    "#768: nsubst_atom preserves coefficient overflow diagnostics" >:: (fun () ->
+      List.iter (fun scale ->
+          assert_raises (Failure "int_of_big_int") (fun () ->
+              nsubst_atom (VarMap.singleton j (Lin (scale, 1, k)))
+                (Leq (vi, bound, loc))))
+        [2; -2];
+      List.iter (fun atom ->
+          assert_raises (Failure "int_of_big_int") (fun () -> negate_j atom))
+        [Opti (vi, bound, loc); Subopti (vi, bound, loc)]);
 
     "#664: solved_form keeps base overflow contract and disjelim preserves min_int answers" >:: (fun () ->
       let l = iv "l" and m = iv "m" and n = iv "n" in

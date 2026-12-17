@@ -528,7 +528,7 @@ let abstract_choices (ovs, ophi, oty) (avs, aphi, aty) orig_e abs_e
             | _, WScheme _ -> allow_scheme) refs) entries in
   let uses = keep_index_witnesses ~allow_scheme:true choices.uses in
   let definitions = keep_index_witnesses ~allow_scheme:false choices.definitions in
-  {choices with packages; uses; definitions}
+  {choices with packages; uses; definitions; views = []}
 
 (** The program with its inferred numeric constraints abstracted, and the
     roots. Definitions and existential types marked [Written] came from the

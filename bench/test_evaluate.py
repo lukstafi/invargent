@@ -81,10 +81,11 @@ SETUP_SH = os.path.join(BENCH_DIR, "setup.sh")
 sys.path.insert(0, BENCH_DIR)
 sys.path.insert(0, os.path.dirname(GEN_NUMBERS_PY))
 
-from gen_numbers_test_support import run_gen_numbers_on_raw  # noqa: E402
+from gen_numbers_test_support import run_gen_numbers_on_raw, run_gen_numbers_on_results  # noqa: E402
 
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
+import gen_numbers  # noqa: E402
 import parity_tally  # noqa: E402
 import pre_witness  # noqa: E402
 
@@ -1844,6 +1845,56 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(render.returncode, 0, render.stderr)
             self.assertEqual(read_text(md_path), first_md)
 
+    def test_two_rechecks_keep_initial_instability_in_paper(self):
+        # The initial run and its automatic retry disagree. Both serial
+        # rechecks then time out on the same cell.
+        # The other program first gets an "all" cell when its default recovers.
+        verdicts = {
+            ("broader_guard", "all"): iter(["timeout", "rejects", "timeout", "timeout"]),
+            ("liquid_bcopy", "none"): iter(["timeout", "accepts", "accepts"]),
+            ("liquid_bcopy", "all"): iter(["timeout", "rejects"]),
+        }
+
+        def infer(row, args, disable, source_bytes):
+            key = (row[0], disable[0] if disable else "none")
+            return {
+                "verdict": next(verdicts[key]) if key in verdicts else "accepts",
+                "time": 1.0, "signature": None, "reached": [],
+                "detail": "", "budget_hints": [],
+            }
+
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as out, mock.patch.object(
+            evaluate, "infer_alone", side_effect=infer
+        ), contextlib.redirect_stderr(io.StringIO()):
+            args = types.SimpleNamespace(out=out, jobs=1, infer_timeout=180, ablation_full=False)
+            programs = [r for r in evaluate.load_programs() if r[0] in SMOKE_PROGRAMS]
+            evaluate.ablation(programs, args, evaluate.toolchain())
+            path = Path(out, "ablation.csv")
+            for recovered in ("timeout", "rejects"):
+                evaluate.recheck_timeouts(args)
+                _, _, rows = evaluate.read_csv_with_header(path)
+                cells = {r["program"]: r for r in rows if r["strategy"] == "all"}
+                cell = cells["broader_guard"]
+                self.assertEqual(cell["first_outcome"], "unstable (timeout, then rejects)")
+                self.assertEqual(cell["outcome"], "timeout")
+                self.assertEqual(cells["liquid_bcopy"]["first_outcome"], "not run")
+                self.assertEqual(cells["liquid_bcopy"]["outcome"], recovered)
+            self.assertEqual(list(verdicts["broader_guard", "all"]), [])
+            self.assertIn(
+                "rejects, not run in the initial ablation", read_text(Path(out, "ablation.md"))
+            )
+
+            proc, paper = run_gen_numbers_on_results(out, ablation_bytes=path.read_bytes())
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros(read_text(paper / "numbers.tex"))
+            self.assertEqual(macros["AblationRecheckPasses"], "2")
+            self.assertEqual(macros["AblationInitialUnstableCells"], "1")
+            self.assertEqual(macros["AblationUnstableCells"], "0")
+            self.assertEqual(macros["AblationInitialTimeoutCells"], "0")
+            self.assertIn("1 (0 after serial rechecking)", macros["AblationUnstableSummary"])
+            self.assertEqual(evaluate.PRESERVING_RECHECK, gen_numbers.PRESERVING_RECHECK)
+            self.assertEqual(evaluate.ABLATION_RECHECK_RE, gen_numbers.ABLATION_RECHECK_RE)
+
     def test_ablation_recheck_positive_and_negative_controls(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-smoke-recheck-", dir=temp_parent()
@@ -1856,8 +1907,8 @@ class EvaluateSmokeTest(unittest.TestCase):
             csv_path = os.path.join(out, "ablation.csv")
             md_path = os.path.join(out, "ablation.md")
 
-            def rewrite_csv(target_dir, mutate_header=None, mutate_rows=None):
-                hdr, fnames, recs = evaluate.read_csv_with_header(csv_path)
+            def rewrite_csv(target_dir, mutate_header=None, mutate_rows=None, source=csv_path):
+                hdr, fnames, recs = evaluate.read_csv_with_header(source)
                 hdr = list(hdr)
                 recs = [dict(r) for r in recs]
                 if mutate_header:
@@ -1979,11 +2030,12 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertEqual(r["baseline_time"], none_ex["time"], r["strategy"])
 
             # Negative controls: each must fail closed BEFORE any write.
-            def assert_refused(label, expected_msg, mutate_header=None, mutate_rows=None):
+            def assert_refused(label, expected_msg, mutate_header=None, mutate_rows=None,
+                               source=csv_path):
                 neg_dir = os.path.join(out, "neg_" + label)
                 os.makedirs(neg_dir)
                 neg_csv, neg_md = rewrite_csv(
-                    neg_dir, mutate_header=mutate_header, mutate_rows=mutate_rows
+                    neg_dir, mutate_header=mutate_header, mutate_rows=mutate_rows, source=source
                 )
                 csv_before = read_text(neg_csv)
                 md_before = read_text(neg_md)
@@ -1992,6 +2044,16 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertIn(expected_msg, res.stderr, label)
                 self.assertEqual(read_text(neg_csv), csv_before, f"{label} modified csv")
                 self.assertEqual(read_text(neg_md), md_before, f"{label} modified md")
+
+            mismatch = "'# recheck' header and 'first_outcome' column must occur together"
+            assert_refused("lost_column", mismatch, mutate_header=lambda _: pos_hdr)
+            assert_refused("lost_header", mismatch, source=pos_csv,
+                           mutate_header=lambda h: [l for l in h if not l.startswith("recheck ")])
+            legacy = "recheck (`--recheck`): 1 cell rerun"
+            assert_refused(
+                "lost_history", "may have overwritten first_outcome", source=pos_csv,
+                mutate_header=lambda h: [legacy, legacy] + h,
+            )
 
             def change_flag(recs):
                 recs = mark_timeout(recs)
@@ -8017,63 +8079,83 @@ class ToolOutputDecodingTest(unittest.TestCase):
         self.assertEqual(payload["rows"][0]["expected_rejection"], "note → \\xff")
         self.assertIn("boom → \\xff", payload["err_msg"])
 
+    def test_liquid_overview_preserves_measure_and_data(self):
+        from liquid import check
+
+        lines = [
+            "{-@ measure height @-}",
+            "{-@ data Tree = Leaf",
+            "              | Node { h :: Nat }",
+            "  @-}",
+            "{-@ height :: Tree -> Nat @-}",
+        ]
+        self.assertEqual(list(check.annotations("Overview.AvlTree", lines)), [4])
+
     def test_liquid_check_closes_files_and_uses_utf8(self):
         probe = textwrap.dedent(
             r"""
             import contextlib, gc, importlib.util, io, json, os, sys, tempfile
-            check_path = sys.argv[1]
-            spec = importlib.util.spec_from_file_location("liquid_check", check_path)
+            from pathlib import Path
+            spec = importlib.util.spec_from_file_location("liquid_check", sys.argv[1])
             check = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(check)
 
             with tempfile.TemporaryDirectory() as scratch:
-                here = os.path.join(scratch, "liquid")
-                src = os.path.join(here, "src")
-                os.makedirs(src)
-                hs_path = os.path.join(src, "Demo.hs")
+                root = Path(scratch)
+                here = root / "liquid"
+                src = here / "src"
+                src.mkdir(parents=True)
+                (here / "Blind").mkdir()
+                for name in ("cabal.project", "cabal.project.freeze", "invargent-liquid-ports.cabal"):
+                    (here / name).touch()
+                for lib in ("Arr", "Mat", "Ext"):
+                    (src / (lib + ".hs")).touch()
                 original = "-- \u2200x \u2192 x\n{-@ f :: Int -> Int @-}\nf x = x\n"
-                with open(hs_path, "w", encoding="utf-8") as f:
-                    f.write(original)
+                extra = "{-@ g :: Int -> Int @-}\ng x = x\n"
+                first = src / "Demo.hs"
+                second = here / "Blind" / "Demo.hs"
+                first.write_text(original + extra, encoding="utf-8")
+                second.write_text(original, encoding="utf-8")
 
-                fake_bin = os.path.join(scratch, "bin")
-                os.makedirs(fake_bin)
-                fake_cabal = os.path.join(fake_bin, "cabal")
-                with open(fake_cabal, "w", encoding="utf-8") as f:
-                    f.write(
-                        f"#!{sys.executable}\n"
-                        "import os, sys\n"
-                        "with open(os.path.join(os.getcwd(), 'src', 'Demo.hs'), encoding='utf-8') as src:\n"
-                        "    body = src.read()\n"
-                        "sys.stdout.buffer.write(b'\\x1b[32mCompiling Demo \\xe2\\x86\\x92 \\xff\\x1b[0m\\n')\n"
-                        "verdict = b'LIQUID: SAFE\\n' if '{-@' in body else b'LIQUID: UNSAFE\\n'\n"
-                        "sys.stderr.buffer.write(verdict)\n"
-                        "sys.exit(0 if '{-@' in body else 1)\n"
-                    )
-                os.chmod(fake_cabal, 0o755)
-                os.environ["PATH"] = fake_bin + os.pathsep + os.environ.get("PATH", "")
+                cabal = root / "cabal"
+                cabal.write_text(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    "from pathlib import Path\n"
+                    "for i, (name, file, n) in enumerate([('Demo','src/Demo.hs',2),"
+                    " ('Blind.Demo','Blind/Demo.hs',1)],1):\n"
+                    "    body = Path(file).read_text(encoding='utf-8')\n"
+                    "    assert '\\u2200x \\u2192 x' in body\n"
+                    "    print(f'[{i} of 2] Compiling {name}', flush=True)\n"
+                    "    sys.stderr.buffer.write(b'\\xe2\\x86\\x92 \\xff\\n')\n"
+                    "    if body.count('{-@') < n:\n"
+                    "        sys.exit('LIQUID: UNSAFE')\n"
+                    "    print('\\x1b[32mLIQUID: SAFE\\x1b[0m')\n",
+                    encoding="utf-8")
+                cabal.chmod(0o755)
+                os.environ["PATH"] = scratch + os.pathsep + os.environ.get("PATH", "")
 
                 check.HERE = here
-                check.SRC = src
-                check.PORTS = {"Demo": ("demo", "liquid_demo_\u2192")}
-                check.MUTATIONS = {}
-
-                v_mut = check.with_text(hs_path, "-- \u2200x \u2192 x\nf x = x\n", "Demo")
-                with open(hs_path, "rb") as f:
-                    restored = f.read()
-
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
+                check.PORTS = ("Demo",)
+                check.OVERVIEW = ()
+                with contextlib.redirect_stdout(io.StringIO()):
                     check.main()
-                tsv_path = os.path.join(scratch, "liquidhaskell.tsv")
-                with open(tsv_path, "rb") as f:
-                    tsv_bytes = f.read()
                 gc.collect()
-
-            print(json.dumps({
-                "v_mut": v_mut,
-                "restored_ok": restored == original.encode("utf-8"),
-                "tsv": tsv_bytes.decode("utf-8"),
-            }))
+                assert first.read_bytes() == (original + extra).encode("utf-8")
+                assert second.read_bytes() == original.encode("utf-8")
+                table = root / "liquidhaskell.tsv"
+                published = table.read_bytes()
+                # Redundant in the blind port. The last good table must survive.
+                second.write_text(original + extra, encoding="utf-8")
+                try:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        check.main()
+                except SystemExit as e:
+                    assert "Blind.Demo: expected UNSAFE" in str(e)
+                else:
+                    raise AssertionError("accepted a redundant signature")
+                assert table.read_bytes() == published
+                print(json.dumps(published.decode("utf-8")))
             """
         )
         env = _locale_env("C")
@@ -8084,11 +8166,9 @@ class ToolOutputDecodingTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("ResourceWarning", proc.stderr)
-        self.assertIn("Demo      SAFE, 1 annotation lines, 1 needed", proc.stderr)
-        payload = json.loads(proc.stdout)
-        self.assertEqual(payload["v_mut"], "UNSAFE")
-        self.assertTrue(payload["restored_ok"])
-        self.assertIn("liquid_demo_→\tDemo\tSAFE\t1\tyes\n", payload["tsv"])
+        self.assertIn("Demo: SAFE, 2 deletions", proc.stderr)
+        self.assertIn("Blind.Demo: SAFE, 1 deletions", proc.stderr)
+        self.assertIn("liquid_demo\tBlind.Demo\tSAFE\t1\tyes\t2\t1\n", json.loads(proc.stdout))
 
     def test_read_text_reads_utf8_under_c_locale(self):
         self.assertIs(read_text, evaluate.read_text)

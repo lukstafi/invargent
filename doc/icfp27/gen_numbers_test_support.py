@@ -32,6 +32,7 @@ def run_gen_numbers_on_results(
     tmp,
     *,
     results_bytes=None,
+    invariant_bytes=None,
     entry_any_bytes=None,
     ablation_bytes=None,
     drop_files=(),
@@ -52,6 +53,8 @@ def run_gen_numbers_on_results(
         shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
     sources = {
         "results.csv": results_bytes,
+        "invariant_retries.csv": invariant_bytes,
+        "pre_witness.csv": None,
         "entry_any.csv": entry_any_bytes,
         "ablation.csv": ablation_bytes,
         "toolchain.txt": None,

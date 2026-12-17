@@ -4,8 +4,12 @@ version:       0.1
 synopsis:      LiquidHaskell ports of the DSolve benchmarks, for #17
 
 library
-  hs-source-dirs:   src
-  exposed-modules:  Arr, Ext, Mat, Bcopy, Bsearch, Dotprod, Fft, Gauss, Heapsort, Isort, Matmult, Queen, Simplex, Tower
+  hs-source-dirs:   src, .
+  exposed-modules:  Arr, Ext, Mat, Bcopy, Bsearch, Dotprod, Fft, Gauss, Heapsort, Isort, Matmult, Queen, Simplex, Tower,
+                    Blind.Bcopy, Blind.Bsearch, Blind.Dotprod, Blind.Fft, Blind.Gauss,
+                    Blind.Heapsort, Blind.Isort, Blind.Matmult, Blind.Queen,
+                    Blind.Simplex, Blind.Tower,
+                    Overview.AvlTree, Overview.BinaryPlus, Overview.CustomList, Overview.FlattenPairs
   build-depends:    base, vector, liquidhaskell, liquid-prelude, liquid-vector
   default-language: Haskell2010
   -- DSolve and InvarGenT check safety, not termination.

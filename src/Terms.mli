@@ -321,6 +321,10 @@ type package_witness =
   | WParams of typ list
   | WIfLt of NumDefs.term * NumDefs.term * NumDefs.term * NumDefs.term
 
+(** A published binding can use the same package at several arguments.
+    Each replacement pairs the instance with its simplified existential body. *)
+type package_views = (string * (typ * typ_scheme) list) list
+
 (** The choices of the search in one toplevel definition: which package
     each [let ... in] opens, the parameters of an opened package, the
     witnesses at uses of variables or constructors keyed by name and
@@ -328,6 +332,7 @@ type package_witness =
     introduced at local [let rec] definitions keyed by bound name and
     definition location. *)
 type choices = {
+  views : package_views;
   opened : (pat * int option) list;
   packages : (pat * (package_witness * wrefs)) list;
   uses : ((string * lc) * (witness list * wrefs)) list;
@@ -650,6 +655,15 @@ val pr_typscheme :
   Format.formatter -> typ_scheme -> unit
 val pr_typscheme_unique_conjuncts :
   Format.formatter -> typ_scheme -> unit
+val pr_binding : package_views -> string -> Format.formatter -> typ_scheme -> unit
+
+(** Outermost package occurrences in a type. *)
+val package_instances : typ -> typ list
+
+(** Instantiate a package with distinct formal variables, avoiding capture
+    of the enclosing scheme's variables. *)
+val package_body : typ_scheme -> typ list ->
+  Defs.var_name list * formula * typ list * cns_name * typ list -> typ_scheme option
 val pr_written_scheme :
   Format.formatter -> written_scheme -> unit
 val pr_ans :

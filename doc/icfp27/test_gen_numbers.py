@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Regression tests for doc/icfp27/gen_numbers.py and Ubuntu TeX package list sync.
+r"""Regression tests for the paper's numbers and Ubuntu TeX package list sync.
 
 Boundary for the Ubuntu TeX package list parsers (`_parse_readme_apt_tex_packages`
 and `_parse_workflow_apt_tex_packages`):
@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -340,6 +341,27 @@ def _parse_workflow_apt_tex_packages(text):
     return matches[0]
 
 
+class CheckerLinesTest(unittest.TestCase):
+    def test_counts_nonblank_lines_outside_ocaml_comments(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "Checker.ml").write_text(
+                "(** Documentation *)\n  \t\n"
+                "let x = 1 (* outer\n"
+                "  (* inner *)\n"
+                "  still in the comment\n"
+                "*) let y = 2 (* trailing *)\n", encoding="utf-8")
+            (src / "Smt.ml").write_text(
+                'let mul = "(* "\n'
+                'let literal = {|\n\n(* text *)\n|}', encoding="utf-8")
+            proc = subprocess.run(
+                ["ocaml", str(DOC_DIR / "count_checker.ml"), tmp],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, "\\newcommand{\\NCheckerLines}{6}\n")
+
+
 class GenNumbersCliTest(unittest.TestCase):
     def test_reports_missing_solver_column_without_rows(self):
         # A header-only or empty table missing a required solver column gets
@@ -455,7 +477,8 @@ class GenNumbersCliTest(unittest.TestCase):
             for name in ("dsolve.tsv", "liquidhaskell.tsv"):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)
             shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
-            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt"):
+            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
+                         "invariant_retries.csv", "pre_witness.csv"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
@@ -470,6 +493,20 @@ class GenNumbersCliTest(unittest.TestCase):
                     (DOC_DIR / fn).read_bytes(),
                     fn,
                 )
+            # A fresh evaluation contains neither the historical baseline
+            # nor a replay of its own.
+            (results_dir / "mutation").rename(Path(tmp) / "archived-mutation")
+            (results_dir / "pre_witness.csv").unlink()
+            (results_dir / "invariant_retries.csv").unlink()
+            proc = _run_gen_numbers(
+                ["--root", str(ROOT), "--results-dir", str(results_dir), "--out", str(out_dir)])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["InvariantPrograms"], r"\tbd{}")
+            self.assertEqual(macros["PreWitnessUndecided"], "14")
+            saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+            self.assertEqual(macros["MutationSample"], saved["MutationSample"])
+
             empty_out = Path(tmp) / "out-empty-results-dir"
             empty_out.mkdir()
             empty_proc = _run_gen_numbers(
@@ -492,11 +529,84 @@ class GenNumbersCliTest(unittest.TestCase):
             proc, out_dir = _run_gen_numbers_on_raw(tmp, raw_csv)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
-                self.assertEqual(
-                    (out_dir / fn).read_bytes(),
-                    (DOC_DIR / fn).read_bytes(),
-                    fn,
-                )
+                expected = (DOC_DIR / fn).read_text(encoding="utf-8")
+                if fn == "numbers.tex":
+                    # Adding provenance changes the digest that binds the replay.
+                    count = _parse_tex_macros(expected)["InvariantPrograms"]
+                    expected = expected.replace(
+                        r"\NInvariantPrograms}{%s}" % count, r"\NInvariantPrograms}{\tbd{}}")
+                self.assertEqual((out_dir / fn).read_text(encoding="utf-8"), expected, fn)
+
+    def test_invariant_programs(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = _run_gen_numbers_on_results(tmp, label="retry")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros.get("InvariantPrograms"), "3")
+            replay = ROOT / "bench/results/invariant_retries.csv"
+            header, cols, rows = _read_csv_with_header(replay)
+            self.assertEqual(
+                {r["program"]: r["invariant_retries"] for r in rows
+                 if r["invariant_retries"] != "0"},
+                {"affine_quarters": "1", "constructor_value_bounds": "2", "matrix_flatten": "1"})
+            for bad, error in [
+                (rows[:-1], "one row per accepted program"),
+                (rows + rows[:1], "duplicate program"),
+                ([dict(rows[0], invariant_retries="")] + rows[1:], "invalid retry count"),
+            ]:
+                with self.subTest(error=error):
+                    proc, _ = run_gen_numbers_on_results(
+                        tmp, invariant_bytes=_serialize_csv(header, cols, bad),
+                        root_name=error, env=_resource_warning_env())
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(error, proc.stderr)
+
+    def test_pre_witness_verdicts(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        _, _, old = _read_csv_with_header(ROOT / "bench/results/pre_witness.csv")
+        cohort = {r["program"]: r for r in old if r["checker_verdict"] == "undecided"}
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows[::-1])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros.get("PreWitnessUndecided"), "14")
+            self.assertEqual(macros.get("PreWitnessOutcomes"), "10 acceptances and 4 search failures")
+            self.assertEqual(macros["PreWitnessChanged"], "14")
+            self.assertEqual(macros["PreWitnessLimit"], r"10\,s")
+            self.assertEqual(macros["CurrentCheckerLimit"], r"60\,s")
+            by_name = {r["program"]: r for r in rows}
+            tables = (out / "tables.tex").read_text(encoding="utf-8")
+            for name, before in cohort.items():
+                now = by_name[name]
+                self.assertNotEqual(before["fixture_sha256"], now["fixture_sha256"])
+                change = "source, flags" if before["flags"] != now["flags"] else "source"
+                verdict = now["checker_verdict"] or "search failed"
+                self.assertIn(r"\texttt{%s} & %s & %s \\" % (
+                    name.replace("_", r"\_"), verdict, change), tables)
+
+            name = "folded_cyclic_value"
+            by_name[name]["fixture_sha256"] = cohort[name]["fixture_sha256"]
+            by_name[name].update(invargent="checker rejects", checker_verdict="refuted")
+            header = [h.replace("60000 (60 s)", "0 (resource limit alone)") for h in header]
+            proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["CurrentCheckerLimit"], "no time limit")
+            self.assertEqual(macros["PreWitnessOutcomes"],
+                             "9 acceptances, 1 refutation, and 4 search failures")
+            tables = (out / "tables.tex").read_text(encoding="utf-8")
+            self.assertIn(r"\texttt{folded\_cyclic\_value} & refuted & flags \\", tables)
+            for program, before in cohort.items():
+                for field in ("flags", "fixture_sha256"):
+                    by_name[program][field] = before[field]
+            proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["PreWitnessChanged"], "0")
+            by_name[name]["checker_verdict"] = ""
+            proc, _ = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("invalid checker verdict", proc.stderr)
 
     def test_accepts_archived_schema_without_golem(self):
         header, columns, rows = _read_csv_with_header(
@@ -850,7 +960,9 @@ class GenNumbersCliTest(unittest.TestCase):
             int(macros["AblationStrategies"]),
         )
         self.assertEqual(macros["AblationTimeoutSec"], "180")
-        self.assertEqual(macros["AblationRecheckPasses"], "1")
+        self.assertEqual(
+            int(macros["AblationRecheckPasses"]), sum(h.startswith("recheck ") for h in header)
+        )
         self.assertIn("after serial rechecking", macros["AblationUnstableSummary"])
         self.assertIn("are recorded as timeouts:", macros["AblationTimeoutSummary"])
         self.assertIn("Serial rechecking rules out", macros["AblationTimeoutCaveat"])
@@ -1041,11 +1153,18 @@ class GenNumbersCliTest(unittest.TestCase):
                     r["outcome"] = "killed"
                     r["baseline"] = "killed"
                     r["detail"] = "reached: unknown"
+            # A single legacy pass still records the initial outcome. Later
+            # passes must each attest that they kept it.
+            no_recheck_header = [h for h in header if not h.startswith("recheck ")]
+            legacy = "recheck (`--recheck`): 1 cell rerun"
+            preserving = "recheck (`--recheck`): [preserves first_outcome] 1 cell rerun"
+            mixed = no_recheck_header + [legacy, preserving]
             proc, out_dir = _run_gen_numbers_on_results(
-                tmp, label="mutated", ablation_bytes=_serialize_csv(header, cols, mutated)
+                tmp, label="mutated", ablation_bytes=_serialize_csv(mixed, cols, mutated)
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(got["AblationRecheckPasses"], "2")
             self.assertEqual(int(got["AblationNonAbductionOutsideSprintChanged"]), 1)
             self.assertEqual(int(got["AblationStrategiesOutsideSprint"]), 3)
             self.assertEqual(int(got["AblationDsolveChanged"]), int(macros["AblationDsolveChanged"]) + 1)
@@ -1091,9 +1210,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 "limit: 4 runs in parallel" if h.startswith("limit:") else h
                 for h in header
             ]
-            recheck_line = next(h for h in header if h.startswith("recheck "))
-            twice_rechecked_header = header + [recheck_line]
-            no_recheck_header = [h for h in header if not h.startswith("recheck ")]
+            twice_legacy = no_recheck_header + [legacy, legacy]
             full_mode_header = [
                 "ablation_mode: full" if h.startswith("ablation_mode:") else h
                 for h in header
@@ -1134,7 +1251,9 @@ class GenNumbersCliTest(unittest.TestCase):
                 ("flags-without-no-check", _serialize_csv(checked_flags_header, cols, rows), "must include '-no_check'"),
                 ("missing-limit-header", _serialize_csv(no_limit_header, cols, rows), "missing '# limit:' header"),
                 ("bad-limit-header", _serialize_csv(bad_limit_header, cols, rows), "lacks 'InvarGenT <N> s per run'"),
-                ("twice-rechecked", _serialize_csv(twice_rechecked_header, cols, rows), "found 2 '--recheck' header lines"),
+                ("twice-legacy", _serialize_csv(twice_legacy, cols, rows), "found 2 '--recheck' header lines"),
+                ("lost-history", _serialize_csv(twice_legacy + [preserving], cols, rows), "may have overwritten first_outcome"),
+                ("mixed-no-col", _serialize_csv(mixed, no_first_cols, rows), "'# recheck' header is present without a 'first_outcome' column"),
                 ("recheck-header-no-col", _serialize_csv(header, no_first_cols, rows), "'# recheck' header is present without a 'first_outcome' column"),
                 ("first-outcome-no-header", _serialize_csv(no_recheck_header, cols, rows), "'first_outcome' column is present without a '# recheck' header"),
                 ("full-mode-missing-cells", _serialize_csv(full_mode_header, cols, rows), "missing ablation cells for reached strategies"),

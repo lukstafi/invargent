@@ -160,9 +160,9 @@ class HistoricalAndManifestTests(unittest.TestCase):
             tampered = Path(td) / f"{first['program']}.gadt"
             tampered.write_bytes(first["gadt_path"].read_bytes() + b"\n(* tampered *)\n")
             first["gadt_path"] = tampered
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, "fixture blob mismatch"):
                 cs.verify_corpus_pin(
-                    BENCH_DIR / "programs.tsv", cs.PINNED_CORPUS_REV, [first]
+                    cs.PINNED_MANIFEST, cs.PINNED_CORPUS_REV, [first]
                 )
 
     def test_manifest_fail_closed_controls(self) -> None:

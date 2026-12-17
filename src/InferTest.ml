@@ -11,6 +11,46 @@ open Aux
 
 let tests = "Infer" >::: [
 
+  "#754: package bounds use only the premises and surviving atoms" >:: (fun () ->
+    let open Defs in
+    let open Terms in
+    let open NumDefs in
+    let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n") in
+    let x = Lin (1,1,i) and y = Lin (1,1,n) in
+    let int k = Cst (k,1) in
+    let atom a = A (Num_atom a) in
+    let le a b = atom (Leq (a,b,dummy_loc)) in
+    let simplify premise guard =
+      let body = [i], guard, TVar i in
+      let _, result, _ = Option.value ~default:body
+          (Contract.simplify_package ~premise body) in
+      result in
+    let weak = le (int 3) x and strong = le (add y (int 3)) x in
+    assert_equal [weak; strong] (simplify [] [weak; strong]);
+    assert_equal [strong] (simplify [le (int 0) y] [weak; strong; strong]);
+    let a = diff x y and b = diff x (int 1) in
+    List.iter (fun extremum ->
+        assert_equal [extremum] (simplify [] [extremum]))
+      [atom (Opti (a,b,dummy_loc)); atom (Subopti (a,b,dummy_loc))];
+    let larger = add a (int 1) in
+    List.iter (fun (l,r) ->
+        assert_equal [le x y] (simplify [] [atom (Subopti (l,r,dummy_loc))]);
+        assert_equal [atom (Eq (add x (int 1),y,dummy_loc))]
+          (simplify [] [atom (Opti (l,r,dummy_loc))]))
+      [a,larger; larger,a]);
+
+  "#754: an outer premise cannot capture a hidden index" >:: (fun () ->
+    let open Defs in
+    let open Terms in
+    let i = VNam (Int_sort, "i") in
+    let premise = [A (Num_atom (NumDefs.Leq (Cst (0,1), Lin (1,1,i), dummy_loc)))] in
+    match package_body ([i], premise, TVar i) []
+            ([i], premise, [TVar i], Extype 1, []) with
+    | Some ([j], guard, TVar k) ->
+      assert_bool "fresh payload" (j = k && i <> j);
+      assert_equal None (Contract.simplify_package ~premise ([j], guard, TVar k))
+    | _ -> assert_failure "missing package");
+
   "#388: prenexize records an outer universal and its nested existential" >:: (fun () ->
     let open Defs in
     let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n") in

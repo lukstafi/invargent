@@ -20,6 +20,6 @@ val climb :
    Integer i → Integer k → Integer n → Nat → ∃i[k ≤ i ∧
      i≤max (k, n + 18)].Integer i
 
-val lower : ∃n[19 ≤ n ∧ n≤max (19, 18)].Integer n
+val lower : ∃n[19 ≤ n ∧ n ≤ 19].Integer n
 
-val upper : ∃n[19 ≤ n ∧ n≤max (19, 18)].Integer n
+val upper : ∃n[19 ≤ n ∧ n ≤ 19].Integer n

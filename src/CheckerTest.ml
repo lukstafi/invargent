@@ -69,7 +69,7 @@ let solver_log_lines k = snd (capture_solver_log k)
 (** Writes a mock SMT solver script answering [(echo "ready")], optional
     portfolio tactics ([default], [qsat], [qe]), optional plain [(check-sat)],
     and [(get-info :reason-unknown)], then invokes [f script] and cleans up. *)
-let with_mock_z3 ?(name="z3") ?plain
+let with_mock_z3 ?(name="z3") ?plain ?(stall_reason=false)
     ?(default=("unknown", "(:reason-unknown \"incomplete\")")) ?qsat ?qe f =
   let dir = Filename.temp_dir "invargent_mock_smt_" "" in
   let script = Filename.concat dir name in
@@ -89,6 +89,13 @@ let with_mock_z3 ?(name="z3") ?plain
       Option.iter (emit "'(check-sat-using '*qsat*") qsat;
       Option.iter (emit "'(check-sat-using '*qe*") qe;
       Option.iter (emit "'(check-sat)'") plain;
+      (* Keep the delay in the mock's own process. Killing a shell
+         waiting for an external sleep would leave that child running. *)
+      if stall_reason then
+        output_string oc
+          "    '(get-info :reason-unknown)')\n\
+               printf '\\n(:reason-unknown '\n\
+               exec python3 -c 'import sys, time; time.sleep(1); print(\"incomplete)\", flush=True); sys.stdin.readline()' ;;\n";
       output_string oc
         "    '(check-sat'*)\n\
                printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
@@ -575,6 +582,89 @@ let rec f : T 0 → Bool → Integer 0 = fun t b ->
   | B _ -> let y = assert false in match b with ?
 |}
 
+let guarded_witness_tests =
+  let witnessed constructor count source =
+    let items, uses = attach_solved_index_witnesses (annotated source) in
+    assert_equal ~msg:(constructor ^ " sites with witnesses") ~printer:string_of_int count
+      (List.length (List.filter (fun ((k, _), _) -> k = constructor) uses));
+    items in
+  let check count source () =
+    refutes_annotated source "lattice existential requires a term witness" ();
+    Checker.check_program (witnessed "MkC" count source) in
+  (* Each arm alone seeds A or B. Neither seed satisfies the other arm. *)
+  let two_arms constants bindings req_a req_b =
+    let consume name req = Printf.sprintf {|
+external let %s :
+  ∀e1, e2, e3, e4, e5, e6, f[%s].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+|} name req in
+    Printf.sprintf {|
+lattice %s
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons GateA : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+datacons GateB : ∀e, f[e ≤ f ∧ B ≤ f]. Cap f ⟶ Cap e
+%s%s
+let rec check_gate : Bool → Bool = fun _ ->
+  %s
+  match v1 with
+  | GateA y -> use_a v1 v2 v3 v4 v5 v6 y
+  | GateB y -> use_b v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|} constants (consume "use_a" req_a) (consume "use_b" req_b)
+      (String.concat " " (List.map (Printf.sprintf "let v%d = MkC in") bindings)) in
+  let join c = c ^ " ⊔ e2 ⊔ e3 ⊔ e4 ⊔ e5 ⊔ e6 ≤ e1" in
+  let meet c = c ^ " ≤ e1 ⊓ e2 ⊓ e3 ⊓ e4 ⊓ e5 ⊓ e6" in
+  let forward = [1; 2; 3; 4; 5; 6] in
+  let reverse = List.rev forward in
+  let case label constants bindings req =
+    label >:: check 6 (two_arms constants bindings (req "A") (req "B")) in
+  "#759: bounds before guarded witness search" >::: [
+    case "meet" "A, B, C" forward meet;
+    case "meet with extra candidate" "A, B, C, D" forward meet;
+    case "meet with extra candidate reversed" "A, B, C, D" reverse meet;
+    "join" >::: List.init 6 (fun i ->
+        let bindings = List.init 6 (fun j -> (i + j) mod 6 + 1) in
+        case (string_of_int i) "A, B, C, D" bindings join);
+    case "join reversed" "A, B, C, D" reverse join;
+    "incompatible live arms" >:: (fun () ->
+        let src = two_arms "A, B" forward (join "A" ^ " ∧ e1 ≤ A") (join "B") in
+        match Checker.check_program (witnessed "MkC" 0 src) with
+        | () -> assert_failure "accepted incompatible arms"
+        | exception Checker.Rejected {refuted = true; msg; _} ->
+          assert_bool msg (contains msg "requirement of use_a" && contains msg "requirement of use_b")
+        | exception Checker.Rejected {msg; _} -> assert_failure msg);
+    (* The bound on y applies only if the choice for x makes Gate reachable. *)
+    "avoidable arm" >:: check 2 {|
+lattice A, B
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e[e ≤ A]. Cap e
+external let impossible : ∀e[B ≤ e ∧ e ≤ A]. Cap e → Bool = "fun _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let x = MkC in let y = MkC in
+  match x with
+  | Gate -> impossible y
+  | MkC -> True
+|};
+    "avoidable order arm" >:: (fun () ->
+        let src = {|
+order A, B
+datatype Level : order
+datacons MkL : ∀o. Level o
+datacons Gate : ∀o[A ≤ o]. Level o
+external let impossible : ∀o[B ≤ o ∧ o ≤ A]. Level o → Bool = "fun _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let x = MkL in let y = MkL in
+  match x with
+  | Gate -> impossible y
+  | MkL -> True
+|} in
+        refutes_annotated src "order existential requires a term witness" ();
+        Checker.check_program (witnessed "MkL" 2 src));
+  ]
+
 let tests = "Checker" >::: [
     "#432: Checker.gen refuses a hole it reaches" >::
     refuses_hole ~filled:{|
@@ -1013,6 +1103,47 @@ let rec f : ∀n. Integer n → Integer (n + 1) = fun x ->
         match verdict ([a], [], TVar a) with
         | None -> assert_failure "the checker accepted String as ∀a. a"
         | Some msg -> assert_bool msg (contains msg "the type of s"));
+    "#754: an undecided simplification leaves the original signature" >:: (fun () ->
+        let source = {|
+external let mk : ∀n,k. Integer n → Integer k → ∃i[i≤max(n,k)].Integer i = "max"
+let same x = mk x (x + 1)
+|} in
+        let run () =
+          let _, annot = InvarGenTTest.infer_source ~check:true source in
+          Format.asprintf "%a" pr_signature [List.hd (List.rev annot)] in
+        assert_equal ~cmp:InvarGenTTest.equal_signature_tokens ~printer:Fun.id
+          "val same : ∀n. Integer n → ∃k[k ≤ n + 1].Integer k" (run ());
+        with_mock_z3 ~plain:("unknown", "(:reason-unknown \"timeout\")") @@ fun script ->
+        let saved = !Checker.solver_command in
+        Fun.protect ~finally:(fun () -> Checker.solver_command := saved) @@ fun () ->
+        Checker.solver_command := script;
+        assert_equal ~cmp:InvarGenTTest.equal_signature_tokens ~printer:Fun.id
+          "val same : ∀n. Integer n → ∃i[min (i, i + -1)≤n].Integer i" (run ()));
+    "#754: the exported package guard must hold in both directions" >:: (fun () ->
+        let items = infer_example "liquid_bsearch2_harder4" in
+        Checker.check_program items;
+        let change transform choices =
+          match choices.views with
+          | ["bsearch", [instance, ([i], guard, payload)]] ->
+            let views = ["bsearch", [instance, ([i], transform i guard, payload)]] in
+            {choices with views}
+          | _ -> assert_failure "missing binary search view" in
+        let refuses reason transform =
+          let altered = List.map (function
+              | ILetVal (d,p,e,s,b,c,prov,lc) ->
+                ILetVal (d,p,e,s,b,change transform c,prov,lc)
+              | ILetRecVal (d,x,e,s,t,c,prov,lc) ->
+                ILetRecVal (d,x,e,s,t,change transform c,prov,lc)
+              | item -> item) items in
+          match Checker.check_program altered with
+          | () -> assert_failure ("accepted a bad " ^ reason)
+          | exception Checker.Rejected {refuted; msg; _} ->
+            assert_bool msg (refuted && contains msg reason) in
+        let force_zero v guard =
+          A (Num_atom (NumDefs.Eq (Lin (1,1,v), Cst (0,1), dummy_loc))) :: guard in
+        refuses "exported package guard" force_zero;
+        refuses "original package guard" (fun _ _ -> []);
+        refuses "malformed" (fun _ -> force_zero (VNam (Int_sort, "n99"))));
     "a right witness leaves no quantifier" >:: (fun () ->
         let items = with_use "q" abs_witness abs_refs (annotated hidden_index) in
         match counted items with
@@ -1517,6 +1648,45 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
             let logged = String.concat "\n" lines in
             assert_bool ("solver was invoked:\n" ^ logged)
               (not (contains logged "check-sat"))));
+    "#139: cvc5 stops at the diagnosis deadline and checks the next obligation" >:: (fun () ->
+        skip_if (not (Smt.in_path "cvc5")) "cvc5 is not on PATH";
+        let solver = Smt.start "cvc5 --incremental" ~rlimit:0 ~timeout_ms:3000 in
+        Fun.protect ~finally:(fun () -> Smt.close solver) @@ fun () ->
+        Smt.assert_ solver "false";
+        Smt.reset solver;
+        Smt.declare solver "(declare-const a Int)";
+        Smt.assert_ solver "(> a 1)";
+        assert_equal Smt.Sat (Smt.check ~deadline:(Unix.gettimeofday () +. 2.) solver);
+        Smt.push solver;
+        Smt.declare solver "(declare-const b Int)";
+        Smt.declare solver "(declare-const c Int)";
+        Smt.assert_ solver
+          "(and (> b 1) (> c 1) (= (+ (* a a a) (* b b b)) (* c c c)))";
+        let (answer, elapsed), lines = capture_solver_log (fun () ->
+            let start = Unix.gettimeofday () in
+            let answer = Smt.check ~deadline:(start +. 0.1) solver in
+            answer, Unix.gettimeofday () -. start) in
+        assert_bool "the query must start before expiry" (List.mem "(check-sat)" lines);
+        assert_equal (Smt.Unknown (Smt.Single "timeout")) answer;
+        (* Allow for scheduling delays on a shared runner, well short of 3 s. *)
+        assert_bool (Printf.sprintf "100 ms left, but cvc5 took %.3f s" elapsed)
+          (elapsed >= 0.09 && elapsed < 1.);
+        Smt.pop solver;
+        Smt.push solver;
+        Smt.assert_ solver "(= a 1)";
+        assert_equal Smt.Unsat (Smt.check solver);
+        Smt.pop solver;
+        assert_equal Smt.Sat (Smt.check solver));
+    "#139: cvc5 deadline covers a partial reason for unknown" >:: (fun () ->
+        skip_if (not (Smt.in_path "python3")) "python3 is not on PATH";
+        with_mock_z3 ~name:"cvc5" ~plain:("unknown", "") ~stall_reason:true
+          (fun script ->
+             let solver = Smt.start script ~rlimit:0 ~timeout_ms:3000 in
+             Fun.protect ~finally:(fun () -> Smt.close solver) @@ fun () ->
+             let answer, lines = capture_solver_log (fun () ->
+                 Smt.check ~deadline:(Unix.gettimeofday () +. 0.2) solver) in
+             assert_bool "missing reason request" (List.mem "(get-info :reason-unknown)" lines);
+             assert_equal (Smt.Unknown (Smt.Single "timeout")) answer));
     "#136: deep dyadic substitution overflow hoists defining equations without quantifiers" >:: (fun () ->
         let ok_source = {|
 datatype D : num
@@ -4544,6 +4714,7 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         match Checker.check_program (annotated ~normalize:true global_const_run) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
+    guarded_witness_tests;
     "#545: Checker converts NumDefs.Projection_limit Expansion into undecided Rejected naming the item" >:: (fun () ->
         let _, _, rat_vars, rat_prod = TestFixtures.make_prod_source "x" "y" 65 in
         let _, _, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in

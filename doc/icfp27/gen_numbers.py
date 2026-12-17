@@ -7,11 +7,26 @@ that rerunning bench/evaluate.py and then this script refreshes the paper.
     python3 doc/icfp27/gen_numbers.py           # from the repository root
     dune build @paper                        # the same, then the PDF
 
-Inputs: bench/results/results.csv, bench/results/entry_any.csv,
-bench/results/ablation.csv, bench/results/toolchain.txt, bench/dsolve.tsv and
-bench/liquidhaskell.tsv. --results-dir reads the first four from another
-directory, together with mutation/{plan,results,annotated}.csv. A count with
-missing measurements stays open until the table is rerun.
+Inputs under bench/results: results.csv, entry_any.csv, ablation.csv,
+toolchain.txt, pre_witness.csv, invariant_retries.csv and the three CSVs in
+mutation/. --results-dir relocates these files. For a fresh evaluation
+without pre_witness.csv or the mutation directory, the corresponding
+historical data still come from <root>/bench/results. The manifests stay
+in bench/{dsolve,liquidhaskell}.tsv.
+
+The checker comparison reads program, invargent and checker_verdict, plus
+flags and fixture_sha256 for the formerly undecided programs. In the limits
+header it reads only "checker N ms" or "checker -check_timeout N" with
+milliseconds as written by the archive and evaluator. A compiler
+failure has no checker verdict. Only the structured rejection_kind tells
+where it failed. The invariant count reads one nonnegative retry count per
+accepted program, only for the exact results.csv identified by the replay.
+An absent or stale replay leaves the count open.
+
+Use a trusted output directory. The generator creates missing TeX files
+and truncates existing regular files. Plain open follows symlinks and
+leaves FIFOs, devices, descriptor paths and other special files to the OS,
+where opening them can block or fail.
 
 Mutation counts use the plan digest, compiler hash and revision, plan keys
 and explicit test counts, and the verdict and three stage columns. The
@@ -60,14 +75,15 @@ Ablation boundary (``ablation.csv``): reads the single leading
 ``# limit: ...`` provenance lines, counts any ``# recheck ...:`` provenance
 lines, and reads structured CSV columns (``program``, ``tier``, ``strategy``,
 ``outcome``, ``baseline``, ``detail`` on ``none`` rows for its ``reached: ``
-prefix only, and ``first_outcome`` when one serial recheck is recorded);
+prefix only, and ``first_outcome`` when any serial recheck is recorded);
 free-text diagnostic ``detail`` on non-``none`` rows and ``budget_hints`` are
 deliberately not scanned. ``# ablation_flags:`` must include ``-no_check``,
-``# limit:`` must record ``InvarGenT <N> s per run``, and at most one serial
-``--recheck`` pass is accepted (0 recheck headers requires ``first_outcome`` to
-be absent; 1 recheck header requires ``first_outcome`` to be present; 2 or more
-recheck headers fail closed because overwriting ``first_outcome`` loses initial
-outcomes). Closed allowlists require ``tier`` in ``TIERS``, ``ablation_mode``
+``# limit:`` must record ``InvarGenT <N> s per run``, and ``first_outcome`` must
+be present exactly when there are recheck headers. The first pass can use
+the legacy format. Every later header must start with
+``# recheck (`--recheck`): [preserves first_outcome] ``. An unmarked later
+pass may have overwritten the initial outcomes. The rest of the line is
+ignored. Closed allowlists require ``tier`` in ``TIERS``, ``ablation_mode``
 in ``{"reached", "full"}``, unique ``(program, strategy)`` rows, a ``none``
 baseline row for every program, a row for every reached strategy (or every
 registered strategy when ``reached`` is ``unknown`` or ``ablation_mode`` is
@@ -81,6 +97,7 @@ malformed rows, or out-of-set values fail closed before writing either TeX
 file.
 """
 import argparse
+from collections import Counter
 import csv
 import hashlib
 import itertools
@@ -128,6 +145,7 @@ ABLATION_MODES = frozenset({"reached", "full"})
 ENTRY_CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?:, |$)")
 ABLATION_LIMIT_RE = re.compile(r"^InvarGenT ([0-9]+) s per run(?:, |$)")
 ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
+PRESERVING_RECHECK = "recheck (`--recheck`): [preserves first_outcome] "
 ABDUCTION_STRATEGIES = (
     "unsplit_retry",
     "fixed_for_retry",
@@ -405,11 +423,12 @@ def load_ablation(csv_path):
             % meta["limit"]
         )
     ablation_timeout_sec = int(limit_match.group(1))
-    recheck_count = sum(bool(ABLATION_RECHECK_RE.match(h)) for h in header)
-    if recheck_count > 1:
+    rechecks = [h for h in header if ABLATION_RECHECK_RE.match(h)]
+    recheck_count = len(rechecks)
+    if any(not h.startswith(PRESERVING_RECHECK) for h in rechecks[1:]):
         raise ValueError(
-            "ablation.csv: found %d '--recheck' header lines; at most 1 serial "
-            "recheck is supported so initial outcomes stay recoverable"
+            "ablation.csv: found %d '--recheck' header lines, but a pass after "
+            "the first may have overwritten first_outcome. Rerun --ablation."
             % recheck_count
         )
     required = ["program", "tier", "strategy", "outcome", "baseline", "detail"]
@@ -420,7 +439,7 @@ def load_ablation(csv_path):
             % ", ".join(missing)
         )
     has_first_outcome = "first_outcome" in fieldnames
-    if recheck_count == 1 and not has_first_outcome:
+    if recheck_count and not has_first_outcome:
         raise ValueError(
             "ablation.csv: '# recheck' header is present without a 'first_outcome' column"
         )
@@ -684,13 +703,91 @@ def mutation_counts(directory):
     }
 
 
+def index_programs(rows, label):
+    indexed = {}
+    for row in rows:
+        name = row.get("program")
+        if not name or name in indexed:
+            raise ValueError(f"{label}: missing or duplicate program {name!r}")
+        indexed[name] = row
+    return indexed
+
+
+def invariant_programs(results_dir, accepted):
+    label = "invariant_retries.csv"
+    try:
+        header, _, rows = read_csv_table(os.path.join(results_dir, label), label)
+    except FileNotFoundError:
+        return TBD
+    meta = parse_header_meta(header, {"results_sha256"}, label)
+    with open(os.path.join(results_dir, "results.csv"), "rb") as f:
+        if meta.get("results_sha256") != hashlib.sha256(f.read()).hexdigest():
+            return TBD
+    if index_programs(rows, label).keys() != {r["program"] for r in accepted}:
+        raise ValueError(f"{label}: expected one row per accepted program")
+    for row in rows:
+        if not re.fullmatch("[0-9]+", row.get("invariant_retries") or ""):
+            raise ValueError(f"{label}: invalid retry count for {row['program']}")
+    return recorded(rows, "invariant_retries", programs_with)
+
+
+def checker_limit(header, label):
+    limits = parse_header_meta(header, {"limits"}, label).get("limits", "")
+    matches = re.findall(r"(?:^|, )checker (?:([0-9]+) ms|-check_timeout ([0-9]+))(?= |,|$)",
+                         limits)
+    if len(matches) != 1:
+        raise ValueError(f"{label}: expected one checker time limit")
+    ms = int(matches[0][0] or matches[0][1])
+    if not ms:
+        return "no time limit"
+    return (r"%d\,ms" % ms) if ms % 1000 else (r"%d\,s" % (ms // 1000))
+
+
+def pre_witness_comparison(csv_path, current):
+    label = "pre_witness.csv"
+    header, _, rows = read_csv_table(csv_path, label)
+    baseline = index_programs(rows, label)
+    verdicts = {"accepts": {"accepted"}, "checker rejects": {"refuted", "undecided"},
+                "rejects": {""}, "timeout": {""}}
+    failures = {"search_failure": "search failed", "parse_error": "parse error",
+                "value_restriction": "value restriction"}
+    comparison = []
+    for name, old in sorted(baseline.items()):
+        if old.get("checker_verdict") not in verdicts.get(old.get("invargent"), ()):
+            raise ValueError(f"{label}: invalid checker verdict for {name}")
+        if old["checker_verdict"] != "undecided":
+            continue
+        if name not in current:
+            raise ValueError(f"results.csv: missing formerly undecided program {name}")
+        new = current[name]
+        outcome = new["invargent"]
+        verdict = new.get("checker_verdict")
+        if verdict not in verdicts[outcome]:
+            raise ValueError(f"results.csv: invalid checker verdict for {name}")
+        if not verdict:
+            verdict = "timeout" if outcome == "timeout" else failures[rejection_kind(new)]
+        for row in (old, new):
+            if row.get("flags") is None or not re.fullmatch(
+                    "[0-9a-f]{64}", row.get("fixture_sha256") or ""):
+                raise ValueError(f"{name}: missing flags or invalid fixture hash")
+        changes = []
+        if old["fixture_sha256"] != new["fixture_sha256"]:
+            changes.append("source")
+        if old["flags"].split() != new["flags"].split():
+            changes.append("flags")
+        comparison.append((name, verdict, ", ".join(changes)))
+    if not comparison:
+        raise ValueError(f"{label}: no undecided programs")
+    return checker_limit(header, label), comparison
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.path.join(os.path.dirname(__file__), "..", ".."))
     ap.add_argument("--out", default=os.path.dirname(__file__) or ".")
     ap.add_argument(
         "--results-dir",
-        help="read results.csv, entry_any.csv, ablation.csv and toolchain.txt "
+        help="read the benchmark tables, checker replays and toolchain.txt "
         "from this directory instead of <root>/bench/results, so another box's "
         "output can be checked against the committed numbers.tex and "
         "tables.tex; the generated files still name bench/results as their "
@@ -709,12 +806,11 @@ def main():
     )
 
     try:
-        _, fieldnames, rows = read_csv_table(
+        results_header, fieldnames, rows = read_csv_table(
             os.path.join(results_dir, "results.csv"), "results.csv"
         )
     except ValueError as e:
         sys.exit("gen_numbers.py: %s" % e)
-    by_name = {r["program"]: r for r in rows}
     # bench/evaluate.py writes a solver's columns only when the solver is
     # installed. A table without one of them is not the table of the paper.
     missing = [s for s in SOLVERS if s not in fieldnames]
@@ -726,6 +822,7 @@ def main():
         sys.exit("gen_numbers.py: results.csv has no 'rejection_kind' column: "
                  "rerun bench/evaluate.py to regenerate it")
     try:
+        by_name = index_programs(rows, "results.csv")
         for r in rows:
             outcome = r.get("invargent")
             if outcome not in TABLE_VERDICTS:
@@ -746,7 +843,10 @@ def main():
     solvers = SOLVERS + (["golem"] if rows and "golem" in fieldnames else [])
 
     try:
-        mutation = mutation_counts(os.path.join(results_dir, "mutation"))
+        history = os.path.join(results_dir, "mutation")
+        if args.results_dir and not os.path.lexists(history):
+            history = path("bench", "results", "mutation")
+        mutation = mutation_counts(history)
         entry_solvers, entry_rows, entry_chc_timeout_sec = load_entry_any(
             os.path.join(results_dir, "entry_any.csv")
         )
@@ -841,6 +941,27 @@ def main():
     complete = all(v in ("refuted", "undecided") for v in verdicts)
     define("CheckerRefuted", verdicts.count("refuted") if complete else TBD)
     define("CheckerUndecided", verdicts.count("undecided") if complete else TBD)
+    try:
+        define("InvariantPrograms", invariant_programs(results_dir, accepted(rows)))
+        baseline = os.path.join(results_dir, "pre_witness.csv")
+        if args.results_dir and not os.path.exists(baseline):
+            baseline = path("bench", "results", "pre_witness.csv")
+        old_limit, comparison = pre_witness_comparison(baseline, by_name)
+        define("PreWitnessLimit", old_limit)
+        define("CurrentCheckerLimit", checker_limit(results_header, "results.csv"))
+    except (OSError, ValueError) as e:
+        sys.exit("gen_numbers.py: %s" % e)
+    define("PreWitnessUndecided", len(comparison))
+    counts = Counter(verdict for _, verdict, _ in comparison)
+    outcomes = {"accepted": "acceptance", "refuted": "refutation",
+                "undecided": "undecided check", "search failed": "search failure",
+                "timeout": "timeout", "parse error": "parse error",
+                "value restriction": "value restriction failure"}
+    define("PreWitnessOutcomes", join_prose([
+        f"{n} {outcomes[v]}{'s' if n != 1 else ''}"
+        for v, n in sorted(counts.items())
+    ]))
+    define("PreWitnessChanged", sum(bool(c) for _, _, c in comparison))
     define("MaxLines", recorded(rows, "source_lines", max))
     define("NondefaultFlags", sum(bool(r["flags"].strip()) for r in rows))
     define("AnswerUndecided",
@@ -890,6 +1011,7 @@ def main():
     define("MainDmlLines", sum(int(dsolve[p][4]) for p in MAIN))
     define("MainDsolveLines", sum(int(dsolve[p][6]) for p in MAIN))
     define("MainLiquidLines", sum(int(liquid[p][3]) for p in MAIN))
+    define("MainLiquidOriginal", sum(int(liquid[p][5]) for p in MAIN))
     define("MainLiquidZero", sum(int(liquid[p][3]) == 0 for p in MAIN))
     define("MainLines", sum(int(dsolve[p][2]) for p in MAIN))
     define("MainUnderOne", sum(float(by_name[p]["infer_time"]) < 1 for p in MAIN))
@@ -1072,7 +1194,7 @@ def main():
         is_unstable_outcome(cell["outcome"]) for cell in ab_active_cells.values()
     )
     define("AblationUnstableCells", ab_unstable_cells)
-    if ablation_recheck_passes == 1:
+    if ablation_recheck_passes:
         define(
             "AblationUnstableSummary",
             "the number of initially unstable cells is %d (%d after serial rechecking)"
@@ -1222,14 +1344,6 @@ def main():
         sum(ab_cell_outcome(p, "hidden_witness_bounds") == "timeout" for p in hwb_dsolve),
     )
     define(
-        "AblationHwbDsolveTimeoutFromRejects",
-        sum(
-            ab_cell_outcome(p, "hidden_witness_bounds") == "timeout"
-            and ablation_base[p]["outcome"] == "rejects"
-            for p in hwb_dsolve
-        ),
-    )
-    define(
         "AblationHwbDsolveOtherType",
         sum(ab_cell_outcome(p, "hidden_witness_bounds") == "other type" for p in hwb_dsolve),
     )
@@ -1289,7 +1403,7 @@ def main():
 
     out = args.out
     with open(os.path.join(out, "numbers.tex"), "w", encoding="utf-8") as f:
-        f.write("% Generated by gen_numbers.py from bench/results/{results,entry_any,ablation,mutation/*}.csv. Do not edit.\n")
+        f.write("% Generated by gen_numbers.py from bench/results/*.csv. Do not edit.\n")
         for name, value in macros:
             f.write("\\newcommand{\\N%s}{%s}\n" % (name, value))
 
@@ -1305,7 +1419,15 @@ def main():
     solver_names = [SOLVER_NAMES[s] for s in solvers]
     n_solvers = len(solvers)
     with open(os.path.join(out, "tables.tex"), "w", encoding="utf-8") as f:
-        f.write("% Generated by gen_numbers.py from bench/results/results.csv. Do not edit.\n")
+        f.write("% Generated by gen_numbers.py from bench/results/{results,pre_witness}.csv. Do not edit.\n")
+
+        f.write("\\newcommand{\\PreWitnessTable}{%\n")
+        f.write("\\begin{tabular}{lll}\n\\toprule\n")
+        f.write(table_row(["Program", "Current outcome", "Changed inputs"]))
+        f.write("\\midrule\n")
+        for name, verdict, changes in comparison:
+            f.write(table_row([r"\texttt{%s}" % tex(name), verdict, changes or "none"]))
+        f.write("\\bottomrule\n\\end{tabular}}\n\n")
 
         f.write("\\newcommand{\\SummaryTable}{%\n")
         f.write("\\begin{tabular}{lrrrrrrrrr}\n\\toprule\n")
@@ -1337,17 +1459,17 @@ def main():
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
 
         f.write("\\newcommand{\\DsolveTable}{%\n")
-        f.write("\\begin{tabular}{lrrrrrr%s}\n\\toprule\n" % ("l" * n_solvers))
-        f.write(table_row(["", "", "\\multicolumn{4}{c}{Annotation (lines)}", "",
+        f.write("\\begin{tabular}{lrrrrrrr%s}\n\\toprule\n" % ("l" * n_solvers))
+        f.write(table_row(["", "", "\\multicolumn{5}{c}{Annotation}", "",
                            "\\multicolumn{%d}{c}{CHC solver on the export}" % n_solvers]))
-        f.write("\\cmidrule(lr){3-6}\\cmidrule(lr){8-%d}\n" % (7 + n_solvers))
-        f.write(table_row(["Program", "Lines", "DML", "DSolve", "LH", "\\tool",
+        f.write("\\cmidrule(lr){3-7}\\cmidrule(lr){9-%d}\n" % (8 + n_solvers))
+        f.write(table_row(["Program", "Lines", "DML", "DSolve", "LH", "Ref.", "\\tool",
                            "Time (s)", *solver_names]))
         f.write("\\midrule\n")
         for p in MAIN:
             r, d, l = by_name[p], dsolve[p], liquid[p]
             f.write(table_row([
-                tex(d[0]), d[2], d[4], d[6], l[3], r["annotations"], time(r["infer_time"]),
+                tex(d[0]), d[2], d[4], d[6], l[3], d[9], r["annotations"], time(r["infer_time"]),
                 *(cell(r[s]) for s in solvers)]))
         f.write("\\midrule\n")
         f.write(table_row([
@@ -1355,7 +1477,7 @@ def main():
             sum(int(dsolve[p][2]) for p in MAIN),
             sum(int(dsolve[p][4]) for p in MAIN),
             sum(int(dsolve[p][6]) for p in MAIN),
-            sum(int(liquid[p][3]) for p in MAIN),
+            sum(int(liquid[p][3]) for p in MAIN), "",
             sum(int(by_name[p]["annotations"]) for p in MAIN),
             *([""] * (1 + n_solvers))]))
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
