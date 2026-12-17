@@ -5162,6 +5162,18 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
   let opening _ = match return_type arrow with
     | TCons (Extype i,[_]) -> i
     | _ -> raise Not_found in
+  (* A test can pass an unindexed argument by name. Only a constructor
+     tree witnesses its type here, so keep looking at the other calls. *)
+  let fixed_inputs loc args =
+    try
+      let fixed = List.fold_right2 (fun ty arg acc ->
+          match ty,arg with
+          | TCons (n,[t]), Num (c,_) when n=integertype && typ_is_numeric t ->
+            Eq (NumLogic.num_of t,Cst (c,1),loc) :: acc
+          | _ when constructor_value ty arg -> acc
+          | _ -> raise Not_found) inputs args [] in
+      if fixed = [] then None else Some fixed
+    with Not_found -> None in
   try
     iter_package_steps ~gamma ~name ~scheme ~body ~opening
       (fun _ ~constructors ~rhs ~live ~scope ~key ~result ~admission ~post
@@ -5170,23 +5182,18 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
          if not (VarSet.mem key scope && VarSet.subset (vars_of_map fvs_typ inputs) scope &&
                  List.for_all variable (snd (unwind_app rhs)) &&
                  List.for_all variable (snd (unwind_app live))) then raise Not_found;
+         let check fixed =
+           match NumQuery.refuted_package_bound ~max_rows:!GuardBudget.search_max_rows
+                   ~result ~admission:(fixed @ admission) ~post ~bands ~required ~successor loc with
+           | None -> ()
+           | Some (payload,bound) ->
+             let msg = Format.asprintf "%s%a for recursive result %a at %a"
+                 successor_bound_msg NumDefs.pr_atom bound NumDefs.pr_term payload
+                 NumDefs.pr_formula fixed in
+             raise (Refuted_step (msg,expr_loc live)) in
          List.iter (fun (_,args) ->
              if List.for_all (matches_arm args) constructors then
-               let fixed = List.fold_right2 (fun ty arg acc ->
-                   match ty,arg with
-                   | TCons (n,[t]), Num (c,_) when n=integertype && typ_is_numeric t ->
-                     Eq (NumLogic.num_of t,Cst (c,1),loc) :: acc
-                   | _ when constructor_value ty arg -> acc
-                   | _ -> raise Not_found) inputs args [] in
-               if fixed = [] then raise Not_found;
-               match NumQuery.refuted_package_bound ~max_rows:!GuardBudget.search_max_rows
-                       ~result ~admission:(fixed @ admission) ~post ~bands ~required ~successor loc with
-               | None -> ()
-               | Some (payload,bound) ->
-                 let msg = Format.asprintf "%s%a for recursive result %a at %a"
-                     successor_bound_msg NumDefs.pr_atom bound NumDefs.pr_term payload
-                     NumDefs.pr_formula fixed in
-                 raise (Refuted_step (msg,expr_loc live))) (Lazy.force calls));
+               Option.iter check (fixed_inputs loc args)) (Lazy.force calls));
     None
   with Refuted_step (msg,loc) -> Some (Contradiction (Num_sort,msg,None,loc))
      | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None

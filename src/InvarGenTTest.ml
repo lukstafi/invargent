@@ -12359,6 +12359,15 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;
               List.iter refutes cases;
+              let extra_arg = lower no_test
+                |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
+                |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
+                |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
+              let calls a b = extra_arg ^
+                "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
+                "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
+              refutes ("concrete call first",calls "Z" "z",zero);
+              refutes ("concrete call last",calls "z" "Z",zero);
               SearchConfig.iterations_timeout := saved_iter;
               GuardBudget.abd_timeout_count := saved_abd;
               List.iter refutes cases;
