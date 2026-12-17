@@ -1163,10 +1163,11 @@ numbers (or other sorts to come in the future).
   existentials) can take several times that, and a failing definition is also
   rechecked after deriving datatype invariants. When a program check fails,
   its follow-up diagnosis queries share a single budget of
-  \tmverbatim{-check\_timeout} milliseconds. Under \tmverbatim{z3}, each
-  diagnosis query and portfolio step gets at most what remains; under
-  \tmverbatim{cvc5}, the checker tests the deadline before starting a query,
-  but a started query keeps its session per-query limit. With
+  \tmverbatim{-check\_timeout} milliseconds. The checker gives each
+  \tmverbatim{z3} diagnosis query and portfolio step at most what remains.
+  With \tmverbatim{cvc5}, the checker stops the solver if the budget expires
+  while it waits for an answer. It starts a new session for the next query
+  and restores the declarations and assertions still in scope. With
   \tmverbatim{-check\_timeout 0}, no solver step has a wall-clock limit and
   diagnosis has no wall-clock budget. The solver's resource limit
   (\tmverbatim{-check\_rlimit}) alone bounds each query.

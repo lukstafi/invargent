@@ -2,9 +2,11 @@
 %% Format required by the call: acmsmall, screen, anonymous, review; 25 pages
 %% excluding the bibliography and a clearly marked appendix.
 %%
-%% Build: `dune build @paper` (regenerates numbers.tex and tables.tex from
-%% bench/results, then runs latexmk), or by hand:
-%%   python3 doc/icfp27/gen_numbers.py && (cd doc/icfp27 && latexmk -pdf paper.tex)
+%% Build: `dune build @paper` regenerates numbers.tex and tables.tex from
+%% bench/results and checker-lines.tex from the OCaml sources, then runs
+%% latexmk. To build by hand in doc/icfp27, run `sh build-paper.sh ../..`.
+%% To reproduce the line count alone from the repository root:
+%%   ocaml doc/icfp27/count_checker.ml .
 %%
 %% Every evaluation number in the text is a macro \N... from numbers.tex.
 %% \pending{...} marks an experiment or proof that is not done yet. Setting
@@ -56,6 +58,7 @@
 \newcommand{\draftnote}[1]{\ifdraft{\color{orange!70!black}\small[#1]}\fi}
 
 \input{numbers}
+\input{checker-lines}
 \input{tables}
 
 \setcopyright{none}
