@@ -154,14 +154,15 @@ def run_job(job):
         status, out, _ = ev.run(cmd, 610, cwd=work)
         if status in (124, 137):
             return key + ["timeout", "", "", "", ""]
+        checked = any(ev.CHECKER_TIMING.fullmatch(line) for line in out.splitlines())
         if status != 0:
             headline, verdict = ev.checker_failure(out)
-            if (status != 2 or (headline and not verdict) or "Fatal error:" in out
+            if (checked or status != 2 or (headline and not verdict) or "Fatal error:" in out
                     or "Internal error while inferring" in out):
                 raise ValueError(f"{key}: compiler error ({status}): {out[-500:]}")
             return key + [verdict or ev.classify_rejection(out), "", "", "",
                           headline or ev.rejection_detail(out)]
-        if not any(ev.CHECKER_TIMING.fullmatch(line) for line in out.splitlines()):
+        if not checked:
             raise ValueError(f"{key}: no checker summary")
         if not all((work / f"case.{ext}").is_file() for ext in ("gadti", "ml")):
             raise ValueError(f"{key}: missing export")

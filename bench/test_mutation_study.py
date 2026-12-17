@@ -2,6 +2,7 @@
 """Controls for single-source mutation, checking and execution."""
 
 from pathlib import Path
+import shutil
 import sys
 import unittest
 from unittest.mock import patch
@@ -53,6 +54,7 @@ test (f 8)
             study.run_study("")
 
 
+@unittest.skipUnless(shutil.which("timeout"), "execution controls need GNU timeout")
 class Execution(unittest.TestCase):
     def check(self, source, *flags):
         row = dict(program="control", edit="original", start="", end="")
@@ -62,6 +64,12 @@ class Execution(unittest.TestCase):
         self.assertEqual(self.check("let x = 1")[:4], ["accepted", "ok", "ok", "ok"])
         with self.assertRaisesRegex(ValueError, "no checker summary"):
             self.check("let x = 1", "-no_check")
+
+    def test_export_error(self):
+        out = "Checker: 1 obligations, 1 solver queries, 0.010s\nNo space left on device"
+        with patch.object(study.ev, "run", return_value=(2, out, 0)):
+            with self.assertRaisesRegex(ValueError, "compiler error"):
+                self.check("let x = 1")
 
     def test_checker_refusal(self):
         source = study.ev.read_fixture("liquid_bsearch2_harder4_exact")[0].decode()
