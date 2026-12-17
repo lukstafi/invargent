@@ -6621,18 +6621,25 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
             List.filter_map (fun a ->
                 if ready (atom_fvs a) then Some (subst_atom sb a) else None) br) in
     (* With v fixed, every completion lies between lo and hi. Monotonicity
-       weakens a goal s ≤ t to s[lo] ≤ t[hi]. Reverse the bounds in a guard:
-       only where the arm must be live can its goals rule out this choice. *)
+       weakens a goal s ≤ t to s[lo] ≤ t[hi]. Reversing the bounds in a guard
+       restricts the test to cases where every completion enters the arm. *)
     let domains () =
       let extreme t = varmap_of_assoc (List.map (fun v -> v, (t, dummy_loc)) comp_vars) in
       let low = extreme bot and high = extreme top in
+      (* Share each trial across prefixes. Large pools can contain many unused
+         constants, so stop filtering at the cap and search the rest as is. *)
+      let trials_left = ref step_limit in
       List.map (fun v ->
           let possible t =
-            let lo = VarMap.add v (t, dummy_loc) low in
-            let hi = VarMap.add v (t, dummy_loc) high in
-            check ~guard:(fun bp -> Some (List.concat_map (bounds hi lo) bp))
-              ~goals:(List.concat_map (bounds lo hi)) in
-          v, List.filter possible candidates) ordered_vars in
+            if !trials_left = 0 then true
+            else begin
+              decr trials_left;
+              let lo = VarMap.add v (t, dummy_loc) low in
+              let hi = VarMap.add v (t, dummy_loc) high in
+              check ~guard:(fun bp -> Some (List.concat_map (bounds hi lo) bp))
+                ~goals:(List.concat_map (bounds lo hi))
+            end in
+          v, Seq.memoize (Seq.filter possible (List.to_seq candidates))) ordered_vars in
     let steps = ref 0 in
     let rec go assigned sb = function
       | [] ->
@@ -6640,10 +6647,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         if check_partial assigned sb then Some sb else None
       | (v, domain) :: remaining ->
         let assigned' = VarSet.add v assigned in
-        let rec try_cands = function
-          | [] -> None
-          | _ when !steps >= step_limit -> None
-          | t :: rest ->
+        let rec try_cands ts =
+          if !steps >= step_limit then None else
+          match ts () with
+          | Seq.Nil -> None
+          | Seq.Cons (t, rest) ->
             let sb' = VarMap.add v (t, dummy_loc) sb in
             let next =
               if remaining <> [] && not (check_partial assigned' sb') then (
@@ -6668,7 +6676,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       | None when step_limit = 0 -> None
       | None ->
         let ds = domains () in
-        if List.exists (fun (_, ts) -> ts = []) ds then None
+        if List.exists (fun (_, ts) -> Seq.is_empty ts) ds then None
         else go VarSet.empty VarMap.empty ds in
     Option.map (fun sb ->
         List.map (fun v -> v, fst (VarMap.find v sb)) comp_vars)
