@@ -1144,7 +1144,7 @@ end) = struct
         lookup_var env x cns_ref_opt, false
       | Oe_lam (_, arms, shadowed_arms) ->
         let v = intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env in
-        if has_holes allowed oe || (eff_unused && captures_result env oe) then
+        if has_holes allowed oe then
           deferred_lams := (oe.oe_id, allowed, env, arms, shadowed_arms, eff_unused) :: !deferred_lams;
         v, false
       | Oe_let (whole, other, rhs, body, has_prem) ->
@@ -1166,13 +1166,18 @@ end) = struct
           intern_ambiguous (body_v :: List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs), true
         end
       | Oe_letrec (x, rhs, body) ->
-        let rd, env_rec = intern_rec_def oe.oe_id env x rhs in
+        (* Collection skips recursive bodies. Escape their captures before
+           interning, while the recursive knot is still open. *)
+        let captures = List.map (fun (y, _, v) -> y, escape v)
+            (captured_obs_entries rhs.oe_fvs env) in
+        let rd, env_rec = intern_rec_def oe.oe_id captures x rhs in
         let v_rhs, rhs_branched = walk ~eff_unused:false ~rel_pos:Pos_consumed (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env_rec rhs in
         if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
         else if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
         rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
         rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
-        let env_body = if rhs_branched then taint_caller_dep env_rec else env_rec in
+        let env_body = (x, Ov_rec_def rd) :: env in
+        let env_body = if rhs_branched then taint_caller_dep env_body else env_body in
         let res, body_branched = walk ~eff_unused ~rel_pos allowed env_body body in
         res, rhs_branched || body_branched
       | Oe_attach (direct, per_arm, crossed, inner) ->
@@ -1275,19 +1280,21 @@ end) = struct
         let v1, b1 = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env e1 in
         let env2 = if b1 then taint_caller_dep env else env in
         let v2, b2 = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env2 e2 in
-        let v2 = match e1.oe_kind, v2 with
-          | Oe_seq (_, Some {oe_kind = Oe_var (x, None); _}), Ov_result (h, Escaped)
-              when not (List.mem_assoc x env) ->
-            (* A global without a precondition can pass the value on. *)
-            Ov_result (h, In_spine)
-          | _ -> use_result v2 in
         if b2 && not b1 then begin
           match taint_caller_dep_opt env with
           | Some tainted -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed tainted e1)
           | None -> ()
         end;
         let v1 = if b2 then taint_val_for_branch v1 else v1 in
-        let res, b3 = d_apply ~eff_unused ~rel_pos ~immediate_choice:(is_immediate_choice e1) allowed v1 v2 in
+        let res, b3 =
+          match e1.oe_kind, v2 with
+          | Oe_seq (_, Some {oe_kind = Oe_var (x, None); _}), Ov_result (_, Escaped)
+              when not (List.mem_assoc x env) ->
+            (* A global without a precondition can pass the value on. *)
+            intern_bag [Ov_unknown; v2], false
+          | _ ->
+            d_apply ~eff_unused ~rel_pos ~immediate_choice:(is_immediate_choice e1)
+              allowed v1 (use_result v2) in
         res, b1 || b2 || b3
     and d_apply ~eff_unused ~rel_pos ?(seen_rec = []) ~immediate_choice allowed v1 v2 =
       match v1 with
@@ -1430,16 +1437,29 @@ end) = struct
        | None -> ());
       List.iter (fun g -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed (Lazy.force tainted) g)) arm.oa_later_guards;
       walk_sub ~eff_unused ~rel_pos allowed (Lazy.force tainted) arm.oa_body in
+    (* A returned function can reach the caller through an alias. Defer its
+       actual captures, even when its own body has no lexical hole. *)
+    let returned = Hashtbl.create 8 in
+    let defer_returned allowed = function
+      | Ov_lam (id, oid, arms, shadowed, caps, true, _)
+          when not (Hashtbl.mem returned id)
+               && List.exists (function _, Ov_result (_, Escaped) -> true | _ -> false) caps ->
+        Hashtbl.add returned id ();
+        deferred_lams := (oid, allowed, caps, arms, shadowed, true) :: !deferred_lams
+      | _ -> () in
     let walk_unapplied_arm ~eff_unused straight_line allowed env idx arm =
       let env' = bind_obs_unknown env arm.oa_vars in
       let arm_pos = if eff_unused then Pos_tail else Pos_consumed in
-      if straight_line then begin
-        Option.iter (fun g -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed env' g)) arm.oa_first_guard;
-        List.iter (fun g -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed env' g)) arm.oa_later_guards;
-        ignore (walk_sub ~eff_unused ~rel_pos:arm_pos allowed env' arm.oa_body)
-      end else
-        ignore (walk_choice_arm ~eff_unused ~rel_pos:arm_pos allowed env' idx arm) in
-    ignore (walk ~eff_unused:true ~rel_pos:Pos_tail (1, max_int) [] root);
+      let res =
+        if straight_line then begin
+          Option.iter (fun g -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed env' g)) arm.oa_first_guard;
+          List.iter (fun g -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed env' g)) arm.oa_later_guards;
+          walk_sub ~eff_unused ~rel_pos:arm_pos allowed env' arm.oa_body
+        end else
+          walk_choice_arm ~eff_unused ~rel_pos:arm_pos allowed env' idx arm in
+      if eff_unused then defer_returned allowed res in
+    let all = 1, max_int in
+    defer_returned all (fst (walk ~eff_unused:true ~rel_pos:Pos_tail all [] root));
     while !deferred_lams <> [] do
       let batch = List.rev !deferred_lams in
       deferred_lams := [];

@@ -3704,16 +3704,18 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
           "f_uninvoked_letrec", 15, None, [];
           "f_tuple_local", 17, Some "Integer n", ["0 ≤ n"];
         ]);
-  "#774: later use of a hole result" >::: (List.map (fun (label, body) ->
-      label >:: (fun () ->
-          let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+  ("#774: later use of a hole result" >:::
+   let case reason (label, body) =
+     label >:: (fun () ->
+         let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let id : ∀a. a → a = "fun x -> x"
 datatype W : int
 datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
 |hole} ^ "let f = fun u -> " ^ body ^ "\n" in
-          let rs, _ = run_hole_obs_test src in
-          assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
-          assert_hole_unavail label "later use" (List.hd rs)))
-    [
+         let rs, _ = run_hole_obs_test src in
+         assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
+         assert_hole_unavail label reason (List.hd rs)) in
+   List.map (case "later use") [
       "bound argument", "let p = ? in positive p";
       "local call result", "let p = (let g = fun z -> ? in g 0) in positive p";
       "local recursive result", "let p = (let rec g = fun z -> ? in g 0) in positive p";
@@ -3729,14 +3731,13 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
       "guard result", "let p = if ? then 0 else 1 in positive p";
       "captured argument", "let p = ? in let f = fun y -> positive p in f 0";
       "returned function", "let p = ? in fun y -> positive p";
-    ]);
-  "#774: ambiguous results retain their refusal" >:: (fun () ->
-      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
-let pair = fun u -> let (p, _) = (?, 0) in positive p
-let branch = fun u -> let p = match u with True -> ? | False -> 0 in positive p
-|hole} in
-      assert_equal ~printer:string_of_int 2 (List.length rs);
-      List.iter (assert_hole_unavail "ambiguous" "unresolved branch") rs);
+      "returned alias", "let p = ? in let f = fun y -> positive p in f";
+      "recursive capture", "let p = (fun x -> let rec k = fun y -> positive x in k) ? in p 0";
+   ] @ List.map (case "unresolved branch") [
+      "pair", "let (p, _) = (?, 0) in positive p";
+      "branch", "let p = match u with True -> ? | False -> 0 in positive p";
+      "forwarded", "let p = ? in positive (id p)";
+   ]);
   "#774: only the consumed result loses its goal" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let independent = fun u -> let a = ? in let b = ? in (positive a, b)
@@ -3746,9 +3747,10 @@ let returned = fun u -> let p = ? in let _ = positive u in p
 let attached = fun u -> let p = positive ? in p
 let curried = fun u -> (fun x y -> positive x) ? 0
 let alias = fun u -> (fun x -> let p = x in positive p) ?
+let unused = fun u -> let p = ? in let f = fun y -> positive p in 0
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 8 (List.length rs);
+      assert_equal ~printer:string_of_int 9 (List.length rs);
       assert_hole_unavail "consumed" "later use" (List.hd rs);
       assert_hole_goal_reqs rs [
         "independent", 1, None, [];
@@ -3758,6 +3760,7 @@ let alias = fun u -> (fun x -> let p = x in positive p) ?
         "attached", 5, Some "Integer n", ["0 ≤ n"];
         "curried", 6, Some "Integer n", ["0 ≤ n"];
         "alias", 7, Some "Integer n", ["0 ≤ n"];
+        "unused", 8, None, [];
       ];
       let _, annot = infer_source {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let filled = fun u -> let p = (let g = fun z -> 0 in g 0) in positive p
