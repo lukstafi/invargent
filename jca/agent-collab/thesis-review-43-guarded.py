@@ -256,7 +256,21 @@ def check_exported_scheme(signature, *, expect_adm, expect_pkg, single_key_alias
         prove(z3.Implies(legal(k), parsed_post == expect_pkg(x, k, r)))
 
 
-def check_compiler(compiler):
+SUCCESSOR_FAILURES = {
+    "B_ge0": 0, "B_ge_neg1": -1, "B_stage1": -1, "U_shift": 1,
+    "min_full_B": 0, "min_tri_B": 0, "min_single_B": 0,
+}
+SUCCESSOR_ERROR = "Contradiction in num: The recursive step violates the written result bound"
+
+
+def check_successor(name, stdout, stderr):
+    assert SUCCESSOR_ERROR in stdout, (name, stdout[-500:])
+    assert f"for recursive result {SUCCESSOR_FAILURES[name]}" in stdout, (name, stdout[-500:])
+    assert "diagnostic_retry=flexible" not in stderr and "TRACE pass" not in stderr, (name, stderr[-500:])
+    assert "exclude_bands" in stderr and "joint_retry" not in stderr, (name, stderr[-500:])
+
+
+def check_compiler(compiler, *, refute_successors=False):
     """Run bounded end-to-end compiler checks using ordinary invargent CLI flags.
 
     Uses -check_verbose (no transient file paths) so --save-programs saves
@@ -348,6 +362,18 @@ def check_compiler(compiler):
         assert "diagnostic_retry=flexible" not in proc.stderr, proc.stderr
         assert not checker_ran(proc), "neighbor_reachable_assert unexpectedly invoked Checker"
 
+        # Keep the default replay pinned to the historical revision.
+        if refute_successors:
+            for flags in (r43_flags, def_flags):
+                for name in SUCCESSOR_FAILURES:
+                    proc, _ = compile_case(name, flags)
+                    assert proc.returncode == 2 and not checker_ran(proc), (name, proc)
+                    check_successor(name, proc.stdout, proc.stderr)
+            proc, _ = compile_case("C_ind", def_flags, base_timeout=60)
+            assert proc.returncode == 0 and checker_ran(proc), proc
+            print("Verified the guarded controls and seven successor refusals at both bounds.")
+            return
+
         # 4. Non-inductive guarded packages under review-43 bounds fail in inference
         #    (numerical abduction failed after rigid + diagnostic flexible passes)
         #    with zero Checker calls.
@@ -393,7 +419,7 @@ def strip_times(line):
     return re.sub(r" t=[0-9]+\.[0-9]+s\b", "", line)
 
 
-def run_shape_probe(probe_exe, *, timeout_s=90):
+def run_shape_probe(probe_exe, *, timeout_s=90, refute_successors=False):
     """Run the full variant matrix through ShapeProbe.exe and verify phase verdicts."""
     variants = build_variants()
     r43_flags = [
@@ -448,6 +474,9 @@ def run_shape_probe(probe_exe, *, timeout_s=90):
     with TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         for regime, name, flags, bound_s, expected_kind, expected_err, expected_trace in plan:
+            early = refute_successors and name in SUCCESSOR_FAILURES
+            if early:
+                expected_kind, expected_err, expected_trace = "infer_failed", SUCCESSOR_ERROR, None
             gadt = tmp_path / f"{regime}_{name}.gadt"
             gadt.write_text(variants[name], encoding="utf-8")
             shape_out = tmp_path / f"{regime}_{name}.shape.json"
@@ -509,6 +538,9 @@ def run_shape_probe(probe_exe, *, timeout_s=90):
                 assert not log_has_queries, (regime, name, "unexpected non-empty -check_log on infer_failed")
                 err_text = (outcome.get("error") or "") + "\n" + stdout
                 assert expected_err in err_text, (regime, name, expected_err, err_text[-400:])
+                if early:
+                    check_successor(name, err_text, stderr)
+                    assert it["ordinary_attempt_count"] == it["diagnostic_attempt_count"] == 0, it
             else:
                 assert expected_kind == "bounded_stall"
                 assert outcome["checker_obligations"] == 0 and outcome["checker_queries"] == 0, (regime, name, outcome)
@@ -545,9 +577,11 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--compiler", type=Path)
     cli.add_argument("--shape-probe", type=Path)
+    cli.add_argument("--refute-successors", action="store_true",
+                     help="expect #788's early successor refusals instead of 3afa055's search limits")
     args = cli.parse_args()
     verify_symbolic()
     if args.compiler:
-        check_compiler(args.compiler.resolve(strict=True))
+        check_compiler(args.compiler.resolve(strict=True), refute_successors=args.refute_successors)
     if args.shape_probe:
-        run_shape_probe(args.shape_probe.resolve(strict=True))
+        run_shape_probe(args.shape_probe.resolve(strict=True), refute_successors=args.refute_successors)
