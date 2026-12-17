@@ -1127,15 +1127,15 @@ let one_point_with ~blocked flex ls =
        a variable that is already eliminated. *)
     let a = subst_typ_safe a and b = subst_typ_safe b in
     let ok v = VarSet.mem v st.flex && not (VarSet.mem v st.blocked) in
-    (* Keep an integral product factored for SMT. Repeated squaring can
-       double the substitution tree at each step, even for 1 * 1. Let Lin
-       fold closed products and normalize trees past the expansion budget. *)
+    (* Keep a product factored only when its variables are fixed. This
+       excludes v itself and prevents later bindings from repeatedly
+       growing the product during composition. Lin folds closed products. *)
     let direct v t =
       ok v && subsort Int_sort (var_sort v) && Smt.has_mul t
       && NumDefs.term_size t <= NumDefs.max_poly_monomials
       && NumDefs.integer_summands t
       && let vars = NumDefs.fvs_term t in
-         not (VarSet.is_empty vars || VarSet.mem v vars) in
+         not (VarSet.is_empty vars) && VarSet.disjoint vars st.flex in
     match num_term_of a, num_term_of b with
     | Some (NumDefs.Lin (1, 1, v)), Some t when direct v t ->
       eliminate leaf v (Alien (Num_term t))

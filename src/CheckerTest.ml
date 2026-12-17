@@ -4867,13 +4867,17 @@ let rec build : ∀%s. () → Box (%s) = fun () -> mk ()
 external let impossible : ∀k[k = k * k + 1]. () → () = "fun _ -> ()"
 let rec call : () → () = fun () -> impossible ()
 |} "requirement of impossible";
-    (* Bounds force n to one without giving one_point an equation that
-       could turn the product into a closed term before it sees k. *)
-    "#766: a fractional product cannot witness an integer index" >::
-      refutes_annotated {|
-external let half : ∀k,n[1 ≤ n ∧ n ≤ 1 ∧ (1/2) * n * n = k]. () → () = "fun _ -> ()"
-let rec call : () → () = fun () -> half ()
-|} "requirement of half";
+    "#766: a fractional product cannot witness an integer index" >:: (fun () ->
+        let open NumDefs in
+        let n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k") in
+        let half_square = Mul [Lin (1, 2, n); Checker.lin n] in
+        let eq = a_num (Eq (half_square, Checker.lin k, dummy_loc)) in
+        let ctx = {Checker.item = "half"; arm = None} in
+        let goal = Checker.all [n] (Checker.ex [k] (Checker.leaves ctx "half square" [eq])) in
+        match Checker.check_items ["half", goal] with
+        | () -> assert_failure "the checker accepted half an odd square"
+        | exception Checker.Rejected {refuted; msg; _} ->
+          assert_bool msg (refuted && contains msg "half square"));
     "#766: repeated squaring of one keeps a constant witness" >:: (fun () ->
         let open NumDefs in
         let k i = VId (Int_sort, i) in
@@ -4883,6 +4887,17 @@ let rec call : () → () = fun () -> half ()
         let _, sb, _ = Checker.one_point (vars_of_list (List.init 9 k))
             (eq 0 (Cst (1, 1)) :: squares) in
         assert_equal (Alien (Num_term (Cst (1, 1)))) (fst (VarMap.find (k 8) sb)));
+    "#766: reverse dependencies keep composed witnesses compact" >:: (fun () ->
+        let open NumDefs in
+        let k i = VId (Int_sort, i) in
+        let eq i t = Checker.mk_leaf (a_num (Eq (Checker.lin (k i), t, dummy_loc))) in
+        let chain = List.init 7 (fun i ->
+            let x = k (i + 1) in
+            let one = Add [Checker.lin x; Lin (-1, 1, x); Cst (1, 1)] in
+            eq i (Mul [one; one])) in
+        let _, sb, _ = Checker.one_point (vars_of_list (List.init 8 k))
+            (chain @ [eq 7 (Cst (1, 1))]) in
+        assert_equal (Alien (Num_term (Cst (1, 1)))) (fst (VarMap.find (k 0) sb)));
     "#663: Smt structural printer keeps factored integer products and exact fractional scaling" >:: (fun () ->
         let n_vars, m_vars, prod65 = TestFixtures.make_int_prod_term "n" "m" 65 in
         let expected_prod65 =
