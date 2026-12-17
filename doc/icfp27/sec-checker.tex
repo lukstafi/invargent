@@ -226,9 +226,10 @@ The others keep an existential under a universal quantifier.
 The solver must then eliminate quantifiers, and it sometimes runs out of its limit.
 Before the certificate carried witnesses, the checker left \NPreWitnessUndecided{} benchmarks undecided.
 Table~\ref{tab:pre-witness} matches these programs by name to the current benchmarks.
-The checker now accepts \NPreWitnessAccepted{} of them.
-For \NPreWitnessSearchFailed{} others the search failed before the checker could give a verdict.
-The inputs changed for \NPreWitnessChanged{} of the \NPreWitnessUndecided{} programs, so the comparison cannot isolate the effect of witnesses.
+The current run yielded \NPreWitnessOutcomes{}.
+A failed search leaves the checker no answer to verify.
+The inputs changed for \NPreWitnessChanged{} of the \NPreWitnessUndecided{} programs.
+Comparing two versions of the tool cannot isolate the effect of adding witnesses.
 
 \begin{table}
 \caption{Programs the checker left undecided before the certificate carried witnesses. We compare the SHA-256 hashes of the source files and the compiler flags recorded for each program. The checker ran with \NPreWitnessLimit{} per query in the earlier run and \NCurrentCheckerLimit{} in the current run.}

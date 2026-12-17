@@ -85,6 +85,7 @@ malformed rows, or out-of-set values fail closed before writing either TeX
 file.
 """
 import argparse
+from collections import Counter
 import csv
 import hashlib
 import itertools
@@ -854,8 +855,15 @@ def main():
     except (OSError, ValueError) as e:
         sys.exit("gen_numbers.py: %s" % e)
     define("PreWitnessUndecided", len(comparison))
-    define("PreWitnessAccepted", sum(v == "accepted" for _, v, _ in comparison))
-    define("PreWitnessSearchFailed", sum(v == "search failed" for _, v, _ in comparison))
+    counts = Counter(verdict for _, verdict, _ in comparison)
+    outcomes = {"accepted": "acceptance", "refuted": "refutation",
+                "undecided": "undecided check", "search failed": "search failure",
+                "timeout": "timeout", "parse error": "parse error",
+                "value restriction": "value restriction failure"}
+    define("PreWitnessOutcomes", join_prose([
+        f"{n} {outcomes[v]}{'s' if n != 1 else ''}"
+        for v, n in sorted(counts.items())
+    ]))
     define("PreWitnessChanged", sum(bool(c) for _, _, c in comparison))
     define("MaxLines", recorded(rows, "source_lines", max))
     define("NondefaultFlags", sum(bool(r["flags"].strip()) for r in rows))
