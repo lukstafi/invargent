@@ -211,12 +211,29 @@ The checker retains fit when the current arm has guards.
 These extra conjuncts can exclude a typing.
 
 \paragraph{What a typing guarantees}
-The thesis translates schemes and existential types to annotations and datatype declarations in \hmg~\cite{thesis,simonet2007constraint}.
-Its erasure of unreachable arms does not apply to an outer arm that returns a function.
-Appendix~\ref{app:receipt} keeps these arms and proves soundness directly for the extended rules.
-In our setting the useful consequences are two.
-A well-typed program never evaluates $\kw{assert\ false}$.
-It calls every primitive with arguments that satisfy the constraint of the primitive's declared type, so an array access declared as in \S\ref{sec:ov-dotprod} is in bounds.
-Both are statements about mathematical integers.
-They hold of a run on native integers only as long as no addition or multiplication overflows: the type $\Integer(n + n)$ of a sum does not describe a sum that wrapped around.
-\pending{State this as a corollary with the exact hypotheses, in particular how a match that is not exhaustive is treated, and whether exhaustiveness is checked or left to the OCaml compiler. Give the proof in the appendix.}
+We consider the installation of the program's definitions and the evaluation of its tests.
+
+\begin{corollary}[Safety]
+\label{cor:safety}
+Let $P$ be a well-typed program of the numeric language, allowing the datatype invariant rule of \S\ref{sec:invariants}.
+Run $P$ on mathematical integers under the representation, initialization and primitive contracts of Appendix~\ref{app:receipt}.
+In every finite prefix of the run, $P$ never evaluates $\kw{assert\ false}$.
+Whenever both operands of an inequality assertion return, their values satisfy the asserted inequality.
+Every primitive call supplies an argument of the required type at an admitted arrow of the primitive.
+\end{corollary}
+
+Appendix~\ref{app:receipt} proves the corollary.
+Under the hypotheses of Theorem~\ref{thm:checked}, acceptance supplies the typing.
+A declared primitive admits the instances of its scheme whose constraint holds.
+For example, each access by \texttt{array\_get} in \S\ref{sec:ov-dotprod} has $0\le k$ and $k+1\le n$ at the actual index $k$ and array length $n$.
+
+\rulename{Abs} checks each clause separately.
+Neither inference nor checking requires an exhaustive match.
+A pattern mismatch or a false guard passes control to the next clause.
+Running out of clauses or failing a pattern binding gives match failure.
+When \tool compiles the generated file, it leaves exhaustiveness warnings to OCaml, which sees the exported patterns without their numeric indices.
+Writing the missing case as an $\kw{assert\ false}$ arm instead obliges the checker to prove the assertion unreachable.
+
+On native integers the guarantee extends only up to the first overflow.
+The type $\Integer(n+n)$ no longer describes a sum that wrapped around.
+Primitives must still meet their contracts, including when they represent rationals by floats~(\S\ref{sec:threats}).
