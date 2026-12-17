@@ -73,6 +73,9 @@ let expected_rejections : (string * string) list = [
 let must_decide = [
   "affine_quarters";
   "moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard";
+  "punctured_two_keys"; "switched_result_band"; "private_result_key";
+  "tied_result_keys"; "scaled_result_key"; "opposite_result_bands";
+  "interior_result_key"; "guarded_client_key"; "fractional_guard_result";
   "avl_tree_merge3_annotated"; "binary_plus_harder_annotated";
   "non_pointwise_fd_comp_harder_annotated";
   "liquid_bsearch2_harder4"; "liquid_bsearch2_harder4_exact";
