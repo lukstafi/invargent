@@ -1134,14 +1134,6 @@ def main():
         sum(ab_cell_outcome(p, "hidden_witness_bounds") == "timeout" for p in hwb_dsolve),
     )
     define(
-        "AblationHwbDsolveTimeoutFromRejects",
-        sum(
-            ab_cell_outcome(p, "hidden_witness_bounds") == "timeout"
-            and ablation_base[p]["outcome"] == "rejects"
-            for p in hwb_dsolve
-        ),
-    )
-    define(
         "AblationHwbDsolveOtherType",
         sum(ab_cell_outcome(p, "hidden_witness_bounds") == "other type" for p in hwb_dsolve),
     )
