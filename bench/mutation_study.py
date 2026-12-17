@@ -20,7 +20,7 @@ or infer the truth of a test from its Boolean type.
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 from hashlib import sha256
 import io
@@ -76,9 +76,10 @@ def sample(name, raw, sites):
 def probe(name, raw, flags):
     status, output, err, _ = ev.run_split(
         [PROBE, "mutations", name, *flags], 30, stdin=raw.decode())
-    if status != 0:
+    result = json.loads(output) if status == 0 else None
+    if not isinstance(result, list):
         raise ValueError(f"{name}: probe failed: {err}")
-    return json.loads(output)
+    return result
 
 
 def make_plan():
@@ -101,8 +102,10 @@ def make_plan():
         tests, sites = probe(name, raw, flags.split())
         counts, edits = sample(name, raw, sites)
         writer.writerow([name, "original", "", "", "", tests, *counts, flags, digest])
-        for edit in edits:
-            writer.writerow([name, *edit, "", "", "", "", "", ""])
+        for kind, start, end, new in edits:
+            # An invalid edit invalidates the plan. Never draw a substitute.
+            probe(name, raw[:start] + new.encode() + raw[end:], flags.split())
+            writer.writerow([name, kind, start, end, new, "", "", "", "", "", ""])
     return buf.getvalue()
 
 
@@ -152,14 +155,18 @@ def run_job(job):
                ev.EXE, "-time", "-no_verif",
                "-keep_assert_false", *flags, *ev.checker_timeout_flags(None), "case.gadt"]
         status, out, _ = ev.run(cmd, 610, cwd=work)
-        if status in (124, 137):
-            return key + ["timeout", "", "", "", ""]
         checked = any(ev.CHECKER_TIMING.fullmatch(line) for line in out.splitlines())
+        original = row["edit"] in ("original", "excluded")
+        if status in (124, 137) and not checked:
+            return key + ["timeout", "", "", "", ""]
         if status != 0:
             headline, verdict = ev.checker_failure(out)
             if (checked or status != 2 or (headline and not verdict) or "Fatal error:" in out
                     or "Internal error while inferring" in out):
-                raise ValueError(f"{key}: compiler error ({status}): {out[-500:]}")
+                detail = f"compiler error ({status}): {out[-500:]}"
+                if checked or original:
+                    raise ValueError(f"{key}: {detail}")
+                return key + ["tool_error", "", "", "", detail]
             return key + [verdict or ev.classify_rejection(out), "", "", "",
                           headline or ev.rejection_detail(out)]
         if not checked:
@@ -181,13 +188,20 @@ def run_study(plan):
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(RESULT_FIELDS)
     all_jobs = list(jobs(plan))
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
         for original in (True, False):
             group = (job for job in all_jobs
                      if (job[0]["edit"] in ("original", "excluded")) == original)
-            for result in pool.map(run_job, group):
-                writer.writerow(result)
-                sys.stdout.flush()
+            pending = [pool.submit(run_job, job) for job in group]
+            # Surface exceptions immediately, even behind a slow earlier
+            # case. Keep the table in plan order within each phase.
+            for done in as_completed(pending):
+                done.result()
+            writer.writerows(job.result() for job in pending)
+            sys.stdout.flush()
+    finally:
+        pool.shutdown(cancel_futures=True)
 
 
 def main():

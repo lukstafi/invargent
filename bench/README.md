@@ -80,7 +80,14 @@ families, ranked by SHA-256 of the compact ASCII JSON array
 `["mutation-v1",program,edit,start,end,replacement]` with Python's default
 Unicode escaping. Break ties by the last four fields in order. The constructor
 family pools `premise` and `index`. Each edit stands alone. A refusal or
-timeout uses up its place in the sample.
+timeout uses up its place in the sample. GuardProbe parses every selected
+edit before inference. A malformed edit invalidates the plan.
+
+A compiler error on a mutant before the checker summary gets its own
+`tool_error` row. It uses up the draw and supplies no verdict on the
+program. A tool error on an original or an error after the checker
+summary stops the study. The driver cancels queued jobs on a stop and
+waits for the active jobs to finish.
 
 `--run` regenerates the plan and checks it byte for byte. It checks all
 originals first and stops on a new acceptance outside the sample. Two

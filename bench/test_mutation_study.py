@@ -49,6 +49,15 @@ test (f 8)
             self.assertEqual([src for _, src, _ in study.jobs(plan)],
                              [b"1+2", b"2+2", b"1+3"])
 
+    def test_broken_edit_invalidates_plan(self):
+        published = [{"program": "control", "invargent": "accepts"}]
+        with (patch.object(study.ev, "read_csv_with_header", return_value=([], [], published)),
+              patch.object(study.ev, "load_programs", return_value=[("control", "", "", "", "")]),
+              patch.object(study.ev, "read_fixture", return_value=(b"let x = 1", "id")),
+              patch.object(study, "replacement", return_value=")")):
+            with self.assertRaisesRegex(ValueError, "probe failed"):
+                study.make_plan()
+
     def test_changed_plan(self):
         with self.assertRaisesRegex(ValueError, "differs"):
             study.run_study("")
@@ -56,8 +65,8 @@ test (f 8)
 
 @unittest.skipUnless(shutil.which("timeout"), "execution controls need GNU timeout")
 class Execution(unittest.TestCase):
-    def check(self, source, *flags):
-        row = dict(program="control", edit="original", start="", end="")
+    def check(self, source, *flags, edit="original"):
+        row = dict(program="control", edit=edit, start="", end="")
         return study.run_job((row, source.encode(), flags))[4:]
 
     def test_checker_on(self):
@@ -68,8 +77,23 @@ class Execution(unittest.TestCase):
     def test_export_error(self):
         out = "Checker: 1 obligations, 1 solver queries, 0.010s\nNo space left on device"
         with patch.object(study.ev, "run", return_value=(2, out, 0)):
-            with self.assertRaisesRegex(ValueError, "compiler error"):
-                self.check("let x = 1")
+            for edit in ("literal", "original"):
+                with self.assertRaisesRegex(ValueError, "compiler error"):
+                    self.check("let x = 1", edit=edit)
+
+    def test_mutant_tool_error(self):
+        for status, diagnostic in [(2, "Internal error while inferring x (unexpected Not_found)"),
+                                   (2, "Checker: z3 stopped responding"),
+                                   (2, "Fatal error: exception Stack_overflow"),
+                                   (-9, "")]:
+            with self.subTest(status=status, diagnostic=diagnostic), patch.object(
+                    study.ev, "run", return_value=(status, diagnostic, 0)):
+                result = self.check("let x = 1", edit="literal")
+                self.assertEqual(result[:4], ["tool_error", "", "", ""])
+                self.assertIn(f"({status}): {diagnostic}", result[4])
+                for edit in ("original", "excluded"):
+                    with self.assertRaisesRegex(ValueError, "compiler error"):
+                        self.check("let x = 1", edit=edit)
 
     def test_checker_refusal(self):
         source = study.ev.read_fixture("liquid_bsearch2_harder4_exact")[0].decode()
