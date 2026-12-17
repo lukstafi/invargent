@@ -6,6 +6,7 @@ import JCA.Decision.Hardness
 namespace JCA.Decision.Hardness
 open Certificate Pattern
 
+section
 variable {S X Y : Type} {rank : S → Nat} {q n : Nat}
     (b : Branch rank) (z : Zero rank) (rank₀ : Fin q → Nat)
 
@@ -156,4 +157,80 @@ theorem transfer_iff {k : Nat} (E : Constraint rank₀ (Fin k)) :
     omega
   exact (true_premise_iff ⟨z.tree,z.letter,b.letter,diff⟩ _).trans (unifiable_iff b z E)
 
+end
+
+namespace Controls.Transfer
+open JCA.Decision.Controls
+
+private def binary : Branch rank := ⟨true,by decide⟩
+private def leaf : Zero rank := ⟨false,rfl⟩
+private def unary (_ : Fin 2) := 1
+private def app (i : Fin 2) : Term unary 2 := node i fun _ => hole 1
+private def goal (u : Term unary 2) := shiftC
+  ((encoding binary leaf unary).translate [⟨u,app 0⟩])
+
+/-- The source has no ground tree. Its unifier leaves the second variable free. -/
+example : HasPrefixAnswer (prefixOne (k := 2)) (fun _ : Unit => [])
+    (fun _ => goal (hole 0)) := by
+  apply (transfer_iff binary leaf [⟨hole 0,app 0⟩]).mpr
+  refine ⟨Fin 2,fun i => if i.val = 0 then app 0 else hole 1,?_⟩
+  simp [Unifies, app, sub]
+
+example : (Active.two (moves [0]) alphabet.base [] (goal (hole 0))).isSome = true := by decide
+
+/-- Only the tag distinguishes the two unary symbols. -/
+theorem tag_clash : (Active.two (moves [0]) alphabet.base [] (goal (app 1))).isSome = false := by
+  decide
+
+private def target : Option Bool → Nat
+  | none => 3
+  | some _ => 0
+
+private def branch : Branch target := ⟨none,by decide⟩
+private def atom : Zero target := ⟨some false,rfl⟩
+private def other : Tree target := .node (some true) Fin.elim0
+private def source (i : Fin 2) := if i.val = 0 then 0 else 2
+
+example (t : Tree target) : decode branch atom Fin.elim0 t = hole () :=
+  decode_other _ _ _ _ fun p => p.1.elim0
+
+/-- A foreign argument decodes locally. Its nullary sibling survives. -/
+example : decode branch atom source (wrap branch atom source
+    ⟨1,fun i => if i.val = 0 then other else wrap branch atom source ⟨0,Fin.elim0⟩⟩) =
+    node 1 (fun i => if i.val = 0 then hole () else node 0 Fin.elim0) := by
+  have foreign : decode branch atom source other = hole () := by
+    apply decode_other
+    intro p h
+    cases (Tree.node.inj h).1
+  rw [decode_wrap]
+  congr 1
+  funext i
+  dsimp only
+  split
+  · exact foreign
+  · rw [decode_wrap]
+    congr 1
+    funext j
+    exact j.elim0
+
+/-- A correct tag and list cannot excuse a different third child. -/
+example : decode branch atom source
+    (.node none fun i => if i.val = 2 then other else atom.tree) = hole () := by
+  apply decode_other
+  intro p h
+  have same := eq_of_heq (Tree.node.inj h).2
+  have bad : atom.tree = other := (congrFun same ⟨1,by decide⟩).symm.trans
+    (congrFun same ⟨2,by decide⟩)
+  cases (Tree.node.inj bad).1
+
+/-- The only source symbol is nullary, but this list has one entry. -/
+example : decode branch atom (fun _ : Fin 1 => 0)
+    (.node none fun i => if i.val = 0 then atom.tree else .node none (fun _ => atom.tree)) =
+    hole () := by
+  apply decode_other
+  intro p h
+  have bad := congrFun (eq_of_heq (Tree.node.inj h).2) ⟨1,by decide⟩
+  cases (Tree.node.inj bad).1
+
+end Controls.Transfer
 end JCA.Decision.Hardness
