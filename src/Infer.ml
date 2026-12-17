@@ -5448,6 +5448,15 @@ let refuse_generalization loc (x, (_, _, ty)) =
   if vs <> [] then
     raise (Report_toplevel (non_value_generalized_msg x vs, Some loc))
 
+(* The proposer forces a solved answer after its leaf has returned. Give
+   both stages the same range diagnostic before the proposer handles a
+   failed candidate. *)
+let with_numeric_range_error expr f =
+  try f () with Failure msg when msg = "int_of_big_int" ->
+    raise (NoAnswer (Num_sort,
+                     "Numeric inference exceeded the source coefficient range",
+                     None, expr_loc expr))
+
 let finish_with_meta = function
   | Direct (fc, solved) -> fc, lazy [], solved
   | Solved_letrec r ->
@@ -7519,7 +7528,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   | NoAnswer _ | Contradiction _ -> false) in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
-          try
+          with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let sig_cn, t = match p.contract with
               | Some contract -> contract
@@ -7561,7 +7570,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 Option.bind (Hashtbl.find_opt ex_type_chi eid) (fun cid ->
                     Option.map (fun s -> cid, s) (Hashtbl.find_opt sigma (Extype eid))))
                 packages in
-            let answer_tuple = lazy (
+            (* A tentative cycle can inspect [scheme] before [finished]. *)
+            let answer_tuple = lazy (with_numeric_range_error p.expr @@ fun () ->
               if is_rigid_top then answer_fn chi_id solution
               else
                 let rp = match rigid_params with Some r -> !r | None -> VarSet.empty in
@@ -7576,7 +7586,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 if is_rigid_top then VarMap.empty
                 else VarMap.filter (fun v _ -> v <> delta && not (VarSet.mem v names)) more_sb in
               names, elim) in
-            let finished = lazy (
+            let finished = lazy (with_numeric_range_error p.expr @@ fun () ->
               let elim_extypes = concat_map (!) elim_cells in
               let nice_sb, sb_res, more_sb, sb, typ_sch = Lazy.force answer_tuple in
               (* Report-only inference for an item with a split retains an
@@ -7649,11 +7659,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               used_combined = (p.fits.guard = NumDefs.Recover);
               finished;
               holes;
-            }
-          with Failure msg when msg = "int_of_big_int" ->
-            raise (NoAnswer (Num_sort,
-                             "Numeric inference exceeded the source coefficient range",
-                             None, expr_loc p.expr)) in
+            } in
         let open Proposer in
         let base_layers = solve_item_layers ~propose_call ~refutation ~admitted ~refute_call () in
         let has_value_pattern_layers =
@@ -7840,7 +7846,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let base_p = make_base_problem source remaining e [] None in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
-          try
+          with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let package_openings = ref [] in
             let holes = if reports_holes then Some (ref []) else None in
@@ -7876,6 +7882,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     Option.map (fun s -> cid, s) (Hashtbl.find_opt sigma (Extype eid))))
                 packages in
             let finish () =
+              with_numeric_range_error p.expr @@ fun () ->
               let elim_extypes = !elim_cell in
               let nice_sb, sb_raw, sb, gvs, phi, res =
                 if is_rigid_top then
@@ -8038,11 +8045,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                                   prov, loc)];
                 reusable_schemes = [];
               }, hole_reports, solved in
-            Solved_letval { finish }
-          with Failure msg when msg = "int_of_big_int" ->
-            raise (NoAnswer (Num_sort,
-                             "Numeric inference exceeded the source coefficient range",
-                             None, expr_loc p.expr)) in
+            Solved_letval { finish } in
         let layers =
           solve_item_layers
             ~propose_call:(fun _ -> [])
