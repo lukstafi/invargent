@@ -9524,6 +9524,28 @@ test (let rec g : Integer = 1 in g)
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
         ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
+      "#778: keyword datatype names stay distinct in OCaml" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+datatype Match
+datacons MkMatch : Match
+datatype Match_
+datacons Under : Match_
+datatype Match'
+datacons Prime : Match'
+datatype Val
+datacons MkVal : Match * Match_ * Match' ⟶ Val
+datatype Effect
+datacons Wrap : Val ⟶ Effect
+external type Mod = "int"
+datatype A
+datacons Box : Effect * Mod ⟶ A
+let keep : ∀a. a → A → a = fun x _ -> x
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let v : _val = MkVal ((MkMatch : _match), (Under : match_), (Prime : match'))
+let box : a = Box ((Wrap v : _effect), (42 : _mod))
+let () = assert (keep v box = v)
+|} annot));
       "#593: external type with two type parameters compiles" >:: (fun () ->
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
