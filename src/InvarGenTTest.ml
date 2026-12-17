@@ -3704,6 +3704,66 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
           "f_uninvoked_letrec", 15, None, [];
           "f_tuple_local", 17, Some "Integer n", ["0 ≤ n"];
         ]);
+  "#774: later use of a hole result" >::: (List.map (fun (label, body) ->
+      label >:: (fun () ->
+          let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+datatype W : int
+datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
+|hole} ^ "let f = fun u -> " ^ body ^ "\n" in
+          let rs, _ = run_hole_obs_test src in
+          assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
+          assert_hole_unavail label "later use" (List.hd rs)))
+    [
+      "bound argument", "let p = ? in positive p";
+      "local call result", "let p = (let g = fun z -> ? in g 0) in positive p";
+      "local recursive result", "let p = (let rec g = fun z -> ? in g 0) in positive p";
+      "bound operator", "let p = ? in p 0";
+      "returned operator", "let g = fun z -> ? in g 0 1";
+      "bound partial application", "let p = (fun x y -> positive x) ? in p 0";
+      "returned partial application", "let g = fun z -> (fun x y -> positive x) ? in g 0 1";
+      "cached result alias", "let g = fun z -> ? in let _ = g 0 in let p = g 0 in let q = p in positive q";
+      "constructor argument", "let p = ? in Wrap p";
+      "arithmetic argument", "let p = ? in positive (p + 1)";
+      "arithmetic result", "let p = ? + 1 in positive p";
+      "opaque consumer", "let p = ? in u p";
+      "guard result", "let p = if ? then 0 else 1 in positive p";
+      "captured argument", "let p = ? in let f = fun y -> positive p in f 0";
+      "returned function", "let p = ? in fun y -> positive p";
+    ]);
+  "#774: ambiguous results retain their refusal" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let pair = fun u -> let (p, _) = (?, 0) in positive p
+let branch = fun u -> let p = match u with True -> ? | False -> 0 in positive p
+|hole} in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      List.iter (assert_hole_unavail "ambiguous" "unresolved branch") rs);
+  "#774: only the consumed result loses its goal" >:: (fun () ->
+      let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let independent = fun u -> let a = ? in let b = ? in (positive a, b)
+let discarded = fun u -> let g = fun z -> ? in let _ = g 0 in positive 0
+let shadowed = fun u -> let p = ? in let p = 0 in positive p
+let returned = fun u -> let p = ? in let _ = positive u in p
+let attached = fun u -> let p = positive ? in p
+let curried = fun u -> (fun x y -> positive x) ? 0
+let alias = fun u -> (fun x -> let p = x in positive p) ?
+|hole} in
+      let rs, _ = run_hole_obs_test src in
+      assert_equal ~printer:string_of_int 8 (List.length rs);
+      assert_hole_unavail "consumed" "later use" (List.hd rs);
+      assert_hole_goal_reqs rs [
+        "independent", 1, None, [];
+        "discarded", 2, None, [];
+        "shadowed", 3, None, [];
+        "returned", 4, None, [];
+        "attached", 5, Some "Integer n", ["0 ≤ n"];
+        "curried", 6, Some "Integer n", ["0 ≤ n"];
+        "alias", 7, Some "Integer n", ["0 ≤ n"];
+      ];
+      let _, annot = infer_source {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let filled = fun u -> let p = (let g = fun z -> 0 in g 0) in positive p
+let result = filled 0
+|hole} in
+      check_and_run annot);
   "#675: sequencing frames retain ordinary expression-hole refusals and keep guard-hole boundaries" >:: (fun () ->
       let declarations = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let positive_unit : ∀n[0 ≤ n]. Integer n → () = "fun _ -> ()"
