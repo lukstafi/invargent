@@ -4840,6 +4840,64 @@ let rec cast : ∀a, %s. Eq (a, Box (%s)) → a → Box (%s) = function Refl -> 
 |} int_vars int_prod int_prod in
         Checker.check_program (annotated cast_65_src);
         assert_equal None (verdict cast_65_src));
+    "#766: a polymorphic call keeps its 65x65 integer witness factored" >:: (fun () ->
+        let _, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
+        let source pre = Printf.sprintf {|
+external let need : ∀k[0 ≤ k]. Integer k → () = "fun _ -> ()"
+let rec call : ∀%s%s. Integer (%s) → () = fun x -> need x
+|} vars pre prod in
+        let valid = source ("[0 ≤ " ^ prod ^ "]") in
+        let lines = solver_log_lines (fun () -> Checker.check_program (annotated valid)) in
+        assert_bool "solver received a product of sums"
+          (List.exists (fun line -> contains line "(* (+ ") lines);
+        assert_equal None (verdict valid);
+        refutes_annotated (source "") "requirement of need" ());
+    "#766: a polymorphic result binds a 65x65 integer product" >:: (fun () ->
+        let _, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
+        let source = Printf.sprintf {|
+datatype Box : int
+datacons Box : ∀k. Box k
+external let mk : ∀k. () → Box k = "fun () -> Box"
+let rec build : ∀%s. () → Box (%s) = fun () -> mk ()
+|} vars prod in
+        Checker.check_program (annotated source);
+        assert_equal None (verdict source));
+    "#766: an integer witness cannot depend on itself" >::
+      refutes_annotated {|
+external let impossible : ∀k[k = k * k + 1]. () → () = "fun _ -> ()"
+let rec call : () → () = fun () -> impossible ()
+|} "requirement of impossible";
+    "#766: a fractional product cannot witness an integer index" >:: (fun () ->
+        let open NumDefs in
+        let n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k") in
+        let half_square = Mul [Lin (1, 2, n); Checker.lin n] in
+        let eq = a_num (Eq (half_square, Checker.lin k, dummy_loc)) in
+        let ctx = {Checker.item = "half"; arm = None} in
+        let goal = Checker.all [n] (Checker.ex [k] (Checker.leaves ctx "half square" [eq])) in
+        match Checker.check_items ["half", goal] with
+        | () -> assert_failure "the checker accepted half an odd square"
+        | exception Checker.Rejected {refuted; msg; _} ->
+          assert_bool msg (refuted && contains msg "half square"));
+    "#766: repeated squaring of one keeps a constant witness" >:: (fun () ->
+        let open NumDefs in
+        let k i = VId (Int_sort, i) in
+        let eq i t = Checker.mk_leaf (a_num (Eq (Checker.lin (k i), t, dummy_loc))) in
+        let squares = List.init 8 (fun i ->
+            let x = Checker.lin (k i) in eq (i + 1) (Mul [x; x])) in
+        let _, sb, _ = Checker.one_point (vars_of_list (List.init 9 k))
+            (eq 0 (Cst (1, 1)) :: squares) in
+        assert_equal (Alien (Num_term (Cst (1, 1)))) (fst (VarMap.find (k 8) sb)));
+    "#766: reverse dependencies keep composed witnesses compact" >:: (fun () ->
+        let open NumDefs in
+        let k i = VId (Int_sort, i) in
+        let eq i t = Checker.mk_leaf (a_num (Eq (Checker.lin (k i), t, dummy_loc))) in
+        let chain = List.init 7 (fun i ->
+            let x = k (i + 1) in
+            let one = Add [Checker.lin x; Lin (-1, 1, x); Cst (1, 1)] in
+            eq i (Mul [one; one])) in
+        let _, sb, _ = Checker.one_point (vars_of_list (List.init 8 k))
+            (chain @ [eq 7 (Cst (1, 1))]) in
+        assert_equal (Alien (Num_term (Cst (1, 1)))) (fst (VarMap.find (k 0) sb)));
     "#663: Smt structural printer keeps factored integer products and exact fractional scaling" >:: (fun () ->
         let n_vars, m_vars, prod65 = TestFixtures.make_int_prod_term "n" "m" 65 in
         let expected_prod65 =
