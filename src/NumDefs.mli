@@ -84,8 +84,15 @@ val is_nonlinear_term : term -> bool
     and avoids expanding a unique highest-degree product or an identical pair;
     only ties at the maximal degree expand. *)
 val is_nonlinear_diff : term -> term -> bool
+
+(** Returns [false] without expanding when {!integer_summands} certifies the
+    term. Otherwise expands the term and may raise [Projection_limit Expansion]. *)
 val is_nonlinear_rational_term : term -> bool
+
+(** Returns [false] without expanding when {!integer_summands} certifies both
+    operands. Otherwise expands [t1 - t2] and may raise [Projection_limit Expansion]. *)
 val is_nonlinear_rational_diff : term -> term -> bool
+
 (** Exact sort. A product is classified from its factors, each expanded on
     its own; only a sum expands its summands in full. *)
 val term_sort : term -> Defs.sort
@@ -102,7 +109,11 @@ type atom =
 type formula = atom list
 
 val is_nonlinear_atom : atom -> bool
+
+(** [Eq] and [Leq] use {!is_nonlinear_rational_diff}. [Opti] and [Subopti]
+    test the alternatives separately with {!is_nonlinear_rational_term}. *)
 val is_nonlinear_rational_atom : atom -> bool
+
 (** Exact integrality check for a linear or polynomial equation/inequality.
     Expands [t1 - t2] via [diff_poly] and requires every surviving nonzero
     monomial to have an integer coefficient and only [Int_sort] variables
