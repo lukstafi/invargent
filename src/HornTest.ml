@@ -1746,9 +1746,33 @@ let at_zero = f 0
         check_answer flex_annot;
         assert_answer_fails "strengthened flexible f (1 <= n)" (strengthen_f_guard 1 flex_annot));
 
+    "#767: Horn exports a 65x65 integer product in a type" >:: (fun () ->
+        let _, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
+        let annot = CheckerTest.annotated (Printf.sprintf
+            "let rec large_int : ∀%s. Integer (%s) → Integer (%s) = fun v -> v"
+            vars prod prod) in
+        List.iter (fun int ->
+            ignore (export_annot ~int annot);
+            check_answer ~int annot)
+          [false; true]);
+
+    "#767: Horn keeps a 65x65 integer product factored in a precondition" >:: (fun () ->
+        let _, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
+        (* The identity leaves no clauses. Here the two bounds must survive
+           in the query that proves the branch unreachable. *)
+        let annot = CheckerTest.annotated (Printf.sprintf
+            "let rec large_guard : ∀%s[0 ≤ %s ∧ %s ≤ -1]. () → () = fun () -> assert false"
+            vars prod prod) in
+        List.iter (fun int ->
+            let text = export_annot ~int annot in
+            assert_header text "; Arithmetic: nonlinear.";
+            assert_bool "expected a product of sums" (contains text "(* (+ ");
+            check_answer ~int annot)
+          [false; true]);
+
     "#545: Horn locates NumDefs.Projection_limit Expansion at the item without touching output file" >:: (fun () ->
         let _, _, rat_vars, rat_prod = TestFixtures.make_prod_source "x" "y" 65 in
-        let ns, ms, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in
+        let ns, ms, int_vars, _ = TestFixtures.make_prod_source "n" "m" 65 in
         let expected name =
           NumDefs.solver_size_limit_msg NumDefs.Expansion ^ " in the definition of " ^ name in
         let assert_located label name line f =
@@ -1763,14 +1787,14 @@ let at_zero = f 0
                               (if loc_opt = None then "unlocated" else "located"))
           | exception exn ->
             assert_failure (label ^ ": expected Report_toplevel, got " ^ Printexc.to_string exn) in
-        (* 1. reject_nonlinear_rational on the 65x65 rational identity fixture (#439)
-              and on an integer-only 65x65 definition. *)
+        (* 1. A rational product requires expansion both in a type (#439)
+              and opposite an integer in a guard. *)
         let rat_annot = CheckerTest.annotated (Printf.sprintf
             "\nlet rec large : ∀%s. Num (%s) → Num (%s) = fun v -> v"
             rat_vars rat_prod rat_prod) in
-        let int_annot = CheckerTest.annotated (Printf.sprintf
-            "\nlet rec large_int : ∀%s. Integer (%s) → Integer (%s) = fun v -> v"
-            int_vars int_prod int_prod) in
+        let rat_guard = CheckerTest.annotated (Printf.sprintf
+            "\nlet rec rat_guard : ∀%s[0 ≤ %s]. () → () = fun () -> ()"
+            rat_vars rat_prod) in
         (* 2. Post-reject_nonlinear_rational path: each written atom has <= 66
               monomials and simplifies to an integer polynomial, so
               reject_nonlinear_rational passes; Checker.one_point then
@@ -1804,7 +1828,7 @@ let at_zero = f 0
                             check_model ~int annot model))
                       [false; true])
                   [ "65x65 rational identity", "large", 2, rat_annot;
-                    "65x65 integer identity", "large_int", 2, int_annot;
+                    "65x65 rational guard", "rat_guard", 2, rat_guard;
                     "late one_point expansion", "late_expand", 2, late_annot;
                     "derive_invariants pair bound", "MkPair", 2, inv_annot ])));
 

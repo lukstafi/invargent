@@ -310,12 +310,21 @@ let is_nonlinear_diff t1 t2 =
         (scale_poly (Num.num_of_int (-1)) (nonlinear_poly_of_term t2)) in
     is_nonlinear_poly diff
 
+let rec integer_summands = function
+  | Cst (_, 1) -> true
+  | Lin (_, 1, v) -> var_sort v = Int_sort
+  | Add terms | Mul terms -> List.for_all integer_summands terms
+  | _ -> false
+
 let is_nonlinear_rational_poly p =
   is_nonlinear_poly p && not (integer_poly p)
 
-let is_nonlinear_rational_term t = is_nonlinear_rational_poly (poly_of_term t)
+let is_nonlinear_rational_term t =
+  not (integer_summands t) && is_nonlinear_rational_poly (poly_of_term t)
 
-let is_nonlinear_rational_diff t1 t2 = is_nonlinear_rational_poly (diff_poly t1 t2)
+let is_nonlinear_rational_diff t1 t2 =
+  not (integer_summands t1 && integer_summands t2) &&
+  is_nonlinear_rational_poly (diff_poly t1 t2)
 
 let is_nonlinear_atom = function
   | Eq (t1, t2, _) | Leq (t1, t2, _) -> is_nonlinear_diff t1 t2
@@ -332,12 +341,6 @@ let is_integral_atom = function
     (try integer_poly (diff_poly t1 t2)
      with Projection_limit Expansion -> false)
   | Opti _ | Subopti _ -> false
-
-let rec integer_summands = function
-  | Cst (_, 1) -> true
-  | Lin (_, 1, v) -> var_sort v = Int_sort
-  | Add terms | Mul terms -> List.for_all integer_summands terms
-  | _ -> false
 
 (* The greatest rational that divides a nonzero polynomial to integer
    coefficients: the gcd of the numerators over the lcm of the denominators. *)
