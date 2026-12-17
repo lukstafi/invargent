@@ -2837,9 +2837,9 @@ def markdown(results, solvers, tc, args):
             "DSolve's columns are from Table 1 of the Liquid Types paper (PLDI 2008): "
             "the lines of manual annotation its DML version has, and the lines DSolve "
             "still needs (qualifiers beyond those it generates). Times are not comparable "
-            "across machines. The LiquidHaskell column counts the lines of refinement "
-            "signatures and qualifiers the port of the InvarGenT example in "
-            "`bench/liquid` needs; `bench/liquid/check.py` shows that each is needed.", ""]
+            "across machines. The LiquidHaskell column gives the smaller refinement line count "
+            "from two ports of each example. In both ports, `bench/liquid/check.py` "
+            "checks that deleting any one line makes the proof fail.", ""]
     head = ["program", "lines", "DML annotation", "DSolve annotation", "DSolve (s)",
             "LiquidHaskell annotation", "InvarGenT", "annotations", "InvarGenT (s)"]
     for s in solvers:

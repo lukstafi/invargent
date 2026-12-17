@@ -33,9 +33,9 @@ val dotprod : ∀k, n [k ≤ n]. Array (Int, k) → Array (Int, n) → Int
 
 \noindent
 Nothing calls \texttt{dotprod}, so a tool that infers refinements from uses has nothing to go on.
-Our LiquidHaskell port of this program has one line of annotation, the type of \texttt{dotprod}, and without it the port is rejected.
-We wrote that line the way a programmer would, requiring the two lengths to be equal.
-The inferred precondition is weaker.
+Both LiquidHaskell ports need one line of annotation, the type of \texttt{dotprod}.
+The first requires equal lengths.
+The second states the weaker bound that \tool infers.
 
 \subsection{A postcondition}
 \label{sec:ov-filter}
@@ -83,9 +83,15 @@ val flatten_pairs : ∀n, a. List ((a, a), n) → List (a, 2 n)
 \noindent
 The coefficient $2$ occurs nowhere in the source.
 Abduction derives it from the two equations that the branches impose on the unknown result index.
-An approach that instantiates a fixed set of qualifier templates with program variables finds this type only if a template with the right shape is supplied.
-In the same way \tool infers $\tc{Binary}(n+k+i)$ for the result of a ripple-carry adder over binary numerals indexed by their value, from a definition with no arithmetic in it.
-\pending{Port \texttt{flatten\_pairs}, \texttt{binary\_plus} and \texttt{avl\_tree} to LiquidHaskell and report which qualifiers or signatures each needs. The claim about templates is from the design of Liquid types, not yet from a run.}
+We asked LiquidHaskell to prove the length equation at a call to the recursive function.
+With the list constructors above and a length measure, the proof failed until we gave the function a signature stating the equation.
+With Haskell's built-in lists the same proof succeeded without a signature or a user qualifier.
+Dropping the second element made it fail.
+
+For a ripple-carry adder over binary numerals, \tool infers $\tc{Binary}(n+k+i)$ from a definition with no arithmetic in it.
+Given measures for the carry and the numerals, our LiquidHaskell port needed a signature stating the sum.
+For the AVL tree in the introduction we supplied the node invariant and a height measure.
+Deleting any one of the signatures for height, node creation, the two rotations, insertion, merge or deletion made the check fail.
 
 \subsection{A type equation}
 

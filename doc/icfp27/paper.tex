@@ -94,7 +94,8 @@ The checker rejects all of them, and on its first run it exposed three further k
 
 We evaluate the system, \tool, on \NAllPrograms{} programs.
 It accepts \NAllAccepted{} of them, \NAllUnannotated{} without any type annotation, and the type is the expected one for \NAllExpected{}.
-On the eleven DSolve benchmarks it needs no annotation, where our LiquidHaskell ports need \NMainLiquidLines{} lines in total, most of them the preconditions of entry points.
+It needs no annotation on the eleven DSolve benchmarks.
+Taking the smaller count from two LiquidHaskell ports of each program gives \NMainLiquidLines{} lines, all preconditions of entry points.
 We also export each typing problem as constrained Horn clauses, with the type shapes and the entry preconditions of our answer given.
 Off-the-shelf solvers then find the remaining numeric predicates for \NAllAny{} of the \NAllChc{} problems that are ordinary Horn clauses.
 The comparison locates what is new: the shapes, the preconditions of entry points and the existential types, not the linear arithmetic.

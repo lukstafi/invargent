@@ -1,0 +1,13 @@
+module Overview.FlattenPairs (check) where
+
+flattenPairs :: [(a,a)] -> [a]
+flattenPairs [] = []
+flattenPairs ((x,y):xs) = x : y : flattenPairs xs
+
+-- Keep the goal out of the specifications LiquidHaskell mines for qualifiers.
+check :: [(a,a)] -> [a]
+check xs
+  | length ys == 2 * length xs = ys
+  | otherwise = error "wrong length"
+  where
+    ys = flattenPairs xs

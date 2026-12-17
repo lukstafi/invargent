@@ -74,7 +74,9 @@ We test it against the two kinds of tool that come closest~(\S\ref{sec:eval}).
 Against Liquid types we count annotation.
 On the eleven benchmarks that the Liquid Types paper shares with DML~\cite{rondon2008liquid}, \tool needs no annotation.
 DSolve needed one qualifier for each of three programs.
-Our ports of the same programs to LiquidHaskell need \NMainLiquidLines{} lines of refinement in total, and a script shows that each line is needed.
+We ported each program to LiquidHaskell twice.
+The smaller counts total \NMainLiquidLines{} lines of refinement.
+Deleting any counted line makes its port fail to check.
 
 Against Horn-clause solvers we had to decide what problem to pose, because no such solver accepts a program without types.
 We export the typing constraint of each program with the type shapes of our own answer filled in and the preconditions of the entry points given~(\S\ref{sec:horn}).
