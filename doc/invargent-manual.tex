@@ -1323,8 +1323,8 @@ This happens because the second argument \tmverbatim{fd2} is not expanded when
 \tmverbatim{fd1} is equal to \tmverbatim{FDI}. Type inference cannot carry out
 the different reasoning steps leading to the more general type.
 
-Inference fails to converge on the binary search in
-\tmverbatim{liquid\_bsearch2\_harder4.gadt}.
+What can the type of a binary search tell us about its result?
+Consider \tmverbatim{liquid\_bsearch2\_harder4.gadt}.
 \begin{code}
 datatype Array : type * int
 external let array_make :
@@ -1356,13 +1356,20 @@ let bsearch key vec =
     else -1 in
   look key vec 0 (array_length vec + (-1))
 \end{code}
-For an array of length $n$, the intended result is an index from $0$ to
-$n-1$, or $-1$ when the key is absent. The example
-\tmverbatim{liquid\_bsearch2\_harder4\_annotated\_inplace.gadt} writes the
-bounds on \tmverbatim{look} and uses \tmverbatim{efunction} to package
-the result of \tmverbatim{bsearch}. Its inferred result type is
-\tmverbatim{$\exists$k[0 $\leqslant$ k + 1 $\wedge$ k + 1 $\leqslant$
-n].Integer k}.
+With the default settings, InvarGenT infers and checks the following type.
+\begin{code}
+val bsearch :
+  ∀n, a[0 ≤ n]. a → Array (a, n) → ∃k[0 ≤ k + 1 ∧ k + 1 ≤ n].Integer k
+\end{code}
+For an array of length $n$, the bounds give $-1 \leqslant k \leqslant n-1$.
+The result is either a valid index or $-1$. For an empty array, only $-1$
+is possible. The type says nothing about whether the key occurs at the
+returned index.
+
+The example \tmverbatim{liquid\_bsearch2\_harder4\_annotated\_inplace.gadt}
+writes the bounds on \tmverbatim{look} and uses \tmverbatim{efunction} to
+package the result of \tmverbatim{bsearch}. InvarGenT infers the same
+result type.
 
 \begingroup\raggedright
 Examples \tmverbatim{liquid\_simplex\_step\_3.gadt},
