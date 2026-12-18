@@ -64,6 +64,16 @@ let assert_rigid_underscore_error parser_fn label source =
   | exception Report_toplevel (msg, None) ->
     assert_failure (label ^ ": expected located error, got unlocated: " ^ msg)
 
+let round_trip_assertion source =
+  let parse text =
+    reset_state ();
+    Parser.program Lexer.token (Lexing.from_string text) in
+  Fun.protect ~finally:reset_state (fun () ->
+      let printed = pr_to_str pr_program (parse source) in
+      match parse printed with
+      | [LetVal (_, _, body, _, _)] -> body
+      | _ -> assert_failure ("expected one binding in " ^ printed))
+
 let tests = "Terms" >::: [
   "quantified bindings respect the prefix after composition" >::
     (fun () ->
@@ -293,6 +303,18 @@ external filter : ∀n, a. List (a, n) → ∃k[k ≤ n].List (a, k) =
    \"filter\""
         (Format.flush_str_formatter ());
     );
+
+  "#777: assert num round-trips" >:: (fun () ->
+    match round_trip_assertion "let a = assert num 1 <= (let n = 2 in n); 3" with
+    | AssertLeq (Num (1, _), Letin (_, PVar ("n", _), Num (2, _), Var ("n", _), _),
+                 Num (3, _), _) -> ()
+    | e -> assert_failure (pr_to_str pr_uexpr e));
+
+  "#777: assert type round-trips" >:: (fun () ->
+    match round_trip_assertion "let a = assert type x = (let y = z in y); w" with
+    | AssertEqty (Var ("x", _), Letin (_, PVar ("y", _), Var ("z", _), Var ("y", _), _),
+                  Var ("w", _), _) -> ()
+    | e -> assert_failure (pr_to_str pr_uexpr e));
 
   "existential signatures round-trip through source annotations" >::
     (fun () ->

@@ -1603,12 +1603,12 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str) ?exp
        | None -> fprintf ppf "@[<2>(runtime_failure@ %a)@]" aux s
        | Some fname -> fprintf ppf "@[<2>(%s@ %a)@]" fname aux s)
     | AssertLeq (e1, e2, range, _) ->
-      fprintf ppf "@[<0>assert@[<2>@ %a@ ≤@ %a@];@ %a@]"
-        aux e1 aux e2
+      fprintf ppf "@[<0>assert num@[<2>@ %a@ ≤@ %a@];@ %a@]"
+        aux e1 before_separator e2
         aux range
     | AssertEqty (e1, e2, range, _) ->
-      fprintf ppf "@[<0>assert@ = type@[<2>@ %a@ %a@];@ %a@]"
-        aux e1 aux e2
+      fprintf ppf "@[<0>assert type@[<2>@ %a@ =@ %a@];@ %a@]"
+        aux e1 before_separator e2
         aux range
 
   and pr_guard_leq ppf (e1, e2) =
