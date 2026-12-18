@@ -394,6 +394,27 @@ The bound address therefore has the published type.
 Thus installation preserves realization for later items and for each test.
 \end{proof}
 
+\begin{proof}[Proof of Corollary~\ref{cor:safety}]
+The thesis embeds schemes and existential packages in \hmg by annotations and single-constructor datatype declarations~\cite{thesis,simonet2007constraint}.
+Here a use selects a ground instance of the scheme, and constructing and opening a package use the constructor and pattern cases above.
+We cannot appeal to progress in \hmg, which assumes exhaustive matches.
+Nor can we erase an outer arm that returns a function merely because the assertion inside the function is unreachable.
+
+Take any finite prefix of item installation and test evaluation.
+The environment after each definition realizes the context in which its tests have type $\tc{Bool}$.
+Such a test may return false.
+The induction in the proof of Theorem~\ref{thm:inv-sound} gives each evaluation entered a ground typing in a realizing environment.
+It covers guards and follows callbacks at smaller remaining depth.
+Its assertion cases exclude $\kw{assert\ false}$ and establish each inequality when both operands return.
+
+At a use of a declared primitive, \rulename{Var} requires the constraint of the chosen instance.
+The application case gives an admitted arrow $s\to t$ in $W$ and an argument at $s$, hence within the primitive's domain.
+If a partial application returns a primitive at $t$, the same case applies at its next call.
+
+Match failure, explicit failure and failed initialization pass no value to a continuation.
+The argument requires neither a successful match nor termination.
+\end{proof}
+
 \paragraph{Machine-checked steps}
 The following names are in the companion Lean library \texttt{InvarGenT}.
 \texttt{Formula.split\_iff}, \texttt{Prepare.reflect} and \texttt{accepted\_holds} check the logical steps.
@@ -413,8 +434,7 @@ In that development \texttt{Examples.nested\_control} treats an enclosing guard 
 In \texttt{Runtime}, \texttt{heap\_unfolds}, \texttt{accurate\_round}, \texttt{Matches.typed}, \texttt{Clause.enter}, \texttt{recursive\_allocation}, \texttt{Eval.preserves} and \texttt{Install.models} cover the immutable heap with structural recursive allocation.
 \texttt{Progress.build\_iff} characterizes that allocation grammar, and \texttt{Progress.Alias.accepted} and \texttt{Progress.Alias.force} exhibit the allocation boundary.
 The proof above adds the store contract, callbacks and reservations for local bindings inside recursive values.
-
-\pending{State the safety corollary of \S\ref{sec:types}.}
+For the immutable core, \texttt{Runtime.checked\_safety} proves the three conclusions of Corollary~\ref{cor:safety} for accepted programs.
 
 \ifdraft
 \section{Draft Notes: Experiments and Proofs Still Owed}
@@ -436,7 +456,6 @@ Each item names the claim it supports.
 \item \textbf{GHC and OCaml signatures for the non-numeric GADT tier} (C2).
 \item \textbf{A held-out tier of external programs} (threats).
 \item \textbf{Model round trip through the checker} (export validity).
-\item \textbf{Proofs}: the safety corollary and the treatment of non-exhaustive matches.
 \item \textbf{Bibliography}: the entries were written from memory and must be checked.
 \item \textbf{Anonymity}: the tool's name and repository identify the author; decide whether to rename the tool in the submitted text.
 \end{enumerate}
