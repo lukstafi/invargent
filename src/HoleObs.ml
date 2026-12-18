@@ -105,8 +105,9 @@ end) = struct
        whose [Oe_arg_scope] frame carries [seq_scope = true] because
        [builtin_progseq] carries no precondition). An unshadowed built-in
        [Integer] or [Bool] parameter can receive an [Ov_unknown] or [Ov_hole]
-       argument. Collection also accepts the target hole itself when it has a
-       single target. Uninvoked closures contribute nothing.
+       argument. So can a global with no precondition whose first parameter
+       is universally quantified. Collection also accepts the target hole
+       itself when it has a single target. Uninvoked closures contribute nothing.
      - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
        as a function, passing callbacks or closures to opaque callees or
        constructors, applying an unconstrained local [let rec] or one whose
@@ -341,7 +342,7 @@ end) = struct
     mutable rs_children : (reached_summary * result_pos) list;
   }
 
-  let run_obs_graph ?on_hole_obs recorded root =
+  let run_obs_graph ?on_hole_obs ?(globals : (string * typ_scheme) list = []) recorded root =
     let visits = ref 0 in
     let coverage_lookups = ref 0 in
     let coverage_pass_checks = ref 0 in
@@ -676,6 +677,18 @@ end) = struct
          | Some (cns_id, params_opt) -> intern_cns_ref cns_id params_opt
          | None -> Ov_unknown)
       | Some v -> v in
+    let global_without_precondition env e =
+      match e.oe_kind with
+      | Oe_seq (_, Some {oe_kind = Oe_var (x, None); _})
+          when not (List.mem_assoc x env) -> Some x
+      | _ -> None in
+    let polymorphic_argument env e =
+      match global_without_precondition env e with
+      | Some x ->
+        (match List.assoc_opt x globals with
+         | Some (vs, [], Fun (TVar v, _)) -> List.mem v vs
+         | _ -> false)
+      | None -> false in
     let collect_for_hole ~path ~single_target env oe =
       let emitted = Hashtbl.create 32 in
       let atoms = ref [] in
@@ -850,7 +863,14 @@ end) = struct
           let env2 = if b1 then taint_caller_dep env else env in
           let v2, b2 = eval ~tail:false env2 e2 in
           let v1 = if b2 then taint_val_for_branch v1 else v1 in
-          let res, b3 = apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in
+          let res, b3 =
+            if v1 = Ov_unknown && polymorphic_argument env e1 then begin
+              (* The callee cannot invoke a value of arbitrary type. The
+                 emitted type equations link the argument to the result
+                 when the scheme shares their type variable. *)
+              check_opaque_arg ~allow_unknown:true v2;
+              Ov_unknown, false
+            end else apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in
           res, b1 || b2 || b3
       and apply ~immediate_choice ~tail v1 v2 =
         match v1 with
@@ -1301,9 +1321,8 @@ end) = struct
         end;
         let v1 = if b2 then taint_val_for_branch v1 else v1 in
         let res, b3 =
-          match e1.oe_kind, v2 with
-          | Oe_seq (_, Some {oe_kind = Oe_var (x, None); _}), Ov_result (_, Escaped)
-              when not (List.mem_assoc x env) ->
+          match v2 with
+          | Ov_result (_, Escaped) when global_without_precondition env e1 <> None ->
             (* A global without a precondition can pass the value on. *)
             intern_bag [Ov_unknown; v2], false
           | _ ->
