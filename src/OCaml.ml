@@ -20,11 +20,11 @@ let altsyn = ref false
    sequence so an escape cannot collide with another binder. *)
 let concrete_names = ref Strings.empty
 
-let rec available_name reserved name =
-  if Strings.mem name reserved then available_name reserved (name ^ "'") else name
+let rec available_name taken name =
+  if taken name then available_name taken (name ^ "'") else name
 
 let local_type_name name =
-  let available = available_name !concrete_names in
+  let available = available_name (fun n -> Strings.mem n !concrete_names) in
   let rec escape name =
     let n = String.length name in
     if n > 0 && name.[n-1] = '\'' then
@@ -189,6 +189,7 @@ type ocaml_ctx = {
   datatype_constrs : (cns_name, constr_info list) Hashtbl.t;
   prim_typs : CNames.t;
   user_constructors : Strings.t;
+  type_expansions : string list;
   next_var : int ref;
 }
 
@@ -636,18 +637,16 @@ let collect_type_group constrs defined first_item rest =
   step [] defined CNames.empty (first_item :: rest)
 
 let build_ocaml_ctx constrs prog =
-  let prim_typs =
-    List.fold_left (fun acc -> function
-        | IPrimTyp (_, c_n, _, _, _) -> CNames.add c_n acc
+  let prim_typs, type_expansions, user_constructors =
+    List.fold_left (fun ((types, expansions, names) as acc) -> function
+        | IPrimTyp (_, c_n, _, text, _) -> CNames.add c_n types, text :: expansions, names
+        | IValConstr (_, CNam name, _, _, _, _, _, _, _) ->
+          types, expansions, Strings.add name names
         | _ -> acc)
-      CNames.empty prog in
-  let user_constructors =
-    List.fold_left (fun acc -> function
-        | IValConstr (_, CNam name, _, _, _, _, _, _, _) -> Strings.add name acc
-        | _ -> acc)
-      Strings.empty prog in
+      (CNames.empty, [], Strings.empty) prog in
   let ctx = {
     user_constructors;
+    type_expansions;
     constrs = Hashtbl.create 64;
     datatype_constrs = Hashtbl.create 32;
     prim_typs;
@@ -667,11 +666,20 @@ let build_ocaml_ctx constrs prog =
     constrs;
   ctx
 
-(* The stems Ex<n> and <Name>_phantom are distinct and never end in a
-   prime. Appending primes can therefore only hit user declarations. *)
+(* Ex<n> and <Name>_phantom never end in a prime, so their sequences of
+   fresh names are disjoint. Keep the original spelling unless a declared
+   constructor takes it. A replacement could shadow an external constructor,
+   so skip even substrings of external type expansions. We do not parse
+   embedded OCaml or inspect value definitions. *)
+let synthesized_name ctx stem =
+  let taken name =
+    Strings.mem name ctx.user_constructors ||
+    (name <> stem && List.exists (fun text -> contains text name) ctx.type_expansions) in
+  available_name taken stem
+
 let constructor_name ctx = function
   | CNam name -> name
-  | Extype _ as k -> available_name ctx.user_constructors (cns_str k)
+  | Extype _ as k -> synthesized_name ctx (cns_str k)
 
 let bools = [true, "true"; false, "false"]
 
@@ -1175,7 +1183,7 @@ let pr_typ_item ctx ~kw constrs ppf = function
     then
       fprintf ppf "@[<2>%s %a%a =@ %s@]@\n"
         kw pr_ty_wildcards sorts pr_tycns c_n
-        (available_name ctx.user_constructors (cns_str c_n ^ "_phantom"))
+        (synthesized_name ctx (cns_str c_n ^ "_phantom"))
     else
       fprintf ppf "@[<2>%s %a%a =@\n%a@]@\n"
         kw pr_ty_wildcards sorts pr_tycns c_n
