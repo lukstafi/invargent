@@ -154,7 +154,7 @@ Leading & Supplied public $E$ (no $D,C$); any reads & N/A (validity only) &
   \code{DAG.witness\_certificate}, \code{Clauses.Layout.validity\_iff}, \code{Binary.validity}, \code{closed\_criterion} (Lean) \\
 Leading & One general $D$; 1 forbidden read $(k,r)$; branching $\Sigma$ & Both $\preceq$; all 3 rules; any $K\subseteq T$ (incl.\ $K=\varnothing$, $K=\{k\}$, $K=T$) &
   $\Sone$-complete: Stage~A on fixed enriched $\Sigma_{\mathrm{ext}}$, Stage~B on every branching $\Sigma$ &
-  \code{Tracks.two\_calls}, \code{finite\_reduction}, \code{Tracks.Binary.probe} (Lean); escape-free converse + decoder (\cref{thm:des-stageA,lem:des-decoder}, paper); fallback: Rounds~34, 39, 40 + \code{Ports.Round40} \\
+  \code{Tracks.stageA}, \code{Tracks.stageB}, \code{Tracks.boundary} (Lean). Effectiveness and complexity on paper (\cref{sec:des-mech}). \\
 \bottomrule
 \end{tabular}
 \caption{Five-axis specification and provenance of the designated-parameter results.}\label{tab:des-ledger}
@@ -1075,6 +1075,12 @@ pairwise distinct (\code{Tracks.ownership}, \code{Tracks.distinct\_probes}):
 the two ports of a comparison edge share $\mathrm{mark}_{\mu(i)}$ so their
 marker calls agree, while their left endpoints carry distinct edge-endpoint
 shades.
+The Lean construction numbers the enabled keys once and gives each key
+two slots (\code{Tracks.shared}, \code{Tracks.probe\_pair}).
+For a fixed indexed system, \code{Source.lean} supplies the rule list
+and the two query patterns. In this application the same assignment
+fills six variables on both sides of the directed query.
+
 By Ganzinger, Jacquemard, and Veanes~\cite{GanzingerJV98,GanzingerJV00}
 (as used in round~17 \S 1; see also the mechanized finite-system Turing and
 counter-machine sources \code{TapeMachine.directed} and
@@ -1207,6 +1213,13 @@ in $L_i, S_j, V_j$. Hence $(\phi(X_0), \phi(w), \phi(P_j(a,\cdot)), \phi(Q_j(a,\
 solves \code{TwoCalls} over $\Sigma_{\mathrm{raw}}$.
 \end{proof}
 
+In \code{Forbidden.extract}, Lean follows the same payload addresses
+but freezes the leaves after comparing the generic observations.
+At the active row $\theta$ with tag $a$, it keeps each port leaf and
+freezes every other leaf $y$ at $\theta(y)$. Idempotence excludes $E,k$
+and size excludes $G$. Every remaining non-port leaf is a retained input,
+so $V(y)[\theta]=\theta(y)$. The second column is $V(\vec n)[\theta]$.
+
 \begin{theorem}[Stage A: $\Sone$-completeness on $\Sigma_{\mathrm{ext}}$]
 \label{thm:des-stageA}
 Over the fixed finite branching signature $\Sigma_{\mathrm{ext}}$, leading
@@ -1232,14 +1245,18 @@ hypotheses~(1)--(3) of \cref{lem:des-converse}, so any answer to
 ground reachability witness by \code{Tracks.two\_calls}.
 
 Conversely, from a \code{TwoCalls} solution $(X_0, w, P, Q)$ over
-$\Sigma_{\mathrm{raw}}$ (using \code{Tracks.finite\_reduction}), form the
+$\Sigma_{\mathrm{raw}}$, form the
 solved fresh-free answer
 \[
   A \;=\; \bigl(G \doteq J(X_0, \vec n)\bigr)
     \;\land\; \bigl(E \doteq M_r(P(\vec n))\bigr)
     \;\land\; \bigl(k \doteq M_r(Q(\vec n))\bigr).
 \]
-Its left-hand sides $G, E, k$ are distinct and absent from all right-hand
+\code{Tracks.finite\_reduction} justifies restricting the source solution
+to a finite catalogue. \code{Tracks.stageA} instead encodes a solution of
+\code{Tracks.two\_calls} directly. The encoder sends every disabled marker
+to junk and preserves every literal in the requests.
+The answer's left-hand sides $G, E, k$ are distinct and absent from all right-hand
 sides, so $A$ is \code{Solved}. Ordinary consistency holds at
 $X = X_0, \vec n = L(X_0), r = a$, and $G = J(X, L(X)) = J(X_0, \vec n)$
 forces $X = X_0$ and $\vec n = L(X_0)$, yielding ordinary relevance from
@@ -1247,7 +1264,9 @@ $P(L(X_0)) = S(X_0)$ and $Q(L(X_0)) = V(X_0)$. Leading validity holds with
 witnesses $\vec n := w$ (ground) and $k := E$ (omitting $r$): $G$ plays the
 ground tree $J(X_0, w)$ first, $E$ plays $M_r(P(w))$ after $r$, and $k$'s
 equation becomes $E \doteq M_r(Q(w)) = M_r(P(w))$. It remains to check escape
-for arbitrary $K \subseteq T = \{k, n_1,\ldots,n_p\}$:
+for arbitrary $K \subseteq T = \{k, n_1,\ldots,n_p\}$.
+\code{Forbidden.guarded\_iff} places $k,\vec n$ first within the
+reflexive universal block so the two prefixes share a position order.
 \begin{itemize}
 \item \emph{Under $Q_{\mathrm{refl}} = \exists G\,\forall r, k, X, \vec n\,\exists E$}:
   all universals lie in a single block, so $\neg(y <_Q u)$ holds for every
@@ -1349,8 +1368,10 @@ and, on $f((q_1, p_1), (q_2, p_2))$:
 \item $(\mathsf{Flag}, (q_2, p_2)) \mapsto (\mathsf{Box}, \mathrm{read}(q_2, p_2))$;
 \item $(\mathsf{Box}\text{ with } t, \mathsf{Tag}(1)) \mapsto (\mathsf{List}(1), (t))$ (if $r_{\max} \ge 1$);
 \item $(\mathsf{Box}\text{ with } t, \mathsf{List}(\ell)\text{ with }\tup s) \mapsto (\mathsf{List}(\ell+1), (t, \tup s))$ for $\ell < r_{\max}$;
-\item all remaining pairs (including tag overflow $i = J_{\max}$, arity mismatches, and packing-shaped trees) $\mapsto (\mathsf{Def}, \bot)$.
+\item all remaining pairs (including tag overflow $i = J_{\max}$ and arity mismatches) $\mapsto (\mathsf{Def}, \bot)$.
 \end{enumerate}
+Lean assembles the constructor and its arguments when it enters the
+pending state. Only rule~(2) can turn that payload into an object.
 The guards on $(q_1, q_2)$ in rules~(1)--(10) are pairwise disjoint (for
 $q_1 = \mathsf{Tag}(i)$, rules~(3)--(7) test distinct second states
 $\mathsf{Atom}, \mathsf{Tag}(2), \mathsf{Tag}(0), \mathsf{Tag}(1), \mathsf{List}(\ell)$,
@@ -1479,7 +1500,7 @@ Two-stage compression \& DAG certificates (\cref{lem:des-norm,lem:des-frontier,t
   \code{WitnessDAG.lean}: \code{DAG.movesBound}, \code{termsBound}.
   \code{Permission.lean}: \code{DAG.witness\_certificate}.
   \code{TopDAG.lean}: \code{DAG.share\_game}, \code{top\_certificate}. \\
-True-premise hardness \& tracks (\cref{thm:des-top-np,thm:des-stageA,lem:des-decoder}) &
+True-premise hardness \& tracks (\cref{thm:des-top-np}) &
   \code{Reduction.lean}: \code{Clauses.reduction}, \code{strict\_reduction}.
   \code{OneMissing.lean}: \code{Binary.validity}, \code{reduction}.
   \code{Guard.lean}: \code{Ports.vary\_tag}, \code{compound}, \code{defined}.
@@ -1488,6 +1509,14 @@ True-premise hardness \& tracks (\cref{thm:des-top-np,thm:des-stageA,lem:des-dec
   \code{FiniteTracks.lean}: \code{Tracks.finite\_reduction}.
   \code{ProbeRoots.lean}: \code{Tracks.Binary.probe}.
   \code{TrackControls.lean}: \code{Tracks.Example.directed\_control}. \\
+One forbidden read (\cref{lem:des-converse,thm:des-stageA,lem:des-decoder}) &
+  \code{Extract.lean}: \code{Forbidden.extract}.
+  \code{Guarded.lean}: \code{Forbidden.guarded\_iff}.
+  \code{Enriched.lean}: \code{Tracks.stageA}.
+  \code{Decode.lean}: \code{Tracks.Binary.substitute}, \code{decode\_term}.
+  \code{BinaryTracks.lean}: \code{Tracks.Binary.forces}, \code{binary\_iff}.
+  \code{Source.lean}: \code{JCA.Repeated.Indexed.Source.two\_calls}.
+  \code{Boundary.lean}: \code{Tracks.stageB}, \code{boundary}, \code{halting}. \\
 \bottomrule
 \end{tabular}
 \caption{Exact Lean~4 declarations supporting the designated-parameter results.}\label{tab:des-mech}
@@ -1499,9 +1528,10 @@ The following components are proved on paper above (not mechanized in
 branching-signature padding transfer in \cref{thm:des-closed-np,thm:des-top-np}
 (relying on linear DAG unification~\cite{PatersonWegman78}), the symbolic word-equation procedure
 and complexity bounds of \cref{thm:des-monadic} (relying on
-\cite{Plandowski04,Jez17,Papadimitriou81}), the escape-free guarded-packing
-converse and per-comparison forward checks of \cref{lem:des-converse,thm:des-stageA},
-the binary $\{f/2, a\}$ decoder and signature transfer of
-\cref{lem:des-decoder}, and the external source $\Sone$-hardness of
-fixed-system ground reachability~\cite{GanzingerJV98} (and rounds~34, 39, 40
-as fallback proofs for strict and reflexive solved cases over $\{f/2, a\}$).
+\cite{Plandowski04,Jez17,Papadimitriou81}), and the complexity classification
+in \cref{sec:des-undec}. For the last result Lean proves the reduction
+equivalence from \code{Indexed.Source} for both displayed prefixes,
+including the escape-free extraction, decoder and branching transfer.
+\code{Tracks.halting} instantiates it with a finite-state Turing machine.
+The enumeration argument, effectiveness of preprocessing and the external
+source hardness result~\cite{GanzingerJV98} remain on paper.

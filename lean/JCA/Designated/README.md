@@ -168,13 +168,25 @@ private read and maximization over incompatible premises.
   establish the weak-only case. A four-position unary example has a
   weak answer with every port designated, no weak answer with only the
   key designated, and no strong answer even with the enlarged set.
-* [Tracks](Tracks.md) gives a different route to that weak-only
-  question. `Tracks.two_calls` proves that directed ground reachability
-  with a shared substitution reduces to paired observations over the
-  same ports. Each body may use every port, even on the second side.
-  The guide includes a proposed guarded-implication transfer for a
-  larger fixed signature and a candidate coding with one binary
-  constructor and a constant. Lean verifies the two-call reduction,
-  the finite marker bound and the binary probe lemma. The guarded
-  packing transfer, the decoder and the external source hardness
-  remain separate.
+* [Tracks](Tracks.md) gives a uniform reduction for all three rules.
+  Forbid just the key's read of the tag. A single guarded implication
+  can then express halting even when no variable is designated.
+  Restoring the read admits the reverse query in the one-way rule example.
+
+## Declaration map
+
+All names below are in `JCA.Designated` unless qualified.
+
+| Paper step | File and declarations |
+| --- | --- |
+| Expose the two observations | [Packing](Packing.lean) — `Forbidden.exposed`, `Forbidden.payload` |
+| Escape-free converse | [Extract](Extract.lean) — `Forbidden.key_copies`, `Forbidden.extract` |
+| Both comparisons | [Guarded](Guarded.lean) — `Forbidden.guarded_iff`, `Forbidden.open_read` |
+| Shared marker, distinct ports | [Asks](Asks.lean) — `Tracks.shared`, `Tracks.two_ask` |
+| Finite ranked requests | [TrackQuestions](TrackQuestions.lean) — `Tracks.observed_iff`, `Tracks.probe_pair`, `Tracks.unique_pair` |
+| Enriched signature | [Enriched](Enriched.lean) — `Tracks.stageA` |
+| Bottom-up decoding | [DecoderState](DecoderState.lean) — `Tracks.Binary.map_step`; [Decode](Decode.lean) — `Tracks.Binary.decode_term`, `Tracks.Binary.substitute` |
+| Binary probes | [BinaryTracks](BinaryTracks.lean) — `Tracks.Binary.columns`, `Tracks.Binary.forces`, `Tracks.Binary.binary_iff` |
+| Fixed source | [Source](Source.lean) — `JCA.Repeated.Rules.steps_path`, `JCA.Repeated.Indexed.Source.two_calls` |
+| Branching signatures | [Boundary](Boundary.lean) — `Tracks.stageB`, `Tracks.Boundary`, `Tracks.boundary`, `Tracks.universal`, `Tracks.halting` |
+| Direction and restored read | [BoundaryControls](BoundaryControls.lean) — `Tracks.Example.restored`, `Tracks.Example.full` |
