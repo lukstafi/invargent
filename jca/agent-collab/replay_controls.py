@@ -5,6 +5,10 @@ an InvarGenT executable, logs Python writes to `.ml` files through a `sitecustom
 audit hook, counts `ocaml` runs through a PATH shim, and can compare the current
 worktree against a git base revision extracted with `git archive` in one command.
 
+The driver's supervisor sends its diagnostics to the caller's stderr. JSON
+includes driver stdout and stderr only with `--show-output`. The driver
+controls the streams of its own subprocesses.
+
 OCaml attribution follows direct Python subprocess argv launches in the same thread.
 A script probe (`ocaml [-noinit] FILE.ml`) or a stdin probe inside
 `replay_support.probe_source(FILE.ml)` matches the latest compile attempt on that thread
@@ -377,30 +381,39 @@ def _popen_supervised(
         "--_supervise",
         str(life_r),
         status_path,
-        "--",
-        *[str(arg) for arg in cmd],
     ]
+    diagnostics_fd = None
     try:
+        pass_fds = (life_r,)
+        if stderr == subprocess.PIPE and sys.__stderr__ is not None:
+            # Keep communicate() draining both driver pipes. The supervisor
+            # needs a separate route back to the caller for its own errors.
+            diagnostics_fd = fcntl.fcntl(2, fcntl.F_DUPFD_CLOEXEC, 3)
+            supervisor_cmd.append(str(diagnostics_fd))
+            pass_fds += (diagnostics_fd,)
         proc = subprocess.Popen(
-            supervisor_cmd,
+            [*supervisor_cmd, "--", *map(str, cmd)],
             cwd=cwd,
             env=env,
             text=text,
             stdout=stdout,
             stderr=stderr,
             start_new_session=True,
-            pass_fds=(life_r,),
+            pass_fds=pass_fds,
         )
     except BaseException:
         os.close(life_r)
         os.close(life_w)
         _unlink_quiet(status_path)
         raise
+    finally:
+        if diagnostics_fd is not None:
+            os.close(diagnostics_fd)
     os.close(life_r)
     return proc, life_w, Path(status_path)
 
 
-def _run_supervisor(life_r, status_path, cmd):
+def _run_supervisor(life_r, status_path, cmd, *, child_stderr=None):
     """Session leader: spawn cmd in this process group and report signed status or launch error.
 
     Uses selectors.DefaultSelector with a bounded wait and child.poll() (zero threads,
@@ -429,7 +442,7 @@ def _run_supervisor(life_r, status_path, cmd):
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
         try:
-            child = subprocess.Popen(cmd, close_fds=True)
+            child = subprocess.Popen(cmd, close_fds=True, stderr=child_stderr)
         except OSError as err:
             _write_status({
                 "kind": "launch_error",
@@ -1579,6 +1592,14 @@ def main(argv=None):
     # Internal entry points for supervision, the compiler wrapper, and the ocaml PATH shim.
     if len(argv) >= 5 and argv[0] == "--_supervise" and argv[3] == "--":
         _run_supervisor(int(argv[1]), argv[2], argv[4:])
+        return
+    if len(argv) >= 6 and argv[0] == "--_supervise" and argv[4] == "--":
+        # Save the driver's pipe before restoring the caller's stderr.
+        diagnostics_fd = int(argv[3])
+        child_stderr = fcntl.fcntl(2, fcntl.F_DUPFD_CLOEXEC, 3)
+        os.dup2(diagnostics_fd, 2)
+        os.close(diagnostics_fd)
+        _run_supervisor(int(argv[1]), argv[2], argv[5:], child_stderr=child_stderr)
         return
     if len(argv) >= 2 and argv[0] == "--_wrapper":
         _run_wrapper(argv[1], argv[2:])
