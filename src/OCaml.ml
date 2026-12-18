@@ -430,6 +430,14 @@ let rec free_ovars_oty eqs acc t =
   | OCons (_, args) -> List.fold_left (free_ovars_oty eqs) acc args
   | OFun (a, b) -> free_ovars_oty eqs (free_ovars_oty eqs acc a) b
 
+(* A substitution only renames the free variables if they stay variables
+   and no two of them become equal. *)
+let only_renames eqs eqs' ty =
+  let vars = free_ovars_oty eqs IntSet.empty ty in
+  IntSet.for_all (fun id ->
+      match deref eqs' (OVar id) with OVar _ -> true | _ -> false) vars
+  && IntSet.cardinal vars = IntSet.cardinal (free_ovars_oty eqs' IntSet.empty ty)
+
 let free_ovars_env eqs scope_tvars env =
   let acc =
     VarMap.fold (fun _ id acc -> IntSet.add id acc) scope_tvars IntSet.empty in
@@ -696,15 +704,11 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         | Some (st, st_anch), Some (at, _) ->
           (match unify_oty ~prim_typs:ctx.prim_typs eqs st at with
            | eqs' ->
-             let refined = apply_eqs eqs' st in
-             (* OCaml only knows the scrutinee's type without a pattern
-                annotation if [st] was already anchored and did not rely on
-                [ann] to establish uninhabitedness. *)
-             let anchored =
-               st_anch &&
-               (not (is_uninhabited ctx ~depth:3 ~visited:CNames.empty eqs refined)
-                || is_uninhabited ctx ~depth:3 ~visited:CNames.empty eqs st) in
-             refined, anchored
+             (* An unprinted annotation can make a field uninhabited even
+                when the scrutinee stays inhabited. Only the type OCaml
+                sees can anchor a nested refutation on that field. *)
+             if st_anch && only_renames eqs eqs' st then st, true
+             else apply_eqs eqs' st, false
            | exception Ocaml_type_clash _ -> st, st_anch)
         | Some (st, st_anch), None -> st, st_anch
         | None, Some (at, _) -> at, false
