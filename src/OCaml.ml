@@ -20,9 +20,11 @@ let altsyn = ref false
    sequence so an escape cannot collide with another binder. *)
 let concrete_names = ref Strings.empty
 
+let rec available_name taken name =
+  if taken name then available_name taken (name ^ "'") else name
+
 let local_type_name name =
-  let rec available name =
-    if Strings.mem name !concrete_names then available (name ^ "'") else name in
+  let available = available_name (fun n -> Strings.mem n !concrete_names) in
   let rec escape name =
     let n = String.length name in
     if n > 0 && name.[n-1] = '\'' then
@@ -186,6 +188,8 @@ type ocaml_ctx = {
   constrs : (cns_name, constr_info) Hashtbl.t;
   datatype_constrs : (cns_name, constr_info list) Hashtbl.t;
   prim_typs : CNames.t;
+  user_constructors : Strings.t;
+  type_expansions : string list;
   next_var : int ref;
 }
 
@@ -633,12 +637,16 @@ let collect_type_group constrs defined first_item rest =
   step [] defined CNames.empty (first_item :: rest)
 
 let build_ocaml_ctx constrs prog =
-  let prim_typs =
-    List.fold_left (fun acc -> function
-        | IPrimTyp (_, c_n, _, _, _) -> CNames.add c_n acc
+  let prim_typs, type_expansions, user_constructors =
+    List.fold_left (fun ((types, expansions, names) as acc) -> function
+        | IPrimTyp (_, c_n, _, text, _) -> CNames.add c_n types, text :: expansions, names
+        | IValConstr (_, CNam name, _, _, _, _, _, _, _) ->
+          types, expansions, Strings.add name names
         | _ -> acc)
-      CNames.empty prog in
+      (CNames.empty, [], Strings.empty) prog in
   let ctx = {
+    user_constructors;
+    type_expansions;
     constrs = Hashtbl.create 64;
     datatype_constrs = Hashtbl.create 32;
     prim_typs;
@@ -657,6 +665,21 @@ let build_ocaml_ctx constrs prog =
       Hashtbl.replace ctx.datatype_constrs c_n cis)
     constrs;
   ctx
+
+(* Ex<n> and <Name>_phantom never end in a prime, so their sequences of
+   fresh names are disjoint. Keep the original spelling unless a declared
+   constructor takes it. A replacement could shadow an external constructor,
+   so skip even substrings of external type expansions. We do not parse
+   embedded OCaml or inspect value definitions. *)
+let synthesized_name ctx stem =
+  let taken name =
+    Strings.mem name ctx.user_constructors ||
+    (name <> stem && List.exists (fun text -> contains text name) ctx.type_expansions) in
+  available_name taken stem
+
+let constructor_name ctx = function
+  | CNam name -> name
+  | Extype _ as k -> synthesized_name ctx (cns_str k)
 
 let bools = [true, "true"; false, "false"]
 
@@ -1060,7 +1083,7 @@ let pr_annot_full lettys ppf = function
   | LetInOpen (None, _) | LetInNode (None, _) -> ()
 
 
-let pr_expr ?(cons_annots = []) ?(pat_annots = []) funtys lettys ppf =
+let pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) funtys lettys ppf =
   let export_if = "if", "then", "else" in
   let export_progseq = "", ";", "" in
   let export_runtime_failure = "failwith" in
@@ -1082,46 +1105,44 @@ let pr_expr ?(cons_annots = []) ?(pat_annots = []) funtys lettys ppf =
   let export_pat_type = lookup_owner pat_annots in
   pr_expr ~branch_result_type ~export_refutation
     ~export_cons_type ~export_pat_type ~export_if
-    ~export_bool:bools ~export_progseq ~export_runtime_failure pr_ann ppf
+    ~export_bool:bools ~export_cons_name:(constructor_name ctx)
+    ~export_progseq ~export_runtime_failure pr_ann ppf
 
 let pr_rhs_docu ppf = function
   | None -> ()
   | Some doc -> fprintf ppf "@ (**%s*)" doc
 
-let pr_constr c_n ppf = function
-  | (docu, name, [], [], [], c_args) ->
-    let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ %a%a@]" (cns_str name)
+let pr_constr ctx c_n ppf (docu, k, vs, phi, args, c_args) =
+  let name = constructor_name ctx k in
+  let res = TCons (c_n, c_args) in
+  match vs, phi, args with
+  | [], [], [] ->
+    fprintf ppf "@[<2>| %s@ :@ %a%a@]" name
       pr_ty res pr_rhs_docu docu
-  | (docu, name, [], [], args, c_args) ->
-    let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ %a@ ->@ %a%a@]" (cns_str name)
+  | [], [], args ->
+    fprintf ppf "@[<2>| %s@ :@ %a@ ->@ %a%a@]" name
       (pr_sep_list " *" pr_ty) args pr_ty res pr_rhs_docu docu
-  | (docu, name, vs, [], [], c_args) ->
-    let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ (*∀%a.*)@ %a%a@]" (cns_str name)
+  | vs, [], [] ->
+    fprintf ppf "@[<2>| %s@ :@ (*∀%a.*)@ %a%a@]" name
       (pr_sep_list "," pr_tyvar) vs
       pr_ty res pr_rhs_docu docu
-  | (docu, name, vs, phi, [], c_args) ->
-    let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ (*∀%a[%a].*)@ %a%a@]" (cns_str name)
+  | vs, phi, [] ->
+    fprintf ppf "@[<2>| %s@ :@ (*∀%a[%a].*)@ %a%a@]" name
       (pr_sep_list "," pr_tyvar) vs
       pr_formula phi pr_ty res pr_rhs_docu docu
-  | (docu, name, vs, [], args, c_args) ->
-    let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ (*∀%a.*)%a@ ->@ %a%a@]" (cns_str name)
+  | vs, [], args ->
+    fprintf ppf "@[<2>| %s@ :@ (*∀%a.*)%a@ ->@ %a%a@]" name
       (pr_sep_list "," pr_tyvar) vs
       (pr_sep_list " *" pr_ty) args pr_ty res pr_rhs_docu docu
-  | (docu, name, vs, phi, args, c_args) ->
-    let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ (*∀%a[%a].*)%a@ ->@ %a%a@]" (cns_str name)
+  | vs, phi, args ->
+    fprintf ppf "@[<2>| %s@ :@ (*∀%a[%a].*)%a@ ->@ %a%a@]" name
       (pr_sep_list "," pr_tyvar) vs
       pr_formula phi
       (pr_sep_list " *" pr_ty) args pr_ty res pr_rhs_docu docu
 
-let pr_test_line funtys lettys ppf (e, cons_annots, pat_annots) =
+let pr_test_line ctx funtys lettys ppf (e, cons_annots, pat_annots) =
   fprintf ppf "assert@ (%a);"
-    (pr_expr ~cons_annots ~pat_annots funtys lettys) e
+    (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) e
 
 (* External type expansions refer to type parameters by fixed OCaml names:
    'a..'z, then 'a1..'z1, 'a2..'z2, matching OCaml's Printtyp. *)
@@ -1148,7 +1169,7 @@ let builtin_type = function
   | CNam "Ref" -> true
   | _ -> false
 
-let pr_typ_item ~kw constrs ppf = function
+let pr_typ_item ctx ~kw constrs ppf = function
   | ITypConstr (docu, c_n, sorts, _) ->
     (match docu with
      | None -> ()
@@ -1160,12 +1181,13 @@ let pr_typ_item ~kw constrs ppf = function
         kw pr_ty_wildcards sorts pr_tycns c_n
     else if cns=[]
     then
-      fprintf ppf "@[<2>%s %a%a =@ %s_phantom@]@\n"
-        kw pr_ty_wildcards sorts pr_tycns c_n (cns_str c_n)
+      fprintf ppf "@[<2>%s %a%a =@ %s@]@\n"
+        kw pr_ty_wildcards sorts pr_tycns c_n
+        (synthesized_name ctx (cns_str c_n ^ "_phantom"))
     else
       fprintf ppf "@[<2>%s %a%a =@\n%a@]@\n"
         kw pr_ty_wildcards sorts pr_tycns c_n
-        (pr_line_list "" (pr_constr c_n)) cns
+        (pr_line_list "" (pr_constr ctx c_n)) cns
   | IPrimTyp (docu, c_n, sorts, expansion, _) ->
     (match docu with
      | None -> ()
@@ -1205,7 +1227,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     let shadowable' = if group_has_prim then defined' else shadowable in
     altsyn := true;
     List.iteri (fun idx item ->
-        pr_typ_item ~kw:(if idx = 0 then "type" else "and") constrs ppf item) group;
+        pr_typ_item ctx ~kw:(if idx = 0 then "type" else "and") constrs ppf item) group;
     altsyn := false;
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined' CNames.empty shadowable' rest
   | IPrimVal (docu, name, tysch, Left ext_def, _)::prog ->
@@ -1226,14 +1248,14 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     (match return_type ty with
-     | TCons (Extype i, _) ->
+     | TCons ((Extype _ as k), _) ->
        let args =
          String.concat " "
            (List.mapi (fun i _ -> "a"^string_of_int i) (arg_types ty)) in
-       fprintf ppf "@[<2>let@ %s@ :@ %a =@ %sEx%d (%s%s%s)@]@\n"
+       fprintf ppf "@[<2>let@ %s@ :@ %a =@ %s%s (%s%s%s)@]@\n"
          name pr_typsig tysch
          (if args="" then "" else "fun "^args^" -> ")
-         i (if args="" then "" else "(") ext_def
+         (constructor_name ctx k) (if args="" then "" else "(") ext_def
          (if args="" then "" else ") "^args)
      | _ ->
        fprintf ppf "@[<2>let@ %s@ :@ %a =@ %s@]@\n"
@@ -1257,7 +1279,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n"
       name pr_typscheme (tysch, false)
-      (pr_expr ~cons_annots ~pat_annots funtys lettys) expr;
+      (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) expr;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
   | ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _)::prog ->
@@ -1284,9 +1306,10 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %a@]@\n"
-      (pr_export_pat ~export_pat_type bools) p (if vdef then "" else "(*")
+      (pr_export_pat ~export_pat_type ~export_cons_name:(constructor_name ctx) bools) p
+      (if vdef then "" else "(*")
       pr_typscheme (tysch, false) (if vdef then "" else "*)")
-      (pr_expr ~cons_annots ~pat_annots funtys lettys) e;
+      (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) e;
     assert (CNames.is_empty defining);
     let bound_env =
       List.map (fun (x, s) -> x, (scheme_to_oscheme ctx s, vdef)) bound_schs in
@@ -1325,8 +1348,8 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n@[<2>let () =@ %a@ ()@]@\n"
       name pr_typscheme (tysch, false)
-      (pr_expr ~cons_annots ~pat_annots funtys lettys) expr
-      (pr_line_list "" (pr_test_line funtys lettys)) tests;
+      (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) expr
+      (pr_line_list "" (pr_test_line ctx funtys lettys)) tests;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
   | (IValConstr (_, name, vs, _, args, c_n, c_args, _, _) as item)::prog ->

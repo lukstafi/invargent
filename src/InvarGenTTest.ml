@@ -9690,6 +9690,50 @@ let v : _val = MkVal ((MkMatch : _match), (Under : match_), (Prime : match'))
 let box : a = Box ((Wrap v : _effect), (42 : _mod))
 let () = assert (keep v box = v)
 |} annot));
+      "#762: phantom constructor skips declared names" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+datatype Token
+datacons Void_phantom : Bool ⟶ Token
+datatype Void
+datatype Taken
+datacons Void_phantom' : Taken
+let Void_phantom flag = Void_phantom True
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let _ : void = Void_phantom''
+let () = assert flag
+|} annot));
+      "#762: existential constructors agree at packaging and opening" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+datatype Token
+datacons Ex1 : Bool ⟶ Token
+external let hide : Bool → ∃n. Integer n = "fun b -> if b then 7 else 0"
+external let positive : ∀n. Integer n → Bool = "fun n -> n > 0"
+let test_hide b = let h = hide b in positive h
+let Ex1 flag = Ex1 True
+let pack : Bool → ∃a.a = efunction b -> (if b then True else 0)
+datatype Taken
+datacons Ex1' : Taken
+datacons Ex2 : Taken
+let open_pack b = let x = pack b in True
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let Ex1'' n = hide flag
+let () = assert (n = 7 && test_hide true && not (test_hide false))
+let () = match pack false with Ex2' _ -> assert (open_pack true)
+|} annot));
+      "#762: replacement name leaves an external constructor visible" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+datatype Token
+datacons Ex1 : Token
+external type Shadow = "Ex1' of bool"
+external let hide : ∃n. Integer n = "7"
+external let ok : Bool = "let _ = Ex1' true in true"
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let Ex1'' n = hide
+let () = assert (ok && n = 7)
+|} annot));
       "#593: external type with two type parameters compiles" >:: (fun () ->
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
