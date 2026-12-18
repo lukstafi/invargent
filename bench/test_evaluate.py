@@ -14,8 +14,8 @@ semicolon-bearing structured diagnostics, and malformed inputs. The suite
 covers the pinned pre-witness diagnostic reader too.
 Temporary outputs go to $RUNNER_TEMP when set.
 
-Also covers row comparison across CSV schemas, export-only runs with a
-supplied compiler, the main table's independently recorded verdicts, the
+Also covers row comparison across CSV schemas, export-only, reached-only and
+single-pass runs with a supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
 definition, toplevel or local, manifest tag validation, exact-division control pairing and
 CheckProgramFlags and CheckCyclicTags negative controls, `separate_precondition` ablation, `-no_cycles` and `cycle_written` ablation
@@ -41,6 +41,7 @@ Golem runs.
 import ast
 import codecs
 import collections
+import concurrent.futures
 import contextlib
 import csv
 import doctest
@@ -1607,6 +1608,122 @@ class ExportOnlyTest(unittest.TestCase):
                 self.assertFalse(os.path.exists(out))
 
 
+class AblationCompilerTest(unittest.TestCase):
+    def test_supplied_compiler_lists_and_runs_strategies(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "supplied compiler")
+            compiler.write_text("""#!/bin/sh
+case "$*" in
+    -list_strategies) echo 'cycle_external external strategy'; exit 0 ;;
+    *'-disable all'*)
+        echo 'Perhaps increase the -external_budget parameter.'
+        echo 'Perhaps increase the -num_search_rows parameter.'
+        exit 1 ;;
+    *'-disable cycle_external'*) name=disabled ;;
+    *'-no_cycles'*) name=acyclic ;;
+    *) name=default ;;
+esac
+echo 'Strategies reached: cycle_external'
+echo "val $name : Int" > broader_guard.gadti
+""", encoding="utf-8")
+            compiler.chmod(0o755)
+            dune = Path(scratch, "dune")
+            dune.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            dune.chmod(0o755)
+            env = dict(os.environ, PATH=scratch + os.pathsep + os.environ["PATH"])
+            for mode, csv_name in (
+                ("--reached-only", "reached.csv"),
+                ("--ablation-single-pass", "ablation_single_pass.csv"),
+            ):
+                with self.subTest(mode=mode):
+                    out = Path(scratch, mode)
+                    proc = run_evaluate([
+                        mode, "--compiler", os.path.relpath(compiler, ROOT),
+                        "--jobs", "2", "--out", str(out), "broader_guard",
+                    ], env)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    header, _, rows = evaluate.read_csv_with_header(out / csv_name)
+                    meta = evaluate.parse_header_meta(header)
+                    self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(compiler))
+                    self.assertEqual(meta["invargent"], "unknown (supplied binary)")
+                    self.assertEqual(meta["ocaml"], "unknown (supplied binary)")
+                    self.assertEqual(meta["strategies"], "cycle_external")
+                    self.assertEqual(rows[0]["signature_sha256"],
+                                     evaluate.signature_sha256("val default : Int"))
+                    if mode == "--reached-only":
+                        self.assertEqual([r["reached"] for r in rows], ["cycle_external"])
+                    else:
+                        self.assertEqual([r["strategy"] for r in rows],
+                                         ["none", "cycle_external", "no_cycles", "all"])
+                        self.assertEqual(rows[1]["signature_sha256"],
+                                         evaluate.signature_sha256("val disabled : Int"))
+                        self.assertEqual(rows[2]["signature_sha256"],
+                                         evaluate.signature_sha256("val acyclic : Int"))
+                        self.assertEqual(rows[3]["outcome"], "rejects")
+                        self.assertEqual(rows[3]["budget_hints"], "-num_search_rows")
+
+    def test_unsupported_no_cycles_is_not_an_inference_rejection(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "old-compiler")
+            compiler.write_text("""#!/bin/sh
+case "$*" in
+    -list_strategies) echo 'external strategy'; exit 0 ;;
+    *-no_cycles*)
+        echo "invargent: unknown option '-no_cycles'." >&2
+        exit 2 ;;
+esac
+echo 'Strategies reached: external'
+echo 'val x : Int' > fixed_orbit.gadti
+""", encoding="utf-8")
+            compiler.chmod(0o755)
+            out = Path(scratch, "out")
+            proc = run_evaluate([
+                "--ablation-single-pass", "--compiler", str(compiler),
+                "--jobs", "2", "--out", str(out), "fixed_orbit",
+            ])
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn("error: fixed_orbit: invargent: unknown option '-no_cycles'.",
+                          proc.stderr)
+            self.assertFalse((out / "ablation_single_pass.csv").exists())
+
+    def test_option_error_cancels_queued_cells(self):
+        failed = concurrent.futures.Future()
+        failed.set_exception(evaluate.ToolError("unsupported flag"))
+        queued = concurrent.futures.Future()
+        pool = mock.Mock()
+        pool.submit.side_effect = [failed, queued]
+        row = ("fixed_orbit", "sprint", "-full_annot", "cyclic", "")
+        jobs = {s: (row, [s]) for s in ("no_cycles", "all")}
+        with self.assertRaisesRegex(evaluate.ToolError, "unsupported flag"):
+            evaluate.run_ablation_jobs(pool, jobs, None, {"fixed_orbit": b""})
+        self.assertTrue(queued.cancelled())
+
+    def test_failed_strategy_listing_reports_compiler_error(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "old-compiler")
+            compiler.write_text("#!/bin/sh\necho 'unsupported option' >&2\nexit 2\n",
+                                encoding="utf-8")
+            compiler.chmod(0o755)
+            out = Path(scratch, "out")
+            proc = run_evaluate([
+                "--reached-only", "--compiler", str(compiler),
+                "--out", str(out), "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn("error: " + os.path.realpath(compiler)
+                          + " -list_strategies: unsupported option", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertFalse((out / "reached.csv").exists())
+
+    def test_retrying_modes_require_checkout_compiler(self):
+        for mode in ("--ablation", "--ablation-full", "--recheck"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=temp_parent()) as out:
+                proc = run_evaluate([mode, "--compiler", sys.executable, "--out", out])
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn("--compiler requires", proc.stderr)
+                self.assertEqual(os.listdir(out), [])
+
+
 class ExpectedTypeTest(unittest.TestCase):
     @staticmethod
     def _target(name):
@@ -1907,7 +2024,8 @@ class EvaluateSmokeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as out, mock.patch.object(
             evaluate, "infer_alone", side_effect=infer
         ), contextlib.redirect_stderr(io.StringIO()):
-            args = types.SimpleNamespace(out=out, jobs=1, infer_timeout=180, ablation_full=False)
+            args = types.SimpleNamespace(
+                out=out, jobs=1, infer_timeout=180, ablation_full=False, compiler=None)
             programs = [r for r in evaluate.load_programs() if r[0] in SMOKE_PROGRAMS]
             evaluate.ablation(programs, args, evaluate.toolchain())
             path = Path(out, "ablation.csv")
@@ -2294,7 +2412,7 @@ class EvaluateSmokeTest(unittest.TestCase):
                 prefix="invargent-single-pass-unit-", dir=temp_parent()
             ) as out:
                 args = types.SimpleNamespace(
-                    out=out, infer_timeout=180, jobs=2,
+                    out=out, infer_timeout=180, jobs=2, compiler=None,
                     ablation_full=full, ablation_single_pass=single_pass,
                 )
                 with mock.patch.object(evaluate, "strategies", return_value=names), \
@@ -2411,7 +2529,6 @@ class EvaluateSmokeTest(unittest.TestCase):
                 ["--ablation-single-pass", "--export-only"],
                 ["--ablation-single-pass", "--entry", "any"],
                 ["--ablation-single-pass", "--check-timeout", "1000"],
-                ["--ablation-single-pass", "--compiler", sys.executable],
             ):
                 with self.subTest(conflict=extra):
                     bad = run_evaluate(["--no-build"] + extra)
@@ -4453,7 +4570,7 @@ class ManifestTagsTest(unittest.TestCase):
             )
         source_bytes, _ = evaluate.read_fixture("fixed_orbit")
         untagged_row = ["planted_written_cycle", "sprint", "-full_annot", "", ""]
-        args = types.SimpleNamespace(infer_timeout=180)
+        args = types.SimpleNamespace(infer_timeout=180, compiler=None)
         base = evaluate.infer_alone(untagged_row, args, [], source_bytes)
         self.assertEqual(base["verdict"], "accepts")
         self.assertIn("cycle_written", base["reached"])
@@ -4509,7 +4626,7 @@ class ManifestTagsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-reached-unit-", dir=temp_parent()
         ) as out:
-            args = types.SimpleNamespace(infer_timeout=180, jobs=2, out=out)
+            args = types.SimpleNamespace(infer_timeout=180, jobs=2, out=out, compiler=None)
             tc = [
                 "date: 2026-12-09T00:00:00",
                 "invargent: deadbeef",
@@ -4591,7 +4708,7 @@ class ManifestTagsTest(unittest.TestCase):
             )
         selected = ["broader_guard", "fixed_orbit", "separate_precondition"]
         by_name_manifest = {row[0]: row for row in evaluate.load_programs()}
-        direct_args = types.SimpleNamespace(infer_timeout=180)
+        direct_args = types.SimpleNamespace(infer_timeout=180, compiler=None)
         direct = {}
         for prog in selected:
             src, _ = evaluate.read_fixture(prog)
@@ -4700,8 +4817,6 @@ class ManifestTagsTest(unittest.TestCase):
                  "--reached-only cannot be combined with ablation or entry comparison"),
                 ("with_entry_any_render", ["--reached-only", "--entry-any-render"],
                  "--reached-only cannot be combined with ablation or entry comparison"),
-                ("with_compiler", ["--reached-only", "--compiler", sys.executable, "broader_guard"],
-                 "--compiler requires --export-only"),
                 ("with_check_timeout", ["--reached-only", "--check-timeout", "1000", "broader_guard"],
                  "--check-timeout cannot be used with ablation, reached-only, or render modes"),
             ]
@@ -5848,12 +5963,12 @@ class CheckerTimeoutTest(unittest.TestCase):
             seen_cmds.append(list(cmd))
             with open(os.path.join(cwd, "broader_guard.gadti"), "w", encoding="utf-8") as f:
                 f.write("val f : Integer 0\n")
-            return 0, "Strategies reached: \n", 0.01
+            return 0, "", "Strategies reached: \n", 0.01
 
-        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+        with mock.patch.object(evaluate, "run_split", side_effect=fake_run):
             evaluate.infer_alone(
                 ["broader_guard", "sprint", "", "", ""],
-                types.SimpleNamespace(infer_timeout=180),
+                types.SimpleNamespace(infer_timeout=180, compiler=None),
                 [],
                 b"let x = 0\n",
             )
@@ -5967,17 +6082,17 @@ class BudgetHintsTest(unittest.TestCase):
 
     def test_infer_alone_and_write_ablation_record_multiple_hints(self):
         row = ["binary_plus_harder", "gadt", "", "", ""]
-        args = types.SimpleNamespace(infer_timeout=180, jobs=1, ablation_full=False)
+        args = types.SimpleNamespace(infer_timeout=180, jobs=1, ablation_full=False, compiler=None)
 
         def fake_run(cmd, timeout, cwd=None, stdin=None):
             if "-disable" not in cmd:
                 with open(os.path.join(cwd, "binary_plus_harder.gadti"), "w", encoding="utf-8") as f:
                     f.write("val plus : Integer 0\n")
-                return 0, "Strategies reached: fixed_for_retry\n", 0.12
+                return 0, "", "Strategies reached: fixed_for_retry\n", 0.12
             disabled = cmd[cmd.index("-disable") + 1]
             if disabled == "fixed_for_retry":
                 return (
-                    2,
+                    2, "",
                     "No answer in num: numerical abduction failed\n"
                     "Perhaps increase the -num_abduction_timeout parameter.\n"
                     "Perhaps increase the -num_abduction_candidates parameter.\n"
@@ -5986,13 +6101,13 @@ class BudgetHintsTest(unittest.TestCase):
                     0.34,
                 )
             return (
-                2,
+                2, "",
                 "No answer in num: numerical abduction failed\n"
                 "Strategies reached: fixed_for_retry\n",
                 0.20,
             )
 
-        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+        with mock.patch.object(evaluate, "run_split", side_effect=fake_run):
             base_res = evaluate.infer_alone(row, args, [], b"let x = 0\n")
             budget_rej = evaluate.infer_alone(row, args, ["fixed_for_retry"], b"let x = 0\n")
             plain_rej = evaluate.infer_alone(row, args, ["all"], b"let x = 0\n")
@@ -6015,13 +6130,14 @@ class BudgetHintsTest(unittest.TestCase):
 
         # Timeout and signal-killed runs record no budget hints.
         with mock.patch.object(
-            evaluate, "run", return_value=(None, "Perhaps increase the -num_search_rows parameter.\n", 180.0)
+            evaluate, "run_split",
+            return_value=(None, "", "Perhaps increase the -num_search_rows parameter.\n", 180.0)
         ):
             timed_out = evaluate.infer_alone(row, args, [], b"let x = 0\n")
         self.assertEqual(timed_out["verdict"], "timeout")
         self.assertEqual(timed_out["budget_hints"], [])
 
-        with mock.patch.object(evaluate, "run", return_value=(-9, "", 1.0)):
+        with mock.patch.object(evaluate, "run_split", return_value=(-9, "", "", 1.0)):
             killed = evaluate.infer_alone(row, args, [], b"let x = 0\n")
         self.assertEqual(killed["verdict"], "killed")
         self.assertEqual(killed["budget_hints"], [])
@@ -6109,7 +6225,7 @@ class BudgetHintsTest(unittest.TestCase):
             prefix="invargent-ablation-retry-hints-", dir=temp_parent()
         ) as out:
             args = types.SimpleNamespace(
-                infer_timeout=180, jobs=1, out=out, ablation_full=False
+                infer_timeout=180, jobs=1, out=out, ablation_full=False, compiler=None
             )
             tc = [
                 "date: 2026-12-09T00:00:00",
