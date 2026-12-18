@@ -2110,7 +2110,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
    | Some recorded ->
      match slice_holes ~since:before_all recorded with
      | [] -> ()
-     | new_holes -> run_obs_graph ?on_hole_obs new_holes root_oe);
+     | new_holes -> run_obs_graph ?on_hole_obs ~globals:gamma0 new_holes root_oe);
   (* Keep every variable a hole's report will name (#432). *)
   Option.iter (List.iter (fun h ->
       let observed = List.concat_map (fun o ->

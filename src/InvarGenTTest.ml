@@ -2308,6 +2308,27 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
             (List.map (fun h -> jfield "item" h, jfield "status" h) holes))
         ["let _ = (let _ = assert false in 0) in f ?";
          "let _ = (let _ = runtime_failure \"boom\" in 0) in f ?"]);
+  ("#758: holes around a polymorphic call" >:::
+   let case label caller check =
+     label >:: (fun () ->
+         let rs, _ = run_hole_obs_test
+             ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let invoke : (Bool → Bool) → Bool = "fun f -> f true"
+let g = fun x -> let _ = runtime_failure ? in ?
+let h = |hole} ^ caller ^ "\n") in
+         match List.filter (fun r -> r.Holes.item = "h") rs with
+         | [h] -> check label h
+         | _ -> assert_failure "expected one hole in h") in
+   let any label = assert_hole_goal_req label (Some "any type") [] in
+   let opaque label = assert_hole_unavail label "unresolved branch" in
+   [
+     case "direct argument" "fun y -> g ?" any;
+     case "tuple sibling" "fun y -> (g y, ?)" any;
+     case "constrained argument" "fun y -> positive ?"
+       (fun label -> assert_hole_goal_req label (Some "Integer n") ["0 ≤ n"]);
+     case "shadowed callee" "fun g -> g ?" opaque;
+     case "callback argument" "fun y -> (invoke y, ?)" opaque;
+   ]);
   "#432: -holes_json prints one JSON document alone on stdout" >:: (fun () ->
       let status, out, err, produced = run_hole_cli ~args:["-holes_json"] hole_bad in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
