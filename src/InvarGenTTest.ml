@@ -4399,6 +4399,19 @@ Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]
     compare : ∀a. a → a → LinOrder
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole}));
+  "#779: split on a datatype committed before a rigid refusal" >:: (fun () ->
+      let source = {hole|datatype Direction
+datacons West : Direction
+datacons East : Direction
+let x = West
+|hole} ^ skipped_rigid_f ^ "let g = fun _ -> match x with ?\n" in
+      match goals_after_skip source with
+      | [{ Holes.item = "g"; split = Some { reason = None; arms; _ }; _ }] ->
+        let pattern = function
+          | p, Holes.Open _ -> Holes.one_line Terms.pr_pat p
+          | _, Holes.Impossible -> assert_failure "both directions are possible" in
+        assert_equal ~printer:(String.concat ", ") ["West"; "East"] (List.map pattern arms)
+      | _ -> assert_failure "expected a split on x in g after the rigid refusal");
   "#432 split: unsplittable types, primitive with constructor, later constructor, and empty datatype" >:: (fun () ->
       let source = {hole|
 let f_int : Integer 0 → Bool = fun x -> match x with ?

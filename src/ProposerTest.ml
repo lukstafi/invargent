@@ -28,6 +28,29 @@ let sound_and_unsound_candidates () =
   make unsound_sch, make sound_sch
 
 let tests = "Proposer" >::: [
+    "#779: a diagnostic fork keeps the committed prefix and isolates later commits" >:: (fun () ->
+        let calls = ref [] in
+        let record what = calls := what :: !calls in
+        let driver = Proposer.create
+            ~accept:(fun _ -> record "check"; Proposer.Accepted)
+            ~on_commit:(fun _ -> record "commit")
+            ~report:(fun _ x _ -> record x) () in
+        let scheme = [], [], TCons (booltype, []) in
+        let prim x = IPrimVal (None, x, scheme, Right "true", dummy_loc) in
+        let add d x =
+          let finish x = Proposer.{
+              bindings = [x, scheme]; items = [prim x]; reusable_schemes = [scheme] } in
+          Proposer.item d ~finish ~leaf:Fun.id ~layers:[] x in
+        add driver "x";
+        let fork = Proposer.fork_for_diagnostics driver in
+        add fork "y";
+        assert_equal ~msg:"fork results in source order"
+          (["x", scheme; "y", scheme], [prim "x"; prim "y"]) (Proposer.results fork);
+        assert_equal [scheme; scheme] (Proposer.reusable_cycle_schemes fork);
+        assert_equal (["x", scheme], [prim "x"]) (Proposer.results driver);
+        assert_equal [scheme] (Proposer.reusable_cycle_schemes driver);
+        assert_equal ~printer:(String.concat ", ") ["check"; "commit"; "x"] (List.rev !calls));
+
     "a two-strategy layer chains last as p; s1 p; s2 (s1 p)" >:: (fun () ->
         let tried = ref [] in
         let driver = Proposer.create () in
