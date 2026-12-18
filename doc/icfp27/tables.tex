@@ -27,10 +27,10 @@ Program & Current outcome & Changed inputs \\
 Tier & Programs & Lines & Accepted & Expected type & No annotation & Checker rejects & Value restr. & Parse err. & Search fails \\
 \midrule
 DSolve & 70 & 4004 & 68 & 67 & 68 & 0 & 0 & 1 & 1 \\
-GADT & 63 & 1387 & 60 & 59 & 60 & 0 & 1 & 0 & 2 \\
+GADT & 64 & 1462 & 61 & 60 & 61 & 0 & 1 & 0 & 2 \\
 Sprint & 117 & 2190 & 109 & 108 & 51 & 0 & 2 & 0 & 6 \\
 \midrule
-All & 250 & 7581 & 237 & 234 & 179 & 0 & 3 & 1 & 9 \\
+All & 251 & 7656 & 238 & 235 & 180 & 0 & 3 & 1 & 9 \\
 \bottomrule
 \end{tabular}}
 
@@ -42,10 +42,10 @@ All & 250 & 7581 & 237 & 234 & 179 & 0 & 3 & 1 & 9 \\
 Tier & Numeric & Not CHC & CHC & Spacer & Spacer (Int) & Eldarica & Golem & Any & None \\
 \midrule
 DSolve & 68 & 5 & 63 & 63 & 63 & 63 & 63 & 63 & 0 \\
-GADT & 18 & 4 & 14 & 11 & 11 & 14 & 14 & 14 & 0 \\
+GADT & 19 & 5 & 14 & 11 & 11 & 14 & 14 & 14 & 0 \\
 Sprint & 64 & 14 & 50 & 35 & 35 & 38 & 46 & 48 & 2 \\
 \midrule
-All & 150 & 23 & 127 & 109 & 109 & 115 & 123 & 125 & 2 \\
+All & 151 & 24 & 127 & 109 & 109 & 115 & 123 & 125 & 2 \\
 \bottomrule
 \end{tabular}}
 
@@ -56,16 +56,16 @@ All & 150 & 23 & 127 & 109 & 109 & 115 & 123 & 125 & 2 \\
 \cmidrule(lr){3-7}\cmidrule(lr){9-12}
 Program & Lines & DML & DSolve & LH & Ref. & \tool & Time (s) & Spacer & Spacer (Int) & Eldarica & Golem \\
 \midrule
-dotprod & 7 & 3 & 0 & 1 & 1 & 0 & 0.02 & sat & sat & sat & sat \\
+dotprod & 7 & 3 & 0 & 1 & 1 & 0 & 0.03 & sat & sat & sat & sat \\
 bcopy & 8 & 3 & 0 & 1 & -- & 0 & 0.03 & sat & sat & sat & sat \\
 bsearch & 24 & 3 & 0 & 0 & 1 & 0 & 0.03 & sat & sat & sat & sat \\
 queen & 30 & 7 & 0 & 1 & -- & 0 & 0.14 & sat & sat & sat & sat \\
 isort & 33 & 12 & 0 & 1 & 2 & 0 & 0.09 & sat & sat & sat & sat \\
-tower & 36 & 8 & 1 & 1 & -- & 0 & 0.26 & sat & sat & sat & sat \\
+tower & 36 & 8 & 1 & 1 & -- & 0 & 0.25 & sat & sat & sat & sat \\
 matmult & 43 & 10 & 0 & 1 & 6 & 0 & 0.11 & sat & sat & sat & sat \\
-heapsort & 84 & 11 & 0 & 2 & 6 & 0 & 0.77 & sat & sat & sat & sat \\
-fft & 107 & 13 & 1 & 1 & -- & 0 & 7.30 & not CHC & not CHC & not CHC & not CHC \\
-simplex & 118 & 33 & 0 & 1 & -- & 0 & 1.95 & sat & sat & sat & sat \\
+heapsort & 84 & 11 & 0 & 2 & 6 & 0 & 0.78 & sat & sat & sat & sat \\
+fft & 107 & 13 & 1 & 1 & -- & 0 & 7.26 & not CHC & not CHC & not CHC & not CHC \\
+simplex & 118 & 33 & 0 & 1 & -- & 0 & 1.92 & sat & sat & sat & sat \\
 gauss & 142 & 22 & 1 & 1 & -- & 0 & 0.60 & sat & sat & sat & sat \\
 \midrule
 Total & 632 & 125 & 3 & 11 &  & 0 &  &  &  &  &  \\
@@ -73,7 +73,6 @@ Total & 632 & 125 & 3 & 11 &  & 0 &  &  &  &  &  \\
 \end{tabular}}
 
 \newcommand{\FullTable}{%
-\pending{The benchmark run predates the Check and Obl. columns.}
 \begin{longtable}{p{13em}lllrrrrrrllll}
 \toprule
 Program & Tier & \tool & Exp. & Ann. & Time & Check & Obl. & Preds & Ex.\,h. & Spacer & Spacer (Int) & Eldarica & Golem \\
@@ -85,254 +84,255 @@ Program & Tier & \tool & Exp. & Ann. & Time & Check & Obl. & Preds & Ex.\,h. & S
 \endhead
 \bottomrule
 \endfoot
-\raggedright\texttt{liquid\_\allowbreak bcopy} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bcopy\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.02 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2} & dsolve & accepts & yes & 0 & 0.20 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder1} & dsolve & accepts & yes & 0 & 0.20 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder2} & dsolve & accepts & yes & 0 & 0.29 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder3} & dsolve & accepts & yes & 0 & 0.35 & -- & -- & 4 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4} & dsolve & accepts & yes & 0 & 0.11 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.24 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler2} & dsolve & accepts & yes & 0 & 0.01 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} & dsolve & accepts & yes & 0 & 0.19 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.04 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak dotprod} & dsolve & accepts & yes & 0 & 0.02 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak dotprod\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.02 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak fft} & dsolve & accepts & yes & 0 & 7.30 & -- & -- & 10 & 4 & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak ffor} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak full} & dsolve & accepts & yes & 0 & 8.24 & -- & -- & 18 & 6 & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak full\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 8.34 & -- & -- & 18 & 6 & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 7.47 & -- & -- & 10 & 4 & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak tests} & dsolve & accepts & yes & 0 & 0.89 & -- & -- & 6 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak gauss} & dsolve & accepts & yes & 0 & 0.60 & -- & -- & 14 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss2} & dsolve & accepts & yes & 0 & 0.28 & -- & -- & 14 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 0.29 & -- & -- & 14 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak harder} & dsolve & search fails & -- & 0 & 0.86 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak harder\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 0.68 & -- & -- & 16 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak rowElim} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak rowMax\_\allowbreak 2} & dsolve & accepts & yes & 0 & 0.12 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak rowSwap} & dsolve & accepts & yes & 0 & 0.02 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.67 & -- & -- & 5 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak simpler\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 0.57 & -- & -- & 5 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak heapsort} & dsolve & accepts & yes & 0 & 0.77 & -- & -- & 9 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapify} & dsolve & accepts & yes & 0 & 1.06 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapify\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.33 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapify\_\allowbreak simpler2} & dsolve & accepts & yes & 0 & 1.22 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapify\_\allowbreak simpler3} & dsolve & accepts & yes & 0 & 1.90 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapsort} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapsort\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak isort} & dsolve & accepts & yes & 0 & 0.09 & -- & -- & 4 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak full} & dsolve & accepts & yes & 0 & 0.26 & -- & -- & 7 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak harder} & dsolve & accepts & yes & 0 & 0.11 & -- & -- & 5 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.05 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak simpler1} & dsolve & accepts & yes & 0 & 0.04 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak simpler2} & dsolve & accepts & yes & 0 & 0.08 & -- & -- & 5 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak simpler3} & dsolve & accepts & yes & 0 & 0.05 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak matmult} & dsolve & accepts & yes & 0 & 0.11 & -- & -- & 7 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak queen} & dsolve & accepts & yes & 0 & 0.14 & -- & -- & 5 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak queen\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.07 & -- & -- & 7 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bcopy} & dsolve & accepts & yes & 0 & 0.03 & 0.011 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bcopy\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.02 & 0.011 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch} & dsolve & accepts & yes & 0 & 0.03 & 0.006 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2} & dsolve & accepts & yes & 0 & 0.21 & 0.007 & 12 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder1} & dsolve & accepts & yes & 0 & 0.20 & 0.007 & 12 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder2} & dsolve & accepts & yes & 0 & 0.29 & 0.009 & 12 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder3} & dsolve & accepts & yes & 0 & 0.35 & 0.009 & 13 & 4 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4} & dsolve & accepts & yes & 0 & 0.11 & 0.010 & 13 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.25 & 0.007 & 10 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler2} & dsolve & accepts & yes & 0 & 0.01 & 0.005 & 2 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} & dsolve & accepts & yes & 0 & 0.19 & 0.007 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.04 & 0.007 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak dotprod} & dsolve & accepts & yes & 0 & 0.03 & 0.007 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak dotprod\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.02 & 0.006 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak fft} & dsolve & accepts & yes & 0 & 7.26 & 0.026 & 24 & 10 & 4 & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak ffor} & dsolve & accepts & yes & 0 & 0.03 & 0.007 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak full} & dsolve & accepts & yes & 0 & 8.19 & 0.039 & 44 & 18 & 6 & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak full\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 8.32 & 0.039 & 44 & 18 & 6 & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 7.43 & 0.028 & 24 & 10 & 4 & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak fft\_\allowbreak tests} & dsolve & accepts & yes & 0 & 0.89 & 0.013 & 15 & 6 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak gauss} & dsolve & accepts & yes & 0 & 0.60 & 0.019 & 32 & 14 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss2} & dsolve & accepts & yes & 0 & 0.29 & 0.020 & 32 & 14 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 0.29 & 0.020 & 32 & 14 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak harder} & dsolve & search fails & -- & 0 & 0.85 & -- & -- & -- & -- & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak harder\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 0.69 & 0.021 & 36 & 16 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak rowElim} & dsolve & accepts & yes & 0 & 0.03 & 0.007 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak rowMax\_\allowbreak 2} & dsolve & accepts & yes & 0 & 0.13 & 0.008 & 11 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak rowSwap} & dsolve & accepts & yes & 0 & 0.02 & 0.006 & 2 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.66 & 0.013 & 14 & 5 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak simpler\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 0.55 & 0.012 & 14 & 5 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak heapsort} & dsolve & accepts & yes & 0 & 0.78 & 0.012 & 20 & 9 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapify} & dsolve & accepts & yes & 0 & 1.05 & 0.009 & 10 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapify\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.33 & 0.009 & 11 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapify\_\allowbreak simpler2} & dsolve & accepts & yes & 0 & 1.24 & 0.009 & 11 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapify\_\allowbreak simpler3} & dsolve & accepts & yes & 0 & 1.87 & 0.010 & 11 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapsort} & dsolve & accepts & yes & 0 & 0.04 & 0.008 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak heapsort\_\allowbreak heapsort\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.03 & 0.007 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak isort} & dsolve & accepts & yes & 0 & 0.09 & 0.009 & 7 & 4 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak full} & dsolve & accepts & yes & 0 & 0.26 & 0.013 & 13 & 7 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak harder} & dsolve & accepts & yes & 0 & 0.11 & 0.010 & 9 & 5 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.05 & 0.008 & 5 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak simpler1} & dsolve & accepts & yes & 0 & 0.04 & 0.007 & 6 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak simpler2} & dsolve & accepts & yes & 0 & 0.08 & 0.009 & 10 & 5 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak isort\_\allowbreak simpler3} & dsolve & accepts & yes & 0 & 0.05 & 0.007 & 5 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak matmult} & dsolve & accepts & yes & 0 & 0.11 & 0.012 & 15 & 7 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak queen} & dsolve & accepts & yes & 0 & 0.14 & 0.011 & 9 & 5 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak queen\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.07 & 0.011 & 19 & 7 & 0 & sat & sat & sat & sat \\
 \raggedright\texttt{liquid\_\allowbreak quicksort} & dsolve & parse error & -- & 0 & 0.01 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak simplex} & dsolve & accepts & yes & 0 & 1.95 & -- & -- & 17 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak harder} & dsolve & accepts & yes & 0 & 7.19 & -- & -- & 17 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 2} & dsolve & accepts & yes & 0 & 0.07 & -- & -- & 4 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 2a} & dsolve & accepts & yes & 0 & 0.06 & -- & -- & 5 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} & dsolve & accepts & no & 0 & 0.04 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3a} & dsolve & accepts & yes & 0 & 0.55 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4a} & dsolve & accepts & yes & 0 & 0.12 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 5a} & dsolve & accepts & yes & 0 & 0.81 & -- & -- & 5 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6\_\allowbreak 2} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6\_\allowbreak 3} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a} & dsolve & accepts & yes & 0 & 0.49 & -- & -- & 7 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 1} & dsolve & accepts & yes & 0 & 0.12 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 2} & dsolve & accepts & yes & 0 & 0.18 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 3} & dsolve & accepts & yes & 0 & 0.14 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 7a} & dsolve & accepts & yes & 0 & 0.06 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak tower} & dsolve & accepts & yes & 0 & 0.26 & -- & -- & 6 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak tower\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 0.54 & -- & -- & 6 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak tower\_\allowbreak harder} & dsolve & accepts & yes & 0 & 0.39 & -- & -- & 5 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak tower\_\allowbreak showposts} & dsolve & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak tower\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.12 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak vecswap} & dsolve & accepts & yes & 0 & 0.07 & -- & -- & 4 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak vecswap\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.07 & -- & -- & 4 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{avl\_\allowbreak delmin\_\allowbreak simpler} & gadt & accepts & yes & 0 & 0.37 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{avl\_\allowbreak tree} & gadt & accepts & yes & 0 & 1.10 & -- & -- & 18 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{binary\_\allowbreak plus} & gadt & accepts & yes & 0 & 0.15 & -- & -- & 1 & 10 & -- & -- & -- & -- \\
-\raggedright\texttt{binary\_\allowbreak plus\_\allowbreak harder} & gadt & accepts & yes & 0 & 84.33 & -- & -- & 1 & 10 & -- & -- & -- & -- \\
-\raggedright\texttt{binary\_\allowbreak upper\_\allowbreak bound} & gadt & accepts & yes & 0 & 0.27 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{binomial\_\allowbreak heap} & gadt & accepts & yes & 0 & 0.24 & -- & -- & 11 & 2 & -- & -- & -- & -- \\
-\raggedright\texttt{binomial\_\allowbreak heap\_\allowbreak nonrec} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{compact\_\allowbreak array} & gadt & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{concat\_\allowbreak strings} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{equal1\_\allowbreak wrong} & gadt & accepts & yes & 0 & 0.05 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{equal\_\allowbreak assert} & gadt & accepts & yes & 0 & 0.56 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{equal\_\allowbreak test} & gadt & accepts & yes & 0 & 0.07 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{equational\_\allowbreak reas} & gadt & accepts & yes & 0 & 0.22 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{eval} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{eval\_\allowbreak alt\_\allowbreak syntax} & gadt & accepts & yes & 0 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{ex\_\allowbreak config\_\allowbreak pc} & gadt & accepts & yes & 0 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{filter} & gadt & accepts & yes & 0 & 0.07 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{filter\_\allowbreak map} & gadt & accepts & yes & 0 & 0.07 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{flatten\_\allowbreak pairs} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 1 & 0 & t/o & t/o & sat & sat \\
-\raggedright\texttt{flatten\_\allowbreak quadrs} & gadt & accepts & yes & 0 & 0.03 & -- & -- & 1 & 0 & t/o & t/o & sat & sat \\
-\raggedright\texttt{flatten\_\allowbreak septs} & gadt & accepts & yes & 0 & 0.16 & -- & -- & 1 & 0 & t/o & t/o & sat & sat \\
-\raggedright\texttt{issue2} & gadt & accepts & yes & 0 & 0.04 & -- & -- & 1 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{list\_\allowbreak head} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{mutual\_\allowbreak recursion\_\allowbreak eval} & gadt & accepts & yes & 0 & 0.17 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{mutual\_\allowbreak recursion\_\allowbreak eval\_\allowbreak docs} & gadt & accepts & yes & 0 & 0.17 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{mutual\_\allowbreak simple\_\allowbreak recursion\_\allowbreak eval} & gadt & accepts & yes & 0 & 0.04 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{non\_\allowbreak outsidein\_\allowbreak rx} & gadt & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl} & gadt & accepts & yes & 0 & 0.04 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak delmin} & gadt & accepts & yes & 0 & 0.09 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak delmin2} & gadt & accepts & yes & 0 & 0.09 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak delmin\_\allowbreak modified} & gadt & accepts & yes & 0 & 0.07 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak small} & gadt & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak small\_\allowbreak rec} & gadt & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp} & gadt & accepts & yes & 0 & 0.06 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp2} & gadt & accepts & yes & 0 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp\_\allowbreak harder} & gadt & accepts & no & 0 & 0.05 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak leq} & gadt & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak run\_\allowbreak state} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak run\_\allowbreak state2} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak split} & gadt & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak vary} & gadt & search fails & -- & 0 & 0.06 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak zip1} & gadt & accepts & yes & 0 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak zip1\_\allowbreak modified} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak zip1\_\allowbreak simpler} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak zip1\_\allowbreak simpler2} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak avl\_\allowbreak ins} & gadt & accepts & yes & 0 & 0.10 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak avl\_\allowbreak rotl} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak extract} & gadt & accepts & yes & 0 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak extract0} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak extract1} & gadt & accepts & yes & 0 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak extract2} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak simplex} & dsolve & accepts & yes & 0 & 1.92 & 0.026 & 65 & 17 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak harder} & dsolve & accepts & yes & 0 & 7.07 & 0.029 & 53 & 17 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 2} & dsolve & accepts & yes & 0 & 0.07 & 0.010 & 16 & 4 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 2a} & dsolve & accepts & yes & 0 & 0.06 & 0.010 & 16 & 5 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} & dsolve & accepts & no & 0 & 0.04 & 0.006 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3a} & dsolve & accepts & yes & 0 & 0.55 & 0.010 & 10 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4a} & dsolve & accepts & yes & 0 & 0.13 & 0.009 & 13 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 5a} & dsolve & accepts & yes & 0 & 0.80 & 0.014 & 21 & 5 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6\_\allowbreak 2} & dsolve & accepts & yes & 0 & 0.03 & 0.006 & 5 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6\_\allowbreak 3} & dsolve & accepts & yes & 0 & 0.03 & 0.006 & 4 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a} & dsolve & accepts & yes & 0 & 0.49 & 0.017 & 19 & 7 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 1} & dsolve & accepts & yes & 0 & 0.12 & 0.012 & 10 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 2} & dsolve & accepts & yes & 0 & 0.19 & 0.012 & 10 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 3} & dsolve & accepts & yes & 0 & 0.14 & 0.012 & 11 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 7a} & dsolve & accepts & yes & 0 & 0.06 & 0.009 & 9 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak tower} & dsolve & accepts & yes & 0 & 0.25 & 0.011 & 10 & 6 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak tower\_\allowbreak asserted} & dsolve & accepts & yes & 0 & 0.54 & 0.012 & 11 & 6 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak tower\_\allowbreak harder} & dsolve & accepts & yes & 0 & 0.40 & 0.010 & 12 & 5 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak tower\_\allowbreak showposts} & dsolve & accepts & yes & 0 & 0.03 & 0.007 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak tower\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.12 & 0.007 & 3 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak vecswap} & dsolve & accepts & yes & 0 & 0.07 & 0.009 & 8 & 4 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak vecswap\_\allowbreak simpler} & dsolve & accepts & yes & 0 & 0.07 & 0.010 & 9 & 4 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{avl\_\allowbreak delmin\_\allowbreak simpler} & gadt & accepts & yes & 0 & 0.05 & 0.008 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{avl\_\allowbreak tree} & gadt & accepts & yes & 0 & 1.10 & 0.061 & 70 & 18 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{binary\_\allowbreak plus} & gadt & accepts & yes & 0 & 0.15 & 0.009 & 18 & 1 & 10 & -- & -- & -- & -- \\
+\raggedright\texttt{binary\_\allowbreak plus\_\allowbreak harder} & gadt & accepts & yes & 0 & 84.11 & 0.009 & 16 & 1 & 10 & -- & -- & -- & -- \\
+\raggedright\texttt{binary\_\allowbreak upper\_\allowbreak bound} & gadt & accepts & yes & 0 & 0.27 & 0.007 & 9 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{binomial\_\allowbreak heap} & gadt & accepts & yes & 0 & 0.24 & 0.031 & 32 & 11 & 2 & -- & -- & -- & -- \\
+\raggedright\texttt{binomial\_\allowbreak heap\_\allowbreak merge\_\allowbreak unannotated} & gadt & accepts & yes & 0 & 2.30 & 0.054 & 43 & 15 & 3 & -- & -- & -- & -- \\
+\raggedright\texttt{binomial\_\allowbreak heap\_\allowbreak nonrec} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{compact\_\allowbreak array} & gadt & accepts & yes & 0 & 0.01 & 0.005 & 4 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{concat\_\allowbreak strings} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 2 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{equal1\_\allowbreak wrong} & gadt & accepts & yes & 0 & 0.05 & 0.008 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{equal\_\allowbreak assert} & gadt & accepts & yes & 0 & 0.56 & 0.008 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{equal\_\allowbreak test} & gadt & accepts & yes & 0 & 0.07 & 0.008 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{equational\_\allowbreak reas} & gadt & accepts & yes & 0 & 0.22 & 0.006 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{eval} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 8 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{eval\_\allowbreak alt\_\allowbreak syntax} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 8 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{ex\_\allowbreak config\_\allowbreak pc} & gadt & accepts & yes & 0 & 0.03 & 0.007 & 4 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{filter} & gadt & accepts & yes & 0 & 0.06 & 0.006 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{filter\_\allowbreak map} & gadt & accepts & yes & 0 & 0.07 & 0.005 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{flatten\_\allowbreak pairs} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 2 & 1 & 0 & t/o & t/o & sat & sat \\
+\raggedright\texttt{flatten\_\allowbreak quadrs} & gadt & accepts & yes & 0 & 0.03 & 0.005 & 2 & 1 & 0 & t/o & t/o & sat & sat \\
+\raggedright\texttt{flatten\_\allowbreak septs} & gadt & accepts & yes & 0 & 0.16 & 0.005 & 2 & 1 & 0 & t/o & t/o & sat & sat \\
+\raggedright\texttt{issue2} & gadt & accepts & yes & 0 & 0.04 & 0.009 & 5 & 1 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{list\_\allowbreak head} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 3 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{mutual\_\allowbreak recursion\_\allowbreak eval} & gadt & accepts & yes & 0 & 0.17 & 0.009 & 9 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{mutual\_\allowbreak recursion\_\allowbreak eval\_\allowbreak docs} & gadt & accepts & yes & 0 & 0.17 & 0.009 & 9 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{mutual\_\allowbreak simple\_\allowbreak recursion\_\allowbreak eval} & gadt & accepts & yes & 0 & 0.04 & 0.008 & 6 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{non\_\allowbreak outsidein\_\allowbreak rx} & gadt & accepts & yes & 0 & 0.01 & 0.003 & 0 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl} & gadt & accepts & yes & 0 & 0.04 & 0.007 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak delmin} & gadt & accepts & yes & 0 & 0.09 & 0.016 & 9 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak delmin2} & gadt & accepts & yes & 0 & 0.09 & 0.015 & 9 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak delmin\_\allowbreak modified} & gadt & accepts & yes & 0 & 0.07 & 0.013 & 10 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak small} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 3 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak avl\_\allowbreak small\_\allowbreak rec} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 3 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp} & gadt & accepts & yes & 0 & 0.06 & 0.007 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp2} & gadt & accepts & yes & 0 & 0.03 & 0.007 & 9 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp\_\allowbreak harder} & gadt & accepts & no & 0 & 0.05 & 0.007 & 4 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak leq} & gadt & accepts & yes & 0 & 0.01 & 0.005 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak run\_\allowbreak state} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak run\_\allowbreak state2} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak split} & gadt & accepts & yes & 0 & 0.01 & 0.005 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak vary} & gadt & search fails & -- & 0 & 0.05 & -- & -- & -- & -- & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak zip1} & gadt & accepts & yes & 0 & 0.03 & 0.007 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak zip1\_\allowbreak modified} & gadt & accepts & yes & 0 & 0.02 & 0.007 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak zip1\_\allowbreak simpler} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak zip1\_\allowbreak simpler2} & gadt & accepts & yes & 0 & 0.02 & 0.007 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak avl\_\allowbreak ins} & gadt & accepts & yes & 0 & 0.10 & 0.007 & 13 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak avl\_\allowbreak rotl} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak extract} & gadt & accepts & yes & 0 & 0.03 & 0.009 & 9 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak extract0} & gadt & accepts & yes & 0 & 0.02 & 0.007 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak extract1} & gadt & accepts & yes & 0 & 0.03 & 0.006 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak extract2} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 4 & 0 & 0 & -- & -- & -- & -- \\
 \raggedright\texttt{pointwise\_\allowbreak head} & gadt & search fails & -- & 0 & 0.08 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak rbtree\_\allowbreak rotate} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak refine} & gadt & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak run\_\allowbreak state} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak zip2} & gadt & accepts & yes & 0 & 0.06 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak rbtree\_\allowbreak rotate} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak refine} & gadt & accepts & yes & 0 & 0.01 & 0.006 & 3 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak run\_\allowbreak state} & gadt & accepts & yes & 0 & 0.02 & 0.005 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak zip2} & gadt & accepts & yes & 0 & 0.06 & 0.008 & 4 & 0 & 0 & -- & -- & -- & -- \\
 \raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak harder} & gadt & value restr. & -- & 0 & 0.01 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak simpler1} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak simpler2} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak simpler3} & gadt & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak simpler4} & gadt & accepts & yes & 0 & 0.04 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{simple\_\allowbreak eval} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{simple\_\allowbreak when} & gadt & accepts & yes & 0 & 0.02 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{affine\_\allowbreak cyclic\_\allowbreak values} & sprint & accepts & yes & 8 & 0.36 & -- & -- & 6 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{affine\_\allowbreak quarters} & sprint & accepts & yes & 0 & 0.39 & -- & -- & 2 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{affine\_\allowbreak tag} & sprint & accepts & yes & 0 & 0.34 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{avl\_\allowbreak tree\_\allowbreak merge3\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.44 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{binary\_\allowbreak plus\_\allowbreak harder\_\allowbreak annotated} & sprint & accepts & yes & 1 & 1.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{binomial\_\allowbreak heap\_\allowbreak merge} & sprint & accepts & yes & 1 & 0.91 & -- & -- & 13 & 3 & -- & -- & -- & -- \\
-\raggedright\texttt{broader\_\allowbreak guard} & sprint & accepts & yes & 0 & 0.02 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{callback\_\allowbreak input} & sprint & accepts & yes & 0 & 0.88 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{caller\_\allowbreak cyclic\_\allowbreak value} & sprint & accepts & yes & 6 & 0.21 & -- & -- & 4 & 0 & t/o & t/o & sat & t/o \\
-\raggedright\texttt{capped\_\allowbreak climb} & sprint & accepts & yes & 0 & 0.03 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{capped\_\allowbreak pair} & sprint & accepts & yes & 0 & 0.09 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{choice\_\allowbreak arms} & sprint & accepts & yes & 0 & 0.02 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{coherent\_\allowbreak negative\_\allowbreak guards} & sprint & accepts & yes & 0 & 0.02 & -- & -- & 2 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{compare\_\allowbreak term\_\allowbreak indices} & sprint & accepts & yes & 2 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{constructor\_\allowbreak value\_\allowbreak bounds} & sprint & accepts & yes & 3 & 0.03 & -- & -- & 4 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{constructor\_\allowbreak value\_\allowbreak view} & sprint & accepts & yes & 3 & 0.03 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{crossing\_\allowbreak caps} & sprint & accepts & yes & 0 & 3.23 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
-\raggedright\texttt{crossing\_\allowbreak caps\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.34 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak simpler1} & gadt & accepts & yes & 0 & 0.02 & 0.007 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak simpler2} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 2 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak simpler3} & gadt & accepts & yes & 0 & 0.01 & 0.003 & 0 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pointwise\_\allowbreak zip2\_\allowbreak simpler4} & gadt & accepts & yes & 0 & 0.04 & 0.008 & 4 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{simple\_\allowbreak eval} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{simple\_\allowbreak when} & gadt & accepts & yes & 0 & 0.02 & 0.006 & 2 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{affine\_\allowbreak cyclic\_\allowbreak values} & sprint & accepts & yes & 8 & 0.04 & 0.006 & 18 & 6 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{affine\_\allowbreak quarters} & sprint & accepts & yes & 0 & 0.07 & 0.012 & 14 & 2 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{affine\_\allowbreak tag} & sprint & accepts & yes & 0 & 0.03 & 0.006 & 4 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{avl\_\allowbreak tree\_\allowbreak merge3\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.44 & 0.127 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{binary\_\allowbreak plus\_\allowbreak harder\_\allowbreak annotated} & sprint & accepts & yes & 1 & 1.01 & 0.008 & 16 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{binomial\_\allowbreak heap\_\allowbreak merge} & sprint & accepts & yes & 1 & 0.88 & 0.050 & 41 & 13 & 3 & -- & -- & -- & -- \\
+\raggedright\texttt{broader\_\allowbreak guard} & sprint & accepts & yes & 0 & 0.02 & 0.005 & 5 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{callback\_\allowbreak input} & sprint & accepts & yes & 0 & 0.88 & 0.006 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{caller\_\allowbreak cyclic\_\allowbreak value} & sprint & accepts & yes & 6 & 0.21 & 0.011 & 17 & 4 & 0 & t/o & t/o & sat & t/o \\
+\raggedright\texttt{capped\_\allowbreak climb} & sprint & accepts & yes & 0 & 0.03 & 0.005 & 3 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{capped\_\allowbreak pair} & sprint & accepts & yes & 0 & 0.09 & 0.007 & 3 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{choice\_\allowbreak arms} & sprint & accepts & yes & 0 & 0.02 & 0.005 & 3 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{coherent\_\allowbreak negative\_\allowbreak guards} & sprint & accepts & yes & 0 & 0.02 & 0.006 & 6 & 2 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{compare\_\allowbreak term\_\allowbreak indices} & sprint & accepts & yes & 2 & 0.02 & 0.005 & 3 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{constructor\_\allowbreak value\_\allowbreak bounds} & sprint & accepts & yes & 3 & 0.03 & 0.009 & 15 & 4 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{constructor\_\allowbreak value\_\allowbreak view} & sprint & accepts & yes & 3 & 0.03 & 0.006 & 5 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{crossing\_\allowbreak caps} & sprint & accepts & yes & 0 & 3.22 & 0.007 & 9 & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{crossing\_\allowbreak caps\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.34 & 0.007 & 9 & 0 & 0 & -- & -- & -- & -- \\
 \raggedright\texttt{diverging\_\allowbreak result} & sprint & value restr. & -- & 0 & 0.01 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{double\_\allowbreak rate\_\allowbreak supplier} & sprint & accepts & yes & 0 & 1.56 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
-\raggedright\texttt{equal\_\allowbreak triple} & sprint & accepts & yes & 0 & 0.01 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{erased\_\allowbreak interval} & sprint & search fails & -- & 2 & 6.50 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{exported\_\allowbreak max\_\allowbreak precondition} & sprint & accepts & yes & 0 & 0.01 & -- & -- & 1 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{exported\_\allowbreak min\_\allowbreak precondition} & sprint & accepts & yes & 0 & 0.01 & -- & -- & 1 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{extremum\_\allowbreak split\_\allowbreak live} & sprint & accepts & yes & 0 & 0.02 & -- & -- & 1 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{fixed\_\allowbreak orbit} & sprint & accepts & yes & 2 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{folded\_\allowbreak cyclic\_\allowbreak value} & sprint & accepts & yes & 2 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{folded\_\allowbreak quadratic\_\allowbreak cycle} & sprint & accepts & yes & 3 & 0.12 & -- & -- & 2 & 0 & t/o & t/o & unk. & t/o \\
-\raggedright\texttt{four\_\allowbreak state\_\allowbreak interval} & sprint & accepts & yes & 2 & 8.37 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{fractional\_\allowbreak guard\_\allowbreak result} & sprint & accepts & yes & 1 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{function\_\allowbreak alias} & sprint & accepts & yes & 0 & 0.71 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{guard\_\allowbreak contract} & sprint & accepts & yes & 0 & 0.05 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{guard\_\allowbreak kills\_\allowbreak sibling\_\allowbreak arm} & sprint & accepts & yes & 0 & 0.01 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{guard\_\allowbreak overflow} & sprint & accepts & yes & 1 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{guarded\_\allowbreak client\_\allowbreak key} & sprint & accepts & yes & 1 & 0.04 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{guarded\_\allowbreak interval\_\allowbreak bands} & sprint & accepts & yes & 1 & 0.38 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{guarded\_\allowbreak payload} & sprint & accepts & yes & 0 & 0.70 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{impossible\_\allowbreak maximum} & sprint & accepts & yes & 1 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{inferred\_\allowbreak folded\_\allowbreak cycle} & sprint & accepts & yes & 3 & 2.57 & -- & -- & 2 & 0 & t/o & t/o & sat & t/o \\
-\raggedright\texttt{interior\_\allowbreak interval} & sprint & accepts & yes & 1 & 1.10 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{interior\_\allowbreak result\_\allowbreak key} & sprint & accepts & yes & 1 & 16.45 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{joint\_\allowbreak affine\_\allowbreak abduction} & sprint & accepts & yes & 0 & 1.01 & -- & -- & 3 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{joint\_\allowbreak native\_\allowbreak guard} & sprint & accepts & yes & 1 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{kept\_\allowbreak discarded\_\allowbreak retry} & sprint & accepts & yes & 0 & 0.04 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{lattice\_\allowbreak guard} & sprint & accepts & yes & 1 & 0.07 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{limit\_\allowbreak result\_\allowbreak keys} & sprint & accepts & yes & 1 & 2.85 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.05 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4\_\allowbreak annotated\_\allowbreak inplace} & sprint & accepts & yes & 1 & 0.07 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak harder\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.27 & -- & -- & 14 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak harder\_\allowbreak annotated\_\allowbreak inplace} & sprint & accepts & yes & 2 & 1.34 & -- & -- & 13 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak rowMax\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.18 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.05 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4\_\allowbreak annotated} & sprint & accepts & yes & 2 & 0.13 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4\_\allowbreak annotated\_\allowbreak inplace} & sprint & accepts & yes & 2 & 0.51 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{local\_\allowbreak guard\_\allowbreak helper} & sprint & accepts & yes & 0 & 3.00 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{local\_\allowbreak guard\_\allowbreak pair} & sprint & accepts & yes & 0 & 0.06 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{local\_\allowbreak packed\_\allowbreak guards} & sprint & accepts & yes & 0 & 0.20 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{marked\_\allowbreak calls} & sprint & accepts & yes & 0 & 0.67 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{matrix\_\allowbreak flatten} & sprint & accepts & yes & 1 & 0.03 & -- & -- & 5 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{max\_\allowbreak capped\_\allowbreak climb} & sprint & accepts & yes & 0 & 0.04 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{moving\_\allowbreak cap\_\allowbreak interval} & sprint & accepts & yes & 0 & 0.12 & -- & -- & 2 & 0 & t/o & t/o & sat & sat \\
-\raggedright\texttt{moving\_\allowbreak floor} & sprint & accepts & yes & 0 & 0.06 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{moving\_\allowbreak floor\_\allowbreak calls} & sprint & accepts & yes & 0 & 0.39 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
-\raggedright\texttt{moving\_\allowbreak floor\_\allowbreak rising\_\allowbreak test} & sprint & accepts & yes & 0 & 0.20 & -- & -- & 2 & 0 & t/o & t/o & sat & sat \\
-\raggedright\texttt{moving\_\allowbreak interval\_\allowbreak guard} & sprint & accepts & yes & 2 & 10.88 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{moving\_\allowbreak native\_\allowbreak menu} & sprint & accepts & yes & 1 & 1.50 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp\_\allowbreak harder\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.03 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{oblique\_\allowbreak guard} & sprint & accepts & yes & 0 & 0.04 & -- & -- & 4 & 2 & -- & -- & -- & -- \\
-\raggedright\texttt{observed\_\allowbreak coordinate} & sprint & accepts & yes & 0 & 0.27 & -- & -- & 3 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{observed\_\allowbreak tag} & sprint & accepts & yes & 0 & 0.56 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{only\_\allowbreak guarded\_\allowbreak arm} & sprint & accepts & yes & 0 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{opaque\_\allowbreak guard} & sprint & accepts & yes & 0 & 1.12 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{opposite\_\allowbreak result\_\allowbreak bands} & sprint & accepts & yes & 1 & 35.10 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{ordered\_\allowbreak calls} & sprint & accepts & yes & 0 & 0.48 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{packed\_\allowbreak closure} & sprint & accepts & yes & 1 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{packed\_\allowbreak payload} & sprint & accepts & yes & 1 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{pattern\_\allowbreak written\_\allowbreak precondition} & sprint & accepts & yes & 1 & 0.02 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{private\_\allowbreak result\_\allowbreak key} & sprint & accepts & yes & 1 & 28.78 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{public\_\allowbreak interval\_\allowbreak bound} & sprint & accepts & yes & 3 & 0.08 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{punctured\_\allowbreak two\_\allowbreak keys} & sprint & accepts & yes & 1 & 4.68 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{redundant\_\allowbreak supplier} & sprint & accepts & yes & 0 & 0.40 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
-\raggedright\texttt{reflected\_\allowbreak floor} & sprint & accepts & yes & 0 & 0.38 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{double\_\allowbreak rate\_\allowbreak supplier} & sprint & accepts & yes & 0 & 1.56 & 0.007 & 8 & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{equal\_\allowbreak triple} & sprint & accepts & yes & 0 & 0.01 & 0.005 & 2 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{erased\_\allowbreak interval} & sprint & search fails & -- & 2 & 6.60 & -- & -- & -- & -- & -- & -- & -- & -- \\
+\raggedright\texttt{exported\_\allowbreak max\_\allowbreak precondition} & sprint & accepts & yes & 0 & 0.01 & 0.006 & 3 & 1 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{exported\_\allowbreak min\_\allowbreak precondition} & sprint & accepts & yes & 0 & 0.01 & 0.006 & 3 & 1 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{extremum\_\allowbreak split\_\allowbreak live} & sprint & accepts & yes & 0 & 0.02 & 0.005 & 2 & 1 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{fixed\_\allowbreak orbit} & sprint & accepts & yes & 2 & 0.03 & 0.007 & 3 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{folded\_\allowbreak cyclic\_\allowbreak value} & sprint & accepts & yes & 2 & 0.03 & 0.015 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{folded\_\allowbreak quadratic\_\allowbreak cycle} & sprint & accepts & yes & 3 & 0.12 & 0.087 & 10 & 2 & 0 & t/o & t/o & unk. & t/o \\
+\raggedright\texttt{four\_\allowbreak state\_\allowbreak interval} & sprint & accepts & yes & 2 & 8.33 & 0.017 & 13 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{fractional\_\allowbreak guard\_\allowbreak result} & sprint & accepts & yes & 1 & 0.03 & 0.008 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{function\_\allowbreak alias} & sprint & accepts & yes & 0 & 0.70 & 0.006 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{guard\_\allowbreak contract} & sprint & accepts & yes & 0 & 0.05 & 0.007 & 7 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{guard\_\allowbreak kills\_\allowbreak sibling\_\allowbreak arm} & sprint & accepts & yes & 0 & 0.02 & 0.005 & 3 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{guard\_\allowbreak overflow} & sprint & accepts & yes & 1 & 0.02 & 0.006 & 3 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{guarded\_\allowbreak client\_\allowbreak key} & sprint & accepts & yes & 1 & 0.05 & 0.007 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{guarded\_\allowbreak interval\_\allowbreak bands} & sprint & accepts & yes & 1 & 0.39 & 0.016 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{guarded\_\allowbreak payload} & sprint & accepts & yes & 0 & 0.70 & 0.007 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{impossible\_\allowbreak maximum} & sprint & accepts & yes & 1 & 0.01 & 0.005 & 1 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{inferred\_\allowbreak folded\_\allowbreak cycle} & sprint & accepts & yes & 3 & 2.60 & 2.017 & 10 & 2 & 0 & t/o & t/o & sat & t/o \\
+\raggedright\texttt{interior\_\allowbreak interval} & sprint & accepts & yes & 1 & 1.11 & 0.015 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{interior\_\allowbreak result\_\allowbreak key} & sprint & accepts & yes & 1 & 16.36 & 0.012 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{joint\_\allowbreak affine\_\allowbreak abduction} & sprint & accepts & yes & 0 & 1.03 & 0.008 & 9 & 3 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{joint\_\allowbreak native\_\allowbreak guard} & sprint & accepts & yes & 1 & 0.04 & 0.009 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{kept\_\allowbreak discarded\_\allowbreak retry} & sprint & accepts & yes & 0 & 0.04 & 0.006 & 7 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{lattice\_\allowbreak guard} & sprint & accepts & yes & 1 & 0.07 & 0.009 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{limit\_\allowbreak result\_\allowbreak keys} & sprint & accepts & yes & 1 & 2.87 & 0.007 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.05 & 0.007 & 12 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4\_\allowbreak annotated\_\allowbreak inplace} & sprint & accepts & yes & 1 & 0.07 & 0.008 & 12 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak harder\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.27 & 0.021 & 35 & 14 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak harder\_\allowbreak annotated\_\allowbreak inplace} & sprint & accepts & yes & 2 & 1.33 & 0.020 & 35 & 13 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak gauss\_\allowbreak rowMax\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.18 & 0.009 & 10 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.05 & 0.006 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4\_\allowbreak annotated} & sprint & accepts & yes & 2 & 0.13 & 0.014 & 22 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4\_\allowbreak annotated\_\allowbreak inplace} & sprint & accepts & yes & 2 & 0.48 & 0.016 & 22 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{local\_\allowbreak guard\_\allowbreak helper} & sprint & accepts & yes & 0 & 2.98 & 0.005 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{local\_\allowbreak guard\_\allowbreak pair} & sprint & accepts & yes & 0 & 0.06 & 0.006 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{local\_\allowbreak packed\_\allowbreak guards} & sprint & accepts & yes & 0 & 0.20 & 0.006 & 8 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{marked\_\allowbreak calls} & sprint & accepts & yes & 0 & 0.65 & 0.006 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{matrix\_\allowbreak flatten} & sprint & accepts & yes & 1 & 0.03 & 0.009 & 12 & 5 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{max\_\allowbreak capped\_\allowbreak climb} & sprint & accepts & yes & 0 & 0.04 & 0.005 & 3 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{moving\_\allowbreak cap\_\allowbreak interval} & sprint & accepts & yes & 0 & 0.12 & 0.007 & 12 & 2 & 0 & t/o & t/o & sat & sat \\
+\raggedright\texttt{moving\_\allowbreak floor} & sprint & accepts & yes & 0 & 0.07 & 0.006 & 7 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{moving\_\allowbreak floor\_\allowbreak calls} & sprint & accepts & yes & 0 & 0.37 & 0.007 & 8 & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{moving\_\allowbreak floor\_\allowbreak rising\_\allowbreak test} & sprint & accepts & yes & 0 & 0.20 & 0.008 & 10 & 2 & 0 & t/o & t/o & sat & sat \\
+\raggedright\texttt{moving\_\allowbreak interval\_\allowbreak guard} & sprint & accepts & yes & 2 & 10.80 & 0.012 & 8 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{moving\_\allowbreak native\_\allowbreak menu} & sprint & accepts & yes & 1 & 1.51 & 0.011 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp\_\allowbreak harder\_\allowbreak annotated} & sprint & accepts & yes & 1 & 0.03 & 0.007 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{oblique\_\allowbreak guard} & sprint & accepts & yes & 0 & 0.04 & 0.009 & 14 & 4 & 2 & -- & -- & -- & -- \\
+\raggedright\texttt{observed\_\allowbreak coordinate} & sprint & accepts & yes & 0 & 0.27 & 0.007 & 7 & 3 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{observed\_\allowbreak tag} & sprint & accepts & yes & 0 & 0.55 & 0.006 & 5 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{only\_\allowbreak guarded\_\allowbreak arm} & sprint & accepts & yes & 0 & 0.01 & 0.004 & 1 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{opaque\_\allowbreak guard} & sprint & accepts & yes & 0 & 1.13 & 0.006 & 7 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{opposite\_\allowbreak result\_\allowbreak bands} & sprint & accepts & yes & 1 & 35.01 & 0.012 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{ordered\_\allowbreak calls} & sprint & accepts & yes & 0 & 0.48 & 0.006 & 7 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{packed\_\allowbreak closure} & sprint & accepts & yes & 1 & 0.01 & 0.003 & 0 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{packed\_\allowbreak payload} & sprint & accepts & yes & 1 & 0.02 & 0.005 & 4 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{pattern\_\allowbreak written\_\allowbreak precondition} & sprint & accepts & yes & 1 & 0.02 & 0.003 & 0 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{private\_\allowbreak result\_\allowbreak key} & sprint & accepts & yes & 1 & 28.58 & 0.012 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{public\_\allowbreak interval\_\allowbreak bound} & sprint & accepts & yes & 3 & 0.08 & 0.012 & 14 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{punctured\_\allowbreak two\_\allowbreak keys} & sprint & accepts & yes & 1 & 4.68 & 0.010 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{redundant\_\allowbreak supplier} & sprint & accepts & yes & 0 & 0.40 & 0.007 & 8 & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{reflected\_\allowbreak floor} & sprint & accepts & yes & 0 & 0.38 & 0.007 & 8 & 2 & 0 & t/o & t/o & unk. & sat \\
 \raggedright\texttt{reflected\_\allowbreak result\_\allowbreak key} & sprint & search fails & -- & 1 & 0.52 & -- & -- & -- & -- & -- & -- & -- & -- \\
 \raggedright\texttt{result\_\allowbreak dependent\_\allowbreak key} & sprint & search fails & -- & 1 & 0.50 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{scaled\_\allowbreak coordinate} & sprint & accepts & yes & 0 & 0.51 & -- & -- & 3 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{scaled\_\allowbreak result\_\allowbreak key} & sprint & accepts & yes & 1 & 22.63 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{separate\_\allowbreak precondition} & sprint & accepts & yes & 1 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{separated\_\allowbreak result\_\allowbreak keys} & sprint & search fails & -- & 1 & 1.05 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{separating\_\allowbreak pair} & sprint & accepts & yes & 0 & 0.03 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{shared\_\allowbreak result\_\allowbreak allowance} & sprint & accepts & yes & 0 & 0.12 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{shared\_\allowbreak result\_\allowbreak allowance\_\allowbreak 2} & sprint & accepts & yes & 0 & 0.36 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{shifted\_\allowbreak capped\_\allowbreak climb} & sprint & accepts & yes & 0 & 0.06 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{signed\_\allowbreak tag} & sprint & accepts & yes & 0 & 0.72 & -- & -- & 2 & 0 & sat & sat & unk. & sat \\
-\raggedright\texttt{skew\_\allowbreak floor} & sprint & accepts & yes & 0 & 0.45 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
-\raggedright\texttt{spectral\_\allowbreak cyclic\_\allowbreak value} & sprint & accepts & yes & 5 & 0.36 & -- & -- & 2 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{split\_\allowbreak shifted\_\allowbreak climb} & sprint & accepts & yes & 0 & 0.07 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{scaled\_\allowbreak coordinate} & sprint & accepts & yes & 0 & 0.52 & 0.007 & 7 & 3 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{scaled\_\allowbreak result\_\allowbreak key} & sprint & accepts & yes & 1 & 22.54 & 0.012 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{separate\_\allowbreak precondition} & sprint & accepts & yes & 1 & 0.02 & 0.008 & 4 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{separated\_\allowbreak result\_\allowbreak keys} & sprint & search fails & -- & 1 & 1.03 & -- & -- & -- & -- & -- & -- & -- & -- \\
+\raggedright\texttt{separating\_\allowbreak pair} & sprint & accepts & yes & 0 & 0.03 & 0.009 & 8 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{shared\_\allowbreak result\_\allowbreak allowance} & sprint & accepts & yes & 0 & 0.12 & 0.013 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{shared\_\allowbreak result\_\allowbreak allowance\_\allowbreak 2} & sprint & accepts & yes & 0 & 0.36 & 0.012 & 6 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{shifted\_\allowbreak capped\_\allowbreak climb} & sprint & accepts & yes & 0 & 0.06 & 0.007 & 13 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{signed\_\allowbreak tag} & sprint & accepts & yes & 0 & 0.72 & 0.011 & 8 & 2 & 0 & sat & sat & unk. & sat \\
+\raggedright\texttt{skew\_\allowbreak floor} & sprint & accepts & yes & 0 & 0.45 & 0.008 & 8 & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{spectral\_\allowbreak cyclic\_\allowbreak value} & sprint & accepts & yes & 5 & 0.34 & 0.025 & 14 & 2 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{split\_\allowbreak shifted\_\allowbreak climb} & sprint & accepts & yes & 0 & 0.07 & 0.007 & 14 & 2 & 0 & sat & sat & sat & sat \\
 \raggedright\texttt{staged\_\allowbreak result\_\allowbreak keys} & sprint & search fails & -- & 1 & 1.75 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{state\_\allowbreak coordinate} & sprint & accepts & yes & 0 & 0.33 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{state\_\allowbreak dependent\_\allowbreak interval} & sprint & accepts & yes & 2 & 3.70 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{switched\_\allowbreak result\_\allowbreak band} & sprint & accepts & yes & 1 & 22.49 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{symbolic\_\allowbreak floor\_\allowbreak hint} & sprint & accepts & yes & 1 & 0.09 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{tagged\_\allowbreak floor} & sprint & accepts & yes & 0 & 0.67 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
-\raggedright\texttt{tied\_\allowbreak result\_\allowbreak keys} & sprint & accepts & yes & 1 & 95.91 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{tighter\_\allowbreak supplier} & sprint & accepts & yes & 0 & 0.54 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
-\raggedright\texttt{toplevel\_\allowbreak pattern\_\allowbreak hidden} & sprint & accepts & yes & 0 & 0.03 & -- & -- & 9 & 2 & -- & -- & -- & -- \\
-\raggedright\texttt{translated\_\allowbreak coordinate} & sprint & accepts & yes & 0 & 0.62 & -- & -- & 3 & 1 & -- & -- & -- & -- \\
-\raggedright\texttt{two\_\allowbreak input\_\allowbreak interval} & sprint & accepts & no target & 2 & 11.22 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{state\_\allowbreak coordinate} & sprint & accepts & yes & 0 & 0.33 & 0.007 & 7 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{state\_\allowbreak dependent\_\allowbreak interval} & sprint & accepts & yes & 2 & 3.70 & 0.012 & 9 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{switched\_\allowbreak result\_\allowbreak band} & sprint & accepts & yes & 1 & 22.32 & 0.011 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{symbolic\_\allowbreak floor\_\allowbreak hint} & sprint & accepts & yes & 1 & 0.09 & 0.008 & 12 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{tagged\_\allowbreak floor} & sprint & accepts & yes & 0 & 0.64 & 0.010 & 6 & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{tied\_\allowbreak result\_\allowbreak keys} & sprint & accepts & yes & 1 & 95.13 & 0.012 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{tighter\_\allowbreak supplier} & sprint & accepts & yes & 0 & 0.54 & 0.008 & 8 & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{toplevel\_\allowbreak pattern\_\allowbreak hidden} & sprint & accepts & yes & 0 & 0.03 & 0.012 & 10 & 9 & 2 & -- & -- & -- & -- \\
+\raggedright\texttt{translated\_\allowbreak coordinate} & sprint & accepts & yes & 0 & 0.59 & 0.007 & 7 & 3 & 1 & -- & -- & -- & -- \\
+\raggedright\texttt{two\_\allowbreak input\_\allowbreak interval} & sprint & accepts & no target & 2 & 11.16 & 0.016 & 13 & 0 & 0 & -- & -- & -- & -- \\
 \raggedright\texttt{unconstrained\_\allowbreak result} & sprint & value restr. & -- & 0 & 0.01 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{unit\_\allowbreak floor\_\allowbreak shift} & sprint & accepts & yes & 0 & 0.07 & -- & -- & 2 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{unreachable\_\allowbreak payload} & sprint & accepts & yes & 1 & 0.05 & -- & -- & 1 & 0 & sat & sat & sat & sat \\
-\raggedright\texttt{unused\_\allowbreak result\_\allowbreak key} & sprint & search fails & -- & 1 & 7.09 & -- & -- & -- & -- & -- & -- & -- & -- \\
-\raggedright\texttt{variable\_\allowbreak width\_\allowbreak interval} & sprint & accepts & yes & 2 & 3.88 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{weighted\_\allowbreak prefix\_\allowbreak cycle} & sprint & accepts & yes & 4 & 3.04 & -- & -- & 4 & 0 & t/o & t/o & unk. & t/o \\
-\raggedright\texttt{word\_\allowbreak guard\_\allowbreak cycle} & sprint & accepts & yes & 3 & 0.03 & -- & -- & 2 & 0 & t/o & t/o & unk. & sat \\
-\raggedright\texttt{written\_\allowbreak callback} & sprint & accepts & yes & 1 & 0.02 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{written\_\allowbreak precondition} & sprint & accepts & yes & 1 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
-\raggedright\texttt{written\_\allowbreak precondition\_\allowbreak linear} & sprint & accepts & yes & 1 & 0.01 & -- & -- & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{unit\_\allowbreak floor\_\allowbreak shift} & sprint & accepts & yes & 0 & 0.08 & 0.007 & 7 & 2 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{unreachable\_\allowbreak payload} & sprint & accepts & yes & 1 & 0.05 & 0.008 & 9 & 1 & 0 & sat & sat & sat & sat \\
+\raggedright\texttt{unused\_\allowbreak result\_\allowbreak key} & sprint & search fails & -- & 1 & 7.08 & -- & -- & -- & -- & -- & -- & -- & -- \\
+\raggedright\texttt{variable\_\allowbreak width\_\allowbreak interval} & sprint & accepts & yes & 2 & 3.87 & 0.014 & 8 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{weighted\_\allowbreak prefix\_\allowbreak cycle} & sprint & accepts & yes & 4 & 3.02 & 2.474 & 15 & 4 & 0 & t/o & t/o & unk. & t/o \\
+\raggedright\texttt{word\_\allowbreak guard\_\allowbreak cycle} & sprint & accepts & yes & 3 & 0.03 & 0.007 & 8 & 2 & 0 & t/o & t/o & unk. & sat \\
+\raggedright\texttt{written\_\allowbreak callback} & sprint & accepts & yes & 1 & 0.02 & 0.006 & 6 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{written\_\allowbreak precondition} & sprint & accepts & yes & 1 & 0.01 & 0.006 & 3 & 0 & 0 & -- & -- & -- & -- \\
+\raggedright\texttt{written\_\allowbreak precondition\_\allowbreak linear} & sprint & accepts & yes & 1 & 0.01 & 0.005 & 3 & 0 & 0 & -- & -- & -- & -- \\
 \end{longtable}}

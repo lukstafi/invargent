@@ -1,11 +1,11 @@
-# date: 2026-12-17T21:14:45
-# invargent: 33ce3607032a5040c717e244de7b6aa72ccdc699
-# compiler_sha256: 251326fea57539a6f5784d6e036a6fe0e59e5bc8561ed42f2e3450b9d6bb83fc
+# date: 2026-12-18T17:03:07
+# invargent: 3f70a1c6c5550113b561bb15df7126f96a259957
+# compiler_sha256: 34f516e1208540acae2fdb7d4b074f42dd7365dc3e4ab279e5d3ecdffe6986c9
 # ocaml: 5.5.1
 # z3: Z3 version 5.4.1 - 64 bit
-# box: LukaszsacStudio.fritz.box
-# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Max, 16 cores
-# results_sha256: 1e33b1980663ec1c32fa021aee5465291951fca7b45178d9b78319fa758ca428
+# box: Lukaszs-MacBook-Pro
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Pro, 14 cores
+# results_sha256: 8d0ba4a3ee490bd3be460ca32930b8ed9ad336f0920850fbac34a6d298e561e1
 # checker -check_timeout 60000 (60 s)
 program,invariant_retries
 affine_cyclic_values,0
@@ -20,6 +20,7 @@ binary_plus_harder_annotated,0
 binary_upper_bound,0
 binomial_heap,0
 binomial_heap_merge,0
+binomial_heap_merge_unannotated,0
 binomial_heap_nonrec,0
 broader_guard,0
 callback_input,0

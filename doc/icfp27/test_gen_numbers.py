@@ -396,14 +396,11 @@ class GenNumbersCliTest(unittest.TestCase):
         root = ROOT / "bench/results"
         header, fields, rows = _read_csv_with_header(root / "checker_solvers.csv")
         _, _, main = _read_csv_with_header(root / "results.csv")
-        compared = {r["program"]: r for r in rows}
-        self.assertEqual(set(compared),
-                         {r["program"] for r in main} | {"binomial_heap_merge_unannotated"})
-        changed = {r["program"] for r in main
-                   if compared[r["program"]]["fixture_sha256"] != r["fixture_sha256"]}
-        self.assertEqual(changed, {"equal1_wrong", "equal_assert"})
-        for r in main:
-            self.assertEqual(compared[r["program"]]["flags"], r["flags"], r["program"])
+
+        def inputs(table):
+            return [(r["program"], r["fixture_sha256"], r["flags"]) for r in table]
+
+        self.assertCountEqual(inputs(rows), inputs(main))
         macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
         self.assertEqual(int(macros["SolverPrograms"]), len(rows))
         self.assertEqual(int(macros["SolverQueries"]),
