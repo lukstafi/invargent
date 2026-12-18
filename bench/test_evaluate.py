@@ -113,6 +113,7 @@ SYNTHETIC_HORN_EXPORT = (
     "(check-sat)\n"
 )
 SYNTHETIC_GADTI = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
+CHECKER_SUMMARY = "Checker: 7 obligations, 3 solver queries, 0.004s\n"
 
 
 def temp_parent():
@@ -368,12 +369,12 @@ class CompareTest(unittest.TestCase):
                 f.write(content)
         return run_compare(self.baseline, self.rerun, *extra_args)
 
-    def test_answer_check_elapsed_columns_compare_as_timings(self):
+    def test_checker_and_answer_check_elapsed_columns_compare_as_timings(self):
         fields = ("answer_solves_time", "answer_solves_int_time",
-                  "any_answer_solves_time", "any_answer_solves_int_time")
+                  "any_answer_solves_time", "any_answer_solves_int_time", "checker_time")
         header = "program,fixture_sha256,flags," + ",".join(fields) + "\n"
-        proc = self.compare(header + "p,hash,,1.00,2.00,3.00,4.00\n",
-                            header + "p,hash,,2.00,3.00,4.00,5.00\n")
+        proc = self.compare(header + "p,hash,,1.00,2.00,3.00,4.00,0.004\n",
+                            header + "p,hash,,2.00,3.00,4.00,5.00,0.005\n")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Pairs with timing differences: 1.", proc.stdout)
         self.assertIn("Only timings changed.", proc.stdout)
@@ -1104,6 +1105,7 @@ class ResultsMarkdownTest(unittest.TestCase):
     def test_checker_answer_and_solver_verdicts(self):
         result = dict(program="liquid_heapsort_heapify_simpler2", tier="dsolve",
                       invargent="accepts", checker_verdict="accepted",
+                      checker_time="0.004", obligations="7", queries=1,
                       predicates=3, existential=0, answer_solves="passes",
                       answer_solves_int="undecided", spacer="timeout")
         args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
@@ -1118,6 +1120,8 @@ class ResultsMarkdownTest(unittest.TestCase):
         ))
         self.assertEqual(cells["program"], "liquid_heapsort_heapify_simpler2")
         self.assertEqual(cells["checker verdict"], "accepted")
+        self.assertEqual(cells["checker (s)"], "0.004")
+        self.assertEqual(cells["obligations"], "7")
         self.assertEqual(cells["existential heads"], "0")
         self.assertEqual(cells["answer solves clauses"], "passes")
         self.assertEqual(cells["answer solves clauses (Int)"], "undecided")
@@ -1203,6 +1207,16 @@ class ResultsMarkdownTest(unittest.TestCase):
 
 
 class ResultsProvenanceTest(unittest.TestCase):
+    def test_checked_success_requires_one_exact_summary(self):
+        row = ("broader_guard", "sprint", "", "", "")
+        args = types.SimpleNamespace(compiler=None, export_only=False, entry="inferred",
+                                     infer_timeout=10, check_timeout=60000, keep=False)
+        for out in ("", "  " + CHECKER_SUMMARY, CHECKER_SUMMARY.replace("004s", "004s extra"),
+                    CHECKER_SUMMARY * 2):
+            with self.subTest(out=out), mock.patch.object(evaluate, "run", return_value=(0, out, 1)):
+                result = evaluate.evaluate(row, args, [])
+                self.assertIn("expected one checker timing summary", result["tool_error"])
+
     def test_results_csv_records_normalized_inferred_signature_and_reference_provenance(self):
         signature = b" \nval f :\n\tInteger  0\n"
         digest = evaluate.signature_sha256("val f : Integer 0")
@@ -1220,10 +1234,11 @@ class ResultsProvenanceTest(unittest.TestCase):
         def fake_run(cmd, timeout, cwd):
             name = os.path.splitext(cmd[-1])[0]
             status, output, written = outcomes[name]
+            self.assertIn("-time", cmd)
             if written is not None:
                 with open(os.path.join(cwd, name + ".gadti"), "wb") as f:
                     f.write(written)
-            return status, output, 0.01
+            return status, "Total time 0.001s\n" + CHECKER_SUMMARY + output, 0.01
 
         with tempfile.TemporaryDirectory(dir=temp_parent()) as out:
             argv = ["evaluate.py", "--no-build", "--jobs", "2", "--solvers", "",
@@ -1236,6 +1251,11 @@ class ResultsProvenanceTest(unittest.TestCase):
             rows = {r["program"]: r for r in read_csv_rows(os.path.join(out, "results.csv"))}
 
         self.assertEqual(rows["broader_guard"]["invargent"], "accepts")
+        self.assertEqual(rows["broader_guard"]["checker_time"], "0.004")
+        self.assertEqual(rows["broader_guard"]["obligations"], "7")
+        for name in ("fixed_orbit", "moving_floor"):
+            self.assertEqual(rows[name]["checker_time"], "")
+            self.assertEqual(rows[name]["obligations"], "")
         self.assertEqual(rows["broader_guard"]["expected_type"], "no")
         self.assertEqual(rows["broader_guard"]["reference_target"], "broader_guard.gadti.target")
         self.assertEqual(rows["broader_guard"]["signature_sha256"], digest)
@@ -1268,7 +1288,7 @@ class ResultsProvenanceTest(unittest.TestCase):
             name = os.path.splitext(cmd[-1])[0]
             with open(os.path.join(cwd, name + ".gadti"), "wb") as f:
                 f.write(b"val f : Integer 0\n")
-            return 0, "", 0.01
+            return 0, CHECKER_SUMMARY, 0.01
 
         with tempfile.TemporaryDirectory(dir=temp_parent()) as tmp:
             examples = Path(tmp) / "examples"
@@ -1754,12 +1774,12 @@ class ExpectedTypeTest(unittest.TestCase):
         def fake_run(cmd, timeout, cwd):
             with open(os.path.join(cwd, name + ".gadti"), "w", encoding="utf-8") as f:
                 f.write(printed)
-            return 0, "", 0.0
+            return 0, CHECKER_SUMMARY, 0.0
 
         row = (name, "sprint", "", "", "")
         args = types.SimpleNamespace(
             compiler=None, export_only=False, infer_timeout=180, check_timeout=60000,
-            keep=False,
+            entry="inferred", keep=False,
         )
         with mock.patch.object(evaluate, "run", side_effect=fake_run), \
              mock.patch.object(evaluate, "EXAMPLES", examples):
@@ -1917,6 +1937,8 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(set(rows), set(SMOKE_PROGRAMS))
             for prog in SMOKE_PROGRAMS:
                 self.assertEqual(rows[prog]["invargent"], "accepts", prog)
+                self.assertRegex(rows[prog]["checker_time"], r"^[0-9]+\.[0-9]{3}$")
+                self.assertGreater(int(rows[prog]["obligations"]), 0)
                 self.assertEqual(rows[prog]["spacer"], "sat", prog)
                 self.assertEqual(rows[prog]["spacer_model"], "passes", prog)
                 self.assertEqual(rows[prog]["flags"], "", prog)
@@ -2682,7 +2704,7 @@ class RejectionKindTest(unittest.TestCase):
         for export_only in (False, True):
             args = types.SimpleNamespace(
                 export_only=export_only, compiler=None, infer_timeout=10,
-                check_timeout=60000, keep=False,
+                check_timeout=60000, entry="inferred", keep=False,
             )
             for diagnostic, outcome, verdict in cases:
                 with self.subTest(export_only=export_only, diagnostic=diagnostic):
@@ -2709,7 +2731,7 @@ class RejectionKindTest(unittest.TestCase):
         for export_only in (False, True):
             args = types.SimpleNamespace(
                 export_only=export_only, compiler=None, infer_timeout=10,
-                check_timeout=60000, keep=False,
+                check_timeout=60000, entry="inferred", keep=False,
             )
             for status, out in cases:
                 with self.subTest(export_only=export_only, status=status, out=out):
@@ -3130,6 +3152,7 @@ class RejectionKindTest(unittest.TestCase):
             self.assertEqual(int(got["AllSearchFails"]), base_sf - 2)
             self.assertIn(r"\texttt{non\_\allowbreak pointwise\_\allowbreak vary}", got["ValueRestrictionList"])
             self.assertIn(r"\texttt{pointwise\_\allowbreak head}", got["ParseErrorList"])
+            tables = tables.replace(r"\allowbreak ", "")
             vary_line = next(l for l in tables.splitlines() if r"\texttt{non\_pointwise\_vary} &" in l)
             self.assertIn(" & value restr. & ", vary_line)
             head_line = next(l for l in tables.splitlines() if r"\texttt{pointwise\_head} &" in l)

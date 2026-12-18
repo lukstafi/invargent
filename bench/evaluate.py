@@ -29,11 +29,20 @@ malformed row widths):
    an independent solver process.
 
 Outputs go to bench/results/: results.csv, results.md and toolchain.txt.
+Use a trusted directory. Plain open creates absent files, truncates regular
+files, follows symlinks and leaves FIFOs, devices, descriptor paths and
+other special files to the OS, where opening them can block or fail.
 Every result CSV records run provenance in leading `# key: value` lines
 (`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`,
 solver versions where applicable, and run limits or ablation flags) and
 per-row `flags` and `fixture_sha256` (the SHA-256 of the input `.gadt`
 bytes).
+
+For results.csv, a successful run with checking enabled must emit exactly
+one unindented -time summary matching CHECKER_TIMING in the initial
+compiler's joined stdout and stderr. Only its obligation count and elapsed
+seconds enter the table. We ignore per-item times, the solver query count
+and later Horn checks. Other outcomes leave both fields blank.
 
 The CSV records a checker verdict on success with checking enabled. A negative
 status means a signal killed the process. On the initial compiler run it records
@@ -624,7 +633,8 @@ def verdict(out, status):
 
 CHECKER_REJECTION = re.compile(r"^Checker: \[(refuted|undecided)\] [^\n]+$", re.M)
 LEGACY_GROUPED_CHECKER = re.compile(r"^Checker: \d+ obligations? fails?:$")
-CHECKER_TIMING = re.compile(r"Checker: [0-9]+ obligations, [0-9]+ solver queries, [0-9]+\.[0-9]{3}s")
+CHECKER_TIMING = re.compile(
+    r"^Checker: ([0-9]+) obligations, [0-9]+ solver queries, ([0-9]+\.[0-9]{3})s$", re.M)
 
 UNKNOWN_HEADLINES = (
     "Checker: the solver could not decide whether these conclusions hold "
@@ -1489,8 +1499,12 @@ def evaluate(row, args, solvers):
             res["existential_markers"] = len(MARKER.findall(code))
             res["assertion_hints"] = len(ASSERTION.findall(code))
         compiler = args.compiler or EXE
+        mode = ["-horn", name + ".smt2"]
+        measure_checker = not args.export_only and args.entry == "inferred" and "-no_check" not in flags
+        if measure_checker:
+            mode.append("-time")
         status, out, secs = run(
-            checked_invargent_cmd(compiler, ["-horn", name + ".smt2"], flags, gadt, args),
+            checked_invargent_cmd(compiler, mode, flags, gadt, args),
             args.infer_timeout, cwd=work)
         res["infer_time"] = "%.2f" % secs
         if status is None:
@@ -1520,6 +1534,11 @@ def evaluate(row, args, solvers):
             res["invargent"] = "accepts"
             if "-no_check" not in flags:
                 res["checker_verdict"] = "accepted"
+            if measure_checker:
+                summaries = CHECKER_TIMING.findall(out)
+                if len(summaries) != 1:
+                    raise ToolError(f"expected one checker timing summary, found {len(summaries)}")
+                res["obligations"], res["checker_time"] = summaries[0]
         horn = os.path.join(work, name + ".smt2")
         st = horn_stats(horn) if os.path.exists(horn) else None
         if args.export_only:
@@ -2760,7 +2779,8 @@ def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
 
 ANSWER_CHECK_FIELDS = ("answer_solves", "answer_solves_int",
                        "any_answer_solves", "any_answer_solves_int")
-COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type", "reference_target",
+COLUMNS = ["program", "tier", "invargent", "infer_time", "checker_time", "obligations",
+           "expected_type", "reference_target",
            "reference_sha256", "signature_sha256", "annotations", "predicates", "rules", "queries",
            "existential", "quantified", "answer_solves", "answer_solves_time",
            "answer_solves_int", "answer_solves_int_time",
@@ -2899,6 +2919,7 @@ def markdown(results, solvers, tc, args):
     # Full table.
     out += ["## Programs", ""]
     head = ["program", "tier", "InvarGenT", "checker verdict", "time (s)",
+            "checker (s)", "obligations",
             "expected type", "annotations", "predicates", "existential heads",
             "answer solves clauses"]
     if integer_solvers:
@@ -2910,7 +2931,8 @@ def markdown(results, solvers, tc, args):
     for r in results:
         cells = [r["program"], r["tier"], r.get("invargent", ""),
                  r.get("checker_verdict", ""),
-                 r.get("infer_time", ""), r.get("expected_type", ""),
+                 r.get("infer_time", ""), r.get("checker_time", ""),
+                 r.get("obligations", ""), r.get("expected_type", ""),
                  str(r.get("annotations", "")), str(r.get("predicates", "")),
                  str(r.get("existential", "")), r.get("answer_solves", "")]
         if integer_solvers:

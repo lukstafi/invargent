@@ -23,6 +23,11 @@ where it failed. The invariant count reads one nonnegative retry count per
 accepted program, only for the exact results.csv identified by the replay.
 An absent or stale replay leaves the count open.
 
+The full table reads checker_time (seconds with three decimal places) and
+obligations (an unsigned count) together on checked successes. Both cells
+must be empty elsewhere. A legacy table with neither column leaves the
+measurements pending. Horn queries and diagnostics supply neither number.
+
 Use a trusted output directory. The generator creates missing TeX files
 and truncates existing regular files. Plain open follows symlinks and
 leaves FIFOs, devices, descriptor paths and other special files to the OS,
@@ -823,6 +828,9 @@ def main():
                  "rerun bench/evaluate.py to regenerate it")
     try:
         by_name = index_programs(rows, "results.csv")
+        has_stats = "checker_time" in fieldnames
+        if has_stats != ("obligations" in fieldnames):
+            raise ValueError("results.csv: checker_time and obligations must occur together")
         for r in rows:
             outcome = r.get("invargent")
             if outcome not in TABLE_VERDICTS:
@@ -832,6 +840,14 @@ def main():
                        ", ".join(sorted(TABLE_VERDICTS)))
                 )
             rejection_kind(r)
+            if has_stats:
+                elapsed, count = r["checker_time"], r["obligations"]
+                if outcome == "accepts" and "-no_check" not in r["flags"].split():
+                    if not (re.fullmatch(r"[0-9]+\.[0-9]{3}", elapsed or "")
+                            and re.fullmatch(r"[0-9]+", count or "")):
+                        raise ValueError(f"{r['program']}: invalid checker_time or obligations")
+                elif (elapsed, count) != ("", ""):
+                    raise ValueError(f"{r['program']}: unexpected checker_time or obligations")
             if outcome == "accepts" and r.get("expected_type") not in REFERENCE_VERDICTS:
                 raise ValueError(
                     "%s: invalid expected_type %r for accepted row (expected one of %s)"
@@ -1483,9 +1499,11 @@ def main():
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
 
         f.write("\\newcommand{\\FullTable}{%\n")
-        f.write("\\begin{longtable}{llllrrrr%s}\n\\toprule\n" % ("l" * n_solvers))
-        head = table_row(["Program", "Tier", "\\tool", "Exp.", "Ann.", "Time", "Preds",
-                          "Ex.\\,h.", *solver_names]) + "\\midrule\n"
+        if not has_stats:
+            f.write("\\pending{The benchmark run predates the Check and Obl. columns.}\n")
+        f.write("\\begin{longtable}{p{13em}lllrrrrrr%s}\n\\toprule\n" % ("l" * n_solvers))
+        head = table_row(["Program", "Tier", "\\tool", "Exp.", "Ann.", "Time", "Check",
+                          "Obl.", "Preds", "Ex.\\,h.", *solver_names]) + "\\midrule\n"
         f.write(head + "\\endfirsthead\n\\toprule\n" + head + "\\endhead\n"
                 "\\bottomrule\n\\endfoot\n")
         for r in sorted(rows, key=lambda r: (TIERS.index(r["tier"]), r["program"])):
@@ -1499,9 +1517,10 @@ def main():
                 row_verdict = TABLE_VERDICTS[r["invargent"]]
             solver_cells = [cell(r[s]) if r[s] in RAN else "--" for s in solvers]
             f.write(table_row([
-                "\\texttt{%s}" % tex(r["program"]), r["tier"], row_verdict,
+                "\\raggedright\\texttt{%s}" % brk(r["program"]), r["tier"], row_verdict,
                 r["expected_type"] if acc else "--", r["annotations"],
-                time(r["infer_time"]), r["predicates"] or "--",
+                time(r["infer_time"]), r.get("checker_time") or "--",
+                r.get("obligations") or "--", r["predicates"] or "--",
                 r["existential"] or "--", *solver_cells]))
         f.write("\\end{longtable}}\n")
 
