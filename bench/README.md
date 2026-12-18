@@ -52,11 +52,9 @@ The report compares each definite verdict with the prediction for its arithmetic
 ## Comparing the checker's SMT solvers
 
 [The comparison](results/checker_solvers.csv) covers every row of
-`programs.tsv` at `9bd893fe`. That manifest includes the unannotated binomial
-heap merge added after the 250-program evaluation. Two sources changed
-in the meantime. Both `equal1_wrong` and `equal_assert` lost the declaration
-`datacons Zero : Int` in `d0628b64`. The 250 shared programs kept their
-flags. To reproduce the comparison, use `9bd893fe` with OCaml 5.5.1, Z3 5.4.1 and cvc5 1.5.0 on `PATH`. Set
+`programs.tsv` at `9bd893fe`. All 251 program names, fixture hashes and
+flags match the evaluation at `3f70a1c6`. To reproduce the comparison,
+use `9bd893fe` with OCaml 5.5.1, Z3 5.4.1 and cvc5 1.5.0 on `PATH`. Set
 `scratch` to an existing directory outside the checkout.
 
 ```sh
@@ -114,13 +112,13 @@ python3 -B bench/mutation_study.py --run > "$scratch/results.csv"
 python3 -B bench/mutation_study.py --retry-exports > "$scratch/annotated.csv"
 ```
 
-The [plan](results/mutation/plan.csv) covers the 250 manifest programs in the
-paper's results table. Later additions to `programs.tsv` fall outside that
-cohort. An `original` row gives the flags, source hash, number of
-explicit tests and candidate counts for an acceptance in the paper's
-`results.csv`. Each row below it up to the next program replaces the
-half-open byte range `[start,end)` of that original by `replacement`.
-An `excluded` row records a program the paper's run did not accept.
+The [plan](results/mutation/plan.csv) covers the 250 programs evaluated at
+`33ce3607`, before the unannotated binomial heap merge joined the manifest.
+An `original` row gives the flags, source hash, number of explicit tests
+and candidate counts for an acceptance in that run. Each row below it
+up to the next program replaces the half-open byte range `[start,end)`
+of that original by `replacement`. An `excluded` row records a program
+that run did not accept.
 
 GuardProbe reads parsed definitions and constructor declarations. A guard
 edit adds one to the left side of a single numeric comparison in `if`,
@@ -169,7 +167,7 @@ cannot fail directly in this experiment.
 
 The checker accepted 401 of the 614 mutants. Search refused 192, the
 checker refuted 6 and 15 timed out. No compiler error interrupted a
-mutant. One of the 237 published acceptances, `guard_kills_sibling_arm`,
+mutant. One of the 237 original acceptances, `guard_kills_sibling_arm`,
 failed inference with `-keep_assert_false`. Removing that flag restored
 acceptance. In `SearchWiring.ml` the flag also delays sorting negative
 constraints by one iteration. We retained every planned edit.
@@ -505,12 +503,12 @@ The main InvarGenT run gets 180 s per program, the limit of the review drivers o
 
 ### Portability across machines
 
-The search counts steps and the checker limits Z3 by resources (`-check_rlimit`) backed by `-check_timeout 60000`. The runs on `macbook-pro` (Apple M4 Pro, 14 cores, macOS arm64) and `minix-amd-linux` (AMD Ryzen AI Max+ 395, 32 cores, Ubuntu x86_64) both measured commit `33ce3607` (#719). Both used four jobs, 180 s per program, 900 s per Horn answer or model check, 60 s per CHC solver, and serial ablation rechecks. Both used Z3 5.4.1, Eldarica 2.3 and Golem 0.9.0.
+The search counts steps and the checker limits Z3 by resources (`-check_rlimit`) backed by `-check_timeout 60000`. The runs on `macbook-pro` (Apple M4 Pro, 14 cores, macOS arm64) and `minix-amd-linux` (AMD Ryzen AI Max+ 395, 32 cores, Ubuntu x86_64) both measured commit `3f70a1c6c5550113b561bb15df7126f96a259957` (#827). Both used four jobs, 180 s per program, 900 s per Horn answer or model check, 60 s per CHC solver, and serial ablation rechecks. Both used Z3 5.4.1, Eldarica 2.3 and Golem 0.9.0.
 
-- All 1,177 paired rows agree on every non-timing field. That includes verdicts, expected-type checks, signature digests and Horn results on the 250 manifest rows, entry-clause comparisons and solver results on the 127 unconstrained-entry rows, verdicts and signatures on the 61 floor-division rows, and reached sets and outcomes on the 739 ablation rows (250 default runs and 489 non-default cells).
-- The answer checks for `weighted_prefix_cycle` return `undecided` on both hosts. Under `-horn_entry any`, the check with declared index sorts stops at `node`. The integer reading also stops at `ray` (169.30 s on `macbook-pro`, 179.03 s on `minix-amd-linux`).
-- The two `liquid_bsearch_harder` ablation cells that timed out in the parallel pass of #405 finish below the 180 s cap on both hosts. Disabling `hidden_witness_bounds` rejects in 61.56 s on `macbook-pro` and 68.67 s on `minix-amd-linux`. Disabling all strategies rejects in 25.61 s and 28.69 s, respectively.
-- On the 39 manifest runs taking at least 1 s on `macbook-pro`, `minix-amd-linux` took a median 1.00× as long (0.85–1.09×). The 17 completed floor-division pairs with the same cutoff had a median ratio of 1.01× (0.98–1.08×). The universal variants of `liquid_bsearch2_harder2`, `liquid_bsearch2_harder3` and `liquid_bsearch2_harder4` timed out on both hosts. The same nine accepted manifest programs took more than 10 s on both hosts.
+- All 1,181 paired rows agree on every non-timing field. The 251 manifest rows include 238 checked answers with 2,306 recorded obligations. The two hosts also agree on 127 unconstrained-entry rows, 61 floor-division rows and 742 ablation rows (251 default runs and 491 non-default cells).
+- The answer checks for `weighted_prefix_cycle` return `undecided` on both hosts. Under `-horn_entry any`, the check with declared index sorts stops at `node`. The integer reading also stops at `ray` (198.33 s on `macbook-pro`, 179.39 s on `minix-amd-linux`).
+- All 12 ablation timeouts recur on serial recheck on both hosts. The two `liquid_bsearch_harder` cells that timed out in the parallel pass of #405 finish below the 180 s cap. Disabling `hidden_witness_bounds` rejects in 60.94 s on `macbook-pro` and 69.89 s on `minix-amd-linux`. Disabling all strategies rejects in 25.68 s and 28.78 s, respectively.
+- On the 40 manifest runs taking at least 1 s on `macbook-pro`, `minix-amd-linux` took a median 1.01× as long (0.86–1.14×). The 18 completed floor-division pairs with the same cutoff had a median ratio of 1.01× (0.98–1.09×). The universal variants of `liquid_bsearch2_harder2`, `liquid_bsearch2_harder3` and `liquid_bsearch2_harder4` timed out on both hosts. The same nine accepted manifest programs took more than 10 s on both hosts.
 
 Outputs therefore split as follows:
 
