@@ -1357,6 +1357,47 @@ class ToolchainTest(unittest.TestCase):
 
 
 class ExportOnlyTest(unittest.TestCase):
+    def test_compiler_follows_symlink_before_parent(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            base = Path(scratch) / "base"
+            cur = Path(scratch) / "cur"
+            (base / "subdir").mkdir(parents=True)
+            cur.mkdir()
+            (cur / "link").symlink_to("../base/subdir")
+            for directory, status in ((base, 0), (cur, 1)):
+                compiler = directory / "Main.exe"
+                compiler.write_text(f"#!/bin/sh\nexit {status}\n", encoding="utf-8")
+                compiler.chmod(0o755)
+
+            out = Path(scratch) / "results"
+            proc = run_evaluate([
+                "--export-only", "--compiler", str(cur / "link" / ".." / "Main.exe"),
+                "--solvers", "", "--out", str(out), "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            header, _, [row] = evaluate.read_csv_with_header(out / "export_only.csv")
+            with self.subTest("execution"):
+                self.assertEqual(row["invargent"], "accepts")
+            with self.subTest("provenance"):
+                meta = evaluate.parse_header_meta(header)
+                self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(base / "Main.exe"))
+
+    def test_compiler_rejects_broken_symlink_before_parent(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch) / "Main.exe"
+            compiler.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            compiler.chmod(0o755)
+            link = Path(scratch) / "link"
+            link.symlink_to("missing/../Main.exe")
+            out = Path(scratch) / "results"
+            proc = run_evaluate([
+                "--export-only", "--compiler", str(link), "--solvers", "",
+                "--out", str(out), "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(f"compiler is not an executable file: {link}", proc.stderr)
+            self.assertFalse(out.exists())
+
     def test_compiler_solver_error_fails_without_writing_table(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler = os.path.join(scratch, "supplied compiler")

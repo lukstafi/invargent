@@ -3382,9 +3382,10 @@ def main():
         if args.answer_timeout <= 0:
             ap.error("--answer-timeout must be positive")
     if args.compiler is not None:
-        args.compiler = os.path.abspath(args.compiler)
+        # Check traversal first. realpath can collapse a missing directory followed by '..'.
         if not os.path.isfile(args.compiler) or not os.access(args.compiler, os.X_OK):
             ap.error(f"compiler is not an executable file: {args.compiler}")
+        args.compiler = os.path.realpath(args.compiler)
         args.no_build = True
     if args.entry == "any" and ablation_mode:
         ap.error("--entry any cannot be combined with an ablation mode")
