@@ -1516,7 +1516,7 @@ One forbidden read (\cref{lem:des-converse,thm:des-stageA,lem:des-decoder}) &
   \code{Decode.lean}: \code{Tracks.Binary.substitute}, \code{decode\_term}.
   \code{BinaryTracks.lean}: \code{Tracks.Binary.forces}, \code{binary\_iff}.
   \code{Source.lean}: \code{JCA.Repeated.Indexed.Source.two\_calls}.
-  \code{Boundary.lean}: \code{Tracks.stageB}, \code{boundary}, \code{halting}. \\
+  \code{Boundary.lean}: \code{Tracks.stageB}, \code{boundary}, \code{indexed}, \code{halting}. \\
 \bottomrule
 \end{tabular}
 \caption{Exact Lean~4 declarations supporting the designated-parameter results.}\label{tab:des-mech}
@@ -1532,6 +1532,7 @@ and complexity bounds of \cref{thm:des-monadic} (relying on
 in \cref{sec:des-undec}. For the last result Lean proves the reduction
 equivalence from \code{Indexed.Source} for both displayed prefixes,
 including the escape-free extraction, decoder and branching transfer.
-\code{Tracks.halting} instantiates it with a finite-state Turing machine.
+For each machine and input, \code{Tracks.halting} identifies the verdict
+of the generated implication with halting on that input.
 The enumeration argument, effectiveness of preprocessing and the external
 source hardness result~\cite{GanzingerJV98} remain on paper.

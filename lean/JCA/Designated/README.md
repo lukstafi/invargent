@@ -188,5 +188,5 @@ All names below are in `JCA.Designated` unless qualified.
 | Bottom-up decoding | [DecoderState](DecoderState.lean) — `Tracks.Binary.map_step`; [Decode](Decode.lean) — `Tracks.Binary.decode_term`, `Tracks.Binary.substitute` |
 | Binary probes | [BinaryTracks](BinaryTracks.lean) — `Tracks.Binary.columns`, `Tracks.Binary.forces`, `Tracks.Binary.binary_iff` |
 | Fixed source | [Source](Source.lean) — `JCA.Repeated.Rules.steps_path`, `JCA.Repeated.Indexed.Source.two_calls` |
-| Branching signatures | [Boundary](Boundary.lean) — `Tracks.stageB`, `Tracks.Boundary`, `Tracks.boundary`, `Tracks.universal`, `Tracks.halting` |
+| Branching signatures | [Boundary](Boundary.lean) — `Tracks.stageB`, `Tracks.Boundary`, `Tracks.boundary`, `Tracks.indexed`, `Tracks.universal`, `Tracks.halting` |
 | Direction and restored read | [BoundaryControls](BoundaryControls.lean) — `Tracks.Example.restored`, `Tracks.Example.full` |

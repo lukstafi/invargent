@@ -72,18 +72,17 @@ end JCA.Repeated.Rules
 namespace JCA.Repeated.Indexed.Source
 open Designated.Tracks
 
-/-- The rule list and the target pattern stay fixed while the input
-    varies. All six holes share the same assignment on both sides. -/
-theorem two_calls {X : Type} {accepts : X → Prop} (h : Indexed.Source accepts) :
-    ∃ G : Type, ∃ r : G → Nat, ∃ root : Tree r, ∃ rules : List (Tree r × Tree r),
-    ∃ _s : JCA.Binary.Cover G, ∃ start : X → Pattern r (Fin 6), ∃ goal : Pattern r (Fin 6),
-    ∀ x, TwoCalls root (system rules) (start x) goal ↔ accepts x := by
-  obtain ⟨G,L,k,R,start,goal,ok⟩ := h
-  let s : JCA.Binary.Cover G := ⟨L.letters.filterMap (Sum.elim some (fun _ => none)),
+variable {G : Type} {L : JCA.Binary.Layout (G ⊕ Unit)} {k : Nat}
+
+def alphabet (L : JCA.Binary.Layout (G ⊕ Unit)) : JCA.Binary.Cover G :=
+  ⟨L.letters.filterMap (Sum.elim some (fun _ => none)),
     fun g => List.mem_filterMap.mpr ⟨.inl g,L.complete _,rfl⟩⟩
-  refine ⟨G,_,Rules.close R.base,R.directedRules,s,start,goal,?_⟩
-  intro x
-  exact (Designated.Tracks.two_calls _ _ _ _ s.items _ s.complete (finCover 6).complete).trans
-    ((R.path_iff (start x) goal).symm.trans (ok x))
+
+/-- All six holes share the same assignment on both sides. -/
+theorem two_calls (R : Rules L k) (s t : JCA.Binary.Source L (Fin 6)) :
+    TwoCalls (Rules.close R.base) (system R.directedRules) s t ↔
+      ∃ d, R.Steps (JCA.Binary.fill d s) (JCA.Binary.fill d t) :=
+  (Designated.Tracks.two_calls _ _ _ _ _ _ (alphabet L).complete (finCover 6).complete).trans
+    (R.path_iff s t).symm
 
 end JCA.Repeated.Indexed.Source
