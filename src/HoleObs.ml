@@ -865,8 +865,9 @@ end) = struct
           let v1 = if b2 then taint_val_for_branch v1 else v1 in
           let res, b3 =
             if v1 = Ov_unknown && polymorphic_argument env e1 then begin
-              (* The callee cannot invoke a value of arbitrary type. Its
-                 result may still pass the value to a later call. *)
+              (* The callee cannot invoke a value of arbitrary type. The
+                 emitted type equations link the argument to the result
+                 when the scheme shares their type variable. *)
               check_opaque_arg ~allow_unknown:true v2;
               Ov_unknown, false
             end else apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in

@@ -2315,17 +2315,20 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
              ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let invoke : (Bool → Bool) → Bool = "fun f -> f true"
 let g = fun x -> let _ = runtime_failure ? in ?
+let id = fun x -> x
 let h = |hole} ^ caller ^ "\n") in
          match List.filter (fun r -> r.Holes.item = "h") rs with
          | [h] -> check label h
          | _ -> assert_failure "expected one hole in h") in
    let any label = assert_hole_goal_req label (Some "any type") [] in
+   let nonnegative label = assert_hole_goal_req label (Some "Integer n") ["0 ≤ n"] in
    let opaque label = assert_hole_unavail label "unresolved branch" in
    [
      case "direct argument" "fun y -> g ?" any;
      case "tuple sibling" "fun y -> (g y, ?)" any;
-     case "constrained argument" "fun y -> positive ?"
-       (fun label -> assert_hole_goal_req label (Some "Integer n") ["0 ≤ n"]);
+     case "constrained argument" "fun y -> positive ?" nonnegative;
+     case "independent result type" "fun y -> positive (g ?)" any;
+     case "shared result type" "fun y -> positive (id ?)" nonnegative;
      case "shadowed callee" "fun g -> g ?" opaque;
      case "callback argument" "fun y -> (invoke y, ?)" opaque;
    ]);
