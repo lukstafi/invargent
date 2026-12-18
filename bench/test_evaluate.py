@@ -6665,6 +6665,9 @@ class ParityTallyTest(unittest.TestCase):
                         print("TRACE pass 8 restart retry supplier pass_count=11 t=0.001s", file=sys.stderr)
                         print("TRACE pass 0 pass_count=1 t=0.000s", file=sys.stderr)
                         print("TRACE solve done pass=17 t=0.002s", file=sys.stderr)
+                    if mode == "trace" and name == "capped_pair":
+                        print("No answer in type: term abduction failed")
+                        sys.exit(2)
                     if mode == "missing_gadti":
                         sys.exit(0)
                     if mode in ("unknown_option", "warned_unknown_option"):
@@ -6747,6 +6750,7 @@ class ParityTallyTest(unittest.TestCase):
                                   text=True, timeout=30)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn("field changed: new_pass_count_source", proc.stdout)
+            self.assertNotIn("field changed: new_detail", proc.stdout)
             calls = [json.loads(line) for line in read_text(log).splitlines()]
             self.assertEqual(len(calls), 15)  # Four checked runs and one unchecked per tally.
             for index, side in enumerate(("single", "base", "head")):
@@ -6757,6 +6761,8 @@ class ParityTallyTest(unittest.TestCase):
                 expected += [("", "refused_before_search"), ("11", "cli")]
                 self.assertEqual([(r["new_max_pass_count"], r["new_pass_count_source"])
                                   for r in rows], expected)
+                # Only the base traces this rejection. Its last stderr line is a solve event.
+                self.assertEqual(rows[1]["new_detail"], "No answer in type: term abduction failed")
                 self.assertEqual(rows[2]["new_detail"], "Syntax error")
                 self.assertEqual(rows[3]["new_outcome"], "checker_refuted")
                 batch = calls[index * 5:index * 5 + 5]
