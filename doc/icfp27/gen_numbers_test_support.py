@@ -55,6 +55,7 @@ def run_gen_numbers_on_results(
         "results.csv": results_bytes,
         "invariant_retries.csv": invariant_bytes,
         "pre_witness.csv": None,
+        "checker_solvers.csv": None,
         "entry_any.csv": entry_any_bytes,
         "ablation.csv": ablation_bytes,
         "toolchain.txt": None,

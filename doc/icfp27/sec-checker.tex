@@ -188,7 +188,16 @@ For a direct existence query we also trust \textsf{sat}.
 \item The declared types of primitives.
 \item The runtime representation of indexed integers and rationals, including assumptions about overflow and rounding~(\S\ref{sec:threats}).
 \end{itemize}
-\pending{Run the whole benchmark set with the checker on cvc5 and report the obligations on which the two solvers disagree (expected: none) and those that only one decides.}
+
+We compared the two solvers on all \NSolverPrograms{} benchmarks at commit \texttt{\NSolverRevision}.
+The comparison includes one more program than the evaluation in \S\ref{sec:eval}, an unannotated binomial heap merge.
+We also removed the declaration \texttt{datacons Zero : Int} from \texttt{equal1\_wrong} and \texttt{equal\_assert}.
+We ran the checker once with Z3~\NSolverZthree{} and once with cvc5~\NSolverCvc{} in incremental mode.
+Each solver call had a time limit of \NSolverLimit{}.
+Of the \NSolverPrograms{} programs, \NSolverQueried{} issued queries.
+Both runs sent the same declarations and assertions in the same scopes, including checks of candidate datatype invariants and retries with those invariants.
+Both solvers decided all \NSolverQueries{} queries.
+They agreed on every answer, returning \textsf{sat} \NSolverSat{} times and \textsf{unsat} \NSolverUnsat{} times.
 
 \subsection{What the checker found}
 \label{sec:checker-found}
