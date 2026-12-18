@@ -28,6 +28,16 @@ def run_gen_numbers(args, *, script=GEN_NUMBERS_PY, cwd=None, env=None):
     return proc
 
 
+def copy_floor_inputs(root):
+    # Only the names define the cohort. A reused test root would otherwise
+    # need to overwrite the read-only copies from Dune's sandbox.
+    for pattern in ("examples/*_exact.gadt", "bench/floor/*.gadt"):
+        for src in ROOT.glob(pattern):
+            dst = root / src.relative_to(ROOT)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.touch()
+
+
 def run_gen_numbers_on_results(
     tmp,
     *,
@@ -45,6 +55,7 @@ def run_gen_numbers_on_results(
     fake_root = Path(tmp) / root_name
     results_dir = fake_root / "bench" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
+    copy_floor_inputs(fake_root)
     for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv"):
         dst = fake_root / rel
         if not dst.exists():
@@ -53,6 +64,7 @@ def run_gen_numbers_on_results(
         shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
     sources = {
         "results.csv": results_bytes,
+        "floor_division.csv": None,
         "invariant_retries.csv": invariant_bytes,
         "pre_witness.csv": None,
         "checker_solvers.csv": None,

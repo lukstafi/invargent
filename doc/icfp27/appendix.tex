@@ -445,22 +445,17 @@ The proof above adds the store contract, callbacks and reservations for local bi
 For the immutable core, \texttt{Runtime.checked\_safety} proves the three conclusions of Corollary~\ref{cor:safety} for accepted programs.
 
 \ifdraft
-\section{Draft Notes: Experiments and Proofs Still Owed}
+\section{Draft Notes: Work Before Submission}
 \label{app:owed}
 
 \emph{This section is not part of the submission.}
-Each item names the claim it supports.
 
 \begin{enumerate}
-\item \textbf{Regenerate the tables at the submission commit} (all claims). The current tables use revision \texttt{\NResultsCommit}.
-\item \textbf{Floor division} (C2, C3). Rerun the DSolve tier with halving declared as floor division. Without this a reviewer can say our benchmarks are easier than DSolve's.
-\item \textbf{Entries from every input} (C4). The \href{https://github.com/lukstafi/invargent/blob/master/bench/results/entry_any.md}{entry-mode report} counts the CHC problems that become unsatisfiable without the root preconditions. Refresh it at the submission revision.
-\item \textbf{Ablation of the proposal strategies} (Q5). Refresh the \href{https://github.com/lukstafi/invargent/blob/master/bench/results/ablation.md}{ablation report} at the submission revision.
-\item \textbf{Second solver for the checker} (C1).
-\item \textbf{Witnesses} (Q2). Refresh the witness results with the tables in item 1.
-\item \textbf{HoIce} (C4).
-\item \textbf{Diagnosis of \texttt{fft}} (C4).
-\item \textbf{Bibliography}: the entries were written from memory and must be checked.
-\item \textbf{Anonymity}: the tool's name and repository identify the author; decide whether to rename the tool in the submitted text.
+\item \textbf{Regenerate the tables at the submission commit.}
+Update the main evaluation (now at \texttt{\NResultsCommit}), including the entry-mode and ablation reports and the witness comparison in Table~\ref{tab:pre-witness}.
+\item \textbf{HoIce} (C4). Run HoIce on the ordinary CHC problems in \S\ref{sec:eval-chc}.
+\item \textbf{Bibliography.} Check the entries written from memory.
+\item \textbf{Anonymity.} The tool's name and repository identify the author.
+Decide whether to rename the tool in the submitted text.
 \end{enumerate}
 \fi

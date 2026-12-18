@@ -18,6 +18,9 @@
   %{project_root}/src/Smt.ml
   gen_numbers.py
   %{project_root}/bench/results/results.csv
+  %{project_root}/bench/results/floor_division.csv
+  (glob_files %{project_root}/examples/*_exact.gadt)
+  (glob_files %{project_root}/bench/floor/*.gadt)
   (glob_files %{project_root}/bench/results/invariant_retries.csv)
   %{project_root}/bench/results/checker_solvers.csv
   %{project_root}/bench/results/pre_witness.csv
@@ -54,6 +57,9 @@
   %{project_root}/src/Smt.ml
   gen_numbers.py
   %{project_root}/bench/results/results.csv
+  %{project_root}/bench/results/floor_division.csv
+  (glob_files %{project_root}/examples/*_exact.gadt)
+  (glob_files %{project_root}/bench/floor/*.gadt)
   (glob_files %{project_root}/bench/results/invariant_retries.csv)
   %{project_root}/bench/results/checker_solvers.csv
   %{project_root}/bench/results/pre_witness.csv
@@ -82,6 +88,9 @@
   %{project_root}/README.md
   %{project_root}/.github/workflows/paper.yml
   %{project_root}/bench/results/results.csv
+  %{project_root}/bench/results/floor_division.csv
+  (glob_files %{project_root}/examples/*_exact.gadt)
+  (glob_files %{project_root}/bench/floor/*.gadt)
   %{project_root}/bench/results/invariant_retries.csv
   %{project_root}/bench/results/checker_solvers.csv
   %{project_root}/bench/results/pre_witness.csv

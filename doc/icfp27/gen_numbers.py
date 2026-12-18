@@ -1,18 +1,29 @@
 #!/usr/bin/env python3
 """Generate numbers.tex and tables.tex for the paper from the benchmark table.
 
-Every number the paper cites about the evaluation is a macro defined here, so
-that rerunning bench/evaluate.py and then this script refreshes the paper.
+This script generates the tables and the evaluation macros. The cross-machine
+comparison in sec-eval.tex (Toolchain) still gives the paired total and timing
+statistics by hand. Q3 describes individual inferred bounds by hand.
 
     python3 doc/icfp27/gen_numbers.py           # from the repository root
     dune build @paper                        # the same, then the PDF
 
-Inputs under bench/results: results.csv, entry_any.csv, ablation.csv,
+Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
 toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv and the three CSVs in
 mutation/. --results-dir relocates these files. For a fresh evaluation
 without pre_witness.csv, checker_solvers.csv or the mutation directory, the corresponding
 historical data still come from <root>/bench/results. The manifests stay
 in bench/{dsolve,liquidhaskell}.tsv.
+
+The floor-division rerun reads the invargent revision, program, variant and
+outcome from floor_division.csv. For this corpus, examples/*_exact.gadt names
+the division callers. Each has an original and two generated variants.
+The other whole programs have only an original. Edited variants named by
+bench/floor/PROGRAM.FORM.EDIT.gadt count only towards the run total.
+The generator checks the row keys and the control verdicts. It counts
+``accepts`` on generated rows and refuses checker rejections on any floor
+variant. It does not read source text, signatures or diagnostics. The FFT
+export counts come from results.csv.
 
 The checker comparison reads program, invargent and checker_verdict, plus
 flags and fixture_sha256 for the formerly undecided programs. In the limits
@@ -107,6 +118,7 @@ import csv
 import hashlib
 import itertools
 import os
+from pathlib import Path
 import re
 import statistics
 import sys
@@ -629,6 +641,65 @@ def programs_with(values):
     return sum(v > 0 for v in values)
 
 
+def existential_heads(r):
+    return r["existential"] not in ("", "0")
+
+
+def floor_counts(root, results_dir, revision, manifest):
+    label = "floor_division.csv"
+    header, _, rows = read_csv_table(os.path.join(results_dir, label), label)
+    meta = parse_header_meta(header, {"invargent"}, label)
+    if not revision or meta.get("invargent") != revision:
+        raise ValueError(f"{label}: revision differs from toolchain.txt")
+
+    # A partial rerun can omit a caller and both of its generated variants.
+    # Identify the cohort independently of the rows the run produced.
+    controls = (Path(root) / "examples").glob("*_exact.gadt")
+    callers = {p.name[:-len("_exact.gadt")] for p in controls}
+    if not callers:
+        raise ValueError(f"{label}: no exact controls under examples/")
+    plain = set(MAIN) - callers
+    expected = {(p, "original") for p in plain}
+    for p in callers:
+        if manifest.get(p, {}).get("tier") != "dsolve":
+            raise ValueError(f"{label}: no DSolve program for {p}_exact")
+        expected.add((p, "original"))
+        for form in ("existential", "universal"):
+            expected.add((p, form))
+            for edit in (Path(root) / "bench" / "floor").glob(f"{p}.{form}.*.gadt"):
+                expected.add((p, edit.name))
+
+    outcomes = {}
+    for row in rows:
+        key = row.get("program"), row.get("variant")
+        if key not in expected or key in outcomes:
+            raise ValueError(f"{label}: unexpected or duplicate run {key}")
+        outcome = row.get("outcome")
+        if outcome not in TABLE_VERDICTS:
+            raise ValueError(f"{label}: invalid outcome {outcome!r} for {key}")
+        outcomes[key] = outcome
+    if missing := expected - outcomes.keys():
+        raise ValueError(f"{label}: missing runs {sorted(missing)}")
+    for (program, variant), outcome in outcomes.items():
+        if variant == "original":
+            baseline = "checker rejects" if program in callers else "accepts"
+            if outcome != baseline:
+                raise ValueError(f"{label}: expected {baseline} for {program} control")
+        elif outcome == "checker rejects":
+            raise ValueError(f"{label}: checker refuted {program} {variant}, revisit Q3")
+
+    fft = [manifest[p] for p in callers if p.startswith("liquid_fft")]
+    return {
+        "Runs": len(rows),
+        "Plain": len(plain),
+        "Callers": len(callers),
+        "Existential": sum(outcomes[p, "existential"] == "accepts" for p in callers),
+        "Universal": sum(outcomes[p, "universal"] == "accepts" for p in callers),
+        "Fft": len(fft),
+        "FftHeads": sum(existential_heads(r) for r in fft),
+    }
+
+
 def mutation_counts(directory):
     """Join each result to one frozen edit, then replay failed compiles only."""
     plan_path = os.path.join(directory, "plan.csv")
@@ -920,9 +991,6 @@ def main():
     def has_predicates(r):
         return r["predicates"] not in ("", "0")
 
-    def existential_heads(r):
-        return r["existential"] not in ("", "0")
-
     def quantified_body(r):
         return r["quantified"] not in ("", "0")
 
@@ -984,6 +1052,9 @@ def main():
     define("CheckerRefuted", verdicts.count("refuted") if complete else TBD)
     define("CheckerUndecided", verdicts.count("undecided") if complete else TBD)
     try:
+        floor = floor_counts(root, results_dir, toolchain.get("invargent"), by_name)
+        for name, value in floor.items():
+            define("Floor" + name, value)
         define("InvariantPrograms", invariant_programs(results_dir, accepted(rows)))
         solver_run = os.path.join(results_dir, "checker_solvers.csv")
         if args.results_dir and not os.path.lexists(solver_run):
