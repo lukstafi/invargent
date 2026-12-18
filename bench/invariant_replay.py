@@ -24,7 +24,7 @@ import evaluate as ev
 from pre_witness import git
 
 
-REVISION = "33ce3607032a5040c717e244de7b6aa72ccdc699"
+REVISION = "3f70a1c6c5550113b561bb15df7126f96a259957"
 
 
 def replay(compiler, source, scratch, row, args):
