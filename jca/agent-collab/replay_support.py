@@ -19,17 +19,21 @@ with `runpy.run_path`, from their source with these changes made in memory:
   compiler or `ocaml`, fails the driver: that is the environment, not drift.
 - A failed `assert` after a compiler run is a difference of the latest program
   the same thread compiled, and the driver goes on to the next statement. So is
-  a subprocess that exits non-zero where the driver passed `check=True`. A
-  thread that compiled nothing itself, such as one checking results that worker
-  threads compiled, has its differences, exceptions included, listed under no
-  program.
+  a subprocess that exits non-zero where the driver passed `check=True`, with
+  one exception. For a direct `subprocess.run` of `ocaml -stdin` inside
+  `probe_source(path)`, the difference belongs to the latest compile attempt
+  on that thread for that output path. Each path is relative to its subprocess's
+  working directory. As in the controls, a leading script
+  (`ocaml [-noinit] FILE.ml`) takes precedence over `-stdin` in its arguments.
+  A declaration with no match puts the difference under no program, as does
+  a check on a thread that compiled nothing itself.
 - Any other exception raised after a compiler run is a difference of that
   program too. The driver abandons the smallest statement, or `for` iteration,
   during which that program was compiled, and goes on after it.
-- Once a program differs, an exception that follows it (say, from a variable
+- Until the next compile, an exception after a difference (say, from a variable
   the abandoned statement left unset) abandons just the statement that raised
-  it. The report lists where, and the summary counts these statements, since
-  the checks they held did not run.
+  it. The report lists it under the last difference on that thread. The
+  summary counts these statements because their checks did not run.
 - Statements inside a driver's own `try` are left alone, so its handlers still
   see their exceptions. So are `while` loops, where abandoning an iteration
   could skip the step that ends the loop.
@@ -47,10 +51,11 @@ exit status and the tails of the captured streams. Other assertion messages
 keep their ordinary representation.
 
 Report mode does not hide what cannot be a compiler's doing. A failed
-assertion before the driver's first compiler run, and an exception raised
-while the latest program meets every expectation, propagate as usual. If one
-escapes the driver after a difference, the summary line says where the driver
-stopped; otherwise the driver fails as it would without report mode.
+assertion before the driver's first compiler run propagates as usual.
+So does an exception in a later statement if the thread has recorded no
+difference since its latest compile. If an exception escapes the driver
+after a difference, the summary line says where the driver stopped.
+Otherwise the driver fails as it would without report mode.
 
 The keywords after `revision` are data for replay-all.py: `compiler` is
 "positional" when the executable is the first positional argument, otherwise
@@ -316,6 +321,31 @@ def _options(args, source):
     return " ".join(str(a) for a in args[1:] if Path(str(a)) != source)
 
 
+def _ml_output_path(source, driver_options):
+    """Effective `.ml` path for a compile, honoring `-ml_file` (src/InvarGenT.ml)."""
+    ml_arg = None
+    i = 0
+    while i < len(driver_options):
+        if driver_options[i] == "-ml_file" and i + 1 < len(driver_options):
+            ml_arg = driver_options[i + 1]
+            i += 2
+            continue
+        i += 1
+    if ml_arg:
+        return Path(ml_arg)
+    return source.with_suffix(".ml")
+
+
+def _subprocess_path(path, cwd):
+    return os.path.realpath(os.path.join(os.fsdecode(cwd or "."), path))
+
+
+def _ocaml_script(argv):
+    """Recognise `ocaml [-noinit] FILE.ml` before looking for -stdin in script arguments."""
+    probe = next((arg for arg in argv if arg != "-noinit"), "")
+    return probe if probe.endswith(".ml") and not probe.startswith("-") else None
+
+
 class _Saver:
     """Copy each program a driver compiles, and its options, to a directory."""
 
@@ -385,7 +415,7 @@ class _Recover(ast.NodeTransformer):
         except Exception as _jca_e: _jca_skip(_jca_e, _jca_mN)   (then `continue` in a loop)
 
     where `_jca_skip` re-raises unless this thread compiled a program since the
-    mark, or the latest program it compiled already differs.
+    mark, or recorded a difference since its latest compile.
     """
     SIMPLE = (ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Return)
     COMPOUND = (ast.If, ast.With, ast.AsyncWith) + ((ast.Match,) if hasattr(ast, "Match") else ())
@@ -485,7 +515,7 @@ class _Replay:
         self.revision = revision
         self.actual = actual
         self.programs = []
-        self.unattributed = _Program(0, "(checked in a thread that compiled no program)")
+        self.unattributed = _Program(0, "(unattributed)")
         self.lock = threading.Lock()
         self.local = threading.local()
         self.saver = _Saver(driver, Path(save)) if save else None
@@ -495,9 +525,22 @@ class _Replay:
     def own(self):
         return getattr(self.local, "program", None)
 
+    def subprocess_owner(self, args, kwargs):
+        declared = current_probe_source()
+        if (declared is not None and isinstance(args, (list, tuple)) and args
+                and not kwargs.get("shell") and kwargs.get("executable") is None
+                and os.path.basename(os.fsdecode(args[0])) == "ocaml"):
+            argv = [os.fsdecode(arg) for arg in args[1:]]
+            if "-stdin" in argv and _ocaml_script(argv) is None:
+                path = _subprocess_path(declared, kwargs.get("cwd"))
+                return getattr(self.local, "outputs", {}).get(path)
+        return self.own()
+
     def record(self, program, text):
         with self.lock:
             program.differences.append(_one_line(text))
+        # Parsing a failed probe's result can raise after its declaration has ended.
+        self.local.recovery = program
 
     def failed(self, detail, line, file):
         where = f"{file}:{line}"
@@ -518,7 +561,7 @@ class _Replay:
     def skip(self, error, mark):
         if self.launch_failure is not None:
             raise error
-        program = self.own()
+        program = self.own() if self.mark() > mark else getattr(self.local, "recovery", None)
         if program is None and self.programs:
             # Checks of results that worker threads compiled.
             program = self.unattributed
@@ -552,10 +595,10 @@ class _Replay:
             if source is None:
                 result = self.launch(original, args, rest, kwargs)
                 if check and result.returncode != 0:
-                    program = self.own() or (self.unattributed if self.programs else None)
-                    if program is None:
+                    if not self.programs:
                         raise subprocess.CalledProcessError(result.returncode, args,
                                                             result.stdout, result.stderr)
+                    program = self.subprocess_owner(args, kwargs) or self.unattributed
                     self.record(program, f"{Path(str(args[0])).name} exited with {result.returncode}")
                 return result
             options = _options(args, source)
@@ -577,7 +620,14 @@ class _Replay:
                 self.programs.append(program)
                 program.index = len(self.programs)
             self.local.program = program
+            self.local.recovery = program
             self.local.count = self.mark() + 1
+            argv = [os.fsdecode(arg) for arg in args[1:]]
+            if "-no_ml" not in argv:
+                output = _ml_output_path(source, argv)
+                if not hasattr(self.local, "outputs"):
+                    self.local.outputs = {}
+                self.local.outputs[_subprocess_path(output, kwargs.get("cwd"))] = program
             if check and result.returncode != 0:
                 self.record(program, f"the compiler exited with {result.returncode}")
             return result

@@ -481,8 +481,8 @@ from tempfile import TemporaryDirectory
 
 
 def check_ocaml(args, **kwargs):
-    subprocess.run(["ocaml", "-noinit", *args], check=True, capture_output=True,
-                   text=True, timeout=15, **kwargs)
+    return subprocess.run(["ocaml", "-noinit", *args], check=True, capture_output=True,
+                          text=True, timeout=15, **kwargs)
 
 
 with TemporaryDirectory() as tmp:
@@ -514,26 +514,52 @@ with TemporaryDirectory() as tmp:
         check_ocaml(["-stdin"], input="let () = ()\\n")
     # Exiting probe_source clears the declaration; undeclared stdin returns to latest-compile (#3).
     check_ocaml(["-stdin"], input=(work / "beta_export.ml").read_text(encoding="utf-8"))
+
+    # Report mode observes subprocess.run compiles only. This one has no export
+    # and cannot supersede the second alpha even though it names the same path.
+    subprocess.run([sys.argv[1], "-no_ml", "-ml_file", "alpha_export.ml", "beta.gadt"],
+                   cwd=work, check=True, capture_output=True, timeout=10)
+    with replay_support.probe_source("alpha_export.ml"):
+        failed = check_ocaml(["-stdin"], input="let () = exit 21\\n", cwd=work)
+    int(failed.stdout)
+    (work / "script.ml").write_text("let () = exit 24\\n", encoding="utf-8")
+    with replay_support.probe_source(work / "alpha_export.ml"):
+        check_ocaml(["script.ml", "-stdin"], cwd=work)
+    with replay_support.probe_source("uncompiled.ml"):
+        check_ocaml(["-stdin"], input="let () = exit 22\\n", cwd=work)
+    check_ocaml(["-stdin"], input="let () = exit 23\\n")
 ''', encoding="utf-8")
     res = run_cli(["--compiler", str(compiler), "--json", str(driver)])
     assert res.returncode == 0, res.stdout + res.stderr
     data = json.loads(res.stdout)
     runs = data["ocaml_runs"]
-    assert all(run["returncode"] == 0 for run in runs), runs
+    assert [run["returncode"] for run in runs] == [0] * 13 + [21, 24, 22, 23], runs
     assert [(run["stdin"], run["compile_index"]) for run in runs] == [
         (True, None), (False, 1), (True, 1), (False, 2), (True, 2),
         (False, 3), (True, 3), (False, 2), (True, 3),
         (True, 2), (True, 2), (True, None), (True, 3),
+        (True, 2), (True, None), (True, None), (True, 4),
     ], runs
     assert [run["attribution"] for run in runs] == (
         [None]
         + ["output-path", "latest-compile"] * 4
         + ["output-path", "output-path", None, "latest-compile"]
+        + ["output-path", None, None, "latest-compile"]
     ), runs
     resolved = str(compiler.resolve())
     assert [run["compiler"] for run in runs] == (
         [None] + [resolved] * 8 + [resolved, resolved, None, resolved]
+        + [resolved, None, None, resolved]
     ), runs
+    report = data["report"]
+    assert [(p["label"].split()[0], p["differences"]) for p in report["programs"]] == [
+        ("alpha", []), ("alpha", ["ocaml exited with 21"]),
+        ("beta", ["ocaml exited with 24", "ocaml exited with 23"]),
+        ("(unattributed)", ["ocaml exited with 22"]),
+    ], report
+    unfinished = report["programs"][1]["unfinished"]
+    assert len(unfinished) == 1 and unfinished[0].endswith(": ValueError"), report
+    assert "1 differences under no program" in report["summary"], report
 
     # Interleave two threads' compiles and verify per-thread output-path and latest-compile chains.
     threaded_driver = work / "threaded_attribution_driver.py"
@@ -552,8 +578,8 @@ def compile_one(work, stem):
     source.write_text("ok\\n", encoding="utf-8")
     export = work / f"{stem}_export.ml"
     subprocess.run(
-        [sys.argv[1], "-overwrite_ml", "-ml_file", export, source],
-        check=True, capture_output=True, timeout=10,
+        [sys.argv[1], "-overwrite_ml", "-ml_file", export.name.encode(), source],
+        cwd=work, check=True, capture_output=True, timeout=10,
     )
     return export
 
@@ -587,11 +613,11 @@ with TemporaryDirectory() as tmp:
             # Keep both threads' probe_source scopes open simultaneously.
             with replay_support.probe_source(exports["a1"]):
                 probe_barrier.wait(timeout=10)
-                probe_stdin("tag_a_declared_a1", exports["a1"].read_text(encoding="utf-8"))
+                probe_stdin("tag_a_declared_a1", "let () = exit 31\\n")
                 probe_done_barrier.wait(timeout=10)
             probe_stdin("tag_a_latest", exports["a2"].read_text(encoding="utf-8"))
             with replay_support.probe_source(exports["b1"]):
-                probe_stdin("tag_a_cross_b1", "let () = ()\\n")
+                probe_stdin("tag_a_cross_b1", "let () = exit 33\\n")
         except BaseException as exc:
             errors.append(exc)
 
@@ -605,7 +631,7 @@ with TemporaryDirectory() as tmp:
             barrier.wait(timeout=10)
             with replay_support.probe_source(exports["b1"]):
                 probe_barrier.wait(timeout=10)
-                probe_stdin("tag_b_declared_b1", exports["b1"].read_text(encoding="utf-8"))
+                probe_stdin("tag_b_declared_b1", "let () = exit 32\\n")
                 probe_done_barrier.wait(timeout=10)
             probe_stdin("tag_b_latest", exports["b2"].read_text(encoding="utf-8"))
             with replay_support.probe_source(exports["a1"]):
@@ -648,6 +674,11 @@ with TemporaryDirectory() as tmp:
         "tag_b_latest": (compile_by_stem["b2"], "latest-compile", resolved),
         "tag_b_cross_a1": (None, None, None),
     }, by_tag
+    report_t = data_t["report"]
+    assert [(p["label"].split()[0], p["differences"]) for p in report_t["programs"]] == [
+        ("a1", ["ocaml exited with 31"]), ("b1", ["ocaml exited with 32"]),
+        ("a2", []), ("b2", []), ("(unattributed)", ["ocaml exited with 33"]),
+    ], report_t
 
     # End-to-end thesis-review-14.py control against a fake legacy float-mode compiler:
     # midpoint_rejected intervenes between float_crossing and its delayed ocaml -stdin probe.
@@ -694,6 +725,17 @@ else:
     assert stdin_runs[0]["compile_index"] == by_stem_14["float_crossing"], (stdin_runs[0], by_stem_14)
     assert stdin_runs[0]["attribution"] == "output-path", stdin_runs[0]
     assert stdin_runs[0]["compiler"] == str(legacy_compiler.resolve()), stdin_runs[0]
+
+    tampered = run_cli([
+        "--compiler", str(legacy_compiler), "--mode", "tamper", "--program", "float_crossing",
+        "--json", str(HERE / "thesis-review-14.py"),
+    ])
+    assert tampered.returncode == 0, tampered.stdout + tampered.stderr
+    report_14 = json.loads(tampered.stdout)["report"]
+    assert [(p["label"].split()[0], p["differences"]) for p in report_14["programs"]
+            if p["status"] == "differs"] == [
+        ("float_crossing", ["ocaml exited with 3"]),
+    ], report_14
 
 
 def test_fail_closed_errors(work, compiler, fixed_driver):

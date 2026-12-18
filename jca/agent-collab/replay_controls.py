@@ -315,21 +315,6 @@ def _file_stat(path):
     return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
 
 
-def _ml_output_path(source, driver_options):
-    """Effective `.ml` path for a compile, honoring `-ml_file` (src/InvarGenT.ml)."""
-    ml_arg = None
-    i = 0
-    while i < len(driver_options):
-        if driver_options[i] == "-ml_file" and i + 1 < len(driver_options):
-            ml_arg = driver_options[i + 1]
-            i += 2
-            continue
-        i += 1
-    if ml_arg:
-        return Path(ml_arg)
-    return source.with_suffix(".ml")
-
-
 def _read_status_file(status_path):
     try:
         return Path(status_path).read_bytes()
@@ -544,7 +529,7 @@ def _run_wrapper(state_dir, argv):
             sys.exit(126)
 
     driver_options = [arg for arg in argv if Path(arg) != source]
-    ml_path = _ml_output_path(source, driver_options)
+    ml_path = replay_support._ml_output_path(source, driver_options)
     target = config["target"]
     mode = config["mode"]
     program_ok = _matches_program(source, target["program"])
@@ -888,8 +873,8 @@ def _run_ocaml_shim(state_dir, argv):
     real_ocaml = config["real_ocaml"]
     token = os.environ.pop("JCA_CONTROL_COMPILE_TOKEN", "")
     declared_source = os.environ.pop("JCA_CONTROL_PROBE_SOURCE", "") or None
-    probe = next((arg for arg in argv if arg != "-noinit"), "")
-    script = os.path.realpath(probe) if probe.endswith(".ml") and not probe.startswith("-") else None
+    probe = replay_support._ocaml_script(argv)
+    script = os.path.realpath(probe) if probe is not None else None
     lock_path = state_dir / "ocaml.lock"
     seq_path = state_dir / "ocaml_seq.txt"
     log_path = state_dir / "ocaml.jsonl"
