@@ -707,6 +707,118 @@ let tests = "NumLogic" >::: [
         assert_bool ("unrepresentable bound mentioning " ^ var_str v ^ " must be skipped")
           (not (has_var v)))
       [l1; l2]);
+  "#739 projection" >::: (
+    let low = string_of_int min_int in
+    let check source expected guard =
+      source >:: (fun () ->
+          let expected = numeric_formula expected in
+          let preserve = NumDefs.fvs_formula (expected @ numeric_formula guard) in
+          let opposite = match numeric_formula guard with
+            | [Leq (a,b,lc)] -> [Leq (b,a,lc)]
+            | _ -> assert false in
+          let br = numeric_formula source in
+          let inputs = [br @ numeric_formula guard; br @ opposite] in
+          let _, _, ans, regions = disjelim empty_q ~target_vs:preserve ~preserve
+              ~bvs:preserve (List.map (fun phi -> [], phi) inputs) in
+          assert_equal 2 (List.length regions);
+          List.iter (fun input ->
+              assert_bool "input implies answer" (implies_cnj (satisfiable_exn input) ans))
+            inputs;
+          List.iter (fun phi ->
+              assert_bool "eliminated variables absent" (VarSet.subset (NumDefs.fvs_formula phi) preserve);
+              assert_bool "shared comparison survives"
+                (implies_cnj (satisfiable_exn phi) expected)) (ans :: regions)) in
+    let shared source guard = check source source guard in
+    [
+      shared ("1/2 x ≤ " ^ low ^ " y") "0 ≤ x";
+      shared ("1/2 y ≤ " ^ low ^ " x") "0 ≤ y";
+      shared ("1/2 ≤ " ^ low ^ " x") "x ≤ -1";
+      shared ("1/2 i ≤ " ^ low ^ " j") "0 ≤ i";
+      shared ("1/2 ≤ " ^ low ^ " i") "i ≤ -1";
+      shared ("1/2 x ≤ " ^ low) "0 ≤ y";
+      shared ("2/3 i ≤ " ^ low ^ " j") "0 ≤ i";
+      shared ("2/3 ≤ " ^ low ^ " x") "x ≤ -1";
+      check ("z = x - y ∧ 1/2 ≤ " ^ low ^ " z")
+        ("1/2 + " ^ low ^ " y ≤ " ^ low ^ " x") "0 ≤ y";
+      check ("k = i ∧ 2/3 k = " ^ low ^ " j") ("2/3 i = " ^ low ^ " j") "0 ≤ i";
+      check ("k = j ∧ 2/3 i = " ^ low ^ " j") ("2/3 i = " ^ low ^ " k") "0 ≤ i";
+      check ("l = n + 1 ∧ y = x ∧ 1/2 l = " ^ low ^ " y")
+        ("1/2 n + 1/2 = " ^ low ^ " x") "0 ≤ n";
+      check ("l = n + 1 ∧ y = 2 x ∧ 1/2 l ≤ " ^ low ^ " y")
+        ("1/4 n + 1/4 ≤ " ^ low ^ " x") "0 ≤ n";
+    ]);
+  "#739 widening and simplification retain a fractional bound" >:: (fun () ->
+    let phi = numeric_formula ("1/2 ≤ " ^ string_of_int min_int ^ " x") in
+    let preserve = NumDefs.fvs_formula phi in
+    let _, _, answer, _ = disjelim empty_q ~target_vs:preserve ~preserve ~bvs:preserve
+        [[], phi; [], phi] in
+    let widened = converge empty_q ~initstep:false answer answer in
+    let _, simplified = simplify empty_q VarSet.empty widened in
+    List.iter (fun out ->
+        assert_bool "bound retained" (implies_cnj (satisfiable_exn out) phi);
+        assert_bool "no stronger bound" (implies_cnj (satisfiable_exn phi) out))
+      [widened; simplified]);
+  "#739 controls" >::: (
+    let a = string_of_int max_int and b = string_of_int (-(min_int / 2)) in
+    let low = string_of_int min_int in
+    let parse parts = List.concat_map numeric_formula parts in
+    let separate parts =
+      separate_subst empty_q ~keep:VarSet.empty ~apply:true (parse parts) in
+    let stop name parts = name >:: (fun () ->
+        assert_raises (Failure "int_of_big_int") (fun () -> separate parts)) in
+    let split name parts lhs scale = name >:: (fun () ->
+        let _, _, residual = separate parts in
+        let iv s = Coord.of_var (VNam (Int_sort, s)) in
+        let expected = norm_w ~cmp_v:compare
+            ([iv "i", scale; iv lhs, !/(-1)], !/0, dummy_loc) in
+        let rec summands = function
+          | Lin (_,1,VNam (Int_sort,"i")) -> 1
+          | Add ts -> List.fold_left (fun n t -> n + summands t) 0 ts
+          | _ -> 0 in
+        (match residual with
+         | [Eq (u,v,_)] -> assert_equal 2 (summands u + summands v)
+         | _ -> assert_failure "expected one required equation");
+        match flatten_formula ~cmp_v:compare residual with
+        | [Eq_w row] ->
+          assert_bool "required equation keeps the unscaled integer coefficient"
+            (equal_w ~cmp_v:compare expected row)
+        | _ -> assert_failure "expected one required equation") in
+    let twice = Num.(!/max_int +/ !/max_int) in
+    let generated = "k = " ^ b ^ " i ∧ 2 k ≤ " ^ b ^ "/" ^ a ^ " j" in
+    let extremum mixed =
+      (if mixed then "mixed extremum" else "substituted extremum") >:: (fun () ->
+        let br = numeric_formula ("z = " ^ b ^ " x ∧ 0 = min(2 z + 1/2, y)") in
+        let generated = numeric_formula ("1/2 = " ^ low ^ " x") in
+        (* The other branch can even supply the exact missing spelling. *)
+        let other = if mixed then generated else br in
+        let preserve = vars_of_list (List.map (fun s -> VNam (Num_sort,s)) ["x";"y"]) in
+        let regions = match SearchWiring.Native_num_sort.disjelim empty_q ~previous:[]
+            ~target_vs:preserve ~preserve ~bvs:preserve ~param_bvs:preserve
+            ~guess:false ~initstep:false [[],other; [],br] with
+          | Ok (_,_,_,regions) -> List.filter_map (function 1,phi -> Some phi | _ -> None) regions
+          | Error (exn,_) -> raise exn in
+        assert_equal 2 (List.length regions);
+        List.iter (fun phi ->
+            assert_bool "no generated M x + 1/2 equation"
+              (not (implies_cnj (satisfiable_exn phi) generated))) regions) in
+    [
+      split "back substitution" ["l = 2 k ∧ k = " ^ a ^ " i"] "l" twice;
+      split "forward substitution" ["2 k = j"; "k = " ^ a ^ " i"] "j" twice;
+      stop "oversized inequality" ["k = " ^ a ^ " i ∧ 2 k ≤ j"];
+      split "factor 2M" ["l = 4 k ∧ k = " ^ b ^ " i"] "l"
+        Num.(minus_num (!/min_int +/ !/min_int));
+      split "generated M equation" ["2 k = " ^ b ^ "/" ^ a ^ " j"; "k = " ^ b ^ " i"] "j" twice;
+      stop "generated M inequality" [generated];
+      stop "flattened M" [a ^ " x = -x + 1/2"];
+      extremum false;
+      extremum true;
+      stop "factor 3M" ["l = 6 k ∧ k = " ^ b ^ " i"];
+      stop "disconnected flattening" ["1/2 = " ^ low ^ " w"; a ^ " x = -x + 1/2"];
+      stop "disconnected inequality" ["1/2 = " ^ low ^ " w"; generated];
+      stop "disconnected 3A" ["1/2 x ≤ " ^ low ^ " y"; "l = 3 k ∧ k = " ^ a ^ " i"];
+      stop "cancelled after substitution" ["1/2 x + " ^ a ^ " y + " ^ low ^ " z ≤ 0 ∧ z = 0"];
+      stop "one bound cannot witness an equation" ["1/2 ≤ " ^ low ^ " x"; a ^ " x = -x - 1/2"];
+    ]);
   "#250: disjelim handles projected faces and guards past max_int" >::: (
     let ms = string_of_int max_int in
     let ms1 = string_of_int (max_int - 1) in
@@ -2608,6 +2720,56 @@ let tests = "NumLogic" >::: [
                                    (vars_of_list [k; n])
                | _ -> false) residual))
       [false; true]);
+  "#739 residual" >::: (
+    let low = string_of_int min_int in
+    let v s = VNam (Int_sort,s) in
+    let check ?(keep=[]) ?(apply=true) ?image parts =
+      (String.concat " and " parts ^ if apply then " applied" else " retained") >:: (fun () ->
+          let keep = vars_of_list (List.map v keep) in
+          let input = List.concat_map numeric_formula parts in
+          let equivalent sb rem =
+            let output = sort_of_subst sb @ rem in
+            assert_bool "output implies input" (implies_cnj (satisfiable_exn output) input);
+            assert_bool "input implies output" (implies_cnj (satisfiable_exn input) output) in
+          let sb, nsb, rem = separate_subst empty_q ~keep ~apply input in
+          assert_bool "no kept variable published" (VarSet.for_all (fun v -> not (VarMap.mem v sb)) keep);
+          assert_equal (VarMap.cardinal sb) (VarMap.cardinal nsb);
+          equivalent sb rem;
+          Option.iter (fun image ->
+              let same a b = match flatten ~cmp_v:compare a, flatten ~cmp_v:compare b with
+                | Eq_w x, Eq_w y | Leq_w x, Leq_w y -> equal_w ~cmp_v:compare x y
+                | _ -> false in
+              assert_bool "exact source scale" (List.exists (same (List.hd (numeric_formula image))) rem))
+            image;
+          let sb', _, rem', kinds = separate_subst_classified empty_q ~keep ~apply input in
+          assert_equal rem rem';
+          assert_equal (List.filter (function Eq _ -> true | _ -> false) rem) (List.map snd kinds);
+          equivalent sb' rem';
+          let again, _, residual = separate_subst_charged ~charge:ignore empty_q ~keep ~apply
+              (sort_of_subst sb @ rem) in
+          equivalent again residual) in
+    let half = "1/2 = " ^ low ^ " x" in
+    [
+      check ~apply:false ~image:half [half];
+      check ~image:half [half];
+      check ~keep:["i"] ["2/3 i = " ^ low ^ " j"];
+      check ~keep:["k"] ["k = 1 ∧ 2/3 k = " ^ low ^ " x"];
+      check ~keep:["k"] ["k = 1 ∧ 2/3 k ≤ " ^ low ^ " x"];
+      check ~apply:false ["2/3 = " ^ low ^ " y"; "y = x"];
+      check ["2/3 = " ^ low ^ " y"; "y = x"];
+      check ~apply:false ["2/3 = " ^ low ^ " z"; "y = x ∧ x = z"];
+      check ["2/3 = " ^ low ^ " z"; "y = x ∧ x = z"];
+      check ~image:("1/4 = " ^ low ^ " x") ["1/2 = " ^ low ^ " y"; "y = 2 x"];
+      check ["y = x ∧ 1/2 ≤ " ^ low ^ " x ∧ " ^ low ^ " x ≤ 1/2"];
+      check ["y = x ∧ 1/2 ≤ " ^ low ^ " x ∧ " ^ low ^ " y ≤ 1/2"];
+      check ~keep:["k"] ~image:("1/2 k + 1 ≤ " ^ low ^ " x")
+        ["k = 1 ∧ l = 1 ∧ 1/2 k + l ≤ " ^ low ^ " x"];
+      check ~keep:["k";"l"] ["k = 1 ∧ l = k + 1 ∧ 1/3 l = " ^ low ^ " x"];
+      check ["y = -2 x ∧ 1/2 ≤ " ^ low ^ " y"];
+      check ["y = 1 ∧ 1/2 x ≤ " ^ low ^ " y"];
+      check ["z = x - y ∧ 1/2 ≤ " ^ low ^ " z"];
+      check ["y = 0 ∧ 1/2 x + " ^ low ^ " y ≤ " ^ low ^ " z"];
+    ]);
   "separate_subst retains an equation when its solved RHS exceeds max_int" >:: (fun () ->
     let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in
     let offset = string_of_int min_int in

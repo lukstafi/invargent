@@ -342,8 +342,19 @@ val expand_atom_row :
     or constant as two signed source integers on either side.
     [expand_atom_opt] keeps the single-coefficient limit for optional rows. *)
 val expand_atom :
+  ?recover:(equ:bool -> w -> w option) ->
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
+(** Recover a fractional comparison at its input scale under the solved
+    bindings of one export site. Partial application shares the source rows. *)
+val source_scale :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumDefs.formula -> w_subst -> equ:bool -> w -> w option
+
+(** Try ordinary export before source recovery. Expand the returned row
+    with [expand_atom_row] to preserve the checked scale. *)
+val export_row : (equ:bool -> w -> w option) -> equ:bool -> w -> w option
+
 val expand_atom_opt :
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc ->
@@ -371,6 +382,7 @@ val repivot_subst :
   bvs:Defs.VarSet.t -> w Defs.VarMap.t -> w Defs.VarMap.t
 val expand_formula : w_atom list -> NumDefs.atom list
 val ans_to_num_formula :
+  ?recover:(equ:bool -> w -> w option) ->
   ((MonMap.key * Num.num) list * Num.num * Defs.loc) MonMap.t *
   ineqs *
   (((mon * Num.num) list * Num.num * Defs.loc) *
@@ -379,11 +391,8 @@ val ans_to_num_formula :
   (((mon * Num.num) list * Num.num * Defs.loc) *
    ((mon * Num.num) list * Num.num * Defs.loc))
   list -> NumDefs.atom list
-val eqineq_to_num_formula_representable :
-  ((mon * Num.num) list * Num.num * Defs.loc) list *
-  ((mon * Num.num) list * Num.num * Defs.loc) list ->
-  NumDefs.atom list
 val cnj_to_num_formula :
+  ?recover:(equ:bool -> w -> w option) ->
   ((mon * Num.num) list * Num.num * Defs.loc) list *
   ((mon * Num.num) list * Num.num * Defs.loc) list *
   (((mon * Num.num) list * Num.num * Defs.loc) *
