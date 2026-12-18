@@ -707,6 +707,56 @@ let tests = "NumLogic" >::: [
         assert_bool ("unrepresentable bound mentioning " ^ var_str v ^ " must be skipped")
           (not (has_var v)))
       [l1; l2]);
+  "#739 controls" >::: (
+    let a = string_of_int max_int and b = string_of_int (-(min_int / 2)) in
+    let low = string_of_int min_int in
+    let parse parts = List.concat_map numeric_formula parts in
+    let separate parts =
+      separate_subst empty_q ~keep:VarSet.empty ~apply:true (parse parts) in
+    let stop name parts = name >:: (fun () ->
+        assert_raises (Failure "int_of_big_int") (fun () -> separate parts)) in
+    let split name parts lhs scale = name >:: (fun () ->
+        let _, _, residual = separate parts in
+        let iv s = Coord.of_var (VNam (Int_sort, s)) in
+        let expected = norm_w ~cmp_v:compare
+            ([iv "i", scale; iv lhs, !/(-1)], !/0, dummy_loc) in
+        match flatten_formula ~cmp_v:compare residual with
+        | [Eq_w row] ->
+          assert_bool "required equation keeps the unscaled integer coefficient"
+            (equal_w ~cmp_v:compare expected row)
+        | _ -> assert_failure "expected one required equation") in
+    let twice = Num.(!/max_int +/ !/max_int) in
+    let generated = "k = " ^ b ^ " i ∧ 2 k ≤ " ^ b ^ "/" ^ a ^ " j" in
+    let extremum mixed =
+      (if mixed then "mixed extremum" else "substituted extremum") >:: (fun () ->
+        let br = numeric_formula ("z = " ^ b ^ " x ∧ 0 = min(2 z + 1/2, y)") in
+        let other = if mixed then numeric_formula ("1/2 w ≤ " ^ low ^ " y") else br in
+        let preserve = vars_of_list (List.map (fun s -> VNam (Num_sort,s)) ["x";"y";"w"]) in
+        let _, _, _, regions = disjelim empty_q ~target_vs:preserve ~preserve ~bvs:preserve
+            [[],other; [],br] in
+        let generated = numeric_formula ("1/2 = " ^ low ^ " x") in
+        assert_bool "the extremum was split" (List.length regions >= 3);
+        List.iter (fun phi ->
+            assert_bool "no generated M x + 1/2 equation"
+              (not (implies_cnj (satisfiable_exn phi) generated))) regions) in
+    [
+      split "back substitution" ["l = 2 k ∧ k = " ^ a ^ " i"] "l" twice;
+      split "forward substitution" ["2 k = j"; "k = " ^ a ^ " i"] "j" twice;
+      stop "oversized inequality" ["k = " ^ a ^ " i ∧ 2 k ≤ j"];
+      split "factor 2M" ["l = 4 k ∧ k = " ^ b ^ " i"] "l"
+        Num.(minus_num (!/min_int +/ !/min_int));
+      split "generated M equation" ["2 k = " ^ b ^ "/" ^ a ^ " j"; "k = " ^ b ^ " i"] "j" twice;
+      stop "generated M inequality" [generated];
+      stop "flattened M" [a ^ " x = -x + 1/2"];
+      extremum false;
+      extremum true;
+      stop "factor 3M" ["l = 6 k ∧ k = " ^ b ^ " i"];
+      stop "disconnected flattening" ["1/2 = " ^ low ^ " w"; a ^ " x = -x + 1/2"];
+      stop "disconnected inequality" ["1/2 = " ^ low ^ " w"; generated];
+      stop "disconnected 3A" ["1/2 x ≤ " ^ low ^ " y"; "l = 3 k ∧ k = " ^ a ^ " i"];
+      stop "cancelled after substitution" ["1/2 x + " ^ a ^ " y + " ^ low ^ " z ≤ 0 ∧ z = 0"];
+      stop "one bound cannot witness an equation" ["1/2 ≤ " ^ low ^ " x"; a ^ " x = -x - 1/2"];
+    ]);
   "#250: disjelim handles projected faces and guards past max_int" >::: (
     let ms = string_of_int max_int in
     let ms1 = string_of_int (max_int - 1) in
