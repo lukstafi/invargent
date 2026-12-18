@@ -239,7 +239,7 @@ def run_control_checked(*args, **kwargs):
     os.environ["PYTHONWARNINGS"] = replay_test_support.resource_warning_env()["PYTHONWARNINGS"]
     try:
         # In-process calls have no outer CLI capture for the supervisor.
-        with TemporaryFile(mode="w+") as diagnostics:
+        with TemporaryFile(mode="w+", errors="replace") as diagnostics:
             saved_stderr = os.dup(2)
             try:
                 os.dup2(diagnostics.fileno(), 2)
@@ -247,10 +247,12 @@ def run_control_checked(*args, **kwargs):
             finally:
                 os.dup2(saved_stderr, 2)
                 os.close(saved_stderr)
-            diagnostics.seek(0)
-            replay_test_support.assert_no_unclosed_file_warning(
-                diagnostics.read(), label="replay_controls supervisor"
-            )
+                diagnostics.seek(0)
+                captured = diagnostics.read()
+                sys.stderr.write(captured)
+                replay_test_support.assert_no_unclosed_file_warning(
+                    captured, label="replay_controls supervisor"
+                )
     finally:
         if prev is None:
             os.environ.pop("PYTHONWARNINGS", None)
@@ -1340,7 +1342,7 @@ def test_high_fd_supervisor(work):
                 proc = replay_test_support.popen_python(
                     [
                         REPLAY_CONTROLS,
-                        "--_supervise", high_life_r, status_path, "--",
+                        "--_supervise", high_life_r, status_path, "-", "--",
                         *replay_test_support.python_command(["-c", code]),
                     ],
                     start_new_session=True,
@@ -1601,10 +1603,7 @@ with TemporaryDirectory() as tmp:
     assert res_big.timed_out is False and res_big.returncode is None, res_big
     assert any(big_msg in e for e in res_big.errors), res_big.errors
 
-    # 6. Exercise the lifetime pipe above select()'s descriptor limit.
-    test_high_fd_supervisor(work)
-
-    # 7. Refused thread creation cannot break supervision or orphan a lock-holding child,
+    # 6. Refused thread creation cannot break supervision or orphan a lock-holding child,
     # and any post-Popen exception in run_control or _run_supervisor cleans up its group.
     import threading as _threading
     nothread_lock = work / "nothread.lock"
@@ -1756,7 +1755,7 @@ time.sleep(15)
         os.close(life_w)
         replay_controls._unlink_quiet(inner_status)
 
-    # 8. Inherited blocked SIGCHLD must not turn a delayed exit 0 into a timeout.
+    # 7. Inherited blocked SIGCHLD must not turn a delayed exit 0 into a timeout.
     delayed_driver = work / "delayed_driver.py"
     delayed_driver.write_text('''"""Stand-in driver that sleeps briefly and exits 0."""
 import replay_support
@@ -1787,7 +1786,7 @@ print("delayed driver finished")
     data_masked = json.loads(res_masked.stdout)
     assert data_masked["timed_out"] is False and data_masked["returncode"] == 0, data_masked
 
-    # 8b. Inherited SIG_IGN on SIGCHLD must be reset to SIG_DFL in _run_supervisor and must
+    # 7b. Inherited SIG_IGN on SIGCHLD must be reset to SIG_DFL in _run_supervisor and must
     # not turn SIGKILL (-9) or exit(137) into exit 0.
     def ignored_sigchld(extra_args, env=None):
         ign_code = (
@@ -1856,6 +1855,9 @@ if sys.argv[1:2] == ["--_supervise"]:
     assert shown.returncode == 0, shown
     assert "supervisor diagnostic" in shown.stderr and "driver diagnostic" not in shown.stderr, shown
     assert json.loads(shown.stdout)["stderr"] == "driver diagnostic\n", shown
+
+    # 8. Exercise the lifetime pipe above select()'s descriptor limit.
+    test_high_fd_supervisor(work)
 
     # 9. SIGTERM during _run_child_tied_to_parent's proc.wait() must release the child's lock
     # and exit promptly without deadlocking on CPython 3.9's non-reentrant Popen.wait() lock.

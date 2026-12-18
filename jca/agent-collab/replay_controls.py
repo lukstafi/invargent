@@ -390,9 +390,9 @@ def _popen_supervised(
             # startup. Pass the driver's pipe separately, like the life pipe.
             stderr_r, stderr_w = os.pipe()
             stderr_reader = os.fdopen(stderr_r, "r" if text else "rb")
-            supervisor_cmd.append(str(stderr_w))
             pass_fds += (stderr_w,)
             stderr = None
+        supervisor_cmd.append("-" if stderr_w is None else str(stderr_w))
         proc = subprocess.Popen(
             [*supervisor_cmd, "--", *map(str, cmd)],
             cwd=cwd,
@@ -1597,11 +1597,9 @@ def _bind_flag_values(argv, flags):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Internal entry points for supervision, the compiler wrapper, and the ocaml PATH shim.
-    if len(argv) >= 5 and argv[0] == "--_supervise" and argv[3] == "--":
-        _run_supervisor(int(argv[1]), argv[2], argv[4:])
-        return
     if len(argv) >= 6 and argv[0] == "--_supervise" and argv[4] == "--":
-        _run_supervisor(int(argv[1]), argv[2], argv[5:], child_stderr=int(argv[3]))
+        child_stderr = None if argv[3] == "-" else int(argv[3])
+        _run_supervisor(int(argv[1]), argv[2], argv[5:], child_stderr=child_stderr)
         return
     if len(argv) >= 2 and argv[0] == "--_wrapper":
         _run_wrapper(argv[1], argv[2:])
