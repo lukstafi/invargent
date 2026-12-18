@@ -1809,6 +1809,10 @@ let run_hole_obs_stats src =
             (selected_solve []) program);
   List.sort Holes.compare_reports !reports, !stats
 
+(* [Infer.constr_gen_expr_with_arities] skips the body of a let bound to
+   [runtime_failure e] or [assert false], so [on_holes] omits its holes.
+   The CLI's [InvarGenT.report_holes] compares reports with parsed locations
+   and adds missing holes in committed definitions as [Holes.Unreached]. *)
 let run_hole_obs_test src =
   let reports, stats = run_hole_obs_stats src in
   reports, stats.HoleObs.obs_visits
