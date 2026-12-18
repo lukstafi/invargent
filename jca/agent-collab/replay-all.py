@@ -1,7 +1,7 @@
 """Run every check in this directory: the Lean files, the Python scripts, and the drivers.
 
 --only searches the names of top-level Python checks, excluding helpers in SELF.
-With --lean it also searches top-level Lean file names and refined-datatypes/replay.py.
+Top-level Lean files and refined-datatypes/replay.py require --lean.
 A check skipped for a missing executable counts as a match. No match exits 1.
 
 The Lean files are checked with `--lean`, from a Lake environment set up as the
@@ -332,9 +332,13 @@ def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=
            numeric_driver=None):
     planned, skipped = plan_python_checks(compiler, wanted, numeric_driver=numeric_driver)
     lean_files = lean_order(sorted(HERE.glob("*.lean")), wanted) if args.lean else []
-    nested_python = args.lean and wanted("refined-datatypes/replay.py")
+    matches_nested = wanted("refined-datatypes/replay.py")
+    nested_python = args.lean and matches_nested
     if args.only is not None and not (planned or skipped or lean_files or nested_python):
-        sys.exit(f"--only matched no checks: {args.only}")
+        message = f"--only matched no checks: {args.only}"
+        if not args.lean and (matches_nested or any(wanted(f.name) for f in HERE.glob("*.lean"))):
+            message += "\nLean files and refined-datatypes/replay.py require --lean."
+        sys.exit(message)
     if planned or nested_python:
         check_python_imports(env)
     if compiler_display:

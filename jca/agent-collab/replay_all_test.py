@@ -164,10 +164,17 @@ def main():
 
     # An unmatched filter fails before either Python imports or Lake setup.
     typo = r"^replay_suport_test\.py$"
-    for flags, pattern in [([], typo), (["--lean"], typo), ([], r"\.lean$")]:
+    for flags, pattern, needs_lean in [
+        ([], typo, False),
+        (["--lean"], typo, False),
+        ([], r"^missing\.lean$", False),
+        ([], r"\.lean$", True),
+        ([], r"^refined-datatypes/replay\.py$", True),
+    ]:
         res = run_replay([*flags, "--only", pattern], all_missing, path_override="")
         assert res.returncode == 1, res
         assert f"--only matched no checks: {pattern}" in res.stderr, res.stderr
+        assert ("require --lean" in res.stderr) == needs_lean, res.stderr
         assert res.stdout == "", res.stdout
 
     # Only skipped drivers selected (no --compiler): does not fail on imports.
