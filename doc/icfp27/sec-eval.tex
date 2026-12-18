@@ -149,8 +149,8 @@ For universal rows, the search works over the rationals and may choose a fractio
 Table~\ref{tab:dsolve} uses the existential contract for \texttt{bsearch} and \texttt{heapsort} (keeping both ordinary CHC problems) and the universal contract for \texttt{fft} (whose four inline-calling tier rows therefore export existential heads, while \texttt{liquid\_\allowbreak fft\_\allowbreak tests} exports a quantified body).
 For the floor-division variants, the checker verified every answer the search returned under the stated types of the external primitives.
 
+Of the numeric programs in the GADT tier, we ported only the three examples of \S\ref{sec:ov-flatten} to LiquidHaskell.
 For the non-numeric GADT programs we neither count the signatures GHC and OCaml require nor compare our results with Lin and Sheard's.
-\pending{Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}).}
 
 \subsection{Q4: CHC solvers}
 \label{sec:eval-chc}
