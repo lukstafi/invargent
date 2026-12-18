@@ -2,8 +2,9 @@
 """Tally the fixture corpus under the native search.
 
 Reads the live fixture list, per-fixture compiler flags, `expected_rejections`,
-and `must_decide` from `src/FixtureRegistry.ml` and `bench/programs.tsv` through
-`src/CheckProgramFlags.exe --list`. The exporter reads literal fixture entries
+and `must_decide` through
+`CheckProgramFlags.exe --list src/FixtureRegistry.ml bench/programs.tsv`.
+The exporter reads literal fixture entries
 and verdict lists, and refuses malformed entries, flag mismatches and unknown
 tags. It skips inline tests and fixture source bodies. The CSV header records
 the registry path and SHA-256 of the complete listing before scope selection.
@@ -53,6 +54,12 @@ solvers, execute inline unit tests in `InvarGenTTest.ml`, select a retired
 search backend, or write any file inside the checkout unless `--out` points
 there.
 
+Use trusted CSV destinations. After input and hard-link collision checks,
+the writer creates absent files and truncates regular files. Single-run
+output follows symlinks. Comparison refuses leaf symlinks for both CSVs.
+Plain open delegates FIFOs, devices, descriptor paths and any other special
+files to the OS, where opening them may block or fail.
+
 The separate `classify-suite` command reads archived OUnit 2 logs without
 launching a compiler, joining reviewed classifications to cases that passed in
 the first log and failed in the second. It reads only the OUnit 2 coordinator's
@@ -71,6 +78,15 @@ tabs and line breaks. The budget is the iteration budget the case set for its se
 The tally accepts only these records as pass-count input and populates only the
 `new_suite_*` columns. It rejects malformed records, including the three-field
 records written before the case and budget were recorded.
+
+With `--cli-pass-counts`, the checked invocation adds `-trace` only when the
+current side has no new-search suite record. Only complete stderr lines in
+Trace.pass format supply counts (decimal pass index, optional restart, retry,
+supplier tags in that order, positive pass_count and time in seconds).
+Other TRACE lines, stdout, and the unchecked rerun never supply counts.
+Without a pass, only a parse or value-restriction rejection identifies a
+refusal before search. Interrupted runs and missing or malformed evidence
+leave the count unavailable. The optional columns never supply suite budgets.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors, checker solver
@@ -133,6 +149,11 @@ SUITE_PASS_RECORD = re.compile(
 LEGACY_SUITE_PASS_RECORD = re.compile(
     r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([0-9]+)\n"
 )
+TRACE_PASS = re.compile(
+    r"TRACE pass [0-9]+(?: restart)?(?: retry)?(?: supplier)?"
+    r" pass_count=([1-9][0-9]*) t=[0-9]+\.[0-9]{3}s"
+)
+PASS_COLUMNS = ("new_max_pass_count", "new_pass_count_source")
 OUNIT_COORDINATOR = re.compile(r"\d{4}-\d{2}-\d{2}T\S+ \S+#00 ([IEW]): (.*)")
 OUNIT_RESULTS = (
     ("pass", "I", re.compile(r"Test (InvarGenT:.+) is successful\.")),
@@ -532,6 +553,24 @@ def classify_run(status, out, signature, flags, target_text, err="", *,
     return base
 
 
+def traced_pass_count(err, result):
+    """Mirror Trace.with_max_pass_count across attempts, including failed ones."""
+    if result["outcome"] in ("timeout", "killed", "error"):
+        return "", "unavailable"
+    highest = 0
+    for line in err.splitlines():
+        if line.startswith("TRACE pass "):
+            match = TRACE_PASS.fullmatch(line)
+            if match is None:
+                return "", "unavailable"
+            highest = max(highest, int(match[1]))
+    if highest:
+        return highest, "cli"
+    if result["rejection_kind"] in ("parse_error", "value_restriction"):
+        return "", "refused_before_search"
+    return "", "unavailable"
+
+
 def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, extra_flags, target_text):
     """Run one compiler invocation on fixture bytes in an isolated scratch directory."""
     with tempfile.TemporaryDirectory(prefix=f"invargent-parity-{name}-") as work:
@@ -551,10 +590,18 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
         else:
             raw_signature = None
             signature = None
-    return classify_run(
+    # Trace timings would otherwise replace the last rejection diagnostic.
+    diagnostics = err
+    if "-trace" in extra_flags:
+        diagnostics = "".join(line for line in err.splitlines(keepends=True)
+                              if not line.startswith("TRACE "))
+    result = classify_run(
         status, out, signature, list(flags) + list(extra_flags), target_text,
-        err=err, raw_signature=raw_signature,
+        err=diagnostics, raw_signature=raw_signature,
     )
+    if "-trace" in extra_flags:
+        result["pass_count"] = traced_pass_count(err, result)
+    return result
 
 
 def unchecked_rerun(compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
@@ -581,7 +628,8 @@ def unchecked_rerun(compiler, name, raw_bytes, flags, check_timeout, infer_timeo
     )
 
 
-def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=None):
+def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=None,
+                     trace_passes=False):
     """Run the compiler on one fixture and build its CSV row dict."""
     if examples_dir is None:
         examples_dir = ev.EXAMPLES
@@ -610,7 +658,7 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
     used_target = False
     res = run_single(
         compiler, name, raw_bytes, flags, eff_check_timeout, infer_timeout,
-        (), target_text,
+        ("-trace",) if trace_passes else (), target_text,
     )
     if res["outcome"] == "accepts" and target_bytes is not None:
         used_target = True
@@ -650,6 +698,8 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
     for field in RESULT_FIELDS:
         row[f"old_{field}"] = ""
         row[f"new_{field}"] = res[field]
+    if trace_passes:
+        row["new_max_pass_count"], row["new_pass_count_source"] = res["pass_count"]
     return row
 
 
@@ -716,7 +766,7 @@ def format_summary(rows, *, scope="all"):
     return "\n".join(lines)
 
 
-def write_csv(path, rows, header_lines):
+def write_csv(path, rows, header_lines, *, cli_pass_counts=False):
     # Keep `path` unnormalized so `os.makedirs` follows symlinks before `..`
     # in the same traversal order as `open()` and `evaluate._repo_relpath()`.
     parent = os.path.dirname(path)
@@ -725,7 +775,8 @@ def write_csv(path, rows, header_lines):
     with open(path, "w", encoding="utf-8", newline="") as f:
         for line in header_lines:
             f.write("# " + line + "\n")
-        w = csv.DictWriter(f, fieldnames=list(CSV_COLUMNS))
+        columns = CSV_COLUMNS + PASS_COLUMNS if cli_pass_counts else CSV_COLUMNS
+        w = csv.DictWriter(f, fieldnames=columns)
         w.writeheader()
         for row in rows:
             w.writerow(row)
@@ -845,7 +896,7 @@ def build_base_tree(base_src):
 
 
 def run_tally(selected, *, compiler, infer_timeout, check_timeout, jobs,
-              examples_dir=None, pass_counts=None):
+              examples_dir=None, pass_counts=None, cli_pass_counts=False):
     """Execute the compiler on `selected` fixtures and return ordered CSV rows."""
     if pass_counts is None:
         pass_counts = {}
@@ -859,6 +910,7 @@ def run_tally(selected, *, compiler, infer_timeout, check_timeout, jobs,
                 infer_timeout=infer_timeout,
                 check_timeout=check_timeout,
                 examples_dir=examples_dir,
+                trace_passes=cli_pass_counts and ("new", f["program"]) not in pass_counts,
             ): f["program"]
             for f in selected
         }
@@ -870,9 +922,19 @@ def run_tally(selected, *, compiler, infer_timeout, check_timeout, jobs,
         for column, value in suite_pass_cells(None).items():
             row[f"old_suite_{column}"] = value
         entry = pass_counts.get(("new", row["program"]))
+        if cli_pass_counts and entry is not None:
+            row["new_max_pass_count"] = entry.count
+            row["new_pass_count_source"] = "suite"
         for column, value in suite_pass_cells(entry).items():
             row[f"new_suite_{column}"] = value
     return ordered
+
+
+def report_pass_counts(label, rows):
+    sources = collections.Counter(r["new_pass_count_source"] for r in rows)
+    print(f"{label} pass counts: " + ", ".join(
+        f"{key}={sources[key]}" for key in ("suite", "cli", "refused_before_search", "unavailable")
+    ))
 
 
 def _check_missing_examples(selected, examples_dir):
@@ -931,7 +993,8 @@ def _check_compare_output_pair(out_dir, selected, head_compiler, *, extra_inputs
     return None
 
 
-def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
+def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header,
+                      base_counts, head_counts):
     """Run baseline and head tallies, write `base.csv` and `head.csv`, and compare."""
     base_compiler_arg = os.path.realpath(args.base_compiler) if args.base_compiler else None
     if base_compiler_arg is not None:
@@ -954,6 +1017,7 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
             return 1
 
     extra_inputs = (base_compiler_arg,) if base_compiler_arg else ()
+    extra_inputs += tuple(args.base_suite_pass_counts + args.suite_pass_counts)
     if args.out:
         out_err = _check_compare_output_pair(
             args.out, head_scoped, head_compiler, extra_inputs=extra_inputs,
@@ -1039,6 +1103,8 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
                 check_timeout=args.check_timeout,
                 jobs=args.jobs,
                 examples_dir=base_examples,
+                pass_counts=base_counts,
+                cli_pass_counts=args.cli_pass_counts,
             )
             head_rows = run_tally(
                 head_selected,
@@ -1047,9 +1113,11 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
                 check_timeout=args.check_timeout,
                 jobs=args.jobs,
                 examples_dir=ev.EXAMPLES,
+                pass_counts=head_counts,
+                cli_pass_counts=args.cli_pass_counts,
             )
-            write_csv(base_csv, base_rows, base_header)
-            write_csv(head_csv, head_rows, head_header)
+            write_csv(base_csv, base_rows, base_header, cli_pass_counts=args.cli_pass_counts)
+            write_csv(head_csv, head_rows, head_header, cli_pass_counts=args.cli_pass_counts)
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
@@ -1057,6 +1125,9 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
         if args.out:
             print(f"Wrote {base_csv}", file=sys.stderr)
             print(f"Wrote {head_csv}", file=sys.stderr)
+        if args.cli_pass_counts:
+            report_pass_counts("Base", base_rows)
+            report_pass_counts("Head", head_rows)
 
         # Lazy import avoids circular import since compare.py imports parity_tally.
         import compare as cmp_mod  # noqa: E402
@@ -1108,7 +1179,15 @@ def main(argv=None):
         action="append",
         default=[],
         metavar="PATH",
-        help="read pass counts from a file written by the test suite (repeatable)",
+        help="read suite pass counts for the worktree compiler (repeatable)",
+    )
+    ap.add_argument(
+        "--base-suite-pass-counts", action="append", default=[], metavar="PATH",
+        help="read suite pass counts for the baseline compiler (repeatable)",
+    )
+    ap.add_argument(
+        "--cli-pass-counts", action="store_true",
+        help="trace each checked CLI run without a suite count on its side",
     )
     ap.add_argument(
         "--compare-base",
@@ -1160,8 +1239,11 @@ def main(argv=None):
     compare_mode = args.compare_base is not None or args.base_compiler is not None
     if args.compare_base is not None and args.base_compiler is not None:
         ap.error("--compare-base and --base-compiler are mutually exclusive")
-    if compare_mode and args.suite_pass_counts:
-        ap.error("--suite-pass-counts cannot be combined with --compare-base or --base-compiler")
+    if args.base_suite_pass_counts and not compare_mode:
+        ap.error("--base-suite-pass-counts requires --compare-base or --base-compiler")
+    if compare_mode and not args.cli_pass_counts and (
+            args.suite_pass_counts or args.base_suite_pass_counts):
+        ap.error("--suite-pass-counts cannot be combined with comparison without --cli-pass-counts")
     if compare_mode:
         if args.out and (os.path.exists(args.out) or os.path.islink(args.out)) and not os.path.isdir(args.out):
             ap.error(f"--out must be a directory path in compare mode: {args.out}")
@@ -1204,6 +1286,7 @@ def main(argv=None):
         else:
             selected = select_fixtures(all_fixtures, scope=args.scope, programs=args.programs)
         pass_counts = load_suite_pass_counts(args.suite_pass_counts)
+        base_counts = load_suite_pass_counts(args.base_suite_pass_counts)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1223,7 +1306,7 @@ def main(argv=None):
             return 1
 
     if compare_mode:
-        return _run_compare_mode(args, compiler, selected, listing_header)
+        return _run_compare_mode(args, compiler, selected, listing_header, base_counts, pass_counts)
 
     if args.out:
         collision = find_out_input_collision(
@@ -1255,6 +1338,7 @@ def main(argv=None):
             jobs=args.jobs,
             examples_dir=ev.EXAMPLES,
             pass_counts=pass_counts,
+            cli_pass_counts=args.cli_pass_counts,
         )
     except OSError as e:
         print(f"error: failed running compiler: {e}", file=sys.stderr)
@@ -1262,12 +1346,14 @@ def main(argv=None):
 
     if args.out:
         try:
-            write_csv(args.out, ordered, header_lines)
+            write_csv(args.out, ordered, header_lines, cli_pass_counts=args.cli_pass_counts)
         except OSError as e:
             print(f"error: failed writing {args.out}: {e}", file=sys.stderr)
             return 1
 
     print(format_summary(ordered, scope=args.scope))
+    if args.cli_pass_counts:
+        report_pass_counts("Fixture", ordered)
     if args.out:
         print(f"Wrote {args.out}", file=sys.stderr)
 

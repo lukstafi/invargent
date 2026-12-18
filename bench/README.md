@@ -282,7 +282,13 @@ In `--ablation` mode, changes in the `# strategies:` header appear once as strat
 python3 -B bench/parity_tally.py --out /path/to/scratch/parity.csv
 ```
 
-`bench/parity_tally.py` runs each fixture through the CLI (`-no_verif -no_ml`) under the fixture's flags and per-run timeout (`--infer-timeout`, default 180 s). It reads fixture entries, flags, `expected_rejections`, and `must_decide` from `src/FixtureRegistry.ml` and `bench/programs.tsv` through `src/CheckProgramFlags.exe --list`. The exporter refuses malformed registry entries, flag mismatches, and unknown manifest tags. Inline tests and fixture source bodies are outside the listing.
+`bench/parity_tally.py` runs each fixture through the CLI (`-no_verif -no_ml`) under the fixture's flags and per-run timeout (`--infer-timeout`, default 180 s). To see the listing it uses, pass the fixture registry first and the benchmark manifest second.
+
+```bash
+dune exec src/CheckProgramFlags.exe -- --list src/FixtureRegistry.ml bench/programs.tsv
+```
+
+The registry supplies suite status, `expected_rejections` and `must_decide`. The manifest supplies benchmark membership. The exporter refuses malformed registry entries, flag mismatches and unknown manifest tags. Inline tests and fixture source bodies are outside the listing.
 
 `--scope` selects the fixture set. `all` (default) takes the union of the registry and manifest. `suite` selects active registry fixtures, and `manifest` selects manifest entries. `examples` selects every `examples/*.gadt` file and supplies default empty flags for unlisted examples. Positional names narrow the chosen scope. Most fixtures receive `--check-timeout MS` (default 60000 ms). Fixtures in `must_decide` receive `-check_timeout 0`, matching the suite.
 
@@ -306,6 +312,26 @@ Passing `--out PATH` writes one row per fixture keyed by `program` with `flags`,
 To collect suite pass counts, set `INVARGENT_PASS_COUNTS` to a fresh absolute path in a writable scratch directory. The suite appends a record for each golden example or registered `bench/floor` fixture it infers, even if inference raises. A record names the search (`new`), the fixture, the suite case's label, the iteration budget that case set, and the count. The count is the maximum number of loop entries in one search attempt, including retries charged to the iteration budget.
 
 Pass the count file to `parity_tally.py` with `--suite-pass-counts PATH` (repeatable). The CSV's `new_suite_max_pass_count` column takes the maximum over records for each example. The `_max_pass_case` and `_max_pass_budget` columns name the case that produced that maximum and the budget it ran under. When two cases reach the same maximum, the one with the smaller budget is kept. `new_suite_pass_headroom` subtracts executed loop entries from that case's initial budget. An entry at zero credit or an earned widening refill can make headroom negative. Skipped strengthening rounds spend budget without adding entries, so headroom does not measure remaining credit. An empty cell means the supplied files had no record for that example. The tally refuses count files written before records carried a case and budget. The `bench/floor` counts stay in the count files, since the CLI tally's fixture list comes from `examples/`.
+
+Add `--cli-pass-counts` to cover examples without a suite record. The tally adds `-trace` to those examples' checked runs, keeping each row's flags and checker timeout. The optional CSV columns identify the evidence for each row.
+
+| `new_pass_count_source` | `new_max_pass_count` |
+| --- | --- |
+| `suite` | The suite maximum, including a recorded zero. |
+| `cli` | The largest `pass_count` on a `TRACE pass` line, even if a later definition failed. |
+| `refused_before_search` | Blank. A parse or value-restriction error stopped the program before its first pass. |
+| `unavailable` | Blank. The run timed out, was killed, had a tool error or lacked usable trace evidence. |
+
+The summary counts each source. Only suite records fill `new_suite_*`. The unchecked rerun contributes no pass counts.
+
+For a comparison, give each side its own count files. With `--cli-pass-counts`, an omitted file set means the tally traces every selected example on that side. Both `--compare-base` and `--base-compiler` compare the sources and counts along with the other CSV fields.
+
+```bash
+python3 -B bench/parity_tally.py --scope all --cli-pass-counts \
+  --compare-base "$(git merge-base HEAD origin/master)" \
+  --base-suite-pass-counts /path/to/scratch/base.tsv \
+  --suite-pass-counts /path/to/scratch/head.tsv --out /path/to/scratch/comparison
+```
 
 From the repository root with the build tools and z3 on `PATH`, collect counts for `broader_guard` and compare against the archived parity baseline:
 

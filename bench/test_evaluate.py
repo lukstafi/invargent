@@ -6773,6 +6773,17 @@ class ParityTallyTest(unittest.TestCase):
                             sys.exit(2)
                     gadt = argv[-1]
                     name = gadt[:-5]
+                    if mode == "trace" and "-trace" in argv:
+                        print("TRACE pass 1 pass_count=99 t=0.000s")
+                        if name == "broader_guard":
+                            print("Syntax error")
+                            sys.exit(2)
+                        print("TRACE pass 8 restart retry supplier pass_count=11 t=0.001s", file=sys.stderr)
+                        print("TRACE pass 0 pass_count=1 t=0.000s", file=sys.stderr)
+                        print("TRACE solve done pass=17 t=0.002s", file=sys.stderr)
+                    if mode == "trace" and name == "capped_pair":
+                        print("No answer in type: term abduction failed")
+                        sys.exit(2)
                     if mode == "missing_gadti":
                         sys.exit(0)
                     if mode in ("unknown_option", "warned_unknown_option"):
@@ -6811,6 +6822,86 @@ class ParityTallyTest(unittest.TestCase):
                 """))
         os.chmod(compiler, 0o755)
         return compiler, calls_log, mode_file
+
+    def test_cli_pass_counts_evidence(self):
+        refusal = ("The right-hand side of let rec x is not a value: "
+                   "a function, a constructor applied to values, or another variable\n")
+        trace = "TRACE pass 0 pass_count=1 t=0.000s\n"
+        for status, out, err, expected in (
+            (2, refusal, "", ("", "refused_before_search")),
+            (2, refusal, trace, (1, "cli")),
+            (2, "No answer in type: term abduction failed", "", ("", "unavailable")),
+            (2, refusal, trace + "TRACE pass 1 t=0.001s\n", ("", "unavailable")),
+            (None, "", trace, ("", "unavailable")),
+            (-9, "", trace, ("", "unavailable")),
+            (2, "Checker: solver crashed", trace, ("", "unavailable")),
+        ):
+            with self.subTest(status=status, out=out, err=err):
+                result = parity_tally.classify_run(status, out, None, [], None)
+                self.assertEqual(parity_tally.traced_pass_count(err, result), expected)
+
+    def test_cli_pass_counts_per_side(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler, log, mode = self.write_fake_compiler(scratch, fixed_signature="val x : Int\n")
+            Path(mode).write_text("trace", encoding="utf-8")
+            base = Path(scratch, "base.tsv")
+            head = Path(scratch, "head.tsv")
+            base.write_text("new\tmoving_interval_guard\tbase case\t11\t0\n", encoding="utf-8")
+            head.write_text("new\tcapped_pair\thead case\t24\t12\n"
+                            "new\tbench/floor/broader_guard\tfloor\t11\t9\n"
+                            "old\tmoving_interval_guard\told\t11\t5\n", encoding="utf-8")
+            args = [sys.executable, "-B", PARITY_TALLY_PY, "--no-build", "--jobs", "1",
+                    "--compiler", compiler, "--check-timeout", "45000", "--cli-pass-counts",
+                    "--suite-pass-counts", str(head)]
+            names = ["moving_interval_guard", "capped_pair", "broader_guard",
+                     "liquid_bsearch_simpler_exact"]
+            single = os.path.join(scratch, "single.csv")
+            proc = subprocess.run(args + ["--out", single] + names, cwd=ROOT,
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("suite=1, cli=2, refused_before_search=1, unavailable=0", proc.stdout)
+            compare = args + ["--base-compiler", compiler, "--base-suite-pass-counts", str(base),
+                              "--out", scratch]
+            proc = subprocess.run(compare + names, cwd=ROOT, capture_output=True,
+                                  text=True, timeout=30)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("field changed: new_pass_count_source", proc.stdout)
+            self.assertNotIn("field changed: new_detail", proc.stdout)
+            calls = [json.loads(line) for line in read_text(log).splitlines()]
+            self.assertEqual(len(calls), 15)  # Four checked runs and one unchecked per tally.
+            for index, side in enumerate(("single", "base", "head")):
+                rows = read_csv_rows(os.path.join(scratch, side + ".csv"))
+                self.assertEqual([r["program"] for r in rows], names)
+                expected = ([("0", "suite"), ("11", "cli")] if side == "base"
+                            else [("11", "cli"), ("12", "suite")])
+                expected += [("", "refused_before_search"), ("11", "cli")]
+                self.assertEqual([(r["new_max_pass_count"], r["new_pass_count_source"])
+                                  for r in rows], expected)
+                # Only the base traces this rejection. Its last stderr line is a solve event.
+                self.assertEqual(rows[1]["new_detail"], "No answer in type: term abduction failed")
+                self.assertEqual(rows[2]["new_detail"], "Syntax error")
+                self.assertEqual(rows[3]["new_outcome"], "checker_refuted")
+                batch = calls[index * 5:index * 5 + 5]
+                for row, argv, (_, source) in zip(rows, batch, expected):
+                    self.assertEqual("-trace" in argv, source != "suite")
+                    self.assertEqual(argv[argv.index("-check_timeout") + 1],
+                                     "0" if row["must_decide"] == "1" else "45000")
+                    if source != "suite":
+                        self.assertEqual(row["new_suite_max_pass_count"], "")
+                        self.assertEqual(row["new_suite_max_pass_budget"], "")
+                self.assertEqual(batch[1][2:4], ["-iterations_timeout", "24"])
+                self.assertIn("-no_check", batch[-1])
+                self.assertNotIn("-trace", batch[-1])
+
+            for option, filename in (("--base-suite-pass-counts", "head.csv"),
+                                     ("--suite-pass-counts", "base.csv")):
+                path = Path(scratch, filename)
+                path.write_bytes(head.read_bytes())
+                proc = subprocess.run(compare + [option, str(path)] + names, cwd=ROOT,
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("aliases", proc.stderr)
+                self.assertEqual(path.read_bytes(), head.read_bytes())
 
     def test_cli_with_fake_compiler_and_compare_diff(self):
         with tempfile.TemporaryDirectory(
@@ -6862,6 +6953,7 @@ class ParityTallyTest(unittest.TestCase):
                         self.assertEqual(row[column], "", (row["program"], column))
                 self.assertNotEqual(row["new_outcome"], "")
             self.assertEqual(guard["new_suite_max_pass_count"], "22")
+            self.assertNotIn("new_pass_count_source", guard)
             self.assertEqual(guard["new_suite_max_pass_case"], "broader_guard: wide")
             self.assertEqual(guard["new_suite_max_pass_budget"], "24")
             self.assertEqual(guard["new_suite_pass_headroom"], "2")
