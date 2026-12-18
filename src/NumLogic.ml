@@ -1177,6 +1177,120 @@ let expand_atom_row equ (_, _, loc as row) =
 
 let expand_atom equ w = expand_atom_row equ (atom_norm_row w)
 
+(* A pivot loses the scale of [1/2 x <= min_int y]. Only a comparison
+   present before flattening can supply it. In particular, combining
+   [max_int x] and [-x] across the two sides must not create a source. *)
+let source_scale ~cmp_v cnj =
+  let coefficient (vars, c, _) = function
+    | None -> c
+    | Some m -> Option.value ~default:(!/0) (List.assoc_opt m vars) in
+  let rec affine = function
+    | Mul _ -> false
+    | Add ts -> List.for_all affine ts
+    | Lin _ | Cst _ -> true in
+  let rec marks sign acc = function
+    | Lin (j,1,v) when j = min_int -> (Some (V [v]),sign) :: acc
+    | Cst (j,1) when j = min_int -> (None,sign) :: acc
+    | Add ts -> List.fold_left (marks sign) acc ts
+    | _ -> acc in
+  let source = function
+    | (Eq (a,b,_) | Leq (a,b,_)) as atom ->
+      let marked = marks !/1 (marks !/(-1) [] b) a in
+      if marked = [] || not (affine a && affine b) then None else
+      let equation, ((vars,c,_) as row) = match flatten ~cmp_v atom with
+        | Eq_w w -> true, w | Leq_w w -> false, w | _ -> assert false in
+      let marked = List.filter (fun (m,s) -> coefficient row m =/ s */ !/min_int) marked in
+      if marked = [] || not (row_fits_atom row) ||
+         (is_integer_num c && List.for_all (fun (_,k) -> is_integer_num k) vars)
+      then None else Some (equation, row, marked)
+    | _ -> None in
+  let sources = lazy (List.filter_map source cnj) in
+  (* Solving [y = 2 x] and [1/2 = min_int y] replaces both variables
+     by constants. Retain the explicit ratio so either binding can be
+     written without inferring a scale from the solved coefficients. *)
+  let aliases = lazy (
+    let edge m n k = MonMap.update m (fun old ->
+        Some ((n,k) :: Option.value ~default:[] old)) in
+    let rec single = function
+      | Lin (j,d,v) when j <> 0 && j <> min_int -> Some (V [v], !/j // !/d)
+      | Add [t] -> single t
+      | _ -> None in
+    List.fold_left (fun acc -> function
+        | Eq (a,b,_) ->
+          (match single a, single b with
+           | Some (m,k), Some (n,h) -> edge m n (k // h) (edge n m (h // k) acc)
+           | _ -> acc)
+        | _ -> acc) MonMap.empty cnj) in
+  fun eqs ~equ candidate ->
+    let sources = Lazy.force sources in
+    if sources = [] || w_has_nonlinear candidate then None else
+    let ((vars,_,loc) as candidate) = norm_w ~cmp_v candidate in
+    if vars = [] then None else
+    (* Walk outwards from the surviving coordinates, visiting each alias
+       once. Only absent coordinates may use a solved binding. *)
+    let rec visit known = function
+      | [] -> known
+      | m :: rest ->
+        let dst, factor = MonMap.find m known in
+        let edges = Option.value ~default:[] (MonMap.find_opt m (Lazy.force aliases)) in
+        let known, rest = List.fold_left (fun (known, todo) (n,k) ->
+            if MonMap.mem n known then known, todo
+            else MonMap.add n (dst, factor */ k) known, n :: todo)
+            (known,rest) edges in
+        visit known rest in
+    let roots = List.map fst vars in
+    let paths = visit (List.fold_left (fun acc m -> MonMap.add m (m,!/1) acc)
+                         MonMap.empty roots) roots in
+    let sb = MonMap.fold (fun m (dst,k) acc ->
+        if dst = m then MonMap.remove m acc
+        else MonMap.add m ([dst,k], !/0, loc) acc) paths eqs in
+    let image (equation, row, marked) =
+      let ((terms,c,_) as result) = subst_w ~cmp_v sb row in
+      let scale (m,sign) =
+        let target = match m with
+          | None -> Some (None, !/1)
+          | Some u ->
+            match MonMap.find_opt u paths with
+            | Some (dst,k) -> Some (Some dst,k)
+            | None ->
+              match MonMap.find_opt u eqs with
+              | Some ([],k,_) when abs_num k =/ !/1 -> Some (None,k)
+              | _ -> None in
+        match target with
+        | Some (dst,k) when coefficient result dst =/ sign */ !/min_int */ k ->
+          let scaled = mult (!/1 // abs_num k) (terms,c,loc) in
+          if row_fits_atom scaled then Some scaled else None
+        | _ -> None in
+      match List.find_map scale marked with
+      | None -> None
+      | Some w ->
+        let m,k = List.hd vars in
+        let ratio = coefficient w (Some m) // k in
+        if ratio =/ !/0 || not (equal_w ~cmp_v w (mult ratio candidate))
+        then None else Some (equation, ratio >/ !/0, w) in
+    let rec find pos neg = function
+      | [] -> None
+      | source :: rest ->
+        match image source with
+        | Some (true,_,w) when equ -> Some w
+        | Some (false,true,w) when not equ || neg -> Some w
+        | Some (false,false,_) when equ && pos <> None -> pos
+        | Some (false,true,w) -> find (Some w) neg rest
+        | Some (false,false,_) -> find pos true rest
+        | _ -> find pos neg rest in
+    find None false sources
+
+(* Keep the checked spelling through expansion. Reapplying [atom_norm_row]
+   to a recovered comparison would discard the source scale again. *)
+let export_row recover ~equ w =
+  if equ then
+    match orient_expandable_eq w with
+    | Some row -> Some (atom_norm_row row)
+    | None -> recover ~equ w
+  else
+    let row = atom_norm_row w in
+    if row_fits_atom row then Some row else recover ~equ w
+
 let expand_atom_opt equ w =
   map_opt (expandable_row ~equ w) (expand_atom equ)
 
@@ -2918,6 +3032,8 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
     else base_cmp v1 v2 in
   let cmp_w = order_rows cmp_v in
   let eqs, _, _, _ = solve ?charge ~cnj ~cmp_v ~cmp_w q.uni_v in
+  let recover = source_scale ~cmp_v cnj in
+  let recover_binding = recover eqs in
   let single_eqs, comp_eqs =
     partition_map
       (function
@@ -2991,42 +3107,36 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
   let eqs_mon =
     VarMap.fold (fun v w acc -> MonMap.add (V [v]) w acc) eqs MonMap.empty in
   let expand_residual row =
-    match expand_atom_opt true row with
-    | Some eq -> eq
+    match export_row recover_binding ~equ:true row with
+    | Some w -> w, expand_atom_row true w
     (* Keep the solved coefficients here. Clearing an oversized denominator
        could turn a fractional binding into a pair of integer summands. *)
-    | None -> expand_atom_row true row in
+    | None -> row, expand_atom_row true row in
   let expand_binding ~fits_int m lc w =
     if fits_int then
-      Eq (expand_mon_term !/1 m, expand_w w, lc)
+      w, Eq (expand_mon_term !/1 m, expand_w w, lc)
     else
       expand_residual (diff ~cmp_v w ([m, !/1], !/0, lc)) in
-  let linear_atom_kind row_fn = function
+  let linear_atom_kind (vars_s, cst_s, lc_s) = function
     | Eq (Lin (1, 1, v), _, _) when var_sort v = Int_sort ->
-      let vars_s, cst_s, lc_s = row_fn () in
       let rhs_vars = List.filter (fun (m', _) -> m' <> V [v]) vars_s in
       if integer_w (rhs_vars, cst_s, lc_s) then Linear_eq
       else Held_int_eq v
     | _ -> Linear_eq in
   let more_single = List.map (fun (v, (_, _, lc as w)) ->
       let fits_w = row_fits_int w in
-      let atom = expand_binding ~fits_int:fits_w (V [v]) lc w in
+      let exported, atom = expand_binding ~fits_int:fits_w (V [v]) lc w in
       if not classify then Linear_eq, atom
       else
         let kind =
           if w_has_nonlinear w then Nonlinear_eq
-          else
-            linear_atom_kind
-              (fun () ->
-                 if fits_w then w
-                 else atom_norm_row (diff ~cmp_v w ([V [v], !/1], !/0, lc)))
-              atom in
+          else linear_atom_kind exported atom in
         kind, atom) retained in
   let more_comp = map_some (fun (m, (_, _, lc as w)) ->
       if List.for_all (fun v -> not (VarMap.mem v eqs)) (Coord.var_list m) then
         let w' = subst_w ?charge ~cmp_v eqs_mon w in
         let fits_w' = row_fits_int w' in
-        let atom = expand_binding ~fits_int:fits_w' m lc w' in
+        let exported, atom = expand_binding ~fits_int:fits_w' m lc w' in
         if not classify then Some (Linear_eq, atom)
         else
           let vars', _, _ = w' in
@@ -3039,10 +3149,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
                || List.exists (fun (m', _) -> m' <> m && Coord.is_nonlin m') vars'
             then Nonlinear_eq
             else if fits_w' then Linear_eq
-            else
-              linear_atom_kind
-                (fun () -> atom_norm_row (diff ~cmp_v w' ([m, !/1], !/0, lc)))
-                atom in
+            else linear_atom_kind exported atom in
           Some (kind, atom)
       else
         let row =
@@ -3052,19 +3159,16 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
         else
           let integral = norm_by_lcd row in
           let fits_integral = row_fits_sides integral in
-          let atom =
+          let exported, atom =
             if fits_integral then
               let lhs, rhs = expand_sides integral in
-              Eq (lhs, rhs, lc)
+              integral, Eq (lhs, rhs, lc)
             else expand_residual row in
           if not classify then Some (Linear_eq, atom)
           else
             let kind =
               if w_has_nonlinear row then Nonlinear_eq
-              else
-                linear_atom_kind
-                  (fun () -> if fits_integral then integral else atom_norm_row row)
-                  atom in
+              else linear_atom_kind exported atom in
             Some (kind, atom)) comp_eqs in
   let more_pairs = more_single @ more_comp in
   let more_classified = if classify then more_pairs else [] in
@@ -3079,7 +3183,11 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
     let ineqn = List.filter
         (function [], cst, _ when cst <=/ !/0 -> false | _ -> true)
         ineqn in
-    let phi_num = cnj_to_num_formula ([], ineqn, optis, suboptis) in
+    let inequality row =
+      match export_row (recover eqs_mon) ~equ:false row with
+      | Some w -> expand_atom_row false w
+      | None -> expand_atom false row in
+    let phi_num = List.map inequality ineqn @ cnj_to_num_formula ([], [], optis, suboptis) in
     sb, more @ phi_num, more_classified
 
 let separate_subst_classified q ?(no_csts = false)

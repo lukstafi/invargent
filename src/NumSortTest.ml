@@ -206,9 +206,21 @@ let r3_min_int_tests =
         match N.solved_form empty_q ~keep:VarSet.empty ~bvs inp with
         | _ -> assert_failure (label ^ ": expected int_of_big_int overflow in solved_form")
         | exception Failure msg when msg = "int_of_big_int" -> () in
-      let x = rv "x" in
-      assert_solved_overflow "fractional residual 1/2 = min_int * x"
-        (VarSet.singleton x) ("1/2 = " ^ min_s ^ " x");
+      let check_residual source =
+        let inp = parse_num_formula source in
+        let check (sb, rem) =
+          (* [no_csts] can publish an alias between equal constants. *)
+          assert_bool "only aliases enter the substitution"
+            (VarMap.for_all (fun _ (t,_) ->
+                 match NumLogic.num_of t with Lin (1,1,_) -> true | _ -> false) sb);
+          assert_bool "the constant stays in the residual" (rem <> []);
+          assert_equiv source inp (NumLogic.sort_of_subst sb @ rem) in
+        check (N.solved_form empty_q ~keep:VarSet.empty ~bvs:(fvs_formula inp) inp);
+        check (N.separate_subst empty_q ~keep:VarSet.empty ~apply:true inp) in
+      List.iter check_residual
+        ["1/2 = " ^ min_s ^ " x";
+         "2/3 = " ^ min_s ^ " y ∧ y = x";
+         "y = x ∧ 1/2 ≤ " ^ min_s ^ " x ∧ " ^ min_s ^ " x ≤ 1/2"];
       assert_solved_overflow "unrelated oversized integer l = 3 k ∧ k = max_int * i"
         (vars_of_list [i; k; l]) ("l = 3 k ∧ k = " ^ max_s ^ " i");
       let bvs_ext = vars_of_list [i; j; k; l; m; n] in
@@ -221,8 +233,6 @@ let r3_min_int_tests =
         match N.separate_subst empty_q ~keep:VarSet.empty ~apply:true inp with
         | _ -> assert_failure (label ^ ": expected int_of_big_int overflow")
         | exception Failure msg when msg = "int_of_big_int" -> () in
-      assert_sep_overflow "fractional residual 1/2 = min_int * x"
-        ("1/2 = " ^ min_s ^ " x");
       assert_sep_overflow "unrelated oversized integer l = 3 k ∧ k = max_int * i"
         ("l = 3 k ∧ k = " ^ max_s ^ " i"));
   ]
