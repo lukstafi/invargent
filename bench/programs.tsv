@@ -257,7 +257,7 @@ tied_result_keys	sprint			assert false form (#74)
 tighter_supplier	sprint			
 toplevel_pattern_hidden	sprint			
 translated_coordinate	sprint			
-two_input_interval	sprint			assert false form (#74). Required abduction projections repeatedly reach their row limits (#69)
+two_input_interval	sprint			With the rigid scheme, the checker proves that the recursive call cannot return 2, 3 or 4 (#69, #74).
 unconstrained_result	sprint			Inference rejects: let rec binds a call, which is not a value (#261)
 unit_floor_shift	sprint			
 unreachable_payload	sprint			assert false form (#74)
