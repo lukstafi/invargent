@@ -5,6 +5,10 @@ an InvarGenT executable, logs Python writes to `.ml` files through a `sitecustom
 audit hook, counts `ocaml` runs through a PATH shim, and can compare the current
 worktree against a git base revision extracted with `git archive` in one command.
 
+The driver's supervisor sends its diagnostics to the caller's stderr. JSON
+includes driver stdout and stderr only with `--show-output`. The driver
+controls the streams of its own subprocesses.
+
 OCaml attribution follows direct Python subprocess argv launches in the same thread.
 A script probe (`ocaml [-noinit] FILE.ml`) or a stdin probe inside
 `replay_support.probe_source(FILE.ml)` matches the latest compile attempt on that thread
@@ -377,30 +381,46 @@ def _popen_supervised(
         "--_supervise",
         str(life_r),
         status_path,
-        "--",
-        *[str(arg) for arg in cmd],
     ]
+    stderr_reader = stderr_w = None
     try:
+        pass_fds = (life_r,)
+        if stderr == subprocess.PIPE:
+            # The supervisor needs the caller's stderr even during Python
+            # startup. Pass the driver's pipe separately, like the life pipe.
+            stderr_r, stderr_w = os.pipe()
+            stderr_reader = os.fdopen(stderr_r, "r" if text else "rb")
+            pass_fds += (stderr_w,)
+            stderr = None
+        supervisor_cmd.append("-" if stderr_w is None else str(stderr_w))
         proc = subprocess.Popen(
-            supervisor_cmd,
+            [*supervisor_cmd, "--", *map(str, cmd)],
             cwd=cwd,
             env=env,
             text=text,
             stdout=stdout,
             stderr=stderr,
             start_new_session=True,
-            pass_fds=(life_r,),
+            pass_fds=pass_fds,
         )
     except BaseException:
+        if stderr_reader is not None:
+            stderr_reader.close()
         os.close(life_r)
         os.close(life_w)
         _unlink_quiet(status_path)
         raise
+    finally:
+        if stderr_w is not None:
+            os.close(stderr_w)
     os.close(life_r)
+    # communicate() drains both pipes together, including on timeout.
+    if stderr_reader is not None:
+        proc.stderr = stderr_reader
     return proc, life_w, Path(status_path)
 
 
-def _run_supervisor(life_r, status_path, cmd):
+def _run_supervisor(life_r, status_path, cmd, *, child_stderr=None):
     """Session leader: spawn cmd in this process group and report signed status or launch error.
 
     Uses selectors.DefaultSelector with a bounded wait and child.poll() (zero threads,
@@ -429,7 +449,7 @@ def _run_supervisor(life_r, status_path, cmd):
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
         try:
-            child = subprocess.Popen(cmd, close_fds=True)
+            child = subprocess.Popen(cmd, close_fds=True, stderr=child_stderr)
         except OSError as err:
             _write_status({
                 "kind": "launch_error",
@@ -1577,8 +1597,9 @@ def _bind_flag_values(argv, flags):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Internal entry points for supervision, the compiler wrapper, and the ocaml PATH shim.
-    if len(argv) >= 5 and argv[0] == "--_supervise" and argv[3] == "--":
-        _run_supervisor(int(argv[1]), argv[2], argv[4:])
+    if len(argv) >= 6 and argv[0] == "--_supervise" and argv[4] == "--":
+        child_stderr = None if argv[3] == "-" else int(argv[3])
+        _run_supervisor(int(argv[1]), argv[2], argv[5:], child_stderr=child_stderr)
         return
     if len(argv) >= 2 and argv[0] == "--_wrapper":
         _run_wrapper(argv[1], argv[2:])

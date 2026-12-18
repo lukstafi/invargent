@@ -13,7 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -238,7 +238,21 @@ def run_control_checked(*args, **kwargs):
     prev = os.environ.get("PYTHONWARNINGS")
     os.environ["PYTHONWARNINGS"] = replay_test_support.resource_warning_env()["PYTHONWARNINGS"]
     try:
-        res = replay_controls.run_control(*args, **kwargs)
+        # In-process calls have no outer CLI capture for the supervisor.
+        with TemporaryFile(mode="w+", errors="replace") as diagnostics:
+            saved_stderr = os.dup(2)
+            try:
+                os.dup2(diagnostics.fileno(), 2)
+                res = replay_controls.run_control(*args, **kwargs)
+            finally:
+                os.dup2(saved_stderr, 2)
+                os.close(saved_stderr)
+                diagnostics.seek(0)
+                captured = diagnostics.read()
+                sys.stderr.write(captured)
+                replay_test_support.assert_no_unclosed_file_warning(
+                    captured, label="replay_controls supervisor"
+                )
     finally:
         if prev is None:
             os.environ.pop("PYTHONWARNINGS", None)
@@ -1328,7 +1342,7 @@ def test_high_fd_supervisor(work):
                 proc = replay_test_support.popen_python(
                     [
                         REPLAY_CONTROLS,
-                        "--_supervise", high_life_r, status_path, "--",
+                        "--_supervise", high_life_r, status_path, "-", "--",
                         *replay_test_support.python_command(["-c", code]),
                     ],
                     start_new_session=True,
@@ -1430,6 +1444,7 @@ replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positiona
 import os, signal, sys
 if "--check-sigchld-dfl" in sys.argv:
     assert signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, signal.getsignal(signal.SIGCHLD)
+    print("driver diagnostic", file=sys.stderr)
 if "--sigkill" in sys.argv:
     os.kill(os.getpid(), signal.SIGKILL)
 sys.exit(137)
@@ -1588,10 +1603,7 @@ with TemporaryDirectory() as tmp:
     assert res_big.timed_out is False and res_big.returncode is None, res_big
     assert any(big_msg in e for e in res_big.errors), res_big.errors
 
-    # 6. Exercise the lifetime pipe above select()'s descriptor limit.
-    test_high_fd_supervisor(work)
-
-    # 7. Refused thread creation cannot break supervision or orphan a lock-holding child,
+    # 6. Refused thread creation cannot break supervision or orphan a lock-holding child,
     # and any post-Popen exception in run_control or _run_supervisor cleans up its group.
     import threading as _threading
     nothread_lock = work / "nothread.lock"
@@ -1743,7 +1755,7 @@ time.sleep(15)
         os.close(life_w)
         replay_controls._unlink_quiet(inner_status)
 
-    # 8. Inherited blocked SIGCHLD must not turn a delayed exit 0 into a timeout.
+    # 7. Inherited blocked SIGCHLD must not turn a delayed exit 0 into a timeout.
     delayed_driver = work / "delayed_driver.py"
     delayed_driver.write_text('''"""Stand-in driver that sleeps briefly and exits 0."""
 import replay_support
@@ -1774,12 +1786,9 @@ print("delayed driver finished")
     data_masked = json.loads(res_masked.stdout)
     assert data_masked["timed_out"] is False and data_masked["returncode"] == 0, data_masked
 
-    # 8b. Inherited SIG_IGN on SIGCHLD must be reset to SIG_DFL in _run_supervisor and must
+    # 7b. Inherited SIG_IGN on SIGCHLD must be reset to SIG_DFL in _run_supervisor and must
     # not turn SIGKILL (-9) or exit(137) into exit 0.
-    for extra_args, expected_rc in (
-        (["--driver-arg", "--check-sigchld-dfl", "--driver-arg", "--sigkill"], -9),
-        (["--driver-arg", "--check-sigchld-dfl"], 137),
-    ):
+    def ignored_sigchld(extra_args, env=None):
         ign_code = (
             "import os, signal, sys\n"
             "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
@@ -1788,15 +1797,67 @@ print("delayed driver finished")
             f"*{extra_args!r}, '--json', {str(drv_self)!r}]\n"
             "os.execv(sys.executable, args)\n"
         )
-        res_ign = replay_test_support.run_python(
+        return replay_test_support.run_python(
             ["-c", ign_code],
             cwd=HERE,
+            env=env,
             timeout=15,
             label="replay_controls.py (SIG_IGN SIGCHLD)",
         )
+
+    check_dfl = ["--driver-arg", "--check-sigchld-dfl"]
+    for extra_args, expected_rc in (
+        ([*check_dfl, "--driver-arg", "--sigkill"], -9),
+        (check_dfl, 137),
+    ):
+        res_ign = ignored_sigchld(extra_args)
         assert res_ign.returncode == 0, res_ign.stdout + res_ign.stderr
         data_ign = json.loads(res_ign.stdout)
         assert data_ign["returncode"] == expected_rc, (expected_rc, data_ign)
+        assert "stdout" not in data_ign and "stderr" not in data_ign, data_ign
+        assert "driver diagnostic" not in res_ign.stderr, res_ign.stderr
+
+    # The supervisor must have its own stderr before Python runs startup
+    # hooks and when it enters _run_supervisor.
+    hook = work / "supervisor_hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text('''import os, sys
+
+def leak():
+    leaked = open(__file__)
+    del leaked
+
+def inject(frame, event, arg):
+    if event == "call" and frame.f_code.co_name == "_run_supervisor":
+        sys.setprofile(None)
+        leak()
+
+if sys.argv[1:2] == ["--_supervise"]:
+    when = os.environ["LEAK_IN_SUPERVISOR"]
+    if when == "_run_supervisor":
+        sys.setprofile(inject)
+    elif when == "startup":
+        leak()
+    else:
+        print("supervisor diagnostic", file=sys.stderr)
+''', encoding="utf-8")
+    hook_env = dict(os.environ, PYTHONPATH=str(hook), LEAK_IN_SUPERVISOR="none")
+    for when in ("_run_supervisor", "startup"):
+        try:
+            ignored_sigchld(check_dfl, dict(hook_env, LEAK_IN_SUPERVISOR=when))
+        except AssertionError as exc:
+            assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc) and str(hook) in str(exc), exc
+        else:
+            raise AssertionError(f"--json missed an unclosed file in {when}")
+        print(f"JSON replay detected the injected {when} leak under SIGCHLD=SIG_IGN.")
+
+    shown = ignored_sigchld([*check_dfl, "--show-output"], hook_env)
+    assert shown.returncode == 0, shown
+    assert "supervisor diagnostic" in shown.stderr and "driver diagnostic" not in shown.stderr, shown
+    assert json.loads(shown.stdout)["stderr"] == "driver diagnostic\n", shown
+
+    # 8. Exercise the lifetime pipe above select()'s descriptor limit.
+    test_high_fd_supervisor(work)
 
     # 9. SIGTERM during _run_child_tied_to_parent's proc.wait() must release the child's lock
     # and exit promptly without deadlocking on CPython 3.9's non-reentrant Popen.wait() lock.
