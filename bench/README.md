@@ -49,6 +49,49 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 `liquid/` contains two LiquidHaskell ports of each of the eleven examples. `liquid/check.py` checks both by deleting each refinement line in turn and reports the smaller count per example. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
 
+## Comparing the checker's SMT solvers
+
+[The comparison](results/checker_solvers.csv) covers every row of
+`programs.tsv` at `9bd893fe`. That manifest includes the unannotated binomial
+heap merge added after the 250-program evaluation. Two sources changed
+in the meantime. Both `equal1_wrong` and `equal_assert` lost the declaration
+`datacons Zero : Int` in `d0628b64`. The 250 shared programs kept their
+flags. To reproduce the comparison, use `9bd893fe` with OCaml 5.5.1, Z3 5.4.1 and cvc5 1.5.0 on `PATH`. Set
+`scratch` to an existing directory outside the checkout.
+
+```sh
+dune build src/Main.exe
+python3 -B bench/checker_solvers.py "$scratch" > "$scratch/checker_solvers.csv"
+```
+
+Two workers each run one program at a time, first with `z3 -in` and then
+with `cvc5 --incremental`. Both runs use the manifest flags, the default
+resource limits and `-check_timeout 60000`. The driver keeps the two
+`-check_log` transcripts under a fresh directory for each program. It
+stops without a table if a compiler run exceeds 600 s, a solver fails,
+a session is interrupted or the two streams of SMT commands differ after
+removing solver options for time and resources and collapsing each
+portfolio into one check. A portfolio contributes its final answer.
+
+The `z3` and `cvc5` columns give the compiler outcome. Both accepted 238
+programs and rejected 13 before a final answer. Four accepted programs
+sent no queries. Two rejected programs checked earlier definitions,
+issuing 2 queries in `erased_interval` and 18 in `liquid_gauss_harder`.
+
+The remaining counts concern solver calls, including invariant checks
+and retries. The two solvers returned the same answer on all 2,383 queries
+(308 `sat`, 2,075 `unsat`). Only opposite definite answers count as
+`disagree`. When the streams match, `z3_only` and `cvc5_only` count
+queries the other solver timed out on or answered `unknown`. If both
+failed to decide, the query counts under `neither`. For each of these
+four columns, `exceptions` lists the one-based query number within the
+program and both replies in Z3 / cvc5 order.
+
+A one-sided decision can trigger an invariant retry in just one run.
+That changes the later queries and stops the comparison without a table.
+An expired cvc5 diagnosis deadline also interrupts the session.
+The zeros in all four columns here therefore cover both complete streams.
+
 ## Mutation study with the checker on
 
 Build the compiler and probe with `dune build`. From the repository root, use

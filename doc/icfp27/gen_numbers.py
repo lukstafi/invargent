@@ -8,9 +8,9 @@ that rerunning bench/evaluate.py and then this script refreshes the paper.
     dune build @paper                        # the same, then the PDF
 
 Inputs under bench/results: results.csv, entry_any.csv, ablation.csv,
-toolchain.txt, pre_witness.csv, invariant_retries.csv and the three CSVs in
+toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv and the three CSVs in
 mutation/. --results-dir relocates these files. For a fresh evaluation
-without pre_witness.csv or the mutation directory, the corresponding
+without pre_witness.csv, checker_solvers.csv or the mutation directory, the corresponding
 historical data still come from <root>/bench/results. The manifests stay
 in bench/{dsolve,liquidhaskell}.tsv.
 
@@ -748,6 +748,32 @@ def checker_limit(header, label):
     return (r"%d\,ms" % ms) if ms % 1000 else (r"%d\,s" % (ms // 1000))
 
 
+def solver_agreement(csv_path):
+    """The paper reports complete agreement in this separate, archived run."""
+    label = "checker_solvers.csv"
+    header, _, rows = read_csv_table(csv_path, label)
+    meta = parse_header_meta(header, {"programs", "invargent", "z3", "cvc5"}, label)
+    if not rows or meta.get("programs") != str(len(index_programs(rows, label))):
+        raise ValueError(f"{label}: incomplete manifest")
+    z3 = re.match(r"Z3 version (\d+\.\d+\.\d+)\b", meta.get("z3", ""))
+    cvc5 = re.match(r"cvc5 (\d+\.\d+\.\d+)\b", meta.get("cvc5", ""))
+    if not z3 or not cvc5 or not re.fullmatch("[a-f0-9]{40}", meta.get("invargent", "")):
+        raise ValueError(f"{label}: expected solver versions and compiler revision")
+    for row in rows:
+        if (row.get("z3") not in ("accepted", "rejected") or row["z3"] != row.get("cvc5")
+                or row.get("exceptions") != ""
+                or any(row.get(k) != "0" for k in ("disagree", "z3_only", "cvc5_only", "neither"))
+                or any(not re.fullmatch("[0-9]+", row.get(k) or "") for k in ("sat", "unsat"))):
+            raise ValueError(f"{label}: expected complete agreement for {row['program']}")
+    sat, unsat = recorded(rows, "sat"), recorded(rows, "unsat")
+    return {
+        "Revision": meta["invargent"][:8], "Zthree": z3[1], "Cvc": cvc5[1],
+        "Limit": checker_limit(header, label), "Programs": len(rows),
+        "Queried": sum(int(r["sat"]) + int(r["unsat"]) > 0 for r in rows),
+        "Queries": sat + unsat, "Sat": sat, "Unsat": unsat,
+    }
+
+
 def pre_witness_comparison(csv_path, current):
     label = "pre_witness.csv"
     header, _, rows = read_csv_table(csv_path, label)
@@ -959,6 +985,11 @@ def main():
     define("CheckerUndecided", verdicts.count("undecided") if complete else TBD)
     try:
         define("InvariantPrograms", invariant_programs(results_dir, accepted(rows)))
+        solver_run = os.path.join(results_dir, "checker_solvers.csv")
+        if args.results_dir and not os.path.lexists(solver_run):
+            solver_run = path("bench", "results", "checker_solvers.csv")
+        for name, value in solver_agreement(solver_run).items():
+            define("Solver" + name, value)
         baseline = os.path.join(results_dir, "pre_witness.csv")
         if args.results_dir and not os.path.exists(baseline):
             baseline = path("bench", "results", "pre_witness.csv")

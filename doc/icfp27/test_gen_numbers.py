@@ -392,6 +392,42 @@ class GenNumbersCliTest(unittest.TestCase):
                 self.assertIn("rerun bench/evaluate.py", proc.stderr)
                 self.assertNotIn("Traceback", proc.stderr)
 
+    def test_solver_agreement(self):
+        root = ROOT / "bench/results"
+        header, fields, rows = _read_csv_with_header(root / "checker_solvers.csv")
+        _, _, main = _read_csv_with_header(root / "results.csv")
+        compared = {r["program"]: r for r in rows}
+        self.assertEqual(set(compared),
+                         {r["program"] for r in main} | {"binomial_heap_merge_unannotated"})
+        changed = {r["program"] for r in main
+                   if compared[r["program"]]["fixture_sha256"] != r["fixture_sha256"]}
+        self.assertEqual(changed, {"equal1_wrong", "equal_assert"})
+        for r in main:
+            self.assertEqual(compared[r["program"]]["flags"], r["flags"], r["program"])
+        macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+        self.assertEqual(int(macros["SolverPrograms"]), len(rows))
+        self.assertEqual(int(macros["SolverQueries"]),
+                         sum(int(r["sat"]) + int(r["unsat"]) for r in rows))
+        self.assertGreater(int(macros["SolverQueries"]), 0)
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            results = Path(tmp) / "results"
+            results.mkdir()
+            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt"):
+                shutil.copy(root / name, results)
+            path = results / "checker_solvers.csv"
+            changed = [dict(rows[0], z3_only="1"), *rows[1:]]
+            for bad, message in ((rows[:-1], "incomplete manifest"),
+                                 (changed, "expected complete agreement")):
+                with path.open("w", newline="") as f:
+                    for line in header:
+                        print("# " + line, file=f)
+                    writer = csv.DictWriter(f, fieldnames=fields)
+                    writer.writeheader()
+                    writer.writerows(bad)
+                proc = _run_gen_numbers(["--results-dir", str(results), "--out", tmp])
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("checker_solvers.csv: " + message, proc.stderr)
+
     def test_mutation_counts(self):
         root = ROOT / "bench/results/mutation"
         _, _, plan = _read_csv_with_header(root / "plan.csv")
@@ -478,7 +514,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)
             shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
-                         "invariant_retries.csv", "pre_witness.csv"):
+                         "invariant_retries.csv", "pre_witness.csv", "checker_solvers.csv"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
