@@ -10,7 +10,7 @@ The evaluation answers five questions.
 \begin{description}
 \item[Q1] How many programs does \tool type without annotation, and are the types the expected ones?
 \item[Q2] What does the checker reject?
-\item[Q3] How much annotation do the same programs need under Liquid types?
+\item[Q3] How much annotation do the eleven whole DSolve benchmarks need under Liquid types?
 \item[Q4] Given our type shapes and root preconditions, do CHC solvers find the numeric constraints?
 \item[Q5] Which proposal strategies do the results depend on?
 \end{description}
@@ -148,7 +148,9 @@ Across the 15 division-calling tier programs, 9 generated universal variants che
 For universal rows, the search works over the rationals and may choose a fractional quotient in the band; the checker drops fractional witnesses and certifies the unique integer floor over $\mathbb{Z}$.
 Table~\ref{tab:dsolve} uses the existential contract for \texttt{bsearch} and \texttt{heapsort} (keeping both ordinary CHC problems) and the universal contract for \texttt{fft} (whose four inline-calling tier rows therefore export existential heads, while \texttt{liquid\_\allowbreak fft\_\allowbreak tests} exports a quantified body).
 For the floor-division variants, the checker verified every answer the search returned under the stated types of the external primitives.
-\pending{Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
+
+For the non-numeric GADT programs we neither count the signatures GHC and OCaml require nor compare our results with Lin and Sheard's.
+\pending{Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}).}
 
 \subsection{Q4: CHC solvers}
 \label{sec:eval-chc}
@@ -172,7 +174,7 @@ Table~\ref{tab:chc} gives the results.
 Spacer solves \NAllSpacer{} on the default export and \NAllSpacerInt{} on the integer reading.
 On the integer reading, Eldarica solves \NAllEldarica{} and Golem solves \NAllGolem.
 At least one configuration solves \NAllAny.
-Every model passes our check.
+Every model satisfies the exported clauses~(\S\ref{sec:horn-guards}).
 At least one configuration solves every ordinary CHC problem exported from the accepted whole DSolve programs.
 When a solver succeeds it is fast, usually well under a second, and faster than our search.
 
@@ -243,8 +245,8 @@ Across the \NAblationNondefaultCells{} non-default cells, \NAblationTimeoutSumma
 \paragraph{We wrote the benchmarks}
 The DSolve programs are translations of published benchmarks, and the GADT programs follow published examples, but the translations and every expected signature are ours.
 The Sprint tier was written with the search open on the other screen.
+We have no held-out tier of programs drawn unchanged from an external source after development.
 We report tiers separately, state every headline number for the eleven whole DSolve programs as well, and make no claim about programs in the wild.
-\pending{Add a held-out tier: programs taken unchanged from an external source after the search is frozen, such as the remaining DML examples and data-structure benchmarks from the LiquidHaskell distribution. Report coverage on it with no change to the tool.}
 
 \paragraph{Variants inflate counts}
 The DSolve tier has \NDsolvePrograms{} entries for thirteen benchmarks: the eleven of Table~\ref{tab:dsolve}, \texttt{vecswap} and \texttt{quicksort}.
@@ -268,7 +270,7 @@ The solvers run in their default configurations, and a tuned configuration could
 
 \paragraph{The export}
 The comparison with CHC solvers is only as good as the export.
-\S\ref{sec:horn-guards} gives the two checks that guard it.
+\S\ref{sec:horn-guards} describes the two checks on the exported clauses.
 Our answer fails the check on the integer reading of \NAnswerFailsInt{} exports.
 One of these, \texttt{inferred\_folded\_cycle}, is ordinary CHC and Eldarica supplies a checked model for it.
 
@@ -280,4 +282,4 @@ We use it for annotation counts and not for times.
 \paragraph{The trusted base}
 \S\ref{sec:trust} lists what acceptance rests on.
 A bug in the checker's generator that omits an obligation would be an unsoundness we have not found.
-The Horn export reuses that generator, so the two guards of \S\ref{sec:horn-guards} do not test it independently.
+The Horn export reuses that generator, so the two checks of \S\ref{sec:horn-guards} do not test it independently.
