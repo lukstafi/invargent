@@ -1,4 +1,5 @@
 import JCA.Designated.Batches
+import JCA.Designated.BoundaryControls
 import JCA.Designated.Difference
 import JCA.Designated.FamilyControls
 import JCA.Designated.OneMissing
