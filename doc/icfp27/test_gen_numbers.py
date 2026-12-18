@@ -34,12 +34,14 @@ sys.dont_write_bytecode = True
 
 if __package__:
     from .gen_numbers_test_support import (
+        copy_floor_inputs,
         run_gen_numbers,
         run_gen_numbers_on_raw,
         run_gen_numbers_on_results,
     )
 else:
     from gen_numbers_test_support import (
+        copy_floor_inputs,
         run_gen_numbers,
         run_gen_numbers_on_raw,
         run_gen_numbers_on_results,
@@ -392,6 +394,59 @@ class GenNumbersCliTest(unittest.TestCase):
                 self.assertIn("rerun bench/evaluate.py", proc.stderr)
                 self.assertNotIn("Traceback", proc.stderr)
 
+    def test_floor_division_counts(self):
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+        expected = {"Runs": 61, "Plain": 8, "Callers": 15, "Existential": 10,
+                    "Universal": 9, "Fft": 5, "FftHeads": 4}
+        prose = (DOC_DIR / "sec-eval.tex").read_text()
+        for suffix, count in expected.items():
+            self.assertEqual(saved.get("Floor" + suffix), str(count), suffix)
+            self.assertIn(r"\NFloor" + suffix + "{}", prose)
+
+    def test_floor_division_rerun(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            results = Path(tmp) / "results"
+            results.mkdir()
+            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt"):
+                shutil.copy(ROOT / "bench/results" / name, results)
+            path = results / "floor_division.csv"
+            header, cols, rows = _read_csv_with_header(ROOT / "bench/results" / path.name)
+            args = ["--results-dir", str(results), "--out", tmp]
+            path.write_bytes(_serialize_csv(["invargent: stale"], cols, rows))
+            proc = _run_gen_numbers(args)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("floor_division.csv: revision differs", proc.stderr)
+            for bad, message in [
+                ([r for r in rows if r["program"] != "liquid_fft_full"], "missing runs"),
+                (rows[:-1], "missing runs"),
+                (rows + rows[:1], "duplicate run"),
+                ([dict(rows[0], outcome="unknown"), *rows[1:]], "invalid outcome"),
+                ([dict(rows[0], outcome="rejects"), *rows[1:]], "control"),
+                ([dict(r, outcome="checker rejects") if r["variant"] == "universal"
+                  else r for r in rows], "checker refuted"),
+            ]:
+                with self.subTest(message=message):
+                    path.write_bytes(_serialize_csv(header, cols, bad))
+                    proc = _run_gen_numbers(args)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(path.name, proc.stderr)
+                    self.assertIn(message, proc.stderr)
+                    self.assertFalse((Path(tmp) / "numbers.tex").exists())
+
+            # Both runs now succeed. Only the generated universal variant
+            # should raise its contract's count.
+            for row in rows:
+                if row["variant"] == "liquid_fft.existential.hoisted.gadt":
+                    row["outcome"] = "accepts"
+                if row["program"] == "liquid_bsearch2" and row["variant"] == "universal":
+                    row["outcome"] = "accepts"
+            path.write_bytes(_serialize_csv(header, cols, rows[::-1]))
+            proc = _run_gen_numbers(args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            updated = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text())
+            self.assertEqual(updated["FloorExistential"], "10")
+            self.assertEqual(updated["FloorUniversal"], "10")
+
     def test_solver_agreement(self):
         root = ROOT / "bench/results"
         header, fields, rows = _read_csv_with_header(root / "checker_solvers.csv")
@@ -409,7 +464,8 @@ class GenNumbersCliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
             results = Path(tmp) / "results"
             results.mkdir()
-            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt"):
+            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
+                         "floor_division.csv"):
                 shutil.copy(root / name, results)
             path = results / "checker_solvers.csv"
             changed = [dict(rows[0], z3_only="1"), *rows[1:]]
@@ -470,7 +526,8 @@ class GenNumbersCliTest(unittest.TestCase):
             results = Path(tmp) / "results"
             shutil.copytree(ROOT / "bench/results/mutation", results / "mutation",
                             copy_function=shutil.copyfile)
-            for table in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt"):
+            for table in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
+                          "floor_division.csv"):
                 shutil.copy(ROOT / "bench/results" / table, results)
             args = ["--root", str(ROOT), "--results-dir", str(results), "--out", tmp]
             for name in ("results.csv", "annotated.csv"):
@@ -506,12 +563,14 @@ class GenNumbersCliTest(unittest.TestCase):
             root = Path(tmp) / "root"
             results_dir = Path(tmp) / "elsewhere"
             (root / "bench").mkdir(parents=True)
+            copy_floor_inputs(root)
             results_dir.mkdir()
             for name in ("dsolve.tsv", "liquidhaskell.tsv"):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)
             shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
-                         "invariant_retries.csv", "pre_witness.csv", "checker_solvers.csv"):
+                         "floor_division.csv", "invariant_retries.csv", "pre_witness.csv",
+                         "checker_solvers.csv"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
