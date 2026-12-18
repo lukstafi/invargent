@@ -41,6 +41,7 @@ Golem runs.
 import ast
 import codecs
 import collections
+import concurrent.futures
 import contextlib
 import csv
 import doctest
@@ -1684,6 +1685,35 @@ echo 'val x : Int' > fixed_orbit.gadti
             self.assertIn("error: fixed_orbit: invargent: unknown option '-no_cycles'.",
                           proc.stderr)
             self.assertFalse((out / "ablation_single_pass.csv").exists())
+
+    def test_option_error_cancels_queued_cells(self):
+        failed = concurrent.futures.Future()
+        failed.set_exception(evaluate.ToolError("unsupported flag"))
+        queued = concurrent.futures.Future()
+        pool = mock.Mock()
+        pool.submit.side_effect = [failed, queued]
+        row = ("fixed_orbit", "sprint", "-full_annot", "cyclic", "")
+        jobs = {s: (row, [s]) for s in ("no_cycles", "all")}
+        with self.assertRaisesRegex(evaluate.ToolError, "unsupported flag"):
+            evaluate.run_ablation_jobs(pool, jobs, None, {"fixed_orbit": b""})
+        self.assertTrue(queued.cancelled())
+
+    def test_failed_strategy_listing_reports_compiler_error(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "old-compiler")
+            compiler.write_text("#!/bin/sh\necho 'unsupported option' >&2\nexit 2\n",
+                                encoding="utf-8")
+            compiler.chmod(0o755)
+            out = Path(scratch, "out")
+            proc = run_evaluate([
+                "--reached-only", "--compiler", str(compiler),
+                "--out", str(out), "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn("error: " + os.path.realpath(compiler)
+                          + " -list_strategies: unsupported option", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertFalse((out / "reached.csv").exists())
 
     def test_retrying_modes_require_checkout_compiler(self):
         for mode in ("--ablation", "--ablation-full", "--recheck"):

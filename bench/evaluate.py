@@ -1725,10 +1725,15 @@ def needs_no_cycles(row, reached, *, full=False):
 
 def strategies(compiler=None):
     """The names -disable takes, as the binary lists them."""
-    out = decode_output(
-        subprocess.run([compiler or EXE, "-list_strategies"], capture_output=True,
-                       check=True).stdout
-    )
+    try:
+        result = subprocess.run([compiler or EXE, "-list_strategies"],
+                                capture_output=True, check=True)
+    except subprocess.CalledProcessError as e:
+        if compiler is None:
+            raise
+        detail = decode_output(e.stderr).strip() or f"exit status {e.returncode}"
+        raise ToolError(f"{compiler} -list_strategies: {detail}") from e
+    out = decode_output(result.stdout)
     return [line.split()[0] for line in out.splitlines() if line.strip()]
 
 
@@ -1817,8 +1822,14 @@ def run_ablation_jobs(pool, jobs, args, sources):
     futures = {pool.submit(infer_alone, row, args, disable, sources[row[0]]): key
                for key, (row, disable) in jobs.items()}
     done = {}
-    for fut in concurrent.futures.as_completed(futures):
-        done[futures[fut]] = fut.result()
+    try:
+        for fut in concurrent.futures.as_completed(futures):
+            done[futures[fut]] = fut.result()
+    except ToolError:
+        # The table is invalid. Let running cells finish, but skip queued ones.
+        for fut in futures:
+            fut.cancel()
+        raise
     return done
 
 
