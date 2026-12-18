@@ -2,7 +2,7 @@ name: Lean
 
 on:
   pull_request:
-    paths: &lean-inputs
+    paths:
       - 'lean/**'
       # BinaryNotes and OpeningNotes in lean/lakefile.toml import these
       # proofs from the notes. The other notes belong to a separate project.
@@ -17,9 +17,11 @@ on:
       - 'jca/agent-collab/thesis-review-40.lean'
       - 'jca/paper/sections/appendix.tex'
       - '.github/workflows/lean.yml'
+  # Every push to master runs Lean, so each tip carries its own Lean verdict.
+  # The launch gate's single read cannot settle a positive path filter at a
+  # tip the filter skipped, and a Lean run (about 8 min) is shorter than CI.
   push:
     branches: [master]
-    paths: *lean-inputs
 
 permissions:
   contents: read

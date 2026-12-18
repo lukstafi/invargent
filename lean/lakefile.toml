@@ -13,7 +13,7 @@ name = "JCA"
 roots = ["JCA", "Prefix"]
 
 # Keep the roots of BinaryNotes and OpeningNotes and their local imports
-# in the lean-inputs filter in .github/workflows/lean.yml.
+# in the pull_request paths filter in .github/workflows/lean.yml.
 [[lean_lib]]
 name = "BinaryNotes"
 srcDir = "../jca/agent-collab"
