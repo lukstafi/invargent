@@ -8342,7 +8342,8 @@ let tests =
         Checker.rlimit := rlimit;
         Checker.timeout_ms := timeout)
       (fun () -> f ~timeout run) in
-  let cases = hole_report_tests @ [
+  let cases = [
+      "hole reports" >::: hole_report_tests;
       cli_help_defaults;
       cli_help_tracks_runtime_refs;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
