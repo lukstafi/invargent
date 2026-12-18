@@ -9602,6 +9602,58 @@ test (let rec g : Integer = 1 in g)
           compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
         assert_bool ("expected a typed wildcard refutation:\n" ^ rendered)
           (contains rendered "(_ : (int, bool) eq) -> ."));
+      "#761: a hidden list specialization cannot anchor a nested refutation" >:: (fun () ->
+        let header = {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+datatype MyList : type
+datacons MNil : ∀a. MyList a
+datacons MCons : ∀a. a * MyList a ⟶ MyList a
+|} in
+        let compile ~run_suffix source =
+          let _, annot = infer_source ~check:true (header ^ source) in
+          let render full =
+            compile_exported_ml ~funtys:full ~lettys:full ~run_suffix
+              ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
+          let default = render false in
+          ignore (render true);
+          default in
+        (* [eat l] fixes the element type in the inferred annotation, but
+           OCaml checks the first arm while [x] still has a fresh type. *)
+        let hidden = compile ~run_suffix:"let () = assert f" {|
+external let eat : MyList (Eq (Int, Bool)) → Bool = "fun _ -> true"
+let f : Bool =
+  match MNil with
+  | MCons (x, _) -> (match x with Refl -> assert false)
+  | l -> eat l
+|} in
+        assert_bool ("the hidden element type needs a typed wildcard:\n" ^ hidden)
+          (contains hidden "(_ : (int, bool) eq) -> .");
+        (* The signature fixes [x] even though the second list's element
+           variable gets a fresh name in the match annotation. *)
+        let visible = compile ~run_suffix:"let () = assert (g MNil)" {|
+let g : MyList (Eq (Int, Bool)) → Bool = fun l ->
+  match (l, MNil) with
+  | (MCons (x, _), _) -> (match x with Refl -> assert false)
+  | (MNil, _) -> True
+|} in
+        assert_bool ("the visible element type permits a bare wildcard:\n" ^ visible)
+          (contains visible "match x with _ -> ."));
+      "#761: identifying two indices is more than renaming them" >:: (fun () ->
+        (* Only [eat] connects the index refined by [TInt] to the one in [x]. *)
+        check_export ~expect:`Refutes ~run_suffix:"let () = assert f" "shared index"
+          {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+datatype Tag : type
+datacons TInt : Tag Int
+datatype Cell : type * type
+datacons Empty : ∀a, b. Cell (a, b)
+datacons Full : ∀a, b. Tag a * Eq (b, Bool) ⟶ Cell (a, b)
+external let eat : ∀a. Cell (a, a) → Bool = "fun _ -> true"
+let f : Bool =
+  match Empty with
+  | Full (TInt, x) -> (match x with Refl -> assert false)
+  | l -> eat l
+|});
       "#188: export boundaries preserve inhabited matches, type aliases, and equal_assert" >:: (fun () ->
         let _, annot_pair = infer_source
             "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
