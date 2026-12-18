@@ -149,6 +149,12 @@ let create
     report;
   }
 
+let fork_for_diagnostics d =
+  { d with
+    accept = (fun _ -> Accepted);
+    on_commit = ignore;
+    report = (fun _ _ _ -> ()) }
+
 let checker_accept session items =
   try
     let verdict = ref Accepted in

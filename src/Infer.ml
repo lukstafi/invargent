@@ -7558,13 +7558,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | [] -> []
       | (x, _) :: rest when Strings.mem x !unavailable -> visible_gamma rest
       | b :: rest -> b :: visible_gamma rest in
-    let make_base_problem ~driver ~reusable_cycle_schemes ~rigid_without_chi source remaining expr tests guard_budget =
+    let make_base_problem ~driver ~rigid_without_chi source remaining expr tests guard_budget =
       let gamma = Proposer.gamma driver in
       let ctx = {
         source;
         remaining;
         gamma = if Strings.is_empty !unavailable then gamma else visible_gamma gamma;
-        reusable_cycle_schemes;
+        reusable_cycle_schemes = Proposer.reusable_cycle_schemes driver;
         enabled = Proposer.is_enabled driver;
         peek_enabled = Proposer.peek_enabled driver;
         check_guards;
@@ -7612,8 +7612,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | LetVal (_, _, e, w_opt, _) ->
         w_opt <> None || has_written_local e
       | _ -> false in
-    let main_driver = driver in
-    let infer_one ~ordinal ~driver ~reusable_cycle_schemes ~rigid_without_chi ~diagnostic_retry
+    let infer_one ~ordinal ~driver ~rigid_without_chi ~diagnostic_retry
         ~on_written_schemes ~on_holes source remaining =
       let def_meta = match snd source with
         | LetRecVal (_, x, _, _, _, loc) -> Some (x, Item_letrec, loc)
@@ -7644,11 +7643,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
              raise exn)
         | _ -> body () in
       wrap_def @@ fun () ->
-      let committed_items () =
-        if driver == main_driver then snd (Proposer.results driver)
-        else snd (Proposer.results main_driver) @ snd (Proposer.results driver) in
-      let make_base_problem =
-        make_base_problem ~driver ~reusable_cycle_schemes ~rigid_without_chi in
+      let make_base_problem = make_base_problem ~driver ~rigid_without_chi in
       (* A definition with a hole reports it from the selected candidate,
          when the caller asked for reports (#432). Without that request a
          hole is typed like any other code. Written-scheme checking (#468)
@@ -7983,7 +7978,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 | Some recorded ->
                   let nice_sb, _, _, sb, typ_sch = Lazy.force answer_tuple in
                   let _, top_elim = Lazy.force top_naming in
-                  let committed = committed_items () in
+                  let _, committed = Proposer.results driver in
                   let constructors =
                     constructors_of ~committed ~all_decls:declarations in
                   let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
@@ -8355,7 +8350,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let hole_reports = lazy (match holes with
                   | None -> []
                   | Some recorded ->
-                    let committed = committed_items () in
+                    let _, committed = Proposer.results driver in
                     let constructors =
                       constructors_of ~committed ~all_decls:declarations in
                     let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
@@ -8411,13 +8406,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           Some (Proposer.save ~include_constructors:true (),
                 LatticeDefs.current_lattice (), Defs.save_solver_flags (),
                 !Defs.deadcode_flag, !uses_pos_assertions);
-        let d = Proposer.create
-            ~initial_gamma:(Proposer.gamma driver)
-            ~enabled:(Proposer.peek_enabled driver)
-            ~accept:(fun _ -> Proposer.Accepted)
-            ~on_commit:ignore
-            ~report:(fun _ _ _ -> ())
-            () in
+        let d = Proposer.fork_for_diagnostics driver in
         hole_diag_driver := Some d;
         d in
     let bound_names = function
@@ -8466,9 +8455,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         false in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
-      let reusable_cycle_schemes = Proposer.reusable_cycle_schemes active_driver in
       let infer () =
-        infer_one ~ordinal ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
+        infer_one ~ordinal ~driver:active_driver ~rigid_without_chi:true
           ~diagnostic_retry:false ~on_written_schemes ~on_holes source rest;
         true in
       if not (item_has_rigid_written source) then infer ()
@@ -8488,9 +8476,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               pending_rigid_failure := Some exn;
             let diag_driver = ensure_hole_diag_driver () in
             if skip_diag_resolve exn then false else (
-              let diag_cycles = Proposer.reusable_cycle_schemes diag_driver in
               try
-                infer_one ~ordinal ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
+                infer_one ~ordinal ~driver:diag_driver
                   ~rigid_without_chi:false ~diagnostic_retry:true
                   ~on_written_schemes ~on_holes source rest;
                 true
@@ -8518,15 +8505,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     uses_pos_assertions := saved_uses_pos)
                 (fun () ->
                    fst (Strategy.preserving_reached (fun () ->
-                       let diag_driver = Proposer.create
-                           ~initial_gamma:(Proposer.gamma driver)
-                           ~enabled:(Proposer.peek_enabled driver)
-                           ~accept:(fun _ -> Proposer.Accepted)
-                           ~on_commit:ignore
-                           ~report:(fun _ _ _ -> ())
-                           () in
+                       let diag_driver = Proposer.fork_for_diagnostics driver in
                        try
-                         infer_one ~ordinal ~driver:diag_driver ~reusable_cycle_schemes
+                         infer_one ~ordinal ~driver:diag_driver
                            ~rigid_without_chi:false ~diagnostic_retry:true
                            ~on_written_schemes:(fun vs -> diag_verdicts := !diag_verdicts @ vs)
                            ~on_holes:None source rest;
