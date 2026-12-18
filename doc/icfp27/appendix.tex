@@ -403,17 +403,13 @@ Nor can we erase an outer arm that returns a function merely because the asserti
 Take any finite prefix of item installation and test evaluation.
 The environment after each definition realizes the context in which its tests have type $\tc{Bool}$.
 Such a test may return false.
-The induction in the proof of Theorem~\ref{thm:inv-sound} gives each evaluation entered a ground typing in an environment realized by the current bindings.
-This includes the evaluation of guards and calls back into the program.
-Entering $\kw{assert\ false}$ would therefore require a valuation satisfying false.
-For an inequality assertion the typing gives operand types $\Integer(\mu)$ and $\Integer(\nu)$ with $\mu\le\nu$.
-On return, inversion identifies the two integers as $\mu$ and $\nu$.
+The induction in the proof of Theorem~\ref{thm:inv-sound} gives each evaluation entered a ground typing in a realizing environment.
+It covers guards and follows callbacks at smaller remaining depth.
+Its assertion cases exclude $\kw{assert\ false}$ and establish each inequality when both operands return.
 
-When an application reaches the call, the function and argument have returned at $s\to t$ and $s$.
-For a primitive, inversion puts $s\to t$ in its entry in $W$.
 At a use of a declared primitive, \rulename{Var} requires the constraint of the chosen instance.
-The contract at that arrow puts the argument in the primitive's domain and on return supplies a value at $t$.
-When $t$ is itself an arrow, the same argument applies to the next call.
+The application case gives an admitted arrow $s\to t$ in $W$ and an argument at $s$, hence within the primitive's domain.
+If a partial application returns a primitive at $t$, the same case applies at its next call.
 
 Match failure, explicit failure and failed initialization pass no value to a continuation.
 The argument requires neither a successful match nor termination.
