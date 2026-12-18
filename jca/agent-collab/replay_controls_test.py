@@ -1818,31 +1818,39 @@ print("delayed driver finished")
         assert "stdout" not in data_ign and "stderr" not in data_ign, data_ign
         assert "driver diagnostic" not in res_ign.stderr, res_ign.stderr
 
-    # Inject at function entry in the fresh supervisor interpreter. A leak
-    # in the driver would exercise a different stderr stream.
+    # The supervisor must have its own stderr before Python runs startup
+    # hooks and when it enters _run_supervisor.
     hook = work / "supervisor_hook"
     hook.mkdir()
     (hook / "sitecustomize.py").write_text('''import os, sys
 
+def leak():
+    leaked = open(__file__)
+    del leaked
+
 def inject(frame, event, arg):
     if event == "call" and frame.f_code.co_name == "_run_supervisor":
         sys.setprofile(None)
-        if os.environ["LEAK_IN_SUPERVISOR"] == "1":
-            leaked = open(__file__)
-            del leaked
-        print("supervisor diagnostic", file=sys.stderr)
+        leak()
 
 if sys.argv[1:2] == ["--_supervise"]:
-    sys.setprofile(inject)
-''', encoding="utf-8")
-    hook_env = dict(os.environ, PYTHONPATH=str(hook), LEAK_IN_SUPERVISOR="0")
-    try:
-        ignored_sigchld(check_dfl, dict(hook_env, LEAK_IN_SUPERVISOR="1"))
-    except AssertionError as exc:
-        assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc) and str(hook) in str(exc), exc
+    when = os.environ["LEAK_IN_SUPERVISOR"]
+    if when == "_run_supervisor":
+        sys.setprofile(inject)
+    elif when == "startup":
+        leak()
     else:
-        raise AssertionError("--json missed an unclosed file in _run_supervisor")
-    print("JSON replay detected the injected supervisor leak under SIGCHLD=SIG_IGN.")
+        print("supervisor diagnostic", file=sys.stderr)
+''', encoding="utf-8")
+    hook_env = dict(os.environ, PYTHONPATH=str(hook), LEAK_IN_SUPERVISOR="none")
+    for when in ("_run_supervisor", "startup"):
+        try:
+            ignored_sigchld(check_dfl, dict(hook_env, LEAK_IN_SUPERVISOR=when))
+        except AssertionError as exc:
+            assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc) and str(hook) in str(exc), exc
+        else:
+            raise AssertionError(f"--json missed an unclosed file in {when}")
+        print(f"JSON replay detected the injected {when} leak under SIGCHLD=SIG_IGN.")
 
     shown = ignored_sigchld([*check_dfl, "--show-output"], hook_env)
     assert shown.returncode == 0, shown

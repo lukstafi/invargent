@@ -382,15 +382,17 @@ def _popen_supervised(
         str(life_r),
         status_path,
     ]
-    diagnostics_fd = None
+    stderr_reader = stderr_w = None
     try:
         pass_fds = (life_r,)
-        if stderr == subprocess.PIPE and sys.__stderr__ is not None:
-            # Keep communicate() draining both driver pipes. The supervisor
-            # needs a separate route back to the caller for its own errors.
-            diagnostics_fd = fcntl.fcntl(2, fcntl.F_DUPFD_CLOEXEC, 3)
-            supervisor_cmd.append(str(diagnostics_fd))
-            pass_fds += (diagnostics_fd,)
+        if stderr == subprocess.PIPE:
+            # The supervisor needs the caller's stderr even during Python
+            # startup. Pass the driver's pipe separately, like the life pipe.
+            stderr_r, stderr_w = os.pipe()
+            stderr_reader = os.fdopen(stderr_r, "r" if text else "rb")
+            supervisor_cmd.append(str(stderr_w))
+            pass_fds += (stderr_w,)
+            stderr = None
         proc = subprocess.Popen(
             [*supervisor_cmd, "--", *map(str, cmd)],
             cwd=cwd,
@@ -402,14 +404,19 @@ def _popen_supervised(
             pass_fds=pass_fds,
         )
     except BaseException:
+        if stderr_reader is not None:
+            stderr_reader.close()
         os.close(life_r)
         os.close(life_w)
         _unlink_quiet(status_path)
         raise
     finally:
-        if diagnostics_fd is not None:
-            os.close(diagnostics_fd)
+        if stderr_w is not None:
+            os.close(stderr_w)
     os.close(life_r)
+    # communicate() drains both pipes together, including on timeout.
+    if stderr_reader is not None:
+        proc.stderr = stderr_reader
     return proc, life_w, Path(status_path)
 
 
@@ -1594,12 +1601,7 @@ def main(argv=None):
         _run_supervisor(int(argv[1]), argv[2], argv[4:])
         return
     if len(argv) >= 6 and argv[0] == "--_supervise" and argv[4] == "--":
-        # Save the driver's pipe before restoring the caller's stderr.
-        diagnostics_fd = int(argv[3])
-        child_stderr = fcntl.fcntl(2, fcntl.F_DUPFD_CLOEXEC, 3)
-        os.dup2(diagnostics_fd, 2)
-        os.close(diagnostics_fd)
-        _run_supervisor(int(argv[1]), argv[2], argv[5:], child_stderr=child_stderr)
+        _run_supervisor(int(argv[1]), argv[2], argv[5:], child_stderr=int(argv[3]))
         return
     if len(argv) >= 2 and argv[0] == "--_wrapper":
         _run_wrapper(argv[1], argv[2:])
