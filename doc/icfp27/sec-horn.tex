@@ -54,7 +54,7 @@ Restricting a universal clause to integer valuations weakens it.
 For an existential head the same restriction demands an integer witness.
 We run Spacer on both exports.
 
-\subsection{Two guards on the export}
+\subsection{Two checks on the exported clauses}
 \label{sec:horn-guards}
 
 An export can be wrong in two directions, and each would corrupt the comparison in its own way.
@@ -63,12 +63,12 @@ If they asked for less, a solver's success would say nothing.
 
 \begin{description}
 \item[Our answer solves the clauses.] Each predicate is defined as the constraint it replaced, and the clauses are checked with the checker's solver. This holds for \NAllAnswerSolves{} of the \NAllWithPredicates{} accepted programs that have a predicate, and is undecided for \NAnswerUndecided{}. So the clauses ask no more than we solved.
-\item[A solver's solution passes our checker.] The solver's model, a definition for each predicate, is sent with the clauses to a fresh solver process, which must prove each clause. Every model returned in our experiments passes.
+\item[A solver's model satisfies the clauses.] The model defines each predicate. We send these definitions and the clauses to a fresh solver process, which must prove each clause. Every model returned in our experiments passes.
 \end{description}
 
 \noindent
-The second guard checks a model against the exported clauses and not against the program.
-\pending{Close the loop: write a solver's model back into the program as annotations and run the checker of \S\ref{sec:checker} on it. This validates the clauses against the typing rules by a path that does not go through the export.}
+We do not run the checker of \S\ref{sec:checker} on the program annotated with the solver's model.
+If the export omits an obligation, a model can satisfy every clause and still violate that obligation.
 
 \subsection{What each tool is given}
 
