@@ -4,7 +4,7 @@
 Reads CSV cells and the leading invargent, compiler_sha256, archive, limit,
 limits, search, ablation_flags, ablation_mode and strategies metadata. Field
 names must be unique and each row must have a unique key.
-Only time, infer_time, baseline_time and the known solver and answer-check
+Only time, infer_time, checker_time, baseline_time and the known solver and answer-check
 time columns are treated as timings. Other shared fields, including
 signature_sha256, are compared as written, with whitespace normalization
 for flags. Shared reference_target and reference_sha256 columns are compared
@@ -79,7 +79,7 @@ PARITY_VERDICTS = {
     for side in SEARCH_SIDES
     for field in ("outcome", "checker_verdict", "rejection_kind")
 }
-TIMINGS = {"time", "infer_time", "baseline_time"} | {
+TIMINGS = {"time", "infer_time", "checker_time", "baseline_time"} | {
     solver + "_time" for solver in SOLVER_FIELDS
 } | {
     field + "_time" for field in ev.ANSWER_CHECK_FIELDS
