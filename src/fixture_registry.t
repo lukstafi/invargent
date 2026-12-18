@@ -1,0 +1,13 @@
+Only listing mode reads the expected rejections and required verdicts.
+
+  $ ./CheckProgramFlags.exe --list FixtureRegistry.ml ../bench/programs.tsv > /dev/null
+
+An empty issue would look like a fixture with no expected rejection.
+
+  $ OCAMLRUNPARAM=b=0 ./CheckProgramFlags.exe --list /dev/stdin /dev/null <<'EOF'
+  > let fixtures = [fixture "sample"]
+  > let expected_rejections = ["sample", ""]
+  > let must_decide = []
+  > EOF
+  Fatal error: exception Failure("empty expected_rejections issue for sample")
+  [2]
