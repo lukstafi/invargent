@@ -191,7 +191,8 @@ For a direct existence query we also trust \textsf{sat}.
 
 We compared the two solvers on all \NSolverPrograms{} benchmarks at commit \texttt{\NSolverRevision}.
 The comparison includes one more program than the evaluation in \S\ref{sec:eval}, an unannotated binomial heap merge.
-We also removed the declaration \texttt{datacons Zero : Int} from \texttt{equal1\_wrong} and \texttt{equal\_assert}.
+The compiler now rejects user constructors that return built-in types.
+The programs \texttt{equal1\_wrong} and \texttt{equal\_assert} therefore no longer declare \texttt{datacons Zero : Int}.
 We ran the checker once with Z3~\NSolverZthree{} and once with cvc5~\NSolverCvc{} in incremental mode.
 Each solver call had a time limit of \NSolverLimit{}.
 Of the \NSolverPrograms{} programs, \NSolverQueried{} issued queries.

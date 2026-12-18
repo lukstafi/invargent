@@ -81,10 +81,16 @@ issuing 2 queries in `erased_interval` and 18 in `liquid_gauss_harder`.
 The remaining counts concern solver calls, including invariant checks
 and retries. The two solvers returned the same answer on all 2,383 queries
 (308 `sat`, 2,075 `unsat`). Only opposite definite answers count as
-`disagree`. A timeout or `unknown` leaves the decision to `z3_only`,
-`cvc5_only` or `neither`. For each of these four columns, `exceptions`
-lists the one-based query number within the program and both replies
-in Z3 / cvc5 order. All four columns are zero throughout this run.
+`disagree`. When the streams match, `z3_only` and `cvc5_only` count
+queries the other solver timed out on or answered `unknown`. If both
+failed to decide, the query counts under `neither`. For each of these
+four columns, `exceptions` lists the one-based query number within the
+program and both replies in Z3 / cvc5 order.
+
+A one-sided decision can trigger an invariant retry in just one run.
+That changes the later queries and stops the comparison without a table.
+An expired cvc5 diagnosis deadline also interrupts the session.
+The zeros in all four columns here therefore cover both complete streams.
 
 ## Mutation study with the checker on
 

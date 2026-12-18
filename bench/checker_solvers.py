@@ -5,8 +5,10 @@ Read only this compiler's -check_log protocol for ordinary checking. Each
 command and reply occupies one line. One push encloses one query, including
 all Z3 tactics tried on it. Compare the active declarations, definitions
 and assertions literally, in order. Refuse divergent streams, interrupted
-sessions and unrecognised commands. No Horn export, arbitrary SMT-LIB or
-user-supplied logs. Read tagged checker failures and the ordinary benchmark
+sessions and unrecognised commands. A one-sided decision that changes
+later queries stops the comparison, so every published count covers
+the full stream. No Horn export, arbitrary SMT-LIB or user-supplied logs.
+Read tagged checker failures and the ordinary benchmark
 refusals below from the CLI. Abort on compiler timeouts or tool errors.
 
 The scratch parent must be an existing directory. All writes start at
