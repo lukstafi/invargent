@@ -1384,10 +1384,6 @@ let cnj_to_num_formula ?recover (eqn, ineqn, optis, suboptis) =
 let ans_to_num_formula ?recover (eqs, ineqs, optis, suboptis) =
   cnj_to_num_formula ?recover (unsubst eqs, unsolve ineqs, optis, suboptis)
 
-let eqineq_to_num_formula_representable (eqn, ineqn) =
-  map_some (expand_atom_opt true) eqn
-  @ map_some (expand_atom_opt false) ineqn
-
 let cnj_to_w_formula (eqn, ineqn, optis, suboptis) =
   List.map (fun w -> Eq_w w) eqn
   @ List.map (fun w -> Leq_w w) ineqn

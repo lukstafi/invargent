@@ -391,10 +391,6 @@ val ans_to_num_formula :
   (((mon * Num.num) list * Num.num * Defs.loc) *
    ((mon * Num.num) list * Num.num * Defs.loc))
   list -> NumDefs.atom list
-val eqineq_to_num_formula_representable :
-  ((mon * Num.num) list * Num.num * Defs.loc) list *
-  ((mon * Num.num) list * Num.num * Defs.loc) list ->
-  NumDefs.atom list
 val cnj_to_num_formula :
   ?recover:(equ:bool -> w -> w option) ->
   ((mon * Num.num) list * Num.num * Defs.loc) list *

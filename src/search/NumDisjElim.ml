@@ -203,7 +203,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                     | _ -> NumEnv.traced_row_charge env "disjelim.region" in
                   (* Prune LP-redundant pending rows per split region. If any
                      dropped row could rely on a premise later removed by
-                     [MonMap.filter] or [eqineq_to_num_formula_representable]
+                     [MonMap.filter] or [export_row]
                      (after implicit substitution, pivot normalization, or
                      stronger-bound replacement), fall back to an unreduced solve. *)
                   let lp_stats = NumLinear.make_lp_reduce_stats () in
