@@ -46,9 +46,12 @@ theorem by_coord {M : Name d p → Prop} (x : Name d p) (h : ∀ c, M (pos c)) :
 
 abbrev T (d p : Nat) : Mask (size d p) := fun i => 1 ≤ i.val ∧ i.val < 2+p
 
+/-- The key and ports join the universal block in `Q_refl` (`rigid = true`).
+    In `Q_strict` (`rigid = false`) they join the initial existential block. -/
 abbrev U (d p : Nat) (rigid : Bool) : Mask (size d p) :=
   fun i => (if rigid then 1 else 2+p) ≤ i.val ∧ i.val < 3+p+d
 
+/-- Use reflexive comparison for `Q_refl` (`true`) and strict comparison for `Q_strict` (`false`). -/
 def comparison (d p : Nat) (rigid : Bool) :=
   if rigid then reflexive (U d p rigid) else strict (U d p rigid)
 
