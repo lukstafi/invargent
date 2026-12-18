@@ -855,10 +855,10 @@ the $x_v$ as outputs between the six inputs and $r$.
 \subparagraph*{Signature transfer for \cref{prop:three-block}(1).}
 Let $\Sigma$ be a fixed branching signature with a constant $a$ and a symbol
 $f$ of arity $d \ge 2$, and let $\Sigma_0 = \{s_0,\ldots,s_{q-1}\}$ be a
-fixed finite source signature with arities $r_0,\ldots,r_{q-1}$. Define the
-padded binary pairing $p(u,v) = f(u,v,a,\ldots,a)$ (repeating $a$ in the
-last $d - 2$ slots, as in \cref{thm:two}), the ground tags $\tau_0 = a$ and
-$\tau_{i+1} = p(\tau_i,a)$ for $0 \le i < q$, and argument lists
+fixed finite source signature with arities $r_0,\ldots,r_{q-1}$. In the
+pair $p(u,v) = f(u,v,\ldots,v)$, every slot after the first holds $v$.
+Define ground tags by $\tau_0 = a$ and $\tau_{i+1} = p(\tau_i,a)$.
+Define argument lists by
 $\operatorname{list}() = a$ and
 $\operatorname{list}(u,\tup w) = p(u,\operatorname{list}(\tup w))$. Encode
 terms over $\Sigma_0$ and variables $Y$ by $e(y) = y$ and
@@ -873,20 +873,21 @@ $e(u)\theta = e(u\sigma)[V := a]$, so $\theta$ is a ground solution of $E$
 over $\Sigma$. Conversely, let $\theta : Y \to \TS$ be a ground solution of
 $E$ over the full signature $\Sigma$. Fix a dummy variable $z_0$ and define
 $\delta : \TS \to \mathcal{T}(\Sigma_0 \cup \{z_0\})$ by recursion on tree
-size: if $t = f(t_1,t_2,\ldots,t_d)$ where $t_1 = \tau_i$ for some $i < q$
-and $t_2$ is a right-nested $f$-chain of length $r_i$ with first-child
-elements $w_1,\ldots,w_{r_i}$, set
-$\delta(t) = s_i(\delta(w_1),\ldots,\delta(w_{r_i}))$; otherwise set
-$\delta(t) = z_0$. Because the tags $\tau_0,\ldots,\tau_{q-1}$ have pairwise
-distinct depths $1,\ldots,q$, the index $i$ is unique, and induction on $u$
+size. If $t = p(\tau_i,\operatorname{list}(w_1,\ldots,w_{r_i}))$ for
+some $i < q$ and arbitrary $w_j \in \TS$, set
+$\delta(t) = s_i(\delta(w_1),\ldots,\delta(w_{r_i}))$. Otherwise set
+$\delta(t) = z_0$. The tag depths $1,\ldots,q$ determine $i$ uniquely.
+Following the second child of each list cell and reading its first child
+recovers the arguments in order. Each is a proper subtree of $t$. Induction on $u$
 gives $\delta(e(u)\theta) = u(\delta \circ \theta)$. Hence
 $\delta \circ \theta$ unifies $E_0$ over $\Sigma_0$.
 
 For fixed $\Sigma_0$ and $\Sigma$, the $q$ shared tag nodes have constant
 size. Each input DAG node labeled $s_i$ expands independently to a
 fixed-size block of $1 + r_i$ nodes indexed by its input address and
-argument position, pointing to $\tau_i$, the translated child addresses, and
-the single shared node $a$ for padding slots. Emitting the translated DAG
+argument position. The block points to $\tau_i$, the translated children
+and the shared list terminator $a$. All slots after the first in each pair
+repeat the same pointer. Emitting the translated DAG
 and equation list therefore uses logarithmic workspace and linear size.
 
 \begin{proposition}\label{prop:payload}
@@ -1502,7 +1503,9 @@ Input-only criteria and reduction (\cref{prop:three-block})
     \code{FastCases.lean}: \code{Active.ThreeBlock}, \code{Active.canonical\_makes}.
     \code{Two.lean}: \code{Active.two}, \code{Active.blocks\_iff}, \code{Active.monadic\_iff}.
     \code{Hardness.lean}: \code{Hardness.prefixOne\_threeBlock},
-    \code{Hardness.empty\_inputOnly}, \code{Hardness.true\_premise\_iff}. \\
+    \code{Hardness.empty\_inputOnly}, \code{Hardness.true\_premise\_iff}.
+    \code{Transfer.lean}: \code{Hardness.encoding}, \code{Hardness.decode\_encode},
+    \code{Hardness.unifiable\_iff}, \code{Hardness.transfer\_iff}. \\
 Tiling ports, maps, and converse (\cref{cor:compatible})
   & \code{Tiling/Ports.lean}: \code{Net.classify}, \code{Net.shape}.
     \code{Maps.lean}: \code{Net.port\_forced}, \code{Net.genuine}.
@@ -1532,8 +1535,8 @@ Tiling compiler, transfer, promise, and diagonal
 The following are proved only on paper: the end-to-end equivalence of
 \cref{prop:ranked}, the bridge from Appendix~B's syntactic decoder
 $\Delta_k$ to Lean's algebra-valued decoder in \cref{lem:allmodes}, the
-two-chain lemma beyond the colour argument, the signature transfer of
-\cref{app:lower}, the complexity bounds, and \cref{prop:translation}. For
+two-chain lemma beyond the colour argument, the complexity bounds, and
+\cref{prop:translation}. For
 \cref{sec:one}, the external complexity premises are linear-time
 unification~\cite{PatersonWegman78} and log-space \PTIME-hardness of
 unification~\cite{DworkKM84}; Turing-machine simulation of the unit-cost

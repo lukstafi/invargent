@@ -235,9 +235,10 @@ and the purity check run in polynomial time on shared graphs
 For \PTIME-hardness on a fixed branching signature $\Sigma$ (with a constant
 $a$ and a symbol $f$ of arity $d \ge 2$), reduce from finite-tree
 unification, which is \PTIME-complete under logarithmic-space
-reductions~\cite{DworkKM84}. \Cref{app:lower} encodes any finite source
-signature into $\{f,a\} \subseteq \Sigma$ in logarithmic space while
-preserving unifiability over $\Sigma$. Given a constraint $E(Y)$ over
+reductions~\cite{DworkKM84}. \Cref{app:lower} encodes any fixed finite source
+signature into $\{f,a\} \subseteq \Sigma$ in logarithmic space. The source
+equations are unifiable exactly when their encoding has a ground solution
+over the full signature $\Sigma$. Given a constraint $E(Y)$ over
 $\Sigma$ on variables $Y = (y_1,\ldots,y_k)$, introduce one fresh universal
 variable $h \notin Y$ and form the $\forall\exists^*$ instance
 \[
