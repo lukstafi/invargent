@@ -466,6 +466,8 @@ Two limits of reading the table:
 
 The five switches of the second round (`unsplit_retry`, `fixed_for_retry`, `keep_discarded_retry`, `supplier_pass`, `recover_caller`) share the `-disable` registry and `-disable all`. Run `invargent -list_strategies` for the full registry. The registry excludes the widening window of `Invariants.solve` (`disj_step.(5)`), the call openings at two endpoints, at the hull and at the components (removed by #38), and the erased-arm routes removed by #6.
 
+To compare two built compilers on the same fixtures, run `--ablation-single-pass` or `--reached-only` twice, each time with its own `--compiler PATH` and `--out DIR`. The script skips the build and uses that executable to list strategies and run every pass. As in export-only mode, the CSV records the executable’s SHA-256 and marks its source revision and OCaml version as unknown. The retrying `--ablation` and `--recheck` require the checkout’s compiler.
+
 ### Single-pass ablation verdicts (`--ablation-single-pass`)
 
 ```bash

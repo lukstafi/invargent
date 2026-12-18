@@ -100,9 +100,8 @@ budget parameters (`-term_abduction_timeout`, `-term_abduction_fail`,
 `-num_abduction_timeout`, `-num_abduction_candidates`, `-num_search_rows`,
 `-guard_abduction_work`, `-num_abduction_fail`, `-iterations_timeout`),
 failing closed on any other `Perhaps increase` line for the checkout's own
-compiler (when `--compiler` supplies an external binary in `--export-only`
-mode, unrecognized `Perhaps increase` lines are skipped so a comparison run
-against another revision still writes `export_only.csv`); it deliberately
+compiler. With `--compiler`, it skips unrecognized `Perhaps increase` lines
+so a comparison against another revision still writes the CSV. It deliberately
 ignores non-budget hints (`To allow`, `To skip`, `Perhaps some`),
 diagnostic bodies (including mid-line text), and `Strategies reached:` lines.
 
@@ -122,6 +121,11 @@ time, sorted reached strategies, normalized signature SHA-256, detail, flags,
 fixture SHA-256, tags) to `--out` without running the per-strategy or
 `-disable all` / `-no_cycles` ablation cells. Use bench/compare.py to diff
 two reached.csv runs.
+
+With --export-only, --ablation-single-pass or --reached-only, --compiler
+selects an existing executable and skips the build. The CSV records its
+SHA-256 and marks its source revision and OCaml version as unknown.
+The same executable lists strategies and runs every inference pass.
 
 With --recheck, the script verifies ablation.csv before running any
 program or writing any file. It requires the already-built compiler binary,
@@ -163,8 +167,7 @@ as `doc/` or `jca/`) do not. Every output text file is written as UTF-8,
 while tracked input and artifact readers stay strict UTF-8.
 
 With --export-only, the script runs the manifest's compiler command once
-per program and writes export_only.csv. --compiler selects an existing
-binary and skips the build. The typing checker runs as usual. Any
+per program and writes export_only.csv. The typing checker runs as usual. Any
 published .smt2 file is validated against the content check regardless of
 exit status (exit 0, non-zero exit, or timeout); a file that fails it is a
 tool error and ends evaluation with exit 1 before writing tables. On a
@@ -1611,7 +1614,7 @@ def extract_budget_hints(out, *, strict=True):
     when `strict` is true (the default, used for the checkout's own compiler),
     fails closed on any unrecognized wording or parameter outside
     `BUDGET_HINT_FLAGS`. With `strict=False` (used for external `--compiler`
-    binaries in `--export-only` mode), unrecognized `Perhaps increase` lines
+    binaries), unrecognized `Perhaps increase` lines
     are skipped while recognized parameters are kept. Non-budget hints (`To
     allow`, `To skip`, `Perhaps some`), diagnostic lines (including mid-line
     text), and `Strategies reached:` lines are ignored.
@@ -1701,10 +1704,10 @@ def needs_no_cycles(row, reached, *, full=False):
     return any(s.startswith("cycle_") or s == "alias_reuse" for s in reached)
 
 
-def strategies():
+def strategies(compiler=None):
     """The names -disable takes, as the binary lists them."""
     out = decode_output(
-        subprocess.run([EXE, "-list_strategies"], capture_output=True,
+        subprocess.run([compiler or EXE, "-list_strategies"], capture_output=True,
                        check=True).stdout
     )
     return [line.split()[0] for line in out.splitlines() if line.strip()]
@@ -1722,7 +1725,7 @@ def infer_alone(row, args, disable, source_bytes):
         with open(os.path.join(work, name + ".gadt"), "wb") as f:
             f.write(source_bytes)
         status, out, secs = run(
-            [EXE] + ABLATION_FLAGS + ablation_variant_flags(disable)
+            [args.compiler or EXE] + ABLATION_FLAGS + ablation_variant_flags(disable)
             + flags + [name + ".gadt"], args.infer_timeout, cwd=work)
         got = os.path.join(work, name + ".gadti")
         res = {"time": secs, "signature": None, "detail": "", "budget_hints": []}
@@ -1735,7 +1738,7 @@ def infer_alone(row, args, disable, source_bytes):
         elif status != 0:
             res["verdict"] = "rejects"
             res["detail"] = rejection_detail(out)
-            res["budget_hints"] = extract_budget_hints(out)
+            res["budget_hints"] = extract_budget_hints(out, strict=args.compiler is None)
         else:
             res["verdict"] = "accepts"
             res["signature"] = normalize(read_text(got)) if os.path.exists(got) else ""
@@ -1828,7 +1831,7 @@ def print_reached_counts(rows, names, base):
 
 
 def reached_only(rows, args, tc):
-    names = strategies()
+    names = strategies(args.compiler)
     sources, hashes = snapshot_fixtures(rows)
     load_start = load_average()
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -1875,7 +1878,7 @@ def write_reached(rows, names, base, args, tc, hashes=None):
 
 
 def ablation(rows, args, tc):
-    names = strategies()
+    names = strategies(args.compiler)
     # Snapshot every fixture once so baseline, strategy runs, retries, and the
     # recorded fixture_sha256 all come from identical bytes.
     sources, hashes = snapshot_fixtures(rows)
@@ -3327,7 +3330,8 @@ def main():
     ap.add_argument("--keep", action="store_true", help="keep the work directories")
     ap.add_argument("--export-only", action="store_true",
                     help="run the compiler and Horn export only and write export_only.csv")
-    ap.add_argument("--compiler", help="with --export-only, use this binary and skip the build")
+    ap.add_argument("--compiler", help="with --export-only, --ablation-single-pass or "
+                    "--reached-only, use this binary and skip the build")
     ap.add_argument("--check-timeout", type=int, metavar="MS",
                     help="value in ms passed to the compiler's -check_timeout "
                     "(default %d; 0 uses the resource limit alone)"
@@ -3367,8 +3371,9 @@ def main():
         ap.error("--export-only cannot be combined with ablation, reached-only, or entry comparison")
     if args.reached_only and (ablation_mode or args.entry == "any" or args.entry_any_render):
         ap.error("--reached-only cannot be combined with ablation or entry comparison")
-    if not args.export_only and args.compiler is not None:
-        ap.error("--compiler requires --export-only")
+    if args.compiler is not None and not (
+            args.export_only or args.ablation_single_pass or args.reached_only):
+        ap.error("--compiler requires --export-only, --ablation-single-pass or --reached-only")
     if args.check_timeout is not None:
         if ablation_mode or args.reached_only or args.entry_any_render:
             ap.error(
@@ -3443,7 +3448,10 @@ def main():
     if not args.no_build:
         subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
                        stderr=subprocess.DEVNULL)
-    if args.ablation or args.reached_only:
+    if args.compiler:
+        tc = toolchain(compiler=args.compiler, revision="unknown (supplied binary)",
+                       ocaml_version="unknown (supplied binary)")
+    elif args.ablation or args.reached_only:
         # The CHC solvers' versions do not matter here; z3 is still recorded in tc.
         if args.reached_only:
             out_files = ("reached.csv",)
@@ -3452,15 +3460,6 @@ def main():
         else:
             out_files = ("ablation.csv", "ablation.md")
         tc = toolchain(exclude_paths=output_artifact_paths(args.out, out_files))
-        print("\n".join(tc), file=sys.stderr)
-        if args.reached_only:
-            reached_only(rows, args, tc)
-        else:
-            ablation(rows, args, tc)
-        return
-    if args.compiler:
-        tc = toolchain(compiler=args.compiler, revision="unknown (supplied binary)",
-                       ocaml_version="unknown (supplied binary)")
     else:
         if args.export_only:
             out_files = ("export_only.csv",)
@@ -3473,6 +3472,10 @@ def main():
             exclude_paths=output_artifact_paths(args.out, out_files),
         )
     print("\n".join(tc), file=sys.stderr)
+    if args.reached_only:
+        return reached_only(rows, args, tc)
+    if args.ablation:
+        return ablation(rows, args, tc)
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {pool.submit(evaluate, row, args, solvers): row for row in rows}
