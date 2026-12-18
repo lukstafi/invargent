@@ -3152,6 +3152,7 @@ class RejectionKindTest(unittest.TestCase):
             self.assertEqual(int(got["AllSearchFails"]), base_sf - 2)
             self.assertIn(r"\texttt{non\_\allowbreak pointwise\_\allowbreak vary}", got["ValueRestrictionList"])
             self.assertIn(r"\texttt{pointwise\_\allowbreak head}", got["ParseErrorList"])
+            tables = tables.replace(r"\allowbreak ", "")
             vary_line = next(l for l in tables.splitlines() if r"\texttt{non\_pointwise\_vary} &" in l)
             self.assertIn(" & value restr. & ", vary_line)
             head_line = next(l for l in tables.splitlines() if r"\texttt{pointwise\_head} &" in l)

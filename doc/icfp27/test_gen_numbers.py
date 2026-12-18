@@ -561,6 +561,41 @@ class GenNumbersCliTest(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(error, proc.stderr)
 
+    def test_full_table_checker_columns(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        legacy = [c for c in cols if c not in ("checker_time", "obligations")]
+        measured = legacy + ["checker_time", "obligations"]
+        for row in rows:
+            if row["invargent"] == "accepts" and "-no_check" not in row["flags"].split():
+                row.update(checker_time="0.004", obligations="7")
+            else:
+                row.update(checker_time="", obligations="")
+        checked = next(r for r in rows if r["checker_time"])
+        checked.update(checker_time="0.000", obligations="0")
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            for fields in (legacy, measured):
+                proc, out = _run_gen_numbers_on_rows(tmp, header, fields, rows)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                table = (out / "tables.tex").read_text().split(r"\FullTable")[1]
+                self.assertEqual(table.count(" & Time & Check & Obl. & Preds & "), 2)
+                self.assertEqual(r"\pending" in table, fields == legacy)
+                lines = table.split(r"\endfoot")[1].splitlines()
+                cells = {line.split(" & ")[0]: line.split(" & ")[6:8]
+                         for line in lines if " & " in line}
+                for row in rows:
+                    expected = ([row["checker_time"], row["obligations"]]
+                                if fields == measured and row["checker_time"] else ["--", "--"])
+                    name = row["program"].replace("_", r"\_\allowbreak ")
+                    self.assertEqual(cells[r"\raggedright\texttt{%s}" % name], expected, name)
+
+            for fields, elapsed, count in ((measured[:-1], "0.004", "7"),
+                                           (measured, "0.004s", "7"),
+                                           (measured, "0.004", "")):
+                checked.update(checker_time=elapsed, obligations=count)
+                proc, _ = _run_gen_numbers_on_rows(tmp, header, fields, rows)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("checker_time", proc.stderr)
+
     def test_pre_witness_verdicts(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
         _, _, old = _read_csv_with_header(ROOT / "bench/results/pre_witness.csv")
@@ -586,7 +621,8 @@ class GenNumbersCliTest(unittest.TestCase):
 
             name = "folded_cyclic_value"
             by_name[name]["fixture_sha256"] = cohort[name]["fixture_sha256"]
-            by_name[name].update(invargent="checker rejects", checker_verdict="refuted")
+            by_name[name].update(invargent="checker rejects", checker_verdict="refuted",
+                                 checker_time="", obligations="")
             header = [h.replace("60000 (60 s)", "0 (resource limit alone)") for h in header]
             proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -699,6 +735,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 tier,
             )
         self.assertIn("& Checker rejects & Value restr. & Parse err. & Search fails \\\\", tables)
+        tables = tables.replace(r"\allowbreak ", "")
         for prog in ("diverging\\_result", "pointwise\\_zip2\\_harder", "unconstrained\\_result"):
             self.assertIn(
                 r"\texttt{%s}" % prog.replace(r"\_", r"\_\allowbreak "),
