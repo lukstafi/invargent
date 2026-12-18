@@ -1661,6 +1661,30 @@ echo "val $name : Int" > broader_guard.gadti
                         self.assertEqual(rows[3]["outcome"], "rejects")
                         self.assertEqual(rows[3]["budget_hints"], "-num_search_rows")
 
+    def test_unsupported_no_cycles_is_not_an_inference_rejection(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "old-compiler")
+            compiler.write_text("""#!/bin/sh
+case "$*" in
+    -list_strategies) echo 'external strategy'; exit 0 ;;
+    *-no_cycles*)
+        echo "invargent: unknown option '-no_cycles'." >&2
+        exit 2 ;;
+esac
+echo 'Strategies reached: external'
+echo 'val x : Int' > fixed_orbit.gadti
+""", encoding="utf-8")
+            compiler.chmod(0o755)
+            out = Path(scratch, "out")
+            proc = run_evaluate([
+                "--ablation-single-pass", "--compiler", str(compiler),
+                "--jobs", "2", "--out", str(out), "fixed_orbit",
+            ])
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn("error: fixed_orbit: invargent: unknown option '-no_cycles'.",
+                          proc.stderr)
+            self.assertFalse((out / "ablation_single_pass.csv").exists())
+
     def test_retrying_modes_require_checkout_compiler(self):
         for mode in ("--ablation", "--ablation-full", "--recheck"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=temp_parent()) as out:
@@ -5909,9 +5933,9 @@ class CheckerTimeoutTest(unittest.TestCase):
             seen_cmds.append(list(cmd))
             with open(os.path.join(cwd, "broader_guard.gadti"), "w", encoding="utf-8") as f:
                 f.write("val f : Integer 0\n")
-            return 0, "Strategies reached: \n", 0.01
+            return 0, "", "Strategies reached: \n", 0.01
 
-        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+        with mock.patch.object(evaluate, "run_split", side_effect=fake_run):
             evaluate.infer_alone(
                 ["broader_guard", "sprint", "", "", ""],
                 types.SimpleNamespace(infer_timeout=180, compiler=None),
@@ -6034,11 +6058,11 @@ class BudgetHintsTest(unittest.TestCase):
             if "-disable" not in cmd:
                 with open(os.path.join(cwd, "binary_plus_harder.gadti"), "w", encoding="utf-8") as f:
                     f.write("val plus : Integer 0\n")
-                return 0, "Strategies reached: fixed_for_retry\n", 0.12
+                return 0, "", "Strategies reached: fixed_for_retry\n", 0.12
             disabled = cmd[cmd.index("-disable") + 1]
             if disabled == "fixed_for_retry":
                 return (
-                    2,
+                    2, "",
                     "No answer in num: numerical abduction failed\n"
                     "Perhaps increase the -num_abduction_timeout parameter.\n"
                     "Perhaps increase the -num_abduction_candidates parameter.\n"
@@ -6047,13 +6071,13 @@ class BudgetHintsTest(unittest.TestCase):
                     0.34,
                 )
             return (
-                2,
+                2, "",
                 "No answer in num: numerical abduction failed\n"
                 "Strategies reached: fixed_for_retry\n",
                 0.20,
             )
 
-        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+        with mock.patch.object(evaluate, "run_split", side_effect=fake_run):
             base_res = evaluate.infer_alone(row, args, [], b"let x = 0\n")
             budget_rej = evaluate.infer_alone(row, args, ["fixed_for_retry"], b"let x = 0\n")
             plain_rej = evaluate.infer_alone(row, args, ["all"], b"let x = 0\n")
@@ -6076,13 +6100,14 @@ class BudgetHintsTest(unittest.TestCase):
 
         # Timeout and signal-killed runs record no budget hints.
         with mock.patch.object(
-            evaluate, "run", return_value=(None, "Perhaps increase the -num_search_rows parameter.\n", 180.0)
+            evaluate, "run_split",
+            return_value=(None, "", "Perhaps increase the -num_search_rows parameter.\n", 180.0)
         ):
             timed_out = evaluate.infer_alone(row, args, [], b"let x = 0\n")
         self.assertEqual(timed_out["verdict"], "timeout")
         self.assertEqual(timed_out["budget_hints"], [])
 
-        with mock.patch.object(evaluate, "run", return_value=(-9, "", 1.0)):
+        with mock.patch.object(evaluate, "run_split", return_value=(-9, "", "", 1.0)):
             killed = evaluate.infer_alone(row, args, [], b"let x = 0\n")
         self.assertEqual(killed["verdict"], "killed")
         self.assertEqual(killed["budget_hints"], [])

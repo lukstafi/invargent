@@ -125,7 +125,13 @@ two reached.csv runs.
 With --export-only, --ablation-single-pass or --reached-only, --compiler
 selects an existing executable and skips the build. The CSV records its
 SHA-256 and marks its source revision and OCaml version as unknown.
-The same executable lists strategies and runs every inference pass.
+In reached and single-pass runs, that executable lists strategies and
+runs every inference pass. An option error from a supplied compiler in
+either mode stops the run before it writes a table. On a positive exit
+status with blank stdout, the check reads only complete stderr lines in
+OCaml Arg's unknown-option, missing-argument and wrong-argument forms
+(`CLI_OPTION_ERROR`). It ignores lookalikes in program output and other
+diagnostic formats.
 
 With --recheck, the script verifies ablation.csv before running any
 program or writing any file. It requires the already-built compiler binary,
@@ -732,6 +738,19 @@ def undecided_or(status, out):
     if checker_verdict == "undecided":
         return "undecided"
     return "fails"
+
+
+CLI_OPTION_ERROR = re.compile(
+    r"^.+: (?:unknown option '[^']+'|option '[^']+' needs an argument|"
+    r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
+)
+
+
+def cli_option_error(out, err):
+    """Arg reports option errors before the compiler writes to stdout."""
+    return None if out.strip() else next(
+        (line.strip() for line in err.splitlines()
+         if CLI_OPTION_ERROR.fullmatch(line.strip())), None)
 
 
 class ToolError(Exception):
@@ -1724,9 +1743,10 @@ def infer_alone(row, args, disable, source_bytes):
     try:
         with open(os.path.join(work, name + ".gadt"), "wb") as f:
             f.write(source_bytes)
-        status, out, secs = run(
+        status, stdout, stderr, secs = run_split(
             [args.compiler or EXE] + ABLATION_FLAGS + ablation_variant_flags(disable)
             + flags + [name + ".gadt"], args.infer_timeout, cwd=work)
+        out = join_output(stdout, stderr)
         got = os.path.join(work, name + ".gadti")
         res = {"time": secs, "signature": None, "detail": "", "budget_hints": []}
         if status is None:
@@ -1736,6 +1756,10 @@ def infer_alone(row, args, disable, source_bytes):
             res["verdict"] = "killed"
             res["detail"] = "signal %d" % -status
         elif status != 0:
+            if args.compiler is not None:
+                error = cli_option_error(stdout, stderr)
+                if error is not None:
+                    raise ToolError(f"{name}: {error}")
             res["verdict"] = "rejects"
             res["detail"] = rejection_detail(out)
             res["budget_hints"] = extract_budget_hints(out, strict=args.compiler is None)
@@ -3472,10 +3496,14 @@ def main():
             exclude_paths=output_artifact_paths(args.out, out_files),
         )
     print("\n".join(tc), file=sys.stderr)
-    if args.reached_only:
-        return reached_only(rows, args, tc)
-    if args.ablation:
-        return ablation(rows, args, tc)
+    try:
+        if args.reached_only:
+            return reached_only(rows, args, tc)
+        if args.ablation:
+            return ablation(rows, args, tc)
+    except ToolError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {pool.submit(evaluate, row, args, solvers): row for row in rows}

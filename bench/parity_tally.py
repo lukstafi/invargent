@@ -126,10 +126,6 @@ LISTING_HEADER = [
 ]
 VALID_IN_SUITE = frozenset({"active", "todo", "none"})
 VALID_BOOL_CELL = frozenset({"0", "1"})
-CLI_OPTION_ERROR = re.compile(
-    r"^.+: (?:unknown option '[^']+'|option '[^']+' needs an argument|"
-    r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
-)
 RETIRED_SEARCH_HELP_FLAG = re.compile(r"(?:^|\s)(-old_search|-new_search)(?:\s|$)")
 SUITE_PASS_RECORD = re.compile(
     r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([^\t\r\n]+)\t([0-9]+)\t([0-9]+)\n"
@@ -511,9 +507,7 @@ def classify_run(status, out, signature, flags, target_text, err="", *,
         base["exact_signature_sha256"] = hashlib.sha256(sig_bytes).hexdigest()
         return base
 
-    option_error = None if out.strip() else next(
-        (line.strip() for line in err.splitlines()
-         if CLI_OPTION_ERROR.fullmatch(line.strip())), None)
+    option_error = ev.cli_option_error(out, err)
     if option_error is not None:
         base["outcome"] = "error"
         base["detail"] = option_error[:160]
