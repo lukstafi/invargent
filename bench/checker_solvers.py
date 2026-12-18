@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Compare live checker runs on the trusted bench/programs.tsv fixtures.
+
+Read only this compiler's -check_log protocol for ordinary checking. Each
+command and reply occupies one line. One push encloses one query, including
+all Z3 tactics tried on it. Compare the active declarations, definitions
+and assertions literally, in order. Refuse divergent streams, interrupted
+sessions and unrecognised commands. No Horn export, arbitrary SMT-LIB or
+user-supplied logs. Read tagged checker failures and the ordinary benchmark
+refusals below from the CLI. Abort on compiler timeouts or tool errors.
+
+The scratch parent must be an existing directory. All writes start at
+absent paths inside fresh private directories. No existing file, link,
+FIFO, device, descriptor path or other destination is supported. The
+completed CSV goes to stdout.
+"""
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import csv
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+import evaluate as ev
+
+sys.path.insert(0, str(Path(ev.ROOT) / "tools"))
+import diff_check_logs
+
+
+SOLVERS = ("z3 -in", "cvc5 --incremental")
+COLUMNS = ("sat", "unsat", "disagree", "z3_only", "cvc5_only", "neither")
+
+
+def transcript(text):
+    """Keep the command stream as well as the verdict of each portfolio."""
+    lines = text.splitlines()
+    answers = []
+    checks = {}
+    for session in diff_check_logs.parse_transcript(lines):
+        if session.diagnostics:
+            raise ValueError(f"solver diagnostic: {session.diagnostics}")
+        for ob in session.obligations:
+            if not ob.steps:
+                raise ValueError("empty obligation")
+            for i, step in enumerate(ob.steps):
+                if (step.diagnostic or step.answer not in ("sat", "unsat", "unknown", "timeout")
+                        or (i and ob.steps[i - 1].answer in ("sat", "unsat"))):
+                    raise ValueError(f"unexpected solver step: {step}")
+                checks[step.line] = i
+            answers.append(ob.final_verdict())
+
+    # Session and obligation numbers alone could align different formulas
+    # after a solver-dependent retry. Keep even declarations outside pushes.
+    commands = []
+    for n, line in enumerate(lines, 1):
+        if n in checks:
+            if checks[n] == 0:
+                commands.append("(check-sat)")
+        elif not line or line.startswith("; -> ") or line == "(get-info :reason-unknown)":
+            continue
+        elif re.fullmatch(r"\(set-option :(?:timeout|rlimit|rlimit-per|tlimit-per) \d+\)", line):
+            continue
+        elif (line in ("(reset)", "(push 1)", "(pop 1)", '(echo "ready")',
+                       "(set-logic ALL)", "(set-option :print-success false)")
+              or line.startswith(("(declare-datatypes ", "(define-fun ", "(define-sort ",
+                                  "(declare-const ", "(assert "))):
+            commands.append(line)
+        else:
+            raise ValueError(f"unexpected checker log line {line!r}")
+    return commands, answers
+
+
+def compare(z3, cvc5):
+    if z3[0] != cvc5[0]:
+        raise ValueError("different SMT contexts or query sequences")
+    counts = Counter()
+    exceptions = []
+    for i, (z, c) in enumerate(zip(z3[1], cvc5[1], strict=True), 1):
+        zd, cd = z in ("sat", "unsat"), c in ("sat", "unsat")
+        if zd and cd and z == c:
+            counts[z] += 1
+        else:
+            if zd and cd:
+                kind = "disagree"
+            elif zd or cd:
+                kind = "z3_only" if zd else "cvc5_only"
+            else:
+                kind = "neither"
+            counts[kind] += 1
+            exceptions.append(f"{i}: {z} / {c}")
+    return counts, " | ".join(exceptions)
+
+
+def check(work, name, flags, source, solver, args):
+    run = work / solver.split()[0]
+    run.mkdir()
+    filename = name + ".gadt"
+    (run / filename).write_bytes(source)
+    cmd = ev.checked_invargent_cmd(
+        ev.EXE, [], flags.split(), filename, args,
+        ["-check_solver", solver, "-check_log", "queries", "-time"])
+    proc = subprocess.run(["timeout", "-k", "5", "600", *cmd], cwd=run,
+                          capture_output=True, text=True)
+    out = ev.join_output(proc.stdout, proc.stderr)
+    log = run / "queries"
+    if proc.returncode in (124, 137):
+        raise RuntimeError(f"{name}/{solver} did not finish in 600 s")
+    expected = None
+    if proc.returncode == 0:
+        summary = ev.CHECKER_TIMING.search(out)
+        if not summary or not (run / (name + ".gadti")).is_file():
+            raise RuntimeError(f"{name}/{solver}: missing checker summary or signature")
+        expected = int(summary.group().split()[3])
+        verdict = "accepted"
+    elif proc.returncode == 2 and (m := ev.CHECKER_REJECTION.search(out)):
+        verdict = m[1]
+    elif (proc.returncode == 2 and ev.checker_failure(out)[0] is None
+          and (ev.classify_rejection(out) in ("parse_error", "value_restriction")
+               or re.search(r"^(No answer|Contradiction) in ", out, re.M))):
+        # Even a failed search can have checked earlier definitions.
+        verdict = "rejected"
+    else:
+        raise RuntimeError(f"{name}/{solver}: exit {proc.returncode}: {out}")
+    if verdict == "rejected" and not log.exists():
+        return verdict, ([], [])
+    stream = transcript(log.read_text())
+    if expected is not None and len(stream[1]) != expected:
+        raise ValueError(f"{name}/{solver}: transcript and checker query counts differ")
+    return verdict, stream
+
+
+def benchmark(row, args):
+    name, _, flags, _, _ = row
+    source, digest = ev.read_fixture(name)
+    work = Path(tempfile.mkdtemp(dir=args.scratch, prefix=name + "-"))
+    try:
+        runs = [check(work, name, flags, source, s, args) for s in SOLVERS]
+        counts, exceptions = compare(*(stream for _, stream in runs))
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from exc
+    return [name, *(v for v, _ in runs), *(counts[k] for k in COLUMNS),
+            exceptions, flags, digest]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scratch", type=Path)
+    args = parser.parse_args()
+    rows = ev.load_programs()
+    names = [r[0] for r in rows]
+    if not names or len(set(names)) != len(names) or not all(re.fullmatch(r"\w+", n) for n in names):
+        parser.error("expected distinct fixture names")
+    header = ev.toolchain() + [
+        f"programs: {len(rows)}",
+        "cvc5: " + ev.first_line(["cvc5", "--version"]),
+        "limits: 600 s per compiler run, " + ev.format_checker_limit(ev.effective_check_timeout(args))]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda row: benchmark(row, args), rows))
+    for line in header:
+        print("# " + line)
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["program", "z3", "cvc5", *COLUMNS, "exceptions", "flags", "fixture_sha256"])
+    writer.writerows(results)
+
+
+if __name__ == "__main__":
+    main()
