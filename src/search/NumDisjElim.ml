@@ -764,10 +764,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   let optis = supplement knobs.max_opti_postcond expand_opti optis input_optis
   and suboptis = supplement ~skip knobs.max_subopti_postcond expand_subopti suboptis
       (input_suboptis @ [candidates]) in
-  let publish equ w =
-    match export_row shared ~equ w with
-    | Some row -> expand_atom_row equ row
-    | None -> expand_atom equ w in
+  let publish = expand_atom ~recover:shared in
   let project recover poly =
     let eqn, ineqn = un_ans poly in
     let atom equ w = Option.map (expand_atom_row equ) (export_row recover ~equ w) in

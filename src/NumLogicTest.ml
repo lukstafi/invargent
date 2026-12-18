@@ -738,6 +738,8 @@ let tests = "NumLogic" >::: [
       shared ("1/2 x ≤ " ^ low) "0 ≤ y";
       shared ("2/3 i ≤ " ^ low ^ " j") "0 ≤ i";
       shared ("2/3 ≤ " ^ low ^ " x") "x ≤ -1";
+      check ("z = x - y ∧ 1/2 ≤ " ^ low ^ " z")
+        ("1/2 + " ^ low ^ " y ≤ " ^ low ^ " x") "0 ≤ y";
       check ("k = i ∧ 2/3 k = " ^ low ^ " j") ("2/3 i = " ^ low ^ " j") "0 ≤ i";
       check ("k = j ∧ 2/3 i = " ^ low ^ " j") ("2/3 i = " ^ low ^ " k") "0 ≤ i";
       check ("l = n + 1 ∧ y = x ∧ 1/2 l = " ^ low ^ " y")
@@ -745,6 +747,17 @@ let tests = "NumLogic" >::: [
       check ("l = n + 1 ∧ y = 2 x ∧ 1/2 l ≤ " ^ low ^ " y")
         ("1/4 n + 1/4 ≤ " ^ low ^ " x") "0 ≤ n";
     ]);
+  "#739 widening and simplification retain a fractional bound" >:: (fun () ->
+    let phi = numeric_formula ("1/2 ≤ " ^ string_of_int min_int ^ " x") in
+    let preserve = NumDefs.fvs_formula phi in
+    let _, _, answer, _ = disjelim empty_q ~target_vs:preserve ~preserve ~bvs:preserve
+        [[], phi; [], phi] in
+    let widened = converge empty_q ~initstep:false answer answer in
+    let _, simplified = simplify empty_q VarSet.empty widened in
+    List.iter (fun out ->
+        assert_bool "bound retained" (implies_cnj (satisfiable_exn out) phi);
+        assert_bool "no stronger bound" (implies_cnj (satisfiable_exn phi) out))
+      [widened; simplified]);
   "#739 controls" >::: (
     let a = string_of_int max_int and b = string_of_int (-(min_int / 2)) in
     let low = string_of_int min_int in
@@ -2754,6 +2767,7 @@ let tests = "NumLogic" >::: [
       check ~keep:["k";"l"] ["k = 1 ∧ l = k + 1 ∧ 1/3 l = " ^ low ^ " x"];
       check ["y = -2 x ∧ 1/2 ≤ " ^ low ^ " y"];
       check ["y = 1 ∧ 1/2 x ≤ " ^ low ^ " y"];
+      check ["z = x - y ∧ 1/2 ≤ " ^ low ^ " z"];
       check ["y = 0 ∧ 1/2 x + " ^ low ^ " y ≤ " ^ low ^ " z"];
     ]);
   "separate_subst retains an equation when its solved RHS exceeds max_int" >:: (fun () ->

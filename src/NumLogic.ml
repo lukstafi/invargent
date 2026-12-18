@@ -1175,8 +1175,6 @@ let expand_atom_row equ (_, _, loc as row) =
     else expand_atom_sides row in
   if equ then Eq (left, right, loc) else Leq (left, right, loc)
 
-let expand_atom equ w = expand_atom_row equ (atom_norm_row w)
-
 (* A pivot loses the scale of [1/2 x <= min_int y]. Only a comparison
    present before flattening can supply it. In particular, combining
    [max_int x] and [-x] across the two sides must not create a source. *)
@@ -1247,18 +1245,23 @@ let source_scale ~cmp_v cnj =
     let image (equation, row, marked) =
       let ((terms,c,_) as result) = subst_w ~cmp_v sb row in
       let scale (m,sign) =
-        let target = match m with
-          | None -> Some (None, !/1)
+        let survives dst k = coefficient result dst =/ sign */ !/min_int */ k in
+        let unit dst k = abs_num k =/ !/1 && survives dst k in
+        let factor = match m with
+          | None -> if survives None !/1 then Some !/1 else None
           | Some u ->
             match MonMap.find_opt u paths with
-            | Some (dst,k) -> Some (Some dst,k)
+            | Some (dst,k) -> if survives (Some dst) k then Some (abs_num k) else None
             | None ->
+              (* An affine binding like z = x - y carries the mark to
+                 both unit coefficients but supplies no new scale. *)
               match MonMap.find_opt u eqs with
-              | Some ([],k,_) when abs_num k =/ !/1 -> Some (None,k)
+              | Some (xs,d,_) when unit None d ||
+                  List.exists (fun (v,k) -> unit (Some v) k) xs -> Some !/1
               | _ -> None in
-        match target with
-        | Some (dst,k) when coefficient result dst =/ sign */ !/min_int */ k ->
-          let scaled = mult (!/1 // abs_num k) (terms,c,loc) in
+        match factor with
+        | Some k ->
+          let scaled = mult (!/1 // k) (terms,c,loc) in
           if row_fits_atom scaled then Some scaled else None
         | _ -> None in
       match List.find_map scale marked with
@@ -1290,6 +1293,13 @@ let export_row recover ~equ w =
   else
     let row = atom_norm_row w in
     if row_fits_atom row then Some row else recover ~equ w
+
+let expand_atom ?recover equ w =
+  let row = atom_norm_row w in
+  match recover with
+  | Some recover when not (row_fits_atom row) ->
+    expand_atom_row equ (Option.value ~default:row (recover ~equ w))
+  | _ -> expand_atom_row equ row
 
 let expand_atom_opt equ w =
   map_opt (expandable_row ~equ w) (expand_atom equ)
@@ -1365,21 +1375,18 @@ let expand_formula = List.map
       | Opti_w w12 -> expand_opti w12
       | Subopti_w w12 -> expand_subopti w12)
 
-let ans_to_num_formula (eqs, ineqs, optis, suboptis) =
-  List.map (expand_atom true) (unsubst eqs)
-  @ List.map (expand_atom false) (unsolve ineqs)
+let cnj_to_num_formula ?recover (eqn, ineqn, optis, suboptis) =
+  List.map (expand_atom ?recover true) eqn
+  @ List.map (expand_atom ?recover false) ineqn
   @ List.map expand_opti optis
   @ List.map expand_subopti suboptis
+
+let ans_to_num_formula ?recover (eqs, ineqs, optis, suboptis) =
+  cnj_to_num_formula ?recover (unsubst eqs, unsolve ineqs, optis, suboptis)
 
 let eqineq_to_num_formula_representable (eqn, ineqn) =
   map_some (expand_atom_opt true) eqn
   @ map_some (expand_atom_opt false) ineqn
-
-let cnj_to_num_formula (eqn, ineqn, optis, suboptis) =
-  List.map (expand_atom true) eqn
-  @ List.map (expand_atom false) ineqn
-  @ List.map expand_opti optis
-  @ List.map expand_subopti suboptis
 
 let cnj_to_w_formula (eqn, ineqn, optis, suboptis) =
   List.map (fun w -> Eq_w w) eqn
@@ -3183,11 +3190,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
     let ineqn = List.filter
         (function [], cst, _ when cst <=/ !/0 -> false | _ -> true)
         ineqn in
-    let inequality row =
-      match export_row (recover eqs_mon) ~equ:false row with
-      | Some w -> expand_atom_row false w
-      | None -> expand_atom false row in
-    let phi_num = List.map inequality ineqn @ cnj_to_num_formula ([], [], optis, suboptis) in
+    let phi_num = cnj_to_num_formula ~recover:(recover eqs_mon) ([], ineqn, optis, suboptis) in
     sb, more @ phi_num, more_classified
 
 let separate_subst_classified q ?(no_csts = false)
