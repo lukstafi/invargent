@@ -10,9 +10,9 @@ a rule backwards.
 **two-call problem**. A fixed family of simultaneous tests can force
 directed reachability even though each test is symmetric. The theorem
 is `JCA.Designated.Tracks.two_calls`. [TrackControls.lean](TrackControls.lean) accepts the forward query for
-a single one-way rule and rejects its reverse. The last section describes how to
-use it in a guarded implication. That section is a mathematical argument.
-The Lean theorem ends at the two-call interface.
+a single one-way rule and rejects its reverse. [Boundary.lean](Boundary.lean) carries
+this result through a guarded implication to every signature with a
+constant and a branching constructor.
 
 ## The two-call theorem
 
@@ -115,68 +115,37 @@ nullary symbol for each colour and each stop, one constructor of arity
 test. These are fixed when R, the source signature and variables are
 fixed. The tests use s and t only as subterms, with 17 copies of each.
 
-## Applying the interface to reflexive weak escape
+## One forbidden read
 
-Here is the reduction argument on a **larger fixed finite signature**.
-Keep two additional symbols f/2 and a/0 for the guard and packing.
-The following steps use the guard argument of
-[Round 39](../../../jca/agent-collab/round-39-weak-conjunctions.md)
-and the prefix of Round 40. They are outside `Tracks.two_calls`.
+The [manuscript](../../../jca/paper/sections/designated.tex) gives the
+uniform construction. The older argument for reflexive weak escape used
+a second carrier H = f(r,r). The guard now contains both observations at
+tag a as proper subtrees. This lets us dispense with H.
 
-1. Let X be all the test data D and lists z. Write S(X),T(X) for
-   the two sides of all requests in `TwoCalls`, with the probes first.
-   Thus the first k entries are L(X) and the marker constants, where k
-   is the number of ports. Every entry is a term in X. Let J(X,n)
-   list X, n and the two packed observations at tag a with payloads
-   S(X) and T(X). The displays in J are proper subtrees.
-2. Use the prefix ∃G ∀r,K ∃H ∀X,n ∃E. Substitute and designate K and
-   all ports n. Permit every read except K reading r. The premise is
-   G=J(X,L(X)). Require in the conclusion n=L(X), H=f(r,r),
-   E=Mᵣ(S(X)), K=Mᵣ(T(X)). Here M is the Round 39 packed list, with
-   the tag in the left child of its root and at every payload.
-3. From a two-call solution, present G=J(X₀,n), H=f(r,r), E=Mᵣ(P(n))
-   and K=Mᵣ(Q(n)), using the respective bodies for the two observations.
-   Relevance follows from the guard. For validity use n:=w and K:=E.
-   G can play J(X₀,w) immediately. The two observations agree for every
-   tag. Every atom containing a port passes reflexive weak scope since
-   that port lies in the last universal block. Without a port, the K
-   equation mentions only K and r among universals.
-4. Conversely, ground private names at an ordinary active point. In
-   the ordinary MGU vary the retained tag representative and hold
-   the other residuals fixed. The premise stays true. The guard, data
-   and ports stay fixed, H varies as f(r,r), and both observations
-   have the prescribed packed forms. In particular H,E,K cannot be
-   unbound names. H has the open form f(u,u) for the tag representative
-   u. Its root cannot be a free parameter, and each child must vary
-   with u and admit every root. This also determines H in validity.
-   Specialize the data representatives to X₀ in both
-   the ordinary and the generic winning evaluations. If G is unbound,
-   its value at tag a properly contains both observations, so it cannot
-   occur in either. The remaining residuals besides the tag can only
-   be port names. Use an idempotent MGU that leaves its residuals
-   unbound. Each such name denotes its own residual. In particular
-   an unbound port has exactly its prescribed Lᵢ as ordinary value.
-5. Leave the tag as a rigid letter in the ordinary variation. Every
-   strict ancestor of a payload carries that letter. The fixed residuals
-   cannot supply one of these ancestors, and the bare tag cannot supply
-   a fork. Thus both open bodies have the packed skeleton down to every
-   payload. In particular K has the bare tag as first child and a
-   compound second child. In generic validity fix every dummy universal
-   at a. The only readable generators for K that can carry the tag are
-   H and E, both compound. H has the wrong second child. Therefore the
-   witness must copy E. Grounding the tag at a gives two bodies at
-   each payload with their prescribed ordinary values and equal second
-   values. Unused ports can be added as unused arguments. The second
-   port assignment is arbitrary, exactly as allowed by `TwoCalls`.
-   Map any foreign constructor to junk in the extracted bodies and
-   data. This commutes with evaluation and fixes the request terms.
+[Guarded.lean](Guarded.lean) uses one order of positions for both games.
+G comes first, followed by the key k, the ports, the tag r, the data and
+the output E. Under reflexive comparison the key and ports join the
+universal block containing the tag and data. Under strict comparison
+they join the initial existential block. Every substituted position
+therefore passes its comparison with every universal.
 
-Combined with the fixed directed source family of
-[Round 17](../../../jca/agent-collab/round-17-three-branches.md), the
-argument gives a route to r.e.-hardness for identical parameter sets
-and reflexive weak escape on that enriched signature. The external
-source hardness and the guarded packing transfer are not kernel checked
-here.
+[Extract.lean](Extract.lean) recovers open bodies from the ordinary
+unifier. Vary the tag at an active row. Every ancestor of a payload
+varies too, so the unifier exposes the constructor at that address.
+The first child of each observation must be the bare tag representative.
+In the generic game the key cannot read the tag. Only E can supply the
+whole observation with that first child.
+
+Keep each port leaf and freeze every other leaf at the ordinary row with
+tag a. Idempotence excludes the two compound observation names. Size
+excludes G. The remaining non-port leaves are retained inputs, which
+the generic game copies. Evaluating the substituted port values at the
+same row therefore gives one second column for all the extracted bodies.
+
+[Asks.lean](Asks.lean) states the requests as open bodies.
+[NativeTracks.lean](NativeTracks.lean) assigns a marker to each enabled
+edge and collapses foreign markers to junk. [Enriched.lean](Enriched.lean)
+adds the packing fork and constant and projects both back to junk.
 
 ## Protecting the probes with just f and a
 
@@ -192,8 +161,7 @@ when every argument is compound. Therefore the left body is again a
 bare port. This argument applies to arbitrary binary terms before
 decoding.
 
-Here is a proposed coding for the rest of the transfer. The decoder
-and its substitution argument below are on paper. Number the marker
+[Decode.lean](Decode.lean) uses the following coding. Number the marker
 constants from zero to m−1. Put h₀=f(a,a) and hᵢ₊₁=f(hᵢ,a). Use the
 following encodings.
 
@@ -236,6 +204,11 @@ the corresponding formal. At a box record the reading of the boxed
 subexpression. At a completed ordinary application assemble the abstract
 constructor with the recorded bodies. An unused or malformed result
 reads as a literal junk term. The same decoder applies to ordinary data
-throughout all tests. Together with the binary probe lemma this provides
-a candidate route to the smallest branching signature. Formalizing the
-decoder and plugging the tests into the prefix game remain further work.
+throughout all tests. [BinaryTracks.lean](BinaryTracks.lean)
+uses the probe pairs to prove that every second-column entry is an
+encoded marker. Both columns therefore satisfy the substitution lemma.
+
+[Source.lean](Source.lean) converts the fixed directed system of
+`Repeated.Indexed.Source` to the two-call interface. The boundary
+theorem fixes the prefix dimensions across all inputs. The manuscript
+supplies the effectiveness and complexity arguments.

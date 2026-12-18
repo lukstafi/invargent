@@ -1,11 +1,10 @@
 import JCA.Designated.TwoCalls
+import JCA.BinarySignature
 
 namespace JCA.Designated.Tracks.Binary
 open Pattern
 
-def rank : Bool → Nat
-  | false => 0
-  | true => 2
+abbrev rank := JCA.Binary.Signature.arity
 
 abbrev T := Tree rank
 
