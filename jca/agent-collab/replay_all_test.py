@@ -1,4 +1,4 @@
-"""Check replay-all.py's Python environment check and numeric driver selection.
+"""Check replay-all.py's selection, Python environment and numeric driver.
 
 Uses temporary modules on PYTHONPATH so every case runs deterministically under
 any Python 3 interpreter, whether or not the real packages are installed.
@@ -161,6 +161,14 @@ def main():
     assert reported_modules(res.stderr) == (
         "sympy (ModuleNotFoundError: No module named 'sympy.release')."
     ), res.stderr
+
+    # An unmatched filter fails before either Python imports or Lake setup.
+    typo = r"^replay_suport_test\.py$"
+    for flags, pattern in [([], typo), (["--lean"], typo), ([], r"\.lean$")]:
+        res = run_replay([*flags, "--only", pattern], all_missing, path_override="")
+        assert res.returncode == 1, res
+        assert f"--only matched no checks: {pattern}" in res.stderr, res.stderr
+        assert res.stdout == "", res.stdout
 
     # Only skipped drivers selected (no --compiler): does not fail on imports.
     res = run_replay(["--only", r"^thesis-review-61\.py$"], all_missing)

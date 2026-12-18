@@ -1,5 +1,9 @@
 """Run every check in this directory: the Lean files, the Python scripts, and the drivers.
 
+--only searches the names of top-level Python checks, excluding helpers in SELF.
+With --lean it also searches top-level Lean file names and refined-datatypes/replay.py.
+A check skipped for a missing executable counts as a match. No match exits 1.
+
 The Lean files are checked with `--lean`, from a Lake environment set up as the
 README describes; files imported by a sibling are compiled first. Export
 `PATH=$HOME/.elan/bin:$PATH` so both setup and `--lean` find `lake`, and on
@@ -163,7 +167,7 @@ class Run:
         return passed
 
 
-def check_lean(run, compiler, wanted, env):
+def check_lean(run, compiler, files, nested_python, env):
     lake = shutil.which("lake")
     if not lake:
         sys.exit("--lean needs `lake` on PATH (see the README).")
@@ -175,12 +179,12 @@ def check_lean(run, compiler, wanted, env):
     build.mkdir(parents=True, exist_ok=True)
     def clean(output):
         return "declaration uses 'sorry'" not in output
-    for file in lean_order(sorted(HERE.glob("*.lean")), wanted):
+    for file in files:
         run(file.name, [lean, "-o", str(build / (file.stem + ".olean")), file.name],
             env=dict(env, LEAN_PATH=os.pathsep.join([str(build), base])), ok=clean)
     # The refined-datatypes generator checks its own two Lean files, and with a
     # compiler, unique.gadt under the same replay guard as the drivers.
-    if wanted("refined-datatypes/replay.py"):
+    if nested_python:
         command = [sys.executable, "replay.py", "--lean", lean]
         if compiler:
             command += ["--compiler", str(compiler)]
@@ -214,7 +218,7 @@ def main():
     if numeric_driver and not (numeric_driver.is_file() and os.access(numeric_driver, os.X_OK)):
         parser.error(f"--numeric-driver is not an executable: {numeric_driver}")
     run = Run(args.logs.resolve() if args.logs else None, args.timeout)
-    selected = re.compile(args.only) if args.only else None
+    selected = re.compile(args.only) if args.only is not None else None
     def wanted(name):
         return selected is None or selected.search(name)
 
@@ -327,13 +331,16 @@ def plan_python_checks(compiler, wanted, *, numeric_driver=None):
 def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=None,
            numeric_driver=None):
     planned, skipped = plan_python_checks(compiler, wanted, numeric_driver=numeric_driver)
+    lean_files = lean_order(sorted(HERE.glob("*.lean")), wanted) if args.lean else []
     nested_python = args.lean and wanted("refined-datatypes/replay.py")
+    if args.only is not None and not (planned or skipped or lean_files or nested_python):
+        sys.exit(f"--only matched no checks: {args.only}")
     if planned or nested_python:
         check_python_imports(env)
     if compiler_display:
         print(f"Drivers run against {compiler_display} as revision {revision}.", flush=True)
     if args.lean:
-        check_lean(run, compiler, wanted, env)
+        check_lean(run, compiler, lean_files, nested_python, env)
     for name, command in planned:
         run(name, command, env=env)
 
