@@ -7,7 +7,10 @@ names must be unique and each row must have a unique key.
 Only time, infer_time, checker_time, baseline_time and the known solver and answer-check
 time columns are treated as timings. Other shared fields, including
 signature_sha256, are compared as written, with whitespace normalization
-for flags. Shared reference_target and reference_sha256 columns are compared
+for flags. The exact comparison includes obligations. A solver timeout can
+trigger an invariant retry and change this count even when the verdict stays
+the same.
+Shared reference_target and reference_sha256 columns are compared
 as recorded inputs.
 Run metadata identifies the inputs, compares recorded run limits, search
 mode and ablation mode once, and supplies ablation-wide flags (required when

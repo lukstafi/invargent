@@ -6,7 +6,9 @@ Table~\ref{tab:full} lists every program of the benchmark set.
 ``Ann.'' counts type annotations on definitions in the source.
 ``Time'' gives the wall time of the whole run in seconds.
 ``Check'' gives the seconds the checker spent within that run.
-``Obl.'' counts the obligations it generated, including retries.
+``Obl.'' counts the obligations it generated.
+Both figures cover every candidate checked during the run, including those the search later discarded.
+They include retries with datatype invariants and optional guard proofs.
 A dash in either checker column means that no figure was recorded.
 ``Preds'' counts unknown predicates in the exported clauses and ``Ex.\,h.'' counts clauses with an existential head.
 In the solver columns, ``t/o'' is a timeout at 60\,s, ``unk.'' is the answer \textsf{unknown}, and a dash means that the solver was not run: the program was not accepted, has nothing to infer, has an existential head, or has a quantified body.
