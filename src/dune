@@ -139,6 +139,11 @@
  (deps FixtureRegistry.ml ../bench/programs.tsv)
  (action (run %{test} FixtureRegistry.ml ../bench/programs.tsv)))
 
+(cram
+ (applies_to fixture_registry)
+ (package invargent)
+ (deps CheckProgramFlags.exe FixtureRegistry.ml ../bench/programs.tsv))
+
 (test
  (name CheckCyclicTags)
  (modules CheckCyclicTags)
