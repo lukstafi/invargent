@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Generate numbers.tex and tables.tex for the paper from the benchmark table.
 
-This script generates the tables and the evaluation macros. The cross-machine
-comparison in sec-eval.tex (Toolchain) still gives the paired total and timing
-statistics by hand. Q3 describes individual inferred bounds by hand.
+This script generates the tables and the evaluation macros. When refreshing
+the results, check the hand-written limits in sec-eval.tex and the solver
+key in appendix.tex. In sec-eval.tex, Toolchain gives the paired total and
+cross-machine timing statistics by hand. Q3 describes the individual
+inferred bounds and the export of liquid_fft_tests by hand.
 
     python3 doc/icfp27/gen_numbers.py           # from the repository root
     dune build @paper                        # the same, then the PDF

@@ -452,7 +452,9 @@ For the immutable core, \texttt{Runtime.checked\_safety} proves the three conclu
 
 \begin{enumerate}
 \item \textbf{Regenerate the tables at the submission commit.}
-Update the main evaluation (now at \texttt{\NResultsCommit}), including the entry-mode and ablation reports and the witness comparison in Table~\ref{tab:pre-witness}.
+Run the main evaluation (now at \texttt{\NResultsCommit}) and the floor-division experiment at the same revision.
+Refresh the entry-mode and ablation reports and the witness comparison in Table~\ref{tab:pre-witness}.
+Check that the separate Z3 and cvc5 comparison at \texttt{\NSolverRevision} still covers the same programs, sources and flags.
 \item \textbf{HoIce} (C4). Run HoIce on the ordinary CHC problems in \S\ref{sec:eval-chc}.
 \item \textbf{Bibliography.} Check the entries written from memory.
 \item \textbf{Anonymity.} The tool's name and repository identify the author.

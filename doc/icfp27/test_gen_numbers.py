@@ -433,7 +433,8 @@ class GenNumbersCliTest(unittest.TestCase):
                     self.assertIn(message, proc.stderr)
                     self.assertFalse((Path(tmp) / "numbers.tex").exists())
 
-            # An edited success changes neither generated count.
+            # Both runs now succeed. Only the generated universal variant
+            # should raise its contract's count.
             for row in rows:
                 if row["variant"] == "liquid_fft.existential.hoisted.gadt":
                     row["outcome"] = "accepts"
