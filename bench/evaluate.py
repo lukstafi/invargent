@@ -3353,6 +3353,13 @@ def render_entry_any(out_dir):
     print("Wrote %s/entry_any.md" % out_dir, file=sys.stderr)
 
 
+def compiler_path(path):
+    """Validate the supplied path before realpath can collapse a missing directory and '..'."""
+    if not os.path.isfile(path) or not os.access(path, os.X_OK):
+        raise argparse.ArgumentTypeError(f"compiler is not an executable file: {path}")
+    return os.path.realpath(path)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3387,7 +3394,8 @@ def main():
     ap.add_argument("--keep", action="store_true", help="keep the work directories")
     ap.add_argument("--export-only", action="store_true",
                     help="run the compiler and Horn export only and write export_only.csv")
-    ap.add_argument("--compiler", help="with --export-only, --ablation-single-pass or "
+    ap.add_argument("--compiler", type=compiler_path,
+                    help="with --export-only, --ablation-single-pass or "
                     "--reached-only, use this binary and skip the build")
     ap.add_argument("--check-timeout", type=int, metavar="MS",
                     help="value in ms passed to the compiler's -check_timeout "
@@ -3444,10 +3452,6 @@ def main():
         if args.answer_timeout <= 0:
             ap.error("--answer-timeout must be positive")
     if args.compiler is not None:
-        # Check traversal first. realpath can collapse a missing directory followed by '..'.
-        if not os.path.isfile(args.compiler) or not os.access(args.compiler, os.X_OK):
-            ap.error(f"compiler is not an executable file: {args.compiler}")
-        args.compiler = os.path.realpath(args.compiler)
         args.no_build = True
     if args.entry == "any" and ablation_mode:
         ap.error("--entry any cannot be combined with an ablation mode")

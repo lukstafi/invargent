@@ -996,7 +996,7 @@ def _check_compare_output_pair(out_dir, selected, head_compiler, *, extra_inputs
 def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header,
                       base_counts, head_counts):
     """Run baseline and head tallies, write `base.csv` and `head.csv`, and compare."""
-    base_compiler_arg = os.path.realpath(args.base_compiler) if args.base_compiler else None
+    base_compiler_arg = args.base_compiler
     if base_compiler_arg is not None:
         if not os.path.exists(base_compiler_arg):
             print(f"error: base compiler executable not found: {base_compiler_arg}",
@@ -1197,12 +1197,14 @@ def main(argv=None):
     )
     ap.add_argument(
         "--base-compiler",
+        type=ev.compiler_path,
         metavar="PATH",
         help="compare a prebuilt baseline compiler against the worktree compiler "
              "(or --compiler) on the worktree's corpus with compare.py --fail-on-diff",
     )
     ap.add_argument(
         "--compiler",
+        type=ev.compiler_path,
         help=f"path to invargent executable (default: {ev.EXE})",
     )
     ap.add_argument(
@@ -1251,9 +1253,9 @@ def main(argv=None):
         if args.out and os.path.isdir(args.out):
             ap.error(f"--out must be a file path, not a directory: {args.out}")
 
-    compiler = os.path.realpath(args.compiler) if args.compiler else ev.EXE
+    compiler = args.compiler or ev.EXE
     if args.base_compiler and not args.no_build and not args.compiler:
-        build_err = _check_base_compiler_build_collision(os.path.realpath(args.base_compiler))
+        build_err = _check_base_compiler_build_collision(args.base_compiler)
         if build_err is not None:
             print(f"error: {build_err}", file=sys.stderr)
             return 1
