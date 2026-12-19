@@ -12232,6 +12232,12 @@ let _ = emit ((match 3 with z -> emit z); z)
       run_example
         ~description:"a premise-killing guard wins a negation_elim tie over a conclusion-refuting negation (#323)"
         (take_fixture "guard_kills_sibling_arm");
+      "guard_kills_sibling_arm: -keep_assert_false leaves the assertion reachable (#881)" >:: (fun () ->
+        let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
+        let status, msg = run_invargent_cli_on_source
+            ["-allow_dead_code"; "-keep_assert_false"] source in
+        assert_equal ~msg ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool msg (contains msg Invargent_search.Problem.reachable_assert_msg));
       "guard_kills_sibling_arm admits nonpositive calls and rejects positive calls under -allow_dead_code (#323)" >:: (fun () ->
         let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
         with_nodeadcode false (fun () ->

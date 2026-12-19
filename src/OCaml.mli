@@ -7,8 +7,8 @@
     @since Mar 2013
 *)
 
-(** Drop [assert false] clauses from exported code, see the
-    [-drop_assert_false] option. *)
+(** Drop [assert false] clauses from exported code. Clearing this flag
+    with [-keep_assert_false] also delays negative guards by one search pass. *)
 val drop_assert_false : bool ref
 
 val pr_ml :
