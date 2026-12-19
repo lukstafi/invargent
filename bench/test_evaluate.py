@@ -7799,6 +7799,20 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(trav_proc.returncode, 1, trav_proc.stdout + trav_proc.stderr)
             self.assertIn("field changed: new_exact_signature_sha256", trav_proc.stdout)
 
+            # Non-strict realpath would select the executable in trav-cur despite
+            # the missing directory in the link target.
+            broken = os.path.join(cur_tree, "broken")
+            os.symlink("missing/../Main.exe", broken)
+            for option, other in (("--compiler", []), ("--base-compiler", ["--compiler", head_bin])):
+                with self.subTest(broken_link=option):
+                    bad = subprocess.run(
+                        [sys.executable, "-B", PARITY_TALLY_PY, "--no-build",
+                         option, broken, *other, "moving_interval_guard"],
+                        cwd=ROOT, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+                    self.assertIn(f"{option}: compiler is not an executable file: {broken}", bad.stderr)
+
             # --base-compiler pointing to worktree _build / EXE (or a hard link to EXE) without
             # --no-build is refused before dune build, while a multiply-linked EXE still allows
             # an independent --base-compiler binary.
