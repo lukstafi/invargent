@@ -20,12 +20,12 @@ with `runpy.run_path`, from their source with these changes made in memory:
 - A failed `assert` after a compiler run is a difference of the latest program
   the same thread compiled, and the driver goes on to the next statement. So is
   a subprocess that exits non-zero where the driver passed `check=True`, with
-  one exception. For a direct `subprocess.run` of `ocaml -stdin` inside
-  `probe_source(path)`, the difference belongs to the latest compile attempt
-  on that thread for that output path. Each path is relative to its subprocess's
-  working directory. As in the controls, a leading script
-  (`ocaml [-noinit] FILE.ml`) takes precedence over `-stdin` in its arguments.
-  A declaration with no match puts the difference under no program, as does
+  one exception. For a direct `subprocess.run` of `ocaml [-noinit] FILE.ml`
+  or of `ocaml -stdin` inside `probe_source(FILE.ml)`, the difference belongs
+  to the latest compile attempt on that thread for that output path. Each
+  path is relative to its subprocess's working directory. A leading script
+  takes precedence over `-stdin` in its arguments. An unmatched script or
+  declared path puts the difference under no program, as does
   a check on a thread that compiled nothing itself.
 - Any other exception raised after a compiler run is a difference of that
   program too. The driver abandons the smallest statement, or `for` iteration,
@@ -526,13 +526,15 @@ class _Replay:
         return getattr(self.local, "program", None)
 
     def subprocess_owner(self, args, kwargs):
-        declared = current_probe_source()
-        if (declared is not None and isinstance(args, (list, tuple)) and args
+        if (isinstance(args, (list, tuple)) and args
                 and not kwargs.get("shell") and kwargs.get("executable") is None
                 and os.path.basename(os.fsdecode(args[0])) == "ocaml"):
             argv = [os.fsdecode(arg) for arg in args[1:]]
-            if "-stdin" in argv and _ocaml_script(argv) is None:
-                path = _subprocess_path(declared, kwargs.get("cwd"))
+            probe = _ocaml_script(argv)
+            if probe is None and "-stdin" in argv:
+                probe = current_probe_source()
+            if probe is not None:
+                path = _subprocess_path(probe, kwargs.get("cwd"))
                 return getattr(self.local, "outputs", {}).get(path)
         return self.own()
 
