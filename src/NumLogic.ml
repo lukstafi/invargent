@@ -1243,34 +1243,30 @@ let source_scale ~cmp_v cnj =
         if dst = m then MonMap.remove m acc
         else MonMap.add m ([dst,k], !/0, loc) acc) paths eqs in
     let image (equation, row, marked) =
-      let ((terms,c,_) as result) = subst_w ~cmp_v sb row in
-      let scale (m,sign) =
-        let survives dst k = coefficient result dst =/ sign */ !/min_int */ k in
-        let unit dst k = abs_num k =/ !/1 && survives dst k in
-        let factor = match m with
-          | None -> if survives None !/1 then Some !/1 else None
-          | Some u ->
-            match MonMap.find_opt u paths with
-            | Some (dst,k) -> if survives (Some dst) k then Some (abs_num k) else None
-            | None ->
-              (* An affine binding like z = x - y carries the mark to
-                 both unit coefficients but supplies no new scale. *)
-              match MonMap.find_opt u eqs with
-              | Some (xs,d,_) when unit None d ||
-                  List.exists (fun (v,k) -> unit (Some v) k) xs -> Some !/1
-              | _ -> None in
-        match factor with
-        | Some k ->
-          let scaled = mult (!/1 // k) (terms,c,loc) in
-          if row_fits_atom scaled then Some scaled else None
-        | _ -> None in
-      match List.find_map scale marked with
-      | None -> None
-      | Some w ->
-        let m,k = List.hd vars in
-        let ratio = coefficient w (Some m) // k in
-        if ratio =/ !/0 || not (equal_w ~cmp_v w (mult ratio candidate))
-        then None else Some (equation, ratio >/ !/0, w) in
+      let terms,c,_ = subst_w ~cmp_v sb row in
+      let result = monmap_of_assoc terms in
+      (* Substituting [z = x - 2 y] carries a mark on [z] to [x] and
+         [y]. Only an intact contribution can restore the literal.
+         A smaller divisor would leave the largest one out of range. *)
+      let scale best (m,sign) =
+        let consider best actual k =
+          if abs_num k >/ best && actual =/ sign */ !/min_int */ k
+          then abs_num k else best in
+        match m with
+        | None -> consider best c !/1
+        | Some u ->
+          let xs,d,_ = subst_w ~cmp_v sb ([u,!/1], !/0, loc) in
+          List.fold_left (fun best (v,k) ->
+              consider best (Option.value ~default:(!/0) (MonMap.find_opt v result)) k)
+            (consider best c d) xs in
+      let factor = List.fold_left scale !/0 marked in
+      if factor =/ !/0 then None else
+      let w = mult (!/1 // factor) (terms,c,loc) in
+      if not (row_fits_atom w) then None else
+      let m,k = List.hd vars in
+      let ratio = coefficient w (Some m) // k in
+      if ratio =/ !/0 || not (equal_w ~cmp_v w (mult ratio candidate))
+      then None else Some (equation, ratio >/ !/0, w) in
     let rec find pos neg = function
       | [] -> None
       | source :: rest ->
