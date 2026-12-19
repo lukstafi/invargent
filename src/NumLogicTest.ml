@@ -724,10 +724,12 @@ let tests = "NumLogic" >::: [
           List.iter (fun input ->
               assert_bool "input implies answer" (implies_cnj (satisfiable_exn input) ans))
             inputs;
-          List.iter (fun phi ->
-              assert_bool "eliminated variables absent" (VarSet.subset (NumDefs.fvs_formula phi) preserve);
-              assert_bool "shared comparison survives"
-                (implies_cnj (satisfiable_exn phi) expected)) (ans :: regions)) in
+          let survives phi =
+            assert_bool "eliminated variables absent" (VarSet.subset (NumDefs.fvs_formula phi) preserve);
+            implies_cnj (satisfiable_exn phi) expected in
+          assert_equal ~msg:"shared comparison in answer and both regions"
+            ~printer:(fun flags -> String.concat ", " (List.map string_of_bool flags))
+            [true; true; true] (List.map survives (ans :: regions))) in
     let shared source guard = check source source guard in
     [
       shared ("1/2 x ≤ " ^ low ^ " y") "0 ≤ x";
@@ -740,6 +742,11 @@ let tests = "NumLogic" >::: [
       shared ("2/3 ≤ " ^ low ^ " x") "x ≤ -1";
       check ("z = x - y ∧ 1/2 ≤ " ^ low ^ " z")
         ("1/2 + " ^ low ^ " y ≤ " ^ low ^ " x") "0 ≤ y";
+      check ("z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y ≤ " ^ low ^ " x") "0 ≤ y";
+      check ("z = x - 2 y ∧ 1/2 ≤ " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y ≤ " ^ string_of_int (min_int / 2) ^ " x") "0 ≤ y";
+      check ("y = 2 ∧ 1/2 x ≤ " ^ low ^ " y") ("1/4 x ≤ " ^ low) "0 ≤ w";
       check ("k = i ∧ 2/3 k = " ^ low ^ " j") ("2/3 i = " ^ low ^ " j") "0 ≤ i";
       check ("k = j ∧ 2/3 i = " ^ low ^ " j") ("2/3 i = " ^ low ^ " k") "0 ≤ i";
       check ("l = n + 1 ∧ y = x ∧ 1/2 l = " ^ low ^ " y")
@@ -817,6 +824,10 @@ let tests = "NumLogic" >::: [
       stop "disconnected inequality" ["1/2 = " ^ low ^ " w"; generated];
       stop "disconnected 3A" ["1/2 x ≤ " ^ low ^ " y"; "l = 3 k ∧ k = " ^ a ^ " i"];
       stop "cancelled after substitution" ["1/2 x + " ^ a ^ " y + " ^ low ^ " z ≤ 0 ∧ z = 0"];
+      stop "cancelled affine marks"
+        ["z = 2 x - 2 y ∧ w = 2 y - 2 x ∧ 1/2 i + " ^ a ^ " j ≤ " ^ low ^ " z + " ^ low ^ " w"];
+      (* Dividing by two would fit, but neither contribution survived intact. *)
+      stop "perturbed affine mark" ["z = 2 x - 2 y ∧ 1/2 - 2 x + 2 y ≤ " ^ low ^ " z"];
       stop "one bound cannot witness an equation" ["1/2 ≤ " ^ low ^ " x"; a ^ " x = -x - 1/2"];
     ]);
   "#250: disjelim handles projected faces and guards past max_int" >::: (
@@ -2722,7 +2733,9 @@ let tests = "NumLogic" >::: [
       [false; true]);
   "#739 residual" >::: (
     let low = string_of_int min_int in
-    let v s = VNam (Int_sort,s) in
+    let v s =
+      let sort = if String.contains (var_letters Num_sort) s.[0] then Num_sort else Int_sort in
+      VNam (sort,s) in
     let check ?(keep=[]) ?(apply=true) ?image parts =
       (String.concat " and " parts ^ if apply then " applied" else " retained") >:: (fun () ->
           let keep = vars_of_list (List.map v keep) in
@@ -2768,6 +2781,13 @@ let tests = "NumLogic" >::: [
       check ["y = -2 x ∧ 1/2 ≤ " ^ low ^ " y"];
       check ["y = 1 ∧ 1/2 x ≤ " ^ low ^ " y"];
       check ["z = x - y ∧ 1/2 ≤ " ^ low ^ " z"];
+      check ~keep:["x";"y"] ~image:("1/4 + " ^ low ^ " y ≤ " ^ low ^ " x")
+        ["z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z"];
+      check ~keep:["x";"y"] ~apply:false ~image:("1/2 ≤ " ^ low ^ " z")
+        ["z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z"];
+      check ~keep:["x";"y"] ~image:("1/4 + " ^ low ^ " y ≤ " ^ string_of_int (min_int / 2) ^ " x")
+        ["z = 2 x - 2 y ∧ 1/2 + " ^ low ^ " x ≤ " ^ low ^ " z"];
+      check ~image:("1/4 x ≤ " ^ low) ["y = 2 ∧ 1/2 x ≤ " ^ low ^ " y"];
       check ["y = 0 ∧ 1/2 x + " ^ low ^ " y ≤ " ^ low ^ " z"];
     ]);
   "separate_subst retains an equation when its solved RHS exceeds max_int" >:: (fun () ->
