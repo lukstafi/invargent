@@ -1787,6 +1787,21 @@ echo 'val x : Int' > fixed_orbit.gadti
             self.assertNotIn("Traceback", proc.stderr)
             self.assertFalse((out / "reached.csv").exists())
 
+    def test_stalled_strategy_listing_reports_timeout(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "stalled compiler")
+            compiler.write_text("""#!/bin/sh
+[ "$*" = "-list_strategies" ] || exit 2
+echo 'partial incomplete listing'
+exec sleep 2
+""", encoding="utf-8")
+            compiler.chmod(0o755)
+            with mock.patch.object(evaluate, "STRATEGY_LIST_TIMEOUT_S", 0.1), \
+                 self.assertRaises(evaluate.ToolError) as cm:
+                evaluate.strategies(str(compiler))
+            self.assertEqual(str(cm.exception),
+                             f"{compiler} -list_strategies: timed out after 0.1 s")
+
     def test_retrying_modes_require_checkout_compiler(self):
         for mode in ("--ablation", "--ablation-full", "--recheck"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=temp_parent()) as out:
@@ -3750,8 +3765,9 @@ class EntryAnyControlsTest(unittest.TestCase):
             broader_hash = evaluate.fixture_sha256("broader_guard")
             with mock.patch.object(evaluate, "invargent_rev", return_value="rev1"), \
                  mock.patch.object(evaluate, "current_box", return_value="test-box"), \
-                 mock.patch.object(evaluate, "file_sha256", return_value="b" * 64), \
-                 mock.patch.object(evaluate, "strategies", side_effect=AssertionError("must not run")):
+                 mock.patch.object(evaluate, "EXE", sys.executable), \
+                 mock.patch.object(evaluate, "file_sha256", return_value="b" * 64) as digest, \
+                 mock.patch.object(evaluate, "strategies") as listing:
                 bin_csv = os.path.join(out, "ablation.csv")
                 with open(bin_csv, "w", newline="") as f:
                     f.write("# invargent: rev1\n")
@@ -3781,6 +3797,13 @@ class EntryAnyControlsTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
                 self.assertIn("compiler_sha256 mismatch", str(cm.exception))
+                listing.assert_not_called()
+                digest.return_value = "a" * 64
+                listing.side_effect = evaluate.ToolError("-list_strategies: timed out")
+                with self.assertRaises(SystemExit) as cm:
+                    evaluate.verify_ablation_inputs(bin_csv, by_name)
+                self.assertEqual(str(cm.exception),
+                                 f"Cannot --recheck {bin_csv}: -list_strategies: timed out")
 
     def test_unsat_verdict_without_prediction_is_reported(self):
         # Neither reading supplies a prediction because the default answer check
