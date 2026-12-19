@@ -64,6 +64,15 @@ class Regeneration(unittest.TestCase):
         self.assertIsNone(result["publication_revision"])
         self.assertEqual(len(list(regen.repeats(False))), 9)
 
+    def test_checkout_alias(self):
+        alias = self.mac.parent / "alias"
+        alias.symlink_to(self.mac, target_is_directory=True)
+        with patch.object(regen, "ROOT", alias):
+            with self.assertRaisesRegex(ValueError, "outside the checkout"):
+                regen.create_output(self.mac / "1-liquid_bsearch" / "scratch")
+        with self.assertRaises(FileExistsError):
+            regen.create_output(alias)
+
     def test_publication(self):
         sample(self.linux, "linux")
 
@@ -96,8 +105,9 @@ class Regeneration(unittest.TestCase):
 
     def test_changed_verdict(self):
         sample(self.linux, "linux", verdict="no")
-        with self.assertRaisesRegex(ValueError, "cross-host differences in entry_any"), redirect_stderr(io.StringIO()):
-            regen.summarize(self.mac, self.linux)
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "cross-host differences in entry_any"):
+                regen.summarize(self.mac, self.linux)
 
     def test_partial_copy(self):
         sample(self.linux, "linux")

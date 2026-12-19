@@ -84,13 +84,19 @@ def run_study(out):
                 mutation_study.run_study(mutation_study.make_plan(results), retry, plan)
 
 
+def create_output(out):
+    # The checkout can have several spellings on a case-insensitive volume.
+    parent = out.parent.resolve(strict=True)
+    if any(path.samefile(ROOT) for path in (parent, *parent.parents)):
+        raise ValueError("choose a scratch directory outside the checkout")
+    out.mkdir(mode=0o700)
+
+
 def run(out, subset, mutation):
     revision = commit("HEAD")
     check_checkout(revision)
     check_versions()
-    if out.resolve().is_relative_to(ROOT):
-        raise ValueError("choose a scratch directory outside the checkout")
-    out.mkdir(mode=0o700)
+    create_output(out)
     targets = ["src/Main.exe"]
     if mutation:
         targets.append("src/GuardProbe.exe")
