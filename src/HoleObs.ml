@@ -132,7 +132,8 @@ end) = struct
      [let] or a partial application can fall outside the original attachment.
      A use beyond that attachment makes the hole unavailable. A direct call
      to a global without a precondition can pass the result on. A trusted
-     scalar result ends the flow of its argument.
+     scalar result or a straight-line lambda that ignores its argument
+     ends the flow of that argument.
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner
@@ -322,6 +323,12 @@ end) = struct
     shadowed_arms = [] &&
     match arms with
     | [arm] -> not arm.oa_guarded && not arm.oa_has_prem && not arm.oa_is_neg
+    | _ -> false
+
+  let ignores_argument = function
+    | Ov_lam (_, _, arms, shadowed, _, _, _) when is_straight_line_lam arms shadowed ->
+      let arm = List.hd arms in
+      not (List.exists (fun x -> List.mem x arm.oa_body.oe_fvs) arm.oa_vars)
     | _ -> false
 
   let rec is_immediate_choice oe =
@@ -1326,8 +1333,11 @@ end) = struct
             (* A global without a precondition can pass the value on. *)
             intern_bag [Ov_unknown; v2], false
           | _ ->
+            (* The argument has run. An unused value contributes neither a
+               later use nor a distinction between cached calls. *)
+            let arg = if ignores_argument v1 then Ov_none else use_result v2 in
             d_apply ~eff_unused ~rel_pos ~immediate_choice:(is_immediate_choice e1)
-              allowed v1 (use_result v2) in
+              allowed v1 arg in
         res, b1 || b2 || b3
     and d_apply ~eff_unused ~rel_pos ?(seen_rec = []) ~immediate_choice allowed v1 v2 =
       match v1 with
