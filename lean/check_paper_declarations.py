@@ -12,6 +12,7 @@ block on / pull_request / paths list of single-quoted literals and lean/**
 only. Do not interpret general YAML, other globs or push filters.
 """
 
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -37,8 +38,7 @@ def require_match(pattern, text):
     return match.groups()
 
 
-def paper_map(path, label, base=Path()):
-    source = path.read_text(encoding="utf-8")
+def paper_map(source, label, base=None):
     tables = re.findall(r"\\begin\{table\}(.*?)\\end\{table\}", source, re.S)
     table, = [table for table in tables if rf"\label{{{label}}}" in table]
     body, = re.findall(r"\\midrule\s*(.*?)\s*\\bottomrule", table, re.S)
@@ -57,7 +57,7 @@ def paper_map(path, label, base=Path()):
             file = Path(file)
             # In tab:one-mech the first file sets the directory for its row.
             # In tab:des-mech only paths starting with JCA/ leave Designated.
-            if index == 0 and base == Path():
+            if index == 0 and base is None:
                 directory = file.parent
                 file = Path(file.name)
             namespace = ".".join(("JCA", *directory.parts))
@@ -67,8 +67,7 @@ def paper_map(path, label, base=Path()):
             yield from citations(names, [root / file], namespace)
 
 
-def icfp_map():
-    source = ICFP.read_text(encoding="utf-8")
+def icfp_map(source):
     definition = r"\newcommand{\leandecl}[2]{\texttt{#2}}"
     _, body = source.split(definition)
     _, steps = body.split(r"\paragraph{Machine-checked steps}")
@@ -83,8 +82,7 @@ def icfp_map():
         yield f"InvarGenT.{name}", [module]
 
 
-def readme_map(path):
-    source = path.read_text(encoding="utf-8")
+def readme_map(source, path):
     sections = re.split(r"^## ", source, flags=re.M)
     maps = [section for section in sections[1:] if section.startswith("Declaration map\n")]
     if not maps and path != TILING_MAP:
@@ -142,18 +140,18 @@ run_cmd do
   for mod in (← getEnv).header.moduleNames do
     if let some path ← SearchPath.findModuleWithExt dirs "lean" mod then
       paths := paths.push path.toString
-  IO.println (toJson paths).compress
+  IO.println ("sources: " ++ (toJson paths).compress)
 """ % json.dumps(dirs)
 
 
-def check_paths(maps, sources):
-    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+def check_paths(workflow, maps, sources):
+    lines = workflow.splitlines()
     lines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
     start = lines.index("on:")
-    if lines[start+1:start+3] != ["  pull_request:", "    paths:"]:
+    if lines[start + 1:start + 3] != ["  pull_request:", "    paths:"]:
         raise ValueError("expected on / pull_request / paths in lean.yml")
     paths = set()
-    for line in lines[start+3:lines.index("  push:", start)]:
+    for line in lines[start + 3:lines.index("  push:", start)]:
         path, = require_match(r"      - '(lean/\*\*|[a-zA-Z0-9_./-]+)'", line)
         paths.add(path)
     expected = {"lean/**"}
@@ -165,7 +163,14 @@ def check_paths(maps, sources):
                          f"unexpected {sorted(paths - expected)}")
 
 
-def main():
+PAPERS = {
+    APPENDIX: partial(paper_map, label="tab:one-mech"),
+    DESIGNATED: partial(paper_map, label="tab:des-mech", base=Path("Designated")),
+    ICFP: icfp_map,
+}
+
+
+def check_declarations(maps):
     source = list(lake_imports())
     source.append("""
 open Lean Elab Command in
@@ -177,31 +182,31 @@ private def checkDeclaration (source : String) (name : Name) (modules : List Nam
   unless modules.contains actual do
     throwError "{source}: {name} is defined in {actual}, cited in {modules}"
 """)
-    readmes = sorted(set(LEAN.glob("JCA/*/README.md")) | {TILING_MAP})
-    maps = {
-        APPENDIX: paper_map(APPENDIX, "tab:one-mech"),
-        DESIGNATED: paper_map(DESIGNATED, "tab:des-mech", Path("Designated")),
-        ICFP: icfp_map(),
-        **{path: readme_map(path) for path in readmes},
-    }
     count = 0
-    for path, entries in maps.items():
+    for path, text in maps.items():
         location = path.relative_to(LEAN.parent).as_posix()
         try:
-            for name, modules in entries:
+            reader = PAPERS.get(path, partial(readme_map, path=path))
+            for name, modules in reader(text):
                 candidates = ", ".join(f"`{module}" for module in modules)
                 source.append(f"run_cmd checkDeclaration {json.dumps(location)} `{name} [{candidates}]")
                 count += 1
         except (OSError, ValueError) as exc:
-            print(f"{location}: {exc}", file=sys.stderr)
-            return 1
+            raise ValueError(f"{location}: {exc}") from exc
     result = subprocess.run(["lake", "env", "lean", "--stdin"], cwd=LEAN,
                             input="\n".join(source) + "\n", text=True, stdout=subprocess.PIPE)
+    lines = result.stdout.splitlines()
     if result.returncode:
-        print(result.stdout, file=sys.stderr)
-        return result.returncode
-    sources = [(LEAN / path).resolve() for path in json.loads(result.stdout)]
-    check_paths(maps, sources)
+        raise ValueError("\n".join(line for line in lines if not line.startswith("sources: ")))
+    paths, = [line.removeprefix("sources: ") for line in lines if line.startswith("sources: ")]
+    return count, [(LEAN / path).resolve() for path in json.loads(paths)]
+
+
+def main():
+    readmes = sorted(set(LEAN.glob("JCA/*/README.md")) | {TILING_MAP})
+    maps = {path: path.read_text(encoding="utf-8") for path in [*PAPERS, *readmes]}
+    count, sources = check_declarations(maps)
+    check_paths(WORKFLOW.read_text(encoding="utf-8"), maps, sources)
     print(f"Checked {count} Lean declaration citations and PR paths for the maps "
           f"and {len(sources)} Lean sources")
     return 0

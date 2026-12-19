@@ -1442,20 +1442,21 @@ the encoded instance terms.
 
 \section{Declaration map and provenance}\label{sec:des-mech}
 
-\Cref{tab:des-mech} maps the statements above to exact Lean~4 declarations in
-\code{lean/JCA/Designated/} (Lean~4.19.0 with \code{Std}, audited by
-\code{lean/Audit.lean} against only \code{propext}, \code{Classical.choice},
-and \code{Quot.sound}).
-Names and files are relative to \code{JCA.Designated} unless they start
-with \code{JCA}. The examples in \code{Controls.lean} test the carrier,
+\Cref{tab:des-mech} maps the statements above to Lean~4.19.0 declarations
+using \code{Std}. The audit in \code{lean/Audit.lean} permits only
+\code{propext}, \code{Classical.choice} and \code{Quot.sound}.
+Names are relative to \code{JCA.Designated} and files to
+\code{lean/JCA/Designated/}. Entries starting with \code{JCA} give the
+full name or the path from \code{lean/}.
+The examples in \code{Controls.lean} test the carrier,
 simultaneous substitution and the choice of order.
 
 \begin{table}[t]
 \centering
 \scriptsize
-\begin{tabular}{@{}p{0.27\textwidth}p{0.69\textwidth}@{}}
+\begin{tabular}{@{}p{0.26\textwidth}p{0.70\textwidth}@{}}
 \toprule
-Result & Exact Lean declarations (\code{lean/JCA/Designated/}) \\
+Result & Exact Lean declarations \\
 \midrule
 Games, validity, escape rules &
   \code{Games.lean}: \code{Trailing}, \code{leading\_iff}, \code{trailing\_iff}.

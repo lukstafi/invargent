@@ -58,3 +58,6 @@ jobs:
 
       - name: Check FSCD, JCA and ICFP declaration maps and PR paths
         run: python3 -B check_paper_declarations.py
+
+      - name: Exercise missing declarations and PR paths
+        run: python3 -B test_paper_declarations.py
