@@ -85,6 +85,13 @@ jobs:
           opam exec -- python3 -B bench/test_evaluate.py
           opam exec -- python3 -B tools/test_diff_check_logs.py
 
+      - name: Check math and local fragments in published JCA notes
+        if: matrix.slice == 1
+        working-directory: jca/scripts
+        run: |
+          npm ci --ignore-scripts
+          npm test
+
       - name: Run JCA replay self-tests
         if: matrix.slice == 1
         env:

@@ -1,0 +1,11 @@
+{
+  "name": "jca-html",
+  "private": true,
+  "scripts": {
+    "test": "node --test check_html.test.cjs && node check_html.cjs"
+  },
+  "dependencies": {
+    "mathjax": "3.2.2",
+    "parse5": "7.3.0"
+  }
+}
