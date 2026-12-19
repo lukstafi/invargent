@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Generate numbers.tex and tables.tex for the paper from the benchmark table.
 
-This script generates the tables and the evaluation macros. When refreshing
-the results, check the hand-written limits in sec-eval.tex and the solver
-key in appendix.tex. In sec-eval.tex, Toolchain gives the paired total and
-cross-machine timing statistics by hand. Q3 describes the individual
-inferred bounds and the export of liquid_fft_tests by hand.
+In sec-eval.tex, Toolchain gives the paired total and cross-machine timing
+statistics by hand. Q3 describes the individual inferred bounds and the
+export of liquid_fft_tests by hand.
+
+The limits header of results.csv supplies the compiler and CHC solver
+budgets. Each must appear once as a comma-space separated field of the
+form "InvarGenT N s per program" or "each CHC solver N s" with unsigned
+integer seconds. The Horn answer and model check budget is unused.
 
     python3 doc/icfp27/gen_numbers.py           # from the repository root
     dune build @paper                        # the same, then the PDF
@@ -28,8 +31,8 @@ variant. It does not read source text, signatures or diagnostics. The FFT
 export counts come from results.csv.
 
 The checker comparison reads program, invargent and checker_verdict, plus
-flags and fixture_sha256 for the formerly undecided programs. In the limits
-header it reads only "checker N ms" or "checker -check_timeout N" with
+flags and fixture_sha256 for the formerly undecided programs. For the checker limit
+it reads "checker N ms" or "checker -check_timeout N" with
 milliseconds as written by the archive and evaluator. A compiler
 failure has no checker verdict. Only the structured rejection_kind tells
 where it failed. The invariant count reads one nonnegative retry count per
@@ -167,7 +170,8 @@ ABLATION_ATOM_OUTCOMES = frozenset({
 })
 ABLATION_UNSTABLE_RE = re.compile(r"^unstable \(([^,]+), then ([^)]+)\)$")
 ABLATION_MODES = frozenset({"reached", "full"})
-ENTRY_CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?:, |$)")
+INFER_LIMIT_RE = re.compile(r"(?:^|, )InvarGenT ([0-9]+) s per program(?=, |$)")
+CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?=, |$)")
 ABLATION_LIMIT_RE = re.compile(r"^InvarGenT ([0-9]+) s per run(?:, |$)")
 ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
 PRESERVING_RECHECK = "recheck (`--recheck`): [preserves first_outcome] "
@@ -305,11 +309,8 @@ def load_entry_any(csv_path):
             "entry_any.csv: clause_comparison is %r (expected 'alpha-normalized'; "
             "rerun bench/evaluate.py --entry any)" % cmp_mode
         )
-    meta = parse_header_meta(header, frozenset({"limits"}), "entry_any.csv")
-    limits_val = meta.get("limits")
-    if not limits_val:
-        raise ValueError("entry_any.csv: missing '# limits:' provenance header")
-    limit_match = ENTRY_CHC_LIMIT_RE.search(limits_val)
+    limits_val = limits_header(header, "entry_any.csv")
+    limit_match = CHC_LIMIT_RE.search(limits_val)
     if not limit_match:
         raise ValueError(
             "entry_any.csv: '# limits:' header lacks 'each CHC solver <N> s': %r"
@@ -843,8 +844,21 @@ def invariant_programs(results_dir, accepted):
     return recorded(rows, "invariant_retries", programs_with)
 
 
-def checker_limit(header, label):
-    limits = parse_header_meta(header, {"limits"}, label).get("limits", "")
+def limits_header(header, label):
+    limits = parse_header_meta(header, {"limits"}, label).get("limits")
+    if not limits:
+        raise ValueError(f"{label}: missing '# limits:' provenance header")
+    return limits
+
+
+def seconds_limit(limits, pattern, name):
+    matches = pattern.findall(limits)
+    if len(matches) != 1:
+        raise ValueError(f"results.csv: expected one {name} time limit")
+    return r"%d\,s" % int(matches[0])
+
+
+def checker_limit(limits, label):
     matches = re.findall(r"(?:^|, )checker (?:([0-9]+) ms|-check_timeout ([0-9]+))(?= |,|$)",
                          limits)
     if len(matches) != 1:
@@ -875,7 +889,7 @@ def solver_agreement(csv_path):
     sat, unsat = recorded(rows, "sat"), recorded(rows, "unsat")
     return {
         "Revision": meta["invargent"][:8], "Zthree": z3[1], "Cvc": cvc5[1],
-        "Limit": checker_limit(header, label), "Programs": len(rows),
+        "Limit": checker_limit(limits_header(header, label), label), "Programs": len(rows),
         "Queried": sum(int(r["sat"]) + int(r["unsat"]) > 0 for r in rows),
         "Queries": sat + unsat, "Sat": sat, "Unsat": unsat,
     }
@@ -916,7 +930,7 @@ def pre_witness_comparison(csv_path, current):
         comparison.append((name, verdict, ", ".join(changes)))
     if not comparison:
         raise ValueError(f"{label}: no undecided programs")
-    return checker_limit(header, label), comparison
+    return checker_limit(limits_header(header, label), label), comparison
 
 
 def main():
@@ -1102,7 +1116,10 @@ def main():
             baseline = path("bench", "results", "pre_witness.csv")
         old_limit, comparison = pre_witness_comparison(baseline, by_name)
         define("PreWitnessLimit", old_limit)
-        define("CurrentCheckerLimit", checker_limit(results_header, "results.csv"))
+        limits = limits_header(results_header, "results.csv")
+        define("CurrentCheckerLimit", checker_limit(limits, "results.csv"))
+        define("InferLimit", seconds_limit(limits, INFER_LIMIT_RE, "inference"))
+        define("ChcLimit", seconds_limit(limits, CHC_LIMIT_RE, "CHC solver"))
     except (OSError, ValueError) as e:
         sys.exit("gen_numbers.py: %s" % e)
     define("PreWitnessUndecided", len(comparison))
@@ -1603,7 +1620,7 @@ def main():
 
         f.write("\\newcommand{\\ChcTable}{%\n")
         f.write("\\begin{tabular}{l%s}\n\\toprule\n" % ("r" * (5 + n_solvers)))
-        f.write(table_row(["", "", "", "", "\\multicolumn{%d}{c}{Solved (60\\,s)}"
+        f.write(table_row(["", "", "", "", "\\multicolumn{%d}{c}{Solved (\\NChcLimit{})}"
                            % n_solvers, "", ""]))
         f.write("\\cmidrule(lr){5-%d}\n" % (4 + n_solvers))
         f.write(table_row(["Tier", "Numeric", "Not CHC", "CHC", *solver_names, "Any", "None"]))

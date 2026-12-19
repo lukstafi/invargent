@@ -42,7 +42,7 @@ Primitives are declared with their types in every tool we compare, and those dec
 \paragraph{Outcomes}
 A program is \emph{accepted} when the search returns an answer and the checker proves every obligation.
 It has the \emph{expected type} when the printed signature equals the expected one up to layout.
-The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a parse error, a failure of the search, a timeout at 180\,s, and a rejection by the checker.
+The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a parse error, a failure of the search, a timeout at \NInferLimit{}, and a rejection by the checker.
 
 \paragraph{Toolchain}
 The benchmark driver builds the tool, runs the programs and solvers, and writes the data for the tables.
@@ -87,7 +87,7 @@ The references come from the corresponding \texttt{\_annotated} rows in the Spri
 \subsection{Q2: The checker}
 
 The checker certifies \NAllAccepted{} answers on the \NAllPrograms{} manifest programs.
-At the 60\,s solver time limit, it withholds certification on \NAllChecker{} programs (\NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks).
+With \NCurrentCheckerLimit{} per solver query, it withholds certification on \NAllChecker{} programs (\NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks).
 
 The search returns a type for each of the \NFloorCallers{} exact-division controls that call a division primitive~(\S\ref{sec:eval-liquid}).
 The checker refutes them all.
@@ -97,7 +97,7 @@ An unchecked tool would have printed those types without being able to justify t
 \label{sec:eval-liquid}
 
 \begin{table}
-\caption{The eleven whole DSolve benchmarks. Program size and the DML and DSolve annotation counts in lines come from Table~1 of Rondon et al.~\cite{rondon2008liquid}. LH and Ref. count refinement signatures. LH gives the smaller count from our two ports. Ref. gives the upstream count, with a dash where we found no annotated counterpart. The solver columns use the exported clauses and a 60\,s limit.}
+\caption{The eleven whole DSolve benchmarks. Program size and the DML and DSolve annotation counts in lines come from Table~1 of Rondon et al.~\cite{rondon2008liquid}. LH and Ref. count refinement signatures. LH gives the smaller count from our two ports. Ref. gives the upstream count, with a dash where we found no annotated counterpart. We give each solver \NChcLimit{} on the exported clauses.}
 \label{tab:dsolve}
 \small
 \resizebox{\linewidth}{!}{\DsolveTable}
@@ -171,7 +171,7 @@ Of the \NAllAccepted{} accepted programs, \NAllNonumeric{} have no numeric const
 The remaining \NAllWithPredicates{} have something for a solver to find.
 We run Spacer~\cite{komuravelli2014smt}, as shipped in Z3, on the default export with declared index sorts and on the integer reading.
 Eldarica~\cite{hojjat2018eldarica} and Golem~\cite{blicha2023golem} use the integer reading.
-Each run has a limit of 60\,s.
+Each run has a limit of \NChcLimit{}.
 Table~\ref{tab:chc} gives the results.
 
 \paragraph{The solvers do well on the problem they are given}
@@ -268,8 +268,8 @@ Exact halving has the type $\forall n.\,\Integer(2n)\to\Integer(n)$ and is defin
 
 \paragraph{Limits and machines}
 The checker's verdict can depend on the solver's limits.
-At the 60\,s evaluation limit, \NCheckerUndecided{} of \NAllPrograms{} manifest programs have an undecided check.
-The solvers' limit of 60\,s is shorter than the 180\,s we give our own search.
+With \NCurrentCheckerLimit{} per query, \NCheckerUndecided{} of \NAllPrograms{} manifest programs have an undecided check.
+We allow \NChcLimit{} per CHC solver run and \NInferLimit{} per compiler run.
 The longest accepted compiler run takes \NAllMaxTime\,s, including the checker.
 The solvers run in their default configurations, and a tuned configuration could solve more.
 

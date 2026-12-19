@@ -85,6 +85,7 @@
   numbers.tex
   tables.tex
   sec-eval.tex
+  appendix.tex
   %{project_root}/README.md
   %{project_root}/.github/workflows/paper.yml
   %{project_root}/bench/results/results.csv

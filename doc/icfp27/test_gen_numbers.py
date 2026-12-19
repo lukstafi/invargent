@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 r"""Regression tests for the paper's numbers and Ubuntu TeX package list sync.
 
+The limit checks pin literal TeX fragments in the evaluation, appendix and
+generated table. They do not parse TeX or look for limits in other prose.
+
 Boundary for the Ubuntu TeX package list parsers (`_parse_readme_apt_tex_packages`
 and `_parse_workflow_apt_tex_packages`):
 - Recognized forms (closed allowlist):
@@ -728,6 +731,39 @@ class GenNumbersCliTest(unittest.TestCase):
                 proc, _ = _run_gen_numbers_on_rows(tmp, header, fields, rows)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("checker_time", proc.stderr)
+
+    def test_results_limits(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        infer = "InvarGenT 37 s per program"
+        chc = "each CHC solver 53 s"
+        limits = (f"limits: {infer}, checker -check_timeout 1250 ms, "
+                  f"Horn answer and model checks 91 s per run, {chc}")
+        header = [h for h in header if not h.startswith("limits:")]
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = _run_gen_numbers_on_rows(tmp, header + [limits], cols, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text())
+            self.assertEqual(macros["InferLimit"], r"37\,s")
+            self.assertEqual(macros["CurrentCheckerLimit"], r"1250\,ms")
+            self.assertEqual(macros["ChcLimit"], r"53\,s")
+            self.assertIn(r"Solved (\NChcLimit{})", (out / "tables.tex").read_text())
+
+            for field, name in ((infer, "inference"), (chc, "CHC solver")):
+                for replacement in ("", field + ", " + field):
+                    with self.subTest(field=field, replacement=replacement):
+                        bad = limits.replace(field, replacement)
+                        proc, _ = _run_gen_numbers_on_rows(tmp, header + [bad], cols, rows)
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn(f"results.csv: expected one {name} time limit", proc.stderr)
+
+        prose = (DOC_DIR / "sec-eval.tex").read_text()
+        self.assertIn(r"a timeout at \NInferLimit{}", prose)
+        self.assertIn(r"\NCurrentCheckerLimit{} per solver query", prose)
+        self.assertIn(r"each solver \NChcLimit{} on the exported clauses", prose)
+        self.assertIn(r"Each run has a limit of \NChcLimit{}", prose)
+        self.assertIn(r"\NCurrentCheckerLimit{} per query", prose)
+        self.assertIn(r"\NChcLimit{} per CHC solver run and \NInferLimit{} per compiler run", prose)
+        self.assertIn(r"timeout at \NChcLimit{}", (DOC_DIR / "appendix.tex").read_text())
 
     def test_pre_witness_verdicts(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
