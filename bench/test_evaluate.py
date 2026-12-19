@@ -6980,6 +6980,8 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn(b"Main.exe differs from the suite build", proc.stderr)
             self.assertFalse(Path(env["INVARGENT_PASS_COUNTS"]).exists())
 
+            subprocess.run(["git", "config", "--local", "status.showUntrackedFiles", "no"],
+                           check=True, cwd=evaluate.ROOT)
             write("examples/changed.gadt", "let changed = 1")
             with self.assertRaisesRegex(ValueError, "require clean"):
                 parity_tally.load_suite_pass_counts([counts], evaluate.EXE, 60000)
@@ -8061,6 +8063,12 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(rc, 1, out + err)
             self.assertIn("field changed: new_exact_signature_sha256", out)
             self.assertEqual(read_csv_rows(Path(cmp_out, "base.csv"))[0]["new_max_pass_count"], "3")
+            # Even a matching revision cannot authorize a different build.
+            other_build = self.suite_header(Path(repo, "_build/default/src/Main.exe"), revision=base_rev)
+            base_counts.write_text(other_build + "new\talpha\tbaseline\t11\t3\n", encoding="utf-8")
+            rc, out, err = run_in_repo(args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("suite compiler_sha256 mismatch", err)
             base_counts.write_text(header.replace(base_rev, _git("rev-parse", "HEAD"))
                                    + "new\talpha\tbaseline\t11\t3\n", encoding="utf-8")
             rc, out, err = run_in_repo(args)

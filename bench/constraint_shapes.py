@@ -2441,7 +2441,8 @@ def regeneration_command(args: argparse.Namespace) -> str:
         if args.main_bin is None:
             build.append("src/Main.exe")
     for flag, value in (
-        ("--probe-bin", args.probe_bin), ("--main-bin", args.main_bin),
+        ("--probe-bin", args.probe_bin),
+        ("--main-bin", args.main_bin if args.parity else None),
         ("--examples-dir", args.examples_dir),
         ("--manifest", args.manifest if args.manifest != str(PINNED_MANIFEST) else None),
         ("--out-dir", args.out_dir if args.out_dir != str(DEFAULT_OUT_DIR) else None),

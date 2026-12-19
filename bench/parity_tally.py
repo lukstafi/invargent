@@ -244,7 +244,8 @@ def suite_revision():
     ).removesuffix(b"\n"))
     revision = resolve_git_commit("HEAD", repo_root=root)
     if subprocess.check_output([
-        "git", "status", "--porcelain", "--", "src", "examples", "bench/floor",
+        "git", "status", "--porcelain", "--untracked-files=normal", "--",
+        "src", "examples", "bench/floor",
         "bench/programs.tsv", "dune", "dune-project",
     ], cwd=root):
         raise ValueError("suite pass counts require clean compiler, test and fixture inputs")

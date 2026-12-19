@@ -725,7 +725,8 @@ class CompilerParitySpotTests(unittest.TestCase):
 
     def test_regeneration_builds_only_default_inputs(self) -> None:
         parser = cs.build_parser()
-        cmd = cs.regeneration_command(parser.parse_args([]))
+        cmd = cs.regeneration_command(parser.parse_args(["--main-bin", "unused"]))
+        self.assertNotIn("--main-bin", shlex.split(cmd))
         self.assertTrue(cmd.startswith("dune build src/ShapeProbe.exe && "))
         self.assertNotIn("--parity", shlex.split(cmd))
         cmd = cs.regeneration_command(parser.parse_args(["--parity", "--probe-bin", str(PROBE_BIN)]))
