@@ -94,6 +94,17 @@ The source table also gives the physical line counts, excluding blank
 lines, delimiter-only lines and termination metrics. The unannotated
 queens and FFT programs fall outside the comparison.
 
+To check the five annotated examples, run the following command here
+with local Git repositories for LiquidHaskell and its tutorial.
+The script reads the commits linked below directly from Git. It locates
+each named refinement, checks its line range and adds up the physical
+lines for each example. It compares the number of signatures with the
+last columns of the ports table and `../dsolve.tsv`.
+
+```bash
+python3 check_upstream.py /path/to/liquidhaskell /path/to/liquidhaskell-tutorial
+```
+
 | Example | Lines | Source ranges | Scope |
 |---|---:|---|---|
 | dotprod | 3 | [Vector2.hs](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/tests/pos/Vector2.hs#L48-L57) 48–50 | Exported dense product. The module also declares an invariant on `Int` at line 13. |
