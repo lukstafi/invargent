@@ -17,14 +17,6 @@ without pre_witness.csv, checker_solvers.csv or the mutation directory, the corr
 historical data still come from <root>/bench/results. The manifests stay
 in bench/{dsolve,liquidhaskell}.tsv.
 
-The mutation study uses the annotated retry wherever compilation failed.
-For the original only_guarded_arm and each mutant with runtime "other",
-the entire detail cell must read 'Fatal error: exception Match_failure("case.ml", L, C)'
-with decimal coordinates. The coordinates locate the match in each export.
-The argument at the call site still needs a source check. Other runtime
-labels come from the driver. A signal or runtime timeout on a mutant
-leaves the paper's account of executions incomplete.
-
 The floor-division rerun reads the invargent revision, program, variant and
 outcome from floor_division.csv. For this corpus, examples/*_exact.gadt names
 the division callers. Each has an original and two generated variants.
@@ -55,9 +47,15 @@ leaves FIFOs, devices, descriptor paths and other special files to the OS,
 where opening them can block or fail.
 
 Mutation counts use the plan digest, compiler hash and revision, plan keys
-and explicit test counts, and the verdict and three stage columns. The
-diagnostic detail is opaque. Only failed compilations enter the separate
-annotation replay. Each sampled mutant contributes at most one execution.
+and explicit test counts, and the verdict and three stage columns. Only
+failed compilations enter the annotation replay. Each sampled mutant
+contributes at most one execution. The original only_guarded_arm and at
+least one of its mutants must have runtime "other". Every mutant with
+that outcome must belong to the same program. For these rows the entire
+detail cell must read 'Fatal error: exception Match_failure("case.ml", L, C)'
+with decimal coordinates. The generator ignores detail elsewhere and
+rejects mutant signals and runtime timeouts. The coordinates locate the
+match in each export. The call argument still needs a source check.
 
 Rejection classification boundary: only rows with ``invargent`` in
 ``TABLE_VERDICTS`` (``accepts``, ``checker rejects``, ``rejects``, ``timeout``)
