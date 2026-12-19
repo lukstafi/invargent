@@ -365,39 +365,32 @@ let rec check_pat ?(strict_prim = false) ~anchored ctx eqs pat scrut_ty =
              eqs, b @ acc)
            (eqs, []) pats arg_tys)
 
-let rec is_uninhabited ctx ~depth ~visited eqs ty =
+(* OCaml can refute [_ -> .] only through head clashes, tuples and
+   single-constructor payloads. An occurs check or an empty payload in
+   every alternative can still rule out all inputs. *)
+let rec is_uninhabited ctx ~for_refutation ~depth ~visited eqs ty =
   if depth <= 0 then false
   else
     match deref eqs ty with
     | OCons (CNam "Tuple", (_ :: _ as args)) ->
-      List.exists (is_uninhabited ctx ~depth:(depth - 1) ~visited eqs) args
+      List.exists (is_uninhabited ctx ~for_refutation ~depth:(depth - 1) ~visited eqs) args
     | OCons (c_n, _) as t
       when not (CNames.mem c_n ctx.prim_typs)
            && not (CNames.mem c_n visited) ->
       (match Hashtbl.find_opt ctx.datatype_constrs c_n with
        (* Empty datatypes export as [<Name>_phantom], which is inhabited. *)
        | None | Some [] -> false
-       | Some [ci] ->
-         let visited = CNames.add c_n visited in
-         let c_args, c_res = instantiate_constr ctx ci in
-         (* OCaml does not refute occurs-check cycles, so only a head clash
-            proves a constructor impossible for [_ -> .]. *)
-         (match unify_oty ~prim_typs:ctx.prim_typs eqs t c_res with
-          | exception Ocaml_type_clash Head_clash -> true
-          | exception Ocaml_type_clash Occurs_clash -> false
-          | eqs' ->
-            List.exists
-              (is_uninhabited ctx ~depth:(depth - 1) ~visited eqs') c_args)
        | Some cns ->
-         (* OCaml only expands a bare wildcard refutation through tuples and
-            single-constructor datatypes; multi-constructor datatypes require
-            zero unifying constructors for [_ -> .] to succeed. *)
+         let visited = CNames.add c_n visited in
+         let expand = not for_refutation || List.compare_length_with cns 1 = 0 in
          List.for_all (fun ci ->
-             let _, c_res = instantiate_constr ctx ci in
+             let c_args, c_res = instantiate_constr ctx ci in
              match unify_oty ~prim_typs:ctx.prim_typs eqs t c_res with
              | exception Ocaml_type_clash Head_clash -> true
-             | exception Ocaml_type_clash Occurs_clash -> false
-             | _ -> false)
+             | exception Ocaml_type_clash Occurs_clash -> not for_refutation
+             | eqs' ->
+               expand && List.exists
+                 (is_uninhabited ctx ~for_refutation ~depth:(depth - 1) ~visited eqs') c_args)
            cns)
     | _ -> false
 
@@ -818,15 +811,24 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
           | eqs', bindings -> Some (cl, eqs', bindings))
         cls in
     if live_with_env = [] then
-      if is_uninhabited ctx ~depth:3 ~visited:CNames.empty eqs scrut_oty then
+      let empty ~for_refutation =
+        is_uninhabited ctx ~for_refutation ~depth:3 ~visited:CNames.empty eqs scrut_oty in
+      let fallback body = Lam ((ann, None), [One lam_loc, [], body], lam_loc) in
+      if empty ~for_refutation:true then
         if scrut_anchored then
           Lam ((ann, Some None), [], lam_loc)
         else
           match oty_to_printable_typ id_names eqs scrut_oty with
           | Some ty -> Lam ((ann, Some (Some ty)), [], lam_loc)
-          | None -> Lam ((ann, None), [One lam_loc, [], AssertFalse lam_loc], lam_loc)
+          | None -> fallback (AssertFalse lam_loc)
+      else if empty ~for_refutation:false then fallback (AssertFalse lam_loc)
       else
-        Lam ((ann, None), [One lam_loc, [], AssertFalse lam_loc], lam_loc)
+        (* The patterns clash, but a value can still reach the end of
+           the match. Qualify the names against source bindings. *)
+        let var name = Var ("Stdlib." ^ name, lam_loc) in
+        let exn = Cons (CNam "Stdlib.Match_failure",
+                        [var "__FILE__"; var "__LINE__"; Num (0, lam_loc)], lam_loc) in
+        fallback (App (var "raise", exn, lam_loc))
     else
       let processed =
         List.map (fun ((p, guards, body), eqs', bindings) ->
