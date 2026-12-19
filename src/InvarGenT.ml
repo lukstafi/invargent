@@ -116,12 +116,15 @@ let parse_signature lexbuf =
               Some (make_loc (Lexing.lexeme_start_p lexbuf)
                       (Lexing.lexeme_end_p lexbuf))))
 
+let print_checker_time () =
+  if !Infer.time_toplevel then
+    Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
+      Checker.stats.obligations Checker.stats.queries Checker.stats.time
+
 let check_annotated annot =
   if !Checker.enabled then (
     Checker.check_program annot;
-    if !Infer.time_toplevel then
-      Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
-        Checker.stats.obligations Checker.stats.queries Checker.stats.time)
+    print_checker_time ())
 
 exception Incomplete_program of int
 
@@ -231,10 +234,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   restore_annotations ();
   (match check with
    | Some check_fn -> check_fn annot
-   | None ->
-     if !Checker.enabled && !Infer.time_toplevel then
-       Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
-         Checker.stats.obligations Checker.stats.queries Checker.stats.time);
+   | None -> if !Checker.enabled then print_checker_time ());
   if !Horn.output_file <> "" then Horn.export ~source:fname annot;
   if !Horn.model_file <> "" then Horn.check_model annot;
   if !Horn.answer_check then Horn.check_answer annot;

@@ -634,7 +634,16 @@ def verdict(out, status):
 CHECKER_REJECTION = re.compile(r"^Checker: \[(refuted|undecided)\] [^\n]+$", re.M)
 LEGACY_GROUPED_CHECKER = re.compile(r"^Checker: \d+ obligations? fails?:$")
 CHECKER_TIMING = re.compile(
-    r"^Checker: ([0-9]+) obligations, [0-9]+ solver queries, ([0-9]+\.[0-9]{3})s$", re.M)
+    r"^Checker: (?P<obligations>[0-9]+) obligations, (?P<queries>[0-9]+) solver queries, "
+    r"(?P<seconds>[0-9]+\.[0-9]{3})s$", re.M)
+
+
+def checker_timing(out):
+    summaries = list(CHECKER_TIMING.finditer(out))
+    if len(summaries) != 1:
+        raise ToolError(f"expected one checker timing summary, found {len(summaries)}")
+    return summaries[0]
+
 
 UNKNOWN_HEADLINES = (
     "Checker: the solver could not decide whether these conclusions hold "
@@ -1535,10 +1544,8 @@ def evaluate(row, args, solvers):
             if "-no_check" not in flags:
                 res["checker_verdict"] = "accepted"
             if measure_checker:
-                summaries = CHECKER_TIMING.findall(out)
-                if len(summaries) != 1:
-                    raise ToolError(f"expected one checker timing summary, found {len(summaries)}")
-                res["obligations"], res["checker_time"] = summaries[0]
+                summary = checker_timing(out)
+                res["obligations"], res["checker_time"] = summary.group("obligations", "seconds")
         horn = os.path.join(work, name + ".smt2")
         st = horn_stats(horn) if os.path.exists(horn) else None
         if args.export_only:
