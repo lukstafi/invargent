@@ -56,8 +56,8 @@ class Artifact(unittest.TestCase):
         self.files["bench/results/toolchain.txt"] = f"invargent: {revision}\n".encode()
         self.files[package.RESULTS] = (
             f"# invargent: {revision}\n"
-            "program,fixture_sha256,reference_target,reference_sha256\n"
-            f"p,{digest(b'input')},q.gadti.target,{digest(b'signature')}\n"
+            "program,fixture_sha256,expected_type,reference_target,reference_sha256\n"
+            f"p,{digest(b'input')},no,q.gadti.target,{digest(b'signature')}\n"
         ).encode()
         measured = {"examples/p.gadt": b"input", "examples/q.gadti.target": b"signature"}
         with patch.object(package, "snapshot", return_value=measured) as read:
@@ -68,6 +68,20 @@ class Artifact(unittest.TestCase):
                 with patch.dict(measured, {"examples/" + name: b"changed"}), \
                         tempfile.TemporaryDirectory() as root, self.assertRaisesRegex(ValueError, why):
                     package.add_compiler(Path(root), self.files)
+
+    def test_missing_reference(self):
+        revision = "b" * 40
+        self.files["bench/results/toolchain.txt"] = f"invargent: {revision}\n".encode()
+        for verdict in ("yes", "no"):
+            self.files[package.RESULTS] = (
+                f"# invargent: {revision}\n"
+                "program,fixture_sha256,expected_type,reference_target,reference_sha256\n"
+                f"p,{digest(b'input')},{verdict},,\n"
+            ).encode()
+            with self.subTest(verdict=verdict), tempfile.TemporaryDirectory() as root, \
+                    patch.object(package, "snapshot", return_value={"examples/p.gadt": b"input"}), \
+                    self.assertRaisesRegex(ValueError, "missing reference target"):
+                package.add_compiler(Path(root), self.files)
 
     def test_checker_drift(self):
         with tempfile.TemporaryDirectory() as root, \

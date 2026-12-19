@@ -155,7 +155,10 @@ def add_compiler(root, files):
             raise ValueError(f"measured fixture mismatch: {name}")
         # Some rejections have no target. Two programs use an annotated
         # neighbour's signature, as recorded by evaluate.py.
-        if target := row["reference_target"]:
+        target = row["reference_target"]
+        if row["expected_type"] in ("yes", "no") and not target:
+            raise ValueError(f"missing reference target: {name}")
+        if target:
             signature = files[f"examples/{target}"]
             if hashlib.sha256(signature).hexdigest() != row["reference_sha256"]:
                 raise ValueError(f"reference signature mismatch: {name}")
