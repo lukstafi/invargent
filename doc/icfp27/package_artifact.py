@@ -19,6 +19,7 @@ exit certifies the zip. After an interrupted write, rerun in a fresh directory.
 import argparse
 import hashlib
 import io
+from itertools import takewhile
 from pathlib import Path
 import re
 import subprocess
@@ -27,7 +28,10 @@ import tarfile
 import tempfile
 import zipfile
 
-import gen_numbers
+if __package__:
+    from . import gen_numbers
+else:
+    import gen_numbers
 
 ROOT = Path(__file__).resolve().parents[2]
 PAPER = "doc/icfp27"
@@ -62,8 +66,8 @@ Invariants.Nested Invariants.Block Progress.Alias Loading
 
 
 def snapshot(commit, paths):
-    raw = subprocess.check_output(["git", "archive", "--format=tar", commit, *paths],
-                                  cwd=ROOT)
+    raw = subprocess.check_output(
+        ["git", "archive", "--format=tar", commit + "^{commit}", *paths], cwd=ROOT)
     files = {}
     with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
         for member in archive:
@@ -130,11 +134,7 @@ def check_text(path, data):
             raise ValueError(f"anonymity check failed: {path}")
 
 
-def assemble(root):
-    publication = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).strip().decode()
-    files = snapshot(publication, PUBLISHED)
-    files["README.md"] = files.pop(f"{PAPER}/artifact.md")
-    select_proofs(files)
+def add_compiler(root, files):
     results = root / RESULTS
     results.parent.mkdir(parents=True)
     results.write_bytes(files[RESULTS])
@@ -142,7 +142,10 @@ def assemble(root):
     revision = gen_numbers.parse_header_meta(header, {"invargent"}, RESULTS).get("invargent", "")
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("results.csv must name a full, clean compiler commit")
-    if f"invargent: {revision}" not in files["bench/results/toolchain.txt"].decode().splitlines():
+    toolchain = "bench/results/toolchain.txt"
+    metadata = gen_numbers.parse_header_meta(files[toolchain].decode().splitlines(),
+                                             {"invargent"}, toolchain)
+    if metadata.get("invargent") != revision:
         raise ValueError("toolchain.txt disagrees with results.csv")
     files.update(snapshot(revision, MEASURED))
     for row in rows:
@@ -150,40 +153,60 @@ def assemble(root):
         fixture = files[f"examples/{name}.gadt"]
         if hashlib.sha256(fixture).hexdigest() != row["fixture_sha256"]:
             raise ValueError(f"measured fixture mismatch: {name}")
-        if f"examples/{name}.gadti.target" not in files:
-            raise ValueError(f"missing expected signature: {name}")
+        # Some rejections have no target. Two programs use an annotated
+        # neighbour's signature, as recorded by evaluate.py.
+        if target := row["reference_target"]:
+            signature = files[f"examples/{target}"]
+            if hashlib.sha256(signature).hexdigest() != row["reference_sha256"]:
+                raise ValueError(f"reference signature mismatch: {name}")
+    print(f"compiler {revision}, {len(rows)} programs")
 
+
+def anonymize(files):
     # gen_numbers omits retry counts on a stale digest. Preserve the link
     # only when the published replay already identified these exact results.
     original = hashlib.sha256(files[RESULTS]).hexdigest()
     files = {p: redact(p, data) for p, data in files.items()}
     updated = hashlib.sha256(files[RESULTS]).hexdigest()
-    files[RETRIES] = files[RETRIES].replace(f"# results_sha256: {original}".encode(),
-                                            f"# results_sha256: {updated}".encode())
+    link = f"# results_sha256: {original}".encode()
+    header = takewhile(lambda line: line.startswith(b"#"), files[RETRIES].splitlines())
+    if [line for line in header if line.startswith(b"# results_sha256:")] != [link]:
+        raise ValueError("invariant_retries.csv does not identify the published results")
+    files[RETRIES] = files[RETRIES].replace(link, f"# results_sha256: {updated}".encode(), 1)
     for path, data in files.items():
         check_text(path, data)
+    return files
+
+
+def verify(root, files):
+    for path, data in files.items():
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
     count = subprocess.check_output(["ocaml", f"{PAPER}/count_checker.ml", "."], cwd=root)
     if count != files[f"{PAPER}/checker-lines.tex"]:
-        raise ValueError(f"checker-lines.tex differs at compiler {revision}")
+        raise ValueError("checker-lines.tex differs from the packaged checker size")
     subprocess.run([sys.executable, "-B", f"{PAPER}/gen_numbers.py", "--out", "."],
                    cwd=root, check=True)
     for name in ("numbers.tex", "tables.tex"):
         if (root / name).read_bytes() != files[f"{PAPER}/{name}"]:
             raise ValueError(f"{name} differs on replay of anonymized tables")
-    print(f"compiler {revision}, publication {publication}, {len(rows)} programs")
-    return files
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
+    publication = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).strip().decode()
+    print(f"publication {publication}")
+    files = snapshot(publication, PUBLISHED)
+    files["README.md"] = files.pop(f"{PAPER}/artifact.md")
+    select_proofs(files)
     with tempfile.TemporaryDirectory() as tmp:
-        files = assemble(Path(tmp))
+        add_compiler(Path(tmp), files)
+        files = anonymize(files)
+        verify(Path(tmp), files)
     output = args.directory / "artifact.zip"
     with output.open("xb") as stream, zipfile.ZipFile(stream, "w") as archive:
         for path, data in sorted(files.items()):

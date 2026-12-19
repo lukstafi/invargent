@@ -1,0 +1,80 @@
+"""Exercise the publication boundary without needing a Git checkout in Dune."""
+
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+if __package__:
+    from . import package_artifact as package
+else:
+    import package_artifact as package
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class Artifact(unittest.TestCase):
+    def setUp(self):
+        results = b"# box: Lukaszs-MacBook-Pro\nprogram\np\n"
+        self.files = {
+            package.RESULTS: results,
+            package.RETRIES: f"# results_sha256: {digest(results)}\n".encode(),
+        }
+
+    def test_planted_name(self):
+        self.files["examples/p.gadt"] = b"(* reviewed by Lukasz Stafiniak *)"
+        with self.assertRaisesRegex(ValueError, "anonymity check failed: examples/p.gadt"):
+            package.anonymize(self.files)
+
+    def test_member_name(self):
+        self.files["src/LukStafi.ml"] = b""
+        with self.assertRaisesRegex(ValueError, "anonymity check failed"):
+            package.anonymize(self.files)
+
+    def test_body(self):
+        for text in ("Łukasz", "/Users/reviewer/project", "/home/me/",
+                     "https://github.com/personal/repo", "foo\0bar"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "anonymity"):
+                package.check_text("README.md", text.encode())
+        package.check_text("README.md", b"https://github.com/Z3Prover/z3")
+
+    def test_retry_link(self):
+        files = package.anonymize(self.files)
+        self.assertNotIn(b"Lukasz", files[package.RESULTS])
+        self.assertIn(digest(files[package.RESULTS]).encode(), files[package.RETRIES])
+
+    def test_stale_retry_link(self):
+        self.files[package.RESULTS] += b"q\n"
+        with self.assertRaisesRegex(ValueError, "does not identify"):
+            package.anonymize(self.files)
+
+    def test_measured_sources(self):
+        revision = "a" * 40
+        self.files["bench/results/toolchain.txt"] = f"invargent: {revision}\n".encode()
+        self.files[package.RESULTS] = (
+            f"# invargent: {revision}\n"
+            "program,fixture_sha256,reference_target,reference_sha256\n"
+            f"p,{digest(b'input')},q.gadti.target,{digest(b'signature')}\n"
+        ).encode()
+        measured = {"examples/p.gadt": b"input", "examples/q.gadti.target": b"signature"}
+        with patch.object(package, "snapshot", return_value=measured) as read:
+            with tempfile.TemporaryDirectory() as root:
+                package.add_compiler(Path(root), self.files)
+            read.assert_called_once_with(revision, package.MEASURED)
+            for name, why in (("p.gadt", "fixture"), ("q.gadti.target", "signature")):
+                with patch.dict(measured, {"examples/" + name: b"changed"}), \
+                        tempfile.TemporaryDirectory() as root, self.assertRaisesRegex(ValueError, why):
+                    package.add_compiler(Path(root), self.files)
+
+    def test_checker_drift(self):
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(package.subprocess, "check_output", return_value=b"new"), \
+                self.assertRaisesRegex(ValueError, "checker-lines.tex differs"):
+            package.verify(Path(root), {"doc/icfp27/checker-lines.tex": b"old"})
+
+
+if __name__ == "__main__":
+    unittest.main()

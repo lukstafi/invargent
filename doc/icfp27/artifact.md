@@ -41,7 +41,9 @@ The result headers retain the measured revisions. Compiler and fixture hashes
 describe the original runs, before redaction of author credits in comments.
 The retry table identifies the copy of the results with the host name removed.
 The historical drivers `pre_witness.py` and `invariant_replay.py` require Git
-history, which this archive omits. Use the recorded CSVs for those stages.
+history, which this archive omits. The mutation study checks its original
+input hashes, so it also needs the unredacted fixtures. Use the recorded CSVs
+for those stages.
 The repository test suite also uses material outside the archive.
 
 ## Proofs
