@@ -19,6 +19,13 @@ Checked input boundary (closed allowlist, fail closed):
   existential-floor controls); they appear only in the historical population
   reconciliation.
 
+Output boundary: use a trusted output directory and stable inputs. The five
+fixed output names below use ordinary file opens. They create absent files,
+truncate regular files and follow symlinks. FIFOs, devices, descriptor
+paths and other special files get OS semantics and may block or fail.
+Executable digests identify the files run. An enclosing checkout's HEAD
+describes its location and cannot establish a binary's build revision.
+
 E1 -> E2 one-implication eligibility boundary (`def:jcaqp`, `prop:certificate`,
 `lean/JCA/Decision/Interface.lean`):
 - `eligible_direct_strict`: whole normalized definition with exactly one
@@ -2411,11 +2418,54 @@ def verify_corpus_pin(
     return blob
 
 
+def binary_input(path: Path) -> dict:
+    checkout = git_repo_root(path.parent)
+    return {
+        "path": str(path),
+        "sha256": evaluate.file_sha256(str(path)),
+        "checkout_rev": (
+            git_output(["rev-parse", "HEAD"], cwd=checkout).strip()
+            if (checkout / ".git").exists() else None
+        ),
+    }
+
+
+def regeneration_command(args: argparse.Namespace) -> str:
+    """Replay from the extractor root. Never rebuild a supplied executable."""
+    cmd = ["python3", "bench/constraint_shapes.py"]
+    build = []
+    if args.probe_bin is None:
+        build.append("src/ShapeProbe.exe")
+    if args.parity:
+        cmd.append("--parity")
+        if args.main_bin is None:
+            build.append("src/Main.exe")
+    for flag, value in (
+        ("--probe-bin", args.probe_bin), ("--main-bin", args.main_bin),
+        ("--examples-dir", args.examples_dir),
+        ("--manifest", args.manifest if args.manifest != str(PINNED_MANIFEST) else None),
+        ("--out-dir", args.out_dir if args.out_dir != str(DEFAULT_OUT_DIR) else None),
+    ):
+        if value is not None:
+            cmd.extend([flag, str(Path(value).resolve())])
+    cmd.extend(["--corpus-rev", args.corpus_rev, "--historical-rev", args.historical_rev,
+                "--timeout", str(args.timeout), "--check-timeout", str(args.check_timeout),
+                "--jobs", str(args.jobs)])
+    if not args.verify_pin:
+        cmd.append("--no-verify-pin")
+    if args.only:
+        cmd.extend(["--only", *args.only])
+    prefix = shlex.join(["dune", "build", *build]) + " && " if build else ""
+    return prefix + shlex.join(cmd)
+
+
 def run_corpus(args: argparse.Namespace) -> dict:
     manifest_path = Path(args.manifest).resolve()
     examples_dir = Path(args.examples_dir).resolve() if args.examples_dir is not None else None
-    probe_bin = Path(args.probe_bin).resolve()
-    main_bin = Path(args.main_bin).resolve() if args.main_bin else None
+    probe_bin = Path(args.probe_bin).resolve() if args.probe_bin is not None else DEFAULT_PROBE_BIN.resolve()
+    main_bin = None
+    if args.parity:
+        main_bin = Path(args.main_bin).resolve() if args.main_bin is not None else DEFAULT_MAIN_BIN.resolve()
     out_dir = Path(args.out_dir).resolve()
 
     if not probe_bin.is_file():
@@ -2423,6 +2473,9 @@ def run_corpus(args: argparse.Namespace) -> dict:
     if args.parity and (main_bin is None or not main_bin.is_file()):
         raise FileNotFoundError(f"Main binary not found for parity: {main_bin}")
 
+    extractor_rev = git_output(["rev-parse", "HEAD"]).strip()
+    probe_input = binary_input(probe_bin)
+    main_input = binary_input(main_bin) if main_bin is not None else None
     rows = load_validated_manifest(manifest_path, examples_dir)
     if args.only:
         wanted = set(args.only)
@@ -2481,7 +2534,16 @@ def run_corpus(args: argparse.Namespace) -> dict:
 
     provenance = {
         "corpus_rev": args.corpus_rev,
-        "extractor_rev": git_output(["rev-parse", "HEAD"]).strip(),
+        "extractor_rev": extractor_rev,
+        "extractor_sha256": evaluate.file_sha256(__file__),
+        "probe_bin": probe_input,
+        "main_bin": main_input,
+        "examples_dir": str(examples_dir or ROOT / "examples"),
+        "fixture_overrides": {
+            row["program"]: str(row["gadt_path"]) for row in rows
+            if row["gadt_path"].parent != (examples_dir or ROOT / "examples")
+        },
+        "verify_pin": args.verify_pin,
         "manifest_path": os.path.relpath(manifest_path, ROOT),
         "manifest_git_blob": manifest_blob,
         "manifest_sha256": manifest_sha256,
@@ -2500,10 +2562,7 @@ def run_corpus(args: argparse.Namespace) -> dict:
             "z3": evaluate.first_line(["z3", "-version"]),
             "python": evaluate.first_line([sys.executable, "--version"]),
         },
-        "regeneration_command": (
-            "dune build src/Main.exe src/ShapeProbe.exe && "
-            "python3 bench/constraint_shapes.py --parity"
-        ),
+        "regeneration_command": regeneration_command(args),
     }
 
     summary = aggregate_corpus(
@@ -2547,8 +2606,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--manifest", default=str(PINNED_MANIFEST))
     p.add_argument("--examples-dir", help="Read all fixtures from this directory.")
-    p.add_argument("--probe-bin", default=str(DEFAULT_PROBE_BIN))
-    p.add_argument("--main-bin", default=str(DEFAULT_MAIN_BIN))
+    p.add_argument("--probe-bin", help="Use a prebuilt ShapeProbe.exe.")
+    p.add_argument("--main-bin", help="Use a prebuilt Main.exe for parity.")
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
     p.add_argument("--corpus-rev", default=PINNED_CORPUS_REV)
     p.add_argument("--historical-rev", default=HISTORICAL_REV)

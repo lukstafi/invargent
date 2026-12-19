@@ -8,10 +8,13 @@ import csv
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 BENCH_DIR = Path(__file__).resolve().parent
 ROOT = BENCH_DIR.parent
@@ -687,6 +690,46 @@ class NegativeControlsTests(unittest.TestCase):
 
 
 class CompilerParitySpotTests(unittest.TestCase):
+    def test_regeneration_preserves_overrides(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="E1 user's inputs ") as td:
+            root = Path(td).resolve()
+            probe = root / "old probe"
+            main = root / "old main"
+            shutil.copy(PROBE_BIN, probe)
+            shutil.copy(MAIN_BIN, main)
+            manifest = root / "manifest.tsv"
+            manifest.write_text("sample\tgadt\t\t\t\n", encoding="utf-8")
+            (root / "sample.gadt").write_text("let f = (1, 2)\n", encoding="utf-8")
+            args = cs.build_parser().parse_args([
+                "--probe-bin", str(probe), "--main-bin", str(main), "--parity",
+                "--manifest", str(manifest), "--examples-dir", str(root),
+                "--out-dir", str(root / "results"), "--only", "sample",
+                "--no-verify-pin", "--jobs", "2", "--check-timeout", "45000", "--timeout", "60",
+            ])
+            # The one-row fixture has no historical population to reconcile.
+            with mock.patch.object(cs, "compute_historical_comparison", return_value={"counts": {}}):
+                cs.run_corpus(args)
+            out = Path(args.out_dir)
+            info = json.loads((out / "provenance.json").read_text(encoding="utf-8"))
+            summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["provenance"], info)
+            cmd = shlex.split(info["regeneration_command"])
+            self.assertEqual(cmd[:2], ["python3", "bench/constraint_shapes.py"])
+            self.assertEqual(cs.build_parser().parse_args(cmd[2:]), args)
+            self.assertEqual(info["examples_dir"], str(root))
+            self.assertEqual(info["extractor_rev"], cs.git_output(["rev-parse", "HEAD"]).strip())
+            for field, binary in (("probe_bin", probe), ("main_bin", main)):
+                self.assertEqual(info[field]["path"], str(binary))
+                self.assertEqual(info[field]["sha256"], evaluate.file_sha256(binary))
+
+    def test_regeneration_builds_only_default_inputs(self) -> None:
+        parser = cs.build_parser()
+        cmd = cs.regeneration_command(parser.parse_args([]))
+        self.assertTrue(cmd.startswith("dune build src/ShapeProbe.exe && "))
+        self.assertNotIn("--parity", shlex.split(cmd))
+        cmd = cs.regeneration_command(parser.parse_args(["--parity", "--probe-bin", str(PROBE_BIN)]))
+        self.assertTrue(cmd.startswith("dune build src/Main.exe && "))
+
     def test_parity_on_diverse_fixtures(self) -> None:
         manifest = {r["program"]: r for r in cs.load_validated_manifest()}
         for name in (
