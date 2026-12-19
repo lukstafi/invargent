@@ -242,9 +242,12 @@ let scaled_term m t = scaled_poly m (NumDefs.poly_of_term t)
 let integer_vars t =
   VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_term t)
 
+let structural_int_comparison ts =
+  List.for_all NumDefs.integer_summands ts && List.exists has_mul ts
+
 let compared ts =
   if !int_mode || List.for_all integer_vars ts then
-    if List.for_all NumDefs.integer_summands ts && List.exists has_mul ts then
+    if structural_int_comparison ts then
       List.map struct_int_term ts
     else
       let m = multiplier ts in
