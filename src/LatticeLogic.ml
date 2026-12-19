@@ -533,15 +533,29 @@ let find_explicit_def poset z edges =
         implies_atom poset st (Eq (LVar z, r, dummy_loc))) candidates
 
 let resolve_var_edges poset z_free lowers uppers =
-  let resolved = ref z_free in
+  (* Paths through a diamond can yield the same bound. Carry its sources
+     forward together so the next elimination pairs the bound only once. *)
+  let locations = Hashtbl.create 16 in
+  let pairs = ref [] in
+  let add (s, t, lc) =
+    let pair = s, t in
+    match Hashtbl.find_opt locations pair with
+    | None ->
+      pairs := pair :: !pairs;
+      Hashtbl.add locations pair lc
+    | Some prev -> Hashtbl.replace locations pair (loc_union prev lc) in
+  (* Greedy pruning depends on edge order. Visit the last bound pair
+     first, keeping each decomposition in order ahead of [z_free]. *)
+  let uppers = List.rev uppers in
   List.iter (fun (a, b, lc1) ->
       List.iter (fun (c, d, lc2) ->
           let lhs = meet_terms ~poset [a; c]
           and rhs = join_terms ~poset [b; d] in
           let lc = loc_union lc1 lc2 in
-          resolved := decompose_leq poset lc lhs rhs @ !resolved)
-        uppers) lowers;
-  !resolved
+          List.iter add (decompose_leq poset lc lhs rhs))
+        uppers) (List.rev lowers);
+  List.iter add z_free;
+  List.rev_map (fun ((s, t) as pair) -> s, t, Hashtbl.find locations pair) !pairs
 
 let project_internal ~exact poset ~vars cnj =
   if cnj = [] then [], [] else (

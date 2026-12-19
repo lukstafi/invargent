@@ -85,7 +85,8 @@ val split_edges_on_var :
   * (LatticeDefs.term * LatticeDefs.term * Defs.loc) list
 
 (** Resolve the lower and upper bounds from {!split_edges_on_var} and
-    include the edges that do not mention the variable. *)
+    include the edges that do not mention the variable. Each directed
+    pair occurs once with the union of its source locations. *)
 val resolve_var_edges :
   LatticeDefs.poset ->
   (LatticeDefs.term * LatticeDefs.term * Defs.loc) list ->
