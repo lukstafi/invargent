@@ -2239,7 +2239,7 @@ def verify_ablation_inputs(path, by_name):
 
 
 def recheck_timeouts(args):
-    """Rerun timed-out cells alone, keeping the first and latest outcomes."""
+    """Rerun timed-out cells and add strategy cells for recovered defaults."""
     path = os.path.join(args.out, "ablation.csv")
     by_name = {fields[0]: fields for fields in load_programs()}
     prior_header, records, names, sources, hashes, infer_timeout, ablation_full = (
@@ -2253,7 +2253,8 @@ def recheck_timeouts(args):
         if timed_out(r) and r["program"] not in programs:
             programs.append(r["program"])
     load_start = load_average()
-    count = 0
+    reruns = 0
+    new_cells = 0
     for name in programs:
         row = by_name[name]
         # The default run again, for the signature the rechecked cells are
@@ -2267,7 +2268,7 @@ def recheck_timeouts(args):
             # with: the program is not ablated, and its cells are not rerun.
             if base["verdict"] in ("timeout", "killed") and r["strategy"] != "none":
                 continue
-            count += 1
+            reruns += 1
             if r["strategy"] == "none":
                 again, outcome = base, base["verdict"]
                 none_rerun = True
@@ -2308,7 +2309,7 @@ def recheck_timeouts(args):
             variants.append("all")
             for s in variants:
                 again = infer_alone(row, args, [s], sources[name])
-                count += 1
+                new_cells += 1
                 at += 1
                 records.insert(at, {
                     "program": name, "tier": row[1], "strategy": s,
@@ -2320,9 +2321,9 @@ def recheck_timeouts(args):
                     "flags": norm, "fixture_sha256": fhash, "tags": tags})
     header = prior_header + [
         PRESERVING_RECHECK +
-        "%d cells that timed out were run again, one at a "
-        "time, on %s (box %s); load average %s at the start, %s at the end"
-        % (count, datetime.datetime.now().isoformat(timespec="seconds"),
+        "serial pass (timeout reruns=%d, new cells=%d) on %s (box %s); "
+        "load average %s at the start, %s at the end"
+        % (reruns, new_cells, datetime.datetime.now().isoformat(timespec="seconds"),
            current_box(), load_start, load_average())]
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
               "baseline_time", "detail", "budget_hints", "first_outcome", "flags",
