@@ -118,7 +118,14 @@ Inference now refutes the seven guarded non-inductive packages with tests before
 At input $i=1$, every admitted recursive key permits the same bad payload in each variant.
 The payload is $0$ for `B_ge0`, `min_full_B`, `min_tri_B` and `min_single_B`, $-1$ for `B_ge_neg1` and `B_stage1`, and $1$ for `U_shift`.
 The compiler reports `Contradiction in num: The recursive step violates the written result bound` and names the bound and payload.
-The test-free `notest_B` supplies no concrete call to fix the input, so it still goes through search.
+
+**Since [#879](https://github.com/lukstafi/invargent/issues/879).**
+For the test-free `notest_B`, inference finds the arguments $1$ and $2$ together with payload $0$ under the written admission.
+The value `S Z` reaches the recursive arm.
+Every key admitted at that input allows $0$, yet `next 1 0` gives $-1$.
+Inference refutes the lower bound before search.
+The inductive `notest_C` omits that bound and passes the checker.
+
 The tables below record the earlier behaviour at `3afa055`.
 
 The full 32-entry phase matrix (18 review-43 cases and 14 default-bound cases) was run through `_build/default/src/ShapeProbe.exe` (`-shape_out`, `-check_log`, `-trace -trace_answers -reached`, `-check_timeout 0 -check_rlimit 1000000 -full_annot -no_ml`) with explicit 90 s (review-43) and 60 s (default) process caps at revision `3afa055216ce8dee71181400658a1f4a25edcfe4` (re-verified on the rebased branch head) on `macbook-pro`.
@@ -194,7 +201,7 @@ env OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 \
   -only-name 'recursive opening needs' \
   -only-name 'review 43 guarded non-inductive'
 
-# 3. Current compiler and ShapeProbe (since #788)
+# 3. Current compiler and ShapeProbe (#788, #879)
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/thesis-review-43-guarded.py \
   --refute-successors \
   --compiler _build/install/default/bin/invargent \

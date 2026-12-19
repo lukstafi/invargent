@@ -258,7 +258,7 @@ def check_exported_scheme(signature, *, expect_adm, expect_pkg, single_key_alias
 
 SUCCESSOR_FAILURES = {
     "B_ge0": 0, "B_ge_neg1": -1, "B_stage1": -1, "U_shift": 1,
-    "min_full_B": 0, "min_tri_B": 0, "min_single_B": 0,
+    "min_full_B": 0, "min_tri_B": 0, "min_single_B": 0, "notest_B": 0,
 }
 SUCCESSOR_ERROR = "Contradiction in num: The recursive step violates the written result bound"
 
@@ -371,7 +371,7 @@ def check_compiler(compiler, *, refute_successors=False):
                     check_successor(name, proc.stdout, proc.stderr)
             proc, _ = compile_case("C_ind", def_flags, base_timeout=60)
             assert proc.returncode == 0 and checker_ran(proc), proc
-            print("Verified the guarded controls and seven successor refusals at both bounds.")
+            print("Verified the guarded controls and eight successor refusals at both bounds.")
             return
 
         # 4. Non-inductive guarded packages under review-43 bounds fail in inference
@@ -578,7 +578,7 @@ if __name__ == "__main__":
     cli.add_argument("--compiler", type=Path)
     cli.add_argument("--shape-probe", type=Path)
     cli.add_argument("--refute-successors", action="store_true",
-                     help="expect #788's early successor refusals instead of 3afa055's search limits")
+                     help="expect early successor refusals (#788, #879) instead of 3afa055's search limits")
     args = cli.parse_args()
     verify_symbolic()
     if args.compiler:
