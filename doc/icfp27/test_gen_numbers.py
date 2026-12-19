@@ -20,6 +20,7 @@ and `_parse_workflow_apt_tex_packages`):
   Missing, duplicated, unclosed, or malformed blocks fail closed with ValueError.
 """
 import csv
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -609,7 +610,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 self.assertEqual(
                     (out_dir / fn).read_bytes(),
                     (DOC_DIR / fn).read_bytes(),
-                    fn,
+                    f"{fn}\n{proc.stderr}",
                 )
             # A fresh evaluation contains neither the historical baseline
             # nor a replay of its own.
@@ -655,12 +656,26 @@ class GenNumbersCliTest(unittest.TestCase):
                         r"\NInvariantPrograms}{%s}" % count, r"\NInvariantPrograms}{\tbd{}}")
                 self.assertEqual((out_dir / fn).read_text(encoding="utf-8"), expected, fn)
 
+    def test_stale_invariant_replay(self):
+        original = (ROOT / "bench/results/results.csv").read_bytes()
+        changed = original + b"\n"  # One extra byte leaves every CSV row intact.
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = _run_gen_numbers_on_raw(tmp, changed)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["InvariantPrograms"], r"\tbd{}")
+            self.assertIn(f"expected {hashlib.sha256(original).hexdigest()}", proc.stderr)
+            self.assertIn(f"actual {hashlib.sha256(changed).hexdigest()}", proc.stderr)
+            self.assertIn(
+                'python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"',
+                proc.stderr)
+
     def test_invariant_programs(self):
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
             proc, out = _run_gen_numbers_on_results(tmp, label="retry")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
-            self.assertEqual(macros.get("InvariantPrograms"), "3")
+            self.assertEqual(macros.get("InvariantPrograms"), "3", proc.stderr)
             replay = ROOT / "bench/results/invariant_retries.csv"
             header, cols, rows = _read_csv_with_header(replay)
             self.assertEqual(
