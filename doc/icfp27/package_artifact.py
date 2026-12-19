@@ -2,9 +2,11 @@
 """Build the anonymous review archive from two trusted Git commits.
 
 Read only the paths below at HEAD and at the full commit ID in the leading
-results.csv header. Lean dependencies use one unqualified 'import MODULE'
-line per module in the cited development. Scan every final member name and
-UTF-8 body for the author's names and handle, personal home paths and literal
+results.csv header. If the first word on a line is 'import', require one
+module from the set Std, DatatypeInvariants and InvarGenT.*.
+This reads physical lines without interpreting Lean comments or modifiers.
+Scan every final member name and UTF-8 body for the author's names and
+handle, personal home paths and literal
 web URLs outside the upstream list. Reject binary data. This checks plain
 text, not obfuscation, indirect identification by tool name or commit ID,
 or the contents of linked sites. The packager itself stays outside the zip.
@@ -91,8 +93,15 @@ def select_proofs(files):
         if dest in files:
             continue
         files[dest] = sources["lean/" + name]
-        pending.extend(re.findall(r"^import (InvarGenT\.[\w.]+|DatatypeInvariants)$",
-                                  files[dest].decode(), re.M))
+        for line in files[dest].decode().splitlines():
+            words = line.split()
+            if words[:1] != ["import"] or words == ["import", "Std"]:
+                continue
+            # Some modules under InvarGenT import thesis files outside the archive.
+            if len(words) != 2 or not re.fullmatch(r"InvarGenT(?:\.\w+)+|DatatypeInvariants",
+                                                   words[1]):
+                raise ValueError(f"unsupported Lean import in {name}: {line}")
+            pending.append(words[1])
 
 
 def redact(path, data):

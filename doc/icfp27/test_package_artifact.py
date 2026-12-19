@@ -24,6 +24,17 @@ class Artifact(unittest.TestCase):
             package.RETRIES: f"# results_sha256: {digest(results)}\n".encode(),
         }
 
+    def test_transitive_thesis_import(self):
+        files = {
+            "lean/lean-toolchain": b"",
+            "doc/icfp27/artifact-lakefile.toml": b"",
+            "lean/InvarGenT/Example.lean": b"import Std\nimport InvarGenT.GuardCut.Cut\n",
+            "lean/InvarGenT/GuardCut/Cut.lean": "import «thesis-review-40»\n".encode(),
+        }
+        with patch.object(package, "PROOFS", ["Example"]), self.assertRaisesRegex(
+                ValueError, "unsupported Lean import in InvarGenT/GuardCut/Cut.lean"):
+            package.select_proofs(files)
+
     def test_planted_name(self):
         self.files["examples/p.gadt"] = b"(* reviewed by Lukasz Stafiniak *)"
         with self.assertRaisesRegex(ValueError, "anonymity check failed: examples/p.gadt"):
