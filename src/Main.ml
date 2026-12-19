@@ -37,47 +37,61 @@ let profile rows =
         bump self top;
         Option.iter (fun table -> bump table (String.concat ";" (List.rev names))) folded;
         List.iter (bump inclusive) (List.sort_uniq compare names) in
-  let stop_signals = [Sys.sigint; Sys.sigterm] in
-  let tick _ =
-    let stack = Printexc.get_callstack depth in
-    (* A termination report must see the same sample in all three tables. *)
-    let mask = Unix.sigprocmask Unix.SIG_BLOCK (Sys.sigprof :: stop_signals) in
-    Fun.protect (fun () -> record stack)
-      ~finally:(fun () -> ignore (Unix.sigprocmask Unix.SIG_SETMASK mask)) in
-  let reported = ref false in
-  let report () =
-    if not !reported then begin
-      reported := true;
-      (* Stop sampling first, so the report does not count itself. *)
-      ignore (Unix.setitimer Unix.ITIMER_PROF
-                Unix.{ it_interval = 0.; it_value = 0. });
-      Sys.set_signal Sys.sigprof Sys.Signal_ignore;
-      let gc = Gc.quick_stat () in
-      let top table =
-        let all = Hashtbl.fold (fun k n acc -> (n, k) :: acc) table [] in
-        List.filteri (fun i _ -> i < rows) (List.sort (fun a b -> compare b a) all) in
-      Printf.eprintf "PROFILE %d ticks of 10 ms\nPROFILE inclusive:\n" !ticks;
-      List.iter (fun (n, k) -> Printf.eprintf "PROFILE %6d %s\n" n k) (top inclusive);
-      Printf.eprintf "PROFILE self:\n";
-      List.iter (fun (n, k) -> Printf.eprintf "PROFILE %6d %s\n" n k) (top self);
-      Printf.eprintf "PROFILE depth=%d at_limit=%d\n" depth !at_limit;
-      Printf.eprintf
-        "PROFILE gc minor_words=%.0f promoted_words=%.0f major_words=%.0f \
-         minor_collections=%d major_collections=%d heap_words=%d top_heap_words=%d\n"
-        gc.minor_words gc.promoted_words gc.major_words gc.minor_collections
-        gc.major_collections gc.heap_words gc.top_heap_words;
-      Option.iter (Hashtbl.iter (fun stack n ->
-          Printf.eprintf "PROFILE folded %s %d\n" stack n)) folded;
-      flush stderr
-    end in
-  at_exit report;
-  (* A run stopped by a time limit still reports, then dies of the same
-     signal, so its parent sees how it ended. *)
-  List.iter (fun s -> Sys.set_signal s (Sys.Signal_handle (fun _ ->
-      report ();
+  let print_report () =
+    Sys.set_signal Sys.sigprof Sys.Signal_ignore;
+    ignore (Unix.setitimer Unix.ITIMER_PROF
+              Unix.{ it_interval = 0.; it_value = 0. });
+    let gc = Gc.quick_stat () in
+    let top table =
+      let all = Hashtbl.fold (fun k n acc -> (n, k) :: acc) table [] in
+      List.filteri (fun i _ -> i < rows) (List.sort (fun a b -> compare b a) all) in
+    Printf.eprintf "PROFILE %d ticks of 10 ms\nPROFILE inclusive:\n" !ticks;
+    List.iter (fun (n, k) -> Printf.eprintf "PROFILE %6d %s\n" n k) (top inclusive);
+    Printf.eprintf "PROFILE self:\n";
+    List.iter (fun (n, k) -> Printf.eprintf "PROFILE %6d %s\n" n k) (top self);
+    Printf.eprintf "PROFILE depth=%d at_limit=%d\n" depth !at_limit;
+    Printf.eprintf
+      "PROFILE gc minor_words=%.0f promoted_words=%.0f major_words=%.0f \
+       minor_collections=%d major_collections=%d heap_words=%d top_heap_words=%d\n"
+      gc.minor_words gc.promoted_words gc.major_words gc.minor_collections
+      gc.major_collections gc.heap_words gc.top_heap_words;
+    Option.iter (Hashtbl.iter (fun stack n ->
+        Printf.eprintf "PROFILE folded %s %d\n" stack n)) folded;
+    flush stderr in
+  (* OCaml can dispatch another handler at a poll point. Finish the current
+     sample before reporting, and finish the report before dying. *)
+  let phase = ref `Idle and pending_stop = ref 0 in
+  let reraise_stop () =
+    let s = !pending_stop in
+    if s <> 0 then begin
       Sys.set_signal s Sys.Signal_default;
-      Unix.kill (Unix.getpid ()) s)))
-    stop_signals;
+      Unix.kill (Unix.getpid ()) s
+    end in
+  let report () =
+    match !phase with
+    | `Sampling | `Reporting -> ()
+    | `Reported -> reraise_stop ()
+    | `Idle ->
+      phase := `Reporting;
+      Fun.protect print_report
+        ~finally:(fun () -> phase := `Reported; reraise_stop ()) in
+  let finish_sample () =
+    phase := `Idle;
+    if !pending_stop <> 0 then report () in
+  let tick _ =
+    if !phase = `Idle && !pending_stop = 0 then begin
+      phase := `Sampling;
+      (* Capture here so the only profiler frame is [tick] itself. *)
+      match record (Printexc.get_callstack depth) with
+      | () -> finish_sample ()
+      | exception exn -> finish_sample (); raise exn
+    end in
+  let stop s =
+    if !pending_stop = 0 then pending_stop := s;
+    report () in
+  at_exit report;
+  List.iter (fun s -> Sys.set_signal s (Sys.Signal_handle stop))
+    [Sys.sigint; Sys.sigterm];
   Sys.set_signal Sys.sigprof (Sys.Signal_handle tick);
   ignore (Unix.setitimer Unix.ITIMER_PROF
             Unix.{ it_interval = 0.01; it_value = 0.01 })

@@ -80,7 +80,7 @@ let tests = "Trace" >::: [
         let source =
           "datatype A\ndatacons A : A\ndatatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" ^
           String.concat "" (List.init 5 (fun i -> Printf.sprintf "let deep%d = %s\n" i term)) in
-        let env = [|"INVARGENT_PROFILE=0"; "INVARGENT_PROFILE_DEPTH=256";
+        let env = [|"INVARGENT_PROFILE=10000"; "INVARGENT_PROFILE_DEPTH=256";
                     "INVARGENT_PROFILE_FOLDED=1"|] in
         let status, _, err = InvarGenTTest.with_export_dir (fun dir ->
             let path = Filename.concat dir "deep.gadt" in
@@ -93,12 +93,27 @@ let tests = "Trace" >::: [
           (List.exists (fun line ->
                starts_with "PROFILE depth=256 " line &&
                Scanf.sscanf line "PROFILE depth=256 at_limit=%d" (fun n -> n > 0)) lines);
-        let stacks = List.filter (starts_with "PROFILE folded ") lines in
+        let prefix = "PROFILE folded " in
+        let stacks = List.filter (starts_with prefix) lines |> List.map (fun row ->
+            let start = String.length prefix and last = String.rindex row ' ' in
+            let count = int_of_string (String.sub row (last+1) (String.length row-last-1)) in
+            assert_bool "nonpositive folded count" (count > 0);
+            String.split_on_char ';' (String.sub row start (last-start)), count) in
         assert_bool "no long folded stack with repeated calls"
-          (List.exists (fun row ->
-               let frames = String.split_on_char ';' row in
+          (List.exists (fun (frames, _) ->
                List.length frames > 200 &&
-               List.length (List.sort_uniq compare frames) < List.length frames) stacks));
+               List.length (List.sort_uniq compare frames) < List.length frames) stacks);
+        (* Every stack ends at its self frame. *)
+        let module Counts = Map.Make(String) in
+        let leaves = List.fold_left (fun counts (frames, n) ->
+            Counts.update (List.hd (List.rev frames))
+              (fun old -> Some (n + Option.value ~default:0 old)) counts)
+            Counts.empty stacks in
+        let self = lines |> List.drop_while ((<>) "PROFILE self:") |> List.tl
+          |> List.take_while (fun line -> not (starts_with "PROFILE depth=" line))
+          |> List.map (fun line -> Scanf.sscanf line "PROFILE %d %[^\n]" (fun n name -> name, n))
+          |> List.sort compare in
+        assert_equal ~msg:"folded leaf counts must reproduce self" self (Counts.bindings leaves));
 
     "tracing is off by default and capture restores state on exception" >:: (fun () ->
         assert_bool "tracing should be off by default" (not (Trace.enabled ()));
