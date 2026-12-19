@@ -80,15 +80,20 @@ let tests = "Trace" >::: [
         let source =
           "datatype A\ndatacons A : A\ndatatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" ^
           String.concat "" (List.init 5 (fun i -> Printf.sprintf "let deep%d = %s\n" i term)) in
-        let env = [|"INVARGENT_PROFILE=0"; "INVARGENT_PROFILE_DEPTH=2048";
+        let env = [|"INVARGENT_PROFILE=0"; "INVARGENT_PROFILE_DEPTH=256";
                     "INVARGENT_PROFILE_FOLDED=1"|] in
         let status, _, err = InvarGenTTest.with_export_dir (fun dir ->
             let path = Filename.concat dir "deep.gadt" in
             InvarGenTTest.write_text_file path source;
             InvarGenTTest.run_cli_raw ~env ~streams:Split ["-no_check"; "-no_ml"; path]) in
         assert_equal (Unix.WEXITED 0) status;
-        let stacks = List.filter (starts_with "PROFILE folded ")
-            (String.split_on_char '\n' err) in
+        let lines = String.split_on_char '\n' err in
+        (* Inlined calls can give more names than raw frames. *)
+        assert_bool "no sample reached 256 raw frames"
+          (List.exists (fun line ->
+               starts_with "PROFILE depth=256 " line &&
+               Scanf.sscanf line "PROFILE depth=256 at_limit=%d" (fun n -> n > 0)) lines);
+        let stacks = List.filter (starts_with "PROFILE folded ") lines in
         assert_bool "no long folded stack with repeated calls"
           (List.exists (fun row ->
                let frames = String.split_on_char ';' row in
