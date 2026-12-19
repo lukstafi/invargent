@@ -6947,7 +6947,7 @@ class ParityTallyTest(unittest.TestCase):
             env = dict(os.environ, INVARGENT_PASS_COUNTS=str(counts),
                        INVARGENT_CHECK_TIMEOUT_MS="60000", OUNIT_SHARDS="2")
             env.pop("INVARGENT_TEST_SLICE", None)
-            args = [str(tests), "-only-name", "(broader_guard)"]
+            args = [str(tests), "-only-name", "InvarGenT:broader_guard:"]
             proc = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, timeout=90)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             header = counts.read_text(encoding="utf-8").splitlines()[0]

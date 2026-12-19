@@ -353,9 +353,11 @@ The CSV keeps the historical parity schema with `# search: new` and empty `old_*
 
 Passing `--out PATH` writes one row per fixture keyed by `program` with `flags`, `fixture_sha256`, `# search:`, and `# limits:` provenance so two runs can be diffed directly with `bench/compare.py`. Build, listing, input, CLI option, solver infrastructure, or missing-`.gadti` errors exit non-zero.
 
-To collect suite pass counts, set `INVARGENT_PASS_COUNTS` to a fresh absolute path in a writable scratch directory. The suite appends a record for each golden example or registered `bench/floor` fixture it infers, even if inference raises. A record names the search (`new`), the fixture, the suite case's label, the iteration budget that case set, and the count. The count is the maximum number of loop entries in one search attempt, including retries charged to the iteration budget.
+To collect suite pass counts, set `INVARGENT_PASS_COUNTS` to a fresh absolute path in a writable scratch directory. Start from a clean revision of the build files, compiler, tests, manifest and fixtures. The suite creates the file exclusively before the workers start. The first line records the revision, SHA-256 digests of `Tests.exe` and its sibling `Main.exe`, the checker timeout, the effective slice and the suite arguments. Keep the checkout and executables fixed during the run.
 
-Pass the count file to `parity_tally.py` with `--suite-pass-counts PATH` (repeatable). The CSV's `new_suite_max_pass_count` column takes the maximum over records for each example. The `_max_pass_case` and `_max_pass_budget` columns name the case that produced that maximum and the budget it ran under. When two cases reach the same maximum, the one with the smaller budget is kept. `new_suite_pass_headroom` subtracts executed loop entries from that case's initial budget. An entry at zero credit or an earned widening refill can make headroom negative. Skipped strengthening rounds spend budget without adding entries, so headroom does not measure remaining credit. An empty cell means the supplied files had no record for that example. The tally refuses count files written before records carried a case and budget. The `bench/floor` counts stay in the count files, since the CLI tally's fixture list comes from `examples/`.
+The suite appends a record for each golden example or registered `bench/floor` fixture it infers, even if inference raises. A record names the search (`new`), the fixture, the suite case's label, the iteration budget that case set, and the count. The count is the maximum number of loop entries in one search attempt, including retries charged to the iteration budget.
+
+Pass the count file to `parity_tally.py` with `--suite-pass-counts PATH` (repeatable). The CSV's `new_suite_max_pass_count` column takes the maximum over records for each example. The `_max_pass_case` and `_max_pass_budget` columns name the case that produced that maximum and the budget it ran under. When two cases reach the same maximum, the one with the smaller budget is kept. `new_suite_pass_headroom` subtracts executed loop entries from that case's initial budget. An entry at zero credit or an earned widening refill can make headroom negative. Skipped strengthening rounds spend budget without adding entries, so headroom does not measure remaining credit. An empty cell means the supplied files had no record for that example. Regenerate older TSVs. The tally refuses files without the `suite-v1` header, including three-field records that lack a case and budget. The `bench/floor` counts stay in the count files, since the CLI tally's fixture list comes from `examples/`.
 
 Add `--cli-pass-counts` to cover examples without a suite record. The tally adds `-trace` to those examples' checked runs, keeping each row's flags and checker timeout. The optional CSV columns identify the evidence for each row.
 
@@ -368,7 +370,7 @@ Add `--cli-pass-counts` to cover examples without a suite record. The tally adds
 
 The summary counts each source. Only suite records fill `new_suite_*`. The unchecked rerun contributes no pass counts.
 
-For a comparison, give each side its own count files. With `--cli-pass-counts`, an omitted file set means the tally traces every selected example on that side. Both `--compare-base` and `--base-compiler` compare the sources and counts along with the other CSV fields.
+For a comparison, give each side its own count files. The tally checks each file against that side's source revision, exact CLI digest and `--check-timeout` before running either tally. Set `INVARGENT_CHECK_TIMEOUT_MS` to the same limit when collecting counts. Slices and case selections may differ. The test executable digest identifies the producer for inspection. With `--compare-base`, the base revision is the resolved commit and its CLI is the archive build. Both external compiler options use the worktree's corpus revision and the supplied binary's digest. If a rebuild differs byte for byte, use the original binary with the matching corpus or omit the counts. With `--cli-pass-counts`, an omitted file set means the tally traces every selected example on that side. Both `--compare-base` and `--base-compiler` compare the sources and counts along with the other CSV fields.
 
 ```bash
 python3 -B bench/parity_tally.py --scope all --cli-pass-counts \
@@ -383,7 +385,7 @@ From the repository root with the build tools and z3 on `PATH`, collect counts f
 scratch=$(mktemp -d) &&
   env -u INVARGENT_TEST_SLICE OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 \
     INVARGENT_PASS_COUNTS="$scratch/new.tsv" \
-    dune exec src/Tests.exe -- -only-name '(broader_guard)' &&
+    dune exec src/Tests.exe -- -only-name 'InvarGenT:broader_guard:' &&
   python3 -B bench/parity_tally.py --scope manifest \
     --suite-pass-counts "$scratch/new.tsv" \
     --out "$scratch/parity.csv" broader_guard &&
