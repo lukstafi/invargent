@@ -71,13 +71,14 @@ def build(root, expected):
     text = re.sub(r"\x1b\[[0-9;]*m", "", decode_output(run.stdout))
     # A control can also rebuild the previous module after its restoration.
     parts = re.split(r"(?m)^\[\s*\d+ of \d+\] Compiling (\S+)", text)
-    verdicts = {name: re.findall(r"LIQUID: (SAFE|UNSAFE)\b", block)
-                for name, block in zip(parts[1::2], parts[2::2])}
+    blocks = dict(zip(parts[1::2], parts[2::2]))
     for name, want in expected.items():
-        if verdicts.get(name) != [want] or (run.returncode == 0) != (want == "SAFE"):
+        verdicts = re.findall(r"LIQUID: (SAFE|UNSAFE)\b", blocks.get(name, ""))
+        if verdicts != [want] or (run.returncode == 0) != (want == "SAFE"):
             print(text[-3000:], file=sys.stderr)
-            raise SystemExit(f"{name}: expected {want}, got {verdicts.get(name)} "
+            raise SystemExit(f"{name}: expected {want}, got {verdicts} "
                              f"(cabal exit {run.returncode})")
+    return blocks
 
 
 def controls(root, module):

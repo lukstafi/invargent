@@ -126,6 +126,26 @@ We hold measure and datatype declarations fixed.
   `FlattenPairs` proves the same assertion for built-in lists with
   no user qualifier or refinement signature. Dropping the second
   element of each pair makes the proof fail.
+
+  Both ports import the additive `LenSum` qualifier from
+  [GHC.List_LHAssumptions](https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/src/GHC/List_LHAssumptions.hs#L55).
+  It proposes `len v = len xs + len ys` for three built-in lists whose
+  element types can differ. In the solution for `flattenPairs`, Fixpoint
+  uses the input list for both `xs` and `ys`. The empty branch gives
+  zero on both sides. Each recursive step adds two elements to the
+  result for one extra input pair.
+
+  The unsigned `CustomList` query has the same guard obligation with
+  `count` in place of `len`. The measure gives zero for `LNil` and one
+  plus the tail's count for `LCons`. The list parameters of `LenSum`
+  cannot range over `CustomList.List`, and the inferred result refinement
+  is `true`. The signature supplies the missing equation.
+
+  Run `python3 check_len_sum.py` here to build the unchanged built-in
+  port twice against fresh copies of LiquidHaskell. The first build
+  verifies the guard. Deleting just the additive qualifier leaves the
+  subtraction rule of the same name in place and makes LiquidHaskell
+  reject `error "wrong length"`.
 - For `binary_plus` the measures give the values of the carry and
   the binary numerals. The one signature states that `plus` returns
   their sum.
