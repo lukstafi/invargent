@@ -1,3 +1,6 @@
+% The declaration checker reads the defining module and the name in InvarGenT.
+\newcommand{\leandecl}[2]{\texttt{#2}}
+
 \section{Appendix: Results for Every Program}
 \label{app:full}
 
@@ -41,7 +44,7 @@ An undecided query establishes neither an obligation nor a candidate bound.
 
 We assume the printed queries faithfully represent the sorted formulas over integers, reals and finite type trees, including the interpretation of type quantifiers when the printer restricts the signature to constructors in use.
 To pass to $\mathcal M$, use the linear transfer theorem
-(\texttt{Rational.Typed.linear\_iff} in the companion development).
+(\leandecl{InvarGenT.Rational.Typed}{Rational.Typed.linear\_iff} in the companion development).
 It preserves truth between the rational part of a divisible ordered number line with integer ceilings and the line itself, with shared discrete sorts and finite trees bearing numeric fields.
 Here the line is $\mathbb R$, its rational part consists of the numbers some positive integer multiple of which is integral, and the shared sorts include $\mathbb Z$.
 Integer fields can be included in constructor tags.
@@ -60,7 +63,7 @@ Implication premises are conjunctions of atoms.
 Conjunction preserves the implication, a universal ranges over at least the embedded values, and an integer witness works unchanged.
 This proves the assertion by induction.
 If nonlinear terms use only integer variables and no rational variable occurs in the query, their values are shared discrete data.
-After clearing denominators these contributions are integer-valued functions of the shared integer environment, as allowed by linear transfer (\texttt{Monomial.linear} in \texttt{Rational.Normalize}).
+After clearing denominators these contributions are integer-valued functions of the shared integer environment, as allowed by linear transfer (\leandecl{InvarGenT.Rational.Normalize}{Rational.Monomial.linear} in \texttt{Rational.Normalize}).
 Each function reads that environment under the original quantifier prefix.
 
 \paragraph{Undoing preprocessing}
@@ -424,25 +427,59 @@ The argument requires neither a successful match nor termination.
 \end{proof}
 
 \paragraph{Machine-checked steps}
-The following names are in the companion Lean library \texttt{InvarGenT}.
-\texttt{Formula.split\_iff}, \texttt{Prepare.reflect} and \texttt{accepted\_holds} check the logical steps.
-The \texttt{Symbolic} modules prove \texttt{simplify\_iff}, \texttt{hoist}, \texttt{mini\_iff}, \texttt{opposite\_iff}, \texttt{route\_iff} and \texttt{SortModel.accepted} for their sorted model.
-\texttt{Rational.checked} covers the arithmetic translation.
-\texttt{Typed.linear\_iff} and \texttt{Typed.filter\_correct} in that namespace cover trees, with \texttt{Hidden.type\_witness} giving the nonlinear control.
+Names below are relative to the companion Lean namespace \texttt{InvarGenT}.
+\leandecl{InvarGenT.Obligation}{Formula.split\_iff},
+\leandecl{InvarGenT.Obligation}{Formula.Prepare.reflect} and
+\leandecl{InvarGenT.Obligation}{Formula.accepted\_holds} check the logical steps.
+For the sorted model the corresponding results are
+\leandecl{InvarGenT.Symbolic.Simplify}{Symbolic.SortModel.simplify\_iff},
+\leandecl{InvarGenT.Symbolic.Hoist}{Symbolic.Binding.hoist},
+\leandecl{InvarGenT.Symbolic.Miniscope}{Symbolic.mini\_iff},
+\leandecl{InvarGenT.Symbolic.Opposite}{Symbolic.SortModel.opposite\_iff},
+\leandecl{InvarGenT.Symbolic.Route}{Symbolic.route\_iff} and
+\leandecl{InvarGenT.Symbolic.Pipeline}{Symbolic.SortModel.accepted}.
+\leandecl{InvarGenT.Rational.Bridge}{Rational.checked} covers the arithmetic translation.
+\leandecl{InvarGenT.Rational.Typed}{Rational.Typed.linear\_iff} and
+\leandecl{InvarGenT.Rational.TypedFilter}{Rational.Typed.filter\_correct} cover trees.
+\leandecl{InvarGenT.Rational.Hidden}{Rational.Hidden.type\_witness} gives the nonlinear control.
 
-In the interpreted core, \texttt{Pat.down\_iff}, \texttt{Pat.up\_iff}, \texttt{gen\_iff}, \texttt{Context.correctness} and \texttt{Context.Derives.realize} cover patterns, reconstruction and specialization.
-\texttt{Package.pack\_iff} checks actual returns.
-\texttt{publication\_iff}, \texttt{Item.goal\_iff} and \texttt{checked\_programs\_are\_typable} cover exports, tests and retries.
+In the interpreted core, \leandecl{InvarGenT.Pattern}{Pat.down\_iff} and
+\leandecl{InvarGenT.Pattern}{Pat.up\_iff} cover patterns.
+\leandecl{InvarGenT.Generation}{gen\_iff},
+\leandecl{InvarGenT.Reduction}{Context.correctness} and
+\leandecl{InvarGenT.Contexts}{Context.Derives.realize} cover reconstruction and specialization.
+\leandecl{InvarGenT.Packages}{Package.pack\_iff} checks actual returns.
+\leandecl{InvarGenT.Program}{publication\_iff}, \leandecl{InvarGenT.Program}{Item.goal\_iff} and
+\leandecl{InvarGenT.Program}{checked\_programs\_are\_typable} cover exports, tests and retries.
+\leandecl{InvarGenT.ProgramControls}{Controls.cannot\_export\_hidden} and
+\leandecl{InvarGenT.ProgramControls}{Controls.rejected\_test} give rejection examples.
 The core exempts only a direct negative body from fit.
 The correspondence with OCaml, including normalization, cascades and the SMT printer, is by hand.
 
-\texttt{datatype\_invariants} and \texttt{Closure.checked\_with\_search} check the round argument and its use with a finite pool.
-\texttt{Invariants.Scope.allow\_iff} and \texttt{Scope.actual\_premise} treat witness scope and \texttt{Invariants.Examples.can\_hide} shows how a guard can restrict the domain.
-In that development \texttt{Examples.nested\_control} treats an enclosing guard and \texttt{Block.checked} and \texttt{Block.safe} treat sequences of local definitions.
-In \texttt{Runtime}, \texttt{heap\_unfolds}, \texttt{accurate\_round}, \texttt{Matches.typed}, \texttt{Clause.enter}, \texttt{recursive\_allocation}, \texttt{Eval.preserves} and \texttt{Install.models} cover the immutable heap with structural recursive allocation.
-\texttt{Progress.build\_iff} characterizes that allocation grammar, and \texttt{Progress.Alias.accepted} and \texttt{Progress.Alias.force} exhibit the allocation boundary.
+\leandecl{DatatypeInvariants}{datatype\_invariants} and
+\leandecl{InvarGenT.Closure.Families}{Closure.checked\_with\_search} check the round argument and its use with a finite pool.
+\leandecl{DatatypeInvariants}{Examples.owed\_survives} and
+\leandecl{DatatypeInvariants}{Examples.no\_nonnegative\_tower} exhibit bounds that no round establishes.
+\leandecl{InvarGenT.Invariants.Scope}{Invariants.Scope.allow\_iff} and
+\leandecl{InvarGenT.Invariants.Premises}{Invariants.Scope.actual\_premise} treat witness scope.
+\leandecl{InvarGenT.Invariants.Guard}{Invariants.Examples.can\_hide} shows how a guard can restrict the domain.
+\leandecl{InvarGenT.Invariants.Nested}{Invariants.Examples.nested\_control} treats an enclosing guard.
+\leandecl{InvarGenT.Invariants.Block}{Invariants.Block.checked} and
+\leandecl{InvarGenT.Invariants.Block}{Invariants.Block.safe} treat sequences of local definitions.
+
+For the immutable heap with structural recursive allocation, see
+\leandecl{InvarGenT.Heap}{Runtime.heap\_unfolds},
+\leandecl{InvarGenT.Heap}{Runtime.accurate\_round},
+\leandecl{InvarGenT.Match}{Runtime.Matches.typed},
+\leandecl{InvarGenT.Match}{Runtime.Clause.enter},
+\leandecl{InvarGenT.Recursion}{Runtime.recursive\_allocation},
+\leandecl{InvarGenT.Evaluation}{Runtime.Eval.preserves} and
+\leandecl{InvarGenT.Loading}{Runtime.Install.models}.
+\leandecl{InvarGenT.Progress.Allocation}{Progress.build\_iff} characterizes that allocation grammar.
+\leandecl{InvarGenT.Progress.Alias}{Progress.Alias.accepted} and
+\leandecl{InvarGenT.Progress.Alias}{Progress.Alias.force} exhibit the allocation boundary.
 The proof above adds the store contract, callbacks and reservations for local bindings inside recursive values.
-For the immutable core, \texttt{Runtime.checked\_safety} proves the three conclusions of Corollary~\ref{cor:safety} for accepted programs.
+For the immutable core, \leandecl{InvarGenT.Loading}{Runtime.checked\_safety} proves the three conclusions of Corollary~\ref{cor:safety} for accepted programs.
 
 \ifdraft
 \section{Draft Notes: Work Before Submission}
