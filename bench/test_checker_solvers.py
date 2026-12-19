@@ -1,12 +1,13 @@
 """Small checker transcripts with known outcomes. No solver installation required."""
 
+import io
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
-from checker_solvers import check, compare, transcript
+from checker_solvers import check, compare, main, transcript
 
 
 def query(steps):
@@ -17,6 +18,7 @@ SAT = query("(check-sat)\n; -> sat")
 UNSAT = query("(check-sat)\n; -> unsat")
 TIMEOUT = query("(check-sat)\n; -> timeout")
 UNKNOWN = query("(check-sat)\n; -> unknown\n(get-info :reason-unknown)\n; -> (:reason-unknown incomplete)")
+RETRY = UNKNOWN.replace("(pop 1)", "(check-sat-using qe)\n; -> unsat\n(pop 1)")
 
 
 class CheckerSolvers(unittest.TestCase):
@@ -52,14 +54,59 @@ class CheckerSolvers(unittest.TestCase):
         self.assertIn("2: unknown ((:reason-unknown incomplete)) / unsat", detail)
 
     def test_portfolio(self):
-        retry = UNKNOWN.replace("(pop 1)", "(check-sat-using qe)\n; -> unsat\n(pop 1)")
-        self.assertEqual(compare(transcript(retry), transcript(UNSAT)), ({"unsat": 1}, ""))
+        self.assertEqual(compare(transcript(RETRY), transcript(UNSAT)), ({"unsat": 1}, ""))
 
     def test_changed_context(self):
         left = "(declare-const x Int)\n" + SAT
         for right in (left.replace("Int", "Real"), left.replace("true", "false"), left + SAT):
             with self.assertRaisesRegex(ValueError, "different SMT contexts"):
                 compare(transcript(left), transcript(right))
+
+    def test_divergence_before_first_query(self):
+        with self.assertRaises(ValueError) as error:
+            compare(transcript(SAT), transcript(UNKNOWN.replace("true", "false")))
+        self.assertEqual(str(error.exception).splitlines()[1:], [
+            "no matched query", "first differing command 2",
+            "  z3    (assert true)", "  cvc5  (assert false)"])
+
+    def test_divergence_does_not_pair_later_answers(self):
+        with self.assertRaises(ValueError) as error:
+            compare(transcript(SAT + TIMEOUT), transcript(SAT + UNSAT.replace("true", "false")))
+        self.assertEqual(str(error.exception).splitlines()[1:], [
+            "last matched query 1 (sat)  z3=sat  cvc5=sat",
+            "first differing command 6", "  z3    (assert true)", "  cvc5  (assert false)"])
+
+    def test_extra_query(self):
+        with self.assertRaises(ValueError) as error:
+            compare(transcript(TIMEOUT + SAT), transcript(UNSAT))
+        self.assertEqual(str(error.exception).splitlines()[1:], [
+            "last matched query 1 (cvc5_only)  z3=timeout  cvc5=unsat",
+            "first differing command 5", "  z3    (push 1)", "  cvc5  <end of stream>"])
+
+    def test_divergence_refuses_whole_table(self):
+        def run(work, name, flags, source, solver, args):
+            log = SAT
+            if name == "later":
+                log += RETRY if solver == "z3 -in" else UNKNOWN + SAT
+            return "accepted", transcript(log)
+
+        with (tempfile.TemporaryDirectory() as scratch,
+              mock.patch("sys.argv", ["checker_solvers.py", scratch]),
+              mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+              mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+              mock.patch("checker_solvers.ev") as ev,
+              mock.patch("checker_solvers.check", side_effect=run)):
+            ev.load_programs.return_value = [(name, "", "", "", "") for name in ("ok", "later")]
+            ev.read_fixture.return_value = b"", "digest"
+            ev.toolchain.return_value = []
+            with self.assertRaises(SystemExit) as exit_status:
+                main()
+            self.assertEqual(exit_status.exception.code, 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue().splitlines(), [
+                "later: different SMT contexts or query sequences",
+                "last matched query 2 (z3_only)  z3=unsat  cvc5=unknown ((:reason-unknown incomplete))",
+                "first differing command 9", "  z3    <end of stream>", "  cvc5  (push 1)"])
 
     def test_interrupted(self):
         for log in (SAT.replace("; -> sat", ""), SAT.replace("(pop 1)", ""),

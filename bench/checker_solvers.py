@@ -5,8 +5,8 @@ Read only this compiler's -check_log protocol for ordinary checking. Each
 command and reply occupies one line. One push encloses one query, including
 all Z3 tactics tried on it. Compare the active declarations, definitions
 and assertions literally, in order. Refuse divergent streams, interrupted
-sessions and unrecognised commands. A one-sided decision that changes
-later queries stops the comparison, so every published count covers
+sessions and unrecognised commands. On divergence, classify only the
+last query in the common command prefix. Every published count covers
 the full stream. No Horn export, arbitrary SMT-LIB or user-supplied logs.
 Read tagged checker failures and the ordinary benchmark
 refusals below from the CLI. On success require exactly one unindented
@@ -23,6 +23,7 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import csv
+from itertools import zip_longest
 from pathlib import Path
 import re
 import subprocess
@@ -78,23 +79,36 @@ def transcript(text):
     return commands, answers
 
 
+def outcome(z, c):
+    zd, cd = z in ("sat", "unsat"), c in ("sat", "unsat")
+    if zd and cd:
+        return z if z == c else "disagree"
+    if zd or cd:
+        return "z3_only" if zd else "cvc5_only"
+    return "neither"
+
+
 def compare(z3, cvc5):
-    if z3[0] != cvc5[0]:
-        raise ValueError("different SMT contexts or query sequences")
+    matched = 0
+    commands = zip_longest(z3[0], cvc5[0], fillvalue="<end of stream>")
+    for n, (left, right) in enumerate(commands, 1):
+        if left != right:
+            last = "no matched query"
+            if matched:
+                z, c = z3[1][matched - 1], cvc5[1][matched - 1]
+                last = f"last matched query {matched} ({outcome(z, c)})  z3={z}  cvc5={c}"
+            raise ValueError(
+                f"different SMT contexts or query sequences\n{last}\n"
+                f"first differing command {n}\n  z3    {left}\n  cvc5  {right}")
+        if left == "(check-sat)":
+            matched += 1
+
     counts = Counter()
     exceptions = []
     for i, (z, c) in enumerate(zip(z3[1], cvc5[1], strict=True), 1):
-        zd, cd = z in ("sat", "unsat"), c in ("sat", "unsat")
-        if zd and cd and z == c:
-            counts[z] += 1
-        else:
-            if zd and cd:
-                kind = "disagree"
-            elif zd or cd:
-                kind = "z3_only" if zd else "cvc5_only"
-            else:
-                kind = "neither"
-            counts[kind] += 1
+        kind = outcome(z, c)
+        counts[kind] += 1
+        if kind not in ("sat", "unsat"):
             exceptions.append(f"{i}: {z} / {c}")
     return counts, " | ".join(exceptions)
 
@@ -164,8 +178,11 @@ def main():
         f"programs: {len(rows)}",
         "cvc5: " + ev.first_line(["cvc5", "--version"]),
         "limits: 600 s per compiler run, " + ev.format_checker_limit(ev.effective_check_timeout(args))]
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda row: benchmark(row, args), rows))
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda row: benchmark(row, args), rows))
+    except ValueError as exc:
+        parser.exit(1, f"{exc}\n")
     for line in header:
         print("# " + line)
     writer = csv.writer(sys.stdout, lineterminator="\n")
