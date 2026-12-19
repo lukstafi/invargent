@@ -533,16 +533,42 @@ class GenNumbersCliTest(unittest.TestCase):
             for name in ("results.csv", "annotated.csv"):
                 path = results / "mutation" / name
                 header, cols, rows = _read_csv_with_header(path)
-                for bad, message in [(rows[:-1], "incomplete"), (rows + rows[-1:], "duplicate"),
-                                     (rows[:-1] + [dict(rows[-1], runtime="unknown")],
-                                      "inconsistent")]:
+
+                def refuses(bad, message):
                     with self.subTest(name=name, message=message):
                         path.write_bytes(_serialize_csv(header, cols, bad))
                         proc = _run_gen_numbers(args)
                         self.assertNotEqual(proc.returncode, 0)
                         self.assertIn("mutation: " + message, proc.stderr)
+
+                def changed(target, **fields):
+                    return [dict(r, **fields) if r is target else r for r in rows]
+
+                refuses(rows[:-1], "incomplete")
+                refuses(rows + rows[-1:], "duplicate")
+                refuses(changed(rows[-1], runtime="unknown"), "inconsistent")
+                target = next(r for r in rows if r["edit"] == "literal" and r["runtime"] == "ok"
+                              and r["program"] != "only_guarded_arm")
+                for outcome in ("signal", "timeout"):
+                    refuses(changed(target, runtime=outcome), "unreported runtime " + outcome)
+                match = 'Fatal error: exception Match_failure("case.ml", 6, 4)'
+                refuses(changed(target, runtime="other", detail=match),
+                        "expected Match_failure in only_guarded_arm")
+                if name == "results.csv":
+                    failures = [r for r in rows if r["program"] == "only_guarded_arm"
+                                and r["runtime"] == "other"]
+                    original = next(r for r in failures if r["edit"] == "original")
+                    mutant = next(r for r in failures if r["edit"] != "original")
+                    wrong = 'Fatal error: exception Failure("Match_failure")'
+                    refuses(changed(mutant, detail=wrong), "expected Match_failure in")
+                    refuses(changed(mutant, detail=match + "\n" + wrong), "expected Match_failure in")
+                    refuses(changed(original, detail=wrong), "expected Match_failure on the original")
+                    refuses(changed(original, runtime="ok"),
+                            "expected Match_failure on the original")
+                    refuses([dict(r, runtime="ok", detail="") if r in failures and r != original
+                             else r for r in rows], "no mutant reproduced")
+
                 # A failed assertion in either run must change the paper's count.
-                target = next(r for r in rows if r["edit"] == "literal" and r["runtime"] == "ok")
                 target["runtime"] = "assertion"
                 path.write_bytes(_serialize_csv(header, cols, rows))
                 proc = _run_gen_numbers(args)

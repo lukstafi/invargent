@@ -17,6 +17,14 @@ without pre_witness.csv, checker_solvers.csv or the mutation directory, the corr
 historical data still come from <root>/bench/results. The manifests stay
 in bench/{dsolve,liquidhaskell}.tsv.
 
+The mutation study uses the annotated retry wherever compilation failed.
+For the original only_guarded_arm and each mutant with runtime "other",
+the entire detail cell must read 'Fatal error: exception Match_failure("case.ml", L, C)'
+with decimal coordinates. The coordinates locate the match in each export.
+The argument at the call site still needs a source check. Other runtime
+labels come from the driver. A signal or runtime timeout on a mutant
+leaves the paper's account of executions incomplete.
+
 The floor-division rerun reads the invargent revision, program, variant and
 outcome from floor_division.csv. For this corpus, examples/*_exact.gadt names
 the division callers. Each has an original and two generated variants.
@@ -761,8 +769,28 @@ def mutation_counts(directory):
     if retry_meta["compiler_sha256"] != meta["compiler_sha256"]:
         raise ValueError("mutation: compiler changed between runs")
     accepted = {k for k in edits if primary[k]["verdict"] == "accepted"}
-    ran = {k: retry.get(k, primary[k]) for k in accepted}
-    ran = {k: r for k, r in ran.items() if r["runtime"]}
+    effective = {**primary, **retry}
+    ran = {k: effective[k] for k in accepted if effective[k]["runtime"]}
+
+    def match_failure(row):
+        return row["runtime"] == "other" and re.fullmatch(
+            r'Fatal error: exception Match_failure\("case\.ml", [0-9]+, [0-9]+\)',
+            row.get("detail") or "")
+
+    program = "only_guarded_arm"
+    original = effective.get((program, "original", "", ""))
+    if not original or not match_failure(original):
+        raise ValueError(f"mutation: expected Match_failure on the original {program}")
+    other = 0
+    for k, r in ran.items():
+        if r["runtime"] in {"signal", "timeout"}:
+            raise ValueError(f"mutation: unreported runtime {r['runtime']} for {k}")
+        if r["runtime"] == "other":
+            if k[0] != program or not match_failure(r):
+                raise ValueError(f"mutation: expected Match_failure in {program}, got {k}")
+            other += 1
+    if not other:
+        raise ValueError(f"mutation: no mutant reproduced the match failure in {program}")
     return {
         "Revision": meta["invargent"][:8],
         "Originals": len(originals),
@@ -777,7 +805,7 @@ def mutation_counts(directory):
         "Run": len(ran),
         "Tested": sum(int(originals[k[0]]["tests"]) > 0 for k in ran),
         "Assertions": sum(r["runtime"] == "assertion" for r in ran.values()),
-        "Other": sum(r["runtime"] == "other" for r in ran.values()),
+        "Other": other,
     }
 
 
