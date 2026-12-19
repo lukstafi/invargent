@@ -8277,6 +8277,17 @@ let tag_pair_decls =
   "datatype Pair\n" ^
   "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n"
 
+let check_pair_failure source =
+  let _, annot = infer_source (tag_pair_decls ^ source) in
+  Checker.check_program annot;
+  List.iter (fun (drop_assert_false, funtys, lettys) ->
+      ignore (compile_exported_ml ~drop_assert_false ~funtys ~lettys
+                ~ocamlc_flags:"-warn-error +a"
+                ~run_suffix:"let () = match f (Both (A, A)) with\n\
+                             | exception Stdlib.Match_failure _ -> ()\n\
+                             | _ -> assert false" annot))
+    [true, false, false; false, false, false; false, true, true]
+
 let type_mismatch = "Contradiction in type: Type mismatch"
 
 type floor_fixture = {
@@ -9696,18 +9707,18 @@ let f : Bool =
   | Full (TInt, x) -> (match x with Refl -> assert false)
   | l -> eat l
 |});
-      "#188: export boundaries preserve inhabited matches, type aliases, and equal_assert" >:: (fun () ->
-        let _, annot_pair = infer_source
-            "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
-             datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
-             let f : Pair → Bool = function Both (A, B) -> assert false" in
-        Checker.check_program annot_pair;
-        let rendered_pair =
-          compile_exported_ml
-            ~run_suffix:"let () = match f (Both (A, A)) with exception Assert_failure _ -> () | _ -> assert false"
-            annot_pair in
-        assert_bool ("inhabited Pair match must not emit -> .:\n" ^ rendered_pair)
-          (not (contains rendered_pair "-> ."));
+      "#188 #882: exhausting an inhabited match raises Match_failure" >:: (fun () ->
+        check_pair_failure
+          "let f : Pair → Bool = function Both (A, B) -> assert false";
+        check_pair_failure {|
+datatype Error
+datacons Match_failure : Error
+let raise = fun _ -> True
+let f : Pair → Bool = fun p -> match p with
+  | Both (A, B) -> assert false
+  | Both (B, A) -> assert false
+|});
+      "#188: export boundaries preserve type aliases and equal_assert" >:: (fun () ->
         let _, annot_alias = infer_source
             "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
              let f : Eq (Int, Integer 0) → Bool = function Refl -> assert false" in
@@ -9747,7 +9758,7 @@ let f : Bool =
         Checker.check_program annot_two_cns;
         let rendered_two_cns = compile_exported_ml annot_two_cns in
         assert_bool ("multi-constructor empty payload must fall back instead of _ -> .:\n" ^ rendered_two_cns)
-          (not (contains rendered_two_cns "-> ."));
+          (contains rendered_two_cns "assert false");
         let _, annot_gbox = infer_source
             "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
              datatype GBox : type\n\
@@ -9946,21 +9957,9 @@ let choose b j k m n l1 l2 =
            let _ = packaged True in\n  \
            let h = (function Refl -> assert false) in\n  \
            let _ = h x in True");
-        (* Inhabited local-let single-clause lambdas keep their existing fallback/pattern behavior. *)
-        let _, annot_pair = infer_source
-            "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
-             datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
-             let f : Pair → Bool = fun p ->\n  \
-             let h = (function Both (A, B) -> assert false) in h p" in
-        Checker.check_program annot_pair;
-        List.iter (fun (funtys, lettys) ->
-            let rendered =
-              compile_exported_ml ~funtys ~lettys
-                ~run_suffix:"let () = match f (Both (A, A)) with exception Assert_failure _ -> () | _ -> assert false"
-                annot_pair in
-            assert_bool ("inhabited Pair local-let must not emit -> .:\n" ^ rendered)
-              (not (contains rendered "-> .")))
-          [false, false; true, true];
+        check_pair_failure
+          "let f : Pair → Bool = fun p ->\n  \
+           let h = (function Both (A, B) -> assert false) in h p";
         let _, annot_alias = infer_source (eq_header ^
             "let f : Eq (Int, Integer 0) → Bool = fun x ->\n  \
              let h = (function Refl -> assert false) in h x") in
@@ -9984,7 +9983,7 @@ let choose b j k m n l1 l2 =
               compile_exported_ml ~funtys ~lettys
                 ~run_suffix:"let () = assert f" annot_unprintable in
             assert_bool ("unprintable unanchored refutation must fall back:\n" ^ rendered)
-              (not (contains rendered "-> .")))
+              (contains rendered "assert false"))
           [false, false; true, true]);
       run_example
         ~description:"#332: occurs-check equality export compiles and runs"
