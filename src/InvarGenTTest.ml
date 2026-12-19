@@ -10035,6 +10035,75 @@ external let ok : Bool = "let _ = Ex1' true in true"
 let Ex1'' n = hide
 let () = assert (ok && n = 7)
 |} annot));
+      "#884: external constructor keeps its name across existential packaging" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+external type Shadow = "Ex1 of bool"
+external let hide : ∃n. Integer n = "7"
+external let ok : Bool = "let _ = Ex1 true in true"
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let Ex1' n = hide
+let () = assert (ok && n = 7)
+|} annot));
+      "#884: external constructor keeps its name across a phantom declaration" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+external type Shadow = "| First | (* constructor (* here *) *) Void_phantom : bool -> shadow"
+datatype Void
+external let ok : Bool = "let _ = Void_phantom true in true"
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let _ : void = Void_phantom'
+let () = assert ok
+|} annot));
+      "#884: longer names and mentions leave synthesized names available" >:: (fun () ->
+        let _, annot = infer_source ~check:true {gadt|
+external type Shadow = "Ex10 of bool"
+external type Tags = "[ `Other | `Ex1 ] (* | Ex1 of bool *)"
+external type Other = "Void_phantom' | Ex1' [@note {|] | Ex1 of bool|}]"
+datatype Void
+external let hide : ∃n. Integer n = "7"
+external let ok : Bool = "let Ex1 n = hide in n = 7"
+|gadt} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let _ : void = Void_phantom
+let () = assert ok
+|} annot));
+      "#884: only the re-export declares a constructor at a module path" >:: (fun () ->
+        let check expansion renamed =
+          let _, annot = infer_source ~check:true
+              (Printf.sprintf "external type Shadow = %S\ndatatype Void\n" expansion) in
+          let ml = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
+          assert_equal ~msg:ml ~printer:string_of_bool renamed (contains ml "Void_phantom'") in
+        check "Void_phantom.t" false;
+        check "Void_phantom.t = private Void_phantom" true);
+      "#884: escapes in an attribute cannot hide a constructor" >::: (
+        List.map (fun literal ->
+            literal >:: (fun () ->
+              let expansion = Printf.sprintf "Ex1 [@note (%s,']')]" literal in
+              let _, annot = infer_source ~check:true (Printf.sprintf {|
+external type Shadow = %S
+external let hide : ∃n. Integer n = "7"
+external let token : Shadow = "let v = Ex1 in v"
+|} expansion) in
+              ignore (compile_exported_ml
+                        ~run_suffix:"let Ex1' n = hide\nlet () = assert (n = 7)" annot)))
+          [{|'\039'|}; {|'\x27'|}; {|'\o047'|}]);
+      "#884: quoted text cannot expose a constructor in an attribute or comment" >::: (
+        List.map (fun (label, expansion) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|
+external type Shadow = %S
+external let hide : ∃n. Integer n = "7"
+external let ok : Bool = "let Ex1 n = hide in n = 7"
+|} expansion) in
+              ignore (compile_exported_ml ~run_suffix:"let () = assert ok" annot)))
+          ["quoted extension inside a comment", {gadt|Other (* {%note|*) | Ex1 of bool|} *)|gadt};
+           "prime before a character literal", {|Other [@note f' ']' "| Ex1 of bool"]|};
+           "escaped character in an attribute", {|Other [@note ('\039',']', "| Ex1 of bool")]|};
+           "escaped character in a comment", {|Other (* '\039' '"' "*) | Ex1 of bool" *)|};
+           "empty quotes in a comment", {|Other (* '' '"' "*) | Ex1 of bool" *)|};
+           "CRLF in a comment", "Other (* '\r\n' '\"' \"*) | Ex1 of bool\" *)";
+           "form feed in a quoted extension", "Other (* {%note\012tag|*) | Ex1 of bool|tag} *)"]);
       "#593: external type with two type parameters compiles" >:: (fun () ->
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in

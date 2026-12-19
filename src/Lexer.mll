@@ -68,6 +68,20 @@ let digit = ['0'-'9']
 let lowercase = ['a'-'z']
 let uppercase = ['A'-'Z']
 let ident_body = lowercase | uppercase | digit | '_' | '''
+let ocaml_ident_body = ident_body | ['\128'-'\255']
+let ocaml_ident = (uppercase | lowercase | '_' | ['\128'-'\255']) ocaml_ident_body*
+let ocaml_blank = [' ' '\t' '\012']
+let ocaml_extension = '%' '%'? ocaml_ident ('.' ocaml_ident)*
+let ocaml_delimiter = ['a'-'z' '_']*
+let ocaml_string = '"' ([^ '"' '\\'] | '\\' _)* '"'
+let hex_digit = ['0'-'9' 'a'-'f' 'A'-'F']
+let oct_digit = ['0'-'7']
+(* An unmatched closing quote can pair with the next opening quote and
+   expose a literal ']' or '"' to the enclosing attribute or comment. *)
+let ocaml_char = '''
+  ([^ '\\' ''' '\n' '\r'] | '\r'* '\n'
+   | '\\' (['\\' '"' ''' 'n' 't' 'b' 'r' ' '] | digit digit digit
+           | 'x' hex_digit hex_digit | 'o' ['0'-'3'] oct_digit oct_digit)) '''
 let newline = '\n' | "\r\n"
 rule token = parse
   | [' ' '\t']	{ token lexbuf }
@@ -300,3 +314,62 @@ and string = parse
   | _
       { Buffer.add_char string_buff (Lexing.lexeme_char lexbuf 0);
         string lexbuf }
+
+(* For OCaml export only. Read one valid external type RHS. Look for
+   variant heads at the start or after [=], [private] or [|], including
+   re-exports and GADTs. Skip nested comments and square brackets
+   (attributes, extensions and polymorphic variants), accounting for
+   character and string literals and quoted strings (including quoted
+   extensions) with lowercase ASCII and underscore delimiters. Extra
+   structure items, PPX expansion and value definitions are outside this
+   scan. *)
+and expansion_token = parse
+  | (ocaml_blank | '\n' | '\r')+ { expansion_token lexbuf }
+  | "(*" { expansion_skip `Comment lexbuf; expansion_token lexbuf }
+  | '[' { expansion_skip `Bracket lexbuf; expansion_token lexbuf }
+  | '{' ocaml_extension '|' { expansion_quoted "" lexbuf; `Other }
+  | '{' ocaml_extension ocaml_blank+ (ocaml_delimiter as id) '|'
+      { expansion_quoted id lexbuf; `Other }
+  | '|' | '=' | "private" { `Head }
+  | uppercase ocaml_ident_body* as name { `Name name }
+  | "of" | ':' | "constraint" { `Payload }
+  | eof { `End }
+  | ocaml_ident_body+ | _ { `Other }
+
+and expansion_skip kind = parse
+  | "(*" { expansion_skip `Comment lexbuf; expansion_skip kind lexbuf }
+  | "*)" { if kind <> `Comment then expansion_skip kind lexbuf }
+  | '[' { if kind = `Bracket then expansion_skip `Bracket lexbuf;
+          expansion_skip kind lexbuf }
+  | ']' { if kind <> `Bracket then expansion_skip kind lexbuf }
+  | '{' ocaml_extension '|' { expansion_quoted "" lexbuf; expansion_skip kind lexbuf }
+  | '{' (ocaml_extension ocaml_blank+)? (ocaml_delimiter as id) '|'
+      { expansion_quoted id lexbuf; expansion_skip kind lexbuf }
+  | eof { () }
+  (* Consume the prime in f' before looking for a character such as ']'. *)
+  | ocaml_ident | ocaml_string | ocaml_char | "''" | _ { expansion_skip kind lexbuf }
+
+and expansion_quoted id = parse
+  | '|' (ocaml_delimiter as closing) '}'
+      { if closing <> id then expansion_quoted id lexbuf }
+  | eof { () }
+  | _ { expansion_quoted id lexbuf }
+
+{
+let add_external_constructors text names =
+  let lexbuf = Lexing.from_string text in
+  let rec scan names head =
+    match expansion_token lexbuf with
+    | `End -> names
+    | `Head -> scan names true
+    | `Name name when head ->
+      (* A module path such as Ex1.t starts with the same token. *)
+      let taken = Aux.Strings.add name names in
+      (match expansion_token lexbuf with
+       | `End -> taken
+       | `Head -> scan taken true
+       | `Payload -> scan taken false
+       | _ -> scan names false)
+    | _ -> scan names false in
+  scan names true
+}
