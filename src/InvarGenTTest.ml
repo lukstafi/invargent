@@ -9971,20 +9971,34 @@ let () = assert ok
           assert_equal ~msg:ml ~printer:string_of_bool renamed (contains ml "Void_phantom'") in
         check "Void_phantom.t" false;
         check "Void_phantom.t = private Void_phantom" true);
-      "#884: quoted extension inside a comment cannot end the comment" >:: (fun () ->
-        let _, annot = infer_source ~check:true {gadt|
-external type Shadow = "Other (* {%note|*) | Ex1 of bool|} *)"
+      "#884: escapes in an attribute cannot hide a constructor" >::: (
+        List.map (fun literal ->
+            literal >:: (fun () ->
+              let expansion = Printf.sprintf "Ex1 [@note (%s,']')]" literal in
+              let _, annot = infer_source ~check:true (Printf.sprintf {|
+external type Shadow = %S
+external let hide : ∃n. Integer n = "7"
+external let token : Shadow = "let v = Ex1 in v"
+|} expansion) in
+              ignore (compile_exported_ml
+                        ~run_suffix:"let Ex1' n = hide\nlet () = assert (n = 7)" annot)))
+          [{|'\039'|}; {|'\x27'|}; {|'\o047'|}]);
+      "#884: quoted text cannot expose a constructor in an attribute or comment" >::: (
+        List.map (fun (label, expansion) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|
+external type Shadow = %S
 external let hide : ∃n. Integer n = "7"
 external let ok : Bool = "let Ex1 n = hide in n = 7"
-|gadt} in
-        ignore (compile_exported_ml ~run_suffix:"let () = assert ok" annot));
-      "#884: prime before a character literal cannot end the attribute" >:: (fun () ->
-        let _, annot = infer_source ~check:true {|
-external type Shadow = "Other [@note f' ']' \"| Ex1 of bool\"]"
-external let hide : ∃n. Integer n = "7"
-external let ok : Bool = "let Ex1 n = hide in n = 7"
-|} in
-        ignore (compile_exported_ml ~run_suffix:"let () = assert ok" annot));
+|} expansion) in
+              ignore (compile_exported_ml ~run_suffix:"let () = assert ok" annot)))
+          ["quoted extension inside a comment", {gadt|Other (* {%note|*) | Ex1 of bool|} *)|gadt};
+           "prime before a character literal", {|Other [@note f' ']' "| Ex1 of bool"]|};
+           "escaped character in an attribute", {|Other [@note ('\039',']', "| Ex1 of bool")]|};
+           "escaped character in a comment", {|Other (* '\039' '"' "*) | Ex1 of bool" *)|};
+           "empty quotes in a comment", {|Other (* '' '"' "*) | Ex1 of bool" *)|};
+           "CRLF in a comment", "Other (* '\r\n' '\"' \"*) | Ex1 of bool\" *)";
+           "form feed in a quoted extension", "Other (* {%note\012tag|*) | Ex1 of bool|tag} *)"]);
       "#593: external type with two type parameters compiles" >:: (fun () ->
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
