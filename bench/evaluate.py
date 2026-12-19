@@ -135,8 +135,8 @@ With --export-only, --ablation-single-pass or --reached-only, --compiler
 selects an existing executable and skips the build. The CSV records its
 SHA-256 and marks its source revision and OCaml version as unknown.
 In reached and single-pass runs, that executable lists strategies and
-runs every inference pass. An option error from a supplied compiler in
-either mode stops the run before it writes a table. On a positive exit
+runs every inference pass. In all three modes, an option error from a
+supplied compiler stops the run before it writes a table. On a positive exit
 status with blank stdout, the check reads only complete stderr lines in
 OCaml Arg's unknown-option, missing-argument and wrong-argument forms
 (`CLI_OPTION_ERROR`). It ignores lookalikes in program output and other
@@ -1503,9 +1503,15 @@ def evaluate(row, args, solvers):
         measure_checker = not args.export_only and args.entry == "inferred" and "-no_check" not in flags
         if measure_checker:
             mode.append("-time")
-        status, out, secs = run(
-            checked_invargent_cmd(compiler, mode, flags, gadt, args),
-            args.infer_timeout, cwd=work)
+        cmd = checked_invargent_cmd(compiler, mode, flags, gadt, args)
+        option_error = None
+        if args.compiler is None:
+            status, out, secs = run(cmd, args.infer_timeout, cwd=work)
+        else:
+            status, stdout, stderr, secs = run_split(cmd, args.infer_timeout, cwd=work)
+            if status is not None and status > 0:
+                option_error = cli_option_error(stdout, stderr)
+            out = join_output(stdout, stderr)
         res["infer_time"] = "%.2f" % secs
         if status is None:
             res["invargent"] = "timeout"
@@ -1513,6 +1519,9 @@ def evaluate(row, args, solvers):
             # Killed by a signal, such as the system's memory limit: no verdict.
             res["invargent"] = "killed"
             res["detail"] = "signal %d" % -status
+        elif option_error is not None:
+            res["invargent"] = "error"
+            res["tool_error"] = option_error
         elif status != 0:
             headline, checker_verdict = checker_failure(out)
             if headline is not None:

@@ -1438,6 +1438,46 @@ class ExportOnlyTest(unittest.TestCase):
             self.assertNotIn("checker rejects", proc.stderr)
             self.assertFalse(os.path.exists(out))
 
+    def test_unsupported_horn_option_stops_export(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "old-compiler")
+            diagnostic = "invargent: unknown option '-horn'."
+            compiler.write_text(f"""#!/bin/sh
+echo "{diagnostic}" >&2
+echo 'Usage: invargent [OPTIONS] source.gadt' >&2
+exit 2
+""", encoding="utf-8")
+            compiler.chmod(0o755)
+            out = Path(scratch, "results")
+            proc = run_evaluate([
+                "--export-only", "--compiler", str(compiler), "--solvers", "",
+                "--out", str(out), "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn(f"error: broader_guard: {diagnostic}", proc.stderr)
+            self.assertFalse(out.exists())
+
+    def test_option_lookalike_preserves_inference_rejection(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "supplied compiler")
+            rejection = "No answer in num: numerical abduction failed"
+            compiler.write_text(f"""#!/bin/sh
+echo 'Checking broader_guard'
+echo "invargent: unknown option '-horn'." >&2
+echo '{rejection}' >&2
+exit 2
+""", encoding="utf-8")
+            compiler.chmod(0o755)
+            out = Path(scratch, "results")
+            proc = run_evaluate([
+                "--export-only", "--compiler", str(compiler), "--solvers", "",
+                "--out", str(out), "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            row, = read_csv_rows(out / "export_only.csv")
+            self.assertEqual(row["invargent"], "rejects")
+            self.assertEqual(row["detail"], rejection)
+
     def test_compiler_only_records_verdicts_and_complete_headers(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler = os.path.join(scratch, "supplied compiler")
@@ -3086,7 +3126,7 @@ class RejectionKindTest(unittest.TestCase):
             "Perhaps increase the -num_search_rows parameter.\n"
             "Perhaps increase something else.\n"
         )
-        with mock.patch.object(evaluate, "run", return_value=(2, unknown_hint_out, 0.01)):
+        with mock.patch.object(evaluate, "run_split", return_value=(2, unknown_hint_out, "", 0.01)):
             with self.assertRaises(ValueError):
                 evaluate.evaluate(row, eval_args, [])
             supplied_args = types.SimpleNamespace(
@@ -5784,6 +5824,9 @@ class CheckerTimeoutTest(unittest.TestCase):
                     return "passes", "", True, 0.01
 
                 def fake_run_split(cmd, timeout, cwd=None, stdin=None):
+                    if cmd[0] == expected_compiler:
+                        status, out, secs = fake_run(cmd, timeout, cwd, stdin)
+                        return status, out, "", secs
                     return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", "", 0.01
 
                 row = ["broader_guard", "sprint", "-prefer_guess", "", ""]
