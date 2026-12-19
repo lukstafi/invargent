@@ -118,8 +118,9 @@ let parse_signature lexbuf =
 
 let print_checker_time () =
   if !Infer.time_toplevel then
-    Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
-      Checker.stats.obligations Checker.stats.queries Checker.stats.time
+    Format.printf "Checker: %d obligations, %d solver queries (%d quantified), %.3fs@\n%!"
+      Checker.stats.obligations Checker.stats.queries Checker.stats.quantified
+      Checker.stats.time
 
 let check_annotated annot =
   if !Checker.enabled then (
@@ -345,7 +346,8 @@ let cli_options ?on_item_event ?on_normalized () =
     "-inform", Arg.Set Infer.inform_toplevel,
     " Print type schemes of toplevel definitions as they are inferred";
     "-time", Arg.Set Infer.time_toplevel,
-    " Print the time it took to infer type schemes of toplevel definitions";
+    " Print inference time per toplevel definition and checker time, obligations, \
+      solver queries and how many queries have quantified goals";
     "-no_sig", Arg.Clear do_sig,
     " Do not generate the `.gadti` file";
     "-no_ml", Arg.Clear do_ml,
