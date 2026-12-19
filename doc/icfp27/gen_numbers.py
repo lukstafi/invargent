@@ -1107,6 +1107,10 @@ def main():
     define("ZthreeVersion", re.sub(r"^Z3 version (\S+).*", r"\1", toolchain.get("spacer", "?")))
     define("EldaricaVersion", toolchain.get("eldarica", "?").replace("Eldarica v", ""))
     define("GolemVersion", toolchain.get("golem", TBD).removeprefix("Golem "))
+    # The introduction names each solver once. Both Spacer readings count
+    # towards the combined total.
+    define("HornSolverNames",
+           join_prose([SOLVER_PROSE_NAMES[s] for s in solvers if s != "spacer_int"]))
     if "golem" not in solvers:
         define("AllGolem", TBD)
 

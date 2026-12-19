@@ -736,6 +736,13 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("invalid checker verdict", proc.stderr)
 
+    def test_horn_solver_names(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = run_gen_numbers_on_results(tmp)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros.get("HornSolverNames"), "Spacer, Eldarica, and Golem")
+
     def test_accepts_archived_schema_without_golem(self):
         header, columns, rows = _read_csv_with_header(
             ROOT / "bench" / "results" / "results.csv"
@@ -754,6 +761,7 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
             tables = (out_dir / "tables.tex").read_text(encoding="utf-8")
+            self.assertEqual(macros.get("HornSolverNames"), "Spacer and Eldarica")
             self.assertEqual(macros["AllGolem"], r"\tbd{}")
             self.assertNotIn("MainGolem", macros)
             self.assertIn(" & Spacer & Spacer (Int) & Eldarica & Any & None ", tables)
