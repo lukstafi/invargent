@@ -356,6 +356,47 @@ let tests = "LatticeLogic" >::: [
       (find_witness ~poset:p ~premise:[] ~scope:(VarSet.singleton (v "e"))
          ~hidden:[v "h"] comp));
 
+  "diamond chain keeps one edge per resolved pair" >:: (fun () ->
+    let p = poset_exn [] in
+    (* Number the two arms before their common exit, in elimination order. *)
+    let node i = v (Printf.sprintf "e%02d" i) in
+    let term i = LVar (node i) in
+    let diamonds = List.init 8 (fun i -> 3 * i) in
+    let cnj = List.concat_map (fun i ->
+        let arm j = [leq (term i) (term j); leq (term j) (term (i+3))] in
+        arm (i+1) @ arm (i+2)) diamonds in
+    let edges = ref (LatticeLogic.decompose_formula p cnj) in
+    let eliminate i =
+      let free, lowers, uppers = LatticeLogic.split_edges_on_var p (node i) !edges in
+      edges := LatticeLogic.resolve_var_edges p free lowers uppers in
+    let counts = List.map (fun i ->
+        if i > 0 then eliminate i;
+        eliminate (i+1);
+        eliminate (i+2);
+        List.length !edges) diamonds in
+    (* One edge spans the prefix. Each untouched diamond has four edges. *)
+    assert_equal ~printer:(fun ns -> String.concat ", " (List.map string_of_int ns))
+      [29; 25; 21; 17; 13; 9; 5; 1] counts;
+    let vars = VarSet.of_list (List.init 23 (fun i -> node (i+1))) in
+    let expected = [leq (term 0) (term 24)] in
+    assert_equal ([], expected) (project_exists ~poset:p ~vars cnj);
+    assert_equal expected (project_consequences ~poset:p ~vars cnj));
+
+  "diamond projection combines both arms and the direct edge's locations" >:: (fun () ->
+    let p = poset_exn [] in
+    let point i =
+      let pos = {Lexing.dummy_pos with pos_cnum = i} in
+      make_loc pos pos in
+    let a = lv "e" and b = lv "f" in
+    let arm z i =
+      [Leq (a, z, point i); Leq (z, b, point (i+1))] in
+    let direct = at_guard_use (point 6) (point 3) in
+    let cnj = Leq (a, b, direct) :: (arm (lv "g") 1 @ arm (lv "h") 4) in
+    let vars = VarSet.of_list [v "g"; v "h"] in
+    let expected = [Leq (a, b, loc_union direct (loc_union (point 1) (point 5)))] in
+    assert_equal ([], expected) (project_exists ~poset:p ~vars cnj);
+    assert_equal expected (project_consequences ~poset:p ~vars cnj));
+
   "disjelim join upper bound and meet lower bound" >:: (fun () ->
     let p = poset_exn [["Read"]; ["Write"]; ["Exn"]] in
     with_lattice p @@ fun () ->
