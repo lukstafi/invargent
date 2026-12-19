@@ -159,6 +159,7 @@ end) = struct
     oa_whole : string list;
     oa_other : string list;
     oa_vars : string list;
+    oa_ignores_argument : bool;
     oa_guarded : bool;
     oa_first_guard : obs_expr option;
     oa_later_guards : obs_expr list;
@@ -327,8 +328,7 @@ end) = struct
 
   let ignores_argument = function
     | Ov_lam (_, _, arms, shadowed, _, _, _) when is_straight_line_lam arms shadowed ->
-      let arm = List.hd arms in
-      not (List.exists (fun x -> List.mem x arm.oa_body.oe_fvs) arm.oa_vars)
+      (List.hd arms).oa_ignores_argument
     | _ -> false
 
   let rec is_immediate_choice oe =

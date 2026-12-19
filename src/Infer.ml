@@ -1978,6 +1978,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_whole;
         oa_other;
         oa_vars;
+        oa_ignores_argument = false;
         oa_guarded = true;
         oa_first_guard = None;
         oa_later_guards = [];
@@ -1991,7 +1992,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oa_whole = whole_pat_vars p in
       let oa_other = List.filter (fun x -> not (List.mem x oa_whole)) oa_vars in
       let oa = {
-        oa_whole; oa_other; oa_vars; oa_guarded = true;
+        oa_whole; oa_other; oa_vars; oa_ignores_argument = false; oa_guarded = true;
         oa_first_guard = None; oa_later_guards = [];
         oa_body = oe_empty; oa_is_neg = false;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
@@ -2016,6 +2017,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
            Some (scrutinee, scope)
          | None -> None, None)
       | _ -> None, None in
+    (* A guard hole detaches its branches from the observation graph.
+       Check the source body while it still includes their variable uses. *)
+    let oa_ignores_argument =
+      holes <> None && is_arm && guards = [] &&
+      not (List.exists (fun (x, _) -> expr_uses_var x e) env) in
     let (concl, e), body_oe =
       aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?split_outer ?call gamma' t2 e in
     let neg_prem =
@@ -2090,6 +2096,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       oa_whole;
       oa_other;
       oa_vars;
+      oa_ignores_argument;
       oa_guarded = guards <> [];
       oa_first_guard = first_guard_oe;
       oa_later_guards = List.rev later_guard_oes;
