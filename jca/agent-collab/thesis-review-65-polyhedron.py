@@ -21,6 +21,12 @@ or guards.  This companion script:
 5. Demonstrates isolated face and witness perturbations that break each required
    obligation one at a time, and keeps the safe-but-untypable increasing-margin
    example strictly separate from out-of-scope uncertified positive cases.
+
+--verify-dump reads the two nonempty certificate maps in a UTF-8 JSON dump.
+Each entry supplies its own problem and certificate, with rational coefficients
+encoded as strings. Duplicate keys are ambiguous and rejected. Replay ignores
+the ledger and other report metadata. It checks the entries present without
+reconstructing the historical case list or running synthesis.
 """
 
 from __future__ import annotations
@@ -2122,6 +2128,17 @@ def _parse_frac(s: str) -> Fraction:
     return Fraction(s)
 
 
+def _array(value) -> list:
+    # Iterating a string or object as a row could silently turn it into coefficients.
+    if not isinstance(value, list):
+        raise TypeError(f"Expected JSON array, got {type(value).__name__}")
+    return value
+
+
+def _parse_mat(rows) -> tuple[tuple[Fraction, ...], ...]:
+    return tuple(tuple(_parse_frac(x) for x in _array(row)) for row in _array(rows))
+
+
 def serialize_problem(prob: Problem) -> dict:
     return {
         "name": prob.name,
@@ -2139,16 +2156,12 @@ def deserialize_problem(data: dict) -> Problem:
     return Problem(
         name=data["name"],
         mode=data["mode"],
-        coord_names=tuple(data["coord_names"]),
-        fields=tuple(tuple(tuple(_parse_frac(x) for x in row) for row in F) for F in data["fields"]),
-        guards=tuple(tuple(_parse_frac(x) for x in row) for row in data["guards"]),
-        bases=tuple(tuple(_parse_frac(x) for x in row) for row in data["bases"]),
-        rays=tuple(tuple(_parse_frac(x) for x in row) for row in data["rays"]),
-        caller_hrep=(
-            tuple(tuple(_parse_frac(x) for x in row) for row in data["caller_hrep"])
-            if data["caller_hrep"] is not None
-            else None
-        ),
+        coord_names=tuple(_array(data["coord_names"])),
+        fields=tuple(_parse_mat(F) for F in _array(data["fields"])),
+        guards=_parse_mat(data["guards"]),
+        bases=_parse_mat(data["bases"]),
+        rays=_parse_mat(data["rays"]),
+        caller_hrep=_parse_mat(data["caller_hrep"]) if data["caller_hrep"] is not None else None,
     )
 
 
@@ -2163,22 +2176,14 @@ def serialize_public_certificate(cert: PublicCertificate) -> dict:
 
 def deserialize_public_certificate(data: dict) -> PublicCertificate:
     return PublicCertificate(
-        H=tuple(tuple(_parse_frac(x) for x in row) for row in data["H"]),
+        H=_parse_mat(data["H"]),
         transitions=(
-            tuple(tuple(tuple(_parse_frac(x) for x in row) for row in A) for A in data["transitions"])
+            tuple(_parse_mat(A) for A in _array(data["transitions"]))
             if data["transitions"] is not None
             else None
         ),
-        guard_weights=(
-            tuple(tuple(_parse_frac(x) for x in row) for row in data["guard_weights"])
-            if data["guard_weights"] is not None
-            else None
-        ),
-        caller_openings=(
-            tuple(tuple(_parse_frac(x) for x in row) for row in data["caller_openings"])
-            if data["caller_openings"] is not None
-            else None
-        ),
+        guard_weights=_parse_mat(data["guard_weights"]) if data["guard_weights"] is not None else None,
+        caller_openings=_parse_mat(data["caller_openings"]) if data["caller_openings"] is not None else None,
     )
 
 
@@ -2194,16 +2199,52 @@ def serialize_lifted_certificate(lifted: LiftedCertificate) -> dict:
 
 
 def deserialize_lifted_certificate(data: dict) -> LiftedCertificate:
+    for key in ("n_public", "n_aux"):
+        if type(data[key]) is not int:
+            raise TypeError(f"Expected integer {key}")
     return LiftedCertificate(
         n_public=data["n_public"],
         n_aux=data["n_aux"],
-        nonneg_indices=tuple(data["nonneg_indices"]),
-        equalities=tuple(tuple(_parse_frac(x) for x in row) for row in data["equalities"]),
-        caller_witnesses=tuple(tuple(_parse_frac(x) for x in row) for row in data["caller_witnesses"]),
-        field_witness_maps=tuple(
-            tuple(tuple(_parse_frac(x) for x in row) for row in M) for M in data["field_witness_maps"]
-        ),
+        nonneg_indices=tuple(_array(data["nonneg_indices"])),
+        equalities=_parse_mat(data["equalities"]),
+        caller_witnesses=_parse_mat(data["caller_witnesses"]),
+        field_witness_maps=tuple(_parse_mat(M) for M in _array(data["field_witness_maps"])),
     )
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def verify_dump(report: dict) -> list[str]:
+    """Return all certificate failures, including invalid entries that could not be checked."""
+    if not isinstance(report, dict):
+        raise ValueError("Expected a JSON object")
+    failures = []
+    for section, decode, check in (
+        ("public_certificates", deserialize_public_certificate, check_public_certificate),
+        ("lifted_certificates", deserialize_lifted_certificate, check_lifted_certificate),
+    ):
+        entries = report.get(section)
+        if not isinstance(entries, dict) or not entries:
+            failures.append(f"Expected a nonempty {section} object")
+            continue
+        for name, entry in entries.items():
+            label = f"{section}[{name!r}]"
+            try:
+                problem = deserialize_problem(entry["problem"])
+                result = check(problem, decode(entry["certificate"]))
+            except (KeyError, TypeError, ValueError, ZeroDivisionError, RuntimeError) as exc:
+                failures.append(f"{label}: {exc}")
+                continue
+            if not result.ok:
+                failures.append(f"{label}: failed {', '.join(result.failed_names())}")
+    return failures
 
 
 def _problem_from_historical(case: HistoricalCase) -> Problem:
@@ -2569,20 +2610,26 @@ def run_all(dump_json: bool = False) -> dict:
         f"Expected caller_hv_consistent failure, got {hrep_mismatch_chk.obligations}"
     )
 
-    #     - Round-trip JSON deserialization replay on flagship public and lifted certificates.
-    rt_pub_prob = deserialize_problem(json.loads(json.dumps(serialized_public_certs[flag_prob.name]["problem"])))
-    rt_pub_cert = deserialize_public_certificate(
-        json.loads(json.dumps(serialized_public_certs[flag_prob.name]["certificate"]))
-    )
-    assert check_public_certificate(rt_pub_prob, rt_pub_cert).ok
-    rt_lift_prob = deserialize_problem(json.loads(json.dumps(serialized_lifted_certs[flag_prob.name]["problem"])))
-    rt_lift_cert = deserialize_lifted_certificate(
-        json.loads(json.dumps(serialized_lifted_certs[flag_prob.name]["certificate"]))
-    )
-    assert check_lifted_certificate(rt_lift_prob, rt_lift_cert).ok
+    # Round-trip the flagship certificates through the same decoder as --verify-dump.
+    name = flag_prob.name
+    sample = {
+        "public_certificates": {name: serialized_public_certs[name]},
+        "lifted_certificates": {name: serialized_lifted_certs[name]},
+    }
+    replay = json.loads(json.dumps(sample), object_pairs_hook=_unique_object)
+    assert verify_dump(replay) == []
 
     # 5. Perturbation negative controls.
     perturbations = run_perturbations(flag_prob, flag_pub, flag_lifted, two_prob, two_pub)
+
+    # Run the extra queries last so they cannot change Z3's choice of counterexamples.
+    # A bad public opening must not hide a bad lifted witness in the same dump.
+    replay["public_certificates"][name]["certificate"]["caller_openings"][0][0] = "-1"
+    replay["lifted_certificates"][name]["certificate"]["caller_witnesses"][0][0] = "-1"
+    assert verify_dump(replay) == [
+        f"public_certificates[{name!r}]: failed witness_identities",
+        f"lifted_certificates[{name!r}]: failed caller_inclusion",
+    ]
 
     report = {
         "historical_total": len(hist_cases),
@@ -2636,13 +2683,33 @@ def run_all(dump_json: bool = False) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--dump",
         action="store_true",
         help="Emit deterministic JSON with all matrices, equations, ledger entries, and perturbation counterexamples.",
     )
+    modes.add_argument(
+        "--verify-dump", type=Path, metavar="PATH",
+        help="Check every saved public and lifted certificate against its problem without synthesis.",
+    )
     args = parser.parse_args()
-    run_all(dump_json=args.dump)
+    if args.verify_dump is None:
+        run_all(dump_json=args.dump)
+        return
+
+    path = args.verify_dump
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+        failures = verify_dump(report)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"{path}: {exc}") from exc
+    if failures:
+        raise SystemExit("\n".join(failures))
+    print(
+        f"Verified {len(report['public_certificates'])} public and "
+        f"{len(report['lifted_certificates'])} lifted certificates."
+    )
 
 
 if __name__ == "__main__":
