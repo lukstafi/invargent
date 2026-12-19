@@ -12,6 +12,74 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes [`
 
 `bench/setup.sh` installs the tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. On x86_64 Linux it puts z3 5.4.1 there too, the release build CI uses; elsewhere z3 comes from the package manager. `bench/setup.sh --solvers` stops there. `bench/setup.sh --eldarica` and `bench/setup.sh --golem` run only that solver's step, exiting with an error instead of skipping when the requested version is missing from `PATH` and the platform has no release build. With ghcup present (`brew install ghcup`), the default mode also installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. Any other or extra argument is an error. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
+## Regenerating the evaluation on two hosts
+
+Use the same clean commit on macbook-pro and minix-amd-linux. Check the
+retry line in `Checker.check_retrying` against [the replay](invariant_replay.py)
+before measuring a new revision. Each host needs Python 3.9 or later,
+GNU `timeout`, the build tools, OCaml 5.5.1, Z3 5.4.1, Eldarica 2.3 and
+Golem 0.9.0 on `PATH`. Reserve each machine for the run if you will cite
+times. Choose an existing private scratch parent outside the checkout.
+Each destination must be absent.
+
+Run the following from the repository root on each host. For a smoke test
+add `--subset` to both runs. It takes `liquid_bsearch` through every stage
+with one repeat. Use fresh paths for the full run.
+
+```bash
+# macbook-pro
+python3 -B bench/regenerate.py run "$scratch/mac"
+
+# minix-amd-linux
+python3 -B bench/regenerate.py run "$scratch/linux"
+```
+
+Each host runs the manifest, ablation, unconstrained entry and floor division
+with four jobs and the [paper limits](#limits). It rechecks the ablation
+serially on its original host. Three serial rounds repeat
+`binary_plus_harder`, `interior_result_key` and `switched_result_band`
+in export-only mode. The invariant replay builds the measured revision
+and binds its counts to that host's new `results.csv`.
+Once before submission, add `--mutation` to the Mac run to generate the plan,
+primary study and annotation replay in `mutation/` from the same cohort.
+The study compiles and executes generated code from trusted fixtures.
+
+Only a successful run writes `run.json` with the measured SHA and file
+digests. After a failure, keep the partial directory for diagnosis and
+start with a new one. Copy the Linux directory to the Mac under
+`$scratch/linux`. You can omit the replay build tree `invariants-*/`.
+For example, with the same scratch path on both machines, run on the Mac
+
+```bash
+rsync -a --exclude='invariants-*/' "minix-amd-linux:$scratch/linux" "$scratch/"
+python3 -B bench/regenerate.py compare "$scratch/mac" "$scratch/linux" \
+  --baseline 499e1b93 > "$scratch/summary.json"
+```
+
+Choose the previous **publication** commit for `--baseline` (omit it for
+a subset). The `invargent` header names the **measured** compiler revision.
+The commit publishing those results can come later. For example,
+`499e1b93` published measurements of `3f70a1c6`. Reading the tables from
+`3f70a1c6` itself would pick up the previous run.
+
+The command reports baseline changes on stderr. It checks the four CSV
+revisions against `toolchain.txt`, including the floor-division check from
+the paper, then uses [compare.py](compare.py) with ablation semantics
+for the ablation table. Cross-host differences beyond timing stop the
+comparison. Use the JSON only on exit zero. It gives paired counts by
+table and in total, serial repeat times in seconds, and the count,
+median and range of Linux/Mac time ratios for completed manifest and
+floor runs taking at least one second on the Mac. An empty group has
+null statistics.
+
+The command leaves publication to the author. After reviewing the full
+comparison, publish the Mac CSV and Markdown files for the four tables,
+`toolchain.txt` and `invariant_retries.csv` together under `bench/results/`.
+Rerun the comparison with `--published REV` to verify those ten files
+byte for byte and fill in `publication_revision` (initially null). Keep the
+summary with the run records. The optional mutation study has its own
+[publication procedure](#mutation-study-with-the-checker-on).
+
 ## Exporting Horn headers
 
 ```bash

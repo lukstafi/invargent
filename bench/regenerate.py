@@ -62,9 +62,14 @@ def check_versions():
 
 
 def repeats(subset):
-    for i in range(1, 2 if subset else 4):
+    rounds = 1 if subset else 3
+    for i in range(1, rounds + 1):
         for name in SAMPLE if subset else REPEATS:
             yield name, f"{i}-{name}/export_only.csv"
+
+
+def files_for_comparison(subset):
+    return (*PUBLICATION, *(path for _, path in repeats(subset)))
 
 
 def run_study(out):
@@ -86,8 +91,10 @@ def run(out, subset, mutation):
     if out.resolve().is_relative_to(ROOT):
         raise ValueError("choose a scratch directory outside the checkout")
     out.mkdir(mode=0o700)
-    subprocess.run(["dune", "build", "src/Main.exe", *(["src/GuardProbe.exe"] if mutation else [])],
-                   cwd=ROOT, check=True)
+    targets = ["src/Main.exe"]
+    if mutation:
+        targets.append("src/GuardProbe.exe")
+    subprocess.run(["dune", "build", *targets], cwd=ROOT, check=True)
 
     def evaluate(*args, script="evaluate.py", dest=out, jobs=4):
         cmd = [sys.executable, "-B", ROOT / "bench" / script, "--no-build",
@@ -113,7 +120,7 @@ def run(out, subset, mutation):
     if mutation:
         run_study(out)
     check_checkout(revision)
-    files = [*PUBLICATION, *(path for _, path in repeats(subset))]
+    files = files_for_comparison(subset)
     receipt = dict(measured_revision=revision, platform=sys.platform, subset=subset,
                    sha256={path: ev.file_sha256(out / path) for path in files})
     read_tables(out, receipt)
@@ -129,7 +136,8 @@ def read_tables(directory, receipt):
         table = compare.read_run(directory / (name + ".csv"))
         if table[2].get("invargent") != toolchain.get("invargent"):
             raise ValueError(f"{name}.csv: revision differs from toolchain.txt")
-        if not table[1] or table[2].get("invargent") != revision:
+        if (not table[1] or table[2].get("invargent") != revision
+                or table[2].get("compiler_sha256") != toolchain["compiler_sha256"]):
             raise ValueError(f"{name}.csv: expected rows measured at {revision}")
         tables[name] = table
     header, _, _ = ev.read_csv_with_header(directory / "invariant_retries.csv", strict=True)
@@ -152,7 +160,7 @@ def load_run(directory, platform):
     if receipt["platform"] != platform:
         raise ValueError(f"{directory}: expected {platform}")
     tables, times = read_tables(directory, receipt)
-    for path in (*PUBLICATION, *(p for _, p in repeats(receipt["subset"]))):
+    for path in files_for_comparison(receipt["subset"]):
         if ev.file_sha256(directory / path) != receipt["sha256"][path]:
             raise ValueError(f"{directory / path}: changed since run")
     return receipt, tables, times
@@ -173,11 +181,16 @@ def timing(left, right, column, verdict):
 
 
 def baseline_tables(publication):
+    toolchain = git("show", f"{publication}:bench/results/toolchain.txt")
+    revision = ev.parse_header_meta(toolchain.decode().splitlines())["invargent"]
     with tempfile.TemporaryDirectory() as scratch:
         for table in TABLES:
             path = Path(scratch) / (table + ".csv")
             path.write_bytes(git("show", f"{publication}:bench/results/{path.name}"))
-            yield table, compare.read_run(path)
+            run = compare.read_run(path)
+            if run[2].get("invargent") != revision:
+                raise ValueError(f"{path.name}: revision differs from baseline toolchain.txt")
+            yield table, run
 
 
 def summarize(mac, linux, baseline=None, published=None):
