@@ -164,9 +164,9 @@ let () =
     done
   done
 """
-    client = generated.with_name("grid.ml")
-    client.write_text(ml + grid.replace("PACKAGE", package))
-    subprocess.run(["ocaml",client],check=True)
+    with replay_support.probe_source(generated):
+        subprocess.run(["ocaml","-stdin"],input=ml + grid.replace("PACKAGE",package),
+                       text=True,check=True)
 
 
 def check_double_hinge(compiler):
