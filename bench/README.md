@@ -86,7 +86,12 @@ four columns, `exceptions` lists the one-based query number within the
 program and both replies in Z3 / cvc5 order.
 
 A one-sided decision can trigger an invariant retry in just one run.
-That changes the later queries and stops the comparison without a table.
+If the streams diverge, the driver prints the first differing command
+from each normalized stream to stderr and writes no table. It gives
+both final answers to the last query in the common prefix, or reports
+that no query matched. Command and query numbers start at one per program.
+Only a matched query with one definite answer and one timeout or
+`unknown` warrants `z3_only` or `cvc5_only`.
 An expired cvc5 diagnosis deadline also interrupts the session.
 The zeros in all four columns here therefore cover both complete streams.
 
