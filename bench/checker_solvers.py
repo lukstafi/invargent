@@ -9,7 +9,9 @@ sessions and unrecognised commands. A one-sided decision that changes
 later queries stops the comparison, so every published count covers
 the full stream. No Horn export, arbitrary SMT-LIB or user-supplied logs.
 Read tagged checker failures and the ordinary benchmark
-refusals below from the CLI. Abort on compiler timeouts or tool errors.
+refusals below from the CLI. On success require exactly one unindented
+-time summary in joined stdout and stderr, as in evaluate.py. Abort on
+compiler timeouts or tool errors.
 
 The scratch parent must be an existing directory. All writes start at
 absent paths inside fresh private directories. No existing file, link,
@@ -113,10 +115,12 @@ def check(work, name, flags, source, solver, args):
         raise RuntimeError(f"{name}/{solver} did not finish in 600 s")
     expected = None
     if proc.returncode == 0:
-        summary = ev.CHECKER_TIMING.search(out)
-        if not summary or not (run / (name + ".gadti")).is_file():
-            raise RuntimeError(f"{name}/{solver}: missing checker summary or signature")
-        expected = int(summary.group().split()[3])
+        try:
+            expected = int(ev.checker_timing(out)["queries"])
+        except ev.ToolError as exc:
+            raise RuntimeError(f"{name}/{solver}: {exc}") from exc
+        if not (run / (name + ".gadti")).is_file():
+            raise RuntimeError(f"{name}/{solver}: missing signature")
         verdict = "accepted"
     elif proc.returncode == 2 and (m := ev.CHECKER_REJECTION.search(out)):
         verdict = m[1]

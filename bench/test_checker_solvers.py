@@ -1,8 +1,12 @@
 """Small checker transcripts with known outcomes. No solver installation required."""
 
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
-from checker_solvers import compare, transcript
+from checker_solvers import check, compare, transcript
 
 
 def query(steps):
@@ -16,6 +20,25 @@ UNKNOWN = query("(check-sat)\n; -> unknown\n(get-info :reason-unknown)\n; -> (:r
 
 
 class CheckerSolvers(unittest.TestCase):
+    def test_checked_run_requires_one_summary(self):
+        legacy = "Checker: 7 obligations, 1 solver queries, 0.004s\n"
+        current = legacy.replace("queries,", "queries (0 quantified),")
+
+        def compile_fixture(cmd, *, cwd, **kwargs):
+            (cwd / "p.gadti").touch()
+            (cwd / "queries").write_text(UNSAT)
+            return subprocess.CompletedProcess(cmd, 0, output, "")
+
+        with mock.patch("checker_solvers.subprocess.run", side_effect=compile_fixture):
+            for output in (legacy, current):
+                with self.subTest(output=output), tempfile.TemporaryDirectory() as work:
+                    self.assertEqual(check(Path(work), "p", "", b"", "z3 -in", None),
+                                     ("accepted", transcript(UNSAT)))
+            output = legacy * 2
+            with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(
+                    RuntimeError, "expected one checker timing summary, found 2"):
+                check(Path(work), "p", "", b"", "z3 -in", None)
+
     def test_opposite_decisions(self):
         counts, detail = compare(transcript(SAT + UNSAT), transcript(SAT + SAT))
         self.assertEqual(counts, {"sat": 1, "disagree": 1})

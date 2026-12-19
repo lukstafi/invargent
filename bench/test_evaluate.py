@@ -1207,6 +1207,18 @@ class ResultsMarkdownTest(unittest.TestCase):
 
 
 class ResultsProvenanceTest(unittest.TestCase):
+    def test_checker_timing_formats(self):
+        self.assertIsNone(evaluate.checker_timing(CHECKER_SUMMARY)["quantified"])
+        current = CHECKER_SUMMARY.replace("queries,", "queries (1 quantified),")
+        self.assertEqual(evaluate.checker_timing(current).groupdict(), {
+            "obligations": "7", "queries": "3", "quantified": "1", "seconds": "0.004",
+        })
+        self.assertEqual(evaluate.checker_failure(current), (None, None))
+        for out in (current.replace("1 quantified", "-1 quantified"),
+                    current.replace("1 quantified", "1"), current + CHECKER_SUMMARY):
+            with self.subTest(out=out), self.assertRaises(evaluate.ToolError):
+                evaluate.checker_timing(out)
+
     def test_checked_success_requires_one_exact_summary(self):
         row = ("broader_guard", "sprint", "", "", "")
         args = types.SimpleNamespace(compiler=None, export_only=False, entry="inferred",
@@ -1946,6 +1958,22 @@ class EvaluateSmokeTest(unittest.TestCase):
             raise AssertionError(
                 f"{evaluate.EXE} is missing; run `dune build` first"
             )
+
+    def test_quantified_query_counts(self):
+        for name, total, quantified in (("affine_quarters", 20, 5),
+                                        ("folded_cyclic_value", 5, 0)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=temp_parent()) as work:
+                filename = name + ".gadt"
+                Path(work, filename).write_bytes(evaluate.read_fixture(name)[0])
+                cmd = evaluate.checked_invargent_cmd(
+                    evaluate.EXE, ["-time", "-no_sig"], [], filename, None)
+                proc = subprocess.run(["timeout", "-k", "5", "600", *cmd], cwd=work,
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(f"{total} solver queries ({quantified} quantified),", proc.stdout)
+                summary = evaluate.checker_timing(proc.stdout)
+                self.assertEqual(summary.group("queries", "quantified"),
+                                 (str(total), str(quantified)))
 
     def test_default_mode_smoke(self):
         with tempfile.TemporaryDirectory(

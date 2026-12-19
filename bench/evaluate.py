@@ -40,9 +40,10 @@ bytes).
 
 For results.csv, a successful run with checking enabled must emit exactly
 one unindented -time summary matching CHECKER_TIMING in the initial
-compiler's joined stdout and stderr. Only its obligation count and elapsed
-seconds enter the table. We ignore per-item times, the solver query count
-and later Horn checks. Other outcomes leave both fields blank.
+compiler's joined stdout and stderr. Older compilers omit the parenthesized
+quantified count. Only the obligation count and elapsed seconds enter the
+table. We ignore per-item times, both query counts and later Horn checks.
+Other outcomes leave both fields blank.
 
 The CSV records a checker verdict on success with checking enabled. A negative
 status means a signal killed the process. On the initial compiler run it records
@@ -634,7 +635,16 @@ def verdict(out, status):
 CHECKER_REJECTION = re.compile(r"^Checker: \[(refuted|undecided)\] [^\n]+$", re.M)
 LEGACY_GROUPED_CHECKER = re.compile(r"^Checker: \d+ obligations? fails?:$")
 CHECKER_TIMING = re.compile(
-    r"^Checker: ([0-9]+) obligations, [0-9]+ solver queries, ([0-9]+\.[0-9]{3})s$", re.M)
+    r"^Checker: (?P<obligations>[0-9]+) obligations, (?P<queries>[0-9]+) solver queries"
+    r"(?: \((?P<quantified>[0-9]+) quantified\))?, (?P<seconds>[0-9]+\.[0-9]{3})s$", re.M)
+
+
+def checker_timing(out):
+    summaries = list(CHECKER_TIMING.finditer(out))
+    if len(summaries) != 1:
+        raise ToolError(f"expected one checker timing summary, found {len(summaries)}")
+    return summaries[0]
+
 
 UNKNOWN_HEADLINES = (
     "Checker: the solver could not decide whether these conclusions hold "
@@ -1544,10 +1554,8 @@ def evaluate(row, args, solvers):
             if "-no_check" not in flags:
                 res["checker_verdict"] = "accepted"
             if measure_checker:
-                summaries = CHECKER_TIMING.findall(out)
-                if len(summaries) != 1:
-                    raise ToolError(f"expected one checker timing summary, found {len(summaries)}")
-                res["obligations"], res["checker_time"] = summaries[0]
+                summary = checker_timing(out)
+                res["obligations"], res["checker_time"] = summary.group("obligations", "seconds")
         horn = os.path.join(work, name + ".smt2")
         st = horn_stats(horn) if os.path.exists(horn) else None
         if args.export_only:
