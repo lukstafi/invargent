@@ -16,6 +16,8 @@ on:
       - 'jca/agent-collab/thesis-review-39.lean'
       - 'jca/agent-collab/thesis-review-40.lean'
       - 'jca/paper/sections/appendix.tex'
+      - 'jca/paper/sections/designated.tex'
+      - 'doc/icfp27/appendix.tex'
       - '.github/workflows/lean.yml'
   # Every push to master runs Lean, so each tip carries its own Lean verdict.
   # The launch gate's single read cannot settle a positive path filter at a
@@ -32,7 +34,7 @@ concurrency:
 
 jobs:
   lean:
-    name: Lean axiom audit and FSCD declarations
+    name: Lean axiom audit and paper declarations
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -54,5 +56,8 @@ jobs:
       - name: Build both libraries and audit their axioms
         run: lake build
 
-      - name: Check FSCD declaration maps
+      - name: Check FSCD, JCA and ICFP declaration maps and PR paths
         run: python3 -B check_paper_declarations.py
+
+      - name: Exercise missing declarations and PR paths
+        run: python3 -B test_paper_declarations.py

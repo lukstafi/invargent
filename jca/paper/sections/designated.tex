@@ -1442,20 +1442,24 @@ the encoded instance terms.
 
 \section{Declaration map and provenance}\label{sec:des-mech}
 
-\Cref{tab:des-mech} maps the statements above to exact Lean~4 declarations in
-\code{lean/JCA/Designated/} (Lean~4.19.0 with \code{Std}, audited by
-\code{lean/Audit.lean} against only \code{propext}, \code{Classical.choice},
-and \code{Quot.sound}).
+\Cref{tab:des-mech} maps the statements above to Lean~4.19.0 declarations
+using \code{Std}. The audit in \code{lean/Audit.lean} permits only
+\code{propext}, \code{Classical.choice} and \code{Quot.sound}.
+Names are relative to \code{JCA.Designated} and files to
+\code{lean/JCA/Designated/}. Entries starting with \code{JCA} give the
+full name or the path from \code{lean/}.
+The examples in \code{Controls.lean} test the carrier,
+simultaneous substitution and the choice of order.
 
 \begin{table}[t]
 \centering
 \scriptsize
-\begin{tabular}{@{}p{0.27\textwidth}p{0.69\textwidth}@{}}
+\begin{tabular}{@{}p{0.26\textwidth}p{0.70\textwidth}@{}}
 \toprule
-Result & Exact Lean declarations (\code{lean/JCA/Designated/}) \\
+Result & Exact Lean declarations \\
 \midrule
 Games, validity, escape rules &
-  \code{Games.lean}: \code{JCA.Designated.Trailing}, \code{leading\_iff}, \code{trailing\_iff}.
+  \code{Games.lean}: \code{Trailing}, \code{leading\_iff}, \code{trailing\_iff}.
   \code{Leading.lean}: \code{Leading}, \code{leading\_generic}, \code{free\_inputs}.
   \code{Escape.lean}: \code{Before}, \code{reflexive}, \code{strict}, \code{refl},
   \code{not\_strict\_refl}, \code{Weak}, \code{Strong}, \code{Escape},
@@ -1464,7 +1468,7 @@ Separating examples &
   \code{Separation.lean}: \code{Separation.separation},
   \code{OrderSeparation.strict\_vs\_reflexive}.
   \code{Difference.lean}: \code{Ports.Difference.separation}.
-  \code{Controls.lean}: carrier, simultaneous-substitution, and order controls. \\
+  \code{Controls.lean}: \code{Controls.carrier}, \code{Controls.simultaneous}, \code{Controls.ports}. \\
 Trailing transfer (\cref{thm:des-tail}) &
   \code{Projection.lean}: \code{projection\_iff}.
   \code{Present.lean}: \code{present\_escape}, \code{tail\_patterns}.
@@ -1488,23 +1492,25 @@ Two-stage compression \& DAG certificates (\cref{lem:des-norm,lem:des-frontier,t
   \code{Decompose.lean}: \code{DAG.normalize}.
   \code{Primitive.lean}: \code{DAG.preserve\_primitive}.
   \code{RewriteDAG.lean}: \code{DAG.escape}.
-  \code{Comparable.lean}: \code{Frontier.Phase.first}, \code{commute}, \code{first\_scope}.
-  \code{Generate.lean}: \code{Frontier.Phase.generate}, \code{graph\_length}.
-  \code{Rebuild.lean}: \code{Frontier.first}, \code{second}.
-  \code{Tables.lean}: \code{Frontier.siteCount}, \code{graphBound}, \code{compressed}.
-  \code{Sites.lean}: \code{DAG.siteBound}, \code{inspections}.
-  \code{Replay.lean}: \code{DAG.wins}, \code{replay}, \code{bound}.
-  (\code{JCA/Unification.lean}: \code{guided}; \code{JCA/Certificate/Pointers.lean},
-  \code{Inspect.lean}: \code{Pointers}, \code{inspected}, \code{Rebuild.determined}, \code{transfer}.)
-  \code{Certificate.lean}: \code{DAG.certificateBound}, \code{certificate}.
-  \code{WitnessDAG.lean}: \code{DAG.movesBound}, \code{termsBound}.
+  \code{Comparable.lean}: \code{Frontier.Phase.first}, \code{Frontier.Phase.commute}, \code{Frontier.Phase.first\_scope}.
+  \code{Generate.lean}: \code{Frontier.Phase.generate}, \code{Frontier.Phase.graph\_length}.
+  \code{Rebuild.lean}: \code{Frontier.first}, \code{Frontier.second}.
+  \code{Tables.lean}: \code{Frontier.siteCount}, \code{Frontier.graphBound}, \code{Frontier.compressed}.
+  \code{Sites.lean}: \code{DAG.siteBound}, \code{DAG.inspections}.
+  \code{Replay.lean}: \code{DAG.wins}, \code{DAG.replay}, \code{DAG.bound}.
+  \code{JCA/Unification.lean}: \code{JCA.guided}.
+  \code{JCA/Certificate/Pointers.lean}: \code{JCA.Certificate.Pointers}.
+  \code{JCA/Certificate/Inspect.lean}: \code{JCA.Certificate.inspected},
+  \code{JCA.Certificate.Rebuild.determined}, \code{JCA.Certificate.Rebuild.transfer}.
+  \code{Certificate.lean}: \code{DAG.certificateBound}, \code{DAG.certificate}.
+  \code{WitnessDAG.lean}: \code{DAG.movesBound}, \code{DAG.termsBound}.
   \code{Permission.lean}: \code{DAG.witness\_certificate}.
-  \code{TopDAG.lean}: \code{DAG.share\_game}, \code{top\_certificate}. \\
+  \code{TopDAG.lean}: \code{DAG.share\_game}, \code{DAG.top\_certificate}. \\
 True-premise hardness \& tracks (\cref{thm:des-top-np}) &
-  \code{Reduction.lean}: \code{Clauses.reduction}, \code{strict\_reduction}.
-  \code{OneMissing.lean}: \code{Binary.validity}, \code{reduction}.
-  \code{Guard.lean}: \code{Ports.vary\_tag}, \code{compound}, \code{defined}.
-  \code{Round40.lean}: \code{Ports.Round40.promotion}, \code{strong}.
+  \code{Reduction.lean}: \code{Clauses.reduction}, \code{Clauses.strict\_reduction}.
+  \code{OneMissing.lean}: \code{Binary.validity}, \code{Binary.reduction}.
+  \code{Guard.lean}: \code{Ports.vary\_tag}, \code{Ports.compound}, \code{Ports.defined}.
+  \code{Round40.lean}: \code{Ports.Round40.promotion}, \code{Ports.Round40.strong}.
   \code{TwoCalls.lean}: \code{Tracks.two\_calls}.
   \code{FiniteTracks.lean}: \code{Tracks.finite\_reduction}.
   \code{ProbeRoots.lean}: \code{Tracks.Binary.probe}.
@@ -1513,10 +1519,10 @@ One forbidden read (\cref{lem:des-converse,thm:des-stageA,lem:des-decoder}) &
   \code{Extract.lean}: \code{Forbidden.extract}.
   \code{Guarded.lean}: \code{Forbidden.guarded\_iff}.
   \code{Enriched.lean}: \code{Tracks.stageA}.
-  \code{Decode.lean}: \code{Tracks.Binary.substitute}, \code{decode\_term}.
-  \code{BinaryTracks.lean}: \code{Tracks.Binary.forces}, \code{binary\_iff}.
+  \code{Decode.lean}: \code{Tracks.Binary.substitute}, \code{Tracks.Binary.decode\_term}.
+  \code{BinaryTracks.lean}: \code{Tracks.Binary.forces}, \code{Tracks.Binary.binary\_iff}.
   \code{Source.lean}: \code{JCA.Repeated.Indexed.Source.two\_calls}.
-  \code{Boundary.lean}: \code{Tracks.stageB}, \code{boundary}, \code{indexed}, \code{halting}. \\
+  \code{Boundary.lean}: \code{Tracks.stageB}, \code{Tracks.boundary}, \code{Tracks.indexed}, \code{Tracks.halting}. \\
 \bottomrule
 \end{tabular}
 \caption{Exact Lean~4 declarations supporting the designated-parameter results.}\label{tab:des-mech}
