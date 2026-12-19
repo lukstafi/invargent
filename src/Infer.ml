@@ -3916,14 +3916,18 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                  || ((q.uni_v v || VarSet.mem v linked) && not (VarSet.mem v open_result)))
                enclosing_vars in
            let ex_enclosing = VarSet.diff enclosing_vars all_enclosing in
-           (* A private witness for the actual argument could be chosen
-              just to match the caller's required result. *)
-           let known_argument use = match subst_typ typ_sb use with
-             | Fun (arg, _) -> VarSet.subset (fvs_typ arg) all_enclosing
+           (* Use checks retain type equations only. A private index on
+              either side could then satisfy identity while violating a
+              caller's numeric assertion. An open result type is still
+              free to take the actual argument's type. *)
+           let known t = VarSet.subset (fvs_typ t) all_enclosing in
+           let known_use use = match subst_typ typ_sb use with
+             | Fun (arg, TVar v) when var_sort v = Type_sort -> known arg
+             | Fun (arg, res) -> known arg && known res
              | _ -> false in
-           if not (List.for_all known_argument identity_uses) then
+           if not (List.for_all known_use identity_uses) then
              mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
-               ~else_status:None ~edit:None ~reason:(Some "unresolved caller argument")
+               ~else_status:None ~edit:None ~reason:(Some "unresolved caller index")
            else
            let guard_vars = VarSet.filter (fun v -> var_sort v = Int_sort) locals_fvs in
            let build_body cn chis =

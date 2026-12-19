@@ -8330,6 +8330,13 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let caller = "external plus : ∀n, m[n+1≤m]. Integer n → Integer m\n\
                     let f : ∀n. Integer n → Integer n = fun x -> " in
       ignore (check_identity_refusal (recursive_guard ~caller ~use:"g (plus x)" "g (k - 1) + 1")));
+  "#878 guard: a private result index cannot discard a caller assertion" >:: (fun () ->
+      let caller = "let f : ∀n. Integer n → () = fun x -> " in
+      let source = recursive_guard ~caller ~use:"assert num (x + 1) <= (g x); ()"
+          "g (k - 1) + 1" in
+      ignore (check_identity_refusal source);
+      assert_rejects "the caller requires a larger result" Num_deadcode
+        (replace_once ~sub:"?" ~by:"1 <= k" source));
   "#878 guard: keep the base arm and earlier bindings fixed" >:: (fun () ->
       ignore (check_identity_refusal (recursive_guard ~base:"0" "g (k - 1) + 1"));
       let _, earlier = single_guard (recursive_guard
