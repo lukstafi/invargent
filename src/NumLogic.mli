@@ -345,8 +345,10 @@ val expand_atom :
   ?recover:(equ:bool -> w -> w option) ->
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
-(** Recover a fractional comparison at its input scale under the solved
-    bindings of one export site. Partial application shares the source rows. *)
+(** Recover a fractional comparison under the solved bindings of one export
+    site. Divide by the largest magnitude of a binding coefficient whose
+    [min_int] contribution survives intact. Partial application shares the
+    source rows. *)
 val source_scale :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   NumDefs.formula -> w_subst -> equ:bool -> w -> w option
