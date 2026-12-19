@@ -12,6 +12,13 @@ test('Round 50 paper macros fail in math, but code examples and expanded notatio
     'round-50.html:' + (i + 1) + ': Undefined control sequence \\' + name));
 });
 
+test('an AMS operator is local to the page that declares it', async () => {
+  const use = '<span class="math inline">\\(\\Inst x\\)</span>';
+  const declaration = '<span class="math display">\\[\\DeclareMathOperator{\\Inst}{Inst}\\]</span>';
+  const result = await check([['first.html', declaration + use], ['second.html', use]]);
+  assert.deepEqual(result.errors, ['second.html:1: Undefined control sequence \\Inst']);
+});
+
 test('a malformed span or a rendered error marker cannot bypass the check', async () => {
   const result = await check([['note.html',
     '<span class="math inline">\\nil</span>\n<mjx-merror></mjx-merror>']]);
@@ -31,11 +38,12 @@ test('Review 66 needs the published page and the size anchor on that page', asyn
       '<a href="../Herbrand_JCA.html?view=1#%CE%B1">index</a>',
       '<a href="../../doc/thesis.pdf#page=1">PDF</a>',
       '<a href="https://example.org/#elsewhere">external</a>',
+      '<a id="a%20b" href="#a%20b">literal percent escape</a>',
     ].join('\n')],
     ['agent-collab/thesis-review-66.html', '<section id="size"></section>'],
     ['Herbrand_JCA.html', '<a name="α"></a>'],
   ]);
-  assert.equal(result.links, 5);
+  assert.equal(result.links, 6);
   const file = 'agent-collab/thesis-review-65-polyhedron.html';
   assert.deepEqual(result.errors, [
     file + ':1: no published HTML page for thesis-review-66.md#size',

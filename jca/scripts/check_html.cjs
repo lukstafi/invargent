@@ -1,17 +1,18 @@
 // Check the generated JCA index and the HTML in the three note directories
 // below. Read Pandoc's text-only span.math with \( ... \) or \[ ... \].
-// Compile with MathJax 3 base and AMS. Reject other packages, page macros
+// Compile each page with MathJax 3 base and AMS. Reject other packages
 // and pre-rendered MathJax output. Only a browser checks the CDN script,
 // page JavaScript, font loading and layout. Ignore TeX outside these spans.
 //
 // Resolve nonempty a[href] fragments against the published page URL and
-// match the decoded fragment to an ID, named anchor or the special #top.
+// try literal then decoded IDs and named anchors, or the special #top.
 // Require an explicit HTML filename for other pages. Skip other origins,
 // PDF #page=N and Lean/OCaml #LN links. Targets must exist before scripts
 // run. Assume no <base> tag.
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {unescape: percentDecode} = require('node:querystring');
 const {parse} = require('parse5');
 const mathjax = require('mathjax');
 
@@ -39,7 +40,7 @@ function localFragment(href, url) {
   const target = new URL(href, url);
   if (target.origin !== root.origin || !target.hash) return;
   const page = decodeURIComponent(target.pathname);
-  const fragment = decodeURIComponent(target.hash.slice(1));
+  const fragment = target.hash.slice(1);
   if (/\.pdf$/.test(page) && /^page=\d+$/.test(fragment)) return;
   if (/\.(lean|mli?)$/.test(page) && /^L\d+(-L?\d+)?$/.test(fragment)) return;
   return {page, fragment};
@@ -62,7 +63,9 @@ async function check(inputs) {
     const url = new URL(file.split('/').map(encodeURIComponent).join('/'), root);
     const ids = new Set();
     anchors.set(root.pathname + file, ids);
-    mj.texReset();
+    // texReset clears equation numbers but retains AMS operator definitions.
+    mj.startup.getComponents();
+    mj.startup.makeMethods();
     for (const node of elements(parse(html, {sourceCodeLocationInfo: true}))) {
       const attr = name => node.attrs.find(a => a.name === name)?.value;
       const where = file + ':' + node.sourceCodeLocation?.startLine;
@@ -99,8 +102,13 @@ async function check(inputs) {
 
   for (const {where, href, page, fragment} of links) {
     const ids = anchors.get(page);
-    if (!ids) errors.push(where + ': no published HTML page for ' + href);
-    else if (!ids.has(fragment) && fragment.toLowerCase() !== 'top') {
+    if (!ids) {
+      errors.push(where + ': no published HTML page for ' + href);
+      continue;
+    }
+    if (ids.has(fragment)) continue;
+    const decoded = percentDecode(fragment);
+    if (!ids.has(decoded) && decoded.toLowerCase() !== 'top') {
       errors.push(where + ': no anchor for ' + href);
     }
   }
