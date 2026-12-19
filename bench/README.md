@@ -246,6 +246,24 @@ The published E1 files predate the executable digests. E2 still reads them. To r
 
 ## Certificate search (FSCD E2)
 
+New E1 exports use schema 2. Each row lists its `omitted_stubs`, including
+the original branch index, predicate ID, argument kind and variable ID.
+E2 checks each variable's existential binder in the full prefix and its
+absence from the projected variables. E1 computes `fresh_outside_stubs`
+over all non-stub branches of the parent, even for a component.
+E2 requires the stub predicate to match the premise predicate.
+
+E2 pins both the published schema 1 JSONL and its schema 2 regeneration.
+To replay the 18 saved witnesses against a fresh export without a second
+compiler run, pass the directory written by E1 with `--out-dir` to
+`python3 -B bench/certificate_search.py --e1-dir DIR --replay-only`.
+Schema 2 always checks the summaries. `--allow-unpinned` relaxes the digest
+check only for schema 2. It still checks consistency within each record.
+
+The published schema 1 rows give only the stub count. E2 reports them as
+unchecked unless `--verify-stubs` regenerates the qualified anchors with
+`ShapeProbe.exe`. To reproduce that check and the Lean replay, run
+
 ```bash
 dune build src/ShapeProbe.exe
 cd lean && lake build && cd ..

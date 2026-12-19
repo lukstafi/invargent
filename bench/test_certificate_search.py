@@ -119,6 +119,8 @@ class ArtifactReconciliationTests(unittest.TestCase):
     def test_disk_replay_validates_all_18_saved_witnesses(self) -> None:
         res = e2.replay_saved_results(use_lean=RUN_LEAN_REPLAY)
         self.assertEqual(res["rows_checked"], 189)
+        self.assertFalse(res["stubs_verified"])
+        self.assertEqual(res["stub_source"], "unchecked")
         self.assertEqual(res["witnesses_replayed"], 18)
 
     def test_disk_replay_rejects_inconsistent_and_unknown_verdicts(self) -> None:
@@ -573,68 +575,91 @@ class StubVerificationTests(unittest.TestCase):
     def test_stub_verifier_negative_controls(self) -> None:
         _, by_id = _load_e1_records()
         rec = by_id["compact_array::item10:of_bytes::def"]
-        good_attempt = {
-            "prefix": [
-                {"quant": "forall", "vars": [1]},
-                {"quant": "exists", "vars": [2, 3, 4, 5]},
-            ],
-            "pre_simplify_branches": [
-                {
-                    "index": 0,
-                    "prem": [],
-                    "concl": [{"k": "pred_u", "id": 1, "arg": {"k": "var", "v": 4}}],
-                },
-                {
-                    "index": 1,
-                    "prem": [{"k": "pred_u", "id": 1, "arg": {"k": "var", "v": 1}}],
-                    "concl": [
-                        {
-                            "k": "eqty",
-                            "lhs": {"k": "var", "v": 2},
-                            "rhs": {"k": "var", "v": 3},
-                            "lhs_sort": "type",
-                            "rhs_sort": "type",
-                        }
-                    ],
-                },
-            ],
-        }
-        self.assertTrue(
-            e2.verify_item_omitted_stubs(
-                rec=rec, attempt=good_attempt, expected_pred_u_id=1
-            )["ok"]
-        )
+        rec["e2_schema_version"] = 2
+        rec["omitted_stubs"] = [{
+            "branch_index": 0, "pred_u_id": 1, "arg_kind": "var", "var_id": 0,
+            "quant": "exists", "fresh_outside_stubs": True,
+        }]
+        self.assertTrue(e2.classify_and_translate(rec)["qualified"])
+        for key, bad, error in [
+            ("pred_u_id", 999, "pred_u id"),
+            ("pred_u_id", True, "pred_u id"),
+            ("arg_kind", "cons", "non-variable"),
+            ("quant", "forall", "existential binder"),
+            ("var_id", 999, "existential binder"),
+            ("var_id", 2, "not fresh"),
+            ("fresh_outside_stubs", False, "not fresh"),
+            ("fresh_outside_stubs", 1, "not fresh"),
+            ("branch_index", 1, "branch index"),
+        ]:
+            with self.subTest(field=key, value=bad):
+                changed = copy.deepcopy(rec)
+                changed["omitted_stubs"][0][key] = bad
+                with self.assertRaisesRegex(ValueError, error):
+                    e2.classify_and_translate(changed)
 
-        # Negative control 1: different pred_u ID in stub -> must fail.
-        wrong_id = copy.deepcopy(good_attempt)
-        wrong_id["pre_simplify_branches"][0]["concl"][0]["id"] = 999
-        r1 = e2.verify_item_omitted_stubs(
-            rec=rec, attempt=wrong_id, expected_pred_u_id=1
-        )
-        self.assertFalse(r1["ok"])
-        self.assertTrue(any("pred_u id" in e for e in r1["errors"]))
+        del rec["omitted_stubs"]
+        with self.assertRaisesRegex(ValueError, "missing omitted_stubs"):
+            e2.classify_and_translate(rec)
+        rec["omitted_stubs"] = []
+        with self.assertRaisesRegex(ValueError, "stub count mismatch"):
+            e2.classify_and_translate(rec)
+        rec["parent_branch_counts"]["stubs"] = 0
+        with self.assertRaisesRegex(ValueError, "stub count mismatch with non-empty"):
+            e2.classify_and_translate(rec)
+        rec["parent_branch_counts"]["non_empty_concl"] = 1
+        with self.assertRaisesRegex(ValueError, "anchor and omitted stubs disagree"):
+            e2.classify_and_translate(rec)
 
-        # Negative control 2: non-variable argument in stub -> must fail.
-        non_var = copy.deepcopy(good_attempt)
-        non_var["pre_simplify_branches"][0]["concl"][0]["arg"] = {
-            "k": "cons",
-            "name": "Bool",
-            "args": [],
-        }
-        r2 = e2.verify_item_omitted_stubs(
-            rec=rec, attempt=non_var, expected_pred_u_id=1
-        )
-        self.assertFalse(r2["ok"])
-        self.assertTrue(any("non-variable" in e for e in r2["errors"]))
+    def test_schema_2_replays_offline_and_rejects_downgrade(self) -> None:
+        # In this corpus each omitted branch fills the sole gap in the branch
+        # indices and binds original variable 0. Recreate those rows without OCaml.
+        records, by_id = _load_e1_records()
+        for rec in records:
+            rec["e2_schema_version"] = 2
+            rec["omitted_stubs"] = []
+            if rec["parent_branch_counts"]["stubs"]:
+                indices = set(range(rec["parent_branch_counts"]["total"]))
+                for key in ("parent_branch_indices", "unconditional_shape_branch_indices",
+                            "negative_branch_indices", "empty_conclusion_branch_indices"):
+                    indices.difference_update(rec[key])
+                idx, = indices
+                pid, = (a["id"] for a in rec["non_equation_atoms"]["prem"] if a["k"] == "pred_u")
+                rec["omitted_stubs"].append({
+                    "branch_index": idx, "pred_u_id": pid, "arg_kind": "var", "var_id": 0,
+                    "quant": "exists", "fresh_outside_stubs": True,
+                })
 
-        # Negative control 3: stub variable is not fresh (reused in non-stub branch).
-        non_fresh = copy.deepcopy(good_attempt)
-        non_fresh["pre_simplify_branches"][0]["concl"][0]["arg"] = {"k": "var", "v": 2}
-        r3 = e2.verify_item_omitted_stubs(
-            rec=rec, attempt=non_fresh, expected_pred_u_id=1
-        )
-        self.assertFalse(r3["ok"])
-        self.assertTrue(any("not fresh" in e for e in r3["errors"]))
+        with tempfile.TemporaryDirectory(prefix="test_e2_stubs_") as td:
+            inputs = Path(td) / "e1"
+            shutil.copytree(e2.DEFAULT_E1_DIR, inputs, copy_function=shutil.copyfile)
+
+            def replay(verify=False, pins=e2.PINNED_E1_EXPORTS):
+                (inputs / "e2_one_implication.jsonl").write_text(
+                    "".join(json.dumps(r, sort_keys=True) + "\n" for r in records), encoding="utf-8"
+                )
+                return e2.replay_saved_results(
+                    e1_dir=inputs, expected_jsonl_sha256=pins, verify_stubs=verify,
+                    probe_bin=inputs / "absent", use_lean=False,
+                )
+
+            for verify in (False, True):
+                res = replay(verify)
+                self.assertTrue(res["stubs_verified"])
+                self.assertEqual(res["stub_source"], "omitted_stubs")
+                self.assertEqual(res["stubs_checked"], 17)
+                self.assertEqual(res["witnesses_replayed"], 18)
+
+            rx = by_id["non_outsidein_rx::item3:rx::cond2"]
+            rx["omitted_stubs"][0]["pred_u_id"] = 999
+            with self.assertRaisesRegex(ValueError, "E1 JSONL SHA-256 mismatch"):
+                replay()
+            with self.assertRaisesRegex(ValueError, "pred_u id"):
+                replay(pins=None)
+            rx["e2_schema_version"] = 1
+            del rx["omitted_stubs"]
+            with self.assertRaisesRegex(ValueError, "requires the exact E1 pin"):
+                replay(pins=None)
 
     def test_live_shape_probe_verifies_all_17_omitted_stubs(self) -> None:
         if not PROBE_BIN.is_file():
