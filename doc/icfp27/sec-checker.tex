@@ -240,6 +240,7 @@ Of the \NMutationRun{} executions, \NMutationTested{} ran explicit tests and the
 We observed \NMutationAssertions{} assertion failures.
 All \NMutationOther{} other exceptions were match failures in variants of \texttt{only\_guarded\_arm}.
 The original fails on the same call because its only guard excludes the argument zero.
+Corollary~\ref{cor:safety} does not rule out match failure.
 
 \subsection{What the checker cannot decide}
 \label{sec:undecided}
