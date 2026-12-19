@@ -1707,18 +1707,34 @@ let tests = "NumLogic" >::: [
     assert_equal None (propose ~key:ikey "0<=k ∧ k<=2" "l+k<=2" ["l<=1"] "l<=1"));
   "a rigid successor needs a live integer counterexample at every key (#788)" >:: (fun () ->
     let test ?(max_rows=8192) ?(guard="2<=l") ?(required="i=1") post =
-      refuted_package_bound ~max_rows ~result:(VNam (Int_sort,"l"))
+      refuted_package_bound ~max_rows ~inputs:[] ~result:(VNam (Int_sort,"l"))
         ~admission:(numeric_formula "i=1 ∧ 0<=x ∧ x<=1")
         ~post:(numeric_formula post) ~bands:[numeric_formula guard]
         ~required:(numeric_formula required) ~successor:(numeric_formula "0<=2 l + -i")
         dummy_loc in
     let post = "0<=l ∧ l<=1" in
-    assert_equal (Some (Cst (0,1))) (Option.map fst (test post));
+    assert_equal (Some (Cst (0,1))) (Option.map (fun (_,p,_) -> p) (test post));
     assert_equal None (test "0<=l ∧ x<=l ∧ l<=1");
     assert_equal None (test "3 l=1");
     assert_equal None (test ~guard:"l<=0" post);
     assert_equal None (test ~required:"1<=l" post);
     assert_equal None (test ~max_rows:0 post));
+  "a rigid successor fixes the integer inputs but leaves the key open (#879)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    let i = Lin (1,1,vi "i") and one = Cst (1,1) in
+    let shifted inputs =
+      refuted_package_bound ~max_rows:8192 ~inputs ~result:(vi "l")
+        ~admission:(numeric_formula "0<=i ∧ i<=1 ∧ 0<=x ∧ x<=1 ∧ min(i+x + -1,2 + -i + -x)<=0")
+        ~post:(numeric_formula "l<=1 ∧ min(x+l + -1,1 + -x)<=0")
+        ~bands:[numeric_formula "i+1<=l"] ~required:(numeric_formula "0<=i ∧ i<=1")
+        ~successor:(numeric_formula "2 l + -i + 1<=1") dummy_loc in
+    (* At i=1 both keys allow 1. At i=0 the key 1/2 excludes it. *)
+    let lo = Add [i;one] in
+    assert_equal (Some ([Eq (i,one,dummy_loc); Eq (lo,Cst (2,1),dummy_loc)],one))
+      (Option.map (fun (fixed,p,_) -> fixed,p) (shifted [i;lo]));
+    assert_equal None (shifted []);
+    assert_equal None (shifted [i;Cst (1,2)]);
+    assert_equal None (shifted [Lin (1,1,vi "l")]));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in
