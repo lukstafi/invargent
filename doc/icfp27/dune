@@ -103,3 +103,8 @@
  (action
   (setenv PYTHONWARNINGS error::ResourceWarning
    (run python3 -B test_gen_numbers.py))))
+
+(rule
+ (alias runtest)
+ (deps test_package_artifact.py package_artifact.py gen_numbers.py)
+ (action (run python3 -B test_package_artifact.py)))

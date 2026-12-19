@@ -1,0 +1,6 @@
+name = "proofs"
+defaultTargets = ["InvarGenT"]
+
+[[lean_lib]]
+name = "InvarGenT"
+roots = ["InvarGenT", "DatatypeInvariants"]
