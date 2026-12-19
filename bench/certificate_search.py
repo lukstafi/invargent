@@ -5,7 +5,11 @@ over the one-implication records exported by FSCD E1 (#688).
 Boundary (fail-closed allowlist)
 --------------------------------
 Inputs read:
-  - bench/results/constraint_shapes/e2_one_implication.jsonl (e2_schema_version == 1)
+  - bench/results/constraint_shapes/e2_one_implication.jsonl
+    Schema 2 carries omitted_stubs. Check each summary for consistency.
+    Qualified rows must also justify the anchor strip, even with --allow-unpinned.
+    Accept the published schema 1 pin and its schema 2 regeneration by default.
+    Only the published SHA-256 admits schema 1 without summaries.
   - bench/results/constraint_shapes/provenance.json
   - bench/results/constraint_shapes/programs.csv
   - bench/results/constraint_shapes/summary.json
@@ -13,7 +17,7 @@ Inputs read:
   - Manifest fixtures selected by constraint_shapes.load_validated_manifest.
     An explicit --examples-dir supplies all fixtures, including the two
     equality examples that otherwise come from the pinned corpus.
-  - Optional: ShapeProbe.exe (--verify-stubs) for omitted instantiation-stub checks
+  - Optional: ShapeProbe.exe (--verify-stubs) for that schema 1 pin only
   - Optional: `lake env lean --stdin` in lean/ (--lean-replay) for Problem.solve and
     JCA.DAG.check / JCA.DAG.Family.verify replay.
 
@@ -26,7 +30,7 @@ preserved verbatim):
   2. anchor_stripped: scope == "definition", E1 eligibility == "eligible_after_anchor_strip",
      zero auxiliary branches, item_has_written == item_has_rigid_written ==
      solver_has_written_arg == False, single outermost bare-variable pred_u premise
-     anchor (verified against full_prefix_blocks via orig_id and, under --verify-stubs,
+     anchor (verified against full_prefix_blocks via orig_id and, for schema 2 or --verify-stubs,
      matching omitted existential instantiation stub), pure Type_sort, nontrivial
      finite signature with a nullary constant.
   3. two_row_data_shape: scope == "one_conditional_with_shape", E1 eligibility ==
@@ -50,6 +54,10 @@ Deliberately excluded / refused (never projected or silently relaxed):
   - Malformed graphs, arity mismatches, missing nullary constants, duplicate IDs,
     prefix bijection failures, or manifest/export hash mismatches.
 
+Outputs use a trusted directory. Ordinary file writes create absent files,
+truncate regular files and follow symlinks. FIFOs, devices, descriptor paths
+and other special files get OS semantics and may block or fail.
+
 Verdicts (strict four-way partition):
   - "witness": validated by independent Python original-equation check AND (under
     --lean-replay) Lean Problem.solve == .answer and JCA.DAG.check / Family.verify.
@@ -68,6 +76,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -87,6 +96,10 @@ DEFAULT_OUT_DIR = BENCH_DIR / "results" / "certificate_search"
 DEFAULT_LEAN_DIR = cs.git_repo_root(ROOT) / "lean"
 PINNED_E1_JSONL_SHA256 = (
     "5d1b64087c70fa21d08a552aefdc1222eef6d5033d204e8de12edd348f79be08"
+)
+PINNED_E1_EXPORTS = (
+    PINNED_E1_JSONL_SHA256,
+    "4fb01e0c8a4f3f7119421dbf7177151251459bc0d952b53be3bb18fee17d88ce",
 )
 E2_SEARCH_SCHEMA_VERSION = 1
 
@@ -270,7 +283,7 @@ def load_and_reconcile_e1(
     manifest_path: Path = cs.PINNED_MANIFEST,
     examples_dir: Path | None = None,
     verify_pin: bool = False,
-    expected_jsonl_sha256: str | None = PINNED_E1_JSONL_SHA256,
+    expected_jsonl_sha256: str | tuple[str, ...] | None = PINNED_E1_EXPORTS,
 ) -> dict[str, Any]:
     """Load E1 export artifacts and verify full cross-file reconciliation."""
     prov_path = e1_dir / "provenance.json"
@@ -304,7 +317,9 @@ def load_and_reconcile_e1(
             )
 
     jsonl_sha256 = evaluate.file_sha256(str(jsonl_path))
-    if expected_jsonl_sha256 is not None and jsonl_sha256 != expected_jsonl_sha256:
+    if isinstance(expected_jsonl_sha256, str):
+        expected_jsonl_sha256 = (expected_jsonl_sha256,)
+    if expected_jsonl_sha256 is not None and jsonl_sha256 not in expected_jsonl_sha256:
         raise ValueError(
             f"E1 JSONL SHA-256 mismatch: {jsonl_sha256} != pinned {expected_jsonl_sha256}"
         )
@@ -318,7 +333,8 @@ def load_and_reconcile_e1(
         if not raw_line.strip():
             continue
         rec = json.loads(raw_line)
-        if rec.get("e2_schema_version") != 1:
+        version = rec.get("e2_schema_version")
+        if type(version) is not int or version not in (1, 2):
             raise ValueError(
                 f"{jsonl_path}:{line_no}: unsupported e2_schema_version "
                 f"{rec.get('e2_schema_version')!r}"
@@ -363,7 +379,13 @@ def load_and_reconcile_e1(
         errs = cs.validate_e2_record(rec)
         if errs:
             raise ValueError(f"{rec_id}: E1 validate_e2_record failed: {errs}")
+        if version == 2:
+            validate_stub_summary(rec)
         records.append(rec)
+
+    legacy = jsonl_sha256 == PINNED_E1_JSONL_SHA256
+    if not legacy and any(r["e2_schema_version"] == 1 for r in records):
+        raise ValueError("schema 1 lacks omitted_stubs and requires the exact E1 pin")
 
     # Reconcile per-program export counts against programs.csv (all 250 manifest rows).
     csv_rows: list[dict] = []
@@ -427,6 +449,7 @@ def load_and_reconcile_e1(
         "manifest_by_program": manifest_by_prog,
         "manifest_sha256": manifest_sha256,
         "e1_jsonl_sha256": jsonl_sha256,
+        "legacy": legacy,
         "e1_provenance": provenance,
         "e1_summary": summary,
         "records": records,
@@ -434,90 +457,81 @@ def load_and_reconcile_e1(
 
 
 # ---------------------------------------------------------------------------
-# Omitted instantiation-stub verification (via ShapeProbe.exe)
+# Omitted instantiation-stub verification
 # ---------------------------------------------------------------------------
 
 
-def verify_item_omitted_stubs(
-    *,
-    rec: dict,
-    attempt: dict,
-    expected_pred_u_id: int | None,
-) -> dict[str, Any]:
-    """Verify every omitted stub branch in a ShapeProbe first_attempt for one E2 record.
+def premise_predicate(rec: dict) -> int | None:
+    ids = [a["id"] for a in rec["non_equation_atoms"]["prem"] if a["k"] == "pred_u"]
+    return ids[0] if len(ids) == 1 else None
 
-    E1's classify_branch accepts any empty-premise single-pred_u conclusion regardless
-    of predicate ID or argument. Here we require that every omitted stub uses the exact
-    same pred_u ID as the anchor and applies it to a fresh existential variable absent
-    from all non-stub branches.
-    """
-    branches = attempt.get("pre_simplify_branches") or []
-    prefix_blocks = attempt.get("prefix") or []
 
-    var_quant: dict[int, str] = {}
-    for blk in prefix_blocks:
-        for vid in blk["vars"]:
-            var_quant.setdefault(vid, blk["quant"])
-
-    stubs = [br for br in branches if cs.classify_branch(br) == "stub"]
-    non_stubs = [br for br in branches if cs.classify_branch(br) != "stub"]
-    non_stub_vars: set[int] = set()
-    for br in non_stubs:
-        for a in br["prem"] + br["concl"]:
-            non_stub_vars.update(cs.atom_vars(a))
-
-    expected_stub_count = rec["parent_branch_counts"]["stubs"]
-    errors: list[str] = []
-    if len(stubs) != expected_stub_count:
-        errors.append(
-            f"stub count mismatch: probe found {len(stubs)}, record has {expected_stub_count}"
-        )
-
-    checked_stubs: list[dict] = []
-    for st in stubs:
-        concl = st["concl"]
-        if st["prem"] or len(concl) != 1 or concl[0]["k"] != "pred_u":
-            errors.append(f"stub branch {st['index']}: unexpected shape")
+def validate_stub_summary(rec: dict) -> list[dict]:
+    """A component can omit the branch that carries a parent stub's predicate."""
+    stubs = rec.get("omitted_stubs")
+    counts = rec["parent_branch_counts"]
+    count = counts.get("stubs")
+    if type(count) is not int or not isinstance(stubs, list) or len(stubs) != count:
+        raise ValueError(f"{rec['id']}: missing omitted_stubs or stub count mismatch")
+    if count + counts["counted_positive"] + counts["cfalse"] != counts["non_empty_concl"]:
+        raise ValueError(f"{rec['id']}: stub count mismatch with non-empty branches")
+    used = {v["orig_id"] for v in rec["vars"]}
+    indices = set(
+        rec["parent_branch_indices"] + rec["unconditional_shape_branch_indices"]
+        + rec["negative_branch_indices"] + rec["empty_conclusion_branch_indices"]
+    )
+    for stub in stubs:
+        if not isinstance(stub, dict):
+            raise ValueError(f"{rec['id']}: malformed omitted stub")
+        idx = stub.get("branch_index")
+        where = f"{rec['id']}: stub branch {idx}"
+        if type(idx) is not int or not 0 <= idx < counts["total"] or idx in indices:
+            raise ValueError(f"{where}: invalid or repeated branch index")
+        indices.add(idx)
+        if type(stub.get("pred_u_id")) is not int:
+            raise ValueError(f"{where}: invalid pred_u id")
+        kind = stub.get("arg_kind")
+        vid = stub.get("var_id")
+        fresh = stub.get("fresh_outside_stubs")
+        if kind != "var":
+            if kind not in ("cons", "fun", "extype", "alien") or any(
+                stub.get(k, False) is not None for k in ("var_id", "quant", "fresh_outside_stubs")
+            ):
+                raise ValueError(f"{where}: malformed non-variable pred_u argument")
             continue
-        atom = concl[0]
-        pid = atom["id"]
-        arg = atom["arg"]
-        if expected_pred_u_id is not None and pid != expected_pred_u_id:
-            errors.append(
-                f"stub branch {st['index']}: pred_u id {pid} != anchor id {expected_pred_u_id}"
-            )
-        if arg.get("k") != "var":
-            errors.append(
-                f"stub branch {st['index']}: non-variable pred_u argument {arg.get('k')!r}"
-            )
-            continue
-        vid = arg["v"]
-        q = var_quant.get(vid)
-        if q != "exists":
-            errors.append(
-                f"stub branch {st['index']}: stub variable {vid} has quantifier {q!r}, expected 'exists'"
-            )
-        if vid in non_stub_vars:
-            errors.append(
-                f"stub branch {st['index']}: stub variable {vid} is not fresh (occurs in non-stub branch)"
-            )
-        checked_stubs.append(
-            {
-                "branch_index": st["index"],
-                "pred_u_id": pid,
-                "var_id": vid,
-                "quant": q,
-                "fresh_outside_stubs": vid not in non_stub_vars,
-            }
-        )
+        if type(vid) is not int or type(fresh) is not bool:
+            raise ValueError(f"{where}: invalid variable or freshness flag")
+        binders = [b["quant"] for b in rec["full_prefix_blocks"] for v in b["vars"] if v == vid]
+        if len(binders) != 1 or stub.get("quant") != binders[0]:
+            raise ValueError(f"{where}: inconsistent binder for {vid}")
+        # A variable absent from a component can still occur in a sibling.
+        if (fresh or rec["scope"] != "component") and fresh != (vid not in used):
+            raise ValueError(f"{where}: inconsistent freshness for {vid}")
+    return stubs
 
+
+def verify_omitted_stubs(rec: dict, anchor: int | None) -> dict:
+    """An anchor strip needs a matching predicate on a fresh existential."""
+    stubs = validate_stub_summary(rec)
+    if (anchor is None and stubs) or (anchor is not None and not stubs):
+        raise ValueError(f"{rec['id']}: anchor and omitted stubs disagree")
+    for stub in stubs:
+        where = f"{rec['id']}: stub branch {stub['branch_index']}"
+        if type(anchor) is not int or stub["pred_u_id"] != anchor:
+            raise ValueError(f"{where}: pred_u id does not match anchor {anchor}")
+        if stub["arg_kind"] != "var":
+            raise ValueError(f"{where}: non-variable pred_u argument")
+        if stub["quant"] != "exists":
+            raise ValueError(f"{where}: expected an existential binder")
+        if not stub["fresh_outside_stubs"]:
+            raise ValueError(f"{where}: variable is not fresh")
     return {
-        "ok": not errors,
-        "expected_stub_count": expected_stub_count,
+        "ok": True,
+        "expected_stub_count": rec["parent_branch_counts"]["stubs"],
         "observed_stub_count": len(stubs),
-        "expected_pred_u_id": expected_pred_u_id,
-        "stubs": checked_stubs,
-        "errors": errors,
+        "expected_pred_u_id": anchor,
+        "stubs": stubs,
+        "errors": [],
     }
 
 
@@ -536,7 +550,6 @@ def probe_and_verify_stubs(
         raise FileNotFoundError(f"ShapeProbe binary not found: {probe_bin}")
 
     progs = sorted({r["program"] for r in target_records})
-    probe_cache: dict[str, dict] = {}
     regen_e2_by_id: dict[str, dict] = {}
     for prog in progs:
         mrow = manifest_by_program[prog]
@@ -549,42 +562,20 @@ def probe_and_verify_stubs(
             check_parity=False,
         )
         _, e2_recs, _ = cs.summarize_program_result(run_rec, corpus_rev=corpus_rev)
-        probe_cache[prog] = run_rec
         for er in e2_recs:
             regen_e2_by_id[er["id"]] = er
 
     results: dict[str, dict[str, Any]] = {}
     for rec in target_records:
         rec_id = rec["id"]
-        run_rec = probe_cache[rec["program"]]
-        probe_json = run_rec["shape"]
-        if probe_json is None:
-            raise RuntimeError(f"ShapeProbe produced no JSON for {rec['program']}")
-        matching_items = [
-            it
-            for it in probe_json["items"]
-            if it["ordinal"] == rec["item_ordinal"] and it["name"] == rec["item_name"]
-        ]
-        if len(matching_items) != 1:
-            raise RuntimeError(
-                f"{rec_id}: expected 1 matching probe item, found {len(matching_items)}"
-            )
-        item = matching_items[0]
-        attempt = item["first_attempt"]
-        if attempt is None:
-            raise RuntimeError(f"{rec_id}: probe item has no first_attempt")
-
-        prem_pred_us = [
-            a["id"]
-            for a in rec["non_equation_atoms"]["prem"]
-            if a["k"] == "pred_u"
-        ]
-        expected_pid = prem_pred_us[0] if len(prem_pred_us) == 1 else None
-        stub_verdict = verify_item_omitted_stubs(
-            rec=rec, attempt=attempt, expected_pred_u_id=expected_pid
-        )
         regen = regen_e2_by_id.get(rec_id)
-        regen_matches = regen is not None and canonical_json(regen) == canonical_json(rec)
+        if regen is None:
+            raise ValueError(f"{rec_id}: missing from regenerated E1 export")
+        stub_verdict = verify_omitted_stubs(regen, premise_predicate(rec))
+        # The published pin predates the summaries. Compare every original field.
+        original = dict(regen, e2_schema_version=1)
+        del original["omitted_stubs"]
+        regen_matches = canonical_json(original) == canonical_json(rec)
         stub_verdict["regenerated_record_exact_match"] = regen_matches
         if not regen_matches:
             stub_verdict["ok"] = False
@@ -598,6 +589,32 @@ def probe_and_verify_stubs(
 # ---------------------------------------------------------------------------
 # Fail-closed qualification, prefix verification, and translation
 # ---------------------------------------------------------------------------
+
+
+def translate_export(e1: dict, verify_stubs: bool, probe_bin: Path) -> tuple[list, dict, str]:
+    """Search and disk replay use the same evidence for each qualified anchor."""
+    records = e1["records"]
+    translated = [classify_and_translate(rec) for rec in records]
+    if not e1["legacy"]:
+        checks = {tr["id"]: tr["stub_verification"] for tr in translated
+                  if "stub_verification" in tr}
+        return translated, checks, "omitted_stubs"
+    if not verify_stubs:
+        return translated, {}, "unchecked"
+    anchored = [
+        rec for rec, tr in zip(records, translated)
+        if tr["qualified"] and tr["anchor_pred_u_id"] is not None
+    ]
+    checks = probe_and_verify_stubs(
+        target_records=anchored,
+        manifest_by_program=e1["manifest_by_program"],
+        probe_bin=probe_bin,
+        corpus_rev=e1["e1_provenance"]["corpus_rev"],
+    )
+    failed = {k: v for k, v in checks.items() if not v["ok"]}
+    if failed:
+        raise ValueError(f"omitted stub verification failed: {failed}")
+    return translated, checks, "ShapeProbe.exe"
 
 
 def _outermost_forall_orig_vars(full_prefix_blocks: list[dict]) -> set[int]:
@@ -759,7 +776,17 @@ def _extract_single_anchor_pred_u(
 
 
 def classify_and_translate(rec: dict) -> dict[str, Any]:
-    """Independently check fail-closed qualification and translate one E1 record."""
+    """Verify the omitted branches before a translated problem reaches the solver."""
+    tr = _translate(rec)
+    if tr["qualified"] and rec["e2_schema_version"] == 2:
+        anchor = tr["anchor_pred_u_id"]
+        check = verify_omitted_stubs(rec, anchor)
+        if anchor is not None:
+            tr["stub_verification"] = check
+    return tr
+
+
+def _translate(rec: dict) -> dict[str, Any]:
     rec_id = rec["id"]
     scope = rec["scope"]
     e1_elig = rec["eligibility"]
@@ -2600,7 +2627,7 @@ def replay_saved_results(
     lean_dir: Path = DEFAULT_LEAN_DIR,
     timeout_s: float = 30.0,
     verify_pin: bool = False,
-    expected_jsonl_sha256: str | None = PINNED_E1_JSONL_SHA256,
+    expected_jsonl_sha256: str | tuple[str, ...] | None = PINNED_E1_EXPORTS,
     verify_stubs: bool = False,
     probe_bin: Path = cs.DEFAULT_PROBE_BIN,
 ) -> dict[str, Any]:
@@ -2628,25 +2655,7 @@ def replay_saved_results(
     if [r["id"] for r in saved_rows] != [r["id"] for r in e1_records]:
         raise ValueError("results.jsonl ID sequence diverges from E1 JSONL order")
 
-    translated_list = [classify_and_translate(rec) for rec in e1_records]
-
-    stubs_checked = 0
-    if verify_stubs:
-        anchored_records = [
-            rec
-            for rec, tr in zip(e1_records, translated_list)
-            if tr["qualified"] and tr["anchor_pred_u_id"] is not None
-        ]
-        stub_checks = probe_and_verify_stubs(
-            target_records=anchored_records,
-            manifest_by_program=e1["manifest_by_program"],
-            probe_bin=probe_bin,
-            corpus_rev=e1["e1_provenance"]["corpus_rev"],
-        )
-        failed_stubs = {k: v for k, v in stub_checks.items() if not v["ok"]}
-        if failed_stubs:
-            raise ValueError(f"disk replay stub verification failed: {failed_stubs}")
-        stubs_checked = len(stub_checks)
+    translated_list, stub_checks, stub_source = translate_export(e1, verify_stubs, probe_bin)
 
     valid_verdicts = {"witness", "negative", "limit", "excluded"}
     replayed = 0
@@ -2746,8 +2755,9 @@ def replay_saved_results(
         "witnesses_replayed": replayed,
         "verdict_counts": dict(sorted(verdict_counts.items())),
         "lean_replayed": use_lean,
-        "stubs_verified": verify_stubs,
-        "stubs_checked": stubs_checked,
+        "stub_source": stub_source,
+        "stubs_verified": stub_source != "unchecked",
+        "stubs_checked": sum(c["observed_stub_count"] for c in stub_checks.values()),
     }
 
 
@@ -2776,7 +2786,7 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
         else "validated in Python against both original branches (Lean replay not run or incomplete in this invocation)"
     )
     stub_note = (
-        f"`ShapeProbe.exe` confirmed all {provenance['stubs_verified_count']} omitted instantiation stubs use the exact same `pred_u` ID applied to a fresh existential variable (`src/Infer.ml` `constr_gen_letrec`, corroborated by `revert_uni` in `src/search/TermAbd.ml`)."
+        f"`{provenance.get('stub_source', 'ShapeProbe.exe')}` confirmed all {provenance['stubs_verified_count']} omitted instantiation stubs use the exact same `pred_u` ID applied to a fresh existential variable (`src/Infer.ml` `constr_gen_letrec`, corroborated by `revert_uni` in `src/search/TermAbd.ml`)."
         if provenance["stubs_verified"]
         else "Omitted instantiation-stub verification via `ShapeProbe.exe` was not enabled in this invocation (`--verify-stubs`)."
     )
@@ -2837,19 +2847,19 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
         "# Certificate search over the E1 one-implication export (FSCD E2)",
         "",
         "This directory holds the committed results, controls, and provenance for FSCD E2 (#689), "
-        "run over E1's 189 exported records in [`../constraint_shapes/e2_one_implication.jsonl`](../constraint_shapes/e2_one_implication.jsonl) "
+        f"run over E1's 189 exported records in `{provenance['e1_jsonl_path']}` "
         f"at corpus revision `{provenance['corpus_rev']}`.",
         "",
         "## Regeneration and provenance",
         "",
         "```sh",
         provenance["regeneration_command"],
-        "python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe",
+        "python3 -B bench/test_certificate_search.py",
         "```",
         "",
         f"- **Corpus revision**: `{provenance['corpus_rev']}`",
         f"- **Manifest**: `{provenance['manifest_path']}` (Git blob `{provenance['manifest_git_blob']}`, SHA-256 `{provenance['manifest_sha256']}`)",
-        f"- **E1 JSONL**: `bench/results/constraint_shapes/e2_one_implication.jsonl` (SHA-256 `{provenance['e1_jsonl_sha256']}`)",
+        f"- **E1 JSONL**: `{provenance['e1_jsonl_path']}` (SHA-256 `{provenance['e1_jsonl_sha256']}`)",
         f"- **Lean toolchain**: `{provenance['toolchain']['lean'] or 'not run'}`",
         f"- **Python**: `{provenance['toolchain']['python']}`",
         f"- **Per-instance Lean timeout**: `{provenance['budget_policy']['instance_timeout_seconds']} s` (shared across solve and replay; a budget stop yields `limit`, never `negative`).",
@@ -2899,9 +2909,9 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _build_regen_command(args: argparse.Namespace) -> str:
+def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     parts: list[str] = []
-    if args.verify_stubs:
+    if stub_source == "ShapeProbe.exe":
         parts.append("dune build src/ShapeProbe.exe")
     if args.lean_replay:
         parts.append("(cd lean && lake build)")
@@ -2910,6 +2920,12 @@ def _build_regen_command(args: argparse.Namespace) -> str:
         cmd.append("--verify-pin")
     if args.allow_unpinned:
         cmd.append("--allow-unpinned")
+    for flag, value, default in [
+        ("--e1-dir", args.e1_dir, DEFAULT_E1_DIR),
+        ("--out-dir", args.out_dir, DEFAULT_OUT_DIR),
+    ]:
+        if Path(value).resolve() != default:
+            cmd.extend([flag, str(Path(value).resolve())])
     if args.verify_stubs:
         cmd.append("--verify-stubs")
     if args.lean_replay:
@@ -2917,7 +2933,7 @@ def _build_regen_command(args: argparse.Namespace) -> str:
     cmd.extend(["--instance-timeout", f"{args.instance_timeout:g}"])
     if args.budget_control_timeout != 1.0:
         cmd.extend(["--budget-control-timeout", f"{args.budget_control_timeout:g}"])
-    parts.append(" ".join(cmd))
+    parts.append(shlex.join(cmd))
     return " && ".join(parts)
 
 
@@ -2940,7 +2956,7 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
             timeout_s=args.instance_timeout,
             verify_pin=args.verify_pin,
             expected_jsonl_sha256=(
-                None if args.allow_unpinned else PINNED_E1_JSONL_SHA256
+                None if args.allow_unpinned else PINNED_E1_EXPORTS
             ),
             verify_stubs=args.verify_stubs,
             probe_bin=probe_bin,
@@ -2954,30 +2970,13 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         examples_dir=examples_dir,
         verify_pin=args.verify_pin,
         expected_jsonl_sha256=(
-            None if args.allow_unpinned else PINNED_E1_JSONL_SHA256
+            None if args.allow_unpinned else PINNED_E1_EXPORTS
         ),
     )
     records = e1["records"]
     records_by_id = {r["id"]: r for r in records}
 
-    translated = [classify_and_translate(r) for r in records]
-    anchored_records = [
-        rec
-        for rec, tr in zip(records, translated)
-        if tr["qualified"] and tr["anchor_pred_u_id"] is not None
-    ]
-
-    stub_checks: dict[str, dict[str, Any]] = {}
-    if args.verify_stubs:
-        stub_checks = probe_and_verify_stubs(
-            target_records=anchored_records,
-            manifest_by_program=e1["manifest_by_program"],
-            probe_bin=probe_bin,
-            corpus_rev=e1["e1_provenance"]["corpus_rev"],
-        )
-        failed_stubs = {k: v for k, v in stub_checks.items() if not v["ok"]}
-        if failed_stubs:
-            raise RuntimeError(f"omitted stub verification failed: {failed_stubs}")
+    translated, stub_checks, stub_source = translate_export(e1, args.verify_stubs, probe_bin)
 
     result_rows: list[dict[str, Any]] = []
     for rec, tr in zip(records, translated):
@@ -3142,12 +3141,13 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         "manifest_path": os.path.relpath(manifest_path, ROOT),
         "manifest_git_blob": e1["e1_provenance"]["manifest_git_blob"],
         "manifest_sha256": e1["manifest_sha256"],
-        "e1_jsonl_path": "bench/results/constraint_shapes/e2_one_implication.jsonl",
+        "e1_jsonl_path": os.path.relpath(e1_dir / "e2_one_implication.jsonl", ROOT),
         "e1_jsonl_sha256": e1["e1_jsonl_sha256"],
         "pin_verified": args.verify_pin,
         "allow_unpinned": args.allow_unpinned,
-        "stubs_verified": args.verify_stubs,
-        "stubs_verified_count": len(stub_checks),
+        "stub_source": stub_source,
+        "stubs_verified": stub_source != "unchecked",
+        "stubs_verified_count": sum(c["observed_stub_count"] for c in stub_checks.values()),
         "lean_replayed": args.lean_replay,
         "budget_policy": {
             "instance_timeout_seconds": args.instance_timeout,
@@ -3159,7 +3159,7 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
             "python": sys.version.split()[0],
             "lean": lean_version_string(lean_dir) if args.lean_replay else None,
         },
-        "regeneration_command": _build_regen_command(args),
+        "regeneration_command": _build_regen_command(args, stub_source),
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -3191,7 +3191,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--probe-bin", default=str(cs.DEFAULT_PROBE_BIN))
     p.add_argument("--verify-pin", action="store_true")
     p.add_argument("--allow-unpinned", action="store_true")
-    p.add_argument("--verify-stubs", action="store_true")
+    p.add_argument("--verify-stubs", action="store_true",
+                   help="Probe the legacy E1 pin. Schema 2 always checks omitted_stubs offline.")
     p.add_argument("--lean-replay", action="store_true")
     p.add_argument("--replay-only", action="store_true")
     p.add_argument("--instance-timeout", type=float, default=30.0)
