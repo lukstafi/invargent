@@ -251,7 +251,8 @@ the original branch index, predicate ID, argument kind and variable ID.
 E2 checks each variable's existential binder in the full prefix and its
 absence from the projected variables. E1 computes `fresh_outside_stubs`
 over all non-stub branches of the parent, even for a component.
-E2 requires the stub predicate to match the premise predicate.
+For each qualified anchor, E2 requires the stub predicate to match the
+premise predicate. An excluded component can omit that premise.
 
 E2 pins both the published schema 1 JSONL and its schema 2 regeneration.
 To replay the 18 saved witnesses against a fresh export without a second

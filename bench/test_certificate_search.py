@@ -585,11 +585,11 @@ class StubVerificationTests(unittest.TestCase):
             ("pred_u_id", 999, "pred_u id"),
             ("pred_u_id", True, "pred_u id"),
             ("arg_kind", "cons", "non-variable"),
-            ("quant", "forall", "existential binder"),
-            ("var_id", 999, "existential binder"),
-            ("var_id", 2, "not fresh"),
-            ("fresh_outside_stubs", False, "not fresh"),
-            ("fresh_outside_stubs", 1, "not fresh"),
+            ("quant", "forall", "inconsistent binder"),
+            ("var_id", 999, "inconsistent binder"),
+            ("var_id", 2, "inconsistent freshness"),
+            ("fresh_outside_stubs", False, "inconsistent freshness"),
+            ("fresh_outside_stubs", 1, "freshness flag"),
             ("branch_index", 1, "branch index"),
         ]:
             with self.subTest(field=key, value=bad):
@@ -597,6 +597,20 @@ class StubVerificationTests(unittest.TestCase):
                 changed["omitted_stubs"][0][key] = bad
                 with self.assertRaisesRegex(ValueError, error):
                     e2.classify_and_translate(changed)
+
+        for changes, error in [
+            (dict(arg_kind="cons", var_id=None, quant=None, fresh_outside_stubs=None), "non-variable"),
+            (dict(var_id=2, fresh_outside_stubs=False), "not fresh"),
+        ]:
+            changed = copy.deepcopy(rec)
+            changed["omitted_stubs"][0].update(changes)
+            with self.assertRaisesRegex(ValueError, error):
+                e2.classify_and_translate(changed)
+        universal = copy.deepcopy(rec)
+        universal["full_prefix_blocks"][0]["quant"] = "forall"
+        universal["omitted_stubs"][0]["quant"] = "forall"
+        with self.assertRaisesRegex(ValueError, "expected an existential"):
+            e2.classify_and_translate(universal)
 
         del rec["omitted_stubs"]
         with self.assertRaisesRegex(ValueError, "missing omitted_stubs"):
@@ -649,6 +663,18 @@ class StubVerificationTests(unittest.TestCase):
                 self.assertEqual(res["stub_source"], "omitted_stubs")
                 self.assertEqual(res["stubs_checked"], 17)
                 self.assertEqual(res["witnesses_replayed"], 18)
+
+            # An excluded component need not contain the parent stub's predicate.
+            comp = by_id["impossible_maximum::item3:safe::comp2"]
+            counts = comp["parent_branch_counts"]
+            comp["omitted_stubs"].append({
+                "branch_index": counts["total"], "pred_u_id": 99, "arg_kind": "var",
+                "var_id": 999, "quant": "exists", "fresh_outside_stubs": True,
+            })
+            comp["full_prefix_blocks"][0]["vars"].append(999)
+            for key in ("total", "non_empty_concl", "stubs"):
+                counts[key] += 1
+            self.assertEqual(replay(pins=None)["witnesses_replayed"], 18)
 
             rx = by_id["non_outsidein_rx::item3:rx::cond2"]
             rx["omitted_stubs"][0]["pred_u_id"] = 999

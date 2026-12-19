@@ -6,8 +6,8 @@ Boundary (fail-closed allowlist)
 --------------------------------
 Inputs read:
   - bench/results/constraint_shapes/e2_one_implication.jsonl
-    Schema 2 carries omitted_stubs. Check every summary against the parent
-    prefix, projected variables and premise predicate, even with --allow-unpinned.
+    Schema 2 carries omitted_stubs. Check each summary for consistency.
+    Qualified rows must also justify the anchor strip, even with --allow-unpinned.
     Accept the published schema 1 pin and its schema 2 regeneration by default.
     Only the published SHA-256 admits schema 1 without summaries.
   - bench/results/constraint_shapes/provenance.json
@@ -380,9 +380,7 @@ def load_and_reconcile_e1(
         if errs:
             raise ValueError(f"{rec_id}: E1 validate_e2_record failed: {errs}")
         if version == 2:
-            # Excluded rows can have a premise predicate without an instantiation.
-            # Wherever E1 did omit a branch, require a unique matching predicate.
-            verify_omitted_stubs(rec, premise_predicate(rec) if rec.get("omitted_stubs") else None)
+            validate_stub_summary(rec)
         records.append(rec)
 
     legacy = jsonl_sha256 == PINNED_E1_JSONL_SHA256
@@ -468,8 +466,8 @@ def premise_predicate(rec: dict) -> int | None:
     return ids[0] if len(ids) == 1 else None
 
 
-def verify_omitted_stubs(rec: dict, anchor: int | None) -> dict:
-    """Check original branch and variable IDs before accepting an anchor strip."""
+def validate_stub_summary(rec: dict) -> list[dict]:
+    """A component can omit the branch that carries a parent stub's predicate."""
     stubs = rec.get("omitted_stubs")
     counts = rec["parent_branch_counts"]
     count = counts.get("stubs")
@@ -477,11 +475,6 @@ def verify_omitted_stubs(rec: dict, anchor: int | None) -> dict:
         raise ValueError(f"{rec['id']}: missing omitted_stubs or stub count mismatch")
     if count + counts["counted_positive"] + counts["cfalse"] != counts["non_empty_concl"]:
         raise ValueError(f"{rec['id']}: stub count mismatch with non-empty branches")
-    if (anchor is None and stubs) or (anchor is not None and not stubs):
-        raise ValueError(f"{rec['id']}: anchor and omitted stubs disagree")
-    if anchor is not None and type(anchor) is not int:
-        raise ValueError(f"{rec['id']}: invalid anchor id")
-
     used = {v["orig_id"] for v in rec["vars"]}
     indices = set(
         rec["parent_branch_indices"] + rec["unconditional_shape_branch_indices"]
@@ -495,19 +488,46 @@ def verify_omitted_stubs(rec: dict, anchor: int | None) -> dict:
         if type(idx) is not int or not 0 <= idx < counts["total"] or idx in indices:
             raise ValueError(f"{where}: invalid or repeated branch index")
         indices.add(idx)
-        if type(stub.get("pred_u_id")) is not int or stub["pred_u_id"] != anchor:
-            raise ValueError(f"{where}: pred_u id does not match anchor {anchor}")
+        if type(stub.get("pred_u_id")) is not int:
+            raise ValueError(f"{where}: invalid pred_u id")
+        kind = stub.get("arg_kind")
         vid = stub.get("var_id")
-        if stub.get("arg_kind") != "var" or type(vid) is not int:
-            raise ValueError(f"{where}: non-variable pred_u argument")
+        fresh = stub.get("fresh_outside_stubs")
+        if kind != "var":
+            if kind not in ("cons", "fun", "extype", "alien") or any(
+                stub.get(k, False) is not None for k in ("var_id", "quant", "fresh_outside_stubs")
+            ):
+                raise ValueError(f"{where}: malformed non-variable pred_u argument")
+            continue
+        if type(vid) is not int or type(fresh) is not bool:
+            raise ValueError(f"{where}: invalid variable or freshness flag")
         binders = [b["quant"] for b in rec["full_prefix_blocks"] for v in b["vars"] if v == vid]
-        if stub.get("quant") != "exists" or binders != ["exists"]:
-            raise ValueError(f"{where}: expected one existential binder for {vid}")
-        if stub.get("fresh_outside_stubs") is not True or vid in used:
-            raise ValueError(f"{where}: variable {vid} is not fresh")
+        if len(binders) != 1 or stub.get("quant") != binders[0]:
+            raise ValueError(f"{where}: inconsistent binder for {vid}")
+        # A variable absent from a component can still occur in a sibling.
+        if (fresh or rec["scope"] != "component") and fresh != (vid not in used):
+            raise ValueError(f"{where}: inconsistent freshness for {vid}")
+    return stubs
+
+
+def verify_omitted_stubs(rec: dict, anchor: int | None) -> dict:
+    """An anchor strip needs a matching predicate on a fresh existential."""
+    stubs = validate_stub_summary(rec)
+    if (anchor is None and stubs) or (anchor is not None and not stubs):
+        raise ValueError(f"{rec['id']}: anchor and omitted stubs disagree")
+    for stub in stubs:
+        where = f"{rec['id']}: stub branch {stub['branch_index']}"
+        if type(anchor) is not int or stub["pred_u_id"] != anchor:
+            raise ValueError(f"{where}: pred_u id does not match anchor {anchor}")
+        if stub["arg_kind"] != "var":
+            raise ValueError(f"{where}: non-variable pred_u argument")
+        if stub["quant"] != "exists":
+            raise ValueError(f"{where}: expected an existential binder")
+        if not stub["fresh_outside_stubs"]:
+            raise ValueError(f"{where}: variable is not fresh")
     return {
         "ok": True,
-        "expected_stub_count": count,
+        "expected_stub_count": rec["parent_branch_counts"]["stubs"],
         "observed_stub_count": len(stubs),
         "expected_pred_u_id": anchor,
         "stubs": stubs,
