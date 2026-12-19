@@ -176,8 +176,7 @@ def main():
         run_one(exe, work, "alpha", ml=False)
         run_one(exe, work, "alpha", ml=True)
         run_one(exe, work, "beta", ml=True)
-        # Bug: appends directly to alpha.ml after beta compiled, charging a missing/broken
-        # alpha.ml to beta in report mode.
+        # Bug: append creates alpha.ml even when the compiler rejected alpha.
         alpha_ml = work / "alpha.ml"
         with open(alpha_ml, "a", encoding="utf-8") as handle:
             handle.write("\\nlet () = assert (alpha = 1)\\n")
@@ -568,12 +567,12 @@ with TemporaryDirectory() as tmp:
     report = data["report"]
     assert [(p["label"].split()[0], p["differences"]) for p in report["programs"]] == [
         ("alpha", []), ("alpha", ["ocaml exited with 21"]),
-        ("beta", ["ocaml exited with 24", "ocaml exited with 23"]),
-        ("(unattributed)", ["ocaml exited with 22"]),
+        ("beta", ["ocaml exited with 23"]),
+        ("(unattributed)", ["ocaml exited with 24", "ocaml exited with 22"]),
     ], report
     unfinished = report["programs"][1]["unfinished"]
     assert len(unfinished) == 1 and unfinished[0].endswith(": ValueError"), report
-    assert "1 differences under no program" in report["summary"], report
+    assert "2 differences under no program" in report["summary"], report
 
     # Interleave two threads' compiles and verify per-thread output-path and latest-compile chains.
     threaded_driver = work / "threaded_attribution_driver.py"
@@ -989,10 +988,18 @@ print("fixture=" + fixture)
             (index, data["compiler"]) for index in indexes
         ], data["ocaml_runs"]
 
-    # Base: appends to alpha.ml after beta compiled, charging a spurious ocaml failure to beta.
-    assert len(base_data["ml_writes"]) == 1 and base_data["ml_writes"][0]["mode"] == "a", base_data["ml_writes"]
-    base_diff = {p["label"]: p["differences"] for p in base_data["report"]["programs"] if p["status"] == "differs"}
-    assert any("beta" in label for label in base_diff), base_diff
+    # The buggy driver still appends to alpha.ml after compiling beta.
+    writes = base_data["ml_writes"]
+    assert [(w["filename"], w["mode"]) for w in writes] == [("alpha.ml", "a")], writes
+
+    # Alpha's rejection alone would already mark compile 2 as different.
+    delayed = base_data["ocaml_runs"][-1]
+    assert delayed["returncode"] != 0 and delayed["attribution"] == "output-path", delayed
+    programs = base_data["report"]["programs"]
+    assert [(p["label"].split()[0], p["status"]) for p in programs] == [
+        ("alpha", "same"), ("alpha", "differs"), ("beta", "same"),
+    ], programs
+    assert f"ocaml exited with {delayed['returncode']}" in programs[1]["differences"], programs
 
     # Worktree: 0 writable .ml opens, only alpha differs.
     assert wt_data["ml_writes"] == [], wt_data["ml_writes"]
