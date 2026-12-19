@@ -94,6 +94,10 @@ jobs:
           python3 -B jca/agent-collab/replay_all_test.py
           opam exec -- python3 -B jca/agent-collab/replay_controls_test.py
 
+      - name: Replay the manual's CLI transcripts
+        if: matrix.slice == 1
+        run: opam exec -- dune build @manual-check
+
       - name: Check that the tests leave no untracked files
         run: |
           untracked=$(git status --porcelain --untracked-files=all)
