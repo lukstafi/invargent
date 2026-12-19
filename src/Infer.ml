@@ -3817,17 +3817,21 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
        goal = None; any_type = false; given = []; requires = [];
        bindings = []; split = None; guard = None}
     | None ->
-    let base_given = resolve (List.concat_map (fun o -> observed (Lazy.force o)) h.hole_scope) in
+    let plain = h.hole_cases = None && h.hole_guard = None in
+    (* A rigid local's arrow can stay under its precondition and never
+       reach the outer substitution. Recover the lambda's result from
+       that arrow. Guards and splits use the links separately. *)
+    let facts o = match Lazy.force o with
+      | Local_precond ((Eqty _ as link), _) when plain -> [link]
+      | obs -> observed obs in
+    let base_given = resolve (List.concat_map facts h.hole_scope) in
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
     let base_given_sep, entry = match h.hole_guard with
       | Some gh -> guard_entry h gh base_given_sep base_requires
       | None -> base_given_sep, plain_entry in
     let extra_scrut = Option.map fst h.hole_cases in
-    let max_rows =
-      if h.hole_cases <> None || h.hole_guard <> None then
-        Some !GuardBudget.search_max_rows
-      else None in
+    let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
     let outer_report, raw_scrut_opt, scrut_shown_opt, typ_sb, rename, raw_locals, raw_outer, requires_sep =
       report_resolved ?max_rows h ~given:base_given ~given_sep:base_given_sep
         ~requires:base_requires ~extra_scrut in
