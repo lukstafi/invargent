@@ -128,6 +128,7 @@
   (glob_files ../bench/floor/*.gadt)
   ../bench/programs.tsv
   ../bench/evaluate.py
+  ../bench/parity_tally.py
   (env_var INVARGENT_TEST_SLICE)
   (env_var INVARGENT_PASS_COUNTS)))
 

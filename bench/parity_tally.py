@@ -69,7 +69,18 @@ It ignores worker events, assertion text, backtraces, timings and other Dune
 test output. It rejects incomplete summaries, unsupported result kinds and
 missing or stale classifications.
 
-The optional suite pass-count files contain only records of the form
+Before OUnit forks, --init-suite-counts creates a fresh private TSV at
+INVARGENT_PASS_COUNTS. It accepts only an absent leaf in a trusted directory.
+Existing files, symlinks, FIFOs, devices, descriptors and other occupied
+paths fail exclusive creation. Shards append to that file. Keep the path,
+checkout and builds stable throughout collection and tallying.
+
+The first line of each suite TSV is the suite-v1 header below. It records
+the clean suite source revision, SHA-256 of the sibling Main.exe and the
+running Tests.exe, checker timeout, effective slice and JSON argument list.
+Only revision, CLI digest and timeout must match the comparison side.
+The suite binary and selection describe the run. Different slices may
+contribute counts. Following lines contain only records of the form
 `old|new<TAB>fixture<TAB>case<TAB>budget<TAB>count`, with a nonnegative
 integer budget and count.
 The fixture key is an example basename or a `bench/floor/` key. The writer
@@ -116,6 +127,7 @@ import concurrent.futures
 import csv
 import hashlib
 import io
+import json
 import os
 import re
 import subprocess
@@ -143,6 +155,11 @@ LISTING_HEADER = [
 VALID_IN_SUITE = frozenset({"active", "todo", "none"})
 VALID_BOOL_CELL = frozenset({"0", "1"})
 RETIRED_SEARCH_HELP_FLAG = re.compile(r"(?:^|\s)(-old_search|-new_search)(?:\s|$)")
+SUITE_HEADER = re.compile(
+    r"# suite-v1\tinvargent=([a-f0-9]{40})\tcompiler_sha256=([a-f0-9]{64})"
+    r"\ttests_sha256=[a-f0-9]{64}\tcheck_timeout_ms=([0-9]+)"
+    r"\tslice=(?:all|[0-9]+/[0-9]+)\targv=([^\t\r\n]+)\n"
+)
 SUITE_PASS_RECORD = re.compile(
     r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([^\t\r\n]+)\t([0-9]+)\t([0-9]+)\n"
 )
@@ -219,16 +236,63 @@ CSV_COLUMNS = (
 )
 
 
-def load_suite_pass_counts(paths):
+def suite_revision():
+    # Dune can launch the writer under _build/default/src. Check the source
+    # checkout even when the Python modules there are sandbox copies.
+    root = subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], cwd=ev.ROOT, text=True,
+    ).rstrip("\n")
+    revision = resolve_git_commit("HEAD", repo_root=root)
+    if subprocess.check_output([
+        "git", "status", "--porcelain", "--", "src", "examples", "bench/floor",
+        "bench/programs.tsv", "dune", "dune-project",
+    ], cwd=root):
+        raise ValueError("suite pass counts require clean compiler, test and fixture inputs")
+    return revision
+
+
+def init_suite_counts(compiler, tests, timeout, selection, *argv):
+    header = (
+        f"# suite-v1\tinvargent={suite_revision()}\tcompiler_sha256={ev.file_sha256(compiler)}"
+        f"\ttests_sha256={ev.file_sha256(tests)}\tcheck_timeout_ms={timeout}"
+        f"\tslice={selection}\targv={json.dumps(argv)}\n"
+    )
+    path = os.environ["INVARGENT_PASS_COUNTS"]
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(header)
+
+
+def load_suite_pass_counts(paths, compiler, check_timeout, *, revision=None):
     """Keep, for each search and fixture, the record with the largest count.
 
     The kept record supplies its case and budget. Among records with equal
     counts, the smaller budget wins, then the case label that sorts first.
     """
+    if not paths:
+        return {}
+    revision = revision or suite_revision()
+    digest = ev.file_sha256(compiler)
     counts = {}
     for path in paths:
         with open(path, encoding="utf-8") as records:
-            for lineno, line in enumerate(records, 1):
+            first = records.readline()
+            if LEGACY_SUITE_PASS_RECORD.fullmatch(first):
+                raise ValueError(f"{path}:1: fixture pass count lacks its case and budget")
+            header = SUITE_HEADER.fullmatch(first)
+            if not header:
+                raise ValueError(f"{path}: missing or invalid suite-v1 provenance; regenerate counts")
+            rev, sha, timeout, raw_args = header.groups()
+            argv = json.loads(raw_args)
+            if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+                raise ValueError(f"{path}: invalid suite arguments")
+            for key, got, expected in (
+                ("revision", rev, revision), ("compiler_sha256", sha, digest),
+                ("check_timeout_ms", timeout, str(check_timeout)),
+            ):
+                if got != expected:
+                    raise ValueError(f"{path}: suite {key} mismatch: got {got}, expected {expected}")
+            for lineno, line in enumerate(records, 2):
                 record = SUITE_PASS_RECORD.fullmatch(line)
                 if record is None:
                     if LEGACY_SUITE_PASS_RECORD.fullmatch(line):
@@ -993,8 +1057,7 @@ def _check_compare_output_pair(out_dir, selected, head_compiler, *, extra_inputs
     return None
 
 
-def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header,
-                      base_counts, head_counts):
+def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
     """Run baseline and head tallies, write `base.csv` and `head.csv`, and compare."""
     base_compiler_arg = args.base_compiler
     if base_compiler_arg is not None:
@@ -1085,6 +1148,17 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header,
             base_revision = "unknown (external --base-compiler)"
             base_listing_header = head_listing_header
 
+        try:
+            base_counts = load_suite_pass_counts(
+                args.base_suite_pass_counts, base_compiler, args.check_timeout, revision=base_sha,
+            )
+            head_counts = load_suite_pass_counts(
+                args.suite_pass_counts, head_compiler, args.check_timeout,
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+
         limits = limits_header(args.infer_timeout, args.check_timeout)
         base_tc = ev.toolchain(None, compiler=base_compiler, revision=base_revision,
                                exclude_paths=exclude_paths)
@@ -1152,6 +1226,9 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header,
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--init-suite-counts"]:
+        init_suite_counts(*argv[1:])
+        return 0
     if argv[:1] == ["classify-suite"]:
         return classify_suite(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__)
@@ -1287,8 +1364,6 @@ def main(argv=None):
             selected = select_fixtures(all_fixtures, scope=args.scope)
         else:
             selected = select_fixtures(all_fixtures, scope=args.scope, programs=args.programs)
-        pass_counts = load_suite_pass_counts(args.suite_pass_counts)
-        base_counts = load_suite_pass_counts(args.base_suite_pass_counts)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1308,7 +1383,7 @@ def main(argv=None):
             return 1
 
     if compare_mode:
-        return _run_compare_mode(args, compiler, selected, listing_header, base_counts, pass_counts)
+        return _run_compare_mode(args, compiler, selected, listing_header)
 
     if args.out:
         collision = find_out_input_collision(
@@ -1320,6 +1395,12 @@ def main(argv=None):
                 file=sys.stderr,
             )
             return 1
+
+    try:
+        pass_counts = load_suite_pass_counts(args.suite_pass_counts, compiler, args.check_timeout)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
     revision = "unknown (external --compiler)" if args.compiler else None
     exclude_paths = (args.out,) if args.out else ()
