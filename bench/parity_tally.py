@@ -239,9 +239,9 @@ CSV_COLUMNS = (
 def suite_revision():
     # Dune can launch the writer under _build/default/src. Check the source
     # checkout even when the Python modules there are sandbox copies.
-    root = subprocess.check_output(
-        ["git", "rev-parse", "--show-toplevel"], cwd=ev.ROOT, text=True,
-    ).rstrip("\n")
+    root = os.fsdecode(subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], cwd=ev.ROOT,
+    ).removesuffix(b"\n"))
     revision = resolve_git_commit("HEAD", repo_root=root)
     if subprocess.check_output([
         "git", "status", "--porcelain", "--", "src", "examples", "bench/floor",
@@ -251,9 +251,11 @@ def suite_revision():
     return revision
 
 
-def init_suite_counts(compiler, tests, timeout, selection, *argv):
+def init_suite_counts(compiler, build_digest, tests, timeout, selection, *argv):
+    if ev.file_sha256(compiler) != build_digest:
+        raise ValueError("Main.exe differs from the suite build; rebuild Tests.exe")
     header = (
-        f"# suite-v1\tinvargent={suite_revision()}\tcompiler_sha256={ev.file_sha256(compiler)}"
+        f"# suite-v1\tinvargent={suite_revision()}\tcompiler_sha256={build_digest}"
         f"\ttests_sha256={ev.file_sha256(tests)}\tcheck_timeout_ms={timeout}"
         f"\tslice={selection}\targv={json.dumps(argv)}\n"
     )
@@ -1227,7 +1229,13 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--init-suite-counts"]:
-        init_suite_counts(*argv[1:])
+        if len(argv) < 7 or not os.environ.get("INVARGENT_PASS_COUNTS"):
+            sys.exit("--init-suite-counts is internal to Tests.exe")
+        try:
+            init_suite_counts(*argv[1:])
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         return 0
     if argv[:1] == ["classify-suite"]:
         return classify_suite(argv[1:])

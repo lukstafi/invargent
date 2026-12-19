@@ -71,7 +71,7 @@ let init_suite_counts slice =
       | Some (k, n) -> Printf.sprintf "%d/%d" k n in
     let args = Array.append
         [|"python3"; "-B"; TestFixtures.fixture_path "bench" "parity_tally.py";
-          "--init-suite-counts"; compiler; Sys.executable_name;
+          "--init-suite-counts"; compiler; MainExePath.sha256; Sys.executable_name;
           string_of_int !Checker.timeout_ms; selection|]
         Sys.argv in
     let pid = Unix.create_process "python3" args Unix.stdin Unix.stdout Unix.stderr in

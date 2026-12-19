@@ -6503,6 +6503,15 @@ class BudgetHintsTest(unittest.TestCase):
             self.assertEqual(read_text(missing_csv), before_csv)
 
 
+@contextlib.contextmanager
+def suite_checkout():
+    # The real CLI and the in-process reader must see the same Git state,
+    # independent of edits in the checkout running the tests.
+    with _temp_git_repo({"src/Main.ml": "(* clean *)"}) as (repo, _, _, write):
+        with mock.patch.dict(os.environ, GIT_DIR=os.path.join(repo, ".git"), GIT_WORK_TREE=repo):
+            yield write
+
+
 class ParityTallyTest(unittest.TestCase):
     def test_load_fixtures_reads_default_paths_at_call_time(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
@@ -6941,7 +6950,7 @@ class ParityTallyTest(unittest.TestCase):
                 f"\ttests_sha256={'a' * 64}\tcheck_timeout_ms={timeout}\tslice=all\targv=[]\n")
 
     def test_suite_provenance_writer(self):
-        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+        with suite_checkout() as write, tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             counts = Path(scratch, "counts.tsv")
             tests = Path(CHECK_FLAGS_EXE).with_name("Tests.exe")
             env = dict(os.environ, INVARGENT_PASS_COUNTS=str(counts),
@@ -6961,8 +6970,22 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn(b"Cannot initialize INVARGENT_PASS_COUNTS", proc.stderr)
             self.assertEqual(counts.read_bytes(), saved)
 
+            stale = Path(scratch, "Tests.exe")
+            shutil.copy(tests, stale)
+            Path(scratch, "Main.exe").write_bytes(b"different CLI")
+            env["INVARGENT_PASS_COUNTS"] = str(Path(scratch, "stale.tsv"))
+            proc = subprocess.run([str(stale), *args[1:]], cwd=ROOT, env=env,
+                                  capture_output=True, timeout=90)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(b"Main.exe differs from the suite build", proc.stderr)
+            self.assertFalse(Path(env["INVARGENT_PASS_COUNTS"]).exists())
+
+            write("examples/changed.gadt", "let changed = 1")
+            with self.assertRaisesRegex(ValueError, "require clean"):
+                parity_tally.load_suite_pass_counts([counts], evaluate.EXE, 60000)
+
     def test_suite_provenance_refuses_mismatches_before_tally(self):
-        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+        with suite_checkout(), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler, log, mode = self.write_fake_compiler(scratch)
             Path(mode).write_text("before", encoding="utf-8")
             counts = Path(scratch, "counts.tsv")
@@ -6991,7 +7014,7 @@ class ParityTallyTest(unittest.TestCase):
                     self.assertFalse(Path(scratch, "base.csv").exists())
 
     def test_cli_pass_counts_per_side(self):
-        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+        with suite_checkout(), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler, log, mode = self.write_fake_compiler(scratch, fixed_signature="val x : Int\n")
             Path(mode).write_text("trace", encoding="utf-8")
             base = Path(scratch, "base.tsv")
@@ -7055,7 +7078,7 @@ class ParityTallyTest(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), head.read_bytes())
 
     def test_cli_with_fake_compiler_and_compare_diff(self):
-        with tempfile.TemporaryDirectory(
+        with suite_checkout(), tempfile.TemporaryDirectory(
             prefix="invargent-parity-cli-", dir=temp_parent()
         ) as scratch:
             compiler, calls_log, mode_file = self.write_fake_compiler(scratch)
@@ -7294,7 +7317,7 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("tool error on fixture(s): broader_guard", bad_solver.stderr)
 
     def test_cli_unchecked_reruns_and_compare_against_archived_modes(self):
-        with tempfile.TemporaryDirectory(
+        with suite_checkout(), tempfile.TemporaryDirectory(
             prefix="invargent-parity-one-", dir=temp_parent()
         ) as scratch:
             compiler, calls_log, mode_file = self.write_fake_compiler(scratch)

@@ -707,7 +707,8 @@ class CompilerParitySpotTests(unittest.TestCase):
                 "--no-verify-pin", "--jobs", "2", "--check-timeout", "45000", "--timeout", "60",
             ])
             # The one-row fixture has no historical population to reconcile.
-            with mock.patch.object(cs, "compute_historical_comparison", return_value={"counts": {}}):
+            with mock.patch.object(cs, "git_output", return_value="a" * 40), \
+                 mock.patch.object(cs, "compute_historical_comparison", return_value={"counts": {}}):
                 cs.run_corpus(args)
             out = Path(args.out_dir)
             info = json.loads((out / "provenance.json").read_text(encoding="utf-8"))
@@ -717,7 +718,7 @@ class CompilerParitySpotTests(unittest.TestCase):
             self.assertEqual(cmd[:2], ["python3", "bench/constraint_shapes.py"])
             self.assertEqual(cs.build_parser().parse_args(cmd[2:]), args)
             self.assertEqual(info["examples_dir"], str(root))
-            self.assertEqual(info["extractor_rev"], cs.git_output(["rev-parse", "HEAD"]).strip())
+            self.assertEqual(info["extractor_rev"], "a" * 40)
             for field, binary in (("probe_bin", probe), ("main_bin", main)):
                 self.assertEqual(info[field]["path"], str(binary))
                 self.assertEqual(info[field]["sha256"], evaluate.file_sha256(binary))

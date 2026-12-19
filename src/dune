@@ -74,7 +74,8 @@
  (action
   (with-stdout-to
    %{target}
-   (echo "let path = \"Main.exe\"\n"))))
+   (run python3 -c
+    "import hashlib, pathlib; print('let path = \"Main.exe\"'); print('let sha256 = \"' + hashlib.sha256(pathlib.Path('Main.exe').read_bytes()).hexdigest() + '\"')"))))
 
 ; Shared by the test drivers without bringing either parser into scope.
 (library
