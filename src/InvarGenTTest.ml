@@ -9942,7 +9942,7 @@ let () = assert (ok && n = 7)
 |} annot));
       "#884: external constructor keeps its name across a phantom declaration" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
-external type Shadow = "| First | (* unused (* nested *) *) Void_phantom : bool -> shadow"
+external type Shadow = "| First | (* constructor (* here *) *) Void_phantom : bool -> shadow"
 datatype Void
 external let ok : Bool = "let _ = Void_phantom true in true"
 |} in
@@ -9951,18 +9951,26 @@ let _ : void = Void_phantom'
 let () = assert ok
 |} annot));
       "#884: longer names and mentions leave synthesized names available" >:: (fun () ->
-        let _, annot = infer_source ~check:true {|
+        let _, annot = infer_source ~check:true {gadt|
 external type Shadow = "Ex10 of bool"
 external type Tags = "[ `Other | `Ex1 ] (* | Ex1 of bool *)"
-external type Other = "Void_phantom' | Ex1'"
+external type Other = "Void_phantom' | Ex1' [@note {|] | Ex1 of bool|}]"
 datatype Void
 external let hide : ∃n. Integer n = "7"
 external let ok : Bool = "let Ex1 n = hide in n = 7"
-|} in
+|gadt} in
         ignore (compile_exported_ml ~run_suffix:{|
 let _ : void = Void_phantom
 let () = assert ok
 |} annot));
+      "#884: only the re-export declares a constructor at a module path" >:: (fun () ->
+        let check expansion renamed =
+          let _, annot = infer_source ~check:true
+              (Printf.sprintf "external type Shadow = %S\ndatatype Void\n" expansion) in
+          let ml = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
+          assert_equal ~msg:ml ~printer:string_of_bool renamed (contains ml "Void_phantom'") in
+        check "Void_phantom.t" false;
+        check "Void_phantom.t = private Void_phantom" true);
       "#593: external type with two type parameters compiles" >:: (fun () ->
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in

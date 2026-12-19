@@ -640,7 +640,8 @@ let collect_type_group constrs defined first_item rest =
 let build_ocaml_ctx constrs prog =
   let prim_typs, type_expansions, user_constructors =
     List.fold_left (fun ((types, expansions, names) as acc) -> function
-        | IPrimTyp (_, c_n, _, text, _) -> CNames.add c_n types, text :: expansions, names
+        | IPrimTyp (_, c_n, _, text, _) ->
+          CNames.add c_n types, text :: expansions, Lexer.add_external_constructors text names
         | IValConstr (_, CNam name, _, _, _, _, _, _, _) ->
           types, expansions, Strings.add name names
         | _ -> acc)
@@ -669,9 +670,9 @@ let build_ocaml_ctx constrs prog =
 
 (* Ex<n> and <Name>_phantom never end in a prime, so their sequences of
    fresh names are disjoint. Keep the original spelling unless a declared
-   constructor takes it. A replacement could shadow an external constructor,
-   so skip even substrings of external type expansions. We do not parse
-   embedded OCaml or inspect value definitions. *)
+   constructor takes it, since embedded OCaml may use it. For replacements
+   keep skipping even substrings, including in expansions outside the
+   variant syntax read by Lexer.add_external_constructors. *)
 let synthesized_name ctx stem =
   let taken name =
     Strings.mem name ctx.user_constructors ||
