@@ -271,6 +271,7 @@ from decimal import Decimal, InvalidOperation
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
 EXE = os.path.join(ROOT, "_build", "default", "src", "Main.exe")
+STRATEGY_LIST_TIMEOUT_S = 30
 # Matches CI's INVARGENT_CHECK_TIMEOUT_MS so the resource limit decides each
 # obligation across machines while still bounding runaway queries.
 DEFAULT_CHECK_TIMEOUT_MS = 60000
@@ -1763,7 +1764,9 @@ def strategies(compiler=None):
     """The names -disable takes, as the binary lists them."""
     try:
         result = subprocess.run([compiler or EXE, "-list_strategies"],
-                                capture_output=True, check=True)
+                                capture_output=True, check=True, timeout=STRATEGY_LIST_TIMEOUT_S)
+    except subprocess.TimeoutExpired as e:
+        raise ToolError(f"{compiler or EXE} -list_strategies: timed out after {e.timeout} s") from e
     except subprocess.CalledProcessError as e:
         if compiler is None:
             raise
@@ -2224,7 +2227,10 @@ def verify_ablation_inputs(path, by_name):
                  "- compiler_sha256 mismatch: recorded %r, current %r"
                  % (path, meta["compiler_sha256"], cur_bin))
     recorded_strats = [s.strip() for s in meta["strategies"].split(",") if s.strip()]
-    names = strategies()
+    try:
+        names = strategies()
+    except ToolError as e:
+        sys.exit(f"Cannot --recheck {path}: {e}")
     if recorded_strats != names:
         sys.exit("Cannot --recheck %s; re-run --ablation instead:\n"
                  "- strategy registry mismatch: recorded %r, current %r"
