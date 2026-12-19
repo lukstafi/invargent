@@ -2030,34 +2030,34 @@ let guard_local r name =
   | [], [], t -> t
   | _ -> assert_failure ("expected a monomorphic local: " ^ name)
 
-let quantifier_refusal source =
-  let r, g = single_guard source in
-  assert_equal Holes.Guard_failed g.guard_outcome;
+let assert_quantifier_refusal g =
+  assert_equal Holes.Guard_failed g.Holes.guard_outcome;
   assert_equal (Some "Quantifier violation") g.guard_reason;
-  assert_equal None g.guard_edit;
-  r
+  assert_equal None g.guard_edit
 
-let assert_four_bounds source =
-  let _, g = single_guard source in
-  assert_equal Holes.Guard_abduced g.guard_outcome;
+let assert_guard_bounds count g =
+  assert_equal Holes.Guard_abduced g.Holes.guard_outcome;
   assert_equal (Some Holes.Else_checks) g.else_status;
-  assert_equal 4 (List.length g.comparisons);
-  assert_equal (Some "conjunction of 4 comparisons; single-comparison edits only")
-    g.guard_reason;
+  assert_equal count (List.length g.comparisons);
+  let reason = Printf.sprintf
+      "conjunction of %d comparisons; single-comparison edits only" count in
+  assert_equal (Some reason) g.guard_reason;
   assert_equal None g.guard_edit
 
 let simplex_outer name start =
   guard_mask_case name start "i' + 1 <= m" (fun masked ->
-      let r = quantifier_refusal masked in
+      let r, g = single_guard masked in
+      assert_quantifier_refusal g;
       (* The nested comparison gives both rows integer types. Only the
          conditional call to row_op_aux2 needs an integer column. *)
       (match guard_local r "i", guard_local r "i'", guard_local r "j" with
        | Terms.TCons (CNam "Integer", [_]), TCons (CNam "Integer", [_]), TVar _ -> ()
        | _ -> assert_failure "expected two integer rows and an open column");
-      assert_four_bounds (replace_once ~sub:"if i' <= i"
-                            ~by:"let _ = j + 0 in if i' <= i" masked))
+      let _, control = single_guard (replace_once ~sub:"if i' <= i"
+          ~by:"let _ = j + 0 in if i' <= i" masked) in
+      assert_guard_bounds 4 control)
 
-let simplex_inner name start norm =
+let simplex_inner name start norm check_guard =
   guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
       (* The outer choice makes the result of row_op_aux3 ambiguous at
          the tail of [norm ...; row_op_aux3 ...]. A plain let removes
@@ -2067,14 +2067,16 @@ let simplex_inner name start norm =
          assert_hole_unavail name "unresolved branch" r;
          assert_equal None r.guard
        | _ -> assert_failure "expected one inner guard");
-      let r, _ = single_guard (replace_once ~sub:(norm ^ ";")
+      let r, g = single_guard (replace_once ~sub:(norm ^ ";")
                                  ~by:("let _ = " ^ norm ^ " in") masked) in
       assert_equal Holes.Goal r.status;
-      assert_equal (Some (Terms.TCons (Terms.tuple, []))) r.goal)
+      assert_equal (Some (Terms.TCons (Terms.tuple, []))) r.goal;
+      check_guard g)
 
 let tower_guard name start =
   guard_mask_case name start "i + 1 <= sz - 1" (fun masked ->
-      let r = quantifier_refusal masked in
+      let r, g = single_guard masked in
+      assert_quantifier_refusal g;
       (* array_length has already fixed the array structure. Its element
          remains universal, so showpiece cannot specialize it to Int.
          The failed projection also leaves the other inputs open. *)
@@ -2082,8 +2084,9 @@ let tower_guard name start =
              guard_local r "rightPost", guard_local r "i" with
        | Terms.TCons (CNam "Array", [TVar _; _]), TVar _, TVar _, TVar _ -> ()
        | _ -> assert_failure "expected only the left array structure");
-      assert_four_bounds (replace_once ~sub:"∀n, a [0≤n]. Array (a, n) → Integer n"
-                            ~by:"∀n [0≤n]. Array (Int, n) → Integer n" masked))
+      let _, control = single_guard (replace_once ~sub:"∀n, a [0≤n]. Array (a, n) → Integer n"
+          ~by:"∀n [0≤n]. Array (Int, n) → Integer n" masked) in
+      assert_guard_bounds 4 control)
 
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
@@ -8343,8 +8346,10 @@ external put : ∀n, k, a[0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Integer k →
       assert_equal Holes.Guard_not_needed g.guard_outcome);
   simplex_outer "liquid_simplex_step_6a" 2862;
   simplex_outer "liquid_simplex_step_6a_3" 2689;
-  simplex_inner "liquid_simplex_step_6a" 2888 "norm i j";
-  simplex_inner "liquid_simplex_step_6a_3" 2715 "norm a i j";
+  (* Only the external row_op_aux2 exposes its argument types before
+     the shape pass. The local predicate expands during branch checking. *)
+  simplex_inner "liquid_simplex_step_6a" 2888 "norm i j" assert_quantifier_refusal;
+  simplex_inner "liquid_simplex_step_6a_3" 2715 "norm a i j" (assert_guard_bounds 5);
   tower_guard "liquid_tower_harder" 1648;
   tower_guard "liquid_tower_showposts" 1324;
 ]
