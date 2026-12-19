@@ -65,12 +65,14 @@ The commit publishing those results can come later. For example,
 The command reports baseline changes on stderr. It checks the four CSV
 revisions against `toolchain.txt`, including the floor-division check from
 the paper, then uses [compare.py](compare.py) with ablation semantics
-for the ablation table. Cross-host differences beyond timing stop the
-comparison. Use the JSON only on exit zero. It gives paired counts by
+for the ablation table. Each replay must give one nonnegative retry
+count per accepted program. A difference in those counts or in any
+non-timing table field stops the comparison. Use the JSON only on
+exit zero. It gives paired counts by
 table and in total, serial repeat times in seconds, and the count,
 median and range of Linux/Mac time ratios for completed manifest and
 floor runs taking at least one second on the Mac. An empty group has
-null statistics.
+null statistics. The paired total covers the four tables alone.
 
 The command leaves publication to the author. After reviewing the full
 comparison, publish the Mac CSV and Markdown files for the four tables,

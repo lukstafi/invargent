@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -52,6 +53,8 @@ def check_checkout(revision):
 
 
 def check_versions():
+    if not shutil.which("timeout"):
+        raise ValueError("need timeout on PATH for the invariant replay")
     versions = ev.parse_header_meta(ev.toolchain(SOLVERS.split(",")),
                                     {"ocaml", "z3", "eldarica", "golem"})
     if (versions["ocaml"] != "5.5.1" or versions["eldarica"] != "Eldarica v2.3"
@@ -77,11 +80,12 @@ def run_study(out):
     directory.mkdir()
     plan = directory / "plan.csv"
     results = out / "results.csv"
-    plan.write_text(mutation_study.make_plan(results), encoding="utf-8")
+    plan_text = mutation_study.make_plan(results)
+    plan.write_text(plan_text, encoding="utf-8")
     for retry, filename in ((False, "results.csv"), (True, "annotated.csv")):
         with (directory / filename).open("x", encoding="utf-8", newline="") as stream:
             with redirect_stdout(stream):
-                mutation_study.run_study(mutation_study.make_plan(results), retry, plan)
+                mutation_study.run_study(plan_text, retry, plan)
 
 
 def create_output(out):
@@ -133,6 +137,28 @@ def run(out, subset, mutation):
     (out / "run.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 
 
+def read_retries(directory, revision, results):
+    label = "invariant_retries.csv"
+    header, fields, rows = ev.read_csv_with_header(directory / label, strict=True)
+    replay = ev.parse_header_meta(header, {"invargent", "results_sha256"})
+    if (replay.get("invargent") != revision
+            or replay.get("results_sha256") != ev.file_sha256(directory / "results.csv")):
+        raise ValueError("invariant replay does not match results.csv")
+    if fields != ["program", "invariant_retries"]:
+        raise ValueError(f"{label}: expected program,invariant_retries")
+    accepted = {r["program"] for r in results if r["invargent"] == "accepts"}
+    retries = {}
+    for row in rows:
+        name = row["program"]
+        count = row["invariant_retries"]
+        if None in row or not re.fullmatch("[0-9]+", count or ""):
+            raise ValueError(f"{label}: invalid retry count for {name}")
+        retries[name] = int(count)
+    if len(retries) != len(rows) or retries.keys() != accepted:
+        raise ValueError(f"{label}: expected one row per accepted program")
+    return retries
+
+
 def read_tables(directory, receipt):
     revision = receipt["measured_revision"]
     toolchain = ev.parse_header_meta((directory / "toolchain.txt").read_text(
@@ -146,11 +172,7 @@ def read_tables(directory, receipt):
                 or table[2].get("compiler_sha256") != toolchain["compiler_sha256"]):
             raise ValueError(f"{name}.csv: expected rows measured at {revision}")
         tables[name] = table
-    header, _, _ = ev.read_csv_with_header(directory / "invariant_retries.csv", strict=True)
-    replay = ev.parse_header_meta(header, {"invargent", "results_sha256"})
-    if (replay.get("invargent") != revision
-            or replay.get("results_sha256") != ev.file_sha256(directory / "results.csv")):
-        raise ValueError("invariant replay does not match results.csv")
+    retries = read_retries(directory, revision, tables["results"][1].values())
     times = {}
     for name, path in repeats(receipt["subset"]):
         _, rows, meta = compare.read_run(directory / path)
@@ -158,18 +180,17 @@ def read_tables(directory, receipt):
                 or rows[name, ""]["invargent"] != "accepts"):
             raise ValueError(f"{path}: expected one acceptance at {revision}")
         times.setdefault(name, []).append(float(rows[name, ""]["infer_time"]))
-    return tables, times
+    return tables, times, retries
 
 
 def load_run(directory, platform):
     receipt = json.loads((directory / "run.json").read_text(encoding="utf-8"))
     if receipt["platform"] != platform:
         raise ValueError(f"{directory}: expected {platform}")
-    tables, times = read_tables(directory, receipt)
     for path in files_for_comparison(receipt["subset"]):
         if ev.file_sha256(directory / path) != receipt["sha256"][path]:
             raise ValueError(f"{directory / path}: changed since run")
-    return receipt, tables, times
+    return receipt, *read_tables(directory, receipt)
 
 
 def timing(left, right, column, verdict):
@@ -200,8 +221,8 @@ def baseline_tables(publication):
 
 
 def summarize(mac, linux, baseline=None, published=None):
-    first, left, mac_times = load_run(mac, "darwin")
-    second, right, linux_times = load_run(linux, "linux")
+    first, left, mac_times, mac_retries = load_run(mac, "darwin")
+    second, right, linux_times, linux_retries = load_run(linux, "linux")
     revision = first["measured_revision"]
     if revision != second["measured_revision"] or first["subset"] != second["subset"]:
         raise ValueError("both hosts must measure the same revision and selection")
@@ -228,6 +249,12 @@ def summarize(mac, linux, baseline=None, published=None):
             print(f"{name}: Mac vs Linux")
             if compare.show_changes(left[name], right[name], ablation=name == "ablation"):
                 changed.append(name)
+        if mac_retries != linux_retries:
+            changed.append("invariant_retries")
+            for name in sorted(mac_retries.keys() | linux_retries.keys()):
+                a, b = mac_retries.get(name, "missing"), linux_retries.get(name, "missing")
+                if a != b:
+                    print(f"invariant_retries.csv: {name}: Mac {a}, Linux {b}")
         if changed:
             raise ValueError("cross-host differences in " + ", ".join(changed))
 
