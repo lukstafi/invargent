@@ -1998,10 +1998,10 @@ let check_rec_branch label body =
   assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
   assert_hole_unavail label "unresolved branch" (List.hd rs)
 
-let assert_hole_given src expected =
+let assert_hole_given ?goal src expected =
   match fst (run_hole_obs_test src) with
   | [r] ->
-    assert_hole_goal_req src None [] r;
+    assert_hole_goal_req src goal [] r;
     assert_equal ~msg:src ~printer:(String.concat " ∧ ") expected (Holes.atoms_str r.Holes.given)
   | _ -> assert_failure ("expected one hole in " ^ src)
 
@@ -2479,9 +2479,17 @@ Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
   x : Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
-  "#775: a local rigid precondition stays visible when the argument is ignored" >:: (fun () ->
-      assert_hole_given
+  "#775: a local rigid precondition stays visible when the argument is ignored (#886: result too)" >:: (fun () ->
+      assert_hole_given ~goal:"Bool"
         "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> ? in g 1\n"
+        ["1 ≤ n"]);
+  "#886: an unused local function keeps its rigid result" >:: (fun () ->
+      assert_hole_given ~goal:"Bool"
+        "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> ? in True\n"
+        ["1 ≤ n"]);
+  "#886: an unused value in the same local body can have any type" >:: (fun () ->
+      assert_hole_given ~goal:"any type"
+        "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> let _ = ? in True in g 1\n"
         ["1 ≤ n"]);
   "#432: a later failure keeps the reports already made" >:: (fun () ->
       let status, out, err, produced = run_hole_cli {hole|let f = ?
