@@ -9930,6 +9930,39 @@ external let ok : Bool = "let _ = Ex1' true in true"
 let Ex1'' n = hide
 let () = assert (ok && n = 7)
 |} annot));
+      "#884: external constructor keeps its name across existential packaging" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+external type Shadow = "Ex1 of bool"
+external let hide : ∃n. Integer n = "7"
+external let ok : Bool = "let _ = Ex1 true in true"
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let Ex1' n = hide
+let () = assert (ok && n = 7)
+|} annot));
+      "#884: external constructor keeps its name across a phantom declaration" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+external type Shadow = "| First | (* unused (* nested *) *) Void_phantom : bool -> shadow"
+datatype Void
+external let ok : Bool = "let _ = Void_phantom true in true"
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let _ : void = Void_phantom'
+let () = assert ok
+|} annot));
+      "#884: longer names and mentions leave synthesized names available" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+external type Shadow = "Ex10 of bool"
+external type Tags = "[ `Other | `Ex1 ] (* | Ex1 of bool *)"
+external type Other = "Void_phantom' | Ex1'"
+datatype Void
+external let hide : ∃n. Integer n = "7"
+external let ok : Bool = "let Ex1 n = hide in n = 7"
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let _ : void = Void_phantom
+let () = assert ok
+|} annot));
       "#593: external type with two type parameters compiles" >:: (fun () ->
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
