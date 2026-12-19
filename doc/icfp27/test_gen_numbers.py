@@ -14,7 +14,7 @@ and `_parse_workflow_apt_tex_packages`):
     `Install TeX packages from README.md` whose literal `run: |` block (dedented
     by the first non-empty content line's leading space count) contains one
     backslash-continued command
-    `sudo DEBIAN_FRONTEND=noninteractive apt-get install -y <pkg>...`.
+    `.github/scripts/install-paper-deps.sh <pkg>...`.
   - Lines are split on physical newlines (`\n` / `\r\n`) only, POSIX `\<newline>`
     pairs are deleted verbatim, and package tokens are split only on ASCII spaces
     and tabs and must match `^[a-z0-9][a-z0-9+.-]*$` with no duplicates.
@@ -327,10 +327,10 @@ def _parse_workflow_apt_tex_packages(text):
             )
             if len(cmds) != 1:
                 raise ValueError(
-                    f"paper.yml: expected 1 apt-get command in step, got {len(cmds)}"
+                    f"paper.yml: expected 1 installer command in step, got {len(cmds)}"
                 )
             cmd = cmds[0].lstrip(" \t")
-            prefix = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "
+            prefix = ".github/scripts/install-paper-deps.sh "
             if not cmd.startswith(prefix):
                 raise ValueError(f"paper.yml: unexpected command prefix: {cmd!r}")
             matches.append(
@@ -1531,7 +1531,7 @@ class TexPackageListSyncTest(unittest.TestCase):
         sample_workflow = (
             "      - name: Install TeX packages from README.md\n"
             "        run: |\n"
-            "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\\n"
+            "          .github/scripts/install-paper-deps.sh \\\n"
             "            latexmk texlive-latex-base \\\n"
             "            texlive-publishers\n"
         )
@@ -1582,7 +1582,7 @@ class TexPackageListSyncTest(unittest.TestCase):
         tab_after_yaml_indent = (
             "      - name: Install TeX packages from README.md\n"
             "        run: |\n"
-            "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\\n"
+            "          .github/scripts/install-paper-deps.sh \\\n"
             "          \tlatexmk texlive-latex-base \\\n"
             "            texlive-publishers\n"
         )
@@ -1611,7 +1611,7 @@ class TexPackageListSyncTest(unittest.TestCase):
         joined_token_workflow = (
             "      - name: Install TeX packages from README.md\n"
             "        run: |\n"
-            "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk\\\n"
+            "          .github/scripts/install-paper-deps.sh latexmk\\\n"
             "          texlive-latex-base texlive-publishers\n"
         )
         self.assertEqual(
@@ -1684,32 +1684,32 @@ class TexPackageListSyncTest(unittest.TestCase):
                 "under_indented_content_line",
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
-                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\\n"
+                "          .github/scripts/install-paper-deps.sh \\\n"
                 "         latexmk texlive-latex-base\n",
             ),
             (
                 "duplicate_pkg",
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
-                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk latexmk\n",
+                "          .github/scripts/install-paper-deps.sh latexmk latexmk\n",
             ),
             (
                 "nbsp_separator",
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
-                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk\u00a0texlive-latex-base\n",
+                "          .github/scripts/install-paper-deps.sh latexmk\u00a0texlive-latex-base\n",
             ),
             (
                 "unicode_line_sep_after_backslash",
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
-                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk\\\u2028texlive-latex-base\n",
+                "          .github/scripts/install-paper-deps.sh latexmk\\\u2028texlive-latex-base\n",
             ),
             (
                 "space_after_backslash",
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
-                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\ \n"
+                "          .github/scripts/install-paper-deps.sh \\ \n"
                 "            latexmk\n",
             ),
         ):
