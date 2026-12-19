@@ -917,6 +917,19 @@ numbers (or other sorts to come in the future).
   typecheck too. This option keeps pattern matching branches with
   \tmverbatim{assert false} in their bodies in exported code nevertheless.
 
+  The option also gives inference one more pass before the index solvers
+  try to exclude the unreachable cases. In \tmverbatim{issue2.gadt},
+  inference first relates the input length $n+k$ of \tmverbatim{eval} to
+  the result length $n$ and the term index $k$. Since \tmverbatim{Var}
+  has index 1, requiring $n \geq 0$ then rules out \tmverbatim{(LNil, Var)}.
+  Without the delay, inference requires a nonempty result.
+
+  The delay can also cost a solution. With \tmverbatim{-allow\_dead\_code},
+  \tmverbatim{guard\_kills\_sibling\_arm.gadt} admits inputs $n \leq 0$.
+  Adding \tmverbatim{-keep\_assert\_false} lets inference first equate the
+  results of the two branches, fixing $n = 1$. At that input the
+  \tmverbatim{assert false} arm is reachable, so inference fails.
+
   \item[\tmverbatim{-allow\_dead\_code}] Allow more programs with dead code
   than would otherwise pass.
 

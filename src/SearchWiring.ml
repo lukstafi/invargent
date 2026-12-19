@@ -175,6 +175,8 @@ let settings_of_globals () : Settings.t = {
   guess_eqs_nonvar = !SearchConfig.guess_eqs_nonvar;
   neg_before_abd = !SearchConfig.neg_before_abd;
   more_existential = !SearchConfig.more_existential;
+  (* In issue2 the extra pass lets eval relate input and output lengths
+     before excluding (LNil, Var). Otherwise it requires a nonempty result. *)
   sort_negatives_after =
     (let n = !SearchConfig.num_neg_since in
      if !OCaml.drop_assert_false || n = max_int then n else n + 1);

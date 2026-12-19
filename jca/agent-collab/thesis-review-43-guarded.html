@@ -545,9 +545,19 @@ class="math inline">\(0\)</span> for <code>B_ge0</code>,
 class="math inline">\(1\)</span> for <code>U_shift</code>. The compiler
 reports
 <code>Contradiction in num: The recursive step violates the written result bound</code>
-and names the bound and payload. The test-free <code>notest_B</code>
-supplies no concrete call to fix the input, so it still goes through
-search. The tables below record the earlier behaviour at
+and names the bound and payload.</p>
+<p><strong>Since <a
+href="https://github.com/lukstafi/invargent/issues/879">#879</a>.</strong>
+For the test-free <code>notest_B</code>, inference finds the arguments
+<span class="math inline">\(1\)</span> and <span
+class="math inline">\(2\)</span> together with payload <span
+class="math inline">\(0\)</span> under the written admission. The value
+<code>S Z</code> reaches the recursive arm. Every key admitted at that
+input allows <span class="math inline">\(0\)</span>, yet
+<code>next 1 0</code> gives <span class="math inline">\(-1\)</span>.
+Inference refutes the lower bound before search. The inductive
+<code>notest_C</code> omits that bound and passes the checker.</p>
+<p>The tables below record the earlier behaviour at
 <code>3afa055</code>.</p>
 <p>The full 32-entry phase matrix (18 review-43 cases and 14
 default-bound cases) was run through
@@ -1012,7 +1022,7 @@ failure alone.</p>
 <span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">-only-name</span> <span class="st">&#39;recursive opening needs&#39;</span> <span class="dt">\</span></span>
 <span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">-only-name</span> <span class="st">&#39;review 43 guarded non-inductive&#39;</span></span>
 <span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="co"># 3. Current compiler and ShapeProbe (since #788)</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="co"># 3. Current compiler and ShapeProbe (#788, #879)</span></span>
 <span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-43-guarded.py <span class="dt">\</span></span>
 <span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">--refute-successors</span> <span class="dt">\</span></span>
 <span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">--compiler</span> _build/install/default/bin/invargent <span class="dt">\</span></span>

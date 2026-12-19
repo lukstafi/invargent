@@ -627,10 +627,14 @@ let quantified_clauses_valid ?(caller = "NumQuery.quantified_clauses_valid") ?ma
     List.for_all (fun (_, region) -> region <> []) final
   with Refuted -> false
 
-let constant_witness ~max_rows ~integer value phi loc =
+(* Choose the value and all integer input coordinates in one solution.
+   The equalities retain correlations between different input positions. *)
+let witness_at_inputs ~max_rows ~integer value inputs phi loc =
   let charge = row_charge (Some max_rows) in
   let coordinate = Terms.fresh_var (if integer then Int_sort else Num_sort) in
-  let facts = Eq (Lin (1,1,coordinate),value,loc) :: phi in
+  let indices = List.map (fun t -> t,Terms.fresh_var Int_sort) inputs in
+  let facts = List.fold_right (fun (t,v) rest -> Eq (Lin (1,1,v),t,loc) :: rest)
+      indices (Eq (Lin (1,1,coordinate),value,loc) :: phi) in
   let variables = VarSet.elements (fvs_formula facts) in
   let found = ref None in
   let sample eqs bounds =
@@ -638,7 +642,8 @@ let constant_witness ~max_rows ~integer value phi loc =
     if state_has_nonlinear (eqs, bounds, [], []) then false else
     let rec assign values = function
     | [] ->
-      found := Some (expand_cst (VarMap.find coordinate values));
+      let at v = expand_cst (VarMap.find v values) in
+      found := Some (at coordinate, List.map (fun (t,v) -> Eq (t,at v,loc)) indices);
       true
     | x::rest ->
       let lo,hi = coordinate_interval eqs bounds values x in
@@ -663,7 +668,10 @@ let constant_witness ~max_rows ~integer value phi loc =
    with Terms.Contradiction _ -> ());
   !found
 
-let refuted_package_bound ~max_rows ~result ~admission ~post ~bands ~required ~successor loc =
+let constant_witness ~max_rows ~integer value phi loc =
+  Option.map fst (witness_at_inputs ~max_rows ~integer value [] phi loc)
+
+let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~required ~successor loc =
   let complement = function
     | [a] -> (match int_complement a with Some b -> b | None -> raise Not_found)
     | _ -> raise Not_found in
@@ -672,23 +680,25 @@ let refuted_package_bound ~max_rows ~result ~admission ~post ~bands ~required ~s
     let premise = live @ required @ admission @ post in
     if bands = [] || var_sort result <> Int_sort ||
        VarSet.mem result (fvs_formula admission) ||
+       List.exists (fun t -> VarSet.mem result (fvs_term t) || is_nonlinear_term t) inputs ||
        List.exists is_nonlinear_atom (premise @ successor)
     then None else
     List.find_map (fun bound ->
         match int_complement bound with
         | None -> None
         | Some bad ->
-          match constant_witness ~max_rows ~integer:true (Lin (1,1,result))
+          match witness_at_inputs ~max_rows ~integer:true (Lin (1,1,result)) inputs
                   (bad :: premise) loc with
           | None -> None
-          | Some payload ->
-            (* The sample chooses an outer key. Only its payload carries
-               over to the recursive call, which can choose any admitted key. *)
+          | Some (payload,fixed) ->
+            (* Keep the input and payload. The recursive call can choose
+               any key admitted at that input, even if the sample did not. *)
+            let admission = fixed @ admission in
             let sb = VarMap.singleton result (payload,loc) in
             let opened = subst_num_formula sb post in
             let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
             if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
-            then Some (payload, subst_atom (fun _ _ t -> t) sb bound)
+            then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
             else None) successor
   with Not_found | Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
      | Failure msg when msg = "int_of_big_int" -> None

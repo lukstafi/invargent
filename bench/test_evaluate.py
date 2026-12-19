@@ -2134,9 +2134,10 @@ class EvaluateSmokeTest(unittest.TestCase):
             programs = [r for r in evaluate.load_programs() if r[0] in SMOKE_PROGRAMS]
             evaluate.ablation(programs, args, evaluate.toolchain())
             path = Path(out, "ablation.csv")
-            for recovered in ("timeout", "rejects"):
+            for recovered, new_cells in (("timeout", 1), ("rejects", 0)):
                 evaluate.recheck_timeouts(args)
-                _, _, rows = evaluate.read_csv_with_header(path)
+                header, _, rows = evaluate.read_csv_with_header(path)
+                self.assertIn(f"(timeout reruns=2, new cells={new_cells})", header[-1])
                 cells = {r["program"]: r for r in rows if r["strategy"] == "all"}
                 cell = cells["broader_guard"]
                 self.assertEqual(cell["first_outcome"], "unstable (timeout, then rejects)")

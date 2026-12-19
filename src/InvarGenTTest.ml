@@ -1998,10 +1998,10 @@ let check_rec_branch label body =
   assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
   assert_hole_unavail label "unresolved branch" (List.hd rs)
 
-let assert_hole_given src expected =
+let assert_hole_given ?goal src expected =
   match fst (run_hole_obs_test src) with
   | [r] ->
-    assert_hole_goal_req src None [] r;
+    assert_hole_goal_req src goal [] r;
     assert_equal ~msg:src ~printer:(String.concat " ∧ ") expected (Holes.atoms_str r.Holes.given)
   | _ -> assert_failure ("expected one hole in " ^ src)
 
@@ -2504,9 +2504,17 @@ Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
   x : Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
-  "#775: a local rigid precondition stays visible when the argument is ignored" >:: (fun () ->
-      assert_hole_given
+  "#775: a local rigid precondition stays visible when the argument is ignored (#886: result too)" >:: (fun () ->
+      assert_hole_given ~goal:"Bool"
         "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> ? in g 1\n"
+        ["1 ≤ n"]);
+  "#886: an unused local function keeps its rigid result" >:: (fun () ->
+      assert_hole_given ~goal:"Bool"
+        "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> ? in True\n"
+        ["1 ≤ n"]);
+  "#886: an unused value in the same local body can have any type" >:: (fun () ->
+      assert_hole_given ~goal:"any type"
+        "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> let _ = ? in True in g 1\n"
         ["1 ≤ n"]);
   "#432: a later failure keeps the reports already made" >:: (fun () ->
       let status, out, err, produced = run_hole_cli {hole|let f = ?
@@ -9842,6 +9850,103 @@ let g : MyList (Eq (Int, Bool)) → Bool = fun l ->
 |} in
         assert_bool ("the visible element type permits a bare wildcard:\n" ^ visible)
           (contains visible "match x with _ -> ."));
+      "#883: bare refutations beside a specialization" >::: (
+        let header = {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+datatype MyList : type
+datacons MNil : ∀a. MyList a
+external let eat : MyList Int → Bool = "fun _ -> true"
+|} in
+        let check ?(run_suffix="let () = assert f") label program =
+          label >:: (fun () ->
+            check_export ~expect:`Refutes ~run_suffix label (header ^ program)) in
+        let bare ~run_suffix label program =
+          label >:: (fun () ->
+            let _, annot = infer_source ~check:true (header ^ program) in
+            List.iter (fun full ->
+                let rendered = compile_exported_ml ~funtys:full ~lettys:full
+                    ~ocamlc_flags:"-w +8-25 -warn-error +8" ~run_suffix annot in
+                assert_bool (label ^ " permits a bare wildcard:\n" ^ rendered)
+                  (contains rendered "with _ -> ."))
+              [false; true]) in
+        let alias binding = Printf.sprintf {|
+datatype Cell : type
+datacons Empty : ∀a. Cell a
+datacons Value : ∀a. a ⟶ Cell a
+datacons Witness : ∀a. Eq (a, Int) ⟶ Cell a
+external let consume : Cell Bool → Bool = "fun _ -> true"
+let f : Bool =
+  %s
+  match (c, c) with
+  | (Value True, Witness x) -> (match x with Refl -> assert false)
+  | (_, l) -> consume l
+|} binding in
+        let shared label body =
+          bare ~run_suffix:"let () = assert (f (Hide (TBool, Mk Refl)))"
+            label ({|
+datatype Tag : type
+datacons TInt : Tag Int
+datacons TBool : Tag Bool
+datatype Box : type * type
+datacons Mk : ∀a, b. Eq (a, Bool) ⟶ Box (a, b)
+datatype Package
+datacons Hide : ∀a, b. Tag a * Box (a, b) ⟶ Package
+let f : Package → Bool = fun p ->
+|} ^ body) in
+        let refine = {|
+  match t with
+  | TInt -> (match b with Mk Refl -> assert false)
+  | TBool -> True
+|} in
+        let curried assertion = Printf.sprintf {|
+let f : Eq (Int, Bool) → Bool = fun e ->
+  (%s(fun (x, l) _ -> let _ = eat l in match x with Refl -> assert false)
+    (e, MNil)) True
+|} assertion in
+        [
+        (* [eat] fixes the element type of [MNil]. The index that [Hide]
+           introduces for [b] is independent and has no name to print. *)
+        bare ~run_suffix:"let () = assert (f Nothing)" "an independent existential field" {|
+datatype Box : type
+datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
+datatype Package
+datacons Nothing : Package
+datacons Hide : ∀a. Box a ⟶ Package
+let f : Package → Bool = fun p ->
+  match (p, MNil) with
+  | (Hide b, _) -> (match b with Mk Refl -> assert false)
+  | (_, l) -> eat l
+|};
+        check "external payload" {|
+external type Opt : type = "'a option"
+datacons None : Opt (Eq (Int, Bool))
+datacons Some : Eq (Int, Bool) ⟶ Opt (Eq (Int, Bool))
+let f : Bool =
+  match (None, MNil) with
+  | (Some x, _) -> (match x with Refl -> assert false)
+  | (_, l) -> eat l
+|};
+        check "independent instantiations" (alias "let c = Empty in");
+        check "match printed as let" (alias "match Empty with c ->");
+        shared "existential let" ("let Hide (t, b) = p in" ^ refine);
+        shared "existential match" ("match p with Hide (t, b) ->" ^ refine);
+        check "match printed as let after erasure" {|
+datatype Cell : type * num
+datacons Empty : ∀a. Cell (a, 0)
+datacons Impossible : ∀a, n[n = 1]. Cell (a, n)
+datacons IsBool : ∀n. Cell (Bool, n)
+datacons Witness : ∀a, n. Eq (a, Int) ⟶ Cell (a, n)
+let f : Bool =
+  match Empty with
+  | Impossible -> assert false
+  | c ->
+    (match (c, c) with
+     | (IsBool, Witness x) -> (match x with Refl -> assert false)
+     | _ -> True)
+|};
+        check ~run_suffix:"" "curried lambda" (curried "");
+        check ~run_suffix:"" "curried after num assertion" (curried "assert num 0 ≤ 0; ");
+        check ~run_suffix:"" "curried after type assertion" (curried "assert type e = e; ")]);
       "#761: identifying two indices is more than renaming them" >:: (fun () ->
         (* Only [eat] connects the index refined by [TInt] to the one in [x]. *)
         check_export ~expect:`Refutes ~run_suffix:"let () = assert f" "shared index"
@@ -12383,6 +12488,12 @@ let _ = emit ((match 3 with z -> emit z); z)
       run_example
         ~description:"a premise-killing guard wins a negation_elim tie over a conclusion-refuting negation (#323)"
         (take_fixture "guard_kills_sibling_arm");
+      "guard_kills_sibling_arm: -keep_assert_false leaves the assertion reachable (#881)" >:: (fun () ->
+        let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
+        let status, msg = run_invargent_cli_on_source
+            ["-allow_dead_code"; "-keep_assert_false"] source in
+        assert_equal ~msg ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool msg (contains msg Invargent_search.Problem.reachable_assert_msg));
       "guard_kills_sibling_arm admits nonpositive calls and rejects positive calls under -allow_dead_code (#323)" >:: (fun () ->
         let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
         with_nodeadcode false (fun () ->
@@ -12860,6 +12971,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               Strategy.without [] (fun () ->
                   (match infer_source source with
                    | exception Terms.Contradiction (Defs.Num_sort,msg,_,loc) ->
+                     let msg = String.split_on_char '\n' msg |> List.map String.trim |> String.concat " " in
                      assert_bool (name ^ ": " ^ msg)
                        (starts_with "The recursive step violates the written result bound " msg &&
                         contains msg bound);
@@ -12876,6 +12988,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               contains line "diagnostic_retry" || starts_with "TRACE pass" line) lines)) in
         let zero = "0 ≤ -i for recursive result 0" and minus_one = "-1 ≤ -2 + -i for recursive result -1" in
         let cases = [
+          "notest_B",lower no_test,zero ^ " at i = 1 ∧ i + 1 = 2";
           "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
           "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
           "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero] in
@@ -12892,7 +13005,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               List.iter (fun src ->
                   let _, annot = infer_source src in
                   check_and_run annot)
-                [min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c; neighbor_num; choice];
+                [no_test; min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c; neighbor_num; choice];
               (* Reachable guard fails definitely via call-key admission. *)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;
@@ -12901,6 +13014,22 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
                 |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
                 |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
+              (* Stop at the first attempt. A missing constructor witness
+                 should leave the obligation to ordinary inference. *)
+              let needs_search source =
+                Terms.reset_state ();
+                Infer.reset_state ();
+                let prog = InvarGenT.parse (Lexing.from_string source) in
+                let exception Search in
+                assert_raises Search (fun () ->
+                    ignore (InvarGenT.infer ~on_normalized:(fun _ -> raise Search)
+                              (Infer.normalize_program prog))) in
+              let empty = "datatype Void\ndatacons Loop : Void ⟶ Void\n" in
+              needs_search (empty ^ (lower no_test
+                  |> replace_all ~sub:"S : Nat ⟶ Nat" ~by:"S : Void * Nat ⟶ Nat"
+                  |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"));
+              needs_search (empty ^ replace_all ~sub:"→ Nat → Nat →" ~by:"→ Void → Nat →" extra_arg);
+              refutes ("extra inhabited argument",extra_arg,zero);
               let calls a b = extra_arg ^
                 "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
                 "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
@@ -12909,6 +13038,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               SearchConfig.iterations_timeout := saved_iter;
               GuardBudget.abd_timeout_count := saved_abd;
               List.iter refutes cases;
+              let _, annot = infer_source no_test in
+              check_and_run annot;
               let status,out,err,_ = run_hole_cli (min_tri_b ^ "let later = fun x -> ?\n") in
               assert_equal ~msg:(out ^ err) (Unix.WEXITED 2) status;
               assert_bool out (contains out "Hole in later" && contains out zero);
