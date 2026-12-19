@@ -2,11 +2,19 @@
    CPU time a SIGPROF tick records the OCaml call stack. At exit it prints
    to stderr, for each function, the ticks it was on the stack (inclusive)
    and the ticks it was the top frame (self), largest first, also when
-   SIGINT or SIGTERM stops the run. The value of INVARGENT_PROFILE is the
-   number of rows to print; an empty or non-numeric value prints 40. *)
+   SIGINT or SIGTERM stops the run. INVARGENT_PROFILE limits the two
+   function tables. A folded profile needs every distinct stack. *)
 let profile rows =
+  let depth =
+    match Option.bind (Sys.getenv_opt "INVARGENT_PROFILE_DEPTH") int_of_string_opt with
+    | Some n when n >= 2 && n <= 4096 -> n
+    | _ -> 200 in
+  let folded =
+    if Sys.getenv_opt "INVARGENT_PROFILE_FOLDED" = Some "1" then
+      Some (Hashtbl.create 256)
+    else None in
   let inclusive = Hashtbl.create 256 and self = Hashtbl.create 256 in
-  let ticks = ref 0 in
+  let ticks = ref 0 and at_limit = ref 0 in
   let bump table key =
     Hashtbl.replace table key (1 + Option.value ~default:0 (Hashtbl.find_opt table key)) in
   let frame slot = match Printexc.Slot.name slot with
@@ -14,16 +22,28 @@ let profile rows =
     | None -> match Printexc.Slot.location slot with
       | Some l -> Printf.sprintf "%s:%d" l.Printexc.filename l.Printexc.line_number
       | None -> "?" in
-  let tick _ =
+  let record stack =
     incr ticks;
-    match Printexc.backtrace_slots (Printexc.get_callstack 200) with
+    if Printexc.raw_backtrace_length stack = depth then incr at_limit;
+    match Printexc.backtrace_slots stack with
     | None -> ()
     | Some slots ->
       let names = List.map frame (Array.to_list slots) in
       (* The handler itself is the top frame; skip it. *)
       let names = match names with _ :: rest -> rest | [] -> [] in
-      (match names with top :: _ -> bump self top | [] -> ());
-      List.iter (bump inclusive) (List.sort_uniq compare names) in
+      match names with
+      | [] -> ()
+      | top :: _ ->
+        bump self top;
+        Option.iter (fun table -> bump table (String.concat ";" (List.rev names))) folded;
+        List.iter (bump inclusive) (List.sort_uniq compare names) in
+  let stop_signals = [Sys.sigint; Sys.sigterm] in
+  let tick _ =
+    let stack = Printexc.get_callstack depth in
+    (* A termination report must see the same sample in all three tables. *)
+    let mask = Unix.sigprocmask Unix.SIG_BLOCK (Sys.sigprof :: stop_signals) in
+    Fun.protect (fun () -> record stack)
+      ~finally:(fun () -> ignore (Unix.sigprocmask Unix.SIG_SETMASK mask)) in
   let reported = ref false in
   let report () =
     if not !reported then begin
@@ -31,6 +51,7 @@ let profile rows =
       (* Stop sampling first, so the report does not count itself. *)
       ignore (Unix.setitimer Unix.ITIMER_PROF
                 Unix.{ it_interval = 0.; it_value = 0. });
+      Sys.set_signal Sys.sigprof Sys.Signal_ignore;
       let top table =
         let all = Hashtbl.fold (fun k n acc -> (n, k) :: acc) table [] in
         List.filteri (fun i _ -> i < rows) (List.sort (fun a b -> compare b a) all) in
@@ -38,6 +59,9 @@ let profile rows =
       List.iter (fun (n, k) -> Printf.eprintf "PROFILE %6d %s\n" n k) (top inclusive);
       Printf.eprintf "PROFILE self:\n";
       List.iter (fun (n, k) -> Printf.eprintf "PROFILE %6d %s\n" n k) (top self);
+      Printf.eprintf "PROFILE depth=%d at_limit=%d\n" depth !at_limit;
+      Option.iter (Hashtbl.iter (fun stack n ->
+          Printf.eprintf "PROFILE folded %s %d\n" stack n)) folded;
       flush stderr
     end in
   at_exit report;
@@ -47,7 +71,7 @@ let profile rows =
       report ();
       Sys.set_signal s Sys.Signal_default;
       Unix.kill (Unix.getpid ()) s)))
-    [Sys.sigint; Sys.sigterm];
+    stop_signals;
   Sys.set_signal Sys.sigprof (Sys.Signal_handle tick);
   ignore (Unix.setitimer Unix.ITIMER_PROF
             Unix.{ it_interval = 0.01; it_value = 0.01 })
