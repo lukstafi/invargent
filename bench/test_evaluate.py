@@ -6526,6 +6526,15 @@ class BudgetHintsTest(unittest.TestCase):
             self.assertEqual(read_text(missing_csv), before_csv)
 
 
+@contextlib.contextmanager
+def suite_checkout():
+    # The real CLI and the in-process reader must see the same Git state,
+    # independent of edits in the checkout running the tests.
+    with _temp_git_repo({"src/Main.ml": "(* clean *)"}) as (repo, _, _, write):
+        with mock.patch.dict(os.environ, GIT_DIR=os.path.join(repo, ".git"), GIT_WORK_TREE=repo):
+            yield write
+
+
 class ParityTallyTest(unittest.TestCase):
     def test_load_fixtures_reads_default_paths_at_call_time(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
@@ -6957,14 +6966,87 @@ class ParityTallyTest(unittest.TestCase):
                 result = parity_tally.classify_run(status, out, None, [], None)
                 self.assertEqual(parity_tally.traced_pass_count(err, result), expected)
 
+    @staticmethod
+    def suite_header(compiler, timeout=60000, revision=None):
+        rev = revision or parity_tally.resolve_git_commit("HEAD")
+        return (f"# suite-v1\tinvargent={rev}\tcompiler_sha256={evaluate.file_sha256(compiler)}"
+                f"\ttests_sha256={'a' * 64}\tcheck_timeout_ms={timeout}\tslice=all\targv=[]\n")
+
+    def test_suite_provenance_writer(self):
+        with suite_checkout() as write, tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            counts = Path(scratch, "counts.tsv")
+            tests = Path(CHECK_FLAGS_EXE).with_name("Tests.exe")
+            env = dict(os.environ, INVARGENT_PASS_COUNTS=str(counts),
+                       INVARGENT_CHECK_TIMEOUT_MS="60000", OUNIT_SHARDS="2")
+            env.pop("INVARGENT_TEST_SLICE", None)
+            args = [str(tests), "-only-name", "InvarGenT:broader_guard:"]
+            proc = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, timeout=90)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            header = counts.read_text(encoding="utf-8").splitlines()[0]
+            self.assertIn("tests_sha256=" + evaluate.file_sha256(tests), header)
+            self.assertEqual(json.loads(header.split("argv=")[1]), args)
+            loaded = parity_tally.load_suite_pass_counts([counts], evaluate.EXE, 60000)
+            self.assertIn(("new", "broader_guard"), loaded)
+            saved = counts.read_bytes()
+            proc = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, timeout=90)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(b"Cannot initialize INVARGENT_PASS_COUNTS", proc.stderr)
+            self.assertEqual(counts.read_bytes(), saved)
+
+            stale = Path(scratch, "Tests.exe")
+            shutil.copy(tests, stale)
+            Path(scratch, "Main.exe").write_bytes(b"different CLI")
+            env["INVARGENT_PASS_COUNTS"] = str(Path(scratch, "stale.tsv"))
+            proc = subprocess.run([str(stale), *args[1:]], cwd=ROOT, env=env,
+                                  capture_output=True, timeout=90)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(b"Main.exe differs from the suite build", proc.stderr)
+            self.assertFalse(Path(env["INVARGENT_PASS_COUNTS"]).exists())
+
+            subprocess.run(["git", "config", "--local", "status.showUntrackedFiles", "no"],
+                           check=True, cwd=evaluate.ROOT)
+            write("examples/changed.gadt", "let changed = 1")
+            with self.assertRaisesRegex(ValueError, "require clean"):
+                parity_tally.load_suite_pass_counts([counts], evaluate.EXE, 60000)
+
+    def test_suite_provenance_refuses_mismatches_before_tally(self):
+        with suite_checkout(), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler, log, mode = self.write_fake_compiler(scratch)
+            Path(mode).write_text("before", encoding="utf-8")
+            counts = Path(scratch, "counts.tsv")
+            row = "new\tbroader_guard\tcase\t11\t8\n"
+            good = Path(scratch, "good.tsv")
+            good.write_text(self.suite_header(compiler) + row, encoding="utf-8")
+            for option, header, reason in (
+                ("--suite-pass-counts", "", "missing or invalid suite-v1 provenance"),
+                ("--suite-pass-counts", self.suite_header(compiler, revision="0" * 40),
+                 "suite revision mismatch"),
+                ("--base-suite-pass-counts", self.suite_header(mode), "suite compiler_sha256 mismatch"),
+                ("--suite-pass-counts", self.suite_header(compiler, 10000), "suite check_timeout_ms mismatch"),
+            ):
+                with self.subTest(reason=reason):
+                    counts.write_text(header + row, encoding="utf-8")
+                    proc = subprocess.run([
+                        sys.executable, "-B", PARITY_TALLY_PY, "--no-build", "--jobs", "1",
+                        "--compiler", compiler, "--base-compiler", compiler, "--cli-pass-counts",
+                        "--suite-pass-counts", str(good), option, str(counts),
+                        "--out", scratch, "broader_guard",
+                    ], cwd=ROOT, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertIn(reason, proc.stderr)
+                    self.assertIn(str(counts), proc.stderr)
+                    self.assertFalse(Path(log).exists())
+                    self.assertFalse(Path(scratch, "base.csv").exists())
+
     def test_cli_pass_counts_per_side(self):
-        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+        with suite_checkout(), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler, log, mode = self.write_fake_compiler(scratch, fixed_signature="val x : Int\n")
             Path(mode).write_text("trace", encoding="utf-8")
             base = Path(scratch, "base.tsv")
             head = Path(scratch, "head.tsv")
-            base.write_text("new\tmoving_interval_guard\tbase case\t11\t0\n", encoding="utf-8")
-            head.write_text("new\tcapped_pair\thead case\t24\t12\n"
+            header = self.suite_header(compiler, 45000)
+            base.write_text(header + "new\tmoving_interval_guard\tbase case\t11\t0\n", encoding="utf-8")
+            head.write_text(header + "new\tcapped_pair\thead case\t24\t12\n"
                             "new\tbench/floor/broader_guard\tfloor\t11\t9\n"
                             "old\tmoving_interval_guard\told\t11\t5\n", encoding="utf-8")
             args = [sys.executable, "-B", PARITY_TALLY_PY, "--no-build", "--jobs", "1",
@@ -7021,7 +7103,7 @@ class ParityTallyTest(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), head.read_bytes())
 
     def test_cli_with_fake_compiler_and_compare_diff(self):
-        with tempfile.TemporaryDirectory(
+        with suite_checkout(), tempfile.TemporaryDirectory(
             prefix="invargent-parity-cli-", dir=temp_parent()
         ) as scratch:
             compiler, calls_log, mode_file = self.write_fake_compiler(scratch)
@@ -7030,6 +7112,7 @@ class ParityTallyTest(unittest.TestCase):
             csv_after = os.path.join(scratch, "after.csv")
             suite_counts = os.path.join(scratch, "suite.tsv")
             with open(suite_counts, "w", encoding="utf-8") as f:
+                f.write(self.suite_header(compiler, 45000))
                 # Archived old records stay ignored; the new search's maximum
                 # comes from its budget-24 case, past the budget-11 case's count,
                 # and equal-count ties pick the smaller budget.
@@ -7085,15 +7168,16 @@ class ParityTallyTest(unittest.TestCase):
             with open(legacy, "w", encoding="utf-8") as f:
                 f.write("new\tbroader_guard\t11\n")
             with self.assertRaisesRegex(ValueError, "lacks its case and budget"):
-                parity_tally.load_suite_pass_counts([legacy])
+                parity_tally.load_suite_pass_counts([legacy], compiler, 45000)
             with open(suite_counts, "a", encoding="utf-8") as f:
                 f.write("new\tbroader_guard\tbroader_guard\t11\t-1\n")
             with self.assertRaisesRegex(ValueError, "malformed fixture pass count"):
-                parity_tally.load_suite_pass_counts([suite_counts])
+                parity_tally.load_suite_pass_counts([suite_counts], compiler, 45000)
             with open(suite_counts, "w", encoding="utf-8") as f:
+                f.write(self.suite_header(compiler, 45000))
                 f.write("new\tbroader_guard\t\t11\t3\n")
             with self.assertRaisesRegex(ValueError, "malformed fixture pass count"):
-                parity_tally.load_suite_pass_counts([suite_counts])
+                parity_tally.load_suite_pass_counts([suite_counts], compiler, 45000)
 
             # Verify must_decide received -check_timeout 0 while others got 45000,
             # and no retired search flag is passed.
@@ -7258,12 +7342,13 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("tool error on fixture(s): broader_guard", bad_solver.stderr)
 
     def test_cli_unchecked_reruns_and_compare_against_archived_modes(self):
-        with tempfile.TemporaryDirectory(
+        with suite_checkout(), tempfile.TemporaryDirectory(
             prefix="invargent-parity-one-", dir=temp_parent()
         ) as scratch:
             compiler, calls_log, mode_file = self.write_fake_compiler(scratch)
             suite_counts = os.path.join(scratch, "suite.tsv")
             with open(suite_counts, "w", encoding="utf-8") as f:
+                f.write(self.suite_header(compiler))
                 f.write("old\tbroader_guard\tbroader_guard\t11\t8\n")
                 f.write("new\tbroader_guard\tbroader_guard\t11\t9\n")
             selected = ["broader_guard", "moving_interval_guard", "liquid_bsearch_simpler_exact"]
@@ -7974,6 +8059,11 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("# fixture_registry: src/InvarGenTTest.ml", base_csv.splitlines())
             self.assertIn("# fixture_registry: src/FixtureRegistry.ml", head_csv.splitlines())
 
+            # The archived binary and suite revision still match after HEAD moves.
+            base_counts = Path(aux_tmp, "base.tsv")
+            header = self.suite_header(Path(repo, "_build/default/src/Main.exe"), revision=base_rev)
+            base_counts.write_text(header + "new\talpha\tbaseline\t11\t3\n", encoding="utf-8")
+
             # Change head compiler output + add a new example + remove an old unlisted example.
             write_repo_file("src/version.txt", "v2\n")
             write_repo_file("examples/brand_new.gadt", "let b = 3\n")
@@ -7986,6 +8076,27 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("field changed: new_exact_signature_sha256", out_diff)
             self.assertIn("Rerun only: brand_new", out_diff)
             self.assertIn("Baseline only: extra_unlisted", out_diff)
+
+            _git("add", "src", "examples")
+            _git("commit", "-m", "change head compiler and fixtures")
+            args = ["--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                    "--cli-pass-counts", "--base-suite-pass-counts", str(base_counts),
+                    "--out", cmp_out, "alpha"]
+            rc, out, err = run_in_repo(args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("field changed: new_exact_signature_sha256", out)
+            self.assertEqual(read_csv_rows(Path(cmp_out, "base.csv"))[0]["new_max_pass_count"], "3")
+            # Even a matching revision cannot authorize a different build.
+            other_build = self.suite_header(Path(repo, "_build/default/src/Main.exe"), revision=base_rev)
+            base_counts.write_text(other_build + "new\talpha\tbaseline\t11\t3\n", encoding="utf-8")
+            rc, out, err = run_in_repo(args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("suite compiler_sha256 mismatch", err)
+            base_counts.write_text(header.replace(base_rev, _git("rev-parse", "HEAD"))
+                                   + "new\talpha\tbaseline\t11\t3\n", encoding="utf-8")
+            rc, out, err = run_in_repo(args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("suite revision mismatch", err)
 
             # Positional selection accepts added or removed fixtures present on only one side,
             # while still failing closed on a name absent from both revisions.

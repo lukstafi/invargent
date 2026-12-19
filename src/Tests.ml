@@ -59,6 +59,25 @@ let fail_cli msg =
   Printf.eprintf "%s\n%!" msg;
   exit 2
 
+(* Write one header before the shards start appending records. Main.exe
+   is the CLI that Dune builds alongside this suite for the parity tally. *)
+let init_suite_counts slice =
+  match Sys.getenv_opt "INVARGENT_PASS_COUNTS" with
+  | None | Some "" -> ()
+  | Some _ ->
+    let compiler = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
+    let selection = match slice with
+      | None -> "all"
+      | Some (k, n) -> Printf.sprintf "%d/%d" k n in
+    let args = Array.append
+        [|"python3"; "-B"; TestFixtures.fixture_path "bench" "parity_tally.py";
+          "--init-suite-counts"; compiler; MainExePath.sha256; Sys.executable_name;
+          string_of_int !Checker.timeout_ms; selection|]
+        Sys.argv in
+    let pid = Unix.create_process "python3" args Unix.stdin Unix.stdout Unix.stderr in
+    if snd (Unix.waitpid [] pid) <> Unix.WEXITED 0 then
+      fail_cli "Cannot initialize INVARGENT_PASS_COUNTS."
+
 (* Parse "k/n" with 1 <= k <= n. *)
 let parse_slice str =
   match String.split_on_char '/' str with
@@ -169,6 +188,7 @@ let () =
     let chooser_name, chooser = OUnitChooser.choice conf in
     OUnitLogger.infof logger "Runner: %s" runner_name;
     OUnitLogger.infof logger "Chooser: %s" chooser_name;
+    init_suite_counts !slice;
     let results = OUnitCore.run_test_tt conf logger runner chooser selected in
     if not (OUnitResultSummary.was_successful results) then
       exit 1)
