@@ -2005,6 +2005,89 @@ let assert_hole_given src expected =
     assert_equal ~msg:src ~printer:(String.concat " ∧ ") expected (Holes.atoms_str r.Holes.given)
   | _ -> assert_failure ("expected one hole in " ^ src)
 
+(* The six remaining masks in #773 use byte offsets in the original files.
+   Check the operand text before splicing, as the same guard can recur. *)
+let guard_mask_case name start guard check =
+  let label = Printf.sprintf "#889 %s at %d" name start in
+  label >:: (fun () ->
+      let source = input_file (example_path name ^ ".gadt") in
+      let len = String.length guard in
+      assert_equal ~msg:label ~printer:Fun.id guard (String.sub source start len);
+      let stop = start + len in
+      let masked = String.sub source 0 start ^ " ? " ^
+        String.sub source stop (String.length source - stop) in
+      let fixture = List.find (fun f -> f.program = name) fixtures in
+      let old = !SearchConfig.prefer_bound_to_local in
+      Fun.protect ~finally:(fun () -> SearchConfig.prefer_bound_to_local := old)
+        (fun () ->
+           Option.iter (fun b -> SearchConfig.prefer_bound_to_local := b)
+             fixture.prefer_bound_to_local;
+           check masked))
+
+let guard_local r name =
+  let b = List.find (fun b -> b.Holes.local && b.name = name) r.Holes.bindings in
+  match b.scheme with
+  | [], [], t -> t
+  | _ -> assert_failure ("expected a monomorphic local: " ^ name)
+
+let assert_quantifier_refusal g =
+  assert_equal Holes.Guard_failed g.Holes.guard_outcome;
+  assert_equal (Some "Quantifier violation") g.guard_reason;
+  assert_equal None g.guard_edit
+
+let assert_guard_bounds count g =
+  assert_equal Holes.Guard_abduced g.Holes.guard_outcome;
+  assert_equal (Some Holes.Else_checks) g.else_status;
+  assert_equal count (List.length g.comparisons);
+  let reason = Printf.sprintf
+      "conjunction of %d comparisons; single-comparison edits only" count in
+  assert_equal (Some reason) g.guard_reason;
+  assert_equal None g.guard_edit
+
+let simplex_outer name start =
+  guard_mask_case name start "i' + 1 <= m" (fun masked ->
+      let r, g = single_guard masked in
+      assert_quantifier_refusal g;
+      (* The nested comparison gives both rows integer types. Only the
+         conditional call to row_op_aux2 needs an integer column. *)
+      (match guard_local r "i", guard_local r "i'", guard_local r "j" with
+       | Terms.TCons (CNam "Integer", [_]), TCons (CNam "Integer", [_]), TVar _ -> ()
+       | _ -> assert_failure "expected two integer rows and an open column");
+      let _, control = single_guard (replace_once ~sub:"if i' <= i"
+          ~by:"let _ = j + 0 in if i' <= i" masked) in
+      assert_guard_bounds 4 control)
+
+let simplex_inner name start norm check_guard =
+  guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
+      (* The outer choice makes the result of row_op_aux3 ambiguous at
+         the tail of [norm ...; row_op_aux3 ...]. A plain let removes
+         that sequence frame while keeping the same calls. *)
+      (match fst (run_hole_obs_test masked) with
+       | [r] ->
+         assert_hole_unavail name "unresolved branch" r;
+         assert_equal None r.guard
+       | _ -> assert_failure "expected one inner guard");
+      let r, g = single_guard (replace_once ~sub:(norm ^ ";")
+                                 ~by:("let _ = " ^ norm ^ " in") masked) in
+      assert_equal Holes.Goal r.status;
+      assert_equal (Some (Terms.TCons (Terms.tuple, []))) r.goal;
+      check_guard g)
+
+let tower_guard name start =
+  guard_mask_case name start "i + 1 <= sz - 1" (fun masked ->
+      let r, g = single_guard masked in
+      assert_quantifier_refusal g;
+      (* array_length has already fixed the array structure. Its element
+         remains universal, so showpiece cannot specialize it to Int.
+         The failed projection also leaves the other inputs open. *)
+      (match guard_local r "leftPost", guard_local r "middlePost",
+             guard_local r "rightPost", guard_local r "i" with
+       | Terms.TCons (CNam "Array", [TVar _; _]), TVar _, TVar _, TVar _ -> ()
+       | _ -> assert_failure "expected only the left array structure");
+      let _, control = single_guard (replace_once ~sub:"∀n, a [0≤n]. Array (a, n) → Integer n"
+          ~by:"∀n [0≤n]. Array (Int, n) → Integer n" masked) in
+      assert_guard_bounds 4 control)
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       let expected = {hole|File "<src>", line 2, characters 13-14:
@@ -8261,6 +8344,14 @@ external put : ∀n, k, a[0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Integer k →
       assert_equal (Some "no satisfiable comparison guard suffices") written_result.guard_reason;
       let g = guard "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> let rec g k = if ? then need_pos x else () in g x; ()" in
       assert_equal Holes.Guard_not_needed g.guard_outcome);
+  simplex_outer "liquid_simplex_step_6a" 2862;
+  simplex_outer "liquid_simplex_step_6a_3" 2689;
+  (* Only the external row_op_aux2 exposes its argument types before
+     the shape pass. The local predicate expands during branch checking. *)
+  simplex_inner "liquid_simplex_step_6a" 2888 "norm i j" assert_quantifier_refusal;
+  simplex_inner "liquid_simplex_step_6a_3" 2715 "norm a i j" (assert_guard_bounds 5);
+  tower_guard "liquid_tower_harder" 1648;
+  tower_guard "liquid_tower_showposts" 1324;
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
