@@ -33,8 +33,8 @@ header it reads only "checker N ms" or "checker -check_timeout N" with
 milliseconds as written by the archive and evaluator. A compiler
 failure has no checker verdict. Only the structured rejection_kind tells
 where it failed. The invariant count reads one nonnegative retry count per
-accepted program, only for the exact results.csv identified by the replay.
-An absent or stale replay leaves the count open.
+accepted program. The replay's results_sha256 covers every byte of results.csv,
+including metadata. An absent or stale replay leaves the count open.
 
 The full table reads checker_time (seconds with three decimal places) and
 obligations (an unsigned count) together on checked successes. Both cells
@@ -824,9 +824,17 @@ def invariant_programs(results_dir, accepted):
     except FileNotFoundError:
         return TBD
     meta = parse_header_meta(header, {"results_sha256"}, label)
+    expected = meta.get("results_sha256") or "<missing>"
     with open(os.path.join(results_dir, "results.csv"), "rb") as f:
-        if meta.get("results_sha256") != hashlib.sha256(f.read()).hexdigest():
-            return TBD
+        actual = hashlib.sha256(f.read()).hexdigest()
+    if expected != actual:
+        print(f"gen_numbers.py: {label} is stale. SHA-256 of results.csv:\n"
+              f"  expected {expected} from {label}\n"
+              f"  actual {actual}\n"
+              "With this results.csv in bench/results/ and $scratch set to a fresh directory, run\n"
+              '  python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"\n'
+              "On success, place the new CSV beside results.csv.", file=sys.stderr)
+        return TBD
     if index_programs(rows, label).keys() != {r["program"] for r in accepted}:
         raise ValueError(f"{label}: expected one row per accepted program")
     for row in rows:
