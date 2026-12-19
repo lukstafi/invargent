@@ -1114,6 +1114,7 @@ let tests = "Infer" >::: [
           HO.oa_whole = vars;
           oa_other = [];
           oa_vars = vars;
+          oa_ignores_argument = not (List.exists (fun x -> List.mem x oa_body.HO.oe_fvs) vars);
           oa_guarded = guarded;
           oa_first_guard = None;
           oa_later_guards = [];

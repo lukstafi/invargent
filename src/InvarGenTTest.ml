@@ -3867,6 +3867,9 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
          assert_hole_unavail label reason (List.hd rs)) in
    List.map (case "later use") [
       "bound argument", "let p = ? in positive p";
+      "local consumer", "let p = ? in (fun x -> positive x) p";
+      "refutable pattern", "let p = ? in (fun True -> 0) p";
+      "evaluated argument", "let p = ? in (fun _ -> 0) (positive p)";
       "local call result", "let p = (let g = fun z -> ? in g 0) in positive p";
       "local recursive result", "let p = (let rec g = fun z -> ? in g 0) in positive p";
       "bound operator", "let p = ? in p 0";
@@ -3888,6 +3891,22 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
    ] @ List.map (case "unresolved branch") [
       "branch", "let p = match u with True -> ? | False -> 0 in positive p";
    ]);
+  ("#888: ignored local argument" >:::
+   List.map (fun (label, body) ->
+       label >:: (fun () ->
+           let rs, _ = run_hole_obs_test ("let f = fun u -> let p = ? in " ^ body ^ "\n") in
+           assert_equal ~printer:string_of_int 1 (List.length rs);
+           assert_hole_goal_req label (Some "any type") [] (List.hd rs))) [
+     "wildcard", "(fun _ -> 0) p";
+     "unused binder", "let k = fun x -> 0 in k p";
+     "shadowed binder", "(fun x -> let x = 0 in x) p";
+   ]);
+  "#888: detached branches use the parameter" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> let p = ? in (fun x -> if ? then positive x else positive x) p
+|hole} in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      assert_hole_unavail "detached branches" "later use" (List.hd rs));
   "#774: a scalar call discharges both arithmetic operands" >:: (fun () ->
       let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let f = fun u -> let b = positive (? + ?) in (fun x -> x) b
