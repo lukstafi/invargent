@@ -315,6 +315,8 @@ class HandCalculationTests(unittest.TestCase):
         self.assertEqual(len(e2_s), 1)
         self.assertEqual(e2_s[0]["scope"], "definition")
         self.assertEqual(e2_s[0]["eligibility"], "eligible_direct_strict")
+        self.assertEqual(e2_s[0]["e2_schema_version"], 2)
+        self.assertEqual(e2_s[0]["omitted_stubs"], [])
         self.assertEqual(cs.validate_e2_record(e2_s[0]), [])
 
         # 2. Pure named value definition with one branch -> sole PredVarU anchor -> eligible_after_anchor_strip.
@@ -339,6 +341,10 @@ class HandCalculationTests(unittest.TestCase):
             a for a in e2_a[0]["non_equation_atoms"]["prem"] if a["k"] == "pred_u"
         ]
         self.assertEqual(len(prem_pred_u), 1)
+        self.assertEqual(e2_a[0]["omitted_stubs"], [{
+            "branch_index": 0, "pred_u_id": prem_pred_u[0]["id"], "arg_kind": "var",
+            "var_id": 0, "quant": "exists", "fresh_outside_stubs": True,
+        }])
         arg_node = e2_a[0]["term_graph"][prem_pred_u[0]["arg"]]
         self.assertEqual(arg_node["k"], "var")
         self.assertTrue(e2_a[0]["vars"][arg_node["var"]]["is_outer_anchor"])
@@ -423,6 +429,27 @@ class HandCalculationTests(unittest.TestCase):
 
 
 class NegativeControlsTests(unittest.TestCase):
+    def test_stub_summary_uses_all_parent_branches(self) -> None:
+        def pred(arg):
+            return {"k": "pred_u", "id": 7, "arg": arg}
+
+        var = {"k": "var", "v": 42}
+        compound = {"k": "cons", "name": "Box", "args": [var]}
+        attempt = {
+            "prefix": [{"quant": "forall", "vars": [42]}],
+            "pre_simplify_branches": [
+                {"index": 0, "prem": [], "concl": [pred(var)]},
+                {"index": 1, "prem": [], "concl": [pred(compound)]},
+                {"index": 2, "prem": [pred(compound)], "concl": []},
+            ],
+        }
+        self.assertEqual(cs.omitted_stubs(attempt), [
+            {"branch_index": 0, "pred_u_id": 7, "arg_kind": "var",
+             "var_id": 42, "quant": "forall", "fresh_outside_stubs": False},
+            {"branch_index": 1, "pred_u_id": 7, "arg_kind": "cons",
+             "var_id": None, "quant": None, "fresh_outside_stubs": None},
+        ])
+
     def test_intra_index_repetition_is_not_cross_index_sharing(self) -> None:
         # Repeating `a` inside a SINGLE index position F(a, a) must NOT count as sharing.
         src = (

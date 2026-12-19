@@ -26,6 +26,11 @@ paths and other special files get OS semantics and may block or fail.
 Executable digests identify the files run. An enclosing checkout's HEAD
 describes its location and cannot establish a binary's build revision.
 
+Schema 2 records every omitted stub before projection. Branch and variable
+IDs refer to the parent attempt. Freshness covers all non-stub branches,
+including those outside a component. A non-variable has no binder or
+freshness claim. E2 checks the evidence before stripping an anchor.
+
 E1 -> E2 one-implication eligibility boundary (`def:jcaqp`, `prop:certificate`,
 `lean/JCA/Decision/Interface.lean`):
 - `eligible_direct_strict`: whole normalized definition with exactly one
@@ -1057,6 +1062,34 @@ def analyze_attempt(attempt: dict, declared_datatypes: set[str]) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def omitted_stubs(attempt: dict) -> list[dict]:
+    """Keep the evidence that disappears when the term DAG drops stub branches."""
+    stubs = []
+    non_stub_vars: set[int] = set()
+    for br in attempt["pre_simplify_branches"]:
+        if classify_branch(br) == "stub":
+            stubs.append(br)
+        else:
+            for atom in br["prem"] + br["concl"]:
+                non_stub_vars.update(atom_vars(atom))
+
+    quant = {v: b["quant"] for b in attempt["prefix"] for v in b["vars"]}
+    summaries = []
+    for br in stubs:
+        atom = br["concl"][0]
+        arg = atom["arg"]
+        vid = arg["v"] if arg["k"] == "var" else None
+        summaries.append({
+            "branch_index": br["index"],
+            "pred_u_id": atom["id"],
+            "arg_kind": arg["k"],
+            "var_id": vid,
+            "quant": quant.get(vid),
+            "fresh_outside_stubs": vid not in non_stub_vars if vid is not None else None,
+        })
+    return summaries
+
+
 def build_e2_record(
     *,
     program: str,
@@ -1457,7 +1490,7 @@ def build_e2_record(
         eligibility = "requires_translation"
 
     return {
-        "e2_schema_version": 1,
+        "e2_schema_version": 2,
         "corpus_rev": corpus_rev,
         "id": rec_id,
         "program": program,
@@ -1473,6 +1506,7 @@ def build_e2_record(
         "negative_branch_indices": [n["index"] for n in negative_branches],
         "empty_conclusion_branch_indices": [e["index"] for e in empty_conclusion_branches],
         "parent_branch_counts": bc,
+        "omitted_stubs": omitted_stubs(attempt),
         "item_has_written": bool(item.get("has_written", False)),
         "item_has_rigid_written": bool(item.get("has_rigid_written", False)),
         "solver_has_written_arg": bool(attempt["has_written_contract"]),
