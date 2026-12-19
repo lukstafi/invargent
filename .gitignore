@@ -7,6 +7,7 @@ jca/.venv-pdf/
 jca/.thesis_extract/
 # Lake's packages and the replay's compiled notes.
 jca/agent-collab/.lake/
+/jca/scripts/node_modules/
 # The README's environment and logs for that replay.
 /.venv/
 /replay-logs/
