@@ -9782,31 +9782,65 @@ let g : MyList (Eq (Int, Bool)) → Bool = fun l ->
 |} in
         assert_bool ("the visible element type permits a bare wildcard:\n" ^ visible)
           (contains visible "match x with _ -> ."));
-      "#883: a specialized list leaves an independent refutation bare" >:: (fun () ->
-        let _, annot = infer_source ~check:true {|datatype Eq : type * type
+      "#883: bare refutations beside a specialization" >::: (
+        let header = {|datatype Eq : type * type
 datacons Refl : ∀a. Eq (a, a)
 datatype MyList : type
 datacons MNil : ∀a. MyList a
+external let eat : MyList Int → Bool = "fun _ -> true"
+|} in
+        let check ?(run_suffix="let () = assert f") label program =
+          label >:: (fun () ->
+            check_export ~expect:`Refutes ~run_suffix label (header ^ program)) in
+        let alias binding = Printf.sprintf {|
+datatype Cell : type
+datacons Empty : ∀a. Cell a
+datacons Value : ∀a. a ⟶ Cell a
+datacons Witness : ∀a. Eq (a, Int) ⟶ Cell a
+external let consume : Cell Bool → Bool = "fun _ -> true"
+let f : Bool =
+  %s
+  match (c, c) with
+  | (Value True, Witness x) -> (match x with Refl -> assert false)
+  | (_, l) -> consume l
+|} binding in
+        ["an independent existential field" >:: (fun () ->
+          let _, annot = infer_source ~check:true (header ^ {|
 datatype Box : type
 datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
 datatype Package
 datacons Nothing : Package
 datacons Hide : ∀a. Box a ⟶ Package
-external let eat : MyList Int → Bool = "fun _ -> true"
 let f : Package → Bool = fun p ->
   match (p, MNil) with
   | (Hide b, _) -> (match b with Mk Refl -> assert false)
   | (_, l) -> eat l
-|} in
-        (* [eat] fixes the element type of [MNil]. The index that [Hide]
-           introduces for [b] is independent and has no name to print. *)
-        List.iter (fun full ->
-            let rendered = compile_exported_ml ~funtys:full ~lettys:full
-                ~ocamlc_flags:"-w +8-25 -warn-error +8"
-                ~run_suffix:"let () = assert (f Nothing)" annot in
-            assert_bool ("the independent field permits a bare wildcard:\n" ^ rendered)
-              (contains rendered "with _ -> ."))
-          [false; true]);
+|}) in
+          (* [eat] fixes the element type of [MNil]. The index that [Hide]
+             introduces for [b] is independent and has no name to print. *)
+          List.iter (fun full ->
+              let rendered = compile_exported_ml ~funtys:full ~lettys:full
+                  ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                  ~run_suffix:"let () = assert (f Nothing)" annot in
+              assert_bool ("the independent field permits a bare wildcard:\n" ^ rendered)
+                (contains rendered "with _ -> ."))
+            [false; true]);
+        check "external payload" {|
+external type Opt : type = "'a option"
+datacons None : Opt (Eq (Int, Bool))
+datacons Some : Eq (Int, Bool) ⟶ Opt (Eq (Int, Bool))
+let f : Bool =
+  match (None, MNil) with
+  | (Some x, _) -> (match x with Refl -> assert false)
+  | (_, l) -> eat l
+|};
+        check "independent instantiations" (alias "let c = Empty in");
+        check "match printed as let" (alias "match Empty with c ->");
+        check ~run_suffix:"" "curried lambda" {|
+let f : Eq (Int, Bool) → Bool = fun e ->
+  (fun (x, l) _ -> let _ = eat l in match x with Refl -> assert false)
+    (e, MNil) True
+|}]);
       "#761: identifying two indices is more than renaming them" >:: (fun () ->
         (* Only [eat] connects the index refined by [TInt] to the one in [x]. *)
         check_export ~expect:`Refutes ~run_suffix:"let () = assert f" "shared index"

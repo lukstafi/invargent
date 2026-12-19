@@ -344,14 +344,13 @@ let rec check_pat ?(strict_prim = false) ~anchored ctx eqs pat scrut_ty =
        let arg_tys, res_ty = instantiate_constr ctx ci in
        let eqs = unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty res_ty in
        let owner_is_prim =
-         strict_prim &&
          match res_ty with
          | OCons (c_n, _) -> CNames.mem c_n ctx.prim_typs
          | _ -> false in
-       (* Constructors of opaque external types may have specialized InvarGenT
-          signatures that OCaml does not see, so under [strict_prim] their
-          sub-patterns bind unanchored fresh variables. *)
-       if owner_is_prim then
+       (* An external constructor's declared payload can be narrower than
+          OCaml's. Keep its type for typed refutations, but never use it to
+          justify a bare one. Owner selection ignores it altogether. *)
+       if strict_prim && owner_is_prim then
          List.fold_left (fun (eqs, acc) p ->
              let eqs, b =
                check_pat ~strict_prim ~anchored:false ctx eqs p
@@ -360,6 +359,7 @@ let rec check_pat ?(strict_prim = false) ~anchored ctx eqs pat scrut_ty =
            (eqs, []) pats
        else if List.length pats <> List.length arg_tys then eqs, []
        else
+         let anchored = anchored && not owner_is_prim in
          List.fold_left2 (fun (eqs, acc) p ty ->
              let eqs, b = check_pat ~strict_prim ~anchored ctx eqs p ty in
              eqs, b @ acc)
@@ -550,10 +550,7 @@ let rec infer_oty ?(owner_mode = false) ctx env eqs scope_tvars = function
     let eqs', env' =
       match check_pat ~strict_prim:owner_mode ~anchored:e1_anch ctx eqs p e1_ty with
       | eqs', bindings ->
-        let bindings =
-          if owner_mode then generalize_bindings eqs' scope_tvars env bindings
-          else bindings in
-        eqs', bindings @ env
+        eqs', generalize_bindings eqs' scope_tvars env bindings @ env
       | exception Ocaml_type_clash _ ->
         eqs, (if owner_mode then shadow_pat_vars ctx env p else env) in
     infer_oty ~owner_mode ctx env' eqs' scope_tvars e2
@@ -723,7 +720,7 @@ let lam_target_otys ctx ~anchored ~expected eqs scope_tvars ann =
     | None -> OVar (fresh_ovar ctx), None, false
 
 let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e =
-  let rec aux ~anchored ~expected env eqs scope_tvars id_names = function
+  let rec aux ?(applied=false) ~anchored ~expected env eqs scope_tvars id_names = function
     | (Var _ | Num _ | String _) as e -> e
     | Cons (k, args, loc) ->
       Cons (k,
@@ -734,7 +731,9 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
               aux ~anchored:false ~expected:None env eqs scope_tvars id_names e2, loc)
     | NumCoef (x, e, loc) ->
       NumCoef (x, aux ~anchored:false ~expected:None env eqs scope_tvars id_names e, loc)
-    | App (Lam (ann, cls, lam_loc), scrut, loc) ->
+    (* [collect_apps] prints a curried head as a lambda. OCaml checks
+       its patterns before it sees any of the arguments. *)
+    | App (Lam (ann, cls, lam_loc), scrut, loc) when not applied ->
       let scrut' = aux ~anchored:false ~expected:None env eqs scope_tvars id_names scrut in
       let ann_otys = ann_to_otys ctx scope_tvars ann in
       let inferred_scrut = infer_oty ctx env eqs scope_tvars scrut' in
@@ -756,11 +755,11 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         | None, Some (_, rt) -> Some rt, false
         | None, None -> None, false in
       let lam' =
-        postprocess_lam ~scrut_anchor ~body_anchored env eqs scope_tvars id_names
+        postprocess_lam ~is_match:true ~scrut_anchor ~body_anchored env eqs scope_tvars id_names
           ann cls lam_loc scrut_oty body_expected in
       App (lam', scrut', loc)
     | App (e1, e2, loc) ->
-      let e1' = aux ~anchored:false ~expected:None env eqs scope_tvars id_names e1 in
+      let e1' = aux ~applied:true ~anchored:false ~expected:None env eqs scope_tvars id_names e1 in
       let arg_expected =
         match infer_oty ctx env eqs scope_tvars e1' with
         | Some (ft, _) ->
@@ -805,7 +804,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         | None -> OVar (fresh_ovar ctx), false in
       let eqs', env' =
         match check_pat ~anchored:e1_anch ctx eqs p' e1_ty with
-        | eqs', bindings -> eqs', bindings @ env
+        | eqs', bindings -> eqs', generalize_bindings eqs' scope_tvars env bindings @ env
         | exception Ocaml_type_clash _ -> eqs, env in
       let e2' = aux ~anchored ~expected env' eqs' scope_tvars id_names e2 in
       Letin (docu, p', e1', e2', loc)
@@ -816,13 +815,13 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         ~wrap:(fun cls' -> ExLam (ety_id, cls', loc))
         env eqs scope_tvars id_names None cls loc scrut_oty body_expected
 
-  and postprocess_lam ~scrut_anchor ~body_anchored env eqs scope_tvars id_names
+  and postprocess_lam ?(is_match=false) ~scrut_anchor ~body_anchored env eqs scope_tvars id_names
       ann cls lam_loc scrut_oty body_expected =
-    postprocess_clauses ~scrut_anchor ~body_anchored
+    postprocess_clauses ~is_match ~scrut_anchor ~body_anchored
       ~wrap:(fun cls' -> Lam ((ann, None), cls', lam_loc))
       env eqs scope_tvars id_names ann cls lam_loc scrut_oty body_expected
 
-  and postprocess_clauses ~scrut_anchor ~body_anchored ~wrap env eqs scope_tvars id_names
+  and postprocess_clauses ?(is_match=false) ~scrut_anchor ~body_anchored ~wrap env eqs scope_tvars id_names
       ann cls lam_loc scrut_oty body_expected =
     (* Drop type-impossible patterns before traversing their guards or bodies. *)
     let live_with_env =
@@ -851,8 +850,16 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
                         [var "__FILE__"; var "__LINE__"; Num (0, lam_loc)], lam_loc) in
         fallback (App (var "raise", exn, lam_loc))
     else
+      (* [pr_expr] prints a single guard-free match clause as a local
+         [let], so its body can instantiate the same binding twice. *)
+      let generalize = match live_with_env with
+        | [(_, [], _), _, _] -> is_match
+        | _ -> false in
       let processed =
         List.map (fun ((p, guards, body), eqs', bindings) ->
+            let bindings =
+              if generalize then generalize_bindings eqs' scope_tvars env bindings
+              else bindings in
             let env' = bindings @ env in
             let guards' =
               List.map (fun (g1, g2) ->
