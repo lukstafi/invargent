@@ -18,7 +18,9 @@ if ! download 120s; then
   echo "::warning::Runner apt sources failed or timed out. Retrying from archive.ubuntu.com."
   # An empty ubuntu.sources (actions/runner-images#15501) takes this path
   # too. Exclude all runner mirrors for both the retry and the install.
+  # shellcheck source=/dev/null
   . /etc/os-release
+  : "${VERSION_CODENAME:?Missing Ubuntu release codename in /etc/os-release}"
   archive=$(mktemp --suffix=.sources)
   trap 'rm "$archive"' EXIT
   cat > "$archive" <<EOF
