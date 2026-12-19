@@ -31,7 +31,7 @@ jobs:
 
       # Some AWS ubuntu-26.04 runners boot with an empty ubuntu.sources, so
       # setup-ocaml cannot install musl-tools (actions/runner-images#15501).
-      # Remove this step and the apt-fallback job once that issue closes.
+      # Remove this step from both jobs and drop apt-fallback once that issue closes.
       - name: Ensure Ubuntu apt sources are present
         run: .github/scripts/ensure-ubuntu-apt-sources.sh
 
@@ -105,6 +105,43 @@ jobs:
             echo "$untracked"
             exit 1
           fi
+
+  jca:
+    name: JCA numeric oracle and signature atoms
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure Ubuntu apt sources are present
+        run: .github/scripts/ensure-ubuntu-apt-sources.sh
+
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.5.1"
+
+      - name: Build the numeric oracle
+        run: |
+          opam install -y . --deps-only
+          opam exec -- dune build src/NativeOracle.exe
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install JCA dependencies
+        run: python3 -m pip install -r jca/agent-collab/requirements.txt
+
+      # Name each script so a missing review fails the job. The checks use
+      # assertions, so ignore PYTHONOPTIMIZE even if the runner sets it.
+      - name: Replay Reviews 41, 43 and 44 with the numeric oracle
+        run: |
+          for review in 41 43 44; do
+            python3 -EB "jca/agent-collab/thesis-review-${review}.py" --driver _build/default/src/NativeOracle.exe
+          done
+
+      - name: Check printed signature atoms in Z3
+        run: python3 -EB jca/agent-collab/replay_signature_atoms_test.py
 
   # Exercises the fallback path of ensure-ubuntu-apt-sources.sh, which a
   # healthy runner skips (actions/runner-images#15501). Remove this job with
