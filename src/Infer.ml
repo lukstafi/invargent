@@ -5341,8 +5341,31 @@ let matches_arm args (position,ty,tag) =
   | Some (Cons (c,_,_) as arg) when c = tag -> constructor_value ty arg
   | _ -> false
 
-(* A concrete call witnesses the input and the constructor arm, never the
-   recursive payload. The live arm must pack its own result even if
+let rec inhabited known = function
+  | TCons (tag,fields) when tag = tuple -> List.for_all (inhabited known) fields
+  | TCons (tag,[]) -> CNames.mem tag known
+  | _ -> false
+
+(* Start with the empty set so a cycle of constructors needs a finite
+   base value before it counts as inhabited. *)
+let inhabited_types () = lazy (
+  let rec close known =
+    let next = Hashtbl.fold (fun _ scheme types ->
+        match closed_constructor scheme with
+        | Some (fields,parent) when List.for_all (inhabited known) fields ->
+          CNames.add parent types
+        | _ -> types) sigma known in
+    if CNames.equal known next then known else close next in
+  close CNames.empty)
+
+let inhabits_arm known (_,ty,c) = match ty,closed_fields c with
+  | TCons (tag,[]),Some (fields,parent) when tag = parent ->
+    List.for_all (inhabited (Lazy.force known)) fields
+  | _ -> false
+
+(* A test witnesses the input and arm. Without tests we need an admitted
+   integer tuple and a finite constructor tree for every other argument.
+   The live arm must pack its own result even if
    [branch_packages] moves the introduction inside the match. *)
 let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~tests =
   preserving_fresh_ids @@ fun () ->
@@ -5350,6 +5373,10 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
   let exception Refuted_step of string * loc in
   let calls = lazy (concrete_test_calls name arrow tests) in
   let inputs = arg_types arrow in
+  let known = inhabited_types () in
+  let integer_index = function
+    | TCons (n,[t]) when n=integertype && typ_is_numeric t -> Some (NumLogic.num_of t)
+    | _ -> None in
   let opening _ = match return_type arrow with
     | TCons (Extype i,[_]) -> i
     | _ -> raise Not_found in
@@ -5358,9 +5385,8 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
   let fixed_inputs loc args =
     try
       let fixed = List.fold_right2 (fun ty arg acc ->
-          match ty,arg with
-          | TCons (n,[t]), Num (c,_) when n=integertype && typ_is_numeric t ->
-            Eq (NumLogic.num_of t,Cst (c,1),loc) :: acc
+          match integer_index ty,arg with
+          | Some t, Num (c,_) -> Eq (t,Cst (c,1),loc) :: acc
           | _ when constructor_value ty arg -> acc
           | _ -> raise Not_found) inputs args [] in
       if fixed = [] then None else Some fixed
@@ -5373,18 +5399,27 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
          if not (VarSet.mem key scope && VarSet.subset (vars_of_map fvs_typ inputs) scope &&
                  List.for_all variable (snd (unwind_app rhs)) &&
                  List.for_all variable (snd (unwind_app live))) then raise Not_found;
-         let check fixed =
-           match NumQuery.refuted_package_bound ~max_rows:!GuardBudget.search_max_rows
+         let check inputs fixed =
+           match NumQuery.refuted_package_bound ~max_rows:!GuardBudget.search_max_rows ~inputs
                    ~result ~admission:(fixed @ admission) ~post ~bands ~required ~successor loc with
            | None -> ()
-           | Some (payload,bound) ->
+           | Some (sampled,payload,bound) ->
              let msg = Format.asprintf "%s%a for recursive result %a at %a"
                  successor_bound_msg NumDefs.pr_atom bound NumDefs.pr_term payload
-                 NumDefs.pr_formula fixed in
+                 NumDefs.pr_formula (fixed @ sampled) in
              raise (Refuted_step (msg,expr_loc live)) in
-         List.iter (fun (_,args) ->
-             if List.for_all (matches_arm args) constructors then
-               Option.iter check (fixed_inputs loc args)) (Lazy.force calls));
+         if tests = [] then (
+           if List.for_all (inhabits_arm known) constructors then
+             let terms = List.filter_map (fun ty ->
+                 match integer_index ty with
+                 | Some _ as t -> t
+                 | None when inhabited (Lazy.force known) ty -> None
+                 | None -> raise Not_found) inputs in
+             if terms <> [] then check terms [])
+         else
+           List.iter (fun (_,args) ->
+               if List.for_all (matches_arm args) constructors then
+                 Option.iter (check []) (fixed_inputs loc args)) (Lazy.force calls));
     None
   with Refuted_step (msg,loc) -> Some (Contradiction (Num_sort,msg,None,loc))
      | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None
@@ -5455,25 +5490,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
     let admitted_input pre =
       try Option.is_some (NumQuery.constant_witness ~max_rows ~integer:true zero pre loc)
       with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false in
-    let rec inhabited known = function
-      | TCons (tag,fields) when tag = tuple -> List.for_all (inhabited known) fields
-      | TCons (tag,[]) -> CNames.mem tag known
-      | _ -> false in
-    (* Start with the empty set so a cycle of constructors needs a finite
-       base value before it counts as inhabited. *)
-    let inhabited_types = lazy (
-      let rec close known =
-        let next = Hashtbl.fold (fun _ scheme types ->
-            match closed_constructor scheme with
-            | Some (fields,parent) when List.for_all (inhabited known) fields ->
-              CNames.add parent types
-            | _ -> types) sigma known in
-        if CNames.equal known next then known else close next in
-      close CNames.empty) in
-    let inhabits_arm (_,ty,c) = match ty,closed_fields c with
-      | TCons (tag,[]),Some (fields,parent) when tag = parent ->
-        List.for_all (inhabited (Lazy.force inhabited_types)) fields
-      | _ -> false in
+    let inhabits_arm = inhabits_arm (inhabited_types ()) in
     let calls = lazy (concrete_test_calls name written tests) in
     let witnesses_arm constructors (csts,args) =
       List.length csts = List.length inputs && List.for_all (matches_arm args) constructors in
@@ -7823,7 +7840,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 true)
               else false)) in
         let successor_layer =
-          if not (is_rigid_top && pat_loc = None && tests <> [] && check_guards &&
+          if not (is_rigid_top && pat_loc = None && check_guards &&
                   new_ex_types = [] && signature_target defsig <> None &&
                   struct_item_holes it = []) then []
           else

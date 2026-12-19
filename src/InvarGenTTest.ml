@@ -12814,6 +12814,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               Strategy.without [] (fun () ->
                   (match infer_source source with
                    | exception Terms.Contradiction (Defs.Num_sort,msg,_,loc) ->
+                     let msg = String.split_on_char '\n' msg |> List.map String.trim |> String.concat " " in
                      assert_bool (name ^ ": " ^ msg)
                        (starts_with "The recursive step violates the written result bound " msg &&
                         contains msg bound);
@@ -12830,6 +12831,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               contains line "diagnostic_retry" || starts_with "TRACE pass" line) lines)) in
         let zero = "0 ≤ -i for recursive result 0" and minus_one = "-1 ≤ -2 + -i for recursive result -1" in
         let cases = [
+          "notest_B",lower no_test,zero ^ " at i = 1 ∧ i + 1 = 2";
           "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
           "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
           "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero] in
@@ -12846,7 +12848,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               List.iter (fun src ->
                   let _, annot = infer_source src in
                   check_and_run annot)
-                [min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c; neighbor_num; choice];
+                [no_test; min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c; neighbor_num; choice];
               (* Reachable guard fails definitely via call-key admission. *)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;
@@ -12855,6 +12857,22 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
                 |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
                 |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
+              (* Stop at the first attempt. A missing constructor witness
+                 should leave the obligation to ordinary inference. *)
+              let needs_search source =
+                Terms.reset_state ();
+                Infer.reset_state ();
+                let prog = InvarGenT.parse (Lexing.from_string source) in
+                let exception Search in
+                assert_raises Search (fun () ->
+                    ignore (InvarGenT.infer ~on_normalized:(fun _ -> raise Search)
+                              (Infer.normalize_program prog))) in
+              let empty = "datatype Void\ndatacons Loop : Void ⟶ Void\n" in
+              needs_search (empty ^ (lower no_test
+                  |> replace_all ~sub:"S : Nat ⟶ Nat" ~by:"S : Void * Nat ⟶ Nat"
+                  |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"));
+              needs_search (empty ^ replace_all ~sub:"→ Nat → Nat →" ~by:"→ Void → Nat →" extra_arg);
+              refutes ("extra inhabited argument",extra_arg,zero);
               let calls a b = extra_arg ^
                 "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
                 "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
@@ -12863,6 +12881,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               SearchConfig.iterations_timeout := saved_iter;
               GuardBudget.abd_timeout_count := saved_abd;
               List.iter refutes cases;
+              let _, annot = infer_source no_test in
+              check_and_run annot;
               let status,out,err,_ = run_hole_cli (min_tri_b ^ "let later = fun x -> ?\n") in
               assert_equal ~msg:(out ^ err) (Unix.WEXITED 2) status;
               assert_bool out (contains out "Hole in later" && contains out zero);
