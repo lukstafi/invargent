@@ -467,17 +467,17 @@ let free_ovars_env eqs scope_tvars env =
       IntSet.union acc (IntSet.diff fv bound))
     acc env
 
-(* Quantify variables introduced by a local [let]-binding that do not appear in
-   the enclosing environment or locally abstract type scope, so two uses of a
-   polymorphic alias such as [let f = lt in pick f f X Y] instantiate
-   independently as OCaml does. *)
-let generalize_bindings eqs scope_tvars env bindings =
-  let env_fvs = free_ovars_env eqs scope_tvars env in
+(* A local alias can instantiate the free variables of its RHS independently
+   at each use. Existentials introduced by the pattern must stay shared
+   across its bindings, even when absent from the enclosing environment. *)
+let generalize_bindings ~scrut_tys eqs scope_tvars env bindings =
+  let rhs = List.fold_left (free_ovars_oty eqs) IntSet.empty scrut_tys in
+  let eligible = IntSet.diff rhs (free_ovars_env eqs scope_tvars env) in
   List.map (fun (x, ((vs, ty), anch)) ->
       let ty = apply_eqs eqs ty in
       let fvs = free_ovars_oty eqs IntSet.empty ty in
       let existing = List.fold_left (fun s id -> IntSet.add id s) IntSet.empty vs in
-      let gen = IntSet.elements (IntSet.diff (IntSet.diff fvs env_fvs) existing) in
+      let gen = IntSet.elements (IntSet.diff (IntSet.inter fvs eligible) existing) in
       x, ((gen @ vs, ty), anch))
     bindings
 
@@ -550,7 +550,7 @@ let rec infer_oty ?(owner_mode = false) ctx env eqs scope_tvars = function
     let eqs', env' =
       match check_pat ~strict_prim:owner_mode ~anchored:e1_anch ctx eqs p e1_ty with
       | eqs', bindings ->
-        eqs', generalize_bindings eqs' scope_tvars env bindings @ env
+        eqs', generalize_bindings ~scrut_tys:[e1_ty] eqs' scope_tvars env bindings @ env
       | exception Ocaml_type_clash _ ->
         eqs, (if owner_mode then shadow_pat_vars ctx env p else env) in
     infer_oty ~owner_mode ctx env' eqs' scope_tvars e2
@@ -780,7 +780,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
       RuntimeFailure (aux ~anchored:false ~expected:None env eqs scope_tvars id_names e, loc)
     (* Assertions are statically guaranteed to hold. *)
     | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) ->
-      aux ~anchored ~expected env eqs scope_tvars id_names e
+      aux ~applied ~anchored ~expected env eqs scope_tvars id_names e
     | Letrec (docu, ((sch, _, _) as ann), x, e1, e2, loc) ->
       let _, vs_ids, scope1, names1, oty =
         scheme_with_scope ctx scope_tvars id_names sch in
@@ -804,7 +804,8 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         | None -> OVar (fresh_ovar ctx), false in
       let eqs', env' =
         match check_pat ~anchored:e1_anch ctx eqs p' e1_ty with
-        | eqs', bindings -> eqs', generalize_bindings eqs' scope_tvars env bindings @ env
+        | eqs', bindings ->
+          eqs', generalize_bindings ~scrut_tys:[e1_ty] eqs' scope_tvars env bindings @ env
         | exception Ocaml_type_clash _ -> eqs, env in
       let e2' = aux ~anchored ~expected env' eqs' scope_tvars id_names e2 in
       Letin (docu, p', e1', e2', loc)
@@ -850,15 +851,15 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
                         [var "__FILE__"; var "__LINE__"; Num (0, lam_loc)], lam_loc) in
         fallback (App (var "raise", exn, lam_loc))
     else
-      (* [pr_expr] prints a single guard-free match clause as a local
-         [let], so its body can instantiate the same binding twice. *)
-      let generalize = match live_with_env with
-        | [(_, [], _), _, _] -> is_match
-        | _ -> false in
+      (* Multiple uses of a polymorphic scrutinee can have distinct
+         instances even when [pr_expr] retains several match arms. *)
+      let scrut_tys = match scrut_anchor with
+        | `Specialized visible -> [visible; scrut_oty]
+        | _ -> [scrut_oty] in
       let processed =
         List.map (fun ((p, guards, body), eqs', bindings) ->
             let bindings =
-              if generalize then generalize_bindings eqs' scope_tvars env bindings
+              if is_match then generalize_bindings ~scrut_tys eqs' scope_tvars env bindings
               else bindings in
             let env' = bindings @ env in
             let guards' =
@@ -1046,7 +1047,7 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
         let eqs', env' =
           match check_pat ~strict_prim:true ~anchored:e1_anch ctx eqs p e1_ty with
           | eqs', bindings ->
-            let bindings = generalize_bindings eqs' scope_tvars env bindings in
+            let bindings = generalize_bindings ~scrut_tys:[e1_ty] eqs' scope_tvars env bindings in
             eqs', bindings @ env
           | exception Ocaml_type_clash _ -> eqs, shadow_pat_vars ctx env p in
         go ~expected env' eqs' scope_tvars e2
@@ -1062,7 +1063,8 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
             match check_pat ~strict_prim:true ~anchored:scrut_anch ctx eqs p scrut_ty with
             | eqs', bindings ->
               let bindings =
-                if generalize then generalize_bindings eqs' scope_tvars env bindings
+                if generalize then
+                  generalize_bindings ~scrut_tys:[scrut_ty] eqs' scope_tvars env bindings
                 else bindings in
               eqs', bindings @ env
             | exception Ocaml_type_clash _ -> eqs, shadow_pat_vars ctx env p in

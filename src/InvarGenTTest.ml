@@ -9792,6 +9792,15 @@ external let eat : MyList Int → Bool = "fun _ -> true"
         let check ?(run_suffix="let () = assert f") label program =
           label >:: (fun () ->
             check_export ~expect:`Refutes ~run_suffix label (header ^ program)) in
+        let bare ~run_suffix label program =
+          label >:: (fun () ->
+            let _, annot = infer_source ~check:true (header ^ program) in
+            List.iter (fun full ->
+                let rendered = compile_exported_ml ~funtys:full ~lettys:full
+                    ~ocamlc_flags:"-w +8-25 -warn-error +8" ~run_suffix annot in
+                assert_bool (label ^ " permits a bare wildcard:\n" ^ rendered)
+                  (contains rendered "with _ -> ."))
+              [false; true]) in
         let alias binding = Printf.sprintf {|
 datatype Cell : type
 datacons Empty : ∀a. Cell a
@@ -9804,8 +9813,32 @@ let f : Bool =
   | (Value True, Witness x) -> (match x with Refl -> assert false)
   | (_, l) -> consume l
 |} binding in
-        ["an independent existential field" >:: (fun () ->
-          let _, annot = infer_source ~check:true (header ^ {|
+        let shared label body =
+          bare ~run_suffix:"let () = assert (f (Hide (TBool, Mk Refl)))"
+            label ({|
+datatype Tag : type
+datacons TInt : Tag Int
+datacons TBool : Tag Bool
+datatype Box : type * type
+datacons Mk : ∀a, b. Eq (a, Bool) ⟶ Box (a, b)
+datatype Package
+datacons Hide : ∀a, b. Tag a * Box (a, b) ⟶ Package
+let f : Package → Bool = fun p ->
+|} ^ body) in
+        let refine = {|
+  match t with
+  | TInt -> (match b with Mk Refl -> assert false)
+  | TBool -> True
+|} in
+        let curried assertion = Printf.sprintf {|
+let f : Eq (Int, Bool) → Bool = fun e ->
+  (%s(fun (x, l) _ -> let _ = eat l in match x with Refl -> assert false)
+    (e, MNil)) True
+|} assertion in
+        [
+        (* [eat] fixes the element type of [MNil]. The index that [Hide]
+           introduces for [b] is independent and has no name to print. *)
+        bare ~run_suffix:"let () = assert (f Nothing)" "an independent existential field" {|
 datatype Box : type
 datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
 datatype Package
@@ -9815,16 +9848,7 @@ let f : Package → Bool = fun p ->
   match (p, MNil) with
   | (Hide b, _) -> (match b with Mk Refl -> assert false)
   | (_, l) -> eat l
-|}) in
-          (* [eat] fixes the element type of [MNil]. The index that [Hide]
-             introduces for [b] is independent and has no name to print. *)
-          List.iter (fun full ->
-              let rendered = compile_exported_ml ~funtys:full ~lettys:full
-                  ~ocamlc_flags:"-w +8-25 -warn-error +8"
-                  ~run_suffix:"let () = assert (f Nothing)" annot in
-              assert_bool ("the independent field permits a bare wildcard:\n" ^ rendered)
-                (contains rendered "with _ -> ."))
-            [false; true]);
+|};
         check "external payload" {|
 external type Opt : type = "'a option"
 datacons None : Opt (Eq (Int, Bool))
@@ -9836,11 +9860,25 @@ let f : Bool =
 |};
         check "independent instantiations" (alias "let c = Empty in");
         check "match printed as let" (alias "match Empty with c ->");
-        check ~run_suffix:"" "curried lambda" {|
-let f : Eq (Int, Bool) → Bool = fun e ->
-  (fun (x, l) _ -> let _ = eat l in match x with Refl -> assert false)
-    (e, MNil) True
-|}]);
+        shared "existential let" ("let Hide (t, b) = p in" ^ refine);
+        shared "existential match" ("match p with Hide (t, b) ->" ^ refine);
+        check "match printed as let after erasure" {|
+datatype Cell : type * num
+datacons Empty : ∀a. Cell (a, 0)
+datacons Impossible : ∀a, n[n = 1]. Cell (a, n)
+datacons IsBool : ∀n. Cell (Bool, n)
+datacons Witness : ∀a, n. Eq (a, Int) ⟶ Cell (a, n)
+let f : Bool =
+  match Empty with
+  | Impossible -> assert false
+  | c ->
+    (match (c, c) with
+     | (IsBool, Witness x) -> (match x with Refl -> assert false)
+     | _ -> True)
+|};
+        check ~run_suffix:"" "curried lambda" (curried "");
+        check ~run_suffix:"" "curried after num assertion" (curried "assert num 0 ≤ 0; ");
+        check ~run_suffix:"" "curried after type assertion" (curried "assert type e = e; ")]);
       "#761: identifying two indices is more than renaming them" >:: (fun () ->
         (* Only [eat] connects the index refined by [TInt] to the one in [x]. *)
         check_export ~expect:`Refutes ~run_suffix:"let () = assert f" "shared index"
