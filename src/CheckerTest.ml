@@ -676,6 +676,61 @@ let rec check_gate : Bool → Bool = fun _ ->
         Checker.check_program (witnessed "MkL" 2 src));
   ]
 
+let oversized_product_tests =
+  let ns, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
+  let guard = "[0 = " ^ prod ^ "]" in
+  let identity pre result = Printf.sprintf
+      "let rec large_guard : ∀%s%s. Integer (%s) → Integer %d = fun v -> v"
+      vars pre prod result in
+  (* The bounds force the first factor to zero without binding its indices.
+     Dropping the equation would admit every lower bound on k. *)
+  let call lower =
+    let sum = String.concat " + " ns in
+    Printf.sprintf {|
+external let need : ∀k, %s[k = %s ∧ 0 ≤ %s ∧ %s ≤ 0 ∧ %d ≤ k]. () → () = "fun () -> ()"
+let rec call : () → () = fun () -> need ()
+|} vars prod sum sum lower in
+  "#873: oversized integer equalities" >::: [
+    "guarded identity" >:: (fun () ->
+        let source = identity guard 0 in
+        let lines = solver_log_lines (fun () -> Checker.check_program (annotated source)) in
+        assert_bool "solver received a product of sums"
+          (List.exists (fun line -> contains line "(* (+ ") lines);
+        assert_equal None (verdict source));
+    "wrong result" >:: refutes (identity guard 1) ["does not follow (type)"; "large_guard"];
+    "missing guard" >:: refutes (identity "" 0) ["does not follow (type)"; "large_guard"];
+    "existential factors" >:: accepts_annotated (call 0);
+    "impossible lower bound" >:: refutes_annotated (call 1) "requirement of need";
+    "a later binding enables a direct witness" >:: (fun () ->
+        let open NumDefs in
+        let ns, ms, prod = TestFixtures.make_int_prod_term "n" "m" 65 in
+        let j = VNam (Int_sort, "j") and k = VNam (Int_sort, "k") in
+        let n = List.hd ns in
+        let product = hvsubst_term (VarMap.singleton n j) prod in
+        let eq = a_num (Eq (Checker.lin k, product, dummy_loc)) in
+        let leaf = Checker.mk_leaf eq and flex = vars_of_list [k; j] in
+        let remaining, sb, leaves = Checker.one_point flex [leaf] in
+        assert_bool "both indices stay flexible" (VarSet.equal flex remaining);
+        assert_bool "no dependent substitution" (VarMap.is_empty sb);
+        assert_equal [leaf] leaves;
+        assert_equal None (Checker.hoistable_var flex leaf);
+        let bound i t = a_num (Leq (Cst (i, 1), t, dummy_loc)) in
+        let ctx = {Checker.item = "late"; arm = None} in
+        let items lower =
+          let bind = a_num (Eq (Checker.lin j, Checker.lin n, dummy_loc)) in
+          let body = Checker.leaves ctx "product bound" [eq; bind; bound lower (Checker.lin k)] in
+          ["late", Checker.all (ns @ ms) (Checker.imp [bound 0 prod] (Checker.ex [k; j] body))] in
+        let valid = items 0 in
+        (match Checker.obligations_of valid with
+         | [{goal; _}] -> assert_bool "expected both indices eliminated" (not (Checker.quantified goal))
+         | _ -> assert_failure "expected one product bound");
+        Checker.check_items valid;
+        match Checker.check_items (items 1) with
+        | () -> assert_failure "accepted a positive lower bound at zero"
+        | exception Checker.Rejected {refuted; msg; _} ->
+          assert_bool msg (refuted && contains msg "product bound"));
+  ]
+
 let tests = "Checker" >::: [
     "#432: Checker.gen refuses a hole it reaches" >::
     refuses_hole ~filled:{|
@@ -4910,6 +4965,7 @@ let rec call : () → () = fun () -> impossible ()
         let _, sb, _ = Checker.one_point (vars_of_list (List.init 8 k))
             (chain @ [eq 7 (Cst (1, 1))]) in
         assert_equal (Alien (Num_term (Cst (1, 1)))) (fst (VarMap.find (k 0) sb)));
+    oversized_product_tests;
     "#663: Smt structural printer keeps factored integer products and exact fractional scaling" >:: (fun () ->
         let n_vars, m_vars, prod65 = TestFixtures.make_int_prod_term "n" "m" 65 in
         let expected_prod65 =

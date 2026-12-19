@@ -845,6 +845,13 @@ module Lin = struct
   let add = NumDefs.add_poly
   let of_term = NumDefs.poly_of_term
 
+  (* Elimination and hoisting can both leave the equation for SMT when
+     the printer can state it without expanding the product. *)
+  let diff a b =
+    try Some (add (of_term a) (scale (num_of_int (-1)) (of_term b)))
+    with NumDefs.Projection_limit NumDefs.Expansion
+      when Smt.structural_int_comparison [a; b] -> None
+
   let to_int_pair x =
     let r = Ratio.normalize_ratio (ratio_of_num x) in
     Big_int.int_of_big_int (Ratio.numerator_ratio r),
@@ -1125,7 +1132,7 @@ let one_point_with ~blocked flex ls =
        a variable that is already eliminated. *)
     let a = subst_typ_safe a and b = subst_typ_safe b in
     let ok v = VarSet.mem v st.flex && not (VarSet.mem v st.blocked) in
-    (* Keep a product factored only when its variables are fixed. This
+    (* Bind a factored product only when its variables are fixed. This
        excludes v itself and prevents later bindings from repeatedly
        growing the product during composition. Lin folds closed products. *)
     let direct v t =
@@ -1140,12 +1147,13 @@ let one_point_with ~blocked flex ls =
     | Some t, Some (NumDefs.Lin (1, 1, v)) when direct v t ->
       eliminate leaf v (Alien (Num_term t))
     | Some a, Some b ->
-      let form = Lin.add (Lin.of_term a) (Lin.scale (Num.num_of_int (-1)) (Lin.of_term b)) in
-      if Lin.is_zero form then true
-      else
-        (match Lin.solve ok form with
-         | Some (v, t) -> eliminate leaf v t
-         | None -> false)
+      (match Lin.diff a b with
+       | None -> false
+       | Some form ->
+         Lin.is_zero form ||
+         (match Lin.solve ok form with
+          | Some (v, t) -> eliminate leaf v t
+          | None -> false))
     | _ -> false in
   let rec eq leaf t1 t2 =
     let t1 = subst_typ_safe t1 and t2 = subst_typ_safe t2 in
@@ -1208,10 +1216,11 @@ let one_point flex ls =
    for every valuation of the remaining variables. *)
 let hoistable_var flex leaf =
   let numeric_def a b =
-    match num_term_of a, num_term_of b with
-    | Some a, Some b ->
-      let m, k =
-        Lin.add (Lin.of_term a) (Lin.scale (Num.num_of_int (-1)) (Lin.of_term b)) in
+    let form = match num_term_of a, num_term_of b with
+      | Some a, Some b -> Lin.diff a b
+      | _ -> None in
+    match form with
+    | Some (m, k) ->
       let flex_vars =
         NumDefs.MonMap.fold (fun vs _ acc ->
             List.fold_left (fun acc v ->
@@ -1234,7 +1243,7 @@ let hoistable_var flex leaf =
               then Some v else None
           | _ -> None)
        | _ -> None)
-    | _ -> None in
+    | None -> None in
   let type_or_idx_def v t =
     (var_sort v = Type_sort || var_sort v = Order_sort || var_sort v = Lattice_sort)
     && typ_sort t = var_sort v && VarSet.mem v flex
