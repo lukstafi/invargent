@@ -69,6 +69,9 @@ let lowercase = ['a'-'z']
 let uppercase = ['A'-'Z']
 let ident_body = lowercase | uppercase | digit | '_' | '''
 let ocaml_ident_body = ident_body | ['\128'-'\255']
+let ocaml_ident = (uppercase | lowercase | '_' | ['\128'-'\255']) ocaml_ident_body*
+let ocaml_extension = '%' '%'? ocaml_ident ('.' ocaml_ident)*
+let ocaml_delimiter = ['a'-'z' '_']*
 let ocaml_string = '"' ([^ '"' '\\'] | '\\' _)* '"'
 let ocaml_char = ''' ([^ '\\' '''] | '\\' _) '''
 let newline = '\n' | "\r\n"
@@ -308,13 +311,17 @@ and string = parse
    variant heads at the start or after [=], [private] or [|], including
    re-exports and GADTs. Skip nested comments and square brackets
    (attributes, extensions and polymorphic variants), accounting for
-   ordinary strings, characters and {id|...|id} with ASCII delimiters.
-   Extra structure items, PPX expansion and value definitions are outside
-   this scan. *)
+   character and string literals and quoted strings (including quoted
+   extensions) with lowercase ASCII and underscore delimiters. Extra
+   structure items, PPX expansion and value definitions are outside this
+   scan. *)
 and expansion_token = parse
   | [' ' '\t' '\n' '\r' '\012']+ { expansion_token lexbuf }
   | "(*" { expansion_skip `Comment lexbuf; expansion_token lexbuf }
   | '[' { expansion_skip `Bracket lexbuf; expansion_token lexbuf }
+  | '{' ocaml_extension '|' { expansion_quoted "" lexbuf; `Other }
+  | '{' ocaml_extension [' ' '\t']+ (ocaml_delimiter as id) '|'
+      { expansion_quoted id lexbuf; `Other }
   | '|' | '=' | "private" { `Head }
   | uppercase ocaml_ident_body* as name { `Name name }
   | "of" | ':' | "constraint" { `Payload }
@@ -327,13 +334,15 @@ and expansion_skip kind = parse
   | '[' { if kind = `Bracket then expansion_skip `Bracket lexbuf;
           expansion_skip kind lexbuf }
   | ']' { if kind <> `Bracket then expansion_skip kind lexbuf }
-  | '{' (['a'-'z' '_']* as id) '|'
+  | '{' ocaml_extension '|' { expansion_quoted "" lexbuf; expansion_skip kind lexbuf }
+  | '{' (ocaml_extension [' ' '\t']+)? (ocaml_delimiter as id) '|'
       { expansion_quoted id lexbuf; expansion_skip kind lexbuf }
   | eof { () }
-  | ocaml_string | ocaml_char | _ { expansion_skip kind lexbuf }
+  (* Consume the prime in f' before looking for a character such as ']'. *)
+  | ocaml_ident | ocaml_string | ocaml_char | _ { expansion_skip kind lexbuf }
 
 and expansion_quoted id = parse
-  | '|' (['a'-'z' '_']* as closing) '}'
+  | '|' (ocaml_delimiter as closing) '}'
       { if closing <> id then expansion_quoted id lexbuf }
   | eof { () }
   | _ { expansion_quoted id lexbuf }

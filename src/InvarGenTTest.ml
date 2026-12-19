@@ -9971,6 +9971,20 @@ let () = assert ok
           assert_equal ~msg:ml ~printer:string_of_bool renamed (contains ml "Void_phantom'") in
         check "Void_phantom.t" false;
         check "Void_phantom.t = private Void_phantom" true);
+      "#884: quoted extension inside a comment cannot end the comment" >:: (fun () ->
+        let _, annot = infer_source ~check:true {gadt|
+external type Shadow = "Other (* {%note|*) | Ex1 of bool|} *)"
+external let hide : ∃n. Integer n = "7"
+external let ok : Bool = "let Ex1 n = hide in n = 7"
+|gadt} in
+        ignore (compile_exported_ml ~run_suffix:"let () = assert ok" annot));
+      "#884: prime before a character literal cannot end the attribute" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+external type Shadow = "Other [@note f' ']' \"| Ex1 of bool\"]"
+external let hide : ∃n. Integer n = "7"
+external let ok : Bool = "let Ex1 n = hide in n = 7"
+|} in
+        ignore (compile_exported_ml ~run_suffix:"let () = assert ok" annot));
       "#593: external type with two type parameters compiles" >:: (fun () ->
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
