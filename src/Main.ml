@@ -52,6 +52,7 @@ let profile rows =
       ignore (Unix.setitimer Unix.ITIMER_PROF
                 Unix.{ it_interval = 0.; it_value = 0. });
       Sys.set_signal Sys.sigprof Sys.Signal_ignore;
+      let gc = Gc.quick_stat () in
       let top table =
         let all = Hashtbl.fold (fun k n acc -> (n, k) :: acc) table [] in
         List.filteri (fun i _ -> i < rows) (List.sort (fun a b -> compare b a) all) in
@@ -60,6 +61,11 @@ let profile rows =
       Printf.eprintf "PROFILE self:\n";
       List.iter (fun (n, k) -> Printf.eprintf "PROFILE %6d %s\n" n k) (top self);
       Printf.eprintf "PROFILE depth=%d at_limit=%d\n" depth !at_limit;
+      Printf.eprintf
+        "PROFILE gc minor_words=%.0f promoted_words=%.0f major_words=%.0f \
+         minor_collections=%d major_collections=%d heap_words=%d top_heap_words=%d\n"
+        gc.minor_words gc.promoted_words gc.major_words gc.minor_collections
+        gc.major_collections gc.heap_words gc.top_heap_words;
       Option.iter (Hashtbl.iter (fun stack n ->
           Printf.eprintf "PROFILE folded %s %d\n" stack n)) folded;
       flush stderr
