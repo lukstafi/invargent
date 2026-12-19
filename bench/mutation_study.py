@@ -2,7 +2,8 @@
 """Plan and run single edits of the paper's accepted benchmarks.
 
 Read only the trusted manifest, its .gadt sources, the paper's results.csv
-and the committed plan. --retry-exports reads the plan digest, row keys and
+and the committed plan. Regeneration supplies its own results and plan
+from the same run. --retry-exports reads the plan digest, row keys and
 compile status in the primary run. Diagnostics are opaque. GuardProbe locates source tokens in parsed definitions
 and constructor declarations. It excludes test clauses, static assertion
 predicates, schemes, primitives, strings, comments and implicit guard terms.
@@ -83,8 +84,8 @@ def probe(name, raw, flags):
     return result
 
 
-def make_plan():
-    _, _, published = ev.read_csv_with_header(RESULTS / "results.csv", strict=True)
+def make_plan(results=RESULTS / "results.csv"):
+    _, _, published = ev.read_csv_with_header(results, strict=True)
     by_name = {r["program"]: r["invargent"] for r in published}
     # Later manifest additions fall outside the published cohort.
     programs = [row for row in ev.load_programs() if row[0] in by_name]
@@ -180,8 +181,8 @@ def run_job(job):
         return key + ["accepted", *run_export(work)]
 
 
-def retry_exports(all_jobs, digest):
-    header, _, rows = ev.read_csv_with_header(PLAN.with_name("results.csv"), strict=True)
+def retry_exports(all_jobs, digest, primary=PLAN.with_name("results.csv")):
+    header, _, rows = ev.read_csv_with_header(primary, strict=True)
     if ev.parse_header_meta(header, keys={"plan_sha256"}).get("plan_sha256") != digest:
         raise ValueError("primary run used a different plan")
 
@@ -195,13 +196,13 @@ def retry_exports(all_jobs, digest):
             if by_key[key(row)]["compile"] == "failed"]
 
 
-def run_study(plan, retry=False):
-    if plan.encode() != PLAN.read_bytes():
-        raise ValueError("committed plan differs from regenerated sample")
+def run_study(plan, retry=False, plan_path=PLAN):
+    if plan.encode() != plan_path.read_bytes():
+        raise ValueError("saved plan differs from regenerated sample")
     digest = sha256(plan.encode()).hexdigest()
     all_jobs = list(jobs(plan))
     if retry:
-        all_jobs = retry_exports(all_jobs, digest)
+        all_jobs = retry_exports(all_jobs, digest, plan_path.with_name("results.csv"))
         print("# retry: -full_annot on compile failures")
     for line in ev.toolchain():
         print("#", line)

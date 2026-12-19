@@ -4,7 +4,8 @@
 Only the pinned Checker's -check_verbose line beginning "Checker: " followed
 by the item name and ", with invariants:" records a retry. Derivation messages,
 formulas and diagnostics supply no evidence of use. This recognizer is specific
-to the pinned printer and fixtures. Check the printer before changing REVISION.
+to the pinned printer and fixtures. Check the printer before changing REVISION
+or using replay_results on a new measurement.
 
 The CSV goes to stdout after the whole replay succeeds. The scratch parent
 must be an existing directory. All files go under a fresh private subdirectory
@@ -50,24 +51,21 @@ def replay(compiler, source, scratch, row, args):
     return name, len(retries)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scratch", type=Path)
-    args = parser.parse_args()
-    results = Path(ev.ROOT) / "bench/results/results.csv"
+def replay_results(parent, results, revision):
+    args = argparse.Namespace(check_timeout=ev.DEFAULT_CHECK_TIMEOUT_MS)
     digest = ev.file_sha256(results)
     header, _, rows = ev.read_csv_with_header(results, strict=True)
     meta = ev.parse_header_meta(header)
-    if (meta["invargent"] != REVISION or meta["ocaml"] != ev.first_line(["ocamlopt", "-version"])
+    if (meta["invargent"] != revision or meta["ocaml"] != ev.first_line(["ocamlopt", "-version"])
             or meta["z3"] != ev.first_line(["z3", "--version"])
             or ev.format_checker_limit(ev.effective_check_timeout(args)) not in meta["limits"]):
         raise ValueError("expected the recorded compiler, OCaml, Z3 and checker limit")
-    scratch = Path(tempfile.mkdtemp(prefix="invariants-", dir=args.scratch.resolve()))
+    scratch = Path(tempfile.mkdtemp(prefix="invariants-", dir=parent.resolve()))
     print(f"Replay in {scratch}", file=sys.stderr)
     source = scratch / "source"
     source.mkdir()
     archive = scratch / "source.tar"
-    git("archive", f"--output={archive}", REVISION)
+    git("archive", f"--output={archive}", revision)
     subprocess.run(["tar", "-xf", archive, "-C", source], check=True)
     build_dir = source / "_build"
     subprocess.run(["dune", "build", "--root", source, "--build-dir", build_dir, "src/Main.exe"],
@@ -77,13 +75,20 @@ def main():
               for row in rows if row["invargent"] == "accepts"]
     if digest != ev.file_sha256(results):
         raise ValueError("results.csv changed during replay")
-    for line in ev.toolchain(compiler=compiler, revision=REVISION):
+    for line in ev.toolchain(compiler=compiler, revision=revision):
         print("# " + line)
     print("# results_sha256: " + digest)
     print("# " + ev.format_checker_limit(ev.effective_check_timeout(args)))
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["program", "invariant_retries"])
     writer.writerows(counts)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scratch", type=Path)
+    args = parser.parse_args()
+    replay_results(args.scratch, Path(ev.ROOT) / "bench/results/results.csv", REVISION)
 
 
 if __name__ == "__main__":
