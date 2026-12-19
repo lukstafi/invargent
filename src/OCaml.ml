@@ -824,7 +824,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
       else if empty ~for_refutation:false then fallback (AssertFalse lam_loc)
       else
         (* The patterns clash, but a value can still reach the end of
-           the match. Qualify both names against source bindings. *)
+           the match. Qualify the names against source bindings. *)
         let var name = Var ("Stdlib." ^ name, lam_loc) in
         let exn = Cons (CNam "Stdlib.Match_failure",
                         [var "__FILE__"; var "__LINE__"; Num (0, lam_loc)], lam_loc) in

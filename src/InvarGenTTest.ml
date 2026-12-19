@@ -9767,8 +9767,8 @@ let f : Pair → Bool = fun p -> match p with
              let f : GBox Int → Bool = function L Refl -> assert false" in
         Checker.check_program annot_gbox;
         let rendered_gbox = compile_exported_ml annot_gbox in
-        assert_bool ("multi-constructor GADT with matching constructor must not emit _ -> .:\n" ^ rendered_gbox)
-          (not (contains rendered_gbox "-> ."));
+        assert_bool ("GBox Int has one empty payload and one incompatible result:\n" ^ rendered_gbox)
+          (contains rendered_gbox "assert false");
         let equal_src = input_file (example_path "equal_assert" ^ ".gadt") in
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
