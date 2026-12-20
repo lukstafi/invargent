@@ -5,6 +5,19 @@ open Symbolic SortModel
 
 def vectors (k : Nat) : List (BitVec k) := List.ofFn BitVec.ofFin
 
+theorem vectors_length (d : Nat) : (vectors d).length = 2 ^ d := by
+  simp [vectors]
+
+theorem vectors_nodup (d : Nat) : (vectors d).Nodup := by
+  rw [vectors, List.Nodup, List.pairwise_iff_getElem]
+  intro i j hi hj hlt eq
+  simp only [List.getElem_ofFn] at eq
+  have hFin := congrArg BitVec.toFin eq
+  simp only [BitVec.toFin_ofFin] at hFin
+  have hVal := congrArg Fin.val hFin
+  simp only at hVal
+  omega
+
 theorem covered {k : Nat} (u : BitVec k) : u ∈ vectors k :=
   List.mem_ofFn.mpr ⟨u.toFin,rfl⟩
 
