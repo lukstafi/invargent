@@ -141,6 +141,7 @@ Run the extended replay with both drivers:
 ```
 
 Observed results on `minix-amd-linux` (exit 0):
+
 - 9 finite covers constructed and rechecked;
 - 31 denominator-clearing cases verified independently in Z3 (8 mutant-sensitive, 23 controls);
 - 244 boundary problems and 44 compact-family checks passed on reference `581f479`;
@@ -160,6 +161,11 @@ dune build src/NativeOracle.exe
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/replay-all.py \
   --numeric-driver _build/default/src/NativeOracle.exe --only '^thesis-review-41[.]py$'
 ```
+
+Run `dune exec src/NativeOracle.exe -- --test-fractional-cell` to check the field the two columns omit.
+For `den = 3` and `midpoints[:-1]`, the interval $-1/12 < p < 7/12$ contains $0$ while $1$ escapes.
+The result is `Uncovered { exact = true; none_covered = false }`.
+Removing `norm_by_lcd` changes `none_covered` to `true` and leaves `exact` true.
 
 ### Recorded comparison at `d0cacd65efc5f1abc2b37908990a14a32b23cfaa`
 

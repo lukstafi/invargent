@@ -572,16 +572,21 @@ copies:</p>
 <div class="sourceCode" id="cb4"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-41.py <span class="dt">\</span></span>
 <span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-581f479/NativeOracle.native&quot;</span> <span class="dt">\</span></span>
 <span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--mutant-driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-581f479-mutant/NativeOracle.native&quot;</span></span></code></pre></div>
-<p>Observed results on <code>minix-amd-linux</code> (exit 0): - 9 finite
-covers constructed and rechecked; - 31 denominator-clearing cases
-verified independently in Z3 (8 mutant-sensitive, 23 controls); - 244
-boundary problems and 44 compact-family checks passed on reference
-<code>581f479</code>; - mutant <code>581f479</code> also passed all 244
-boundary problems and all 44 compact-family checks; - 31
-denominator-clearing checks passed on reference <code>581f479</code>; -
-mutant <code>581f479</code> disagreed on all 8 targeted strict rows
+<p>Observed results on <code>minix-amd-linux</code> (exit 0):</p>
+<ul>
+<li>9 finite covers constructed and rechecked;</li>
+<li>31 denominator-clearing cases verified independently in Z3 (8
+mutant-sensitive, 23 controls);</li>
+<li>244 boundary problems and 44 compact-family checks passed on
+reference <code>581f479</code>;</li>
+<li>mutant <code>581f479</code> also passed all 244 boundary problems
+and all 44 compact-family checks;</li>
+<li>31 denominator-clearing checks passed on reference
+<code>581f479</code>;</li>
+<li>mutant <code>581f479</code> disagreed on all 8 targeted strict rows
 (<code>sat unsat</code> instead of <code>sat sat</code>) and passed all
-23 controls.</p>
+23 controls.</li>
+</ul>
 <p>Passing the mutant alone as <code>--driver</code> passed all 244
 boundary problems and all 44 compact-family checks, then failed on the
 first denominator-clearing case (<code>3 l</code>,
@@ -596,6 +601,16 @@ first denominator-clearing case (<code>3 l</code>,
 <div class="sourceCode" id="cb5"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">dune</span> build src/NativeOracle.exe</span>
 <span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/replay-all.py <span class="dt">\</span></span>
 <span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--numeric-driver</span> _build/default/src/NativeOracle.exe <span class="at">--only</span> <span class="st">&#39;^thesis-review-41[.]py$&#39;</span></span></code></pre></div>
+<p>Run
+<code>dune exec src/NativeOracle.exe -- --test-fractional-cell</code> to
+check the field the two columns omit. For <code>den = 3</code> and
+<code>midpoints[:-1]</code>, the interval <span
+class="math inline">\(-1/12 &lt; p &lt; 7/12\)</span> contains <span
+class="math inline">\(0\)</span> while <span
+class="math inline">\(1\)</span> escapes. The result is
+<code>Uncovered { exact = true; none_covered = false }</code>. Removing
+<code>norm_by_lcd</code> changes <code>none_covered</code> to
+<code>true</code> and leaves <code>exact</code> true.</p>
 </section>
 <section
 id="recorded-comparison-at-d0cacd65efc5f1abc2b37908990a14a32b23cfaa"

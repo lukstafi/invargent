@@ -38,6 +38,10 @@
  (action
   (progn)))
 
+(rule
+ (alias runtest)
+ (action (run %{exe:src/NativeOracle.exe} --test-fractional-cell)))
+
 ; The compiler's own warning defaults, none of them fatal.
 ; odoc warnings are fatal so API doc comments stay clean.
 (env
