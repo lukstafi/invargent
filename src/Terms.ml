@@ -1324,11 +1324,11 @@ let catches_all = function
   | (PVar _ | One _), [], _ -> true
   | _ -> false
 
-let pattern_printers ?(export_pat_type = fun _ -> None) name =
+let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None) name =
   let rec pr_pat ppf = function
     | Zero -> fprintf ppf "%s" "!"
     | One _ -> fprintf ppf "%s" "_"
-    | PVar (x, _) -> fprintf ppf "%s" x
+    | PVar (x, _) -> fprintf ppf "%s" (export_var x)
     | PAnd (pat1, pat2, _) ->
         fprintf ppf "@[<2>%a@ as@ %a@]"
         pr_more_pat pat1 pr_more_pat pat2
@@ -1352,9 +1352,7 @@ let pattern_printers ?(export_pat_type = fun _ -> None) name =
     | p -> pr_pat ppf p
 
   and pr_one_pat ppf = function
-    | Zero -> fprintf ppf "%s" "!"
-    | One _ -> fprintf ppf "%s" "_"
-    | PVar (x, _) -> fprintf ppf "%s" x
+    | (Zero | One _ | PVar _) as p -> pr_pat ppf p
     | PCons (CNam "Tuple", pats, _) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
@@ -1370,8 +1368,9 @@ let export_cns name bools = function
   | CNam "False" -> (try List.assoc false bools with Not_found -> "False")
   | k -> name k
 
-let pr_export_pat ?(export_cons_name=cns_str) ?export_pat_type bools =
-  let print, _, _ = pattern_printers ?export_pat_type (export_cns export_cons_name bools) in
+let pr_export_pat ?(export_cons_name=cns_str) ?export_var ?export_pat_type bools =
+  let print, _, _ =
+    pattern_printers ?export_var ?export_pat_type (export_cns export_cons_name bools) in
   print
 
 let is_field_split_hole = function
@@ -1406,7 +1405,8 @@ type ('a, 'b) pr_expr_annot =
   | LetInOpen of 'b
   | LetInNode of 'b
 
-let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str) ?export_progseq
+let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
+    ?(export_var=Fun.id) ?export_progseq
     ?export_runtime_failure ?(branch_result_type=(fun _ -> false))
     ?(export_refutation=(fun _ -> None))
     ?(export_cons_type=(fun _ -> None))
@@ -1417,12 +1417,12 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str) ?exp
     | Some bools -> export_cns export_cons_name bools
     | None -> export_cons_name in
   let pr_pat, pr_more_pat, pr_one_pat =
-    pattern_printers ~export_pat_type cns_name_of in
+    pattern_printers ~export_var ~export_pat_type cns_name_of in
   let bools_active = match export_bool with
     | None -> true
     | Some bools -> List.mem_assoc true bools && List.mem_assoc false bools in
   let rec aux ppf = function
-    | Var (s, _) -> fprintf ppf "%s" s
+    | Var (s, _) -> fprintf ppf "%s" (export_var s)
     | String (s, _) -> fprintf ppf "\"%s\"" s
     | Num (i, _) ->
       (match export_num with
@@ -1586,7 +1586,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str) ?exp
        | None -> ()
        | Some doc -> fprintf ppf "(**%s*)@\n" doc);
       fprintf ppf "@[<0>let rec %s@ %a=@ @[<2>%a@] in@ @[<0>%a@]@]"
-        x pr_ann (LetRecNode ann)
+        (export_var x) pr_ann (LetRecNode ann)
         aux exp aux range
     | Letin (docu, pat, exp, range, _) ->
       (match docu with
