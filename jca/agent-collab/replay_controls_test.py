@@ -509,6 +509,9 @@ with TemporaryDirectory() as tmp:
 
 
 def test_ocaml_attribution(work, compiler):
+    def report_rows(programs):
+        return [(p["label"].split()[0], p["differences"]) for p in programs]
+
     driver = work / "attribution_driver.py"
     driver.write_text('''"""Run file and stdin probes against successive exports of the same path."""
 import replay_support
@@ -591,7 +594,7 @@ with TemporaryDirectory() as tmp:
         + [resolved, None, None, resolved]
     ), runs
     report = data["report"]
-    assert [(p["label"].split()[0], p["differences"]) for p in report["programs"]] == [
+    assert report_rows(report["programs"]) == [
         ("alpha", []), ("alpha", ["ocaml exited with 21"]),
         ("beta", ["ocaml exited with 23"]),
         ("(unattributed)", ["ocaml exited with 24", "ocaml exited with 22"]),
@@ -714,7 +717,7 @@ with TemporaryDirectory() as tmp:
         "tag_b_cross_a1": (None, None, None),
     }, by_tag
     report_t = data_t["report"]
-    assert [(p["label"].split()[0], p["differences"]) for p in report_t["programs"]] == [
+    assert report_rows(report_t["programs"]) == [
         ("a1", ["ocaml exited with 31"]), ("b1", ["ocaml exited with 32"]),
         ("a2", []), ("b2", []), ("(unattributed)", ["ocaml exited with 33"]),
     ], report_t
@@ -771,8 +774,8 @@ else:
     ])
     assert tampered.returncode == 0, tampered.stdout + tampered.stderr
     report_14 = json.loads(tampered.stdout)["report"]
-    assert [(p["label"].split()[0], p["differences"]) for p in report_14["programs"]
-            if p["status"] == "differs"] == [
+    differing = (p for p in report_14["programs"] if p["status"] == "differs")
+    assert report_rows(differing) == [
         ("float_crossing", ["ocaml exited with 3"]),
     ], report_14
 
