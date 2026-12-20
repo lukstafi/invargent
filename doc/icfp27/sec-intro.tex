@@ -55,7 +55,7 @@ Both work over two sorts: types, by unification and anti-unification, and linear
 The design is that of Stafiniak's thesis~\cite{thesis}.
 \draftnote{State the publication status of the thesis material, and decide how the submission refers to it under double-blind review.}
 
-The search is not an algorithm with a completeness theorem.
+The search is not an algorithm with a completeness theorem, and the abduction problem it works on is undecidable~(\S\ref{sec:search}).
 It is a search, and its implementation has grown more than twenty proposal strategies.
 A review of that implementation found three kinds of program that it accepted and that then failed an assertion at run time~(\S\ref{sec:checker-found}).
 Two of the three were older than the code under review.
