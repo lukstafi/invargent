@@ -1,6 +1,7 @@
 """Run every check in this directory: the Lean files, the Python scripts, and the drivers.
 
---only searches the names of top-level Python checks, excluding helpers in SELF.
+--only takes a Python regular expression and searches the names of top-level
+Python checks, excluding helpers in SELF.
 Top-level Lean files and refined-datatypes/replay.py require --lean.
 A check skipped for a missing executable counts as a match. No match exits 1.
 
@@ -27,7 +28,8 @@ thesis-review-43.py and thesis-review-44.py receive that executable as
 Earlier-revision compilers, trace drivers, mutants, and the patched drivers
 for Reviews 4, 7, 20 and 61 require the direct commands in their notes.
 
-Exits 0 when every check passes, 1 otherwise.
+Exits 0 when every check passes, 1 on failure and 2 on usage errors,
+including an --only expression that Python cannot compile.
 """
 import argparse
 import ast
@@ -218,7 +220,12 @@ def main():
     if numeric_driver and not (numeric_driver.is_file() and os.access(numeric_driver, os.X_OK)):
         parser.error(f"--numeric-driver is not an executable: {numeric_driver}")
     run = Run(args.logs.resolve() if args.logs else None, args.timeout)
-    selected = re.compile(args.only) if args.only is not None else None
+    try:
+        selected = re.compile(args.only) if args.only is not None else None
+    except (re.error, OverflowError, ValueError, RecursionError) as exc:
+        # Huge repeat counts and deep nesting can hit Python's limits before re reports a syntax error.
+        parser.error(f"invalid --only regex: {exc}")
+
     def wanted(name):
         return selected is None or selected.search(name)
 
