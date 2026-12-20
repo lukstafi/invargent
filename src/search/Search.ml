@@ -8,12 +8,11 @@ open Terms
 open Aux
 open Problem
 
-(* Constants kept internal (not exposed in [Invariants.mli] and never toggled). *)
 let drop_crossparam_at_strengthening = true
 let use_solution_in_postcond = false
 
 (* Reuse witness binders when a backtracking retry reproduces an exact variant
-   of the prior proposal (matches [Invariants.retry_witness_names]). *)
+   of the prior proposal. *)
 let retry_witness_names ~occupied ~fresh ~parameters (old_vs, old_phi) (vs, phi) =
   if List.length old_vs <> List.length vs then VarMap.empty
   else
@@ -594,8 +593,8 @@ module Make
               } in
         match pc_step_res with
         | Error f ->
-          (* [DisjElim.disjelim] sits outside the [answer] handler in [Invariants.ml],
-             so failures unwind past enclosing [finish] frames. *)
+          (* A postcondition step failure bypasses the enclosing
+             retries in [run_loop]. *)
           Step_abort { f with flags = merge_flags flags f.flags }
         | Ok pc ->
           let sol1 = pc.sol in
@@ -784,8 +783,7 @@ module Make
                               replace_abd_flags ~base:!postcond_flags ~call:p_flags;
                             postcond_forcing := dans_ans @ !postcond_forcing
                           | Error _ ->
-                            (* Discard postcondition-abduction failure flags,
-                               matching [Invariants.ml:2914-2915]. *)
+                            (* A restart discards the failed attempt's flags. *)
                             postcond_restarted := true);
                       let pvs = fvs_typ tpar in
                       let localvs = VarSet.diff (vars_of_list dvs) pvs in
@@ -971,7 +969,7 @@ module Make
         Step_backtrack { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
       | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
         (* Exceptions from [SearchChecks.check_recursive_guards] or other unguarded
-           steps skip enclosing [finish] frames, matching [Invariants.ml]. *)
+           steps bypass the enclosing retries in [run_loop]. *)
         Step_abort { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn } in
 
     (* Each ordinary advance, retry or resume decreases the pair
@@ -1122,9 +1120,8 @@ module Make
   let check ?allow_export ~can_export (conv : converged) : (checked, refusal) result =
     let s = conv.session in
     let { residual = ans_res; solution = { sol; rol }; _ } = conv in
-    (* The fixpoint loop converged; post-convergence refusals must not
-       inherit budget or dead-code flags left behind by earlier passes
-       (mirrors [Invariants.ml] #363). *)
+    (* Refusals after convergence must not inherit budget or dead-code
+       flags left behind by earlier passes (#363). *)
     let settle_flags = ref Defs.empty_solver_flags in
     try
       let residual = MS.solve_premise s.q MS.empty_state ans_res in
