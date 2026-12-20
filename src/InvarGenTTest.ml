@@ -2043,6 +2043,10 @@ let recursive_guard ?(caller="let f x = ") ?(local="g k = ")
 |hole} ^ caller ^ "let rec " ^ local ^ "if ? then (need_pos k; " ^
   step ^ ") else " ^ base ^ " in " ^ use ^ "\n"
 
+let curried_recursive_guard =
+  recursive_guard ~caller:"let f : ∀n. Integer n → Integer n = fun x -> "
+    ~local:"g k m = " ~use:"g x 0" "g (k - 1) m + 1"
+
 let check_identity_edit source =
   let r, g = single_guard source in
   assert_equal ~msg:source (Some (monomorphic_local r "k")) r.goal;
@@ -8401,10 +8405,10 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_rigid_refuses ~expected_name:"h" ~expected_atom:"a = (Integer 1)"
         (replace_once ~sub:"?" ~by:"1 <= k" source));
   "#878 guard: a curried arrow is outside the unary retry" >:: (fun () ->
-      let source = recursive_guard ~caller:"let f : ∀n. Integer n → Integer n = fun x -> "
-          ~local:"g k m = " ~use:"g x 0" "g (k - 1) m + 1" in
-      ignore (check_identity_refusal source);
-      let _, annot = infer_source (replace_once ~sub:"?" ~by:"1 <= k" source ^ "let run = f 2\n") in
+      ignore (check_identity_refusal curried_recursive_guard));
+  "#878 guard: a curried recursive call checks with an explicit guard" >:: (fun () ->
+      let source = replace_once ~sub:"?" ~by:"1 <= k" curried_recursive_guard in
+      let _, annot = infer_source (source ^ "let run = f 2\n") in
       check_and_run annot);
   "#878 guard: keep the base arm and earlier bindings fixed" >:: (fun () ->
       ignore (check_identity_refusal (recursive_guard ~base:"0" "g (k - 1) + 1"));
