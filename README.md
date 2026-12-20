@@ -161,7 +161,18 @@ dune exec src/Tests.exe -- \
 
 `moving_interval_guard` and `moving_native_menu` must reach their expected verdicts under z3's resource limit alone. Both tests set the checker timeout to zero and fail if z3 leaves the verdict undecided. See `must_decide` and `expected_rejections` in [the fixture registry](src/FixtureRegistry.ml) for the required verdicts.
 
-To profile a run, set `INVARGENT_PROFILE`: every 10 ms of CPU time `invargent` samples its OCaml call stack, and at exit it prints to stderr how often each function was on the stack and on top of it. The value is the number of functions to list, 40 if it is not a number. For example, `INVARGENT_PROFILE=60 invargent prog.gadt`.
+Set `INVARGENT_PROFILE=60` to sample the OCaml call stack every 10 ms of CPU time. The report on stderr lists the 60 functions that appeared in the most samples (inclusive) and the 60 that were on top most often (self). An empty or nonnumeric value gives 40 rows per table.
+
+`INVARGENT_PROFILE_DEPTH` sets the number of raw frames to capture, including the sampling handler that the report drops. Values outside 2–4096 or invalid integers fall back to 200. The `at_limit` count tells you how many samples reached the limit and may have lost outer callers. OCaml can expand one raw frame into several inlined calls.
+
+With `INVARGENT_PROFILE_FOLDED=1`, the profiler also counts every distinct stack from outermost caller to leaf, preserving recursive calls. The row limit applies only to the function tables. Deeper samples take more work, and the profiler keeps each distinct folded stack in memory until exit. To extract the stacks and their tick counts for a flame graph, run
+
+```sh
+INVARGENT_PROFILE=60 INVARGENT_PROFILE_DEPTH=1024 INVARGENT_PROFILE_FOLDED=1 invargent prog.gadt 2>profile.log
+sed -n 's/^PROFILE folded //p' profile.log >stacks.folded
+```
+
+On normal exit, SIGINT or SIGTERM, the profiler takes a `Gc.quick_stat` snapshot before formatting the report. The `PROFILE gc` line gives allocation and promotion counts in words, collection counts, and current and peak major heap sizes in words. The counters include sampling and can lag until a collection. After a signal the process reports once and raises the same signal again. Both extra settings require `INVARGENT_PROFILE`.
 
 For a recursive definition with a `test` and a guarded `assert false` arm, the numeric solver shares one `-guard_abduction_work` budget across comparison and call-key replays (8,000,000 by default). It counts abduction candidates and the rows derived by abduction and affine separator projections. With `-trace`, it reports the breakdown across separator projections, candidate validations, candidate attempts, candidate preparation, and other rows. The solver also stops after four required abductions exceed `-num_search_rows`. Either limit leaves inference without an answer unless the call-key admission check independently refutes the written contract. After four affine separator checks exceed their 1,000-row cap, the solver skips further separator projections for that definition while leaving the rest of the guarded search running.
 

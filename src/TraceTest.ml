@@ -61,6 +61,60 @@ let global_const_source =
          let p = run 1 4 (S (S Z)) in observe p)\n"
 
 let tests = "Trace" >::: [
+    "profiler settings require INVARGENT_PROFILE and invalid depths use 200" >:: (fun () ->
+        let report env =
+          let status, _, err =
+            InvarGenTTest.run_cli_raw ~env ~streams:Split ["-help"] in
+          assert_equal (Unix.WEXITED 0) status;
+          String.split_on_char '\n' err in
+        let off = report [|"INVARGENT_PROFILE_DEPTH=1024"; "INVARGENT_PROFILE_FOLDED=1"|] in
+        assert_bool "profiling was enabled" (not (List.exists (starts_with "PROFILE ") off));
+        let lines = report [|"INVARGENT_PROFILE="; "INVARGENT_PROFILE_DEPTH=0"|] in
+        assert_has_line ~msg:"default depth" (starts_with "PROFILE depth=200 ") lines;
+        assert_has_line ~msg:"GC snapshot" (starts_with "PROFILE gc minor_words=") lines);
+
+    "profiler retains recursive callers beyond 200 frames" >:: (fun () ->
+        (* Unifying nested Box types spends many ticks below the old limit. *)
+        let term = String.concat "" (List.init 350 (fun _ -> "Box (")) ^
+                   "A" ^ String.make 350 ')' in
+        let source =
+          "datatype A\ndatacons A : A\ndatatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" ^
+          String.concat "" (List.init 5 (fun i -> Printf.sprintf "let deep%d = %s\n" i term)) in
+        let env = [|"INVARGENT_PROFILE=10000"; "INVARGENT_PROFILE_DEPTH=256";
+                    "INVARGENT_PROFILE_FOLDED=1"|] in
+        let status, _, err = InvarGenTTest.with_export_dir (fun dir ->
+            let path = Filename.concat dir "deep.gadt" in
+            InvarGenTTest.write_text_file path source;
+            InvarGenTTest.run_cli_raw ~env ~streams:Split ["-no_check"; "-no_ml"; path]) in
+        assert_equal (Unix.WEXITED 0) status;
+        let lines = String.split_on_char '\n' err in
+        (* Inlined calls can give more names than raw frames. *)
+        assert_bool "no sample reached 256 raw frames"
+          (List.exists (fun line ->
+               starts_with "PROFILE depth=256 " line &&
+               Scanf.sscanf line "PROFILE depth=256 at_limit=%d" (fun n -> n > 0)) lines);
+        let prefix = "PROFILE folded " in
+        let stacks = List.filter (starts_with prefix) lines |> List.map (fun row ->
+            let start = String.length prefix and last = String.rindex row ' ' in
+            let count = int_of_string (String.sub row (last+1) (String.length row-last-1)) in
+            assert_bool "nonpositive folded count" (count > 0);
+            String.split_on_char ';' (String.sub row start (last-start)), count) in
+        assert_bool "no long folded stack with repeated calls"
+          (List.exists (fun (frames, _) ->
+               List.length frames > 200 &&
+               List.length (List.sort_uniq compare frames) < List.length frames) stacks);
+        (* Every stack ends at its self frame. *)
+        let module Counts = Map.Make(String) in
+        let leaves = List.fold_left (fun counts (frames, n) ->
+            Counts.update (List.hd (List.rev frames))
+              (fun old -> Some (n + Option.value ~default:0 old)) counts)
+            Counts.empty stacks in
+        let self = lines |> List.drop_while ((<>) "PROFILE self:") |> List.tl
+          |> List.take_while (fun line -> not (starts_with "PROFILE depth=" line))
+          |> List.map (fun line -> Scanf.sscanf line "PROFILE %d %[^\n]" (fun n name -> name, n))
+          |> List.sort compare in
+        assert_equal ~msg:"folded leaf counts must reproduce self" self (Counts.bindings leaves));
+
     "tracing is off by default and capture restores state on exception" >:: (fun () ->
         assert_bool "tracing should be off by default" (not (Trace.enabled ()));
         assert_bool "answer tracing should be off by default"
