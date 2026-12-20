@@ -637,7 +637,8 @@ let rec check_gate : Bool → Bool = fun _ ->
     case "meet with extra candidate reversed" "A, B, C, D" reverse meet;
     "join" >::: List.init 6 (fun i ->
         let bindings = List.init 6 (fun j -> (i + j) mod 6 + 1) in
-        case (string_of_int i) "A, B, C, D" bindings join);
+        let position = List.find_index ((=) 1) bindings |> Option.get |> succ in
+        case (Printf.sprintf "v1 at position %d" position) "A, B, C, D" bindings join);
     case "join reversed" "A, B, C, D" reverse join;
     "incompatible live arms" >:: (fun () ->
         let src = two_arms "A, B" forward (join "A" ^ " ∧ e1 ≤ A") (join "B") in
