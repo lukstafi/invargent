@@ -6717,16 +6717,19 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       ignore (infer_source ~check:true filled_255);
       (* Without [~source], guarded field splits mark the guard preview unavailable
          and omit reconstructed arm text while keeping patterns and goals. *)
+      let assert_arm_goals label text goal =
+        List.iter (fun pattern ->
+            let expected = "\n    pattern: " ^ pattern ^ "\n      goal: " ^ goal ^ "\n" in
+            assert_bool (label ^ ": missing arm and goal" ^ expected ^ "in:\n" ^ text)
+              (contains text expected))
+          ["((True as b), z)"; "((False as b), z)"] in
       let no_src_text =
         Format.asprintf "%a" (Holes.pr_text ?source:None) (fst (run_hole_obs_test esc255_src)) in
       assert_bool ("no-source preview must be valid UTF-8:\n" ^ no_src_text)
         (String.is_valid_utf_8 no_src_text);
       assert_bool ("no-source preview must note guard preview unavailable:\n" ^ no_src_text)
         (contains no_src_text "guard preview unavailable: guard source unavailable");
-      assert_bool ("no-source preview must keep patterns and goals:\n" ^ no_src_text)
-        (contains no_src_text "pattern: ((True as b), z)"
-         && contains no_src_text "pattern: ((False as b), z)"
-         && contains no_src_text "goal: Integer 0");
+      assert_arm_goals "no-source preview" no_src_text "Integer 0";
       assert_bool ("no-source preview must omit reconstructed arm text:\n" ^ no_src_text)
         (not (contains no_src_text "-> ?"));
       (* Non-UTF-8 bytes inside a guard omit reconstructed arm text in CLI output
@@ -6739,10 +6742,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           (String.is_valid_utf_8 text);
         assert_bool (label ^ ": expected guard preview unavailable note:\n" ^ text)
           (contains text "guard preview unavailable: guard source contains non-UTF-8 bytes");
-        assert_bool (label ^ ": expected candidate patterns and goals:\n" ^ text)
-          (contains text "pattern: ((True as b), z)"
-           && contains text "pattern: ((False as b), z)"
-           && contains text "goal: Integer");
+        assert_arm_goals label text "Integer n";
         assert_bool (label ^ ": reconstructed arm text must be omitted:\n" ^ text)
           (not (contains text "-> ?") && not (contains text "| ((True as b), z)"));
         assert_withheld_json
