@@ -1706,6 +1706,25 @@ let jfield k = function
      | None -> assert_failure ("JSON: missing field " ^ k))
   | _ -> assert_failure ("JSON: expected object for field " ^ k)
 
+let skipped_output ~json source =
+  let args = if json then ["-holes_json"] else [] in
+  let status, out, err, produced = run_hole_cli ~args source in
+  assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_equal ~printer:(String.concat ", ") [] produced;
+  let diagnostic = if json then err else out in
+  assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
+  out
+
+let skipped_holes_json source =
+  let doc = decode_strict_utf8_json (skipped_output ~json:true source) in
+  match jfield "holes" doc with
+  | `Arr holes -> holes
+  | _ -> assert_failure "expected a JSON array of holes"
+
+let run_skipped source =
+  let text = skipped_output ~json:false source in
+  text, skipped_holes_json source
+
 let assert_withheld_json ~expected_patterns ~reason_substr src =
   let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
   assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
@@ -2296,37 +2315,13 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
 |hole});
   "#588: skipped and committed items keep their own hole statuses" >:: (fun () ->
       let source = skipped_rigid_f ^ "let f = fun y -> ?\n" ^ hole_avl_skipped () in
-      let run args =
-        let status, out, err, produced = run_hole_cli ~args source in
-        assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_equal ~printer:(String.concat ", ") [] produced;
-        let diagnostic = if args = [] then out else err in
-        assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
-        out in
-      let text = run [] in
+      let text, holes = run_skipped source in
       assert_bool text (contains text "Hole in f\n  goal: unsolved");
       assert_bool text (contains text "Hole in rotr\n  goal: unreached");
-      let doc = decode_strict_utf8_json (run ["-holes_json"]) in
-      match jfield "holes" doc with
-      | `Arr holes ->
-        assert_equal [`Str "f", `Str "unsolved"; `Str "f", `Str "goal";
+      assert_equal [`Str "f", `Str "unsolved"; `Str "f", `Str "goal";
                       `Str "rotr", `Str "unreached"]
-          (List.map (fun h -> jfield "item" h, jfield "status" h) holes)
-      | _ -> assert_failure "expected a JSON array of holes");
+          (List.map (fun h -> jfield "item" h, jfield "status" h) holes));
   "#655: discarded runtime_failure continuation does not taint independent holes" >:: (fun () ->
-      let run_skipped source =
-        let run args =
-          let status, out, err, produced = run_hole_cli ~args source in
-          assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
-          assert_equal ~printer:(String.concat ", ") [] produced;
-          let diagnostic = if args = [] then out else err in
-          assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
-          out in
-        let text = run [] in
-        let doc = decode_strict_utf8_json (run ["-holes_json"]) in
-        match jfield "holes" doc with
-        | `Arr holes -> text, holes
-        | _ -> assert_failure "expected a JSON array of holes" in
       let check_independent source =
         let text, holes = run_skipped source in
         assert_bool text (contains text "Hole in f\n  goal: unsolved");
@@ -2369,16 +2364,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          `Str "h", `Str "unsolved"]
         (List.map (fun h -> jfield "item" h, jfield "status" h) arg_holes));
   "#655: discarded assert false continuation and nested let controls" >:: (fun () ->
-      let run_json source =
-        let status, out, err, produced = run_hole_cli ~args:["-holes_json"] source in
-        assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_equal ~printer:(String.concat ", ") [] produced;
-        assert_bool err (contains err "Could not witness satisfiability");
-        match jfield "holes" (decode_strict_utf8_json out) with
-        | `Arr holes -> holes
-        | _ -> assert_failure "expected a JSON array of holes" in
       let af_holes =
-        run_json
+        skipped_holes_json
           (skipped_rigid_f ^
            "let g = fun x -> if x <= 0 then (let _ = assert false in f ?) else ?\n\
             let h = fun y -> g ?\n") in
@@ -2392,7 +2379,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal (`Arr [`Str "1 ≤ n"]) (jfield "requires" (List.nth af_holes 3));
       (* A discarded continuation nested inside a failure argument also stays independent. *)
       let nested_rf_holes =
-        run_json
+        skipped_holes_json
           (skipped_rigid_f ^
            "let g = fun x -> let _ = runtime_failure (let _ = runtime_failure ? in f ?) in ?\n\
             let h = fun y -> let _ = g y in ?\n") in
@@ -2409,7 +2396,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          they must stay unsolved rather than raising Undefined variable f. *)
       List.iter (fun rhs ->
           let holes =
-            run_json
+            skipped_holes_json
               (skipped_rigid_f ^
                "let g = fun x -> " ^ rhs ^ "\n\
                 let h = fun y -> let _ = g y in ?\n") in
