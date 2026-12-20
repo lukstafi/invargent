@@ -320,6 +320,11 @@ The 62 unavailable reports gave four explanations.
 | Type sort mismatch | 0 | 0 | 7 | 7 |
 | Hole requirement depends on an invoked local closure | 3 | 0 | 0 | 3 |
 
+The [#845 rerun](https://github.com/lukstafi/invargent/pull/845#issuecomment-7824827592)
+(`run-12` on `minix-amd-linux` at `9b9ea55d`) covered 294 sites.
+All eight edits passed. Another 44 sites gave index-only answers and
+four were undecided.
+
 ## Constraint shapes (FSCD E1)
 
 To reproduce the published results, run these commands in a checkout of extractor revision `727dad90`. Its compiler accepts the pinned fixtures. The current compiler rejects the old `Zero : Int` declarations in `equal1_wrong` and `equal_assert`. The artifact check reads those two sources from [the pinned copies](examples_0014e1ea/).
