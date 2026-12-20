@@ -304,6 +304,20 @@ external filter : ∀n, a. List (a, n) → ∃k[k ≤ n].List (a, k) =
         (Format.flush_str_formatter ());
     );
 
+  "#776: a sequence keeps its right operand outside the let" >:: (fun () ->
+    let parse expr =
+      reset_state ();
+      match Parser.program Lexer.token (Lexing.from_string ("let a = " ^ expr)) with
+      | [LetVal (_, _, body, _, _)] -> body
+      | _ -> assert_failure expr in
+    Fun.protect ~finally:reset_state (fun () ->
+        let printed = pr_to_str pr_uexpr (parse "((let z = 0 in ()); z)") in
+        match parse printed with
+        | App (App (Var (seq, _),
+                    Letin (_, PVar ("z", _), Num (0, _), Cons (CNam "Tuple", [], _), _), _),
+               Var ("z", _), _) when seq = builtin_progseq -> ()
+        | _ -> assert_failure printed));
+
   "#777: assert num round-trips" >:: (fun () ->
     match round_trip_assertion "let a = assert num 1 <= (let n = 2 in n); 3" with
     | AssertLeq (Num (1, _), Letin (_, PVar ("n", _), Num (2, _), Var ("n", _), _),
