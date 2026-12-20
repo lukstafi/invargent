@@ -1,3 +1,11 @@
+let assert_subst_equiv msg input sb residual =
+  let open NumLogic in
+  let output = sort_of_subst sb @ residual in
+  OUnit.assert_bool (msg ^ ": output implies input")
+    (implies_cnj (satisfiable_exn output) input);
+  OUnit.assert_bool (msg ^ ": input implies output")
+    (implies_cnj (satisfiable_exn input) output)
+
 let fixture_dir dir probe =
   let local = Filename.concat "." dir in
   if Sys.file_exists (Filename.concat local probe) then local

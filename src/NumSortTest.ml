@@ -109,8 +109,7 @@ let r3_min_int_tests =
       let sb_n, res_n = N.separate_subst empty_q ~bvs ~apply:true input in
       assert_equal ~printer:string_of_int 3 (VarMap.cardinal sb_n);
       assert_equal ~printer:string_of_int 0 (List.length res_n);
-      let output = NumLogic.sort_of_subst sb_n @ res_n in
-      assert_equiv "repivoted substitution" input output);
+      TestFixtures.assert_subst_equiv "repivoted substitution" input sb_n res_n);
 
     "R3: native transitive_cl preserves min_int signs without wraparound" >:: (fun () ->
       let cases = [
@@ -167,7 +166,7 @@ let r3_min_int_tests =
       let bvs = vars_of_list [i; k; l] in
       let check (sb, rem) =
         assert_bool "the doubled coefficient stays in the residual" (not (VarMap.mem l sb));
-        assert_equiv "doubled coefficient" input (NumLogic.sort_of_subst sb @ rem) in
+        TestFixtures.assert_subst_equiv "doubled coefficient" input sb rem in
       check (N.solved_form empty_q ~keep:VarSet.empty ~bvs input);
       check (N.separate_subst empty_q ~keep:VarSet.empty ~apply:true input));
 
@@ -214,7 +213,7 @@ let r3_min_int_tests =
             (VarMap.for_all (fun _ (t,_) ->
                  match NumLogic.num_of t with Lin (1,1,_) -> true | _ -> false) sb);
           assert_bool "the constant stays in the residual" (rem <> []);
-          assert_equiv source inp (NumLogic.sort_of_subst sb @ rem) in
+          TestFixtures.assert_subst_equiv source inp sb rem in
         check (N.solved_form empty_q ~keep:VarSet.empty ~bvs:(fvs_formula inp) inp);
         check (N.separate_subst empty_q ~keep:VarSet.empty ~apply:true inp) in
       List.iter check_residual
