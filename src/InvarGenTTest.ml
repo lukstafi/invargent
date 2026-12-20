@@ -8345,6 +8345,24 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       ignore (check_identity_refusal source);
       assert_rejects "the caller requires a larger result" Num_deadcode
         (replace_once ~sub:"?" ~by:"1 <= k" source));
+  "#878 guard: the outer result stays rigid before the lambda" >:: (fun () ->
+      let source = recursive_guard ~caller:"let f : ∀n, a. Integer n → a = "
+          ~use:"fun _ -> g 1" "g (k - 1) + 1" in
+      assert_quantifier_refusal (snd (single_guard source));
+      assert_rigid_refuses ~expected_name:"f" ~expected_atom:"a = (Integer 1)"
+        (replace_once ~sub:"?" ~by:"1 <= k" source));
+  "#878 guard: a later caller can quantify its own result" >:: (fun () ->
+      let source = recursive_guard
+          ~use:"let rec h : ∀a. Integer 0 → a = fun _ -> g 1 in ()" "g (k - 1) + 1" in
+      ignore (check_identity_refusal source);
+      assert_rigid_refuses ~expected_name:"h" ~expected_atom:"a = (Integer 1)"
+        (replace_once ~sub:"?" ~by:"1 <= k" source));
+  "#878 guard: a curried arrow is outside the unary retry" >:: (fun () ->
+      let source = recursive_guard ~caller:"let f : ∀n. Integer n → Integer n = fun x -> "
+          ~local:"g k m = " ~use:"g x 0" "g (k - 1) m + 1" in
+      ignore (check_identity_refusal source);
+      let _, annot = infer_source (replace_once ~sub:"?" ~by:"1 <= k" source ^ "let run = f 2\n") in
+      check_and_run annot);
   "#878 guard: keep the base arm and earlier bindings fixed" >:: (fun () ->
       ignore (check_identity_refusal (recursive_guard ~base:"0" "g (k - 1) + 1"));
       let _, earlier = single_guard (recursive_guard

@@ -3460,7 +3460,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         | None -> acc) VarSet.empty locals in
     let rigid = List.fold_left (fun acc o -> match Lazy.force o with
         | Rigid vs -> VarSet.union vs acc
-        | _ -> acc) (if written then nice_names else VarSet.empty) h.hole_scope in
+        | _ -> acc) (if written then body_names else VarSet.empty) h.hole_scope in
     let images sub vs = VarSet.fold (fun v acc ->
         VarSet.union acc (fvs_typ (subst_typ sub (subst_typ sb (TVar v)))))
         vs VarSet.empty in
@@ -3556,7 +3556,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         {local_preconds = sep_formula entry @ entry.cnj_so; open_result;
          linked = VarSet.union linked rigid; calls; use_checks; identity_uses} in
       let alternative = match VarSet.elements result, returning, gh.gh_else with
-        | [r], [i, Fun (TVar p, _), uses], Some (_, _, false) when VarMap.mem p shapes ->
+        | [r], [i, Fun (TVar p, TVar res), uses], Some (_, _, false)
+          when res = r && VarMap.mem p shapes ->
           (match List.assoc_opt i chi_sb with
            | Some (vs, _) when List.mem p vs && List.mem r vs ->
              Some (lazy (hypothesis (Some (i, p, r, uses))))
@@ -3918,8 +3919,13 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
               caller's numeric assertion. An open result type is still
               free to take the actual argument's type. *)
            let known t = VarSet.subset (fvs_typ t) all_enclosing in
+           (* A later caller may introduce a rigid binder outside the
+              hole's scope. It cannot become a private witness below. *)
+           let open_caller_result v =
+             var_sort v = Type_sort &&
+             (not (q.uni_v v) || (not written && VarSet.mem v nice_names)) in
            let known_use use = match subst_typ typ_sb use with
-             | Fun (arg, TVar v) when var_sort v = Type_sort -> known arg
+             | Fun (arg, TVar v) when open_caller_result v -> known arg
              | Fun (arg, res) -> known arg && known res
              | _ -> false in
            if not (List.for_all known_use identity_uses) then
