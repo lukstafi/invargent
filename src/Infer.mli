@@ -85,6 +85,8 @@ val numeric_guard : Terms.formula -> NumDefs.formula
 val package_view : Terms.typ_scheme -> Terms.typ list ->
   Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list ->
   Terms.typ_scheme option
+
+(** Tests can observe each candidate tried by the guarded domain filter. *)
 val solved_index_witnesses :
   typ_sorts:(Terms.cns_name, Defs.sort list) Hashtbl.t ->
   cns_table:(Terms.cns_name,
@@ -97,6 +99,7 @@ val solved_index_witnesses :
   scheme:Terms.typ_scheme ->
   e:Terms.texpr ->
   ?tests:Terms.texpr list ->
+  ?on_guarded_trial:(Defs.var_name -> unit) ->
   unit ->
   Terms.choices
 

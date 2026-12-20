@@ -184,7 +184,7 @@ let annotated ?(normalize=false) source =
 (* Mirror [record_decls] in [Infer.infer_prog] for hand-annotated items and
    attach [Infer.solved_index_witnesses] to each [ILetRecVal], returning the
    updated items together with all emitted call witnesses. *)
-let attach_solved_index_witnesses items =
+let attach_solved_index_witnesses ?on_guarded_trial items =
   let saved_ord = OrderDefs.current_order () in
   let saved_lat = LatticeDefs.current_lattice () in
   Fun.protect
@@ -221,7 +221,7 @@ let attach_solved_index_witnesses items =
               item
             | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
               let gamma_item = (x, sch) :: !gamma in
-              let ch' = Infer.solved_index_witnesses
+              let ch' = Infer.solved_index_witnesses ?on_guarded_trial
                   ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
                   ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
               all_uses := !all_uses @ ch'.uses;
@@ -632,6 +632,32 @@ let rec check_gate : Bool → Bool = fun _ ->
   let case label constants bindings req =
     label >:: check 6 (two_arms constants bindings (req "A") (req "B")) in
   "#759: bounds before guarded witness search" >::: [
+    "all-bottom skips the rest of the candidate pool" >:: (fun () ->
+        (* Gate gives x ≤ f. The arm needs x = y, so one trial per
+           variable suffices even with unused constants in the pool. *)
+        let source = {|
+lattice A, B, C, D
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
+external let same : ∀e, g[e = g]. Cap e → Cap g → Bool = "fun _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let x = MkC in let y = MkC in
+  match x with
+  | Gate _ -> same x y
+  | MkC -> True
+|} in
+        let trials = ref [] in
+        let items, uses = attach_solved_index_witnesses (annotated source)
+            ~on_guarded_trial:(fun v -> trials := v :: !trials) in
+        let defs = List.filter_map (function
+            | (("MkC", _), ([w], _)) -> Some w.wdef
+            | _ -> None) uses in
+        let bottom = WEq (Alien (Lattice_term LatticeDefs.Bot)) in
+        assert_equal [bottom; bottom] defs;
+        assert_equal ~printer:string_of_int 2 (List.length !trials);
+        assert_equal ~printer:string_of_int 2 (VarSet.cardinal (vars_of_list !trials));
+        Checker.check_program items);
     case "meet" "A, B, C" forward meet;
     case "meet with extra candidate" "A, B, C, D" forward meet;
     case "meet with extra candidate reversed" "A, B, C, D" reverse meet;

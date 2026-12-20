@@ -6219,7 +6219,7 @@ type witness_formula =
   | WScope_frame of var_name VarMap.t * witness_formula
 
 let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
-    ~elim_extypes ~pkg_ws ~scheme ~e ?(tests = []) () =
+    ~elim_extypes ~pkg_ws ~scheme ~e ?(tests = []) ?on_guarded_trial () =
   let extra_sorts = Hashtbl.create 4 and extra_cns = Hashtbl.create 4 in
   List.iter (function
       | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
@@ -6997,6 +6997,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
             if !trials_left = 0 then true
             else begin
               decr trials_left;
+              Option.iter (fun observe -> observe v) on_guarded_trial;
               let lo = VarMap.add v (t, dummy_loc) low in
               let hi = VarMap.add v (t, dummy_loc) high in
               check ~guard:(fun bp -> Some (List.concat_map (bounds hi lo) bp))
