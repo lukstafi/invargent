@@ -120,6 +120,10 @@ let find_guard_work_summary lines =
       (Printf.sprintf "expected one TRACE guard_work line, got %d"
          (List.length found))
 
+let guard_work_used budget =
+  let _, lines = Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget) in
+  (find_guard_work_summary lines).gw_used
+
 let cmp_v v1 v2 = Same_quant
 
 (* Shared #331/#361 conclusion-validation matrix exercised by both NumLogicTest
@@ -4146,8 +4150,7 @@ let tests = "NumLogic" >::: [
       assert_bool "all goals survive the cap"
         (implies_cnj (satisfiable_exn ans) expected &&
          implies_cnj (satisfiable_exn expected) ans);
-      (find_guard_work_summary
-         (snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)))).gw_used in
+      guard_work_used budget in
     let at_limit = run "x <= 510"
     and over_limit = run "x <= 510 ∧ w = min(0, w1)" in
     assert_bool (Printf.sprintf "expected pairwise work at 512, got %d" at_limit)
@@ -4184,10 +4187,7 @@ let tests = "NumLogic" >::: [
         GuardBudget.with_guard_search_budget budget (fun () ->
             snd (abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
                    ~nonparam_vars:VarSet.empty ~discard:[] branches)) in
-      let used =
-        (find_guard_work_summary
-           (snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)))).gw_used in
-      ans, used, GuardBudget.guard_budget_intervened budget in
+      ans, guard_work_used budget, GuardBudget.guard_budget_intervened budget in
     let fit_fillers = 130_813 in
     let ans_fit, used_fit, intervened_fit =
       run_budgeted (List.init fit_fillers (fun _ -> redundant) @ [split_br; guard_br]) in
@@ -4200,14 +4200,11 @@ let tests = "NumLogic" >::: [
          (3 * fit_fillers) used_fit)
       (used_fit >= 3 * fit_fillers);
     let skip_fillers = 130_816 in
-    let saved_work = !GuardBudget.guard_abduction_work in
+    (* 300,000 covers abduction alone (2 * 130,816 rows). A guard scan
+       would raise the cost to 3 * 130,816 rows. *)
     let ans_skip, used_skip, intervened_skip =
-      Fun.protect ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work)
-        (fun () ->
-           (* Above 2 * 130,816 for abduction alone; below 3 * 130,816 if the
-              zero-allowance guard scan still ran. *)
-           GuardBudget.guard_abduction_work := 300_000;
-           run_budgeted (List.init skip_fillers (fun _ -> redundant) @ [guard_br])) in
+      with_ref GuardBudget.guard_abduction_work 300_000 (fun () ->
+          run_budgeted (List.init skip_fillers (fun _ -> redundant) @ [guard_br])) in
     assert_equal ~msg:"130,817 cases still abduce i <= 0"
       ~printer:(Terms.pr_to_str pr_formula)
       (numeric_formula "i <= 0") ans_skip;
