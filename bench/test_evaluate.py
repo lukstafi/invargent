@@ -1802,6 +1802,17 @@ exec sleep 2
             self.assertEqual(str(cm.exception),
                              f"{compiler} -list_strategies: timed out after 0.1 s")
 
+            Path(scratch, "ablation.csv").write_text(
+                "program,tier,strategy,outcome,time,detail\n"
+                "p,sprint,none,accepts,0.10,reached: partial\n"
+                "p,sprint,partial,rejects,0.10,\n", encoding="utf-8")
+            with mock.patch.object(evaluate, "EXE", str(compiler)), \
+                 mock.patch.object(evaluate, "STRATEGY_LIST_TIMEOUT_S", 0.1):
+                evaluate.render_ablation(scratch, ["strategies: partial"])
+            report = Path(scratch, "ablation.md").read_text(encoding="utf-8")
+            self.assertNotIn("incomplete listing", report)
+            self.assertIn("| partial |  | 1 | 1 | p (rejects) |", report)
+
     def test_retrying_modes_require_checkout_compiler(self):
         for mode in ("--ablation", "--ablation-full", "--recheck"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=temp_parent()) as out:
