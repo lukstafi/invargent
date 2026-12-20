@@ -7599,6 +7599,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             | Some _ -> current
             | None -> Hashtbl.find_opt cns_table tag in
           (try
+             (* Substituting the arguments can overflow a coefficient
+                before [Contract.simplify_package] sees the guard. *)
              let body = Option.bind decl (package_body scheme args) in
              Option.bind body (Contract.simplify_package ~premise)
              |> Option.map (fun body -> ty, body)
