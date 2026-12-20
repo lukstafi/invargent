@@ -120,10 +120,10 @@ let mk_outer_letrec ?(loc = dummy_loc) ?(decls = []) ?(prov = Written) name sche
   decls @ [ILetRecVal (None, name, body, scheme, [], no_choices, prov, loc)]
 
 let refutes_scheme_equality program () =
-  let at = TestFixtures.constructor_loc 3 in
+  let at = TestFixtures.fixture_loc 3 in
   let eq = Eqty (ty_string, num (NumDefs.Cst (0, 1)), at) in
   let scheme = [], [eq], TCons (booltype, []) in
-  let items = program (TestFixtures.constructor_loc 2) scheme in
+  let items = program (TestFixtures.fixture_loc 2) scheme in
   match Checker.check_program items with
   | () -> assert_failure "checker accepted an equality between a type and a number"
   | exception Checker.Rejected {refuted = true; msg; loc} ->
@@ -5059,13 +5059,13 @@ let rec call : () → () = fun () -> impossible ()
         let ty = ITypConstr (None, CNam "T", [], dummy_loc) in
         let k line =
           IValConstr (None, CNam "K", [], [], [], CNam "T", [], Written,
-                      TestFixtures.constructor_loc line) in
+                      TestFixtures.fixture_loc line) in
         let refused run =
           match run () with
           | () -> assert_failure "checker accepted a second K"
           | exception Checker.Rejected {refuted = true; msg; loc} ->
             assert_equal ~printer:Fun.id ("Checker: [refuted] " ^ TestFixtures.duplicate_k) msg;
-            assert_equal (TestFixtures.constructor_loc 4) loc in
+            assert_equal (TestFixtures.fixture_loc 4) loc in
         refused (fun () -> Checker.check_program [ty; k 2; k 4]);
         Checker.with_session (fun session ->
             Checker.commit_items session [ty];
@@ -5075,7 +5075,7 @@ let rec call : () → () = fun () -> impossible ()
             refused (fun () -> Checker.check_candidate session [k 4]);
             refused (fun () -> Checker.commit_items session [k 4])));
     "#763: checker refutes constructors on Bool and indexed Array" >:: (fun () ->
-        let loc = TestFixtures.constructor_loc 2 in
+        let loc = TestFixtures.fixture_loc 2 in
         let array = CNam "Array" in
         let ty = ITypConstr (None, array, [Type_sort; Int_sort], dummy_loc) in
         let refuse name parent args prefix =
@@ -5099,29 +5099,29 @@ let rec call : () → () = fun () -> impossible ()
         refuse "Empty" array [TCons (booltype, []); Alien (Num_term (NumDefs.Cst (0, 1)))] [ty]);
     "#660: checker refutes duplicate and built-in type items and isolates candidates" >:: (fun () ->
         let ty line =
-          ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc line) in
+          ITypConstr (None, CNam "A", [], TestFixtures.fixture_loc line) in
         let prim line =
-          IPrimTyp (None, CNam "A", [], "int", TestFixtures.constructor_loc line) in
+          IPrimTyp (None, CNam "A", [], "int", TestFixtures.fixture_loc line) in
         let refused expected_msg expected_line run =
           match run () with
           | () -> assert_failure "checker accepted an invalid type declaration"
           | exception Checker.Rejected {refuted = true; msg; loc} ->
             assert_equal ~printer:Fun.id ("Checker: [refuted] " ^ expected_msg) msg;
-            assert_equal (TestFixtures.constructor_loc expected_line) loc in
+            assert_equal (TestFixtures.fixture_loc expected_line) loc in
         refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; ty 4]);
         refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; prim 4]);
         refused TestFixtures.duplicate_a 4 (fun () ->
             Checker.check_program [
-              ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc 2);
+              ITypConstr (None, CNam "A", [], TestFixtures.fixture_loc 2);
               IPrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
                         Aux.Right "x", dummy_loc);
-              ITypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 4);
+              ITypConstr (None, CNam "A", [Type_sort], TestFixtures.fixture_loc 4);
             ]);
         refused "Cannot declare type Bool: Bool is a built-in type" 2 (fun () ->
-            Checker.check_program [ITypConstr (None, CNam "Bool", [], TestFixtures.constructor_loc 2)]);
+            Checker.check_program [ITypConstr (None, CNam "Bool", [], TestFixtures.fixture_loc 2)]);
         refused "Cannot declare type Array: Array is a built-in type" 2 (fun () ->
             Checker.check_program [IPrimTyp (None, CNam "Array", [Type_sort], "'a array",
-                                             TestFixtures.constructor_loc 2)]);
+                                             TestFixtures.fixture_loc 2)]);
         Checker.check_program [
           ITypConstr (None, CNam "Array", [Type_sort; Int_sort], dummy_loc);
           IValConstr (None, CNam "K", [], [], [], CNam "A", [], Written, dummy_loc);
