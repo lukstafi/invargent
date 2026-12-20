@@ -3547,7 +3547,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
            let g = fun u -> let (a, _) = ? in at_least ? a\n" in
       assert_equal ~printer:string_of_int 2 (List.length rs);
       assert_hole_unavail "hole component" "unresolved branch" (List.nth rs 1));
-  "#662: nested tuples with a fresh hole per level have linear visits and quadratic coverage ops" >:: (fun () ->
+  "#662: nested tuples with a fresh hole per level keep coverage linear" >:: (fun () ->
       let depths = [4; 8; 12; 16; 20] in
       let wrap_fresh_tuples elem depth =
         let rec loop n acc =
@@ -3564,21 +3564,23 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
                   (Holes.atoms_str r.Holes.requires))
               rs;
             assert_equal ~msg:"plain lookups" ~printer:string_of_int
-              (d * (d + 1) / 2) s.HoleObs.obs_coverage_lookups;
+              d s.HoleObs.obs_coverage_lookups;
             assert_equal ~msg:"plain pass checks" ~printer:string_of_int
-              (d * (d - 1) / 2) s.HoleObs.obs_coverage_pass_checks;
+              (d - 1) s.HoleObs.obs_coverage_pass_checks;
             assert_equal ~msg:"plain pair checks" ~printer:string_of_int
-              (d * (d - 1)) s.HoleObs.obs_coverage_pair_checks;
+              (2 * d - 2) s.HoleObs.obs_coverage_pair_checks;
             assert_equal ~msg:"plain inserts" ~printer:string_of_int
-              (d * (d - 1) / 2) s.HoleObs.obs_coverage_inserts;
+              (d - 1) s.HoleObs.obs_coverage_inserts;
             assert_equal ~msg:"plain removes" ~printer:string_of_int
               s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
             assert_equal ~msg:"plain coverage ops" ~printer:string_of_int
-              (3 * d * d - 2 * d) (HoleObs.obs_coverage_ops s);
+              (6 * d - 5) (HoleObs.obs_coverage_ops s);
             s)
           depths in
       assert_linear_series "plain nested fresh holes" "visit" 120
         (List.map (fun s -> s.HoleObs.obs_visits) plain_stats);
+      assert_linear_series "plain nested fresh holes" "coverage_ops" 24
+        (List.map HoleObs.obs_coverage_ops plain_stats);
       let constrained_stats =
         List.map (fun d ->
             let src =
@@ -3591,21 +3593,23 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
               d (List.length rs);
             List.iter (check_rebind_goal "constrained nested fresh holes" d) rs;
             assert_equal ~msg:"constrained lookups" ~printer:string_of_int
-              (d * (d + 3) / 2) s.HoleObs.obs_coverage_lookups;
+              (2 * d) s.HoleObs.obs_coverage_lookups;
             assert_equal ~msg:"constrained pass checks" ~printer:string_of_int
-              (d * (d + 1) / 2) s.HoleObs.obs_coverage_pass_checks;
+              (2 * d - 1) s.HoleObs.obs_coverage_pass_checks;
             assert_equal ~msg:"constrained pair checks" ~printer:string_of_int
-              (2 * d * d - d) s.HoleObs.obs_coverage_pair_checks;
+              (3 * d - 2) s.HoleObs.obs_coverage_pair_checks;
             assert_equal ~msg:"constrained inserts" ~printer:string_of_int
-              (d * (d + 1) / 2) s.HoleObs.obs_coverage_inserts;
+              (2 * d - 1) s.HoleObs.obs_coverage_inserts;
             assert_equal ~msg:"constrained removes" ~printer:string_of_int
               s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
             assert_equal ~msg:"constrained coverage ops" ~printer:string_of_int
-              (4 * d * d + 2 * d) (HoleObs.obs_coverage_ops s);
+              (11 * d - 5) (HoleObs.obs_coverage_ops s);
             s)
           depths in
       assert_linear_series "constrained nested fresh holes" "visit" 200
         (List.map (fun s -> s.HoleObs.obs_visits) constrained_stats);
+      assert_linear_series "constrained nested fresh holes" "coverage_ops" 44
+        (List.map HoleObs.obs_coverage_ops constrained_stats);
       let rebind_fresh_tuples depth =
         let rec loop n acc =
           if n <= 0 then acc
@@ -3621,22 +3625,24 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
               (d + 1) (List.length rs);
             List.iter (check_rebind_goal "rebind nested fresh holes" d) rs;
             assert_equal ~msg:"rebind lookups" ~printer:string_of_int
-              (d * d + 4 * d + 1) s.HoleObs.obs_coverage_lookups;
+              (3 * d + 1) s.HoleObs.obs_coverage_lookups;
             assert_equal ~msg:"rebind pass checks" ~printer:string_of_int
-              (d * d + 3 * d) s.HoleObs.obs_coverage_pass_checks;
+              (3 * d) s.HoleObs.obs_coverage_pass_checks;
             assert_equal ~msg:"rebind pair checks" ~printer:string_of_int
-              (3 * d * d + 3 * d) s.HoleObs.obs_coverage_pair_checks;
+              (4 * d) s.HoleObs.obs_coverage_pair_checks;
             assert_equal ~msg:"rebind inserts" ~printer:string_of_int
-              (d * d + 3 * d) s.HoleObs.obs_coverage_inserts;
+              (3 * d) s.HoleObs.obs_coverage_inserts;
             assert_equal ~msg:"rebind removes" ~printer:string_of_int
               s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
             assert_equal ~msg:"rebind coverage ops" ~printer:string_of_int
-              (7 * d * d + 16 * d + 1) (HoleObs.obs_coverage_ops s);
+              (16 * d + 1) (HoleObs.obs_coverage_ops s);
             s)
           depths in
       assert_linear_series "rebind nested fresh holes" "visit" 320
-        (List.map (fun s -> s.HoleObs.obs_visits) rebind_stats));
-  "#662: flat tuple of constrained holes isolates quadratic pair checks" >:: (fun () ->
+        (List.map (fun s -> s.HoleObs.obs_visits) rebind_stats);
+      assert_linear_series "rebind nested fresh holes" "coverage_ops" 64
+        (List.map HoleObs.obs_coverage_ops rebind_stats));
+  "#662: flat tuple of constrained holes keeps pair checks linear" >:: (fun () ->
       let widths = [4; 8; 12; 16; 20] in
       let flat_stats =
         List.map (fun d ->
@@ -3650,21 +3656,23 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             assert_equal ~msg:"flat tuple hole count" ~printer:string_of_int d (List.length rs);
             List.iter (check_rebind_goal "flat tuple constrained holes" d) rs;
             assert_equal ~msg:"flat lookups" ~printer:string_of_int
-              (2 * d) s.HoleObs.obs_coverage_lookups;
+              (d + 1) s.HoleObs.obs_coverage_lookups;
             assert_equal ~msg:"flat pass checks" ~printer:string_of_int
               d s.HoleObs.obs_coverage_pass_checks;
             assert_equal ~msg:"flat pair checks" ~printer:string_of_int
-              (d * d) s.HoleObs.obs_coverage_pair_checks;
+              (2 * d - 1) s.HoleObs.obs_coverage_pair_checks;
             assert_equal ~msg:"flat inserts" ~printer:string_of_int
               d s.HoleObs.obs_coverage_inserts;
             assert_equal ~msg:"flat removes" ~printer:string_of_int
-              d s.HoleObs.obs_coverage_removes;
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
             assert_equal ~msg:"flat coverage ops" ~printer:string_of_int
-              (d * d + 5 * d) (HoleObs.obs_coverage_ops s);
+              (6 * d) (HoleObs.obs_coverage_ops s);
             s)
           widths in
       assert_linear_series "flat tuple constrained holes" "visit" 160
-        (List.map (fun s -> s.HoleObs.obs_visits) flat_stats));
+        (List.map (fun s -> s.HoleObs.obs_visits) flat_stats);
+      assert_linear_series "flat tuple constrained holes" "coverage_ops" 24
+        (List.map HoleObs.obs_coverage_ops flat_stats));
   "#662: fixed-hole rebinding tuples keep coverage ops linear" >:: (fun () ->
       let _, bare_s = run_hole_obs_stats "let f = fun u -> ?\n" in
       assert_bool "bare hole visits" (bare_s.HoleObs.obs_visits > 0);
