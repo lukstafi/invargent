@@ -127,6 +127,17 @@ let r3_min_int_tests =
           assert_equiv (Printf.sprintf "tcl min_int %d" idx) inp out_n)
         cases);
 
+    "#768: native solved_form moves a sign-reversed min_int across the inequality" >:: (fun () ->
+      let source = "j = -k ∧ i ≤ " ^ offset ^ " j" in
+      let input = parse_num_formula source in
+      let sb, rem = N.solved_form empty_q ~keep:(VarSet.singleton k)
+          ~bvs:(vars_of_list [i; j; k]) input in
+      assert_equal ~printer:formula_str [Eq (vj, Lin (-1, 1, k), loc)]
+        (replace_loc loc (NumLogic.sort_of_subst sb));
+      assert_equal ~printer:formula_str [Leq (Add [vi; moved], Cst (0, 1), loc)]
+        (replace_loc loc rem);
+      TestFixtures.assert_subst_equiv source input sb rem);
+
     "#768: nsubst_atom moves a sign-reversed min_int from the right" >:: (fun () ->
       let lc = at 17 in
       assert_equal (Leq (Add [vi; moved], Cst (0, 1), lc)) (negate_j (Leq (vi, bound, lc))));
