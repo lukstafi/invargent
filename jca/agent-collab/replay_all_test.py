@@ -377,7 +377,9 @@ def main():
                     f"run_replay did not fail on a leaking child ({label})"
                 )
 
-    print("Up-front import checks pass on missing, partial, broken, skipped, lean-only and ready environments.")
+    print("Replay checks passed for imports, deadlines, numeric-driver selection, "
+          "assertions under an optimized launcher, and --only diagnostics "
+          "(invalid regex, empty selection and missing --lean).")
 
 
 if __name__ == "__main__":
