@@ -31,7 +31,7 @@ tables under `## Declaration map` and the ICFP appendix. In the appendix,
 the full module name for the check. The script also compares the Lean
 workflow's pull request paths with these maps, the Lake library roots
 and all the local sources they import. Run `python3 -B test_paper_declarations.py`
-to exercise the missing-name and missing-path diagnostics.
+to exercise the missing-name, wrong-module and missing-path diagnostics.
 
 ## Where to start
 
