@@ -51,3 +51,17 @@ test('Review 66 needs the published page and the size anchor on that page', asyn
     file + ':4: no anchor for #size',
   ]);
 });
+
+test('Review 2 list markers in paragraph text warn without failing', async () => {
+  const result = await check([['review.html', [
+    '<p>Verified: - <a>first</a>. - Second.</p>',
+    '<p>Steps: 1. The <code>first</code> step.\n2. Next.</p>',
+    '<p>Time 2. Moving on: - one dash.</p>',
+    '<p><code>Text: - a - b</code></p>',
+    '<p>Example: <span class="math inline">\\(x - y - z\\)</span></p>',
+    '<p>Steps:</p><ol><li>First</li><li>Second</li></ol>',
+  ].join('\n')]]);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.warnings, [1, 2].map(line =>
+    'review.html:' + line + ': possible Markdown list rendered as a paragraph'));
+});

@@ -4,6 +4,11 @@
 // and pre-rendered MathJax output. Only a browser checks the CDN script,
 // page JavaScript, font loading and layout. Ignore TeX outside these spans.
 //
+// Warn on Review 2's collapsed lists only. Look in direct paragraph text
+// for a colon, whitespace, then "- " or "1. " and a second matching marker.
+// Ignore nested text (including code and math), other markers and the
+// Markdown source. This heuristic never affects the exit status.
+//
 // Resolve nonempty a[href] fragments against the published page URL and
 // try literal then decoded IDs and named anchors, or the special #top.
 // Require an explicit HTML filename for other pages. Skip other origins,
@@ -58,6 +63,7 @@ async function check(inputs) {
   const anchors = new Map();
   const links = [];
   const errors = [];
+  const warnings = [];
   let formulas = 0;
   for (const [file, html] of inputs) {
     const url = new URL(file.split('/').map(encodeURIComponent).join('/'), root);
@@ -69,6 +75,13 @@ async function check(inputs) {
     for (const node of elements(parse(html, {sourceCodeLocationInfo: true}))) {
       const attr = name => node.attrs.find(a => a.name === name)?.value;
       const where = file + ':' + node.sourceCodeLocation?.startLine;
+      if (node.tagName === 'p') {
+        const text = node.childNodes.map(child =>
+          child.nodeName === '#text' ? child.value : '\uFFFC').join('');
+        if (/:\s+-\s[\s\S]*\s-\s|:\s+1\.\s[\s\S]*\s2\.\s/.test(text)) {
+          warnings.push(where + ': possible Markdown list rendered as a paragraph');
+        }
+      }
       if (attr('id')) ids.add(attr('id'));
       if (node.tagName === 'a') {
         if (attr('name')) ids.add(attr('name'));
@@ -112,14 +125,15 @@ async function check(inputs) {
       errors.push(where + ': no anchor for ' + href);
     }
   }
-  return {errors, pages: anchors.size, formulas, links: links.length};
+  return {errors, warnings, pages: anchors.size, formulas, links: links.length};
 }
 
 module.exports = check;
 
 if (require.main === module) {
-  check(pages()).then(({errors, pages, formulas, links}) => {
+  check(pages()).then(({errors, warnings, pages, formulas, links}) => {
     console.log('Checked %d pages, %d formulas and %d local fragments', pages, formulas, links);
+    for (const warning of warnings) console.warn('warning: ' + warning);
     for (const error of errors) console.error(error);
     if (errors.length) process.exitCode = 1;
   });
