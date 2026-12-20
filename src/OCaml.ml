@@ -44,21 +44,28 @@ let pr_tyvar ppf v =
     assert (not !altsyn);
     fprintf ppf "_"
 
-(* OCaml 5.5 reserves word operators as well as keywords. Ordinary datatype
-   names and locally abstract types start with a letter, so a leading [_]
-   keeps the escape distinct even when the source declares Match_ or Match'. *)
-let type_name c =
-  match String.uncapitalize_ascii (cns_str c) with
-  | ("and" | "as" | "assert" | "asr" | "begin" | "class" | "constraint"
+(* OCaml 5.5 reserves word operators as well as keywords. *)
+let reserved_word = function
+  | "and" | "as" | "assert" | "asr" | "begin" | "class" | "constraint"
     | "do" | "done" | "downto" | "effect" | "else" | "end" | "exception"
     | "external" | "false" | "for" | "fun" | "function" | "functor" | "if"
     | "in" | "include" | "inherit" | "initializer" | "land" | "lazy" | "let"
     | "lor" | "lsl" | "lsr" | "lxor" | "match" | "method" | "mod" | "module"
     | "mutable" | "new" | "nonrec" | "object" | "of" | "open" | "or"
     | "private" | "rec" | "sig" | "struct" | "then" | "to" | "true" | "try"
-    | "type" | "val" | "virtual" | "when" | "while" | "with") as name ->
-    "_" ^ name
-  | name -> name
+    | "type" | "val" | "virtual" | "when" | "while" | "with" -> true
+  | _ -> false
+
+(* Ordinary datatype names and locally abstract types start with a letter,
+   so a leading [_] keeps Match distinct from Match_ and Match'. *)
+let type_name c =
+  let name = String.uncapitalize_ascii (cns_str c) in
+  if reserved_word name then "_" ^ name else name
+
+(* OCaml's raw identifier [\#val] denotes [val] itself, leaving [val_],
+   [val'] and even [_val] in embedded OCaml free to denote other values. *)
+let value_name name =
+  if reserved_word name then "\\#" ^ name else name
 
 let pr_tycns ppf c = pp_print_string ppf (type_name c)
 
@@ -1140,7 +1147,7 @@ let pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) funtys lettys ppf =
       Some (fun ppf -> fprintf ppf "(_ : %a)" pr_ty ty) in
   let export_cons_type = lookup_owner cons_annots in
   let export_pat_type = lookup_owner pat_annots in
-  pr_expr ~branch_result_type ~export_refutation
+  pr_expr ~export_var:value_name ~branch_result_type ~export_refutation
     ~export_cons_type ~export_pat_type ~export_if
     ~export_bool:bools ~export_cons_name:(constructor_name ctx)
     ~export_progseq ~export_runtime_failure pr_ann ppf
@@ -1273,7 +1280,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>external@ %s@ :@ %a = \"%s\"@]@\n"
-      name pr_typsig tysch ext_def;
+      (value_name name) pr_typsig tysch ext_def;
     assert (CNames.is_empty defining);
     altsyn := false;
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
@@ -1290,13 +1297,13 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
          String.concat " "
            (List.mapi (fun i _ -> "a"^string_of_int i) (arg_types ty)) in
        fprintf ppf "@[<2>let@ %s@ :@ %a =@ %s%s (%s%s%s)@]@\n"
-         name pr_typsig tysch
+         (value_name name) pr_typsig tysch
          (if args="" then "" else "fun "^args^" -> ")
          (constructor_name ctx k) (if args="" then "" else "(") ext_def
          (if args="" then "" else ") "^args)
      | _ ->
        fprintf ppf "@[<2>let@ %s@ :@ %a =@ %s@]@\n"
-         name pr_typsig tysch ext_def);
+         (value_name name) pr_typsig tysch ext_def);
     assert (CNames.is_empty defining);
     altsyn := false;
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
@@ -1315,7 +1322,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n"
-      name pr_typscheme (tysch, false)
+      (value_name name) pr_typscheme (tysch, false)
       (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) expr;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
@@ -1343,7 +1350,8 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %a@]@\n"
-      (pr_export_pat ~export_pat_type ~export_cons_name:(constructor_name ctx) bools) p
+      (pr_export_pat ~export_var:value_name ~export_pat_type
+         ~export_cons_name:(constructor_name ctx) bools) p
       (if vdef then "" else "(*")
       pr_typscheme (tysch, false) (if vdef then "" else "*)")
       (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) e;
@@ -1384,7 +1392,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n@[<2>let () =@ %a@ ()@]@\n"
-      name pr_typscheme (tysch, false)
+      (value_name name) pr_typscheme (tysch, false)
       (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) expr
       (pr_line_list "" (pr_test_line ctx funtys lettys)) tests;
     assert (CNames.is_empty defining);

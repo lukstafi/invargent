@@ -6945,11 +6945,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         replace_once ~sub:"| Mix (fn_1, unit_1, tuple_1, x_1) -> ?"
           ~by:"| Mix (fn_1, unit_1, tuple_1, x_1) -> fn_1 x_1" mix_spliced in
       check_and_run (snd (infer_source ~check:true mix_filled));
-      (* 4. Keyword-named types: InvarGenT-only keywords (Order, Test, Int) and uppercase
-            OCaml-keyword datatypes (MATCH, VAL, whose OCaml export uses mATCH/vAL while
-            type-directed naming lowercases to match_1/val_1) parse, check, compile, and run;
-            negative controls prove bare InvarGenT keywords fail parsing and bare val fails
-            ocamlc with a syntax error on the same fixture. *)
+      (* 4. The split suffixes keep the stems clear of both languages'
+            keywords. A user can also write [val] directly, since only
+            OCaml reserves it. *)
       let kw_run_src =
         "datatype Order\n\
          datacons MkOrder : Order\n\
@@ -6991,7 +6989,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         replace_once ~sub:"| KwWrap (match_1, val_1) -> ?"
           ~by:"| KwWrap (match_1, val_1) -> val_1" kw_match_spliced in
       let _, kw_match_annot = infer_source ~check:true kw_match_filled in
-      ignore (compile_exported_ml ~run_suffix:"let () = assert (f (KwWrap (MkMatch, MkVal)) = MkVal)" kw_match_annot);
+      let run_suffix = "let () = assert (f (KwWrap (MkMatch, MkVal)) = MkVal)" in
+      ignore (compile_exported_ml ~run_suffix kw_match_annot);
       let bare_match_src = replace_once ~sub:"match_1" ~by:"match" kw_match_filled in
       (Terms.reset_state ();
        match InvarGenT.parse (Lexing.from_string bare_match_src) with
@@ -7001,18 +7000,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         replace_once ~sub:"val_1" ~by:"val"
           (replace_once ~sub:"val_1" ~by:"val" kw_match_filled) in
       let _, bare_val_annot = infer_source ~check:true bare_val_src in
-      let ml = Filename.temp_file "invargent_kw_neg_" ".ml" in
-      let err_file = Filename.temp_file "invargent_kw_neg_" ".err" in
-      let base = Filename.chop_suffix ml ".ml" in
-      Fun.protect ~finally:(fun () ->
-          List.iter remove_if_exists [ml; err_file; base ^ ".cmi"; base ^ ".cmo"]) (fun () ->
-          let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) bare_val_annot in
-          write_text_file ml rendered;
-          let rc = Sys.command ("ocamlc -c " ^ Filename.quote ml ^ " 2>" ^ Filename.quote err_file) in
-          let err = input_file err_file in
-          assert_bool ("negative control: bare OCaml keyword 'val' must fail ocamlc:\n" ^ rendered) (rc <> 0);
-          assert_bool ("negative control: expected OCaml syntax error on bare 'val', got:\n" ^ err)
-            (contains err "Syntax error")));
+      ignore (compile_exported_ml ~run_suffix bare_val_annot));
   "#680: shadowing avoidance (local, outer def, as-pattern), JSON/text consistency, and determinism" >:: (fun () ->
       let avl_hdr = avl_before "let height" in
       let arm_local_names arm_json =
@@ -10066,6 +10054,32 @@ let f : Pair → Bool = fun p -> match p with
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
         ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
+      "#885: keyword values keep their identity across shadowing in OCaml" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+let val = 1
+let val_ = 2
+let val' = 3
+let outer = (val, val_, val')
+let inner = fun val -> let (x as class) = val in (class, val_, val', x)
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let _val = 5
+let () = assert (outer = (1, 2, 3))
+let () = assert (inner 4 = (4, 2, 3, 4))
+let () = assert ((\#val, val_, val', _val) = (1, 2, 3, 5))
+|} annot));
+      "#885: OCaml keywords in externals, recursive bindings and tests" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|
+external mod : Bool → Bool = "%identity"
+external let object : Bool → Bool = "not"
+let rec end = fun x -> mod x
+let rec begin = fun x ->
+  let rec method = fun y -> end (object y) in method x
+test (begin False)
+|} in
+        ignore (compile_exported_ml ~run_suffix:{|
+let () = assert (\#end true && not (\#begin true))
+|} annot));
       "#778: keyword datatype names stay distinct in OCaml" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 datatype Match
