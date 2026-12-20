@@ -195,18 +195,21 @@ Milestones: [x] - completed, [#] - finishing (75%-95%), [+] - in the middle (25%
 Goals -- version targets may be reassigned:
 - [x] New sort: order. (v2.1)
 - [x] New sort: lattice. (v2.1)
-- [#] Order sort example: binomial heap. (v2.1)
+- [x] Binomial heap example, in the numeric sort: all types are inferred, including that of `merge`. (v2.1)
 - [ ] Datatype-level invariants shared by all constructors of a datatype. (v2.1) The checker already derives and uses such invariants (#37).
 - [ ] Solver directives in .gadt source code -- exposing the options available from the command-line interface. (v2.1)
 - [ ] Or-patterns `p1 | p2` introducing disjunctions in premises, either eliminated by disjunction elimination or expanded by implication clause duplication -- depending on user-level option; preserved in exported code. (v2.1)
-- [ ] Meta-automatic mode: retry with modified user-level parameter settings if inference fails. (v2.2)
-- [ ] Improve error reporting (likely culprit). (v2.2)
-- [ ] Ability to parse `.gadti` and `.mli` files, and use them with the module access `open M`, `let open M in ...`, `M.(...)` and `M.x` syntaxes. (v2.3)
+- [+] Meta-automatic mode: retry with modified user-level parameter settings if inference fails. (v2.2) The search already falls back on other strategies, but it does not vary the user-level settings in general.
+- [+] Improve error reporting (likely culprit). (v2.2) When a call violates a guard, the error points at that call if a bounded check can isolate it (#91). A reachable `assert false` is reported as such (#204).
+- [-] Ability to parse `.gadti` and `.mli` files, and use them with the module access `open M`, `let open M in ...`, `M.(...)` and `M.x` syntaxes. (v2.3) A `.gadti` parser exists, but only the tests use it (#477).
 - [ ] 'Update' and 'verify' modes of inference: use an existing `.gadti` file to provide a type annotation on the toplevel `.gadt` expressions. (v2.3)
 - [ ] Optimize, paying attention to the speed of the update mode. (v2.3)
 - [ ] Support OCaml-style records, with some desambiguation roughly as in OCaml. (v2.4)
 - [ ] More general `when` clauses for patterns. Factorize `Num` and `NumAdd` out of the `expr` type. (v2.4)
-- [ ] Add a new "promising" sort. Candidates include a ring of polynomials. (v2.4)
+- [x] Polynomial index terms. They extend the two numeric sorts instead of forming a new sort (#149). (v2.4)
+- [x] New sort: integers, alongside the rational sort `num` (#147). (v3.0)
+- [x] Independent checker: verify the inferred types with the SMT solver z3 before writing any file (#16). (v3.0)
+- [x] Typed holes, guard holes and case splits at a `?` in the source (#432). (v3.0)
 
 Version 2.0 milestones are now completed:
 - [x] Export to OCaml using built-in or pervasives OCaml types, in particular `bool` instead of `boolean`. (v1.1)
