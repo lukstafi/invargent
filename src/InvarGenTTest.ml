@@ -18014,7 +18014,7 @@ let rec outer_join : ∀%s[_]. Cap (%s) → Cap ⊤ = fun _ ->
   let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
   h (make_cap_le_a True)
 |} binders expr hvar hvar in
-          let _, annot = infer_source ~check:false src in
+          let _, annot = infer_source ~check:true src in
           match find_nested_letrec ~outer:"outer_join" ~inner:"h" annot with
           | Some ((([arg], [], Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r]))) as outer),
                   (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner), _) ->
@@ -18058,7 +18058,7 @@ let rec outer_join_both : ∀%s, %s[_]. Cap (%s ⊔ %s) → Bool = fun _ ->
   let _ = h1 (make_cap_le_a True) in
   let _ = h2 (make_cap_le_b True) in True
 |} v1 v2 v1 v2 v1 v1 v2 v2 in
-            let _, annot = infer_source ~check:false src in
+            let _, annot = infer_source ~check:true src in
             match List.find_map (function
                 | ILetRecVal (_, "outer_join_both", _, sch, _, _, _, _) -> Some sch
                 | _ -> None) annot with
@@ -18074,7 +18074,7 @@ let rec outer_join_both : ∀%s, %s[_]. Cap (%s ⊔ %s) → Bool = fun _ ->
                                 v1 v2 (pr_to_str pr_typscheme sch))
             | None -> assert_failure "missing outer_join_both")
           [("e1", "g1"); ("h1", "g1")];
-        let _, annot_const = infer_source ~check:false {|
+        let _, annot_const = infer_source ~check:true {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
 datacons CTop : Cap Top
