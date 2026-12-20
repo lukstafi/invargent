@@ -255,6 +255,27 @@ compiled and ran. The replay leaves the primary verdicts intact.
 The remaining 79 accepted mutants had no explicit tests and lacked
 implementations of external functions at link time.
 
+The [original evaluation](https://github.com/lukstafi/invargent/blob/1fff7276/bench/results/results.csv)
+gives the tier of each accepted program in the plan. Of the 55 programs
+with no eligible edit, 44 were in the GADT tier. Of the 79 accepted
+mutants that failed to link, 66 came from DSolve.
+
+| Tier | Originals | No eligible edit | Mutants | Accepted | Failed to link |
+|---|---:|---:|---:|---:|---:|
+| DSolve | 68 | 1 | 250 | 213 | 66 |
+| GADT | 60 | 44 | 45 | 26 | 1 |
+| Sprint | 109 | 10 | 319 | 162 | 12 |
+| Total | 237 | 55 | 614 | 401 | 79 |
+
+The 182 originals with eligible edits can appear in several families.
+Each mutant belongs to one family.
+
+| Edit family | Eligible originals | Mutants | Accepted | Failed to link |
+|---|---:|---:|---:|---:|
+| Guard | 107 | 176 | 139 | 29 |
+| Literal | 147 | 275 | 181 | 44 |
+| Constructor | 88 | 163 | 81 | 6 |
+
 Of the 322 executions, 72 ran explicit tests. No assertion failed.
 Three edits of `only_guarded_arm` reproduced the original's match failure
 on `Pick 0`. See the [guard](https://github.com/lukstafi/invargent/issues/837),
