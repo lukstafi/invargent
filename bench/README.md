@@ -511,6 +511,12 @@ for path in sorted(Path("examples").glob("*.gadt")):
 PY
 ```
 
+To run inference on all examples, including those outside the union, use
+
+```bash
+python3 -B bench/parity_tally.py --scope examples --out /path/to/scratch/examples.csv
+```
+
 ### Archived parity table (`0fbaf58c`)
 
 [The corpus parity table](results/parity.csv) records both searches over all 285 fixtures at `0fbaf58c76774f5af755d8ae8abd9f60d001ca86` (after [PR #531](https://github.com/lukstafi/invargent/pull/531), [PR #533](https://github.com/lukstafi/invargent/pull/533), [PR #535](https://github.com/lukstafi/invargent/pull/535), and [PR #537](https://github.com/lukstafi/invargent/pull/537) ported the numeric sort into `invargent_search` and installed `Native_num_sort` in `-new_search`), run on `minix-amd-linux` under OCaml 5.5.1 and Z3 5.4.1 (`--scope all --search both --jobs 4 --infer-timeout 180 --check-timeout 60000`). Both searches agree with identical normalized signatures on 253 fixtures (`same_type`, with all three sorts in `-new_search` running native `invargent_search` modules) and disagree on zero accepted types (`different_type`) and zero rejections (`new_rejects` and `old_rejects` are both zero). Both refute all 14 listed expected rejections, with all 14 unchecked signatures matching their targets under both searches. Both reject 17 (`todo` and manifest-only) fixtures and time out on one (`binomial_heap_merge_unannotated`). Among accepted fixtures, both searches match `.gadti.target` on 250 fixtures, disagree with a target on zero, and have three accepted `todo` fixtures without a target.
