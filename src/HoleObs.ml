@@ -106,7 +106,8 @@ end) = struct
        [builtin_progseq] carries no precondition). An unshadowed built-in
        [Integer] or [Bool] parameter can receive an [Ov_unknown] or [Ov_hole]
        argument. So can a global with no precondition whose first parameter
-       is universally quantified. Collection also accepts the target hole
+       is universally quantified, including through a single [let k = g]
+       naming that global. Collection also accepts the target hole
        itself when it has a single target. Uninvoked closures contribute nothing.
      - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
        as a function, passing callbacks or closures to opaque callees or
@@ -174,6 +175,7 @@ end) = struct
     | Oe_seq of obs_expr list * obs_expr option
     | Oe_bag of obs_expr list
     | Oe_var of string * (int * (bool list * bool) option) option
+    | Oe_global_alias of string * string
     | Oe_lam of cnstrnt * obs_arm list * obs_arm list
     | Oe_app of obs_expr * obs_expr
     | Oe_let of string list * string list * obs_expr * obs_expr * bool
@@ -215,6 +217,10 @@ end) = struct
   let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
   let obs_later_use_msg = "hole requirement depends on a later use of its result"
 
+  (* Cache keys reserve 0 through -3 for fixed values and positive IDs for
+     interned values. Each hole h (starting at 1) gets three distinct keys
+     so a collection target (-4 - 3h) cannot stand for a result inside its
+     application spine (-5 - 3h) or one that has escaped it (-6 - 3h). *)
   let obs_val_id = function
     | Ov_none -> 0
     | Ov_exhausted -> -1
@@ -690,7 +696,13 @@ end) = struct
           when not (List.mem_assoc x env) -> Some x
       | _ -> None in
     let polymorphic_argument env e =
-      match global_without_precondition env e with
+      (* The original scheme tells us what the callee can do with its
+         argument. The local binding remains monomorphic, so discovery
+         must still check later uses of a hole passed through it. *)
+      let origin = match e.oe_kind with
+        | Oe_seq (_, Some {oe_kind = Oe_global_alias (_, g); _}) -> Some g
+        | _ -> global_without_precondition env e in
+      match origin with
       | Some x ->
         (match List.assoc_opt x globals with
          | Some (vs, [], Fun (TVar v, _)) -> List.mem v vs
@@ -819,6 +831,7 @@ end) = struct
           intern_bag vals, branched
         | Oe_var (x, cns_ref_opt) ->
           lookup_var env x cns_ref_opt, false
+        | Oe_global_alias (x, _) -> lookup_var env x None, false
         | Oe_lam (eq, arms, shadowed_arms) ->
           emit oe.oe_id [eq];
           intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env, false
@@ -1187,6 +1200,7 @@ end) = struct
             intern_bag vals, branched)
       | Oe_var (x, cns_ref_opt) ->
         lookup_var env x cns_ref_opt, false
+      | Oe_global_alias (x, _) -> lookup_var env x None, false
       | Oe_lam (_, arms, shadowed_arms) ->
         let v = intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env in
         if has_holes allowed oe then

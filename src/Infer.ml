@@ -1152,7 +1152,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oe_fvs, (oe_lo, oe_hi) = match oe_kind with
         | Oe_cns _ | Oe_abort -> [], (max_int, 0)
         | Oe_hole h -> [], (h.hole_id, h.hole_id)
-        | Oe_var (x, _) -> [x], (max_int, 0)
+        | Oe_var (x, _) | Oe_global_alias (x, _) -> [x], (max_int, 0)
         | Oe_seq (es, ret) ->
           let all = match ret with Some e -> e :: es | None -> es in
           merge_fvs (List.map (fun e -> e.oe_fvs) all), merge_range all
@@ -1179,7 +1179,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     if oe.oe_lo > oe.oe_hi then acc
     else match oe.oe_kind with
       | Oe_hole h -> h :: acc
-      | Oe_cns _ | Oe_var _ | Oe_abort -> acc
+      | Oe_cns _ | Oe_var _ | Oe_global_alias _ | Oe_abort -> acc
       | Oe_seq (es, ret) ->
         let acc = List.fold_left collect_all_holes acc es in
         Option.fold ~none:acc ~some:(collect_all_holes acc) ret
@@ -1213,7 +1213,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       | Oe_hole h ->
         if path = [] then (h :: direct, per_arm, crossed)
         else (direct, add_per_arm path h per_arm, crossed)
-      | Oe_cns _ | Oe_var _ | Oe_abort -> (direct, per_arm, crossed)
+      | Oe_cns _ | Oe_var _ | Oe_global_alias _ | Oe_abort -> (direct, per_arm, crossed)
       | Oe_seq (es, ret) ->
         let acc = List.fold_left (split_arg_holes path) (direct, per_arm, crossed) es in
         Option.fold ~none:acc ~some:(split_arg_holes path acc) ret
@@ -1310,6 +1310,19 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         | b :: rest -> split (b :: acc) rest
         | [] -> List.rev acc, [] in
     split [] gamma in
+  (* Resolve the RHS before the binder enters scope. Its fresh type
+     variable identifies the binding even if either name is rebound. *)
+  let global_aliases = Hashtbl.create 2 in
+  let rec is_global g env =
+    if env == gamma0 then List.mem_assoc g gamma0
+    else match env with
+      | (x, _) :: rest -> x <> g && is_global g rest
+      | [] -> false in
+  let record_alias gamma binder p rhs =
+    match p, rhs with
+    | PVar _, Var (g, _) when holes <> None && is_global g gamma ->
+      Hashtbl.add global_aliases binder g
+    | _ -> () in
   let rec aux_in scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call ?in_app_spine gamma t e =
     match holes with
     | None -> aux_gen scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call gamma t e
@@ -1371,7 +1384,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         else match cns_arg_scalars res with
           | Some ([], _) -> None
           | params_opt -> Some (cns_oe.oe_id, params_opt) in
-      let oe = mk_oe (Oe_seq ([cns_oe], Some (mk_oe (Oe_var (x, cns_ref))))) in
+      let var = match cns_ref, res with
+        | None, TVar v when Hashtbl.mem global_aliases v ->
+          Oe_global_alias (x, Hashtbl.find global_aliases v)
+        | _ -> Oe_var (x, cns_ref) in
+      let oe = mk_oe (Oe_seq ([cns_oe], Some (mk_oe var))) in
       (cn, e), oe
     | Num (i, loc) as e ->
       let cn = A [Eqty (TCons (integertype, [num (NumDefs.Cst (i,1))]), t, loc)] in
@@ -1810,6 +1827,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (* A variable pattern binds this ordinary value at the same monotype.
          Keep the binding in scope for every use of the alias. *)
       let (value_cn, rhs), oe_rhs = aux gamma ta rhs in
+      record_alias gamma a p rhs;
       let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
       let (body_cn, body), oe_body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
       elim_extype := (p, None) :: !elim_extype;
@@ -1833,6 +1851,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         count pr_ty ta0 pr_cnstrnt cn1 pr_iexpr e1; *]*)
       let b0 = fresh_typ_var () in
       let tb0 = TVar b0 in
+      record_alias gamma b0 p e1;
       let open_package tag package lc =
         let vs,phi,env = envfrag_gen_pat count (PCons (tag,[PVar ("x",lc)],lc)) package in
         match env with [_,value] -> vs,phi,value | _ -> assert false in

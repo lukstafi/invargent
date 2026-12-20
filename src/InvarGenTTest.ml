@@ -2421,20 +2421,28 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         ["let _ = (let _ = assert false in 0) in f ?";
          "let _ = (let _ = runtime_failure \"boom\" in 0) in f ?"]);
   ("#758: holes around a polymorphic call" >:::
-   let case label caller check =
+   let case ?(extra="") label caller check =
      label >:: (fun () ->
          let rs, _ = run_hole_obs_test
              ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let invoke : (Bool → Bool) → Bool = "fun f -> f true"
 let g = fun x -> let _ = runtime_failure ? in ?
 let id = fun x -> x
-let h = |hole} ^ caller ^ "\n") in
+|hole} ^ extra ^ "let h = " ^ caller ^ "\n") in
          match List.filter (fun r -> r.Holes.item = "h") rs with
          | [h] -> check label h
          | _ -> assert_failure "expected one hole in h") in
    let any label = assert_hole_goal_req label (Some "any type") [] in
    let nonnegative label = assert_hole_goal_req label (Some "Integer n") ["0 ≤ n"] in
    let opaque label = assert_hole_unavail label "unresolved branch" in
+   let callback label = assert_hole_unavail label "constrained function passed as a callback" in
+   let alias name reqs label r =
+     assert_hole_goal_req label None reqs r;
+     match guard_local r name, r.Holes.goal with
+     | Terms.Fun (Terms.TVar v, _), Some (Terms.TVar w) ->
+       assert_equal ~msg:label v w;
+       assert_bool label (not r.Holes.any_type)
+     | _ -> assert_failure (label ^ ": expected the alias's argument variable") in
    [
      case "direct argument" "fun y -> g ?" any;
      case "tuple sibling" "fun y -> (g y, ?)" any;
@@ -2443,6 +2451,31 @@ let h = |hole} ^ caller ^ "\n") in
      case "shared result type" "fun y -> positive (id ?)" nonnegative;
      case "shadowed callee" "fun g -> g ?" opaque;
      case "callback argument" "fun y -> (invoke y, ?)" opaque;
+     "#887: local alias" >:::
+     [
+       case "direct alias" "fun y -> let k = g in k ?" (alias "k" []);
+       case "same name" "fun y -> let g = g in g ?" (alias "g" []);
+       case "earlier use fixes the argument"
+         "fun y -> let k = id in let _ = k 0 in k ?"
+         (fun label -> assert_hole_goal_req label (Some "Integer 0") []);
+       (* The result index n remains visible in k : b → Integer n. *)
+       case "independent result" "fun y -> let k = g in positive (k ?)"
+         (alias "k" ["0 ≤ n"]);
+       case "shared result" "fun y -> let k = id in positive (k ?)" nonnegative;
+       case "inside the call" "fun y -> positive (let k = id in k ?)" nonnegative;
+       case ~extra:"external let pack : Integer 0 → ∃n[0 ≤ n]. Integer n = \"fun u -> u\"\n"
+         "known arrow" "fun y -> let k = id in positive (k ?)" nonnegative;
+       case "captured before shadowing" "fun y -> let k = g in fun g -> k ?" (alias "k" []);
+       case "shadowed global" "fun g -> let k = g in k ?" opaque;
+       case "shadowed alias" "fun y -> let k = g in let k = y in k ?" opaque;
+       case "alias chain" "fun y -> let k = id in let j = k in j ?" opaque;
+       case "computed" "fun y -> let k = (fun x -> x) id in k ?" opaque;
+       case "pattern" "fun y -> let (k as j) = id in k ?" opaque;
+       case "passed as parameter" "fun y -> let k = id in (fun f -> f ?) k" opaque;
+       case "callback argument" "fun y -> let k = invoke in (k y, ?)" opaque;
+       case "constrained callee" "fun y -> let k = positive in k ?" callback;
+       case "constrained argument" "fun y -> let k = id in (k positive, ?)" callback;
+     ];
    ]);
   "#432: -holes_json prints one JSON document alone on stdout" >:: (fun () ->
       let status, out, err, produced = run_hole_cli ~args:["-holes_json"] hole_bad in
@@ -3913,6 +3946,7 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
       "recursive capture", "let p = (fun x -> let rec k = fun y -> positive x in k) ? in p 0";
       "pair", "let (p, _) = (?, 0) in positive p";
       "forwarded", "let p = ? in positive (id p)";
+      "monomorphic alias", "let k = id in let _ = k 0 in let p = ? in let _ = k p in 0";
    ] @ List.map (case "unresolved branch") [
       "branch", "let p = match u with True -> ? | False -> 0 in positive p";
    ]);
