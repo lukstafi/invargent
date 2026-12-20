@@ -84,7 +84,7 @@ jobs:
           path: ${{ runner.temp }}/jca-finite-trees/jca-finite-trees.pdf
           if-no-files-found: error
 
-      - name: Check that the build leaves no untracked files
+      - name: Check that the builds leave the checkout clean
         run: |
           untracked=$(git status --porcelain --untracked-files=all)
           if [ -n "$untracked" ]; then
