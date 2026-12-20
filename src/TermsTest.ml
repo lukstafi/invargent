@@ -81,6 +81,9 @@ let tests = "Terms" >::: [
       let sb = VarMap.singleton x (TVar y, dummy_loc) in
       assert_bool "unchanged type" (subst_typ sb keep == keep);
       assert_bool "unchanged renaming" (hvsubst_typ (VarMap.singleton x y) keep == keep);
+      let box args = TCons (CNam "Box", args) in
+      assert_equal (box [keep; TVar y; keep])
+        (subst_typ sb (box [keep; TVar x; keep]));
       match subst_typ sb (Fun (keep, TVar x)) with
       | Fun (left, TVar v) when v = y -> assert_bool "unchanged sibling" (left == keep)
       | _ -> assert_failure "missing substitution");
@@ -187,11 +190,12 @@ let tests = "Terms" >::: [
       let x = VId (Type_sort, 1) and y = VId (Type_sort, 2) in
       let leaf = TVar y in
       let wide = TCons (CNam "Wide", List.init 10000 (fun _ -> leaf)) in
-      let sb = VarMap.singleton y (wide, dummy_loc) in
+      let key = VId (Type_sort, 3) in
+      let sb = VarMap.singleton key (wide, dummy_loc) in
       let before = Gc.minor_words () in
       let updated = update_one_sb x (leaf, dummy_loc) sb in
       let words = Gc.minor_words () -. before in
-      assert_bool "lost the untouched binding" (fst (VarMap.find y updated) == wide);
+      assert_bool "lost the untouched binding" (fst (VarMap.find key updated) == wide);
       assert_bool "allocated at least a word per argument" (words < 10000.));
 
   "subst_of_cnj and revert_renaming preserve numeric sorts" >:: (fun () ->
