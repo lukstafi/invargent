@@ -11,6 +11,10 @@ web URLs outside the upstream list. Reject binary data. This checks plain
 text, not obfuscation, indirect identification by tool name or commit ID,
 or the contents of linked sites. The packager itself stays outside the zip.
 
+In the replay's leading comment lines, require exactly one literal
+'# results_sha256:' field with one space and the published results digest.
+Ignore the CSV body when checking this link.
+
 Use a stable, ordinary output directory and private temporary storage. Create
 artifact.zip exclusively at an absent path. Refuse existing files, directories,
 links (including dangling links), FIFOs, devices and every other existing kind.
@@ -182,8 +186,13 @@ def anonymize(files):
     updated = hashlib.sha256(files[RESULTS]).hexdigest()
     link = f"# results_sha256: {original}".encode()
     header = takewhile(lambda line: line.startswith(b"#"), files[RETRIES].splitlines())
-    if [line for line in header if line.startswith(b"# results_sha256:")] != [link]:
-        raise ValueError("invariant_retries.csv does not identify the published results")
+    links = [line for line in header if line.startswith(b"# results_sha256:")]
+    if links != [link]:
+        message = "invariant_retries.csv does not identify the published results"
+        if len(links) == 1 and re.fullmatch(rb"# results_sha256: [0-9a-f]{64}", links[0]):
+            recorded = links[0].split()[2].decode("ascii")
+            message += f" (results.csv SHA-256 recorded {recorded}, actual {original})"
+        raise ValueError(message)
     files[RETRIES] = files[RETRIES].replace(link, f"# results_sha256: {updated}".encode(), 1)
     for path, data in files.items():
         check_text(path, data)

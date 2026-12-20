@@ -58,9 +58,13 @@ class Artifact(unittest.TestCase):
         self.assertIn(digest(files[package.RESULTS]).encode(), files[package.RETRIES])
 
     def test_stale_retry_link(self):
+        recorded = digest(self.files[package.RESULTS])
         self.files[package.RESULTS] += b"q\n"
-        with self.assertRaisesRegex(ValueError, "does not identify"):
+        actual = digest(self.files[package.RESULTS])
+        with self.assertRaisesRegex(ValueError, "does not identify") as error:
             package.anonymize(self.files)
+        self.assertIn(f"recorded {recorded}", str(error.exception))
+        self.assertIn(f"actual {actual}", str(error.exception))
 
     def test_measured_sources(self):
         revision = "a" * 40
