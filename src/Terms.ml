@@ -1447,6 +1447,9 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         with Not_found -> "(", ";", ")" in
       fprintf ppf "@[<0>(%s%a@ %s@ %a%s)@]"
         kwd_beg before_separator e1 kwd_mid aux e2 kwd_end
+    (* Keep these single-argument lambda forms in sync with
+       [OCaml.owner_annots]. For [if], [let] and [match], OCaml types
+       the argument before the clause bodies. *)
     | App (Lam (_, [PCons (CNam "True", [], _), [], e1;
                     PCons (CNam "False", [], _), [], e2], _),
            cond, _) when export_if <> None && bools_active ->
@@ -1578,6 +1581,8 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         (pr_pre_sep_list "| " (pr_clause body)) cls
         outer (MatchRes ann)
     | App _ as exp ->
+      (* Flattening a curried application prints a lambda head as a
+         function. [OCaml.owner_annots] must then visit it first. *)
       let fargs = collect_apps exp in
       fprintf ppf "@[<2>%a@]"
         (pr_sep_list "" (pr_one_expr pr_ann)) fargs
