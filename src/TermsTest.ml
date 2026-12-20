@@ -75,6 +75,30 @@ let round_trip_assertion source =
       | _ -> assert_failure ("expected one binding in " ^ printed))
 
 let tests = "Terms" >::: [
+  "#784: mapping reuses untouched types and siblings" >:: (fun () ->
+      let x = VId (Type_sort, 1) and y = VId (Type_sort, 2) in
+      let keep = TCons (CNam "Box", [Fun (TVar y, TCons (Extype 3, []))]) in
+      let sb = VarMap.singleton x (TVar y, dummy_loc) in
+      assert_bool "unchanged type" (subst_typ sb keep == keep);
+      assert_bool "unchanged renaming" (hvsubst_typ (VarMap.singleton x y) keep == keep);
+      match subst_typ sb (Fun (keep, TVar x)) with
+      | Fun (left, TVar v) when v = y -> assert_bool "unchanged sibling" (left == keep)
+      | _ -> assert_failure "missing substitution");
+
+  "#784: callbacks visit each occurrence in order" >:: (fun () ->
+      let seen = ref [] in
+      let mapper = {typ_id_map with map_exty = fun i args ->
+          seen := i :: !seen;
+          TCons (Extype (i+1), args)} in
+      let ex i = TCons (Extype i, []) in
+      let shared = ex 1 in
+      let box args = TCons (CNam "Box", args) in
+      let mapped = typ_map mapper (box [shared; shared; ex 2]) in
+      assert_equal [1; 1; 2] (List.rev !seen);
+      assert_equal (box [ex 2; ex 2; ex 3]) mapped;
+      let fail = {typ_id_map with map_exty = fun i _ -> failwith (string_of_int i)} in
+      assert_raises (Failure "2") (fun () -> ignore (typ_map fail (Fun (ex 1, ex 2)))));
+
   "quantified bindings respect the prefix after composition" >::
     (fun () ->
       let x = VNam (Type_sort, "x") and u = VNam (Type_sort, "u")
