@@ -117,4 +117,13 @@ And which of them the results depend on is an empirical question, which \S\ref{s
 \paragraph{No completeness}
 Abduction enumerates a finite set of candidates per atom, the iteration has a bound, and widening discards atoms that a longer run might have kept.
 The search can fail on a typable program: in our benchmark set~(\S\ref{sec:eval}) it fails on \NAllSearchFails{} and times out on \NAllTimeout, while the value restriction~(\S\ref{sec:types}) refuses \NAllValueRestriction{} and parsing rejects \NAllParseErrors.
-It can also return an answer that is not a solution, which is the subject of the next section.
+
+No search that always stops can find an answer whenever one exists.
+For equations between types, the existence of an answer to joint constraint abduction over finite trees is undecidable ($\Sigma^0_1$-complete) already for two implications, each with one equation on either side, over one binary constructor and one constant, under a prefix without a universal quantifier.
+\draftnote{Cite the companion result. Its draft is unpublished and by the same author, and it is due at its venue after this submission. Under double-blind review the options are anonymized supplementary material, or a self-contained statement with a proof sketch in the appendix~(Appendix~\ref{app:owed}).}
+Under such a prefix one implication is solved by unification, so two is the exact threshold.
+The theorem concerns the sort of types, and by itself it says nothing about the numeric sort.
+Whether a given formula is an answer stays decidable for these equations.
+Proposing answers and checking them is therefore the design that the problem forces.
+
+The search can also return an answer that is not a solution, which is the subject of the next section.

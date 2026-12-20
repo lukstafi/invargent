@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -731,6 +732,68 @@ class GenNumbersCliTest(unittest.TestCase):
                 proc, _ = _run_gen_numbers_on_rows(tmp, header, fields, rows)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("checker_time", proc.stderr)
+
+    def test_checker_cost(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        names = ("CheckerTotalTime", "AllTotalTime", "CheckerMedianTime",
+                 "CheckerSlowestList", "CheckerSlowestTime")
+
+        # The committed macros restate the committed table.
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+        accepted = [r for r in rows if r["invargent"] == "accepts"]
+        checks = sorted(float(r["checker_time"]) for r in accepted)
+        self.assertEqual(saved["CheckerTotalTime"], "%.1f" % sum(checks))
+        self.assertEqual(saved["AllTotalTime"],
+                         "%.1f" % sum(float(r["infer_time"]) for r in accepted))
+        self.assertEqual(saved["CheckerMedianTime"], "%.3f" % statistics.median(checks))
+        self.assertEqual(saved["CheckerSlowestTime"], "%.1f" % sum(checks[-2:]))
+        self.assertEqual(saved["CheckerSlowestList"].count(r"\texttt{"), 2)
+
+        legacy = [c for c in cols if c not in ("checker_time", "obligations")]
+        measured = legacy + ["checker_time", "obligations"]
+        for row in rows:
+            if row["invargent"] == "accepts":
+                row.update(infer_time="0.50", checker_time="0.004", obligations="7")
+            else:
+                # A run that is not accepted enters neither total.
+                row.update(infer_time="9.00", checker_time="", obligations="")
+        accepted = sorted((r for r in rows if r["invargent"] == "accepts"),
+                          key=lambda r: r["program"])
+        first, tied, other = accepted[3], accepted[5], accepted[4]
+        first.update(infer_time="2.00", checker_time="1.250")
+        # Of two equal checks the earlier name is listed.
+        tied.update(infer_time="1.00", checker_time="0.750")
+        other.update(infer_time="1.00", checker_time="0.750")
+        rest = len(accepted) - 3
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = _run_gen_numbers_on_rows(tmp, header, measured, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text())
+            self.assertEqual(macros["CheckerTotalTime"], "%.1f" % (2.75 + 0.004 * rest))
+            self.assertEqual(macros["AllTotalTime"], "%.1f" % (4 + 0.5 * rest))
+            self.assertEqual(macros["CheckerMedianTime"], "0.004")
+            self.assertEqual(macros["CheckerSlowestTime"], "2.0")
+            self.assertEqual(
+                macros["CheckerSlowestList"],
+                " and ".join(r"\texttt{%s} (%s\,s)"
+                             % (r["program"].replace("_", r"\_\allowbreak "), r["checker_time"])
+                             for r in (first, other)))
+
+            # An accepted run without a checker time leaves every figure open.
+            proc, out = _run_gen_numbers_on_rows(tmp, header, legacy, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text())
+            self.assertEqual({macros[n] for n in names}, {r"\tbd{}"})
+            other.update(flags=(other["flags"] + " -no_check").strip(),
+                         checker_time="", obligations="")
+            proc, out = _run_gen_numbers_on_rows(tmp, header, measured, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out / "numbers.tex").read_text())
+            self.assertEqual({macros[n] for n in names}, {r"\tbd{}"})
+
+        prose = (DOC_DIR / "sec-eval.tex").read_text()
+        for name in names:
+            self.assertIn("\\N" + name, prose)
 
     def test_results_limits(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")

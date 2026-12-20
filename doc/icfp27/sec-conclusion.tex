@@ -43,6 +43,7 @@ Liquid types can, and programs that rely on this are not in our benchmark set be
 The largest benchmark has \NMaxLines{} lines.
 The search is exponential in places, and we have no evidence about modules of thousands of lines.
 The intended use is to infer the types of a few definitions at a time and to keep the inferred types in the source, where the checker alone can maintain them.
+On the accepted benchmarks the checker takes \NCheckerTotalTime\,s of the \NAllTotalTime\,s that the runs take~(\S\ref{sec:eval-checker}).
 
 \paragraph{Linear reasoning in monomials}
 Indices admit polynomial products of arbitrary degree, such as the $n \cdot m$ length of a flattened rectangular matrix, and the solver distributes linear substitutions through them while reasoning linearly in the monomials.

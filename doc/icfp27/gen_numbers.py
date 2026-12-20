@@ -44,6 +44,10 @@ obligations (an unsigned count) together on checked successes. Both cells
 must be empty elsewhere. A legacy table with neither column leaves the
 measurements pending. Horn queries and diagnostics supply neither number.
 
+The checker's cost reads checker_time and infer_time on accepted rows: the
+two totals, the median check, and the two longest checks with their sum.
+An accepted row without a checker time leaves all five macros open.
+
 Use a trusted output directory. The generator creates missing TeX files
 and truncates existing regular files. Plain open follows symlinks and
 leaves FIFOs, devices, descriptor paths and other special files to the OS,
@@ -648,6 +652,30 @@ def recorded(rows, column, summarize=sum):
     return TBD if any(v in (None, "") for v in values) else summarize(map(int, values))
 
 
+def checker_cost(accepted_rows):
+    """The checker's share of the accepted runs, as macro names and values.
+
+    Every figure is open unless each accepted row records a checker time:
+    the prose states them over all accepted programs.
+    """
+    names = ("CheckerTotalTime", "AllTotalTime", "CheckerMedianTime",
+             "CheckerSlowestList", "CheckerSlowestTime")
+    if not accepted_rows or any(not r.get("checker_time") for r in accepted_rows):
+        return dict.fromkeys(names, TBD)
+    checks = [float(r["checker_time"]) for r in accepted_rows]
+    # The two longest checks, the longer first; a tie goes to the earlier name.
+    slowest = sorted(accepted_rows,
+                     key=lambda r: (-float(r["checker_time"]), r["program"]))[:2]
+    return dict(zip(names, (
+        "%.1f" % sum(checks),
+        "%.1f" % sum(float(r["infer_time"]) for r in accepted_rows),
+        "%.3f" % statistics.median(checks),
+        " and ".join(r"\texttt{%s} (%s\,s)" % (brk(r["program"]), r["checker_time"])
+                     for r in slowest),
+        "%.1f" % sum(float(r["checker_time"]) for r in slowest),
+    )))
+
+
 def programs_with(values):
     return sum(v > 0 for v in values)
 
@@ -1103,6 +1131,8 @@ def main():
     complete = all(v in ("refuted", "undecided") for v in verdicts)
     define("CheckerRefuted", verdicts.count("refuted") if complete else TBD)
     define("CheckerUndecided", verdicts.count("undecided") if complete else TBD)
+    for name, value in checker_cost(accepted(rows)).items():
+        define(name, value)
     try:
         floor = floor_counts(root, results_dir, toolchain.get("invargent"), by_name)
         for name, value in floor.items():
