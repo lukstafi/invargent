@@ -6703,6 +6703,12 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("not in fixtures", bad2.stderr)
 
             for malformed, message in (
+                (ok_ml.replace('"prog_exact", "#147"', '"prog_exact", "#147"; "prog_exact", "#148"'),
+                 "duplicate expected_rejections entry prog_exact"),
+                (ok_ml.replace('["prog_md"]', '["prog_md"; "prog_md"]'),
+                 "duplicate must_decide entry prog_md"),
+                (ok_ml.replace('["prog_md"]', '["manifest_only"]'),
+                 "must_decide entry not in fixtures: manifest_only"),
                 (ok_ml.replace('"prog_exact", "#147"', '"prog_exact", ""'),
                  "empty expected_rejections issue for prog_exact"),
                 (ok_ml.replace('~todo_reason:"known"', '~todo_reason:reason'),
