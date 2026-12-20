@@ -163,7 +163,6 @@ rule token = parse
   | '!'		{ EXCLAMATION }
   | "let"       { LET }
   | "rec"       { REC }
-  | "and"       { AND }
   | "in"        { IN }
   | "as"        { AS }
   | "->"        { ARROW }
