@@ -31,7 +31,7 @@ def load_replay_all():
     return module
 
 
-def run_replay(args, stubs, *, path_override=None, cwd=HERE, relative_pythonpath=False, env=None):
+def run_replay(args, stubs, *, script=REPLAY_ALL, path_override=None, cwd=HERE, relative_pythonpath=False, env=None):
     with TemporaryDirectory() as tmp:
         stub_dir = Path(tmp)
         for name, source in stubs.items():
@@ -43,7 +43,7 @@ def run_replay(args, stubs, *, path_override=None, cwd=HERE, relative_pythonpath
         if path_override is not None:
             child_env["PATH"] = path_override
         return replay_test_support.run_python(
-            [REPLAY_ALL, *args],
+            [script, *args],
             cwd=cwd,
             env=child_env,
             label="replay-all.py",
@@ -357,33 +357,29 @@ def main():
         )
         custom_env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
         custom_env_before = dict(custom_env)
-        saved_replay_all = REPLAY_ALL
-        try:
-            globals()["REPLAY_ALL"] = clean_script
-            res = run_replay([], {}, env=custom_env)
-            assert res.returncode == 0, res
-            assert custom_env == custom_env_before, "run_replay mutated caller env"
-            globals()["REPLAY_ALL"] = leaking_script
-            for label, call_env in (
-                ("default env", None),
-                ("env without PYTHONWARNINGS", custom_env),
-                (
-                    "env ignoring ResourceWarning",
-                    dict(custom_env, PYTHONWARNINGS="ignore::ResourceWarning"),
-                ),
-            ):
-                try:
-                    run_replay([], {}, env=call_env)
-                except AssertionError as exc:
-                    assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
-                else:
-                    raise AssertionError(
-                        f"run_replay did not fail on a leaking child ({label})"
-                    )
-        finally:
-            globals()["REPLAY_ALL"] = saved_replay_all
+        res = run_replay([], {}, script=clean_script, env=custom_env)
+        assert res.returncode == 0, res
+        assert custom_env == custom_env_before, "run_replay mutated caller env"
+        for label, call_env in (
+            ("default env", None),
+            ("env without PYTHONWARNINGS", custom_env),
+            (
+                "env ignoring ResourceWarning",
+                dict(custom_env, PYTHONWARNINGS="ignore::ResourceWarning"),
+            ),
+        ):
+            try:
+                run_replay([], {}, script=leaking_script, env=call_env)
+            except AssertionError as exc:
+                assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
+            else:
+                raise AssertionError(
+                    f"run_replay did not fail on a leaking child ({label})"
+                )
 
-    print("Up-front import checks pass on missing, partial, broken, skipped, lean-only and ready environments.")
+    print("Replay checks passed for imports, deadlines, numeric-driver selection, "
+          "assertions under an optimized launcher, and --only diagnostics "
+          "(invalid regex, empty selection and missing --lean).")
 
 
 if __name__ == "__main__":

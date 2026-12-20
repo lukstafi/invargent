@@ -72,8 +72,12 @@ two operations.
   [range obligations](Bounds.lean) on every sum and scaled integer.
   Acceptance excludes overflow, reachable rejection, failed numeric
   assertions and calls outside primitive domains. Every finite
-  [successful evaluation](Preservation.lean) and [visit](Path.lean)
-  admits exact replay.
+  successful evaluation ([`Run.preserves`](Preservation.lean)) and
+  [visit](Path.lean) admits exact replay in `.single` mode.
+
+`Run.preserves` uses `Typed`, which fixes the mode to `.single`.
+For an overflow-free run, [`Native.Run.clean`](Execution.lean) gives a
+mathematical evaluation in both `.single` and `.shared` modes.
 
 The check binds the result once, so both inequalities and the consumer
 use one index. A dormant function carries the proof obligations.

@@ -23,31 +23,32 @@ SITE = "example\t1\t4\tif\taccepted\tb <= a\t\n"
 SUMMARY = "# eligible=1 offered=1 accepted=1 index_only=0 undecided=0\n"
 
 
-class GuardReportComparison(unittest.TestCase):
-    def compare(self, before, after, *options):
-        with tempfile.TemporaryDirectory() as directory:
-            base, head = (Path(directory, name) for name in ("base.tsv", "head.tsv"))
-            base.write_text(before, encoding="utf-8")
-            head.write_text(after, encoding="utf-8")
-            return subprocess.run(
-                [sys.executable, "-B", gh.__file__, "--compare", base, head, *options],
-                capture_output=True, text=True, timeout=15,
-            )
+def compare(before, after, *options):
+    with tempfile.TemporaryDirectory() as directory:
+        base, head = (Path(directory, name) for name in ("base.tsv", "head.tsv"))
+        base.write_text(before, encoding="utf-8")
+        head.write_text(after, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, "-B", gh.__file__, "--compare", base, head, *options],
+            capture_output=True, text=True, timeout=15,
+        )
 
+
+class GuardReportComparison(unittest.TestCase):
     def test_equal_reports_with_wrappers_and_reordered_rows(self):
         other = 'example\t5\t8\twhen\tunavailable\t\t"unknown prerequisite"\n'
         before = "EXECUTION SLOT macbook-pro: acquired\n" + HEADER + BASELINE + SITE + other
         after = HEADER + BASELINE + other.replace("prerequisite", "cause") + SITE
         after += "# sites {}\nEXECUTION LEG minix-amd-linux: done\nexit=0\n"
-        proc = self.compare(before.replace("\n", "\r\n"), after)
+        proc = compare(before.replace("\n", "\r\n"), after)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("No baseline, edit or outcome differences.", proc.stdout)
 
     def test_identical_excerpts_need_a_summary_only_in_strict_mode(self):
         excerpt = HEADER + BASELINE + SITE
-        proc = self.compare(excerpt, excerpt)
+        proc = compare(excerpt, excerpt)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        proc = self.compare(excerpt, excerpt, "--strict")
+        proc = compare(excerpt, excerpt, "--strict")
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn("base.tsv: missing complete # eligible summary line", proc.stderr)
         self.assertEqual(proc.stdout, "")
@@ -57,7 +58,7 @@ class GuardReportComparison(unittest.TestCase):
         for partial in (SUMMARY + excerpt, excerpt + "# sites {}\nexit=0\n",
                         excerpt + "# eligible=1\n", excerpt + SUMMARY.rstrip("\n")):
             with self.subTest(partial=partial):
-                proc = self.compare(excerpt + SUMMARY, partial, "--strict")
+                proc = compare(excerpt + SUMMARY, partial, "--strict")
                 self.assertEqual(proc.returncode, 2, proc.stderr)
                 self.assertIn("head.tsv: missing complete # eligible summary line", proc.stderr)
                 self.assertEqual(proc.stdout, "")
@@ -69,12 +70,12 @@ class GuardReportComparison(unittest.TestCase):
             gh.run([ROW], jobs=1)
         report = output.getvalue()
         wrapped = report.replace("\n", "\r\n") + "EXECUTION LEG minix-amd-linux: done\n"
-        proc = self.compare(report, wrapped + "exit=0\n", "--strict")
+        proc = compare(report, wrapped + "exit=0\n", "--strict")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        proc = self.compare(report, report.replace("b <= a", "b < a"), "--strict")
+        proc = compare(report, report.replace("b <= a", "b < a"), "--strict")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("edit changed", proc.stdout)
-        proc = self.compare(report, wrapped + "exit=1\n", "--strict")
+        proc = compare(report, wrapped + "exit=1\n", "--strict")
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn("failed guard report (exit=1)", proc.stderr)
         self.assertEqual(proc.stdout, "")
@@ -91,7 +92,7 @@ class GuardReportComparison(unittest.TestCase):
         after = before.replace("other\t\t\tbaseline\taccepted", "other\t\t\tbaseline\trefuted")
         after = after.replace("accepted\tb <= a", "refuted\tb < a")
         after = after.replace("index_only\t\t", "accepted\t0 <= b\t")
-        proc = self.compare(before, after)
+        proc = compare(before, after)
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("other baseline: baseline verdict changed ('accepted' -> 'refuted')",
                       proc.stdout)
@@ -101,26 +102,26 @@ class GuardReportComparison(unittest.TestCase):
 
     def test_edit_only_change(self):
         before = HEADER + BASELINE + SITE
-        proc = self.compare(before, before.replace("b <= a", "b < a"))
+        proc = compare(before, before.replace("b <= a", "b < a"))
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(proc.stdout, "example [1,4): edit changed ('b <= a' -> 'b < a')\n")
 
     def test_outcome_only_regression(self):
         before = HEADER + BASELINE + SITE
-        proc = self.compare(before, HEADER + BASELINE + SITE.replace("accepted", "refuted"))
+        proc = compare(before, HEADER + BASELINE + SITE.replace("accepted", "refuted"))
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(proc.stdout, "example [1,4): outcome changed ('accepted' -> 'refuted')\n")
 
     def test_unpaired_sites(self):
         before = HEADER + BASELINE + SITE
-        proc = self.compare(before, before.replace("\t1\t4\t", "\t2\t5\t"))
+        proc = compare(before, before.replace("\t1\t4\t", "\t2\t5\t"))
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("Base only: example [1,4)", proc.stdout)
         self.assertIn("Head only: example [2,5)", proc.stdout)
 
     def test_failed_reports_do_not_agree(self):
         partial = HEADER + BASELINE + SITE + "exit=1\n"
-        proc = self.compare(partial, partial)
+        proc = compare(partial, partial)
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn("failed guard report (exit=1)", proc.stderr)
         self.assertEqual(proc.stdout, "")
@@ -141,7 +142,7 @@ class GuardReportComparison(unittest.TestCase):
         )
         for after, diagnostic in cases:
             with self.subTest(diagnostic=diagnostic):
-                proc = self.compare(before, after)
+                proc = compare(before, after)
                 self.assertEqual(proc.returncode, 2, proc.stderr)
                 self.assertIn(diagnostic, proc.stderr)
                 self.assertEqual(proc.stdout, "")
@@ -299,7 +300,10 @@ let at_zero = only (Pick 0)
             with patch.object(Path, "read_bytes", return_value=MAXIMUM):
                 gh.run([ROW], jobs=1)
         self.assertEqual(checks, [MAXIMUM.replace("(b) ≤ (a)".encode(), b" b <= a ")])
-        *rows, _, _, tally, summary = output.getvalue().splitlines()
+        report = output.getvalue()
+        proc = compare(report, report, "--strict")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        *rows, _, _, tally, summary = report.splitlines()
         header, baseline, site = [row.split("\t") for row in rows]
         self.assertEqual(header[-1], "unavailable_reason")
         self.assertEqual(len(site), len(header))

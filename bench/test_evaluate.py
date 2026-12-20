@@ -6723,16 +6723,22 @@ class ParityTallyTest(unittest.TestCase):
                     self.assertNotEqual(refused.returncode, 0)
                     self.assertIn(message, refused.stderr)
 
-            def digest(registry):
+            def listing(registry):
                 Path(ml).write_text(registry, encoding="utf-8")
                 Path(tsv).write_text(ok_tsv, encoding="utf-8")
-                _, listing_digest = parity_tally.read_fixture_listing(CHECK_FLAGS_EXE, ml, tsv)
-                return listing_digest
+                return parity_tally.read_fixture_listing(CHECK_FLAGS_EXE, ml, tsv)
+
+            def digest(registry):
+                return listing(registry)[1]
 
             original_digest = digest(ok_ml)
             self.assertEqual(original_digest, hashlib.sha256(res.stdout.encode("utf-8")).hexdigest())
             self.assertEqual(original_digest, digest(ok_ml + 'let unrelated = "changed"\n'))
             self.assertNotEqual(original_digest, digest(ok_ml.replace('"#147"', '"#148"')))
+            cleared, cleared_digest = listing(ok_ml.replace('  "prog_exact", "#147";\n', ""))
+            exact, = [row for row in cleared if row["program"] == "prog_exact"]
+            self.assertEqual(exact["expected_rejection"], "")
+            self.assertNotEqual(original_digest, cleared_digest)
 
     def test_classify_run_and_pair_on_canned_cli_outputs(self):
         target = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"

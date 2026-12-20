@@ -2,7 +2,9 @@
 
 import unittest
 
-from check_paper_declarations import DESIGNATED, ICFP, LEAN, check_declarations, check_paths
+from check_paper_declarations import (
+    APPENDIX, DESIGNATED, ICFP, LEAN, TILING_MAP, check_declarations, check_paths,
+)
 
 
 class DeclarationChecks(unittest.TestCase):
@@ -26,6 +28,44 @@ Rules \& games & \code{Games.lean}: \code{MissingGame}. \\
 """
         with self.assertRaisesRegex(ValueError, r"unknown declaration InvarGenT\.Formula\.missing_step"):
             check_declarations({ICFP: appendix})
+
+    def test_one_missing_name(self):
+        table = r"""
+\begin{table}
+\midrule
+Signature & \code{Terms.lean}: \code{MissingAlphabet}. \\
+\bottomrule
+\label{tab:one-mech}
+\end{table}
+"""
+        with self.assertRaisesRegex(ValueError, r"unknown declaration JCA\.MissingAlphabet"):
+            check_declarations({APPENDIX: table})
+
+    def test_readme_missing_name(self):
+        table = """
+## Declaration map
+All names below are in `JCA.Tiling` unless qualified.
+
+| Paper step | File and declarations |
+| --- | --- |
+| Ports | [Ports](Ports.lean) — `Net.missing` |
+"""
+        with self.assertRaisesRegex(ValueError, r"unknown declaration JCA\.Tiling\.Net\.missing"):
+            check_declarations({TILING_MAP: table})
+
+    def test_wrong_module(self):
+        table = r"""
+\begin{table}
+\midrule
+Signature & \code{Presentation.lean}: \code{Alphabet}. \\
+\bottomrule
+\label{tab:one-mech}
+\end{table}
+"""
+        with self.assertRaisesRegex(
+            ValueError, r"JCA\.Alphabet is defined in JCA\.Terms, cited in .*JCA\.Presentation"
+        ):
+            check_declarations({APPENDIX: table})
 
     def test_missing_paths(self):
         workflow = """on:

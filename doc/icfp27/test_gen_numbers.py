@@ -1178,7 +1178,17 @@ class GenNumbersCliTest(unittest.TestCase):
             int(macros["AblationRecheckPasses"]), sum(h.startswith("recheck ") for h in header)
         )
         self.assertIn("after serial rechecking", macros["AblationUnstableSummary"])
-        self.assertIn("are recorded as timeouts:", macros["AblationTimeoutSummary"])
+
+        def check_timeout_summary(values):
+            self.assertEqual(
+                values["AblationTimeoutSummary"],
+                rf'{values["AblationInitialTimeoutCells"]} hit the {values["AblationTimeoutSec"]}\,s '
+                f'limit initially, and {values["AblationRecheckedTimeoutCells"]} of those time out '
+                'again when rerun serially one cell at a time. In the recorded table, '
+                f'{values["AblationTimeoutCells"]} non-default cells are recorded as timeouts:',
+            )
+
+        check_timeout_summary(macros)
         self.assertIn("Serial rechecking rules out", macros["AblationTimeoutCaveat"])
         expected_rechecked_timeouts = sum(
             r["strategy"] != "none"
@@ -1281,6 +1291,8 @@ class GenNumbersCliTest(unittest.TestCase):
                 int(macros["AblationRecheckedTimeoutCells"]),
             )
 
+            check_timeout_summary(got_tr)
+
             killed_to_timeout_rows = [dict(r) for r in rows]
             for r in killed_to_timeout_rows:
                 if r["program"] == killed_to_timeout_prog and r["strategy"] == "all":
@@ -1293,6 +1305,7 @@ class GenNumbersCliTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got_kt = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            check_timeout_summary(got_kt)
             self.assertEqual(
                 int(got_kt["AblationInitialTimeoutCells"]),
                 int(macros["AblationInitialTimeoutCells"]),
@@ -1390,6 +1403,7 @@ class GenNumbersCliTest(unittest.TestCase):
             # Two cells were initially unstable; one resolved to rejects on recheck.
             self.assertEqual(int(got["AblationInitialUnstableCells"]), 2)
             self.assertEqual(int(got["AblationUnstableCells"]), 1)
+            self.assertIn("2 (1 after serial rechecking)", got["AblationUnstableSummary"])
             self.assertEqual(int(got["AblationKilledCells"]), 1)
             # Newly accepted default-reject stays out of AllOffAccepted.
             self.assertEqual(int(got["AblationSprintAllOffNewlyAccepted"]), 1)

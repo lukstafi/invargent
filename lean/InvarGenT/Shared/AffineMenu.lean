@@ -7,21 +7,6 @@ namespace InvarGenT.Runtime.Shared.AffineMenu
 open AllRecursiveTypings InvarGenT.Indexed InvarGenT.Linear InvarGenT.Linear.Presburger
 open InvarGenT.Lattice InvarGenT.Lattice.Multi
 
-/-! ### Bit-vector enumeration counts -/
-
-theorem vectors_length (d : Nat) : (vectors d).length = 2 ^ d := by
-  simp [vectors]
-
-theorem vectors_nodup (d : Nat) : (vectors d).Nodup := by
-  rw [vectors, List.Nodup, List.pairwise_iff_getElem]
-  intro i j hi hj hlt eq
-  simp only [List.getElem_ofFn] at eq
-  have hFin := congrArg BitVec.toFin eq
-  simp only [BitVec.toFin_ofFin] at hFin
-  have hVal := congrArg Fin.val hFin
-  simp only at hVal
-  omega
-
 /-! ### Cleared model of the written dimension-`d` hinge scheme -/
 
 /-- Admission predicate of the dimension-`d` hinge scheme after clearing the

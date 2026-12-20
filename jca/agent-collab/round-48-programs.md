@@ -87,4 +87,5 @@ Naming every compound subterm by a variable that both premises define bounds the
 python3 jca/agent-collab/round-48-programs.py                      # translation only
 python3 jca/agent-collab/round-48-programs.py --compiler _build/install/default/bin/invargent --timeout 900
 python3 jca/agent-collab/round-48-programs.py --save programs      # write the .gadt files
+python3 jca/agent-collab/round-48-programs.py --save DIR --save-annotated  # also write _annot.gadt for known answers
 ~~~

@@ -413,7 +413,14 @@ class HandCalculationTests(unittest.TestCase):
         # 6. Negative branch equations are classified (coherent_negative_guards -> non_type_equality).
         src_cng = (ROOT / "examples" / "coherent_negative_guards.gadt").read_text(encoding="utf-8")
         rec_cng = run_probe_on_source("coherent_negative_guards", src_cng)
-        _, e2_cng, _ = cs.summarize_program_result(rec_cng, corpus_rev=cs.PINNED_CORPUS_REV)
+        # Empty conclusions also carry non-type equalities. Leave the negative
+        # branches as the only source of that refusal.
+        isolated = copy.deepcopy(rec_cng)
+        accept, = [item for item in isolated["shape"]["items"] if item["name"] == "accept"]
+        for br in accept["first_attempt"]["pre_simplify_branches"]:
+            if cs.classify_branch(br) == "empty_concl":
+                br["prem"] = [atom for atom in br["prem"] if atom["k"] != "eqty"]
+        _, e2_cng, _ = cs.summarize_program_result(isolated, corpus_rev=cs.PINNED_CORPUS_REV)
         cng_acc = [r for r in e2_cng if r["item_name"] == "accept"][0]
         self.assertIn("non_type_equality", cng_acc["unsupported_reasons_after_anchor_strip"])
         self.assertEqual(cs.validate_e2_record(cng_acc), [])

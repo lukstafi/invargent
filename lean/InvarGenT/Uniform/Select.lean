@@ -402,36 +402,6 @@ end DNF
 
 /-! ### One-coordinate mixed weak/strict Fourier–Motzkin elimination via `Rational.Linear` -/
 
-private theorem linear_neg_coeff (s : Linear) : (Linear.scale (-1) s).coeff = -s.coeff := by
-  simp [Linear.coeff]
-
-private theorem linear_neg_tail (A : Axis) (ρ : Nat → A.V) (s : Linear) :
-    (Linear.scale (-1) s).tail.eval A ρ = A.neg (s.tail.eval A ρ) := by
-  simp [Linear.tail, Linear.eval, Axis.neg]
-
-private theorem linear_endpoint_neg (A : Axis) (ρ : Nat → A.V) {s : Linear}
-    (hnz : s.coeff ≠ 0) (c : Int) :
-    (Linear.scale (-1) s).endpoint A ρ (-c) = s.endpoint A ρ c := by
-  have hd : (Linear.scale (-1) s).denominator = s.denominator := by
-    unfold Linear.denominator
-    rw [linear_neg_coeff]
-    have hnz' : -s.coeff ≠ 0 := by omega
-    simp [hnz, hnz']
-  apply Affine.scale_eq s.positive
-  rw [Linear.endpoint, Linear.endpoint, ← hd, A.divisible (Linear.scale (-1) s).positive,
-    hd, A.divisible s.positive]
-  unfold Linear.rest Linear.offset
-  rw [linear_neg_coeff]
-  by_cases hneg : s.coeff < 0
-  · have hnot : ¬ (-s.coeff < 0) := by omega
-    simp only [hneg, hnot, ↓reduceIte, Linear.eval, linear_neg_tail,
-      show -(-c) = c by omega]
-    rw [← Axis.neg, A.neg_neg]
-  · have hlt : -s.coeff < 0 := by omega
-    simp only [hneg, hlt, ↓reduceIte, linear_neg_tail, Linear.eval,
-      show -(-c) = c by omega]
-    rfl
-
 theorem atom_zero_test (A : Axis) (y : A.V) (ρ : Nat → A.V) (a : Atom) (hz : a.lin.coeff = 0) :
     a.holds A (push y ρ) ↔ Atom.holds A ρ ⟨a.lin.tail, a.const, a.strict⟩ := by
   have hev : a.lin.eval A (push y ρ) = a.lin.tail.eval A ρ := by
@@ -452,8 +422,8 @@ theorem atom_positive_test (A : Axis) (y : A.V) (ρ : Nat → A.V) (a : Atom) (h
     have hrev : A.le (A.cast a.const) (a.lin.eval A (push y ρ)) ↔
         A.le ((Linear.scale (-1) a.lin).eval A (push y ρ)) (A.cast (-a.const)) := by
       rw [Linear.eval, ← Axis.neg, ← A.neg_cast, A.reverse]
-    rw [hrev, Linear.negative_test (s := Linear.scale (-1) a.lin) (by rw [linear_neg_coeff]; omega),
-      linear_endpoint_neg A ρ (by omega)]
+    rw [hrev, Linear.negative_test (s := Linear.scale (-1) a.lin) (by rw [Linear.neg_coeff]; omega),
+      Linear.endpoint_neg A ρ (by omega)]
 
 theorem atom_negative_test (A : Axis) (y : A.V) (ρ : Nat → A.V) (a : Atom) (hn : a.lin.coeff < 0) :
     a.holds A (push y ρ) ↔
@@ -468,8 +438,8 @@ theorem atom_negative_test (A : Axis) (y : A.V) (ρ : Nat → A.V) (a : Atom) (h
     have hrev : A.le (A.cast a.const) (a.lin.eval A (push y ρ)) ↔
         A.le ((Linear.scale (-1) a.lin).eval A (push y ρ)) (A.cast (-a.const)) := by
       rw [Linear.eval, ← Axis.neg, ← A.neg_cast, A.reverse]
-    rw [hrev, Linear.positive_test (s := Linear.scale (-1) a.lin) (by rw [linear_neg_coeff]; omega),
-      linear_endpoint_neg A ρ (by omega)]
+    rw [hrev, Linear.positive_test (s := Linear.scale (-1) a.lin) (by rw [Linear.neg_coeff]; omega),
+      Linear.endpoint_neg A ρ (by omega)]
 
 def sides (cell : Cell) : Cell :=
   cell.filterMap fun a => if a.lin.coeff = 0 then some ⟨a.lin.tail, a.const, a.strict⟩ else none

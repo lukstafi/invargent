@@ -107,6 +107,8 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 ## The benchmark set
 
+The constraint-shape and certificate-search artifacts pin the raw bytes of [the snapshot at `0014e1ea`](programs_0014e1ea.tsv), including comments. Edit the live `programs.tsv` when the suite changes.
+
 `programs.tsv` lists every example that has an expected signature (`.gadti.target`). For each one it gives the tier, the flags the test suite runs it with, its tags, and a note. The `tags` column uses a closed comma-separated allowlist; `cyclic` marks programs with a direct constructor cycle handled by the `Cycles` plugin (written direct cycles also reach `cycle_written` in `-reached`).
 
 `dune test` compares the flags with the literal fixture entries in `src/FixtureRegistry.ml`, including cases marked `todo`, and checks each row's `cyclic` tag against its parsed `.gadt` fixture (`CheckCyclicTags`). If a fixture also has a separate fully annotated run, the table follows the unannotated run. A fixture run only with full annotations gets `-full_annot`.
@@ -444,6 +446,8 @@ python3 -B bench/compare.py --ablation --ignore-strategies cycle_written,hidden_
 
 In `--ablation` mode, changes in the `# strategies:` header appear once as strategies added and removed instead of on every `all` row. Each `none` row's `reached:` cell is compared as a set, reporting strategies gained and lost without flagging reach-order changes (`reached: unknown` and non-`reached:` cells stay raw strings). Passing `--ignore-strategies a,b` (repeatable; `none` and `all` cannot be set aside) drops those strategies' rows from both sides, reports the dropped row count once, warns on any name absent from both tables, and removes the named strategies from both `# strategies:` sets and every `none` row's `reached:` list before comparing. Verdict changes on remaining rows (`outcome`, `baseline`, `first_outcome`) continue to be reported as before. Without `--ablation`, the output is unchanged.
 
+To compare the strategies reached by default across `ablation.csv` and `reached.csv`, see the [`--reached-sets` example](#default-run-reached-counts---reached-only).
+
 ## Corpus tally
 
 ```bash
@@ -535,6 +539,12 @@ for path in sorted(Path("examples").glob("*.gadt")):
     if path.stem not in covered:
         print(path)
 PY
+```
+
+To run inference on all examples, including those outside the union, use
+
+```bash
+python3 -B bench/parity_tally.py --scope examples --out /path/to/scratch/examples.csv
 ```
 
 ### Archived parity table (`0fbaf58c`)

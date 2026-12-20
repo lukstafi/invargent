@@ -146,4 +146,50 @@ theorem safe_page (m : Nat) : K.Safe (K.page m) := by
   exact ⟨K.safe_palette,K.palette_plain⟩
 
 end Kit
+
+namespace MarkedPage
+variable (K : Kit rank) (edge : Fin m → X)
+
+/-- Exactly one entry of each palette is replaced. -/
+def entry (e : Fin m) (j i : Fin 6) : Pattern rank (X) :=
+  if i = j then hole (edge e) else lift (K.ticket i)
+
+def body (choice : Fin m → Fin 6) : Pattern rank (X) :=
+  K.pack ((indices m).map fun e =>
+    K.pack ((indices 6).map (entry K edge e (choice e))))
+
+theorem body_scope (choice : Fin m → Fin 6) {i : X}
+    (occ : occurs i (body K edge choice)) : ∃ e, i = edge e := by
+  obtain ⟨p,mem,hp⟩ := (K.occurs_pack _ _).mp occ
+  obtain ⟨e,_,rfl⟩ := List.mem_map.mp mem
+  obtain ⟨q,mq,hq⟩ := (K.occurs_pack _ _).mp hp
+  obtain ⟨j,_,rfl⟩ := List.mem_map.mp mq
+  unfold entry at hq
+  split at hq
+  · exact ⟨e, hq⟩
+  · exact (no_lift _ _ hq).elim
+
+theorem marked (choice : Fin m → Fin 6) (θ : X → Tree rank) :
+    (body K edge choice).eval θ = K.page m ↔ ∀ e, θ (edge e) = K.ticket (choice e) := by
+  simp only [body, Kit.page, Kit.palette, K.eval_pack, List.map_map, Function.comp_def]
+  constructor
+  · intro eq e
+    have row := K.map_inj eq e (mem_indices e)
+    have cell := K.map_inj row (choice e) (mem_indices _)
+    simpa [entry,eval] using cell
+  · intro values
+    congr 1
+    apply List.map_congr_left
+    intro e _
+    congr 1
+    apply List.map_congr_left
+    intro j _
+    unfold entry
+    split
+    · rename_i h
+      subst j
+      exact values e
+    · exact eval_lift _ _
+
+end MarkedPage
 end JCA.Colouring

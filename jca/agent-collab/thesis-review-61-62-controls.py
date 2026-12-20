@@ -15,7 +15,7 @@ Closed diagnostic classification boundary (fail-closed):
   without ``[the solver timed out:`` (for example Z3 ``rlimit`` cancellation).
 - ``budget_exhausted``: non-zero exit whose output contains any
   ``Perhaps increase the <flag> parameter`` hint from ``BUDGET_HINT_FLAGS``
-  (following ``bench/evaluate.py``'s ``extract_budget_hints`` convention; an
+  (using ``bench/evaluate.py``'s ``extract_budget_hints`` convention; an
   unrecognised ``Perhaps increase`` line raises ``AssertionError``). Checked
   before ``refuted`` so numeric step/candidate/backtracking exhaustion never
   masquerades as a refutation.
@@ -79,21 +79,9 @@ O3_NEAR_SAFE = (F(-63, 32), F(-9, 8), F(1))
 O3_WRONG = (F(-49, 24), F(-7, 6), F(1))
 
 DEFAULT_CHECK_FLAGS = ("-check_timeout", "60000")
-# Closed allowlist matching src/InvarGenT.ml:555-577 and bench/evaluate.py.
-BUDGET_HINT_FLAGS = (
-    "-term_abduction_timeout",
-    "-term_abduction_fail",
-    "-num_abduction_timeout",
-    "-num_abduction_candidates",
-    "-num_search_rows",
-    "-guard_abduction_work",
-    "-num_abduction_fail",
-    "-iterations_timeout",
-)
-BUDGET_HINT_LINE = re.compile(
-    r"^Perhaps increase the (-[a-z][a-z0-9_]*) parameter"
-    r"(?:\.| or try one of the options: .*\.)$"
-)
+_extract_budget_hints = runpy.run_path(str(HERE.parents[1] / "bench/evaluate.py"))[
+    "extract_budget_hints"
+]
 DEAD_CODE_HINT = "To allow unreachable branches, try -allow_dead_code."
 OUTCOME_CLASSES = (
     "accepted",
@@ -109,23 +97,10 @@ OUTCOME_CLASSES = (
 
 
 def extract_budget_hints(output):
-    """Fail-closed extraction of `Perhaps increase` budget hints (cf. bench/evaluate.py)."""
-    hints = []
-    seen = set()
-    for raw_line in output.splitlines():
-        line = raw_line.strip()
-        if not line.startswith("Perhaps increase"):
-            continue
-        m = BUDGET_HINT_LINE.match(line)
-        if not m:
-            raise AssertionError(f"Unrecognised budget hint line: {line!r}")
-        flag = m.group(1)
-        if flag not in BUDGET_HINT_FLAGS:
-            raise AssertionError(f"Unknown budget hint flag {flag!r} in line: {line!r}")
-        if flag not in seen:
-            seen.add(flag)
-            hints.append(flag)
-    return hints
+    try:
+        return _extract_budget_hints(output, strict=True)
+    except ValueError as exc:
+        raise AssertionError(str(exc)) from exc
 
 
 def classify(returncode, output, has_gadti):

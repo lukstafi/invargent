@@ -701,6 +701,8 @@ types, type and value constructors, global variables with given type \
   \hline
   & \tmverbatim{type List = .. : type * int}\\
   \hline
+  external type & \tmverbatim{external type Vec : type * int = "'a array"}\\
+  \hline
   value constructor & \tmverbatim{datacons Cons : all n a. a * List(a,n) -->
   List(a,n+1)}\\
   \hline
@@ -795,6 +797,17 @@ once with \tmverbatim{datatype} or \tmverbatim{type Array = ..} to give its
 index sorts, but not with \tmverbatim{external type}. A user constructor
 cannot have a built-in result type, including \tmverbatim{Array}. A constructor
 declaration may still precede its \tmverbatim{datatype}.
+
+Use \tmverbatim{external type} to give a type constructor an OCaml
+definition. The string supplies the right-hand side. For example,
+\tmverbatim{external type Vec : type * int = "'a array"} exports
+\tmverbatim{type 'a vec = 'a array}. The exporter erases every index
+whose sort is not \tmverbatim{type}. It names the remaining parameters
+in order, from \tmverbatim{'a} through \tmverbatim{'z}, then
+\tmverbatim{'a1} through \tmverbatim{'z1}, then \tmverbatim{'a2} and so on.
+Use these names in the string. For a type with no parameters, omit the
+colon and sorts, as in \tmverbatim{external type Text = "string"}.
+In a signature, omit the equals sign and the string.
 
 Like in OCaml, types of arguments in declarations of constructors are
 separated by asterisks. However, the type constructor for tuples is

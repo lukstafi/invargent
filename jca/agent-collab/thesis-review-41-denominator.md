@@ -141,6 +141,7 @@ Run the extended replay with both drivers:
 ```
 
 Observed results on `minix-amd-linux` (exit 0):
+
 - 9 finite covers constructed and rechecked;
 - 31 denominator-clearing cases verified independently in Z3 (8 mutant-sensitive, 23 controls);
 - 244 boundary problems and 44 compact-family checks passed on reference `581f479`;
@@ -150,9 +151,25 @@ Observed results on `minix-amd-linux` (exit 0):
 
 Passing the mutant alone as `--driver` passed all 244 boundary problems and all 44 compact-family checks, then failed on the first denominator-clearing case (`3 l`, `i=l ∧ -1≤2 l ∧ l≤0`, `k≤ -1`, `k= -1`, `k=0 ∧ 2 i=0`: got `sat unsat`, expected `sat sat`, exit 1).
 
-### 2. Current base `d0cacd65efc5f1abc2b37908990a14a32b23cfaa`
+### 2. Current checkout
 
-Export `HEAD` into reference and mutant scratch directories, copy `jca/agent-collab/thesis-review-41-numeric-current.ml` to `src/NativeOracle.ml`, append the executable stanza `(executable (name NativeOracle) (modules NativeOracle) (libraries invargent_shared num))` to `src/dune`, remove `norm_by_lcd` in the mutant's `src/NumQuery.ml:162`, build `dune build src/NativeOracle.exe` in both, and run:
+From the repository root, build the numeric oracle and replay Review 41.
+Dune copies the current driver into the build directory.
+
+```sh
+dune build src/NativeOracle.exe
+~/.venvs/invargent-jca/bin/python3 jca/agent-collab/replay-all.py \
+  --numeric-driver _build/default/src/NativeOracle.exe --only '^thesis-review-41[.]py$'
+```
+
+Run `dune exec src/NativeOracle.exe -- --test-fractional-cell` to check the field the two columns omit.
+For `den = 3` and `midpoints[:-1]`, the interval $-1/12 < p < 7/12$ contains $0$ while $1$ escapes.
+The result is `Uncovered { exact = true; none_covered = false }`.
+Removing `norm_by_lcd` changes `none_covered` to `true` and leaves `exact` true.
+
+### Recorded comparison at `d0cacd65efc5f1abc2b37908990a14a32b23cfaa`
+
+Export `d0cacd65` into reference and mutant scratch directories, copy `jca/agent-collab/thesis-review-41-numeric-current.ml` to `src/NativeOracle.ml`, append the executable stanza `(executable (name NativeOracle) (modules NativeOracle) (libraries invargent_shared num))` to `src/dune`, remove `norm_by_lcd` in the mutant's `src/NumQuery.ml:162`, build `dune build src/NativeOracle.exe` in both, and run:
 
 ```sh
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/thesis-review-41.py \
