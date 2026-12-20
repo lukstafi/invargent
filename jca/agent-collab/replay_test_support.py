@@ -7,10 +7,12 @@ checked for any line starting with `ResourceWarning: unclosed file `, which
 a file finalizer emits without changing the child's exit status. Other stderr
 text and non-zero exit codes pass through unchanged to the caller.
 """
+import fcntl
 import os
 import signal
 import subprocess
 import sys
+import time
 
 RESOURCE_WARNING_FILTER = "error::ResourceWarning"
 UNCLOSED_FILE_PREFIX = "ResourceWarning: unclosed file "
@@ -93,3 +95,34 @@ def cleanup_popen(proc, *, kill_group=False, timeout=5.0):
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 stream.close()
+
+
+def wait_for_file(path, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.is_file():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for {path}")
+
+
+def is_lock_held(lock_path):
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def wait_for_lock_release(lock_path, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not is_lock_held(lock_path):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"detached process still holds {lock_path} after timeout/kill")

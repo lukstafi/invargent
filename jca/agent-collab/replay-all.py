@@ -30,6 +30,9 @@ for Reviews 4, 7, 20 and 61 require the direct commands in their notes.
 
 Exits 0 when every check passes, 1 on failure and 2 on usage errors,
 including an --only expression that Python cannot compile.
+SIGTERM stops the active check before terminating the runner. Cleanup
+covers its process group and descendant groups still visible under it
+in the process tree, including children that started a new session.
 """
 import argparse
 import ast
@@ -46,6 +49,7 @@ from tempfile import TemporaryDirectory
 import time
 
 import replay_support
+from replay_instrumented import kill_process_tree
 
 HERE = Path(__file__).resolve().parent
 SELF = {
@@ -125,6 +129,47 @@ def lean_order(files, wanted):
     return order
 
 
+class Terminated(BaseException):
+    """Unwind the replay's temporary directories before restoring signal death."""
+
+
+def run_check(command, cwd, env, timeout):
+    """Return merged output and the exit code. A per-check timeout has code None."""
+    terminated = False
+
+    def on_term(signum, frame):
+        # Raising here could lose the child during Popen or interrupt cleanup.
+        nonlocal terminated
+        terminated = True
+
+    previous = signal.signal(signal.SIGTERM, on_term)
+    try:
+        with subprocess.Popen(command, cwd=cwd, env=env, text=True, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            deadline = time.monotonic() + timeout
+            timed_out = False
+            try:
+                # Python retries interrupted pipe reads. Bound the wait between
+                # signal checks even while draining output after a timeout.
+                while not terminated:
+                    wait = 0.25 if timed_out else min(0.25, deadline - time.monotonic())
+                    try:
+                        output, _ = process.communicate(timeout=wait)
+                        return output, None if timed_out else process.returncode
+                    except subprocess.TimeoutExpired:
+                        if not timed_out and time.monotonic() >= deadline:
+                            kill_process_tree(process.pid)
+                            timed_out = True
+            finally:
+                # An unreaped session leader reserves the process group ID.
+                if process.returncode is None and not timed_out:
+                    kill_process_tree(process.pid)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if terminated:
+            raise Terminated
+
+
 class Run:
     def __init__(self, logs, timeout):
         self.logs = logs
@@ -133,21 +178,12 @@ class Run:
 
     def __call__(self, label, command, *, cwd=HERE, env=None, ok=lambda out: True):
         start = time.monotonic()
-        # Each check runs in its own process group, so that a timeout also ends
-        # the compiler runs it started.
-        process = subprocess.Popen(command, cwd=cwd, env=env, text=True, start_new_session=True,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        try:
-            output, _ = process.communicate(timeout=self.timeout)
-            passed = process.returncode == 0 and ok(output)
-            status = "ok" if passed else f"FAIL (exit {process.returncode})"
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            output, _ = process.communicate()
+        output, returncode = run_check(command, cwd, env, self.timeout)
+        if returncode is None:
             passed, status = False, f"FAIL (no result within {self.timeout} s)"
-        except BaseException:
-            os.killpg(process.pid, signal.SIGKILL)
-            raise
+        else:
+            passed = returncode == 0 and ok(output)
+            status = "ok" if passed else f"FAIL (exit {returncode})"
         seconds = time.monotonic() - start
         lines = output.splitlines()
         summary = [line for line in lines if line.startswith("replay:")]
@@ -362,4 +398,8 @@ def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Terminated:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.raise_signal(signal.SIGTERM)
