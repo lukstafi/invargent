@@ -146,6 +146,7 @@ val subst_atom :
   (Defs.var_name -> Defs.loc -> 'a -> term) ->
   ('a * Defs.loc) Defs.VarMap.t ->
   atom -> atom
+val sum_terms : term list -> term
 val nsubst_atom :
   term Defs.VarMap.t -> atom -> atom
 val hvsubst_term :
