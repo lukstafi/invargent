@@ -83,6 +83,7 @@ jobs:
           PYTHONWARNINGS: "error::ResourceWarning"
         run: |
           opam exec -- python3 -B bench/test_evaluate.py
+          opam exec -- python3 -B bench/test_regenerate.py
           opam exec -- python3 -B tools/test_diff_check_logs.py
 
       - name: Check math and local fragments in published JCA notes
