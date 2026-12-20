@@ -85,46 +85,17 @@ theorem sound (ans : Answer K G) : G.Colourable := by
   rw [eq] at ok
   exact K.safe_pin ok
 
-def entry (n : Nat) (e : Fin m) (j i : Fin 6) : Pattern rank (Idx n m) :=
-  if i = j then hole (h n e) else lift (K.ticket i)
-
-def body (n : Nat) (choice : Fin m → Fin 6) : Pattern rank (Idx n m) :=
-  K.pack ((indices m).map fun e =>
-    K.pack ((indices 6).map (entry K n e (choice e))))
+abbrev body (n : Nat) (choice : Fin m → Fin 6) :=
+  MarkedPage.body K (h n) choice
 
 theorem body_scope (n : Nat) (choice : Fin m → Fin 6) {i : Idx n m}
     (occ : occurs i (body K n choice)) : U n m i := by
-  obtain ⟨p, mem, hp⟩ := (K.occurs_pack _ _).mp occ
-  obtain ⟨e, _, rfl⟩ := List.mem_map.mp mem
-  obtain ⟨q, mq, hq⟩ := (K.occurs_pack _ _).mp hp
-  obtain ⟨j, _, rfl⟩ := List.mem_map.mp mq
-  unfold entry at hq
-  split at hq
-  · cases (show i = h n e from hq)
-    exact ⟨Nat.le_add_right n e.val, by simp [h]⟩
-  · exact (no_lift _ _ hq).elim
+  obtain ⟨e, rfl⟩ := MarkedPage.body_scope K (h n) choice occ
+  exact ⟨Nat.le_add_right n e.val, by simp [h]⟩
 
 theorem marked (choice : Fin m → Fin 6) (θ : Env rank n m) :
-    (body K n choice).eval θ = K.page m ↔ ∀ e, θ (h n e) = K.ticket (choice e) := by
-  simp only [body, Kit.page, Kit.palette, K.eval_pack, List.map_map, Function.comp_def]
-  constructor
-  · intro eq e
-    have row := K.map_inj eq e (mem_indices e)
-    have cell := K.map_inj row (choice e) (mem_indices _)
-    simpa [entry, eval] using cell
-  · intro values
-    congr 1
-    apply List.map_congr_left
-    intro e _
-    congr 1
-    apply List.map_congr_left
-    intro j _
-    unfold entry
-    split
-    · rename_i h
-      subst j
-      exact values e
-    · exact eval_lift _ _
+    (body K n choice).eval θ = K.page m ↔ ∀ e, θ (h n e) = K.ticket (choice e) :=
+  MarkedPage.marked K (h n) choice θ
 
 def strategy (colour : Fin n → Fin 3) (choice : Fin m → Fin 6) : Terms rank n m :=
   fun i =>
