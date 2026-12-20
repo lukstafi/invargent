@@ -181,6 +181,31 @@ let annotated ?(normalize=false) source =
       | _ -> invalid_arg "CheckerTest.annotated: a definition without its type")
     program
 
+let single_use_loc target items =
+  let rec collect acc = function
+    | Var (x, loc) -> if x = target then loc :: acc else acc
+    | Cons (k, args, loc) ->
+      let acc = if cns_str k = target then loc :: acc else acc in
+      List.fold_left collect acc args
+    | Num _ | String _ | AssertFalse _ | Hole _ -> acc
+    | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _)
+    | Letrec (_, _, _, a, b, _) -> collect (collect acc a) b
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> collect acc a
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.fold_left (fun acc (_, gs, e) ->
+          let acc = List.fold_left (fun acc (a, b) -> collect (collect acc a) b) acc gs in
+          collect acc e) acc cls
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      collect (collect (collect acc a) b) c in
+  let locs = List.fold_left (fun acc -> function
+      | ILetRecVal (_, _, e, _, _, _, _, _)
+      | ILetVal (_, _, e, _, _, _, _, _) -> collect acc e
+      | _ -> acc) [] items in
+  match locs with
+  | [loc] -> loc
+  | _ -> assert_failure (Printf.sprintf "expected one use of %s, found %d"
+                           target (List.length locs))
+
 (* Mirror [record_decls] in [Infer.infer_prog] for hand-annotated items and
    attach [Infer.solved_index_witnesses] to each [ILetRecVal], returning the
    updated items together with all emitted call witnesses. *)
@@ -3921,30 +3946,6 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
         assert_bool "backed-out defining equation keeps Bound_scheme kind"
           (List.exists (fun l -> l.Checker.kind = Checker.Bound_scheme) restored));
     "#317: local let rec call witnesses and Checker.gen / solved_index_witnesses parity" >:: (fun () ->
-        let rec find_var_locs target acc = function
-          | Var (x, loc) -> if x = target then loc :: acc else acc
-          | Num _ | String _ | AssertFalse _ | Hole _ -> acc
-          | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _)
-          | Letrec (_, _, _, a, b, _) ->
-            find_var_locs target (find_var_locs target acc a) b
-          | NumCoef (_, a, _) | RuntimeFailure (a, _) -> find_var_locs target acc a
-          | Cons (_, es, _) -> List.fold_left (find_var_locs target) acc es
-          | Lam (_, cls, _) | ExLam (_, cls, _) ->
-            List.fold_left (fun acc (_, gs, e) ->
-                let acc = List.fold_left (fun acc (a, b) ->
-                    find_var_locs target (find_var_locs target acc a) b) acc gs in
-                find_var_locs target acc e) acc cls
-          | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-            find_var_locs target (find_var_locs target (find_var_locs target acc a) b) c in
-        let single_use_loc target items =
-          let locs = List.concat_map (function
-              | ILetRecVal (_, _, e, _, _, _, _, _)
-              | ILetVal (_, _, e, _, _, _, _, _) -> find_var_locs target [] e
-              | _ -> []) items in
-          match locs with
-          | [loc] -> loc
-          | _ -> assert_failure (Printf.sprintf "expected one use of %s, found %d"
-                                   target (List.length locs)) in
         let with_uses uses items =
           List.map (function
               | ILetRecVal (d, x, e, s, t, ch, p, l) ->
@@ -4340,27 +4341,7 @@ let rec f : ∀n. Integer n → Integer 0 = fun x ->
           (List.length (List.filter (fun ((k, _), _) -> k = "MkL") live_incompat_uses));
         expect_refuted "reachable incompatible arms stay refused without witness"
           "order existential requires a term witness" live_incompat_w;
-        let rec find_cns_loc name = function
-          | Cons (k, _, lc) when cns_str k = name -> Some lc
-          | Cons (_, args, _) -> List.find_map (find_cns_loc name) args
-          | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) | Letrec (_, _, _, a, b, _) ->
-            (match find_cns_loc name a with Some _ as r -> r | None -> find_cns_loc name b)
-          | NumCoef (_, a, _) | RuntimeFailure (a, _) -> find_cns_loc name a
-          | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-            List.find_map (find_cns_loc name) [a; b; c]
-          | Lam (_, cls, _) | ExLam (_, cls, _) ->
-            List.find_map (fun (_, gs, b) ->
-                match List.find_map (fun (x, y) ->
-                    match find_cns_loc name x with Some _ as r -> r | None -> find_cns_loc name y) gs with
-                | Some _ as r -> r
-                | None -> find_cns_loc name b) cls
-          | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> None in
-        let mkl_loc =
-          match List.find_map (function
-              | ILetRecVal (_, "f", e, _, _, _, _, _) -> find_cns_loc "MkL" e
-              | _ -> None) live_incompat_ord with
-          | Some lc -> lc
-          | None -> assert_failure "MkL constructor location not found" in
+        let mkl_loc = single_use_loc "MkL" live_incompat_ord in
         let forced_live_p = List.map (function
             | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
               let uses = [("MkL", mkl_loc),
@@ -4509,18 +4490,22 @@ datatype Level : order
               (a) Compound lattice witness seeded from a witness-dependent branch conclusion.
               (b) Nested WAll and WScope_frame probes retain sibling numeric facts,
                   while a reachable incompatible continuation stays refused. *)
-        let dyn_compound_items = annotated {|
-lattice A
+        let cap_decls lattice = Printf.sprintf {|
+lattice %s
 datatype Cap : lattice
 datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f]. Cap e
+|} lattice in
+        let gate ?(extra="") lattice guard =
+          cap_decls lattice ^ extra ^
+          Printf.sprintf "datacons Gate : ∀e, f[%s]. Cap f ⟶ Cap e\n" guard in
+        let dyn_compound_items = annotated (cap_decls "A" ^ {|datacons Gate : ∀e, f[e ≤ f]. Cap e
 external let consume : ∀g. Cap g → Cap (g ⊔ A) → Bool = "fun _ _ -> true"
 let rec check_gate : ∀g. Cap g → Bool = fun x ->
   let v = MkC in
   match v with
   | Gate -> consume x v
   | MkC -> True
-|} in
+|}) in
         expect_refuted "unwitnessed dynamic compound lattice witness"
           "lattice existential requires a term witness" dyn_compound_items;
         let dyn_w, dyn_uses = attach_solved_index_witnesses dyn_compound_items in
@@ -4533,8 +4518,16 @@ let rec check_gate : ∀g. Cap g → Bool = fun x ->
            guards: (i) witness-independent conclusion needing the dynamic premise,
            (ii) mixed static + dynamic premises, (iii) witness-dependent
            conclusions only, and (iv) synthesized join from separate bounds. *)
-        List.iter (fun (label, src) ->
-            let items = annotated src in
+        let single_gate guard consume =
+          gate "A" guard ^ Printf.sprintf {|external let consume : %s = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|} consume in
+        List.iter (fun (label, guard, consume) ->
+            let items = annotated (single_gate guard consume) in
             expect_refuted ("unwitnessed " ^ label)
               "lattice existential requires a term witness" items;
             let w_items, w_uses = attach_solved_index_witnesses items in
@@ -4542,54 +4535,14 @@ let rec check_gate : ∀g. Cap g → Bool = fun x ->
               ~printer:string_of_int 1
               (List.length (List.filter (fun ((k, _), _) -> k = "MkC") w_uses));
             Checker.check_program w_items)
-          [ "dynamic guard with witness-independent conclusion g ⊔ A ≤ f", {|
-lattice A
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
-external let consume : ∀g, f[g ⊔ A ≤ f]. Cap g → Cap (g ⊔ A) → Cap f → Bool = "fun _ _ _ -> true"
-let rec check_gate : ∀g. Cap g → Bool = fun x ->
-  let v = MkC in
-  match v with
-  | Gate y -> consume x v y
-  | MkC -> True
-|};
-            "mixed static and dynamic premises e ≤ f ∧ A ≤ f", {|
-lattice A
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
-external let consume : ∀g, f[A ≤ f]. Cap g → Cap (g ⊔ A) → Cap f → Bool = "fun _ _ _ -> true"
-let rec check_gate : ∀g. Cap g → Bool = fun x ->
-  let v = MkC in
-  match v with
-  | Gate y -> consume x v y
-  | MkC -> True
-|};
-            "witness-dependent conclusions h ≤ f ∧ h ≤ g ⊔ A ∧ g ⊔ A ≤ h", {|
-lattice A
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
-external let consume : ∀g, f, h[h ≤ f ∧ h ≤ g ⊔ A ∧ g ⊔ A ≤ h]. Cap g → Cap h → Cap f → Bool = "fun _ _ _ -> true"
-let rec check_gate : ∀g. Cap g → Bool = fun x ->
-  let v = MkC in
-  match v with
-  | Gate y -> consume x v y
-  | MkC -> True
-|};
-            "synthesized join from separate bounds g ≤ h ∧ A ≤ h ∧ h ≤ f", {|
-lattice A
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
-external let consume : ∀g, f, h[g ≤ h ∧ A ≤ h ∧ h ≤ f]. Cap g → Cap h → Cap f → Bool = "fun _ _ _ -> true"
-let rec check_gate : ∀g. Cap g → Bool = fun x ->
-  let v = MkC in
-  match v with
-  | Gate y -> consume x v y
-  | MkC -> True
-|} ];
+          [ "dynamic guard with witness-independent conclusion g ⊔ A ≤ f",
+            "e ≤ f", "∀g, f[g ⊔ A ≤ f]. Cap g → Cap (g ⊔ A) → Cap f → Bool";
+            "mixed static and dynamic premises e ≤ f ∧ A ≤ f",
+            "e ≤ f ∧ A ≤ f", "∀g, f[A ≤ f]. Cap g → Cap (g ⊔ A) → Cap f → Bool";
+            "witness-dependent conclusions h ≤ f ∧ h ≤ g ⊔ A ∧ g ⊔ A ≤ h",
+            "e ≤ f", "∀g, f, h[h ≤ f ∧ h ≤ g ⊔ A ∧ g ⊔ A ≤ h]. Cap g → Cap h → Cap f → Bool";
+            "synthesized join from separate bounds g ≤ h ∧ A ≤ h ∧ h ≤ f",
+            "e ≤ f", "∀g, f, h[g ≤ h ∧ A ≤ h ∧ h ≤ f]. Cap g → Cap h → Cap f → Bool" ];
 
         (* Six-variable guarded lattice components with an irrelevant compound
            term in either bp or br must not blow past the guarded step budget. *)
@@ -4602,12 +4555,8 @@ let rec check_gate : ∀g. Cap g → Bool = fun x ->
               ~printer:string_of_int 6
               (List.length (List.filter (fun ((k, _), _) -> k = "MkC") w_uses));
             Checker.check_program w_items)
-          [ "six-variable guard with compound term in bp", {|
-lattice A, B
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f ∧ A ⊔ B ≤ f]. Cap f ⟶ Cap e
-external let consume :
+          [ "six-variable guard with compound term in bp",
+            gate "A, B" "e ≤ f ∧ A ⊔ B ≤ f" ^ {|external let consume :
   Cap B → Cap B → Cap B → Cap B → Cap B → Cap B → Bool =
   "fun _ _ _ _ _ _ -> true"
 let rec check_gate : Bool → Bool = fun _ ->
@@ -4617,12 +4566,8 @@ let rec check_gate : Bool → Bool = fun _ ->
   | Gate y -> consume v1 v2 v3 v4 v5 v6
   | MkC -> True
 |};
-            "six-variable guard with compound term in br", {|
-lattice A, B
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
-external let consume :
+            "six-variable guard with compound term in br",
+            gate "A, B" "e ≤ f ∧ A ≤ f" ^ {|external let consume :
   ∀f[A ⊔ B ≤ f]. Cap B → Cap B → Cap B → Cap B → Cap B → Cap B → Cap f → Bool =
   "fun _ _ _ _ _ _ _ -> true"
 let rec check_gate : Bool → Bool = fun _ ->
@@ -4632,12 +4577,8 @@ let rec check_gate : Bool → Bool = fun _ ->
   | Gate y -> consume v1 v2 v3 v4 v5 v6 y
   | MkC -> True
 |};
-            "six-variable guard matching v3 with single 6-var conclusion", {|
-lattice A, B, C, D
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
-external let consume :
+            "six-variable guard matching v3 with single 6-var conclusion",
+            gate "A, B, C, D" "e ≤ f ∧ A ≤ f" ^ {|external let consume :
   ∀e1, e2, e3, e4, e5, e6, f[
     A ⊔ e1 ⊔ e2 ⊔ e4 ⊔ e5 ⊔ e6 ≤ e3].
   Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
@@ -4649,12 +4590,8 @@ let rec check_gate : Bool → Bool = fun _ ->
   | Gate y -> consume v1 v2 v3 v4 v5 v6 y
   | MkC -> True
 |};
-            "six-variable guard with A ⊔ B solved via branch-solver fallback", {|
-lattice A, B, C
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
-external let consume :
+            "six-variable guard with A ⊔ B solved via branch-solver fallback",
+            gate "A, B, C" "e ≤ f ∧ A ≤ f" ^ {|external let consume :
   ∀e1, e2, e3, e4, e5, e6, f[
     A ≤ f ∧ A ⊔ B ≤ e1 ⊓ e2 ⊓ e3 ⊓ e4 ⊓ e5 ⊓ e6].
   Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
@@ -4666,12 +4603,8 @@ let rec check_gate : Bool → Bool = fun _ ->
   | Gate y -> consume v1 v2 v3 v4 v5 v6 y
   | MkC -> True
 |};
-            "six-variable guard matching v3 with dynamic first-branch seed A ⊔ B", {|
-lattice A, B, C, D
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
-external let consume :
+            "six-variable guard matching v3 with dynamic first-branch seed A ⊔ B",
+            gate "A, B, C, D" "e ≤ f ∧ A ≤ f" ^ {|external let consume :
   ∀e1, e2, e3, e4, e5, e6, f[
     A ⊔ B ⊔ e1 ⊔ e2 ⊔ e4 ⊔ e5 ⊔ e6 ≤ e3 ∧ e3 ≤ A ⊔ B].
   Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
@@ -4683,13 +4616,9 @@ let rec check_gate : Bool → Bool = fun _ ->
   | Gate y -> consume v1 v2 v3 v4 v5 v6 y
   | MkC -> True
 |};
-            "six-variable guard with Static arm before Gate preserving first-branch seed", {|
-lattice A, B, C
-datatype Cap : lattice
-datacons MkC : ∀e. Cap e
-datacons Static : ∀e, f[A ≤ f]. Cap f ⟶ Cap e
-datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
-external let consume_static :
+            "six-variable guard with Static arm before Gate preserving first-branch seed",
+            gate ~extra:"datacons Static : ∀e, f[A ≤ f]. Cap f ⟶ Cap e\n"
+              "A, B, C" "e ≤ f ∧ A ≤ f" ^ {|external let consume_static :
   ∀e1, e2, e3, e4, e5, e6, f[
     A ⊔ B ≤ e1 ⊓ e2 ⊓ e3 ⊓ e4 ⊓ e5 ⊓ e6].
   Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
