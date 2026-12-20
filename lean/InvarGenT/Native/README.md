@@ -1,6 +1,6 @@
 # Checked arithmetic on signed words
 
-The [ICFP safety claim](../../../doc/icfp27/sec-types.tex#L193) needs an
+The [ICFP safety claim](../../../doc/icfp27/sec-types.tex#L216) needs an
 overflow proviso. [guard.gadt](guard.gadt) shows why. It has five lines
 and no external declarations. A constructor `Pick` accepts a nonpositive
 integer. The function `pack` doubles its argument and passes the sum to
