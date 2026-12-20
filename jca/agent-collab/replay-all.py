@@ -30,13 +30,18 @@ for Reviews 4, 7, 20 and 61 require the direct commands in their notes.
 
 Exits 0 when every check passes, 1 on failure and 2 on usage errors,
 including an --only expression that Python cannot compile.
+SIGTERM stops the active check before terminating the runner. Cleanup
+covers its process group and descendant groups still visible under it
+in the process tree, including children that started a new session.
 """
 import argparse
 import ast
+import io
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -46,6 +51,7 @@ from tempfile import TemporaryDirectory
 import time
 
 import replay_support
+from replay_instrumented import kill_process_tree
 
 HERE = Path(__file__).resolve().parent
 SELF = {
@@ -125,6 +131,69 @@ def lean_order(files, wanted):
     return order
 
 
+class Terminated(BaseException):
+    """Unwind the replay's temporary directories before restoring signal death."""
+
+
+def collect_output(process, deadline, terminated, data):
+    """Read to EOF and observe exit without reaping the session leader."""
+    with selectors.DefaultSelector() as pipes:
+        pipes.register(process.stdout, selectors.EVENT_READ)
+        while not terminated():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if pipes.get_map():
+                # Python retries interrupted reads. Bound the delay before
+                # checking for SIGTERM even when the driver is silent.
+                if pipes.select(min(0.25, remaining)):
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    if chunk:
+                        data.write(chunk)
+                    else:
+                        pipes.unregister(process.stdout)
+            elif os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                return True
+            else:
+                # A check can close stdout before it exits.
+                time.sleep(min(0.01, remaining))
+    return False
+
+
+def run_check(command, cwd, env, timeout):
+    """Return merged output and the exit code. A per-check timeout has code None."""
+    terminated = False
+
+    def on_term(signum, frame):
+        # Raising here could lose the child during Popen or interrupt cleanup.
+        nonlocal terminated
+        terminated = True
+
+    data = io.BytesIO()
+    previous = signal.signal(signal.SIGTERM, on_term)
+    try:
+        with subprocess.Popen(command, cwd=cwd, env=env, text=True, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            completed = False
+            try:
+                deadline = time.monotonic() + timeout
+                completed = collect_output(process, deadline, lambda: terminated, data)
+            finally:
+                # The unreaped leader still reserves the group ID if it exited
+                # just as SIGTERM arrived and a child redirected its output.
+                if terminated or not completed:
+                    kill_process_tree(process.pid)
+            if not completed and not terminated:
+                collect_output(process, float("inf"), lambda: terminated, data)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if terminated:
+            raise Terminated
+    data.seek(0)
+    with io.TextIOWrapper(data, encoding=process.stdout.encoding) as text:
+        return text.read(), process.returncode if completed else None
+
+
 class Run:
     def __init__(self, logs, timeout):
         self.logs = logs
@@ -133,21 +202,12 @@ class Run:
 
     def __call__(self, label, command, *, cwd=HERE, env=None, ok=lambda out: True):
         start = time.monotonic()
-        # Each check runs in its own process group, so that a timeout also ends
-        # the compiler runs it started.
-        process = subprocess.Popen(command, cwd=cwd, env=env, text=True, start_new_session=True,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        try:
-            output, _ = process.communicate(timeout=self.timeout)
-            passed = process.returncode == 0 and ok(output)
-            status = "ok" if passed else f"FAIL (exit {process.returncode})"
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            output, _ = process.communicate()
+        output, returncode = run_check(command, cwd, env, self.timeout)
+        if returncode is None:
             passed, status = False, f"FAIL (no result within {self.timeout} s)"
-        except BaseException:
-            os.killpg(process.pid, signal.SIGKILL)
-            raise
+        else:
+            passed = returncode == 0 and ok(output)
+            status = "ok" if passed else f"FAIL (exit {returncode})"
         seconds = time.monotonic() - start
         lines = output.splitlines()
         summary = [line for line in lines if line.startswith("replay:")]
@@ -362,4 +422,8 @@ def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Terminated:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.raise_signal(signal.SIGTERM)
