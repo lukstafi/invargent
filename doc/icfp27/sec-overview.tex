@@ -83,10 +83,15 @@ val flatten_pairs : ∀n, a. List ((a, a), n) → List (a, 2 n)
 \noindent
 The coefficient $2$ occurs nowhere in the source.
 Abduction derives it from the two equations that the branches impose on the unknown result index.
-We asked LiquidHaskell to prove the length equation at a call to the recursive function.
+We asked LiquidHaskell to prove the length equation in a guard that checks the result of a call to the recursive function.
 With the list constructors above and a length measure, the proof failed until we gave the function a signature stating the equation.
-With Haskell's built-in lists the same proof succeeded without a signature or a user qualifier.
-Dropping the second element made it fail.
+With Haskell's built-in lists the same proof succeeded without a refinement signature or a user qualifier.
+The imported \texttt{LenSum} qualifier proposes $\mathit{len}(v) = \mathit{len}(xs) + \mathit{len}(ys)$.
+LiquidHaskell's solver uses the input list for both $xs$ and $ys$, giving twice its length.
+Deleting just this additive qualifier makes the check fail at the length guard.\footnote{See LiquidHaskell 0.9.14.1.1,
+\href{https://github.com/ucsd-progsys/liquidhaskell/blob/d82390c815d53461a85aa5eaf0eed660f337f5cf/src/GHC/List_LHAssumptions.hs\#L55}{\texttt{GHC.List\_LHAssumptions}, line 55}.
+The artifact's \texttt{bench/liquid/check\_len\_sum.py} checks the unchanged program with and without that line.}
+Keeping the qualifier but dropping the second element of each pair also makes the check fail.
 
 For a ripple-carry adder over binary numerals, \tool infers $\tc{Binary}(n+k+i)$ from a definition with no arithmetic in it.
 Given measures for the carry and the numerals, our LiquidHaskell port needed a signature stating the sum.

@@ -2596,9 +2596,10 @@ def render_ablation(out_dir, header):
     # built, adds its descriptions and the strategies no program reached.
     try:
         listing = decode_output(
-            subprocess.run([EXE, "-list_strategies"], capture_output=True).stdout
+            subprocess.run([EXE, "-list_strategies"], capture_output=True,
+                           timeout=STRATEGY_LIST_TIMEOUT_S).stdout
         ).splitlines()
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         listing = []
     doc = dict(l.split(None, 1) for l in listing if l.strip())
     names = []
