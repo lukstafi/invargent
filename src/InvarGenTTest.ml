@@ -3717,6 +3717,31 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
         (List.map (fun s -> s.HoleObs.obs_visits) fixed_stats);
       assert_linear_series "fixed-hole rebinding" "coverage_ops" 40
         (List.map HoleObs.obs_coverage_ops fixed_stats));
+  "#765: dormant lambdas fragment coverage without a cubic scan" >:: (fun () ->
+      List.iter (fun d ->
+          let rec nest n =
+            if n = 0 then "0" else "(?, (fun z -> ?), " ^ nest (n - 1) ^ ")" in
+          let rs, s = run_hole_obs_stats ("let f = fun u -> " ^ nest d ^ "\n") in
+          assert_equal ~printer:string_of_int (2 * d) (List.length rs);
+          List.iter (fun r -> assert_equal Holes.Goal r.Holes.status) rs;
+          (* Each level sees at most one fragment per remaining direct hole. *)
+          let checks = s.HoleObs.obs_coverage_pass_checks in
+          assert_bool (Printf.sprintf "depth %d: %d pass checks" d checks)
+            (checks > 0 && checks <= d * d))
+        [4; 12; 20]);
+  "#765: match arms share one coverage lookup per environment" >:: (fun () ->
+      List.iter (fun n ->
+          let cases fmt = String.concat "\n" (List.init n (Printf.sprintf fmt)) in
+          let src = Printf.sprintf
+              "datatype Choice\n%s\nlet f = fun x -> (0, (0, (match x with\n%s)))\n"
+              (cases "datacons Pick%d : Choice") (cases "| Pick%d -> ?") in
+          let rs, s = run_hole_obs_stats src in
+          assert_equal ~printer:string_of_int n (List.length rs);
+          List.iter (fun r -> assert_equal Holes.Goal r.Holes.status) rs;
+          let checks = s.HoleObs.obs_coverage_pass_checks in
+          assert_bool (Printf.sprintf "%d arms: %d pass checks" n checks)
+            (checks > 0 && checks <= 2 * n))
+        [4; 12; 20]);
   "#543: per-arm replay for match arms and refutable lets" >:: (fun () ->
       let run_reports src = fst (run_hole_obs_test src) in
       let assert_goal_reqs label ~goal ~reqs ?given r =

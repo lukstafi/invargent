@@ -8,9 +8,9 @@ type obs_stats = {
   obs_visits : int;
   (** Graph node visits across collection and discovery. *)
   obs_coverage_lookups : int;
-  (** Attachment probes and individual target probes for partial coverage. *)
+  (** Attachment probes per environment and individual probes for partial coverage. *)
   obs_coverage_pass_checks : int;
-  (** Environment comparisons and interval tests for partial coverage. *)
+  (** Environment comparisons and IDs indexed for fragmented coverage. *)
   obs_coverage_pair_checks : int;
   (** Targets compared with a growing run, and runs clipped to inner attachments. *)
   obs_coverage_inserts : int;
@@ -1112,7 +1112,7 @@ end) = struct
        attachment still benefits from the same collection. *)
     let attached = Hashtbl.create 8 in
     let note_target h = Hashtbl.replace attached h.hole_id () in
-    let uncovered oe entries is_avail targets =
+    let uncovered oe entries is_avail =
       incr coverage_lookups;
       let covering =
         List.filter_map (fun (ranges, collected) ->
@@ -1121,18 +1121,28 @@ end) = struct
           (Hashtbl.find_all scoped_covered oe.oe_id) in
       (* Every target lies in the wrapped expression. A pass spanning it
          already registered all those IDs, even outside the live slice. *)
-      if List.mem [oe.oe_lo, oe.oe_hi] covering then []
+      if List.mem [oe.oe_lo, oe.oe_hi] covering then fun _ -> []
       else
-        let covered h =
-          let contains (lo, hi) =
-            incr coverage_pass_checks;
-            lo <= h.hole_id && h.hole_id <= hi in
-          if covering <> [] then incr coverage_lookups;
-          List.exists (List.exists contains) covering in
+        (* Searching all fragments for each target would cost quadratic
+           work at a single attachment with alternating dormant lambdas. *)
+        let covered = match covering with
+          | [] -> fun _ -> false
+          | [[lo, hi]] -> fun id -> lo <= id && id <= hi
+          | _ ->
+            let ids = Hashtbl.create 16 in
+            List.iter (List.iter (fun (lo, hi) ->
+                for id = lo to hi do
+                  incr coverage_pass_checks;
+                  Hashtbl.replace ids id ()
+                done)) covering;
+            Hashtbl.mem ids in
         List.filter (fun h ->
             note_target h;
-            is_avail h && not (covered h))
-          targets in
+            if not (is_avail h) then false
+            else begin
+              if covering <> [] then incr coverage_lookups;
+              not (covered h.hole_id)
+            end) in
     let captures_result env oe =
       List.exists (fun x ->
           match List.assoc_opt x env with
@@ -1284,10 +1294,13 @@ end) = struct
             List.iter (set_hole_unavailable obs_ambiguous_msg) live_crossed;
             (* Each removal pops one binding, preserving any enclosing pass. *)
             let added_covered = ref [] in
-            let run_attach path env_for_attach targets =
-              if targets <> [] then begin
-                let entries = captured_obs_entries inner.oe_fvs env_for_attach in
-                let targets = uncovered oe entries is_avail targets in
+            (* Arm paths select different collections, but all arms share
+               one environment and no collection adds coverage for itself. *)
+            let run_attach env_for_attach =
+              let entries = captured_obs_entries inner.oe_fvs env_for_attach in
+              let filter_targets = uncovered oe entries is_avail in
+              fun (path, targets) ->
+                let targets = filter_targets targets in
                 if targets <> [] then begin
                   let env_key = List.map (fun (x, id, _) -> x, id) entries in
                   let single_target = match targets with [h] -> Some h.hole_id | _ -> None in
@@ -1319,8 +1332,7 @@ end) = struct
                       | Some msg -> set_hole_unavailable msg h
                       | None -> h.hole_requires := atoms @ !(h.hole_requires))
                     targets
-                end
-              end in
+                end in
             Fun.protect
               ~finally:(fun () ->
                   List.iter (fun key ->
@@ -1328,11 +1340,9 @@ end) = struct
                       Hashtbl.remove scoped_covered key)
                     !added_covered)
               (fun () ->
-                run_attach [] env direct;
-                let tainted_env = lazy (taint_caller_dep env) in
-                List.iter (fun (path, hs) ->
-                    run_attach path (Lazy.force tainted_env) hs)
-                  per_arm;
+                if direct <> [] then run_attach env ([], direct);
+                if per_arm <> [] then
+                  List.iter (run_attach (taint_caller_dep env)) per_arm;
                 let v, br = walk ~eff_unused ~rel_pos allowed env inner in
                 escape v, br))
       | Oe_arg_scope (known_ids, scope_kind, inner) ->
