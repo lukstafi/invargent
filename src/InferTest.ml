@@ -1103,7 +1103,7 @@ let tests = "Infer" >::: [
       assert_bool "expected non-empty prefix"
         (nc.InvarGenT.nc_prefix <> []));
 
-  "HoleObs.Make direct graph tests: repeated emission and unresolved choices" >:: (fun () ->
+  "HoleObs.Make direct graph tests: repeated emission, unresolved choices and partial coverage" >:: (fun () ->
       let module HO = HoleObs.Make (struct
         type cnstrnt = Terms.formula
         let shallow_atoms acc f = List.rev_append f acc
@@ -1182,7 +1182,26 @@ let tests = "Infer" >::: [
       assert_equal ~msg:"unresolved choice must mark hole unavailable"
         (Some HO.obs_ambiguous_msg) !(h2.hole_obs_unavailable);
       assert_equal ~msg:"unavailable hole must emit no requirements"
-        [] !(h2.hole_requires));
+        [] !(h2.hole_requires);
+      (* 3. The outer pass serves both endpoints. Only the middle hole
+         needs the inner collection, which cannot supply the outer atom. *)
+      let left = mk_hole 1 and middle = mk_hole 2 and right = mk_hole 3 in
+      let holes = [left; middle; right] in
+      let nodes = List.map (fun (h : HO.hole_observation) ->
+          mk_oe ~lo:h.hole_id ~hi:h.hole_id (HO.Oe_hole h)) holes in
+      let node kind = mk_oe ~lo:1 ~hi:3 kind in
+      let inner = node (HO.Oe_attach (holes, [], [], node (HO.Oe_bag (cns1 :: nodes)))) in
+      let outer = node (HO.Oe_attach ([left; right], [], [], node (HO.Oe_bag [cns2; inner]))) in
+      HO.run_obs_graph holes outer;
+      List.iter (fun (h : HO.hole_observation) ->
+          assert_equal ~msg:"partial coverage keeps all holes available"
+            None !(h.hole_obs_unavailable);
+          assert_equal ~msg:"each hole gets the inner atom exactly once"
+            [atom1] (List.filter ((=) atom1) !(h.hole_requires));
+          assert_equal ~msg:"only the endpoints get the outer atom"
+            (if h == middle then [] else [atom2])
+            (List.filter ((=) atom2) !(h.hole_requires)))
+        holes);
 
   (* FIXME: write some very simple test -- verifiable by reading. *)
 (*
