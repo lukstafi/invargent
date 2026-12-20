@@ -1708,6 +1708,25 @@ let jfield k = function
      | None -> assert_failure ("JSON: missing field " ^ k))
   | _ -> assert_failure ("JSON: expected object for field " ^ k)
 
+let skipped_output ~json source =
+  let args = if json then ["-holes_json"] else [] in
+  let status, out, err, produced = run_hole_cli ~args source in
+  assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_equal ~printer:(String.concat ", ") [] produced;
+  let diagnostic = if json then err else out in
+  assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
+  out
+
+let skipped_holes_json source =
+  let doc = decode_strict_utf8_json (skipped_output ~json:true source) in
+  match jfield "holes" doc with
+  | `Arr holes -> holes
+  | _ -> assert_failure "expected a JSON array of holes"
+
+let run_skipped source =
+  let text = skipped_output ~json:false source in
+  text, skipped_holes_json source
+
 let assert_withheld_json ~expected_patterns ~reason_substr src =
   let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
   assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
@@ -2302,37 +2321,13 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
 |hole});
   "#588: skipped and committed items keep their own hole statuses" >:: (fun () ->
       let source = skipped_rigid_f ^ "let f = fun y -> ?\n" ^ hole_avl_skipped () in
-      let run args =
-        let status, out, err, produced = run_hole_cli ~args source in
-        assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_equal ~printer:(String.concat ", ") [] produced;
-        let diagnostic = if args = [] then out else err in
-        assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
-        out in
-      let text = run [] in
+      let text, holes = run_skipped source in
       assert_bool text (contains text "Hole in f\n  goal: unsolved");
       assert_bool text (contains text "Hole in rotr\n  goal: unreached");
-      let doc = decode_strict_utf8_json (run ["-holes_json"]) in
-      match jfield "holes" doc with
-      | `Arr holes ->
-        assert_equal [`Str "f", `Str "unsolved"; `Str "f", `Str "goal";
+      assert_equal [`Str "f", `Str "unsolved"; `Str "f", `Str "goal";
                       `Str "rotr", `Str "unreached"]
-          (List.map (fun h -> jfield "item" h, jfield "status" h) holes)
-      | _ -> assert_failure "expected a JSON array of holes");
+          (List.map (fun h -> jfield "item" h, jfield "status" h) holes));
   "#655: discarded runtime_failure continuation does not taint independent holes" >:: (fun () ->
-      let run_skipped source =
-        let run args =
-          let status, out, err, produced = run_hole_cli ~args source in
-          assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
-          assert_equal ~printer:(String.concat ", ") [] produced;
-          let diagnostic = if args = [] then out else err in
-          assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
-          out in
-        let text = run [] in
-        let doc = decode_strict_utf8_json (run ["-holes_json"]) in
-        match jfield "holes" doc with
-        | `Arr holes -> text, holes
-        | _ -> assert_failure "expected a JSON array of holes" in
       let check_independent source =
         let text, holes = run_skipped source in
         assert_bool text (contains text "Hole in f\n  goal: unsolved");
@@ -2375,16 +2370,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          `Str "h", `Str "unsolved"]
         (List.map (fun h -> jfield "item" h, jfield "status" h) arg_holes));
   "#655: discarded assert false continuation and nested let controls" >:: (fun () ->
-      let run_json source =
-        let status, out, err, produced = run_hole_cli ~args:["-holes_json"] source in
-        assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_equal ~printer:(String.concat ", ") [] produced;
-        assert_bool err (contains err "Could not witness satisfiability");
-        match jfield "holes" (decode_strict_utf8_json out) with
-        | `Arr holes -> holes
-        | _ -> assert_failure "expected a JSON array of holes" in
       let af_holes =
-        run_json
+        skipped_holes_json
           (skipped_rigid_f ^
            "let g = fun x -> if x <= 0 then (let _ = assert false in f ?) else ?\n\
             let h = fun y -> g ?\n") in
@@ -2398,7 +2385,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal (`Arr [`Str "1 ≤ n"]) (jfield "requires" (List.nth af_holes 3));
       (* A discarded continuation nested inside a failure argument also stays independent. *)
       let nested_rf_holes =
-        run_json
+        skipped_holes_json
           (skipped_rigid_f ^
            "let g = fun x -> let _ = runtime_failure (let _ = runtime_failure ? in f ?) in ?\n\
             let h = fun y -> let _ = g y in ?\n") in
@@ -2415,7 +2402,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          they must stay unsolved rather than raising Undefined variable f. *)
       List.iter (fun rhs ->
           let holes =
-            run_json
+            skipped_holes_json
               (skipped_rigid_f ^
                "let g = fun x -> " ^ rhs ^ "\n\
                 let h = fun y -> let _ = g y in ?\n") in
@@ -6736,16 +6723,19 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       ignore (infer_source ~check:true filled_255);
       (* Without [~source], guarded field splits mark the guard preview unavailable
          and omit reconstructed arm text while keeping patterns and goals. *)
+      let assert_arm_goals label text goal =
+        List.iter (fun pattern ->
+            let expected = "\n    pattern: " ^ pattern ^ "\n      goal: " ^ goal ^ "\n" in
+            assert_bool (label ^ ": missing arm and goal" ^ expected ^ "in:\n" ^ text)
+              (contains text expected))
+          ["((True as b), z)"; "((False as b), z)"] in
       let no_src_text =
         Format.asprintf "%a" (Holes.pr_text ?source:None) (fst (run_hole_obs_test esc255_src)) in
       assert_bool ("no-source preview must be valid UTF-8:\n" ^ no_src_text)
         (String.is_valid_utf_8 no_src_text);
       assert_bool ("no-source preview must note guard preview unavailable:\n" ^ no_src_text)
         (contains no_src_text "guard preview unavailable: guard source unavailable");
-      assert_bool ("no-source preview must keep patterns and goals:\n" ^ no_src_text)
-        (contains no_src_text "pattern: ((True as b), z)"
-         && contains no_src_text "pattern: ((False as b), z)"
-         && contains no_src_text "goal: Integer 0");
+      assert_arm_goals "no-source preview" no_src_text "Integer 0";
       assert_bool ("no-source preview must omit reconstructed arm text:\n" ^ no_src_text)
         (not (contains no_src_text "-> ?"));
       (* Non-UTF-8 bytes inside a guard omit reconstructed arm text in CLI output
@@ -6758,10 +6748,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           (String.is_valid_utf_8 text);
         assert_bool (label ^ ": expected guard preview unavailable note:\n" ^ text)
           (contains text "guard preview unavailable: guard source contains non-UTF-8 bytes");
-        assert_bool (label ^ ": expected candidate patterns and goals:\n" ^ text)
-          (contains text "pattern: ((True as b), z)"
-           && contains text "pattern: ((False as b), z)"
-           && contains text "goal: Integer");
+        assert_arm_goals label text "Integer n";
         assert_bool (label ^ ": reconstructed arm text must be omitted:\n" ^ text)
           (not (contains text "-> ?") && not (contains text "| ((True as b), z)"));
         assert_withheld_json
@@ -8083,6 +8070,7 @@ let rec size : ∀a, k. Box (a, k) → Integer k = fun b ->
 let f : ∀a, k. Box (a, k) → Integer 0 = fun l ->
   let keep = l in
   let l = EmptyB in
+  let _ = l in
   if ? then need_pos keep else 0
 |hole} in
       let cs_spliced = apply_guard carrier_shadow in
@@ -11610,13 +11598,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
         "#439: an identity on a product index of two sums" >:: (fun () ->
           let source ?(flex=false) n =
-            let xs = List.init n (Printf.sprintf "x%d")
-            and ys = List.init n (Printf.sprintf "y%d") in
-            let product = Printf.sprintf "(%s) * (%s)"
-                (String.concat " + " xs) (String.concat " + " ys) in
+            let _, _, vars, product = TestFixtures.make_prod_source "x" "y" n in
             let guard = if flex then "[_]" else "" in
             Printf.sprintf "let rec large : ∀%s%s. Num (%s) → Num (%s) = fun v -> v"
-              (String.concat ", " (xs @ ys)) guard product product in
+              vars guard product product in
           (* 60 and 64 expand. At 65 the flexible scheme must cancel a
              factored product, while the rigid one keeps its written type. *)
           List.iter (fun n ->
@@ -11647,11 +11632,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             assert_failure ("expected the solver's expansion limit at the definition, got: " ^ msg)
           | _ -> assert_failure "expected the solver's expansion limit at the definition");
         "#497: monomial expansion cap reports one typed Expansion cause from NumDefs and NumLogic" >:: (fun () ->
-          let xs = List.init 65 (Printf.sprintf "x%d")
-          and ys = List.init 65 (Printf.sprintf "y%d") in
-          let vars = String.concat ", " (xs @ ys) in
-          let prod = Printf.sprintf "(%s) * (%s)"
-              (String.concat " + " xs) (String.concat " + " ys) in
+          let _, _, vars, prod = TestFixtures.make_prod_source "x" "y" 65 in
           let expected name =
             "numerical solving exceeded its expansion limit of 4096 \
              monomials in the definition of " ^ name in
@@ -18001,7 +17982,7 @@ let rec outer_join : ∀%s[_]. Cap (%s) → Cap ⊤ = fun _ ->
   let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
   h (make_cap_le_a True)
 |} binders expr hvar hvar in
-          let _, annot = infer_source ~check:false src in
+          let _, annot = infer_source ~check:true src in
           match find_nested_letrec ~outer:"outer_join" ~inner:"h" annot with
           | Some ((([arg], [], Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r]))) as outer),
                   (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner), _) ->
@@ -18045,7 +18026,7 @@ let rec outer_join_both : ∀%s, %s[_]. Cap (%s ⊔ %s) → Bool = fun _ ->
   let _ = h1 (make_cap_le_a True) in
   let _ = h2 (make_cap_le_b True) in True
 |} v1 v2 v1 v2 v1 v1 v2 v2 in
-            let _, annot = infer_source ~check:false src in
+            let _, annot = infer_source ~check:true src in
             match List.find_map (function
                 | ILetRecVal (_, "outer_join_both", _, sch, _, _, _, _) -> Some sch
                 | _ -> None) annot with
@@ -18061,7 +18042,7 @@ let rec outer_join_both : ∀%s, %s[_]. Cap (%s ⊔ %s) → Bool = fun _ ->
                                 v1 v2 (pr_to_str pr_typscheme sch))
             | None -> assert_failure "missing outer_join_both")
           [("e1", "g1"); ("h1", "g1")];
-        let _, annot_const = infer_source ~check:false {|
+        let _, annot_const = infer_source ~check:true {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
 datacons CTop : Cap Top
@@ -18098,7 +18079,7 @@ let rec outer_meet : ∀%s, %s[_]. Cap (%s ⊓ %s) → %s = fun _ ->
   let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
   %s
 |} v1 v2 v1 v2 ret v1 v1 body in
-            let _, annot = infer_source ~check:false src in
+            let _, annot = infer_source ~check:true src in
             match List.find_map (function
                 | ILetRecVal (_, "outer_meet", _, sch, _, _, _, _) -> Some sch
                 | _ -> None) annot with

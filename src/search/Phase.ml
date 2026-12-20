@@ -193,9 +193,9 @@ let next_supplier supplier ~request_supplier =
   | Untried -> Untried
   | Tried -> Tried
 
-(* When a postcondition restart enters pass [k = elapsed + 1] past the current
-   widening threshold ([slack <= 0]), mirror [Invariants.ml:2231-2232]:
-   [jump_at' = 2 * k + 1], leaving [slack' = jump_at' - k = k + 1 = elapsed + 2]. *)
+(* A restart at or past the widening threshold moves it to [2 * k + 1],
+   where [k = elapsed + 1] is the next pass. That leaves [k + 1] passes
+   of slack unless the new threshold overflows. *)
 let restart_slack ~elapsed slack =
   if slack <= 0 then
     let next_pass = elapsed + 1 in

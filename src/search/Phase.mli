@@ -141,11 +141,10 @@ val next : Settings.t -> t -> events -> transition option
     [after_failure.measure.rounds_left <= 0] and [allow_finite_retry] is [false]. *)
 val retry : allow_finite_retry:bool -> t -> after_failure:t -> t option
 
-(** Transition for resuming a converged pass from a seed (mirrors re-entering
-    [Invariants.solve]'s loop at [pass + 1] with [~jump_at:disj_step.(5)] and
-    no [supplier_pass]). Returns [None] when [measure.rounds_left <= 0]. Otherwise
-    keeps the minimum, spends one round, advances [elapsed], [entries],
-    [before_sort_negatives] and heuristics, resets [supplier] to [Untried],
-    and resets the widening window to [settings.widen_after - (elapsed + 1)].
+(** Resume a converged pass from a seed. [resume] returns [None] when
+    [measure.rounds_left <= 0]. Otherwise it keeps the minimum and spends
+    one round. It advances [elapsed], [entries], [before_sort_negatives]
+    and heuristics. It resets [supplier] to [Untried] and the widening
+    window to [settings.widen_after - (elapsed + 1)].
     Raises [Invalid_argument] on prologue or restart stages, which cannot converge. *)
 val resume : Settings.t -> t -> t option

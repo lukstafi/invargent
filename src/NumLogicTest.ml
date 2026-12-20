@@ -120,6 +120,10 @@ let find_guard_work_summary lines =
       (Printf.sprintf "expected one TRACE guard_work line, got %d"
          (List.length found))
 
+let guard_work_used budget =
+  let _, lines = Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget) in
+  (find_guard_work_summary lines).gw_used
+
 let cmp_v v1 v2 = Same_quant
 
 (* Shared #331/#361 conclusion-validation matrix exercised by both NumLogicTest
@@ -837,6 +841,26 @@ let tests = "NumLogic" >::: [
     let i = v "i" and j = v "j" and k = v "k" and l = v "l" and m = v "m" and n = v "n" in
     let k0 = v "k0" and k1 = v "k1" and k2 = v "k2" and k3 = v "k3" in
     let l1 = v "l1" and l2 = v "l2" in
+    let check_disjelim label ~target_vs ~preserve ~bvs brs expected =
+      let _, _, ans, dsj = disjelim q ~target_vs ~preserve ~bvs
+          ~param_bvs:bvs ~guess:false ~initstep:false brs in
+      assert_equal ~msg:(label ^ ": projected branch count")
+        ~printer:string_of_int (List.length brs) (List.length dsj);
+      assert_bool (label ^ ": expected bound preserved in ans")
+        (implies_cnj (satisfiable_exn ans) expected);
+      ans, dsj in
+    (* A common bound must also hold in every projected branch. Extremum
+       bounds inferred by combining branches need only hold in [ans]. *)
+    let check_common_bound label ~target_vs ~preserve brs expected =
+      let ans, dsj = check_disjelim label ~target_vs ~preserve ~bvs:preserve brs expected in
+      List.iter (fun (_, br) ->
+          assert_bool (label ^ ": input branch implies ans")
+            (implies_cnj (satisfiable_exn br) ans))
+        brs;
+      List.iter (fun br ->
+          assert_bool (label ^ ": projected polytope preserves expected bound")
+            (implies_cnj (satisfiable_exn br) expected))
+        dsj in
     [
       "projected polytope face constant past max_int" >:: (fun () ->
         (* Eliminating local j across two max_int offsets produces a projected
@@ -851,12 +875,9 @@ let tests = "NumLogic" >::: [
         ] in
         let bvs_poly = vars_of_list [m; k0; k1; k2; k3; l1] in
         let preserve_poly = VarSet.add i bvs_poly in
-        let _, _, ans_poly, dsj_poly = disjelim q ~target_vs:(VarSet.singleton i)
-            ~preserve:preserve_poly ~bvs:bvs_poly ~param_bvs:bvs_poly
-            ~guess:false ~initstep:false brs_poly in
-        assert_equal ~printer:string_of_int 2 (List.length dsj_poly);
-        assert_bool "polytope case keeps representable subopti bound i <= max(l1, m)"
-          (implies_cnj (satisfiable_exn ans_poly) (numeric_formula "i ≤ max(l1, m)")));
+        ignore (check_disjelim "projected face constant" ~target_vs:(VarSet.singleton i)
+          ~preserve:preserve_poly ~bvs:bvs_poly brs_poly
+          (numeric_formula "i ≤ max(l1, m)")));
       "shared unrepresentable inequality in ineqn" >:: (fun () ->
         (* The ridge between i <= -(M-1) and M <= k produces the unrepresentable
            face i <= k - (2*M - 1) in ineqn, which together with k <= M implies
@@ -902,12 +923,9 @@ let tests = "NumLogic" >::: [
           [], numeric_formula "i ≤ m";
         ] in
         let preserve_coef = vars_of_list [i; j; m; l1; l2; n] in
-        let _, _, ans_coef, dsj_coef = disjelim q ~target_vs:(VarSet.singleton i)
-            ~preserve:preserve_coef ~bvs:VarSet.empty ~param_bvs:VarSet.empty
-            ~guess:false ~initstep:false brs_coef in
-        assert_equal ~printer:string_of_int 2 (List.length dsj_coef);
-        assert_bool "overflowing variable coefficient still preserves i <= max(n, m)"
-          (implies_cnj (satisfiable_exn ans_coef) (numeric_formula "i ≤ max(n, m)")));
+        ignore (check_disjelim "projected face denominator" ~target_vs:(VarSet.singleton i)
+          ~preserve:preserve_coef ~bvs:VarSet.empty brs_coef
+          (numeric_formula "i ≤ max(n, m)")));
       "projected equation variable coefficient denominator past max_int" >:: (fun () ->
         (* Eliminating local k from branch equations produces a row in brs_eqn
            with denominator M*(M-1) exceeding max_int; opti transitive closure
@@ -918,13 +936,9 @@ let tests = "NumLogic" >::: [
           [], numeric_formula "n = l2 ∧ l2 ≤ l1";
         ] in
         let preserve_eq_coef = vars_of_list [i; j; l1; l2; n] in
-        let _, _, ans_eq_coef, dsj_eq_coef = disjelim q
-            ~target_vs:(vars_of_list [i; n])
-            ~preserve:preserve_eq_coef ~bvs:VarSet.empty ~param_bvs:VarSet.empty
-            ~guess:false ~initstep:false brs_eq_coef in
-        assert_equal ~printer:string_of_int 2 (List.length dsj_eq_coef);
-        assert_bool "overflowing equation coefficient still preserves n = min(l1, l2)"
-          (implies_cnj (satisfiable_exn ans_eq_coef) (numeric_formula "n = min(l1, l2)")));
+        ignore (check_disjelim "projected equation denominator" ~target_vs:(vars_of_list [i; n])
+          ~preserve:preserve_eq_coef ~bvs:VarSet.empty brs_eq_coef
+          (numeric_formula "n = min(l1, l2)")));
       "unrepresentable validate order guard under initstep" >:: (fun () ->
         (* Under initstep, validate does not emit an arm whose order guard
            -k - 2*max_int <= 0 cannot fit in int, falling back to the
@@ -958,35 +972,13 @@ let tests = "NumLogic" >::: [
           [], numeric_formula ("n = i + " ^ min_s ^ " ∧ i ≤ 0");
         ] in
         let preserve_min = vars_of_list [i; n] in
-        let _, _, ans_min, dsj_min = disjelim q ~target_vs:(VarSet.singleton n)
-            ~preserve:preserve_min ~bvs:preserve_min ~param_bvs:preserve_min
-            ~guess:false ~initstep:false brs_min in
-        let expected = numeric_formula ("n = i + " ^ min_s) in
-        assert_bool "common equation n = i + min_int is preserved in ans"
-          (implies_cnj (satisfiable_exn ans_min) expected);
-        List.iter (fun br ->
-            assert_bool "projected polytope preserves n = i + min_int"
-              (implies_cnj (satisfiable_exn br) expected))
-          dsj_min);
+        check_common_bound "min_int common equation" ~target_vs:(VarSet.singleton n)
+          ~preserve:preserve_min brs_min
+          (numeric_formula ("n = i + " ^ min_s)));
       "#664: min_int monomial coefficient on RHS survives disjunction elimination" >:: (fun () ->
         let min_s = string_of_int min_int in
-        let check_disjelim label ~target_vs ~preserve brs expected =
-          let _, _, ans, dsj = disjelim q ~target_vs ~preserve ~bvs:preserve
-              ~param_bvs:preserve ~guess:false ~initstep:false brs in
-          assert_equal ~msg:(label ^ ": projected branch count")
-            ~printer:string_of_int (List.length brs) (List.length dsj);
-          assert_bool (label ^ ": expected bound preserved in ans")
-            (implies_cnj (satisfiable_exn ans) expected);
-          List.iter (fun (_, br) ->
-              assert_bool (label ^ ": input branch implies ans")
-                (implies_cnj (satisfiable_exn br) ans))
-            brs;
-          List.iter (fun br ->
-              assert_bool (label ^ ": projected polytope preserves expected bound")
-                (implies_cnj (satisfiable_exn br) expected))
-            dsj in
         let preserve_mono = vars_of_list [i; j] in
-        check_disjelim "i <= min_int * j"
+        check_common_bound "i <= min_int * j"
           ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
           [
             [], numeric_formula ("i ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
@@ -995,7 +987,7 @@ let tests = "NumLogic" >::: [
           (numeric_formula ("i ≤ " ^ min_s ^ " j"));
         (* Both variable orderings: pivoting on j yields 1/2^62 on i, while
            pivoting on i leaves -min_int directly on j. *)
-        check_disjelim "j <= min_int * i"
+        check_common_bound "j <= min_int * i"
           ~target_vs:(VarSet.singleton j) ~preserve:preserve_mono
           [
             [], numeric_formula ("j ≤ " ^ min_s ^ " i ∧ 0 ≤ j");
@@ -1006,7 +998,7 @@ let tests = "NumLogic" >::: [
            x + 1/2^62 <= 0, where norm_by_all_gcd keeps 2^62 * x + 1 <= 0. *)
         let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
         let preserve_x = VarSet.singleton x in
-        check_disjelim "rational 1 <= min_int * x"
+        check_common_bound "rational 1 <= min_int * x"
           ~target_vs:preserve_x ~preserve:preserve_x
           [
             [], numeric_formula ("1 ≤ " ^ min_s ^ " x ∧ x ≤ -1");
@@ -1016,7 +1008,7 @@ let tests = "NumLogic" >::: [
         (* Both min_int (left) and -min_int (right) monomials plus a min_int
            RHS constant in the same inequality. *)
         let preserve_both = vars_of_list [i; j; k] in
-        check_disjelim "mixed-side min_int inequality"
+        check_common_bound "mixed-side min_int inequality"
           ~target_vs:(VarSet.singleton i) ~preserve:preserve_both
           [
             [], numeric_formula
@@ -1029,7 +1021,7 @@ let tests = "NumLogic" >::: [
            every monomial on the left in either orientation, yet fits across
            the two sides, including through separate_subst. *)
         let expected_eq = numeric_formula ("i + " ^ min_s ^ " k = " ^ min_s ^ " j") in
-        check_disjelim "mixed-side min_int common equation"
+        check_common_bound "mixed-side min_int common equation"
           ~target_vs:(VarSet.singleton i) ~preserve:preserve_both
           [
             [], numeric_formula ("i + " ^ min_s ^ " k = " ^ min_s ^ " j ∧ 0 ≤ i");
@@ -4143,8 +4135,7 @@ let tests = "NumLogic" >::: [
       assert_bool "all goals survive the cap"
         (implies_cnj (satisfiable_exn ans) expected &&
          implies_cnj (satisfiable_exn expected) ans);
-      (find_guard_work_summary
-         (snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)))).gw_used in
+      guard_work_used budget in
     let at_limit = run "x <= 510"
     and over_limit = run "x <= 510 ∧ w = min(0, w1)" in
     assert_bool (Printf.sprintf "expected pairwise work at 512, got %d" at_limit)
@@ -4181,10 +4172,7 @@ let tests = "NumLogic" >::: [
         GuardBudget.with_guard_search_budget budget (fun () ->
             snd (abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
                    ~nonparam_vars:VarSet.empty ~discard:[] branches)) in
-      let used =
-        (find_guard_work_summary
-           (snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)))).gw_used in
-      ans, used, GuardBudget.guard_budget_intervened budget in
+      ans, guard_work_used budget, GuardBudget.guard_budget_intervened budget in
     let fit_fillers = 130_813 in
     let ans_fit, used_fit, intervened_fit =
       run_budgeted (List.init fit_fillers (fun _ -> redundant) @ [split_br; guard_br]) in
@@ -4197,14 +4185,11 @@ let tests = "NumLogic" >::: [
          (3 * fit_fillers) used_fit)
       (used_fit >= 3 * fit_fillers);
     let skip_fillers = 130_816 in
-    let saved_work = !GuardBudget.guard_abduction_work in
+    (* 300,000 covers abduction alone (2 * 130,816 rows). A guard scan
+       would raise the cost to 3 * 130,816 rows. *)
     let ans_skip, used_skip, intervened_skip =
-      Fun.protect ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work)
-        (fun () ->
-           (* Above 2 * 130,816 for abduction alone; below 3 * 130,816 if the
-              zero-allowance guard scan still ran. *)
-           GuardBudget.guard_abduction_work := 300_000;
-           run_budgeted (List.init skip_fillers (fun _ -> redundant) @ [guard_br])) in
+      with_ref GuardBudget.guard_abduction_work 300_000 (fun () ->
+          run_budgeted (List.init skip_fillers (fun _ -> redundant) @ [guard_br])) in
     assert_equal ~msg:"130,817 cases still abduce i <= 0"
       ~printer:(Terms.pr_to_str pr_formula)
       (numeric_formula "i <= 0") ans_skip;

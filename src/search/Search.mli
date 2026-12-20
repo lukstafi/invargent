@@ -57,13 +57,10 @@ module Make
     d_seen_finite_states : Sorts.finite_history;
   }
 
-  (** Two distinct failure outcomes matching [Invariants.ml]:
-      - [Backtrack (f, d)]: the caller's [finish] frame may cut a discard and
-        retry against [d]'s remaining budget; at the top of a run, only a
-        [Backtrack] failure triggers driver replays;
-      - [Abort (f, d)]: skips enclosing [finish] frames (mirroring an uncaught
-        [raise] inside [finish]), intercepted only by the reachable-assert and
-        term-abduction retry guards. *)
+  (** [Backtrack (f, d)] lets the caller cut a discard and retry with
+      [d]'s remaining budget. Only [Backtrack] triggers driver replays.
+      [Abort (f, d)] bypasses these retries. Only the reachable-assert
+      and term-abduction retry guards intercept it. *)
   type run_outcome =
     | Run_ok of converged
     | Backtrack of Problem.failure * descent

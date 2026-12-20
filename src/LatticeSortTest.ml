@@ -116,21 +116,36 @@ let run_native q c brs =
     ans
   | Error (exn, _) -> assert_failure ("native abd failed: " ^ describe_exn exn)
 
-let make_local_q outer locals =
-  let is_local x = List.mem x locals in
-  make_q
-    ~uni_v:(fun x -> x = outer)
-    ~upward_of:(fun a b -> a = outer && is_local b)
+let make_prefix_q blocks =
+  let rec lookup x i = function
+    | [] -> i, false
+    | `Forall vs :: _ when List.mem x vs -> i, true
+    | `Exists vs :: _ when List.mem x vs -> i, false
+    | _ :: rest -> lookup x (i + 1) rest in
+  let rank x = fst (lookup x 0 blocks) in
+  let uni_v x = snd (lookup x 0 blocks) in
+  make_q ~uni_v
+    ~upward_of:(fun a b -> uni_v a && rank a < rank b)
+    ~cmp_v:(fun a b ->
+        let ra = rank a and rb = rank b in
+        if ra < rb then Left_of else if ra > rb then Right_of else Same_quant) ()
+
+(* [make_local_q] leaves variables outside its two blocks unordered. *)
+let make_local_q ?(tie=Same_quant) outers locals =
+  let uni_v x = List.mem x outers in
+  let upward_of a b = uni_v a && List.mem b locals in
+  make_q ~uni_v ~upward_of
     ~cmp_v:(fun a b ->
         if a = b then Same_quant
-        else if a = outer && is_local b then Left_of
-        else if is_local a && b = outer then Right_of
+        else if upward_of a b then Left_of
+        else if upward_of b a then Right_of
+        else if uni_v a && uni_v b then tie
         else Same_quant) ()
 
 let check_atomic_guard ?(chains = [["A"]; ["B"]]) ?(prior = []) prem concl expected =
   let poset = poset_exn chains in
   let e20 = VId (Lattice_sort, 20) in
-  let q = make_local_q e20 [v "f"; v "h"] and bvs = VarSet.singleton e20 in
+  let q = make_local_q [e20] [v "f"; v "h"] and bvs = VarSet.singleton e20 in
   LatticeDefs.with_lattice poset (fun () ->
       let ans = run_native q (call ~upward_of:q.upward_of bvs)
           [(true, [], [], prior); (true, [], prem, concl)] in
@@ -683,14 +698,7 @@ let tests = "LatticeSort" >::: [
       let p_ab = poset_exn [["A"; "Top"]; ["B"; "Top"]] in
       let p_abc = poset_exn [["A"; "C"]; ["B"; "C"]] in
       let e = v "e" and f = v "f" and p = v "e_p" and qv = v "e_q" and u_for = v "e_u" in
-      let q_ef = make_q
-          ~uni_v:(fun x -> x = e)
-          ~upward_of:(fun a b -> a = e && b = f)
-          ~cmp_v:(fun a b ->
-              if a = b then Same_quant
-              else if a = e && b = f then Left_of
-              else if a = f && b = e then Right_of
-              else Same_quant) () in
+      let q_ef = make_local_q [e] [f] in
       let bvs_e = VarSet.singleton e in
       let call_e = call ~upward_of:q_ef.upward_of bvs_e in
       let check_entails poset prem concl ans =
@@ -749,14 +757,7 @@ let tests = "LatticeSort" >::: [
             (List.exists (eq_atom (leq (c "B") (LVar qv))) ans_np_n);
 
           let e2 = v "e2" in
-          let q_comp = make_q
-              ~uni_v:(fun x -> x = e || x = e2)
-              ~upward_of:(fun a b -> (a = e || a = e2) && b = f)
-              ~cmp_v:(fun a b ->
-                  if a = b then Same_quant
-                  else if (a = e || a = e2) && b = f then Left_of
-                  else if a = f && (b = e || b = e2) then Right_of
-                  else Same_quant) () in
+          let q_comp = make_local_q [e; e2] [f] in
           let call_comp = call ~upward_of:q_comp.upward_of bvs_e in
           let comp_br = [(
             true, [],
@@ -837,7 +838,7 @@ let tests = "LatticeSort" >::: [
   "#760: an inexpressible foreign guard reports the local goal" >:: (fun () ->
       let poset = poset_exn [["B"]] in
       let u = v "e_u" and f = v "f" in
-      let q = make_local_q u [f] in
+      let q = make_local_q [u] [f] in
       let prem = [Leq (LVar f, LVar u, at 10)] in
       let goal = [Leq (c "B", LVar f, at 20)] in
       let brs = [true, [], prem, goal] in
@@ -858,47 +859,23 @@ let tests = "LatticeSort" >::: [
       let p_ab = poset_exn [["A"; "Top"]; ["B"; "Top"]] in
       let e20 = VId (Lattice_sort, 20) in
       let bvs = VarSet.singleton e20 in
-      let make_local_q = make_local_q e20 in
+      let local_q = make_local_q [e20] in
       let run_local q brs =
         run_native q (call ~upward_of:q.upward_of bvs) brs in
       let case name f = name >:: (fun () -> LatticeDefs.with_lattice p_ab f) in
       let f = v "f" and g = v "g" and h = v "h" and u_for = v "e_u" in
-      let q_for = make_q
-          ~uni_v:(fun x -> x = e20 || x = u_for)
-          ~upward_of:(fun a b -> (a = e20 || a = u_for) && b = f)
-          ~cmp_v:(fun a b ->
-              if a = b then Same_quant
-              else if (a = e20 || a = u_for) && b = f then Left_of
-              else if a = f && (b = e20 || b = u_for) then Right_of
-              else Same_quant) () in
-      let q_nested_for = make_q
-          ~uni_v:(fun x -> x = e20 || x = u_for)
-          ~upward_of:(fun a b -> (a = e20 || a = u_for) && (b = f || b = g))
-          ~cmp_v:(fun a b ->
-              if a = b then Same_quant
-              else if (a = e20 || a = u_for) && (b = f || b = g) then Left_of
-              else if (a = f || a = g) && (b = e20 || b = u_for) then Right_of
-              else Same_quant) () in
-      let rank_gf x =
-        if x = e20 then 0
-        else if x = g then 1
-        else if x = u_for then 2
-        else if x = f then 3
-        else 4 in
-      let q_gf = make_q
-          ~uni_v:(fun x -> x = e20 || x = u_for)
-          ~upward_of:(fun a b -> rank_gf a < rank_gf b && (a = e20 || a = u_for))
-          ~cmp_v:(fun a b ->
-              let ra = rank_gf a and rb = rank_gf b in
-              if ra < rb then Left_of else if ra > rb then Right_of else Same_quant) () in
-      let q_f = make_local_q [f] in
-      let q_fgh = make_local_q [f; g; h] in
-      let q_fh = make_local_q [f; h] in
+      let q_for = make_local_q [e20; u_for] [f] in
+      let q_nested_for = make_local_q [e20; u_for] [f; g] in
+      let q_gf = make_prefix_q
+          [`Forall [e20]; `Exists [g]; `Forall [u_for]; `Exists [f]] in
+      let q_f = local_q [f] in
+      let q_fgh = local_q [f; g; h] in
+      let q_fh = local_q [f; h] in
       [
         case "join with one upper bound in either orientation" (fun () ->
           List.iter (fun (n1, n2, rev_eq) ->
               let v1 = v n1 and v2 = v n2 in
-              let q = make_local_q [v1; v2] in
+              let q = local_q [v1; v2] in
               let join_eq =
                 if rev_eq then eq (join (LVar v2) (LVar v1)) (LVar e20)
                 else eq (LVar e20) (join (LVar v1) (LVar v2)) in
@@ -928,7 +905,7 @@ let tests = "LatticeSort" >::: [
         case "meet with one lower bound" (fun () ->
           List.iter (fun (n1, n2) ->
               let v1 = v n1 and v2 = v n2 in
-              let q = make_local_q [v1; v2] in
+              let q = local_q [v1; v2] in
               let meet_eq = eq (LVar e20) (meet (LVar v1) (LVar v2)) in
               let orig = [meet_eq; leq (c "A") (LVar v1)] in
               let brs = [
@@ -956,7 +933,7 @@ let tests = "LatticeSort" >::: [
         case "join with both operands bounded" (fun () ->
           List.iter (fun (n1, n2, rhs2, expected) ->
               let v1 = v n1 and v2 = v n2 in
-              let q = make_local_q [v1; v2] in
+              let q = local_q [v1; v2] in
               let join_eq = eq (LVar e20) (join (LVar v1) (LVar v2)) in
               let brs = [
                 (true, [], [], [join_eq]);
@@ -975,7 +952,7 @@ let tests = "LatticeSort" >::: [
 
         case "join with a constant preserves both bounds" (fun () ->
           let e1 = v "e1" in
-          let q_c = make_local_q [e1] in
+          let q_c = local_q [e1] in
           let join_c = eq (LVar e20) (join (LVar e1) (c "A")) in
           let ans_c = run_local q_c [
               (true, [], [], [join_c]);
@@ -989,7 +966,7 @@ let tests = "LatticeSort" >::: [
         case "nested constant bounds survive operand renaming" (fun () ->
           List.iter (fun (n1, n2) ->
               let v1 = v n1 and v2 = v n2 in
-              let q = make_local_q [v1; v2] in
+              let q = local_q [v1; v2] in
               let join_eq =
                 eq (LVar e20) (join (meet (LVar v1) (c "B")) (meet (LVar v2) (c "B"))) in
               let ans_j = run_local q [
@@ -1019,16 +996,7 @@ let tests = "LatticeSort" >::: [
           let bvs_pair = VarSet.of_list [e20; e21] in
           List.iter (fun (n1, n2) ->
               let v1 = v n1 and v2 = v n2 in
-              let is_local x = x = v1 || x = v2 in
-              let q = make_q
-                  ~uni_v:(fun x -> x = e20 || x = e21)
-                  ~upward_of:(fun a b -> (a = e20 || a = e21) && is_local b)
-                  ~cmp_v:(fun a b ->
-                      if a = b then Same_quant
-                      else if (a = e20 || a = e21) && is_local b then Left_of
-                      else if is_local a && (b = e20 || b = e21) then Right_of
-                      else if (a = e20 || a = e21) && (b = e20 || b = e21) then Same_params
-                      else Same_quant) () in
+              let q = make_local_q ~tie:Same_params [e20; e21] [v1; v2] in
               let join_eq =
                 eq (LVar e20) (join (meet (LVar v1) (LVar e21)) (meet (LVar v2) (LVar e21))) in
               let ans = run_native q (call ~upward_of:q.upward_of bvs_pair) [
@@ -1045,7 +1013,7 @@ let tests = "LatticeSort" >::: [
         case "nested local operands leave no guard" (fun () ->
           List.iter (fun (n1, n2, n3, n4) ->
               let v1 = v n1 and v2 = v n2 and v3 = v n3 and v4 = v n4 in
-              let q = make_local_q [v1; v2; v3; v4] in
+              let q = local_q [v1; v2; v3; v4] in
               let nested_eq =
                 eq (LVar e20) (join (meet (LVar v1) (LVar v2)) (meet (LVar v3) (LVar v4))) in
               let ans = run_local q [
@@ -1063,20 +1031,8 @@ let tests = "LatticeSort" >::: [
              compound and v1 carries no foreign restriction. *)
           List.iter (fun (n1, n2) ->
               let v1 = v n1 and v2 = v n2 and u_mid = v "e_mid" in
-              let rank_blk x =
-                if x = e20 then 0
-                else if x = v1 then 1
-                else if x = u_mid then 2
-                else if x = v2 then 3
-                else 4 in
-              let q_blk = make_q
-                  ~uni_v:(fun x -> x = e20 || x = u_mid)
-                  ~upward_of:(fun a b -> rank_blk a < rank_blk b && (a = e20 || a = u_mid))
-                  ~cmp_v:(fun a b ->
-                      let ra = rank_blk a and rb = rank_blk b in
-                      if ra < rb then Left_of
-                      else if ra > rb then Right_of
-                      else Same_quant) () in
+              let q_blk = make_prefix_q
+                  [`Forall [e20]; `Exists [v1]; `Forall [u_mid]; `Exists [v2]] in
               let join_eq = eq (LVar e20) (join (LVar v1) (LVar v2)) in
               let ans_j = run_local q_blk [
                   (true, [], [], [join_eq]);
@@ -1102,20 +1058,8 @@ let tests = "LatticeSort" >::: [
           List.iter (fun (n1, n2) ->
               let v1 = v n1 and g1 = v n2 and f_earl = v "f_earl"
               and u_mid = v "e_mid" and w_lat = v "e_w" in
-              let rank_blk x =
-                if x = e20 then 0
-                else if x = g1 || x = f_earl then 1
-                else if x = u_mid then 2
-                else if x = v1 || x = w_lat then 3
-                else 4 in
-              let q_blk2 = make_q
-                  ~uni_v:(fun x -> x = e20 || x = u_mid)
-                  ~upward_of:(fun a b -> rank_blk a < rank_blk b && (a = e20 || a = u_mid))
-                  ~cmp_v:(fun a b ->
-                      let ra = rank_blk a and rb = rank_blk b in
-                      if ra < rb then Left_of
-                      else if ra > rb then Right_of
-                      else Same_quant) () in
+              let q_blk2 = make_prefix_q
+                  [`Forall [e20]; `Exists [g1; f_earl]; `Forall [u_mid]; `Exists [v1; w_lat]] in
               (* Explicit local bound g1 <= w (join) and w <= g1 (meet) in the
                  conclusion (premise-free under the narrowed #657 boundary;
                  branch premises that constrain a compound operand deliberately
