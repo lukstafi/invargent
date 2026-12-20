@@ -11605,13 +11605,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
         "#439: an identity on a product index of two sums" >:: (fun () ->
           let source ?(flex=false) n =
-            let xs = List.init n (Printf.sprintf "x%d")
-            and ys = List.init n (Printf.sprintf "y%d") in
-            let product = Printf.sprintf "(%s) * (%s)"
-                (String.concat " + " xs) (String.concat " + " ys) in
+            let _, _, vars, product = TestFixtures.make_prod_source "x" "y" n in
             let guard = if flex then "[_]" else "" in
             Printf.sprintf "let rec large : ∀%s%s. Num (%s) → Num (%s) = fun v -> v"
-              (String.concat ", " (xs @ ys)) guard product product in
+              vars guard product product in
           (* 60 and 64 expand. At 65 the flexible scheme must cancel a
              factored product, while the rigid one keeps its written type. *)
           List.iter (fun n ->
@@ -11642,11 +11639,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             assert_failure ("expected the solver's expansion limit at the definition, got: " ^ msg)
           | _ -> assert_failure "expected the solver's expansion limit at the definition");
         "#497: monomial expansion cap reports one typed Expansion cause from NumDefs and NumLogic" >:: (fun () ->
-          let xs = List.init 65 (Printf.sprintf "x%d")
-          and ys = List.init 65 (Printf.sprintf "y%d") in
-          let vars = String.concat ", " (xs @ ys) in
-          let prod = Printf.sprintf "(%s) * (%s)"
-              (String.concat " + " xs) (String.concat " + " ys) in
+          let _, _, vars, prod = TestFixtures.make_prod_source "x" "y" 65 in
           let expected name =
             "numerical solving exceeded its expansion limit of 4096 \
              monomials in the definition of " ^ name in

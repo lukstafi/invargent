@@ -18,10 +18,8 @@ let same_poly t1 t2 =
    needs the 4,225-monomial expansion, which exceeds the limit (#439), so
    paths that promise to skip exact classification can be told apart. *)
 let large_rational_product () =
-  let xs = List.init 65 (Printf.sprintf "x%d")
-  and ys = List.init 65 (Printf.sprintf "y%d") in
-  let sum = String.concat " + " in
-  let source = Printf.sprintf "(%s) * (%s) + 1" (sum xs) (sum ys) in
+  let xs, ys, _, product = TestFixtures.make_prod_source "x" "y" 65 in
+  let source = product ^ " + 1" in
   let variable name = Lin (1, 1, VNam (Num_sort, name)) in
   let factor = function
     | name :: rest -> List.fold_left (fun t v -> add t (variable v)) (variable name) rest
@@ -946,11 +944,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
                | _ -> false) phi)
        | _ -> assert_failure "expected Box, Mk with two arguments, and zero");
       (* The large parenthesised product difference from #479 parses in both Num and Integer. *)
-      let xs = List.init 65 (Printf.sprintf "x%d")
-      and ys = List.init 65 (Printf.sprintf "y%d") in
-      let vars = String.concat ", " (xs @ ys) in
-      let prod = Printf.sprintf "(%s) * (%s)"
-          (String.concat " + " xs) (String.concat " + " ys) in
+      let _, _, vars, prod = TestFixtures.make_prod_source "x" "y" 65 in
       let parse_prog src =
         reset_state ();
         Fun.protect ~finally:reset_state (fun () ->
