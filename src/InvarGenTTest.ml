@@ -18091,7 +18091,7 @@ let rec outer_meet : ∀%s, %s[_]. Cap (%s ⊓ %s) → %s = fun _ ->
   let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
   %s
 |} v1 v2 v1 v2 ret v1 v1 body in
-            let _, annot = infer_source ~check:false src in
+            let _, annot = infer_source ~check:true src in
             match List.find_map (function
                 | ILetRecVal (_, "outer_meet", _, sch, _, _, _, _) -> Some sch
                 | _ -> None) annot with

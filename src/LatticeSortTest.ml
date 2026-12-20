@@ -130,7 +130,7 @@ let make_prefix_q blocks =
         let ra = rank a and rb = rank b in
         if ra < rb then Left_of else if ra > rb then Right_of else Same_quant) ()
 
-(* These two-block examples leave variables outside the prefix unordered. *)
+(* [make_local_q] leaves variables outside its two blocks unordered. *)
 let make_local_q ?(tie=Same_quant) outers locals =
   let uni_v x = List.mem x outers in
   let upward_of a b = uni_v a && List.mem b locals in

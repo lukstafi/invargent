@@ -85,8 +85,7 @@ type solution = {
   rol : Terms.answer Pred.Map.t;
 }
 
-(** Result of one postcondition-generalization stage, replacing the six
-    positional values in [Invariants.solve_constraints]. *)
+(** Result of one postcondition-generalization stage. *)
 type postcond_step = {
   sol : Terms.answer Pred.Map.t;
   branches : subst_branch list;
