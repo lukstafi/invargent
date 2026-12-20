@@ -127,6 +127,35 @@ let tests = "Terms" >::: [
           assert_failure "the earlier witness changed when its hole was filled"
       with Contradiction (Type_sort, "Quantifier violation", _, _) -> ());
 
+  "#784: singleton updates find variables inside index terms" >:: (fun () ->
+      let x = VId (Type_sort, 1) and n = VId (Int_sort, 2)
+      and o = VId (Order_sort, 3) and e = VId (Lattice_sort, 4) in
+      let unit = TCons (CNam "Unit", []) in
+      let t = Fun (TVar x, TCons (Extype 1,
+          [num (Mul [Lin (1,1,n)]); Alien (Order_term (OrderDefs.OVar o));
+           Alien (Lattice_term (LatticeDefs.Join (LatticeDefs.Bot, LatticeDefs.LVar e)))])) in
+      let key = VId (Type_sort, 5) in
+      let sb = VarMap.singleton key (t, dummy_loc) in
+      List.iter (fun (v, rhs) ->
+          let binding = rhs, dummy_loc in
+          let updated = VarMap.find key (update_one_sb v binding sb) in
+          let expected = subst_typ (VarMap.singleton v binding) t in
+          assert_equal expected (fst updated);
+          assert_equal (VarSet.mem v (fvs_typ t)) (fst updated <> t))
+        [x, unit; n, num (Cst (1,1)); o, Alien (Order_term OrderDefs.Top);
+         e, Alien (Lattice_term LatticeDefs.Top); VId (Type_sort, 6), unit]);
+
+  "#784: an absent variable needs no list of occurrence results" >:: (fun () ->
+      let x = VId (Type_sort, 1) and y = VId (Type_sort, 2) in
+      let leaf = TVar y in
+      let wide = TCons (CNam "Wide", List.init 10000 (fun _ -> leaf)) in
+      let sb = VarMap.singleton y (wide, dummy_loc) in
+      let before = Gc.minor_words () in
+      let updated = update_one_sb x (leaf, dummy_loc) sb in
+      let words = Gc.minor_words () -. before in
+      assert_bool "lost the untouched binding" (fst (VarMap.find y updated) == wide);
+      assert_bool "allocated at least a word per argument" (words < 10000.));
+
   "subst_of_cnj and revert_renaming preserve numeric sorts" >:: (fun () ->
     let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n")
     and x = VNam (Num_sort, "x") in

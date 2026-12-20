@@ -571,10 +571,13 @@ let fvs_typ = typ_fold
      with fold_tvar = (fun v -> VarSet.singleton v);
           fold_alien = fvs_alien_term}
 
-let has_var_typ v = typ_fold
-    {(typ_make_fold (||) false)
-     with fold_tvar = (fun v2 -> v = v2);
-          fold_alien = (has_var_alien_term v)}
+let has_var_typ v =
+  let rec occurs = function
+    | TVar w -> v = w
+    | TCons (_, args) -> List.exists occurs args
+    | Fun (a, b) -> occurs a || occurs b
+    | Alien t -> has_var_alien_term v t in
+  occurs
 
 type subst = (typ * loc) VarMap.t
 type hvsubst = var_name VarMap.t
