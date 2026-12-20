@@ -2941,7 +2941,7 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
     e1_dir = Path(args.e1_dir).resolve()
     out_dir = Path(args.out_dir).resolve()
     manifest_path = Path(args.manifest).resolve()
-    examples_dir = Path(args.examples_dir).resolve() if args.examples_dir is not None else None
+    examples_dir = cs.resolve_examples_dir(args)
     lean_dir = Path(args.lean_dir).resolve()
     probe_bin = Path(args.probe_bin).resolve()
 
@@ -3186,7 +3186,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--e1-dir", default=str(DEFAULT_E1_DIR))
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
     p.add_argument("--manifest", default=str(cs.PINNED_MANIFEST))
-    p.add_argument("--examples-dir", help="Read all fixtures from this directory.")
+    cs.add_examples_dir_argument(p)
     p.add_argument("--lean-dir", default=str(DEFAULT_LEAN_DIR))
     p.add_argument("--probe-bin", default=str(cs.DEFAULT_PROBE_BIN))
     p.add_argument("--verify-pin", action="store_true")
