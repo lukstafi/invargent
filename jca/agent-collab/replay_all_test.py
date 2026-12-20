@@ -3,6 +3,7 @@
 Uses temporary modules on PYTHONPATH so every case runs deterministically under
 any Python 3 interpreter, whether or not the real packages are installed.
 """
+from contextlib import nullcontext
 import fcntl
 import importlib.util
 import os
@@ -120,25 +121,31 @@ def test_numeric_driver_assertions_under_optimized_launcher():
     assert "AssertionError: unexpected numeric answers" in res.stdout, res.stdout
 
 
-def test_driver_deadline(*, outer):
+def test_driver_deadline(*, outer, exit_on_term=False):
     with TemporaryDirectory() as tmp:
         stage = Path(tmp)
         stage_runner(stage)
         (stage / "driver.py").write_text("""
 import fcntl
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 role = sys.argv[1] if len(sys.argv) > 1 else "driver"
-with open(role + ".lock", "w") as lock, open("gate") as gate:
+early_exit = role == "driver" and Path("exit").exists()
+with open(role + ".lock", "w") as lock, open("exit" if early_exit else "gate") as gate:
     fcntl.flock(lock, fcntl.LOCK_EX)
     if role == "driver":
         print("driver started", flush=True)
-        child = subprocess.Popen([sys.executable, __file__, "child"])
-        separate = subprocess.Popen([sys.executable, __file__, "separate"], start_new_session=True)
+        child = subprocess.Popen([sys.executable, __file__, "child"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not early_exit:
+            separate = subprocess.Popen([sys.executable, __file__, "separate"], start_new_session=True)
     Path(role + ".ready").touch()
     fcntl.flock(gate, fcntl.LOCK_SH)
+    if early_exit:
+        os._exit(0)
     if role == "driver":
         child.wait()
         separate.wait()
@@ -146,10 +153,13 @@ with open(role + ".lock", "w") as lock, open("gate") as gate:
         (stage / "next.py").write_text('print("replay: next check ran")\n', encoding="utf-8")
         args = [stage / REPLAY_ALL.name, "--only", r"^(driver|next)\.py$",
                 "--timeout", "60" if outer else "2"]
-        roles = ("driver", "child", "separate")
+        roles = ("driver", "child") if exit_on_term else ("driver", "child", "separate")
         # The gate releases any survivors even when testing an unfixed runner.
-        with (stage / "gate").open("w") as gate:
+        release = (stage / "exit").open("w") if exit_on_term else nullcontext()
+        with release as exit_gate, (stage / "gate").open("w") as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)
+            if exit_on_term:
+                fcntl.flock(exit_gate, fcntl.LOCK_EX)
             runner = replay_test_support.popen_python(args, cwd=stage, start_new_session=True)
             try:
                 for role in roles:
@@ -157,6 +167,9 @@ with open(role + ".lock", "w") as lock, open("gate") as gate:
                     assert replay_test_support.is_lock_held(stage / f"{role}.lock"), role
                 if outer:
                     runner.terminate()
+                    if exit_on_term:
+                        # EOF can coincide with SIGTERM while the child lives on.
+                        fcntl.flock(exit_gate, fcntl.LOCK_UN)
                 out, err = replay_test_support.finish_popen(runner, timeout=10)
                 for role in roles:
                     replay_test_support.wait_for_lock_release(stage / f"{role}.lock")
@@ -326,6 +339,7 @@ def main():
     test_numeric_driver_selection(replay_all)
     test_numeric_driver_assertions_under_optimized_launcher()
     test_driver_deadline(outer=True)
+    test_driver_deadline(outer=True, exit_on_term=True)
     test_driver_deadline(outer=False)
 
     # Negative control: a child that leaks an open file exits 0, yet run_replay

@@ -36,10 +36,12 @@ in the process tree, including children that started a new session.
 """
 import argparse
 import ast
+import io
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -133,6 +135,31 @@ class Terminated(BaseException):
     """Unwind the replay's temporary directories before restoring signal death."""
 
 
+def collect_output(process, deadline, terminated, data):
+    """Read to EOF and observe exit without reaping the session leader."""
+    with selectors.DefaultSelector() as pipes:
+        pipes.register(process.stdout, selectors.EVENT_READ)
+        while not terminated():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if pipes.get_map():
+                # Python retries interrupted reads. Bound the delay before
+                # checking for SIGTERM even when the driver is silent.
+                if pipes.select(min(0.25, remaining)):
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    if chunk:
+                        data.write(chunk)
+                    else:
+                        pipes.unregister(process.stdout)
+            elif os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                return True
+            else:
+                # A check can close stdout before it exits.
+                time.sleep(min(0.01, remaining))
+    return False
+
+
 def run_check(command, cwd, env, timeout):
     """Return merged output and the exit code. A per-check timeout has code None."""
     terminated = False
@@ -142,32 +169,29 @@ def run_check(command, cwd, env, timeout):
         nonlocal terminated
         terminated = True
 
+    data = io.BytesIO()
     previous = signal.signal(signal.SIGTERM, on_term)
     try:
         with subprocess.Popen(command, cwd=cwd, env=env, text=True, start_new_session=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-            deadline = time.monotonic() + timeout
-            timed_out = False
+            completed = False
             try:
-                # Python retries interrupted pipe reads. Bound the wait between
-                # signal checks even while draining output after a timeout.
-                while not terminated:
-                    wait = 0.25 if timed_out else min(0.25, deadline - time.monotonic())
-                    try:
-                        output, _ = process.communicate(timeout=wait)
-                        return output, None if timed_out else process.returncode
-                    except subprocess.TimeoutExpired:
-                        if not timed_out and time.monotonic() >= deadline:
-                            kill_process_tree(process.pid)
-                            timed_out = True
+                deadline = time.monotonic() + timeout
+                completed = collect_output(process, deadline, lambda: terminated, data)
             finally:
-                # An unreaped session leader reserves the process group ID.
-                if process.returncode is None and not timed_out:
+                # The unreaped leader still reserves the group ID if it exited
+                # just as SIGTERM arrived and a child redirected its output.
+                if terminated or not completed:
                     kill_process_tree(process.pid)
+            if not completed and not terminated:
+                collect_output(process, float("inf"), lambda: terminated, data)
     finally:
         signal.signal(signal.SIGTERM, previous)
         if terminated:
             raise Terminated
+    data.seek(0)
+    with io.TextIOWrapper(data, encoding=process.stdout.encoding) as text:
+        return text.read(), process.returncode if completed else None
 
 
 class Run:
