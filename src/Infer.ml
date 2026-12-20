@@ -1313,12 +1313,15 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
   (* Resolve the RHS before the binder enters scope. Its fresh type
      variable identifies the binding even if either name is rebound. *)
   let global_aliases = Hashtbl.create 2 in
+  let rec is_global g env =
+    if env == gamma0 then List.mem_assoc g gamma0
+    else match env with
+      | (x, _) :: rest -> x <> g && is_global g rest
+      | [] -> false in
   let record_alias gamma binder p rhs =
     match p, rhs with
-    | PVar _, Var (g, _) when holes <> None ->
-      let locals, globals = split_gamma gamma in
-      if not (List.mem_assoc g locals) && List.mem_assoc g globals then
-        Hashtbl.add global_aliases binder g
+    | PVar _, Var (g, _) when holes <> None && is_global g gamma ->
+      Hashtbl.add global_aliases binder g
     | _ -> () in
   let rec aux_in scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call ?in_app_spine gamma t e =
     match holes with
