@@ -1089,6 +1089,10 @@ class GenNumbersCliTest(unittest.TestCase):
                 "limits: InvarGenT 180 s per program" if h.startswith("limits:") else h
                 for h in header
             ]
+            dup_limits_header = [
+                "limits: each CHC solver 60 s, each CHC solver 30 s" if h.startswith("limits:") else h
+                for h in header
+            ]
 
             bad_cases = [
                 ("missing-clause-cmp", _serialize_csv(no_cmp_header, cols, rows), "clause_comparison is 'raw'"),
@@ -1097,6 +1101,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 ("dup-clause-cmp", _serialize_csv(dup_cmp_header, cols, rows), "duplicate provenance header key 'clause_comparison'"),
                 ("missing-limits", _serialize_csv(no_limits_header, cols, rows), "missing '# limits:' provenance header"),
                 ("bad-limits", _serialize_csv(bad_limits_header, cols, rows), "lacks 'each CHC solver <N> s'"),
+                ("dup-limits", _serialize_csv(dup_limits_header, cols, rows), "entry_any.csv: expected one CHC solver time limit"),
                 ("dup-col", _serialize_csv(header, cols + ["entries_differ"], rows), "duplicate CSV columns"),
                 ("missing-col", _serialize_csv(header, [c for c in cols if c != "entries_differ"], rows), "has no column for entries_differ"),
                 ("partial-golem", _serialize_csv(header, [c for c in cols if c != "any_golem_model"], rows), "incomplete golem columns"),

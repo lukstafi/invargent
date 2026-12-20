@@ -88,8 +88,8 @@ and optional ``golem``); free-text columns such as ``root_preconditions`` and
 ``clause_comparison`` header defaults to ``"raw"`` and duplicate or unknown
 values fail closed; because the paper reports differences up to bound-variable
 renaming, ``clause_comparison`` must be ``"alpha-normalized"``. The single
-``# limits:`` line must record ``each CHC solver <N> s`` so the paper's solver
-limit macro matches the table. Closed allowlists require ``tier`` in ``TIERS``,
+``# limits:`` line must record ``each CHC solver <N> s`` exactly once, with
+the same field syntax as results.csv. Closed allowlists require ``tier`` in ``TIERS``,
 ``entries_differ`` in ``{"yes", "no"}``, ``any_export`` equal to ``"ok"``,
 answer-check cells in ``{"passes", "fails", "undecided"}``, ``any_expected`` in
 ``{"sat", "unsat", ""}``, solver verdicts in ``RAN``, and model-check cells in
@@ -310,13 +310,15 @@ def load_entry_any(csv_path):
             "rerun bench/evaluate.py --entry any)" % cmp_mode
         )
     limits_val = limits_header(header, "entry_any.csv")
-    limit_match = CHC_LIMIT_RE.search(limits_val)
-    if not limit_match:
+    limits = CHC_LIMIT_RE.findall(limits_val)
+    if not limits:
         raise ValueError(
             "entry_any.csv: '# limits:' header lacks 'each CHC solver <N> s': %r"
             % limits_val
         )
-    chc_timeout_sec = int(limit_match.group(1))
+    if len(limits) != 1:
+        raise ValueError("entry_any.csv: expected one CHC solver time limit")
+    chc_timeout_sec = int(limits[0])
     golem_cols = ("golem", "golem_model", "any_golem", "any_golem_model")
     present_golem = [c for c in golem_cols if c in fieldnames]
     if present_golem and len(present_golem) != len(golem_cols):
