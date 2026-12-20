@@ -116,7 +116,9 @@ let solve_end outcome iter_no =
       emit (Printf.sprintf "TRACE solve %s t=%.3fs" outcome (elapsed ()))
 
 (** Reports the most actual loop entries in one attempt by [f], including
-    passes from attempts that raise. A fixture can start several searches. *)
+    passes from attempts that raise. A fixture can start several searches.
+    The suite records zero when [f] enters no loop. The CLI tally leaves
+    the count blank for a refusal before search. *)
 let with_max_pass_count report f =
   let saved_observer = !pass_observer in
   let highest = ref 0 in

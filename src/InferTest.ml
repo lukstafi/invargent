@@ -39,6 +39,25 @@ let tests = "Infer" >::: [
           (simplify [] [atom (Opti (l,r,dummy_loc))]))
       [a,larger; larger,a]);
 
+  "#754: coefficient overflow during package instantiation keeps the original guard" >:: (fun () ->
+    let open Defs in
+    let open Terms in
+    let open NumDefs in
+    let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n") in
+    let bound = A (Num_atom (Leq (Cst (0,1), Lin (max_int,1,i), dummy_loc))) in
+    let guard = [bound; bound] in
+    let decl = [i], guard, [TVar i], Extype 1, [TVar i] in
+    let instance scale =
+      let args = [Alien (Num_term (Lin (scale,1,n)))] in
+      ([n], [], TCons (Extype 1, args)), args in
+    let scheme, args = instance 1 in
+    (match package_view scheme args decl with
+     | Some (_, [_], _) -> ()
+     | _ -> assert_failure "the unscaled instance should drop one duplicate");
+    let scheme, args = instance 2 in
+    assert_raises (Failure "int_of_big_int") (fun () -> package_body scheme args decl);
+    assert_equal ~msg:"no replacement for the original guard" None (package_view scheme args decl));
+
   "#754: an outer premise cannot capture a hidden index" >:: (fun () ->
     let open Defs in
     let open Terms in

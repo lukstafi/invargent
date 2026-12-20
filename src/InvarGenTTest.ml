@@ -792,6 +792,8 @@ let assert_fixture_refuted name expected =
           | exception Checker.Rejected {refuted = true; msg; _} ->
             assert_bool msg (contains msg expected)))
 
+(* Render with the requested annotations directly. The CLI can hide a
+   compilation error by retrying with more annotations. *)
 let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
@@ -2024,7 +2026,7 @@ let guard_mask_case name start guard check =
              fixture.prefer_bound_to_local;
            check masked))
 
-let guard_local r name =
+let monomorphic_local r name =
   let b = List.find (fun b -> b.Holes.local && b.name = name) r.Holes.bindings in
   match b.scheme with
   | [], [], t -> t
@@ -2041,9 +2043,13 @@ let recursive_guard ?(caller="let f x = ") ?(local="g k = ")
 |hole} ^ caller ^ "let rec " ^ local ^ "if ? then (need_pos k; " ^
   step ^ ") else " ^ base ^ " in " ^ use ^ "\n"
 
+let curried_recursive_guard =
+  recursive_guard ~caller:"let f : ∀n. Integer n → Integer n = fun x -> "
+    ~local:"g k m = " ~use:"g x 0" "g (k - 1) m + 1"
+
 let check_identity_edit source =
   let r, g = single_guard source in
-  assert_equal ~msg:source (Some (guard_local r "k")) r.goal;
+  assert_equal ~msg:source (Some (monomorphic_local r "k")) r.goal;
   assert_equal [] r.given;
   assert_equal Holes.Guard_abduced g.guard_outcome;
   assert_equal (Some Holes.Else_checks) g.else_status;
@@ -2075,7 +2081,7 @@ let simplex_outer name start =
       assert_quantifier_refusal g;
       (* The nested comparison gives both rows integer types. Only the
          conditional call to row_op_aux2 needs an integer column. *)
-      (match guard_local r "i", guard_local r "i'", guard_local r "j" with
+      (match monomorphic_local r "i", monomorphic_local r "i'", monomorphic_local r "j" with
        | Terms.TCons (CNam "Integer", [_]), TCons (CNam "Integer", [_]), TVar _ -> ()
        | _ -> assert_failure "expected two integer rows and an open column");
       let _, control = single_guard (replace_once ~sub:"if i' <= i"
@@ -2105,8 +2111,8 @@ let tower_guard name start =
       (* array_length has already fixed the array structure. Its element
          remains universal, so showpiece cannot specialize it to Int.
          The failed projection also leaves the other inputs open. *)
-      (match guard_local r "leftPost", guard_local r "middlePost",
-             guard_local r "rightPost", guard_local r "i" with
+      (match monomorphic_local r "leftPost", monomorphic_local r "middlePost",
+             monomorphic_local r "rightPost", monomorphic_local r "i" with
        | Terms.TCons (CNam "Array", [TVar _; _]), TVar _, TVar _, TVar _ -> ()
        | _ -> assert_failure "expected only the left array structure");
       let _, control = single_guard (replace_once ~sub:"∀n, a [0≤n]. Array (a, n) → Integer n"
@@ -2438,7 +2444,7 @@ let id = fun x -> x
    let callback label = assert_hole_unavail label "constrained function passed as a callback" in
    let alias name reqs label r =
      assert_hole_goal_req label None reqs r;
-     match guard_local r name, r.Holes.goal with
+     match monomorphic_local r name, r.Holes.goal with
      | Terms.Fun (Terms.TVar v, _), Some (Terms.TVar w) ->
        assert_equal ~msg:label v w;
        assert_bool label (not r.Holes.any_type)
@@ -8399,10 +8405,10 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_rigid_refuses ~expected_name:"h" ~expected_atom:"a = (Integer 1)"
         (replace_once ~sub:"?" ~by:"1 <= k" source));
   "#878 guard: a curried arrow is outside the unary retry" >:: (fun () ->
-      let source = recursive_guard ~caller:"let f : ∀n. Integer n → Integer n = fun x -> "
-          ~local:"g k m = " ~use:"g x 0" "g (k - 1) m + 1" in
-      ignore (check_identity_refusal source);
-      let _, annot = infer_source (replace_once ~sub:"?" ~by:"1 <= k" source ^ "let run = f 2\n") in
+      ignore (check_identity_refusal curried_recursive_guard));
+  "#878 guard: a curried recursive call checks with an explicit guard" >:: (fun () ->
+      let source = replace_once ~sub:"?" ~by:"1 <= k" curried_recursive_guard in
+      let _, annot = infer_source (source ^ "let run = f 2\n") in
       check_and_run annot);
   "#878 guard: keep the base arm and earlier bindings fixed" >:: (fun () ->
       ignore (check_identity_refusal (recursive_guard ~base:"0" "g (k - 1) + 1"));
@@ -13084,34 +13090,16 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           String.sub base 0 idx in
         let one_test = "test (let p = run 1 2 (S Z) in observe p)\n" in
         let min_full_c = no_test ^ one_test in
-        let lower = replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1" in
-        let b = lower base in
-        let b_const_succ = replace_all ~sub:"r -> next x r" ~by:"_ -> x" b in
-        let b_captured = replace_all ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" b in
-        let neg1 = replace_all ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" base in
-        let stage1 = replace_all ~sub:"≤0]. Integer l"
-            ~by:"≤0 ∧ min(x + -l + -1,1 + -x)≤0]. Integer l" neg1 in
-        let shifted = base
-          |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)"
-          |> replace_all ~sub:"2*r-x" ~by:"2*r-x+1" in
+        let open TestFixtures.Review43 in
+        let {b; b_const_succ; b_captured; neg1; stage1; shifted;
+             min_tri_c; min_tri_b; min_single_c; min_single_b} =
+          variants ~minimal:min_full_c base in
         (* At i=1, key 0 admits the bad payload 0. Opening at key 1
            forces the payload to 1 and proves the step at every outer key. *)
         let choice = min_full_c
           |> replace_all ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
                ~by:"i=1 ∧ 0≤x ∧ x≤1"
           |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1" in
-        let tri_base =
-          replace_all
-            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
-            ~by:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ i+x≤1" no_test in
-        let min_tri_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"x+l≤1" tri_base ^ one_test in
-        let min_tri_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x+l≤1" tri_base ^ one_test in
-        let single_base =
-          replace_all
-            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
-            ~by:"0≤i ∧ i≤1 ∧ x=i" no_test in
-        let min_single_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"l≤x" single_base ^ one_test in
-        let min_single_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ l≤x" single_base ^ one_test in
         let neighbor_assert =
           (no_test
            |> replace_all ~sub:"r -> next x r" ~by:"_ -> 1"

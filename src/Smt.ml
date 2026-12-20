@@ -195,11 +195,6 @@ let int_lit x =
   let s = Num.string_of_num (Num.abs_num x) in
   if Num.sign_num x < 0 then "(- " ^ s ^ ")" else s
 
-let rec has_mul = function
-  | NumDefs.Mul _ -> true
-  | NumDefs.Add ts -> List.exists has_mul ts
-  | NumDefs.Cst _ | NumDefs.Lin _ -> false
-
 (* Structural [Int] term for inputs certified by [NumDefs.integer_summands],
    keeping products factored instead of expanding through [poly_of_term]. *)
 let struct_int_term t =
@@ -243,7 +238,7 @@ let integer_vars t =
   VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_term t)
 
 let structural_int_comparison ts =
-  List.for_all NumDefs.integer_summands ts && List.exists has_mul ts
+  List.for_all NumDefs.integer_summands ts && List.exists NumDefs.has_mul ts
 
 let compared ts =
   if !int_mode || List.for_all integer_vars ts then
@@ -333,7 +328,7 @@ let with_types ctors k =
   Fun.protect ~finally:(fun () -> fields := saved) k
 
 let integer_term t =
-  if NumDefs.integer_summands t && has_mul t then struct_int_term t
+  if NumDefs.integer_summands t && NumDefs.has_mul t then struct_int_term t
   else
     let poly = NumDefs.poly_of_term t in
     if not (NumDefs.integer_poly poly) then

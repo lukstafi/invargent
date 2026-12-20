@@ -1136,7 +1136,7 @@ let one_point_with ~blocked flex ls =
        excludes v itself and prevents later bindings from repeatedly
        growing the product during composition. Lin folds closed products. *)
     let direct v t =
-      ok v && subsort Int_sort (var_sort v) && Smt.has_mul t
+      ok v && subsort Int_sort (var_sort v) && NumDefs.has_mul t
       && NumDefs.term_size t <= NumDefs.max_poly_monomials
       && NumDefs.integer_summands t
       && let vars = NumDefs.fvs_term t in

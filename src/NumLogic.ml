@@ -1088,17 +1088,12 @@ let expand_mon_term c = function
     let ts = product_terms m fs in
     Mul (if c =/ !/1 then ts else expand_plain c [] :: ts)
 
-let pack_sum = function
-  | [] -> Cst (0,1)
-  | [t] -> t
-  | ts -> Add ts
-
 let expand_w (vars, cst, loc) =
   let vars = List.map (fun (m, c) -> expand_mon_term c m) vars in
   let cst =
     let j, k = frac_of_num cst in
     if j=0 then [] else [Cst (j, k)] in
-  pack_sum (List.rev (cst @ vars))
+  sum_terms (List.rev (cst @ vars))
 
 let split_signed_vars vars = partition_map (fun (m, c) ->
     let term = expand_mon_term (abs_num c) m in
@@ -1106,7 +1101,7 @@ let split_signed_vars vars = partition_map (fun (m, c) ->
 
 let expand_sides_cst (vars, cst, loc) =
   let left_vars, right_vars = split_signed_vars vars in
-  let pack vars = pack_sum (List.rev vars) in
+  let pack vars = sum_terms (List.rev vars) in
   pack left_vars, pack right_vars, cst, loc
 
 let unexpand_sides_cst ~cmp_v ((lhs, rhs), cst, lc) =
@@ -1150,7 +1145,7 @@ let expand_signed_sides ~split (vars, cst, _) =
   let initial = if cst =/ !/0 then [], [] else insert expand_cst cst ([], []) in
   let left, right = List.fold_left (fun sides (m, c) ->
       insert (fun k -> expand_mon_term k m) c sides) initial vars in
-  pack_sum left, pack_sum right
+  sum_terms left, sum_terms right
 
 let expand_sides row = expand_signed_sides ~split:false row
 
