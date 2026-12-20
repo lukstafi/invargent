@@ -1029,7 +1029,7 @@ let sep_unsolved cnj =
     (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
       function
       | Eqty (t1, t2, loc) when typ_is_type t1 ->
-        (t1, t2, loc)::cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
+        (t1, t2, loc, -1)::cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
       | Eqty (t1, t2, lc) when typ_is_numeric t1 ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
@@ -2616,16 +2616,24 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
          then raise
              (Contradiction (Type_sort, "Quantifier violation",
                              Some (TVar w, t'), loc)) in
+  let generation = ref 0 in
   let bind sb v t loc =
     if use_quants then check_quant_viol v t loc;
+    incr generation;
     update_one_sb_check use_quants check_quant_viol v (t, loc) sb in
   let new_notex, cnj = sep_unsolved cnj in
   let rec aux sb num_cn ord_cn lat_cn = function
     | [] -> sb, num_cn, ord_cn, lat_cn
-    | (t1, t2, loc)::cnj when t1 = t2 ->
+    | (t1, t2, _, _)::cnj when t1 = t2 ->
       aux sb num_cn ord_cn lat_cn cnj
-    | (t1, t2, loc)::cnj ->
-      match subst_typ sb t1, subst_typ sb t2 with
+    | (left, right, loc, fixed)::cnj ->
+      (* A caller's substitution need not be idempotent. Only propagate
+         a fixed point when both sides were unchanged, and only until
+         another child adds a binding. *)
+      let t2 = if fixed = !generation then right else subst_typ sb right in
+      let t1 = if fixed = !generation then left else subst_typ sb left in
+      let fixed = if t1 == left && t2 == right then !generation else -1 in
+      match t1, t2 with
       | t1, t2 when t1 = t2 -> aux sb num_cn ord_cn lat_cn cnj
       | Alien (Num_term t1), Alien (Num_term t2) ->
         aux sb (NumDefs.Eq (t1, t2, loc)::num_cn) ord_cn lat_cn cnj
@@ -2697,9 +2705,10 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
             raise
               (Contradiction (Type_sort, "Type arity mismatch",
                               Some (t1, t2), loc)) in
-        aux sb num_cn ord_cn lat_cn (List.map (fun (t1,t2)->t1,t2,loc) more_cnj @ cnj)
+        aux sb num_cn ord_cn lat_cn
+          (List.map (fun (t1,t2) -> t1,t2,loc,fixed) more_cnj @ cnj)
       | Fun (f1, a1), Fun (f2, a2) ->
-        let more_cnj = [f1, f2, loc; a1, a2, loc] in
+        let more_cnj = [f1, f2, loc, fixed; a1, a2, loc, fixed] in
         aux sb num_cn ord_cn lat_cn (more_cnj @ cnj)
       | (TCons (f, _) as t1,
                          (TCons (g, _) as t2)) ->
