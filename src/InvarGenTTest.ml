@@ -792,6 +792,8 @@ let assert_fixture_refuted name expected =
           | exception Checker.Rejected {refuted = true; msg; _} ->
             assert_bool msg (contains msg expected)))
 
+(* Render with the requested annotations directly. The CLI can hide a
+   compilation error by retrying with more annotations. *)
 let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
