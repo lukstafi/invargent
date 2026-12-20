@@ -14,6 +14,8 @@ The `jca` directory holds the research notes on joint constraint abduction that 
 
 The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/build_agent_collab_html.sh`. Both need `pandoc` and a checkout of [lukstafi.github.io](https://github.com/lukstafi/lukstafi.github.io) for the page template, found beside this repository or through `SITE_DIR`.
 
+To test page selection and missing website files locally, run `python3 -B jca/scripts/test_build_html.py` with Pandoc on your path.
+
 After rebuilding, run `npm ci --ignore-scripts` and `npm test` in `jca/scripts` with Node.js 20 or later. CI runs the same check on the committed HTML. It compiles Pandoc math spans with MathJax 3 (base and AMS) and checks local fragment links against the published pages. Open the pages in a browser to check script loading and layout.
 
 `jca/paper` holds a draft paper on the decidability results, written for FSCD 2027. From that directory, run `latexmk -pdf jca-finite-trees.tex` for the draft and `latexmk -pdf designated-proofs.tex` for the standalone proof section. Both use the LIPIcs class when installed and a stand-in layout otherwise. Open items print in red. Download the draft PDF from the `jca-finite-trees` artifact of a successful [Paper check run](https://github.com/lukstafi/invargent/actions/workflows/paper.yml) for your revision. The artifact uses the stand-in layout. Build with the LIPIcs class installed to check the submission layout. To verify the Lean names and their defining modules in the FSCD tables, run the [paper declaration check](lean/README.md#checking-paper-declarations).
