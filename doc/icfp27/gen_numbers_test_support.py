@@ -28,7 +28,7 @@ def run_gen_numbers(args, *, script=GEN_NUMBERS_PY, cwd=None, env=None):
     return proc
 
 
-def copy_floor_inputs(root):
+def create_floor_placeholders(root):
     # Only the names define the cohort. A reused test root would otherwise
     # need to overwrite the read-only copies from Dune's sandbox.
     for pattern in ("examples/*_exact.gadt", "bench/floor/*.gadt"):
@@ -55,7 +55,7 @@ def run_gen_numbers_on_results(
     fake_root = Path(tmp) / root_name
     results_dir = fake_root / "bench" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
-    copy_floor_inputs(fake_root)
+    create_floor_placeholders(fake_root)
     for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv"):
         dst = fake_root / rel
         if not dst.exists():

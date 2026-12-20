@@ -2496,7 +2496,7 @@ def regeneration_command(args: argparse.Namespace) -> str:
 
 def run_corpus(args: argparse.Namespace) -> dict:
     manifest_path = Path(args.manifest).resolve()
-    examples_dir = Path(args.examples_dir).resolve() if args.examples_dir is not None else None
+    examples_dir = resolve_examples_dir(args)
     probe_bin = Path(args.probe_bin).resolve() if args.probe_bin is not None else DEFAULT_PROBE_BIN.resolve()
     main_bin = None
     if args.parity:
@@ -2635,12 +2635,21 @@ def run_corpus(args: argparse.Namespace) -> dict:
     return summary
 
 
+def add_examples_dir_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--examples-dir", help="Read all fixtures from this directory.")
+
+
+def resolve_examples_dir(args: argparse.Namespace) -> Path | None:
+    # Only an explicit directory overrides the pinned equality fixtures.
+    return Path(args.examples_dir).resolve() if args.examples_dir is not None else None
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Extract FSCD E1 constraint shapes and E2 one-implication instances."
     )
     p.add_argument("--manifest", default=str(PINNED_MANIFEST))
-    p.add_argument("--examples-dir", help="Read all fixtures from this directory.")
+    add_examples_dir_argument(p)
     p.add_argument("--probe-bin", help="Use a prebuilt ShapeProbe.exe.")
     p.add_argument("--main-bin", help="Use a prebuilt Main.exe for parity.")
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))

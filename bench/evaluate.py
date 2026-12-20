@@ -3433,8 +3433,9 @@ def main():
                     "and write reached.csv without per-strategy ablation runs"
                     % " ".join(ABLATION_FLAGS))
     ap.add_argument("--ablation-full", action="store_true",
-                    help="with --ablation, switch every strategy off on every program, "
-                    "not only the ones its default run reached")
+                    help="switch off each strategy in turn on every program, including "
+                    "strategies the default run skipped. Can combine with "
+                    "--ablation-single-pass")
     ap.add_argument("--ablation-single-pass", action="store_true",
                     help="run ablation once in parallel without serial retries on "
                     "differing cells, writing ablation_single_pass.csv with distinct "

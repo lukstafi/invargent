@@ -4,8 +4,10 @@ Uses a stand-in Python compiler and stand-in drivers to test every injection mod
 targeting rule, fail-closed error, Python `.ml` write audit hook, `ocaml` shim,
 `--check-timeout` forwarding, `--strict`, and `--base`/`--compare-base` via `git archive`.
 """
+from contextlib import redirect_stderr
 import fcntl
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 import time
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 REPLAY_CONTROLS = HERE / "replay_controls.py"
@@ -268,6 +271,24 @@ def run_control_checked(*args, **kwargs):
     return res
 
 
+def test_control_diagnostic_on_exception():
+    failure = RuntimeError("control failed")
+
+    def fail():
+        os.write(2, b"supervisor diagnostic\n")
+        raise failure
+
+    forwarded = StringIO()
+    with patch.object(replay_controls, "run_control", fail), redirect_stderr(forwarded):
+        try:
+            run_control_checked()
+        except RuntimeError as exc:
+            assert exc is failure, exc
+        else:
+            raise AssertionError("run_control_checked swallowed the exception")
+    assert forwarded.getvalue() == "supervisor diagnostic\n", forwarded.getvalue()
+
+
 def test_modes_and_targeting(work, compiler, fixed_driver):
     # 1. Baseline none mode: 3 compiles, 4 ocaml runs, 0 writable .ml opens.
     res = run_cli(["--compiler", str(compiler), "--mode", "none", "--json", str(fixed_driver)])
@@ -488,6 +509,9 @@ with TemporaryDirectory() as tmp:
 
 
 def test_ocaml_attribution(work, compiler):
+    def report_rows(programs):
+        return [(p["label"].split()[0], p["differences"]) for p in programs]
+
     driver = work / "attribution_driver.py"
     driver.write_text('''"""Run file and stdin probes against successive exports of the same path."""
 import replay_support
@@ -570,7 +594,7 @@ with TemporaryDirectory() as tmp:
         + [resolved, None, None, resolved]
     ), runs
     report = data["report"]
-    assert [(p["label"].split()[0], p["differences"]) for p in report["programs"]] == [
+    assert report_rows(report["programs"]) == [
         ("alpha", []), ("alpha", ["ocaml exited with 21"]),
         ("beta", ["ocaml exited with 23"]),
         ("(unattributed)", ["ocaml exited with 24", "ocaml exited with 22"]),
@@ -693,7 +717,7 @@ with TemporaryDirectory() as tmp:
         "tag_b_cross_a1": (None, None, None),
     }, by_tag
     report_t = data_t["report"]
-    assert [(p["label"].split()[0], p["differences"]) for p in report_t["programs"]] == [
+    assert report_rows(report_t["programs"]) == [
         ("a1", ["ocaml exited with 31"]), ("b1", ["ocaml exited with 32"]),
         ("a2", []), ("b2", []), ("(unattributed)", ["ocaml exited with 33"]),
     ], report_t
@@ -750,8 +774,8 @@ else:
     ])
     assert tampered.returncode == 0, tampered.stdout + tampered.stderr
     report_14 = json.loads(tampered.stdout)["report"]
-    assert [(p["label"].split()[0], p["differences"]) for p in report_14["programs"]
-            if p["status"] == "differs"] == [
+    differing = (p for p in report_14["programs"] if p["status"] == "differs")
+    assert report_rows(differing) == [
         ("float_crossing", ["ocaml exited with 3"]),
     ], report_14
 
@@ -2656,6 +2680,7 @@ def main():
         test_ml_file_stale_export_and_timeout_cleanup(work, compiler)
         test_signed_status_and_launch_errors(work, compiler)
         test_stall_timeout(work, compiler, fixed_driver)
+        test_control_diagnostic_on_exception()
         test_run_cli_leak_check(work, compiler)
         test_review_52_verification(work)
         test_replay_all_registration()

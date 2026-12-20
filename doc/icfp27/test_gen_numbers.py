@@ -38,14 +38,14 @@ sys.dont_write_bytecode = True
 
 if __package__:
     from .gen_numbers_test_support import (
-        copy_floor_inputs,
+        create_floor_placeholders,
         run_gen_numbers,
         run_gen_numbers_on_raw,
         run_gen_numbers_on_results,
     )
 else:
     from gen_numbers_test_support import (
-        copy_floor_inputs,
+        create_floor_placeholders,
         run_gen_numbers,
         run_gen_numbers_on_raw,
         run_gen_numbers_on_results,
@@ -593,7 +593,7 @@ class GenNumbersCliTest(unittest.TestCase):
             root = Path(tmp) / "root"
             results_dir = Path(tmp) / "elsewhere"
             (root / "bench").mkdir(parents=True)
-            copy_floor_inputs(root)
+            create_floor_placeholders(root)
             results_dir.mkdir()
             for name in ("dsolve.tsv", "liquidhaskell.tsv"):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)

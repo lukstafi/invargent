@@ -187,7 +187,7 @@ def check_transcripts(blocks, invargent, examples, scratch, *, source_name="manu
     print(f"Matched {len(TRANSCRIPT_STATUSES)} CLI transcripts.", flush=True)
 
 
-def check_bsearch(blocks, invargent, examples, cwd):
+def check_bsearch(blocks, invargent, examples, cwd, *, source_name="manual"):
     programs = [block for _, block in blocks if re.search(r"(?m)^let bsearch key vec =", block)]
     if len(programs) != 1:
         raise SystemExit("Expected one displayed binary search program.")
@@ -203,19 +203,21 @@ def check_bsearch(blocks, invargent, examples, cwd):
     )
     require_run(["ocaml", "compare.ml"], cwd, 0, lambda _: True, "comparator assertions")
 
-    signatures = [block for _, block in blocks if block.startswith("val bsearch :")]
-    if len(signatures) != 1 or "[...]" in signatures[0]:
+    signatures = [(line, block) for line, block in blocks if block.startswith("val bsearch :")]
+    if len(signatures) != 1 or "[...]" in signatures[0][1]:
         raise SystemExit("Expected one complete displayed binary search signature.")
+    line, signature = signatures[0]
     displayed = Path("bsearch.gadt")
     annotated = Path("liquid_bsearch2_harder4_annotated_inplace.gadt")
     (cwd / displayed).write_text(program, encoding="utf-8")
     shutil.copyfile(examples / annotated, cwd / annotated)
     for source in (displayed, annotated):
         interface = source.with_suffix(".gadti")
-        expected = f"[...]\n{signatures[0]}\nInvarGenT: Generated file {interface}\n[...]"
+        expected = f"[...]\n{signature}\nInvarGenT: Generated file {interface}\n[...]"
         require_run(
             [invargent, "-inform", source], cwd, 0,
             lambda output: check_excerpt(expected, output), expected,
+            location=f"{source_name}:{line}",
         )
     print("Matched both binary search signatures and checked the comparator.", flush=True)
 
@@ -233,7 +235,7 @@ def main():
         check_transcripts(blocks, invargent, examples, scratch, source_name=manual_path.name)
         bsearch = scratch / "bsearch"
         bsearch.mkdir()
-        check_bsearch(blocks, invargent, examples, bsearch)
+        check_bsearch(blocks, invargent, examples, bsearch, source_name=manual_path.name)
 
 
 if __name__ == "__main__":

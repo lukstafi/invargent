@@ -144,6 +144,13 @@ with an exact conversion over the binary64 integer range. \tmverbatim{external
 let to\_num : all n[-9007199254740992 <= n \&\& n <= 9007199254740992].
 Integer n -> Num n = "float\_of\_int"}.
 
+The exporter changes the first letter of a datatype name to lowercase.
+If the result is an OCaml keyword, it prefixes an underscore.
+Thus \tmverbatim{Match} becomes \tmverbatim{\_match} and
+\tmverbatim{Match\_} becomes \tmverbatim{match\_}.
+A value named by an OCaml keyword uses a raw identifier instead.
+For example, \tmverbatim{val} becomes \tmverbatim{\textbackslash\#val}.
+
 The syntax \tmverbatim{external let} allows us to name an OCaml library
 function or give an OCaml definition which we opt-out from translating to
 InvarGenT. Such a definition will be verified against the rest of the program

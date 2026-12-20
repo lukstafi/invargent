@@ -73,6 +73,21 @@ class VerifyTutorialLineTest(unittest.TestCase):
                 str(ctx.exception),
             )
 
+    def test_bsearch_mismatch_names_the_signature_line(self):
+        blocks = [
+            (4, 'external let compare : t\n  "compare"\nlet bsearch key vec = ()\n'),
+            (12, "val bsearch : t\n"),
+        ]
+        with tempfile.TemporaryDirectory(prefix="invargent-vt-") as tmp:
+            root = Path(tmp)
+            examples = root / "examples"
+            examples.mkdir()
+            (examples / "liquid_bsearch2_harder4_annotated_inplace.gadt").touch()
+            result = subprocess.CompletedProcess(["invargent"], 0, "wrong signature\n")
+            with mock.patch.object(vt, "run", return_value=result):
+                with self.assertRaisesRegex(SystemExit, r"^manual\.tex:12: invargent -inform"):
+                    vt.check_bsearch(blocks, "invargent", examples, root, source_name="manual.tex")
+
     def test_unrecognized_transcript_and_timeout_report_manual_source_line(self):
         bad_manual = (
             "\\begin{code}\n"
