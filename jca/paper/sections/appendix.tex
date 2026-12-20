@@ -1412,7 +1412,7 @@ its first file, which is shown relative to \code{lean/JCA}.
 \begin{table}[ht]
 \centering
 \small
-\begin{tabular}{@{}lp{0.62\textwidth}l@{}}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}Xl@{}}
 \toprule
 File & Checked statement & Used in \\
 \midrule
@@ -1445,14 +1445,15 @@ File & Checked statement & Used in \\
 \code{thesis-review-1} & The three-instance argument.
   & Prop.~\ref{prop:payload} \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \caption{Machine-checked lemmas.}\label{tab:mech}
 \end{table}
 
 \begin{table}[ht]
 \centering
 \small
-\begin{tabular}{@{}p{0.26\textwidth}p{0.70\textwidth}@{}}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.25\linewidth}%
+  >{\raggedright\arraybackslash}X@{}}
 \toprule
 Claim & Exact declarations in \code{lean/JCA} \\
 \midrule
@@ -1527,7 +1528,7 @@ Tiling compiler, transfer, promise, and diagonal
     \code{Torus.Examples.run\_verticalBlocked}, \code{Torus.Examples.run\_wrapWord\_false},
     \code{Torus.Examples.run\_wrapWord\_true}. \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \caption{Declaration map for the one-implication and tiling results in
   \code{lean/JCA} (full tiling map in \code{lean/JCA/Tiling/README.md}).}\label{tab:one-mech}
 \end{table}
