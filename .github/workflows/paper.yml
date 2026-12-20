@@ -18,7 +18,7 @@ on:
       - 'bench/dsolve.tsv'
       - 'bench/liquidhaskell.tsv'
       - '.github/workflows/paper.yml'
-      - '.github/scripts/ensure-ubuntu-apt-sources.sh'
+      - '.github/scripts/install-paper-deps.sh'
   workflow_dispatch:
 
 permissions:
@@ -36,21 +36,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Some AWS ubuntu-26.04 runners boot with an empty ubuntu.sources
-      # (actions/runner-images#15501). Remove this step with the script once
-      # that issue closes.
-      - name: Ensure Ubuntu apt sources are present
-        run: .github/scripts/ensure-ubuntu-apt-sources.sh
-
-      - name: Install Dune and pdftotext
-        run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ocaml-dune ocaml poppler-utils
-
-      # Keep this package list in sync with README.md.
+      # The helper also installs Dune, OCaml and pdftotext.
       - name: Install TeX packages from README.md
         run: |
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          .github/scripts/install-paper-deps.sh \
             latexmk texlive-latex-base texlive-latex-recommended \
             texlive-latex-extra texlive-fonts-extra texlive-science texlive-pictures \
             texlive-plain-generic texlive-publishers texlive-luatex lmodern texlive-bibtex-extra
