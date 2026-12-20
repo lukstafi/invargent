@@ -230,7 +230,11 @@ We drew the mutants from the \NMutationOriginals{} programs accepted in the earl
 Of these, \NMutationPrograms{} had a site for at least one of our edits.
 We tightened a numeric guard, shifted an integer literal by one, or changed a constructor constraint by dropping a premise or shifting a result index.
 For each program we took up to two edits of each kind in a fixed hash order, each applied alone.
-We left the tests intact and kept $\kw{assert\ false}$ arms in the OCaml export.
+We left the tests intact and used \texttt{-keep\_assert\_false} to retain $\kw{assert\ false}$ arms in the OCaml export.
+The flag also delayed the sorting of negative constraints by one iteration.
+With the flag, inference refused one original, \texttt{guard\_kills\_sibling\_arm}.
+Without it, the original passed.
+We kept all its planned edits.
 
 At revision \texttt{\NMutationRevision}, \tool accepted \NMutationAccepted{} of the \NMutationSample{} mutants.
 \NMutationTimeouts{} searches timed out and \NMutationErrors{} runs reported a tool error.
