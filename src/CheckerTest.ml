@@ -69,7 +69,7 @@ let solver_log_lines k = snd (capture_solver_log k)
 (** Writes a mock SMT solver script answering [(echo "ready")], optional
     portfolio tactics ([default], [qsat], [qe]), optional plain [(check-sat)],
     and [(get-info :reason-unknown)], then invokes [f script] and cleans up. *)
-let with_mock_z3 ?(name="z3") ?plain ?(stall_reason=false)
+let with_mock_solver ?(name="z3") ?plain ?(stall_reason=false)
     ?(default=("unknown", "(:reason-unknown \"incomplete\")")) ?qsat ?qe f =
   let dir = Filename.temp_dir "invargent_mock_smt_" "" in
   let script = Filename.concat dir name in
@@ -1179,7 +1179,7 @@ let same x = mk x (x + 1)
           Format.asprintf "%a" pr_signature [List.hd (List.rev annot)] in
         assert_equal ~cmp:InvarGenTTest.equal_signature_tokens ~printer:Fun.id
           "val same : ∀n. Integer n → ∃k[k ≤ n + 1].Integer k" (run ());
-        with_mock_z3 ~plain:("unknown", "(:reason-unknown \"timeout\")") @@ fun script ->
+        with_mock_solver ~plain:("unknown", "(:reason-unknown \"timeout\")") @@ fun script ->
         let saved = !Checker.solver_command in
         Fun.protect ~finally:(fun () -> Checker.solver_command := saved) @@ fun () ->
         Checker.solver_command := script;
@@ -1745,7 +1745,7 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
         assert_equal Smt.Sat (Smt.check solver));
     "#139: cvc5 deadline covers a partial reason for unknown" >:: (fun () ->
         skip_if (not (Smt.in_path "python3")) "python3 is not on PATH";
-        with_mock_z3 ~name:"cvc5" ~plain:("unknown", "") ~stall_reason:true
+        with_mock_solver ~name:"cvc5" ~plain:("unknown", "") ~stall_reason:true
           (fun script ->
              let solver = Smt.start script ~rlimit:0 ~timeout_ms:3000 in
              Fun.protect ~finally:(fun () -> Smt.close solver) @@ fun () ->
@@ -2756,7 +2756,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
               Smt.pop solver;
               ans) in
         (* 3a. qsat timeout + qe resource limit -> Ambiguous, both steps survive. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"timeout\")")
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           (fun script ->
@@ -2770,7 +2770,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   (contains msg "[undecided]"
                    && contains msg "[the solver stopped with an ambiguous reason: qsat: timeout; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]"));
         (* 3b. qsat canceled + qe resource limit -> Ambiguous (earlier canceled not hidden). *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"canceled\")")
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           (fun script ->
@@ -2784,7 +2784,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   (contains msg "[undecided]"
                    && contains msg "[the solver stopped with an ambiguous reason: qsat: canceled; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]"));
         (* 3c. qsat resource limit + qe incomplete -> Resource_limit (not hidden by incomplete). *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
@@ -2800,7 +2800,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                    && not (contains msg "-check_timeout")
                    && not (contains msg "ambiguous")));
         (* 3d. qsat bare timeout + qe incomplete -> Timeout. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("timeout", "")
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
@@ -2816,7 +2816,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                    && not (contains msg "-check_rlimit")
                    && not (contains msg "ambiguous")));
         (* 3e. 3-step default_first portfolio preserves default, qsat, and qe in order. *)
-        with_mock_z3
+        with_mock_solver
           ~default:("unknown", "(:reason-unknown \"incomplete\")")
           ~qsat:("unknown", "(:reason-unknown \"timeout\")")
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
@@ -2835,7 +2835,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   (contains msg "[undecided]"
                    && contains msg "[the solver stopped with an ambiguous reason: default: incomplete; qsat: timeout; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]"));
         (* 3f. Uniform reasons preserve every step in Portfolio and format once. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           (fun script ->
@@ -2852,14 +2852,14 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   (contains msg "[the solver ran out of its resource limit: max. resource limit exceeded; see -check_rlimit]"
                    && not (contains msg "qsat:")));
         (* 3g. Later step deciding Unsat still succeeds after earlier Unknown. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"timeout\")")
           ~qe:("unsat", "")
           (fun script ->
               assert_equal Smt.Unsat (run_direct ~default_first:false script);
               assert_equal None (check_with_script script lin_q_item));
         (* 3h. Already-expired deadline on a quantified check returns Single timeout without calling the solver. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
@@ -2878,7 +2878,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                     (not (contains logged "check-sat"))));
         (* 3i. Deadline expiring between qsat and qe skips qe deterministically and marks it Step_skipped. *)
         let run_mid_deadline ~qsat expected_steps expected_kind expected_msg =
-          with_mock_z3 ~qsat ~qe:("unsat", "") (fun script ->
+          with_mock_solver ~qsat ~qe:("unsat", "") (fun script ->
               let solver = Smt.start script ~rlimit:1000 ~timeout_ms:10_000 in
               let ticks = ref [100.0; 102.0] in
               let fake_now () =
@@ -2912,7 +2912,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           Smt.Timeout
           " [the solver timed out: qsat: timeout; qe: not run (deadline expired); see -check_timeout]";
         (* 3j. Non-z3 solver with quantified=true uses the single-step path and returns Single. *)
-        with_mock_z3 ~name:"other_smt" ~plain:("unknown", "(:reason-unknown resourceout)")
+        with_mock_solver ~name:"other_smt" ~plain:("unknown", "(:reason-unknown resourceout)")
           (fun script_other ->
               let solver = Smt.start script_other ~rlimit:1000 ~timeout_ms:10_000 in
               Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
@@ -3021,7 +3021,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
         let qf_item =
           ["p", Checker.All ([n], Checker.Atoms [mk_leaf (leq (NumDefs.Cst (0, 1)) (lin n))])] in
         let msg_p0 =
-          with_mock_z3
+          with_mock_solver
             ~qsat:("unknown", "(:reason-unknown \"canceled\")")
             ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
             (fun script -> check_undecided ~script ~rlimit:1000 ~timeout_ms:0 q_item) in
@@ -3032,7 +3032,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
            && not (contains msg_p0 "ambiguous")
            && not (contains msg_p0 "-check_timeout"));
         let check_plain_canceled ~name ~rlimit ~timeout_ms =
-          with_mock_z3 ~name ~plain:("unknown", "(:reason-unknown \"canceled\")")
+          with_mock_solver ~name ~plain:("unknown", "(:reason-unknown \"canceled\")")
             (fun script -> check_undecided ~script ~rlimit ~timeout_ms qf_item) in
         let msg_t_only = check_plain_canceled ~name:"z3" ~rlimit:0 ~timeout_ms:10_000 in
         assert_bool ("expected timeout-only diagnostic in:\n" ^ msg_t_only)
