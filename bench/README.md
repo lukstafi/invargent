@@ -420,6 +420,8 @@ python3 -B bench/compare.py --ablation --ignore-strategies cycle_written,hidden_
 
 In `--ablation` mode, changes in the `# strategies:` header appear once as strategies added and removed instead of on every `all` row. Each `none` row's `reached:` cell is compared as a set, reporting strategies gained and lost without flagging reach-order changes (`reached: unknown` and non-`reached:` cells stay raw strings). Passing `--ignore-strategies a,b` (repeatable; `none` and `all` cannot be set aside) drops those strategies' rows from both sides, reports the dropped row count once, warns on any name absent from both tables, and removes the named strategies from both `# strategies:` sets and every `none` row's `reached:` list before comparing. Verdict changes on remaining rows (`outcome`, `baseline`, `first_outcome`) continue to be reported as before. Without `--ablation`, the output is unchanged.
 
+To compare the strategies reached by default across `ablation.csv` and `reached.csv`, see the [`--reached-sets` example](#default-run-reached-counts---reached-only).
+
 ## Corpus tally
 
 ```bash
