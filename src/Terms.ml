@@ -1648,7 +1648,8 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | e when tight e -> aux ppf e
     | e -> fprintf ppf "(%a)" aux e
 
-  (* A binding printed as [let] would extend past a comma or semicolon. *)
+  (* Without parentheses, a [let] binding or an assertion would extend
+     past the comma or semicolon. *)
   and before_separator ppf = function
     | (Letin _ | Letrec _ | AssertLeq _ | AssertEqty _) as e ->
       fprintf ppf "(%a)" aux e

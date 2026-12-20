@@ -82,6 +82,11 @@ val recursive_answer :
   Defs.var_name list -> Defs.loc -> int -> solution ->
   Terms.hvsubst * Terms.subst * Terms.subst * Terms.typ_scheme
 val numeric_guard : Terms.formula -> NumDefs.formula
+val package_view : Terms.typ_scheme -> Terms.typ list ->
+  Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list ->
+  Terms.typ_scheme option
+
+(** Tests can observe each candidate tried by the guarded domain filter. *)
 val solved_index_witnesses :
   typ_sorts:(Terms.cns_name, Defs.sort list) Hashtbl.t ->
   cns_table:(Terms.cns_name,
@@ -94,6 +99,7 @@ val solved_index_witnesses :
   scheme:Terms.typ_scheme ->
   e:Terms.texpr ->
   ?tests:Terms.texpr list ->
+  ?on_guarded_trial:(Defs.var_name -> unit) ->
   unit ->
   Terms.choices
 
@@ -138,6 +144,9 @@ val problem_with_contract : (Terms.formula * Terms.typ) option -> problem -> pro
 
 val direct_answer : ?solved:Contract.item_solved -> Proposer.finished_candidate -> answer
 val answer_packages : answer -> (int * Defs.loc) list
+
+(** Forcing a tentative recursive scheme can raise a located [NoAnswer]
+    before [finish_answer] runs. *)
 val answer_scheme : answer -> Terms.typ_scheme option
 val finish_answer : answer -> Proposer.finished_candidate
 

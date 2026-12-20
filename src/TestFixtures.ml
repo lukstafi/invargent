@@ -1,3 +1,11 @@
+let assert_subst_equiv msg input sb residual =
+  let open NumLogic in
+  let output = sort_of_subst sb @ residual in
+  OUnit.assert_bool (msg ^ ": output implies input")
+    (implies_cnj (satisfiable_exn output) input);
+  OUnit.assert_bool (msg ^ ": input implies output")
+    (implies_cnj (satisfiable_exn input) output)
+
 let fixture_dir dir probe =
   let local = Filename.concat "." dir in
   if Sys.file_exists (Filename.concat local probe) then local
@@ -23,6 +31,50 @@ let replace_all text ~sub ~by =
     else (Buffer.add_char buf text.[i]; go (i + 1) found) in
   go 0 false;
   Buffer.contents buf
+
+(* The checker keeps both calls in the fixture test. Inference uses one call
+   for the triangle and singleton domains. *)
+module Review43 = struct
+  type variants = {
+    b : string;
+    b_const_succ : string;
+    b_captured : string;
+    neg1 : string;
+    stage1 : string;
+    shifted : string;
+    min_tri_c : string;
+    min_tri_b : string;
+    min_single_c : string;
+    min_single_b : string;
+  }
+
+  let lower = replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1"
+
+  let variants ~minimal base =
+    let b = lower base in
+    let b_const_succ = replace_all ~sub:"r -> next x r" ~by:"_ -> x" b in
+    let b_captured = replace_all ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" b in
+    let neg1 = replace_all ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" base in
+    let stage1 = replace_all ~sub:"≤0]. Integer l"
+        ~by:"≤0 ∧ min(x + -l + -1,1 + -x)≤0]. Integer l" neg1 in
+    let shifted = base
+      |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)"
+      |> replace_all ~sub:"2*r-x" ~by:"2*r-x+1" in
+    let tri_base =
+      replace_all
+        ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+        ~by:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ i+x≤1" minimal in
+    let min_tri_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"x+l≤1" tri_base in
+    let min_tri_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x+l≤1" tri_base in
+    let single_base =
+      replace_all
+        ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+        ~by:"0≤i ∧ i≤1 ∧ x=i" minimal in
+    let min_single_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"l≤x" single_base in
+    let min_single_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ l≤x" single_base in
+    {b; b_const_succ; b_captured; neg1; stage1; shifted;
+     min_tri_c; min_tri_b; min_single_c; min_single_b}
+end
 
 (** Replaces every occurrence of [sub] in [s], allowing [sub] to be absent.
     Use this for normalizing output; fixture edits must use {!replace_all}. *)
@@ -85,7 +137,7 @@ let oversized_invariant_pair lc2 =
                 Written, lc2);
   ]
 
-let constructor_loc line =
+let fixture_loc line =
   let pos col = {Lexing.dummy_pos with pos_lnum = line; pos_bol = 0; pos_cnum = col} in
   Defs.make_loc (pos 9) (pos 10)
 
@@ -94,7 +146,7 @@ let duplicate_k =
 
 let duplicate_program =
   let open Terms in
-  let k line = ValConstr (None, CNam "K", [], [], [], CNam "T", [], constructor_loc line) in
+  let k line = ValConstr (None, CNam "K", [], [], [], CNam "T", [], fixture_loc line) in
   [TypConstr (None, CNam "T", [], Defs.dummy_loc); k 2; k 4]
 
 let assert_duplicate_program run =
@@ -102,7 +154,7 @@ let assert_duplicate_program run =
   | _ -> OUnit.assert_failure "accepted the second declaration of K"
   | exception Defs.Report_toplevel (msg, Some loc) ->
     OUnit.assert_equal ~printer:Fun.id duplicate_k msg;
-    OUnit.assert_equal (constructor_loc 4) loc
+    OUnit.assert_equal (fixture_loc 4) loc
 
 let assert_decl_refused ~kind ~builtin_detail ?(parse=Parser.program)
     ?(column=9) ?(first_column=9) ?first ~line name source =
@@ -133,16 +185,16 @@ let duplicate_a =
 
 let duplicate_type_program =
   let open Terms in
-  let a line = TypConstr (None, CNam "A", [], constructor_loc line) in
+  let a line = TypConstr (None, CNam "A", [], fixture_loc line) in
   [a 2; a 4]
 
 let builtin_bool_program =
   let open Terms in
-  [TypConstr (None, CNam "Bool", [], constructor_loc 2)]
+  [TypConstr (None, CNam "Bool", [], fixture_loc 2)]
 
 let assert_builtin_result_refused run =
   let open Terms in
-  let loc = constructor_loc 2 in
+  let loc = fixture_loc 2 in
   CNames.iter (fun parent ->
       let item = ValConstr (None, CNam "K", [], [], [], parent, [], loc) in
       match run [item] with
@@ -154,14 +206,14 @@ let assert_builtin_result_refused run =
 
 let external_array_program =
   let open Terms in
-  [PrimTyp (None, CNam "Array", [Defs.Type_sort], "'a array", constructor_loc 2)]
+  [PrimTyp (None, CNam "Array", [Defs.Type_sort], "'a array", fixture_loc 2)]
 
 let assert_duplicate_type_program run =
   match run () with
   | _ -> OUnit.assert_failure "accepted the second declaration of type A"
   | exception Defs.Report_toplevel (msg, Some loc) ->
     OUnit.assert_equal ~printer:Fun.id duplicate_a msg;
-    OUnit.assert_equal (constructor_loc 4) loc
+    OUnit.assert_equal (fixture_loc 4) loc
 
 let assert_builtin_type_program name run =
   let expected = Printf.sprintf "Cannot declare type %s: %s is a built-in type" name name in
@@ -169,7 +221,7 @@ let assert_builtin_type_program name run =
   | _ -> OUnit.assert_failure ("accepted declaration of built-in type " ^ name)
   | exception Defs.Report_toplevel (msg, Some loc) ->
     OUnit.assert_equal ~printer:Fun.id expected msg;
-    OUnit.assert_equal (constructor_loc 2) loc
+    OUnit.assert_equal (fixture_loc 2) loc
 
 let assert_type_refused ?parse ?column ?first_column ?first ~line name source =
   assert_decl_refused ~kind:"type" ~builtin_detail:"is a built-in type"

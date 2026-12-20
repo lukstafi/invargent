@@ -2748,10 +2748,7 @@ let tests = "NumLogic" >::: [
       (String.concat " and " parts ^ if apply then " applied" else " retained") >:: (fun () ->
           let keep = vars_of_list (List.map v keep) in
           let input = List.concat_map numeric_formula parts in
-          let equivalent sb rem =
-            let output = sort_of_subst sb @ rem in
-            assert_bool "output implies input" (implies_cnj (satisfiable_exn output) input);
-            assert_bool "input implies output" (implies_cnj (satisfiable_exn input) output) in
+          let equivalent = TestFixtures.assert_subst_equiv (String.concat " and " parts) input in
           let sb, nsb, rem = separate_subst empty_q ~keep ~apply input in
           assert_bool "no kept variable published" (VarSet.for_all (fun v -> not (VarMap.mem v sb)) keep);
           assert_equal (VarMap.cardinal sb) (VarMap.cardinal nsb);

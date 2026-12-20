@@ -25,6 +25,11 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import replay_controls
 import replay_test_support
+from replay_test_support import (
+    is_lock_held as _is_lock_held,
+    wait_for_file as _wait_for_file,
+    wait_for_lock_release as _wait_for_lock_release,
+)
 
 STANDIN_COMPILER = '''#!/usr/bin/env python3
 import fcntl
@@ -1024,37 +1029,6 @@ print("fixture=" + fixture)
     assert res_base.returncode == 0, res_base.stdout + res_base.stderr
     base_stall = json.loads(res_base.stdout)
     assert len(base_stall["ocaml_runs"]) == 3, base_stall["ocaml_runs"]
-
-
-def _wait_for_file(path, timeout=10.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if path.is_file():
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"timed out waiting for {path}")
-
-
-def _is_lock_held(lock_path):
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        return False
-    finally:
-        os.close(fd)
-
-
-def _wait_for_lock_release(lock_path, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not _is_lock_held(lock_path):
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"detached process still holds {lock_path} after timeout/kill")
 
 
 def test_ml_file_stale_export_and_timeout_cleanup(work, compiler):

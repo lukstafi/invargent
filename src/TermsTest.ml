@@ -302,6 +302,20 @@ external filter : ∀n, a. List (a, n) → ∃k[k ≤ n].List (a, k) =
         (Format.flush_str_formatter ());
     );
 
+  "#776: a sequence keeps its right operand outside the let" >:: (fun () ->
+    let parse expr =
+      reset_state ();
+      match Parser.program Lexer.token (Lexing.from_string ("let a = " ^ expr)) with
+      | [LetVal (_, _, body, _, _)] -> body
+      | _ -> assert_failure expr in
+    Fun.protect ~finally:reset_state (fun () ->
+        let printed = pr_to_str pr_uexpr (parse "((let z = 0 in ()); z)") in
+        match parse printed with
+        | App (App (Var (seq, _),
+                    Letin (_, PVar ("z", _), Num (0, _), Cons (CNam "Tuple", [], _), _), _),
+               Var ("z", _), _) when seq = builtin_progseq -> ()
+        | _ -> assert_failure printed));
+
   "#777: assert num round-trips" >:: (fun () ->
     match round_trip_assertion "let a = assert num 1 <= (let n = 2 in n); 3" with
     | AssertLeq (Num (1, _), Letin (_, PVar ("n", _), Num (2, _), Var ("n", _), _),
@@ -1568,23 +1582,23 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           check_source_sorts TestFixtures.duplicate_type_program);
       TestFixtures.assert_duplicate_type_program (fun () ->
           check_source_sorts [
-            TypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 2);
+            TypConstr (None, CNam "A", [Type_sort], TestFixtures.fixture_loc 2);
             ValConstr (None, CNam "K", [], [],
                        [TCons (CNam "A", [TCons (booltype, [])])],
                        CNam "A", [VNam (Type_sort, "a")], dummy_loc);
-            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 4);
+            TypConstr (None, CNam "A", [], TestFixtures.fixture_loc 4);
           ]);
       TestFixtures.assert_duplicate_type_program (fun () ->
           check_source_sorts [
-            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 2);
+            TypConstr (None, CNam "A", [], TestFixtures.fixture_loc 2);
             PrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
                      Aux.Right "x", dummy_loc);
-            TypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 4);
+            TypConstr (None, CNam "A", [Type_sort], TestFixtures.fixture_loc 4);
           ]);
       TestFixtures.assert_duplicate_type_program (fun () ->
           check_source_sorts [
-            PrimTyp (None, CNam "A", [], "int", TestFixtures.constructor_loc 2);
-            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 4);
+            PrimTyp (None, CNam "A", [], "int", TestFixtures.fixture_loc 2);
+            TypConstr (None, CNam "A", [], TestFixtures.fixture_loc 4);
           ]);
       TestFixtures.assert_builtin_type_program "Bool" (fun () ->
           check_source_sorts TestFixtures.builtin_bool_program);

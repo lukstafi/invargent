@@ -316,6 +316,11 @@ let rec integer_summands = function
   | Add terms | Mul terms -> List.for_all integer_summands terms
   | _ -> false
 
+let rec has_mul = function
+  | Mul _ -> true
+  | Add ts -> List.exists has_mul ts
+  | Cst _ | Lin _ -> false
+
 let is_nonlinear_rational_poly p =
   is_nonlinear_poly p && not (integer_poly p)
 

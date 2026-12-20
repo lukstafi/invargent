@@ -1,14 +1,17 @@
-"""Check replay-all.py's selection, Python environment and numeric driver.
+"""Check replay-all.py's selection, environment, numeric driver and deadlines.
 
 Uses temporary modules on PYTHONPATH so every case runs deterministically under
 any Python 3 interpreter, whether or not the real packages are installed.
 """
+from contextlib import nullcontext
+import fcntl
 import importlib.util
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import sys
 from tempfile import TemporaryDirectory
 
@@ -83,15 +86,19 @@ def test_numeric_driver_selection(replay_all):
     assert res.stdout == "", res.stdout
 
 
+def stage_runner(stage):
+    for source in (REPLAY_ALL, HERE / "replay_support.py", HERE / "replay_instrumented.py"):
+        shutil.copyfile(source, stage / source.name)
+    for module in ("z3", "sympy", "mpmath"):
+        (stage / f"{module}.py").touch()
+
+
 def test_numeric_driver_assertions_under_optimized_launcher():
     # Stage a replay that uses assertions like Review 44. Stub imports keep
     # this CLI control runnable in CI without the JCA Python environment.
     with TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        for source in (REPLAY_ALL, HERE / "replay_support.py"):
-            shutil.copyfile(source, stage / source.name)
-        for module in ("z3", "sympy", "mpmath"):
-            (stage / f"{module}.py").touch()
+        stage_runner(stage)
         (stage / "thesis-review-44.py").write_text(
             "import argparse, subprocess\n"
             "parser = argparse.ArgumentParser()\n"
@@ -112,6 +119,69 @@ def test_numeric_driver_assertions_under_optimized_launcher():
         )
     assert res.returncode == 1, res
     assert "AssertionError: unexpected numeric answers" in res.stdout, res.stdout
+
+
+def test_driver_deadline(*, outer, exit_on_term=False):
+    with TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        stage_runner(stage)
+        (stage / "driver.py").write_text("""
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+role = sys.argv[1] if len(sys.argv) > 1 else "driver"
+early_exit = role == "driver" and Path("exit").exists()
+with open(role + ".lock", "w") as lock, open("exit" if early_exit else "gate") as gate:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if role == "driver":
+        print("driver started", flush=True)
+        child = subprocess.Popen([sys.executable, __file__, "child"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not early_exit:
+            separate = subprocess.Popen([sys.executable, __file__, "separate"], start_new_session=True)
+    Path(role + ".ready").touch()
+    fcntl.flock(gate, fcntl.LOCK_SH)
+    if early_exit:
+        os._exit(0)
+    if role == "driver":
+        child.wait()
+        separate.wait()
+""", encoding="utf-8")
+        (stage / "next.py").write_text('print("replay: next check ran")\n', encoding="utf-8")
+        args = [stage / REPLAY_ALL.name, "--only", r"^(driver|next)\.py$",
+                "--timeout", "60" if outer else "2"]
+        roles = ("driver", "child") if exit_on_term else ("driver", "child", "separate")
+        # The gate releases any survivors even when testing an unfixed runner.
+        release = (stage / "exit").open("w") if exit_on_term else nullcontext()
+        with release as exit_gate, (stage / "gate").open("w") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            if exit_on_term:
+                fcntl.flock(exit_gate, fcntl.LOCK_EX)
+            runner = replay_test_support.popen_python(args, cwd=stage, start_new_session=True)
+            try:
+                for role in roles:
+                    replay_test_support.wait_for_file(stage / f"{role}.ready")
+                    assert replay_test_support.is_lock_held(stage / f"{role}.lock"), role
+                if outer:
+                    runner.terminate()
+                    if exit_on_term:
+                        # EOF can coincide with SIGTERM while the child lives on.
+                        fcntl.flock(exit_gate, fcntl.LOCK_UN)
+                out, err = replay_test_support.finish_popen(runner, timeout=10)
+                for role in roles:
+                    replay_test_support.wait_for_lock_release(stage / f"{role}.lock")
+            finally:
+                replay_test_support.cleanup_popen(runner, kill_group=True)
+        if outer:
+            assert runner.returncode == -signal.SIGTERM, (runner.returncode, out, err)
+            assert "next check ran" not in out, out
+        else:
+            assert runner.returncode == 1, (runner.returncode, out, err)
+            assert "FAIL (no result within 2 s)" in out and "driver started" in out, out
+            assert "next check ran" in out and "1 checks failed: driver.py" in out, out
 
 
 def main():
@@ -268,6 +338,9 @@ def main():
     assert pinned == declared, f"requirements.txt {pinned} != REQUIRED_MODULES {declared}"
     test_numeric_driver_selection(replay_all)
     test_numeric_driver_assertions_under_optimized_launcher()
+    test_driver_deadline(outer=True)
+    test_driver_deadline(outer=True, exit_on_term=True)
+    test_driver_deadline(outer=False)
 
     # Negative control: a child that leaks an open file exits 0, yet run_replay
     # fails on the ResourceWarning line emitted by the finalizer.

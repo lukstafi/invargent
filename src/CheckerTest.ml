@@ -69,7 +69,7 @@ let solver_log_lines k = snd (capture_solver_log k)
 (** Writes a mock SMT solver script answering [(echo "ready")], optional
     portfolio tactics ([default], [qsat], [qe]), optional plain [(check-sat)],
     and [(get-info :reason-unknown)], then invokes [f script] and cleans up. *)
-let with_mock_z3 ?(name="z3") ?plain ?(stall_reason=false)
+let with_mock_solver ?(name="z3") ?plain ?(stall_reason=false)
     ?(default=("unknown", "(:reason-unknown \"incomplete\")")) ?qsat ?qe f =
   let dir = Filename.temp_dir "invargent_mock_smt_" "" in
   let script = Filename.concat dir name in
@@ -120,10 +120,10 @@ let mk_outer_letrec ?(loc = dummy_loc) ?(decls = []) ?(prov = Written) name sche
   decls @ [ILetRecVal (None, name, body, scheme, [], no_choices, prov, loc)]
 
 let refutes_scheme_equality program () =
-  let at = TestFixtures.constructor_loc 3 in
+  let at = TestFixtures.fixture_loc 3 in
   let eq = Eqty (ty_string, num (NumDefs.Cst (0, 1)), at) in
   let scheme = [], [eq], TCons (booltype, []) in
-  let items = program (TestFixtures.constructor_loc 2) scheme in
+  let items = program (TestFixtures.fixture_loc 2) scheme in
   match Checker.check_program items with
   | () -> assert_failure "checker accepted an equality between a type and a number"
   | exception Checker.Rejected {refuted = true; msg; loc} ->
@@ -209,7 +209,7 @@ let single_use_loc target items =
 (* Mirror [record_decls] in [Infer.infer_prog] for hand-annotated items and
    attach [Infer.solved_index_witnesses] to each [ILetRecVal], returning the
    updated items together with all emitted call witnesses. *)
-let attach_solved_index_witnesses items =
+let attach_solved_index_witnesses ?on_guarded_trial items =
   let saved_ord = OrderDefs.current_order () in
   let saved_lat = LatticeDefs.current_lattice () in
   Fun.protect
@@ -246,7 +246,7 @@ let attach_solved_index_witnesses items =
               item
             | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
               let gamma_item = (x, sch) :: !gamma in
-              let ch' = Infer.solved_index_witnesses
+              let ch' = Infer.solved_index_witnesses ?on_guarded_trial
                   ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
                   ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
               all_uses := !all_uses @ ch'.uses;
@@ -370,6 +370,23 @@ datatype D : int
 datacons K : ∀n[0≤n]. D n ⟶ D n
 let rec d : ∀n. D n = K d
 |}
+
+let match_knot = {|
+datatype D : int
+datacons K : ∀n[0≤n]. D n ⟶ D n
+let rec d : ∀n. D n = let result = match d with x -> K x in result
+|}
+
+(* Only the outer index changes whether the guarded assertion is reachable. *)
+let guarded_cascade index = Printf.sprintf {|
+datatype Tag : int
+datacons Zero : Tag 0
+datacons One : Tag 1
+let rec f : Tag %d → Integer 0 → Bool =
+  function
+  | Zero -> (function k when 0 <= k -> assert false)
+  | One -> (fun _ -> True)
+|} index
 
 (** {2 The reproductions of the unsound acceptances} *)
 
@@ -657,12 +674,39 @@ let rec check_gate : Bool → Bool = fun _ ->
   let case label constants bindings req =
     label >:: check 6 (two_arms constants bindings (req "A") (req "B")) in
   "#759: bounds before guarded witness search" >::: [
+    "all-bottom skips the rest of the candidate pool" >:: (fun () ->
+        (* Gate gives x ≤ f. The arm needs x = y, so one trial per
+           variable suffices even with unused constants in the pool. *)
+        let source = {|
+lattice A, B, C, D
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
+external let same : ∀e, g[e = g]. Cap e → Cap g → Bool = "fun _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let x = MkC in let y = MkC in
+  match x with
+  | Gate _ -> same x y
+  | MkC -> True
+|} in
+        let trials = ref [] in
+        let items, uses = attach_solved_index_witnesses (annotated source)
+            ~on_guarded_trial:(fun v -> trials := v :: !trials) in
+        let defs = List.filter_map (function
+            | (("MkC", _), ([w], _)) -> Some w.wdef
+            | _ -> None) uses in
+        let bottom = WEq (Alien (Lattice_term LatticeDefs.Bot)) in
+        assert_equal [bottom; bottom] defs;
+        assert_equal ~printer:string_of_int 2 (List.length !trials);
+        assert_equal ~printer:string_of_int 2 (VarSet.cardinal (vars_of_list !trials));
+        Checker.check_program items);
     case "meet" "A, B, C" forward meet;
     case "meet with extra candidate" "A, B, C, D" forward meet;
     case "meet with extra candidate reversed" "A, B, C, D" reverse meet;
     "join" >::: List.init 6 (fun i ->
         let bindings = List.init 6 (fun j -> (i + j) mod 6 + 1) in
-        case (string_of_int i) "A, B, C, D" bindings join);
+        let position = List.find_index ((=) 1) bindings |> Option.get |> succ in
+        case (Printf.sprintf "v1 at position %d" position) "A, B, C, D" bindings join);
     case "join reversed" "A, B, C, D" reverse join;
     "incompatible live arms" >:: (fun () ->
         let src = two_arms "A, B" forward (join "A" ^ " ∧ e1 ≤ A") (join "B") in
@@ -1111,6 +1155,12 @@ let pick = efunction
       assert_equal [] (Checker.derive_invariants malformed));
     "#37: a recursive value cannot use its own invariant" >::
       refutes_annotated invariant_knot "requirement of K";
+    "#815 match-knot: a match cannot assume the recursive value's invariant" >::
+      refutes_annotated match_knot "requirement of K";
+    "#815 inner-guard: the outer pattern excludes the assertion" >::
+      accepts_annotated (guarded_cascade 1);
+    "#815 live-guard: the inner comparison admits zero" >::
+      refutes_annotated (guarded_cascade 0) "the branch ending in assert false is reachable";
     "#80: a local let rec whose type mentions a witness cannot assume datatype invariants" >:: (fun () ->
         let decls = annotated {|
 datatype Packet : int
@@ -1204,7 +1254,7 @@ let same x = mk x (x + 1)
           Format.asprintf "%a" pr_signature [List.hd (List.rev annot)] in
         assert_equal ~cmp:InvarGenTTest.equal_signature_tokens ~printer:Fun.id
           "val same : ∀n. Integer n → ∃k[k ≤ n + 1].Integer k" (run ());
-        with_mock_z3 ~plain:("unknown", "(:reason-unknown \"timeout\")") @@ fun script ->
+        with_mock_solver ~plain:("unknown", "(:reason-unknown \"timeout\")") @@ fun script ->
         let saved = !Checker.solver_command in
         Fun.protect ~finally:(fun () -> Checker.solver_command := saved) @@ fun () ->
         Checker.solver_command := script;
@@ -1440,30 +1490,10 @@ let f n =
         let tri_key = WParams [num (Add [Cst (1,1); Lin (-1,1,i)])], [i,WScope i] in
         let single_key = WParams [num (Lin (1,1,i))], [i,WScope i] in
         let base_c = fixture_source "limit_result_keys" in
-        let pkg_b = replace_once base_c ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1" in
-        let pkg_b_neg1 = replace_once base_c ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" in
-        let pkg_stage1 =
-          replace_once base_c
-            ~sub:"∃l[l≤1 ∧ min(x+l + -1,1 + -x)≤0]"
-            ~by:"∃l[(-1)≤l ∧ l≤1 ∧ min(x+l + -1,1 + -x)≤0 ∧ min(x + -l + -1,1 + -x)≤0]" in
-        let u_shift =
-          replace_once
-            (replace_once base_c ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)")
-            ~sub:"2*r-x" ~by:"2*r-x+1" in
-        let b_const_succ = replace_once pkg_b ~sub:"r -> next x r" ~by:"_ -> x" in
-        let b_captured = replace_once pkg_b ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" in
-        let tri_base =
-          replace_once base_c
-            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
-            ~by:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ i+x≤1" in
-        let min_tri_c = replace_once tri_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"x+l≤1" in
-        let min_tri_b = replace_once tri_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x+l≤1" in
-        let single_base =
-          replace_once base_c
-            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
-            ~by:"0≤i ∧ i≤1 ∧ x=i" in
-        let min_single_c = replace_once single_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"l≤x" in
-        let min_single_b = replace_once single_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ l≤x" in
+        let TestFixtures.Review43.{b = pkg_b; b_const_succ; b_captured; neg1 = pkg_b_neg1;
+                                   stage1 = pkg_stage1; shifted = u_shift;
+                                   min_tri_c; min_tri_b; min_single_c; min_single_b} =
+          TestFixtures.Review43.variants ~minimal:base_c base_c in
         let saved_timeout = !Checker.timeout_ms and saved_rlimit = !Checker.rlimit in
         Fun.protect
           ~finally:(fun () ->
@@ -1770,7 +1800,7 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
         assert_equal Smt.Sat (Smt.check solver));
     "#139: cvc5 deadline covers a partial reason for unknown" >:: (fun () ->
         skip_if (not (Smt.in_path "python3")) "python3 is not on PATH";
-        with_mock_z3 ~name:"cvc5" ~plain:("unknown", "") ~stall_reason:true
+        with_mock_solver ~name:"cvc5" ~plain:("unknown", "") ~stall_reason:true
           (fun script ->
              let solver = Smt.start script ~rlimit:0 ~timeout_ms:3000 in
              Fun.protect ~finally:(fun () -> Smt.close solver) @@ fun () ->
@@ -2781,7 +2811,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
               Smt.pop solver;
               ans) in
         (* 3a. qsat timeout + qe resource limit -> Ambiguous, both steps survive. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"timeout\")")
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           (fun script ->
@@ -2795,7 +2825,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   (contains msg "[undecided]"
                    && contains msg "[the solver stopped with an ambiguous reason: qsat: timeout; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]"));
         (* 3b. qsat canceled + qe resource limit -> Ambiguous (earlier canceled not hidden). *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"canceled\")")
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           (fun script ->
@@ -2809,7 +2839,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   (contains msg "[undecided]"
                    && contains msg "[the solver stopped with an ambiguous reason: qsat: canceled; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]"));
         (* 3c. qsat resource limit + qe incomplete -> Resource_limit (not hidden by incomplete). *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
@@ -2825,7 +2855,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                    && not (contains msg "-check_timeout")
                    && not (contains msg "ambiguous")));
         (* 3d. qsat bare timeout + qe incomplete -> Timeout. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("timeout", "")
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
@@ -2841,7 +2871,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                    && not (contains msg "-check_rlimit")
                    && not (contains msg "ambiguous")));
         (* 3e. 3-step default_first portfolio preserves default, qsat, and qe in order. *)
-        with_mock_z3
+        with_mock_solver
           ~default:("unknown", "(:reason-unknown \"incomplete\")")
           ~qsat:("unknown", "(:reason-unknown \"timeout\")")
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
@@ -2860,7 +2890,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   (contains msg "[undecided]"
                    && contains msg "[the solver stopped with an ambiguous reason: default: incomplete; qsat: timeout; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]"));
         (* 3f. Uniform reasons preserve every step in Portfolio and format once. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           (fun script ->
@@ -2877,14 +2907,14 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   (contains msg "[the solver ran out of its resource limit: max. resource limit exceeded; see -check_rlimit]"
                    && not (contains msg "qsat:")));
         (* 3g. Later step deciding Unsat still succeeds after earlier Unknown. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"timeout\")")
           ~qe:("unsat", "")
           (fun script ->
               assert_equal Smt.Unsat (run_direct ~default_first:false script);
               assert_equal None (check_with_script script lin_q_item));
         (* 3h. Already-expired deadline on a quantified check returns Single timeout without calling the solver. *)
-        with_mock_z3
+        with_mock_solver
           ~qsat:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
@@ -2903,7 +2933,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                     (not (contains logged "check-sat"))));
         (* 3i. Deadline expiring between qsat and qe skips qe deterministically and marks it Step_skipped. *)
         let run_mid_deadline ~qsat expected_steps expected_kind expected_msg =
-          with_mock_z3 ~qsat ~qe:("unsat", "") (fun script ->
+          with_mock_solver ~qsat ~qe:("unsat", "") (fun script ->
               let solver = Smt.start script ~rlimit:1000 ~timeout_ms:10_000 in
               let ticks = ref [100.0; 102.0] in
               let fake_now () =
@@ -2937,7 +2967,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           Smt.Timeout
           " [the solver timed out: qsat: timeout; qe: not run (deadline expired); see -check_timeout]";
         (* 3j. Non-z3 solver with quantified=true uses the single-step path and returns Single. *)
-        with_mock_z3 ~name:"other_smt" ~plain:("unknown", "(:reason-unknown resourceout)")
+        with_mock_solver ~name:"other_smt" ~plain:("unknown", "(:reason-unknown resourceout)")
           (fun script_other ->
               let solver = Smt.start script_other ~rlimit:1000 ~timeout_ms:10_000 in
               Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
@@ -3046,7 +3076,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
         let qf_item =
           ["p", Checker.All ([n], Checker.Atoms [mk_leaf (leq (NumDefs.Cst (0, 1)) (lin n))])] in
         let msg_p0 =
-          with_mock_z3
+          with_mock_solver
             ~qsat:("unknown", "(:reason-unknown \"canceled\")")
             ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
             (fun script -> check_undecided ~script ~rlimit:1000 ~timeout_ms:0 q_item) in
@@ -3057,7 +3087,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
            && not (contains msg_p0 "ambiguous")
            && not (contains msg_p0 "-check_timeout"));
         let check_plain_canceled ~name ~rlimit ~timeout_ms =
-          with_mock_z3 ~name ~plain:("unknown", "(:reason-unknown \"canceled\")")
+          with_mock_solver ~name ~plain:("unknown", "(:reason-unknown \"canceled\")")
             (fun script -> check_undecided ~script ~rlimit ~timeout_ms qf_item) in
         let msg_t_only = check_plain_canceled ~name:"z3" ~rlimit:0 ~timeout_ms:10_000 in
         assert_bool ("expected timeout-only diagnostic in:\n" ^ msg_t_only)
@@ -4988,13 +5018,13 @@ let rec call : () → () = fun () -> impossible ()
         let ty = ITypConstr (None, CNam "T", [], dummy_loc) in
         let k line =
           IValConstr (None, CNam "K", [], [], [], CNam "T", [], Written,
-                      TestFixtures.constructor_loc line) in
+                      TestFixtures.fixture_loc line) in
         let refused run =
           match run () with
           | () -> assert_failure "checker accepted a second K"
           | exception Checker.Rejected {refuted = true; msg; loc} ->
             assert_equal ~printer:Fun.id ("Checker: [refuted] " ^ TestFixtures.duplicate_k) msg;
-            assert_equal (TestFixtures.constructor_loc 4) loc in
+            assert_equal (TestFixtures.fixture_loc 4) loc in
         refused (fun () -> Checker.check_program [ty; k 2; k 4]);
         Checker.with_session (fun session ->
             Checker.commit_items session [ty];
@@ -5004,7 +5034,7 @@ let rec call : () → () = fun () -> impossible ()
             refused (fun () -> Checker.check_candidate session [k 4]);
             refused (fun () -> Checker.commit_items session [k 4])));
     "#763: checker refutes constructors on Bool and indexed Array" >:: (fun () ->
-        let loc = TestFixtures.constructor_loc 2 in
+        let loc = TestFixtures.fixture_loc 2 in
         let array = CNam "Array" in
         let ty = ITypConstr (None, array, [Type_sort; Int_sort], dummy_loc) in
         let refuse name parent args prefix =
@@ -5028,29 +5058,29 @@ let rec call : () → () = fun () -> impossible ()
         refuse "Empty" array [TCons (booltype, []); Alien (Num_term (NumDefs.Cst (0, 1)))] [ty]);
     "#660: checker refutes duplicate and built-in type items and isolates candidates" >:: (fun () ->
         let ty line =
-          ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc line) in
+          ITypConstr (None, CNam "A", [], TestFixtures.fixture_loc line) in
         let prim line =
-          IPrimTyp (None, CNam "A", [], "int", TestFixtures.constructor_loc line) in
+          IPrimTyp (None, CNam "A", [], "int", TestFixtures.fixture_loc line) in
         let refused expected_msg expected_line run =
           match run () with
           | () -> assert_failure "checker accepted an invalid type declaration"
           | exception Checker.Rejected {refuted = true; msg; loc} ->
             assert_equal ~printer:Fun.id ("Checker: [refuted] " ^ expected_msg) msg;
-            assert_equal (TestFixtures.constructor_loc expected_line) loc in
+            assert_equal (TestFixtures.fixture_loc expected_line) loc in
         refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; ty 4]);
         refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; prim 4]);
         refused TestFixtures.duplicate_a 4 (fun () ->
             Checker.check_program [
-              ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc 2);
+              ITypConstr (None, CNam "A", [], TestFixtures.fixture_loc 2);
               IPrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
                         Aux.Right "x", dummy_loc);
-              ITypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 4);
+              ITypConstr (None, CNam "A", [Type_sort], TestFixtures.fixture_loc 4);
             ]);
         refused "Cannot declare type Bool: Bool is a built-in type" 2 (fun () ->
-            Checker.check_program [ITypConstr (None, CNam "Bool", [], TestFixtures.constructor_loc 2)]);
+            Checker.check_program [ITypConstr (None, CNam "Bool", [], TestFixtures.fixture_loc 2)]);
         refused "Cannot declare type Array: Array is a built-in type" 2 (fun () ->
             Checker.check_program [IPrimTyp (None, CNam "Array", [Type_sort], "'a array",
-                                             TestFixtures.constructor_loc 2)]);
+                                             TestFixtures.fixture_loc 2)]);
         Checker.check_program [
           ITypConstr (None, CNam "Array", [Type_sort; Int_sort], dummy_loc);
           IValConstr (None, CNam "K", [], [], [], CNam "A", [], Written, dummy_loc);
