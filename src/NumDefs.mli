@@ -75,6 +75,7 @@ val integer_poly : poly -> bool
     variable has [Int_sort]. Sound without expanding products; fractional
     terms that simplify to integers return [false]. *)
 val integer_summands : term -> bool
+val has_mul : term -> bool
 val is_nonlinear_poly : poly -> bool
 (** Exact nonlinearity check. A product's degree is read from its factors
     without expanding it, and degree-at-most-1 summands are dropped before
