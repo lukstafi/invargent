@@ -2024,7 +2024,7 @@ let guard_mask_case name start guard check =
              fixture.prefer_bound_to_local;
            check masked))
 
-let guard_local r name =
+let monomorphic_local r name =
   let b = List.find (fun b -> b.Holes.local && b.name = name) r.Holes.bindings in
   match b.scheme with
   | [], [], t -> t
@@ -2043,7 +2043,7 @@ let recursive_guard ?(caller="let f x = ") ?(local="g k = ")
 
 let check_identity_edit source =
   let r, g = single_guard source in
-  assert_equal ~msg:source (Some (guard_local r "k")) r.goal;
+  assert_equal ~msg:source (Some (monomorphic_local r "k")) r.goal;
   assert_equal [] r.given;
   assert_equal Holes.Guard_abduced g.guard_outcome;
   assert_equal (Some Holes.Else_checks) g.else_status;
@@ -2075,7 +2075,7 @@ let simplex_outer name start =
       assert_quantifier_refusal g;
       (* The nested comparison gives both rows integer types. Only the
          conditional call to row_op_aux2 needs an integer column. *)
-      (match guard_local r "i", guard_local r "i'", guard_local r "j" with
+      (match monomorphic_local r "i", monomorphic_local r "i'", monomorphic_local r "j" with
        | Terms.TCons (CNam "Integer", [_]), TCons (CNam "Integer", [_]), TVar _ -> ()
        | _ -> assert_failure "expected two integer rows and an open column");
       let _, control = single_guard (replace_once ~sub:"if i' <= i"
@@ -2105,8 +2105,8 @@ let tower_guard name start =
       (* array_length has already fixed the array structure. Its element
          remains universal, so showpiece cannot specialize it to Int.
          The failed projection also leaves the other inputs open. *)
-      (match guard_local r "leftPost", guard_local r "middlePost",
-             guard_local r "rightPost", guard_local r "i" with
+      (match monomorphic_local r "leftPost", monomorphic_local r "middlePost",
+             monomorphic_local r "rightPost", monomorphic_local r "i" with
        | Terms.TCons (CNam "Array", [TVar _; _]), TVar _, TVar _, TVar _ -> ()
        | _ -> assert_failure "expected only the left array structure");
       let _, control = single_guard (replace_once ~sub:"∀n, a [0≤n]. Array (a, n) → Integer n"
@@ -2438,7 +2438,7 @@ let id = fun x -> x
    let callback label = assert_hole_unavail label "constrained function passed as a callback" in
    let alias name reqs label r =
      assert_hole_goal_req label None reqs r;
-     match guard_local r name, r.Holes.goal with
+     match monomorphic_local r name, r.Holes.goal with
      | Terms.Fun (Terms.TVar v, _), Some (Terms.TVar w) ->
        assert_equal ~msg:label v w;
        assert_bool label (not r.Holes.any_type)
