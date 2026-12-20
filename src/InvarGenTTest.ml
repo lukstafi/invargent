@@ -8077,6 +8077,7 @@ let rec size : ∀a, k. Box (a, k) → Integer k = fun b ->
 let f : ∀a, k. Box (a, k) → Integer 0 = fun l ->
   let keep = l in
   let l = EmptyB in
+  let _ = l in
   if ? then need_pos keep else 0
 |hole} in
       let cs_spliced = apply_guard carrier_shadow in
