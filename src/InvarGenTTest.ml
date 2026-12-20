@@ -2035,6 +2035,31 @@ let assert_quantifier_refusal g =
   assert_equal (Some "Quantifier violation") g.guard_reason;
   assert_equal None g.guard_edit
 
+let recursive_guard ?(caller="let f x = ") ?(local="g k = ")
+    ?(base="k") ?(use="g x") step =
+  {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
+|hole} ^ caller ^ "let rec " ^ local ^ "if ? then (need_pos k; " ^
+  step ^ ") else " ^ base ^ " in " ^ use ^ "\n"
+
+let check_identity_edit source =
+  let r, g = single_guard source in
+  assert_equal ~msg:source (Some (guard_local r "k")) r.goal;
+  assert_equal [] r.given;
+  assert_equal Holes.Guard_abduced g.guard_outcome;
+  assert_equal (Some Holes.Else_checks) g.else_status;
+  assert_equal (Some "1 <= k") g.guard_edit;
+  let spliced = apply_guard source in
+  let _, annot = infer_source (spliced ^ "let positive = f 2\nlet zero = f 0\n") in
+  check_and_run annot
+
+let check_identity_refusal source =
+  let r, g = single_guard source in
+  assert_equal ~msg:source None g.guard_edit;
+  assert_equal Holes.Guard_failed g.guard_outcome;
+  assert_equal (Some "no satisfiable comparison guard suffices") g.guard_reason;
+  assert_equal [] r.given;
+  r
+
 let assert_guard_bounds count g =
   assert_equal Holes.Guard_abduced g.Holes.guard_outcome;
   assert_equal (Some Holes.Else_checks) g.else_status;
@@ -8302,16 +8327,69 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check (indexed 0);
       let _, bad = single_guard (header ^ indexed 1) in
       assert_equal None bad.Holes.guard_edit;
-      assert_equal (Some "no satisfiable comparison guard suffices") bad.guard_reason;
-      (* A fresh unconstrained result at each call would lose the relation
-         between the input and output indices. Only full inference knows it. *)
-      let recursive = header ^
-        "let f x = let rec g k = if ? then (need_pos k; g (k - 1) + 1) else k in g x\n" in
-      let _, g = single_guard recursive in
-      assert_equal None g.Holes.guard_edit;
-      assert_equal (Some "no satisfiable comparison guard suffices") g.guard_reason;
-      let _, annot = infer_source (replace_once ~sub:"?" ~by:"1 <= k" recursive ^ "let run = f 2\n") in
+      assert_equal (Some "no satisfiable comparison guard suffices") bad.guard_reason);
+  "#878 guard: recursive steps restore the argument index" >:: (fun () ->
+      check_identity_edit (recursive_guard "g (k - 1) + 1");
+      check_identity_edit (recursive_guard "g (k - 2) + 2");
+      check_identity_edit (recursive_guard ~base:"k + 0" "g (k - 1) + 1");
+      check_identity_edit (recursive_guard ~use:"g 1" "g (k - 1) + 1"));
+  "#878 guard: reject an independent recursive result" >:: (fun () ->
+      let caller = "let f : ∀n. Integer n → Integer n = fun x -> " in
+      let bad = "g (k - 1) + 2" in
+      let r = check_identity_refusal (recursive_guard bad) in
+      assert_bool "the first report keeps its open goal" r.any_type;
+      let source = recursive_guard ~caller bad in
+      ignore (check_identity_refusal source);
+      assert_rejects "the step adds one too many" Num_deadcode
+        (replace_once ~sub:"?" ~by:"1 <= k" source));
+  "#878 guard: written local identity" >:: (fun () ->
+      let local = "g : ∀k. Integer k → Integer k = fun k -> " in
+      check_identity_edit (recursive_guard ~local "g (k - 1) + 1");
+      ignore (check_identity_refusal (recursive_guard ~local "g (k - 1) + 2")));
+  "#878 guard: preserve caller indices" >:: (fun () ->
+      let caller = "let f : ∀n. Integer n → Integer n = fun x -> " in
+      let step = "g (k - 1) + 1" in
+      check_identity_edit (recursive_guard ~caller step);
+      ignore (check_identity_refusal (recursive_guard
+          ~caller:"let f : ∀n. Integer n → Integer 0 = fun x -> " step));
+      ignore (check_identity_refusal (recursive_guard ~caller ~use:"g (x + 1)" step)));
+  "#878 guard: a private caller index cannot witness identity" >:: (fun () ->
+      let caller = "external plus : ∀n, m[n+1≤m]. Integer n → Integer m\n\
+                    let f : ∀n. Integer n → Integer n = fun x -> " in
+      ignore (check_identity_refusal (recursive_guard ~caller ~use:"g (plus x)" "g (k - 1) + 1")));
+  "#878 guard: a private result index cannot discard a caller assertion" >:: (fun () ->
+      let caller = "let f : ∀n. Integer n → () = fun x -> " in
+      let source = recursive_guard ~caller ~use:"assert num (x + 1) <= (g x); ()"
+          "g (k - 1) + 1" in
+      ignore (check_identity_refusal source);
+      assert_rejects "the caller requires a larger result" Num_deadcode
+        (replace_once ~sub:"?" ~by:"1 <= k" source));
+  "#878 guard: the outer result stays rigid before the lambda" >:: (fun () ->
+      let source = recursive_guard ~caller:"let f : ∀n, a. Integer n → a = "
+          ~use:"fun _ -> g 1" "g (k - 1) + 1" in
+      assert_quantifier_refusal (snd (single_guard source));
+      assert_rigid_refuses ~expected_name:"f" ~expected_atom:"a = (Integer 1)"
+        (replace_once ~sub:"?" ~by:"1 <= k" source));
+  "#878 guard: a later caller can quantify its own result" >:: (fun () ->
+      let source = recursive_guard
+          ~use:"let rec h : ∀a. Integer 0 → a = fun _ -> g 1 in ()" "g (k - 1) + 1" in
+      ignore (check_identity_refusal source);
+      assert_rigid_refuses ~expected_name:"h" ~expected_atom:"a = (Integer 1)"
+        (replace_once ~sub:"?" ~by:"1 <= k" source));
+  "#878 guard: a curried arrow is outside the unary retry" >:: (fun () ->
+      let source = recursive_guard ~caller:"let f : ∀n. Integer n → Integer n = fun x -> "
+          ~local:"g k m = " ~use:"g x 0" "g (k - 1) m + 1" in
+      ignore (check_identity_refusal source);
+      let _, annot = infer_source (replace_once ~sub:"?" ~by:"1 <= k" source ^ "let run = f 2\n") in
       check_and_run annot);
+  "#878 guard: keep the base arm and earlier bindings fixed" >:: (fun () ->
+      ignore (check_identity_refusal (recursive_guard ~base:"0" "g (k - 1) + 1"));
+      let _, earlier = single_guard (recursive_guard
+          ~local:"g k = let y = g (k - 1) in " "y + 1") in
+      assert_quantifier_refusal earlier;
+      let r, loop = single_guard "let f x = let rec g k = if ? then g (k + 1) else k in g x" in
+      assert_equal Holes.Guard_not_needed loop.guard_outcome;
+      assert_bool "the shared result remains open" r.any_type);
   "#773 guard: incompatible calls and results withhold the edit" >:: (fun () ->
       let guard body =
         let _, g = single_guard ({hole|external need_pos : ∀k[1 ≤ k]. Integer k → ()
