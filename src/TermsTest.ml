@@ -73,6 +73,71 @@ let round_trip_assertion source =
       | _ -> assert_failure ("expected one binding in " ^ printed))
 
 let tests = "Terms" >::: [
+  "#784: mapping reuses untouched types and siblings" >:: (fun () ->
+      let x = VId (Type_sort, 1) and y = VId (Type_sort, 2) in
+      let keep = TCons (CNam "Box", [Fun (TVar y, TCons (Extype 3, []))]) in
+      let sb = VarMap.singleton x (TVar y, dummy_loc) in
+      assert_bool "unchanged type" (subst_typ sb keep == keep);
+      assert_bool "unchanged renaming" (hvsubst_typ (VarMap.singleton x y) keep == keep);
+      let box args = TCons (CNam "Box", args) in
+      assert_equal (box [keep; TVar y; keep])
+        (subst_typ sb (box [keep; TVar x; keep]));
+      match subst_typ sb (Fun (keep, TVar x)) with
+      | Fun (left, TVar v) when v = y -> assert_bool "unchanged sibling" (left == keep)
+      | _ -> assert_failure "missing substitution");
+
+  "#784: callbacks visit each occurrence in order" >:: (fun () ->
+      let seen = ref [] in
+      let mapper = {typ_id_map with map_exty = fun i args ->
+          seen := i :: !seen;
+          TCons (Extype (i+1), args)} in
+      let ex i = TCons (Extype i, []) in
+      let shared = ex 1 in
+      let box args = TCons (CNam "Box", args) in
+      let mapped = typ_map mapper (box [shared; shared; ex 2]) in
+      assert_equal [1; 1; 2] (List.rev !seen);
+      assert_equal (box [ex 2; ex 2; ex 3]) mapped;
+      let fail = {typ_id_map with map_exty = fun i _ -> failwith (string_of_int i)} in
+      assert_raises (Failure "2") (fun () -> ignore (typ_map fail (Fun (ex 1, ex 2)))));
+
+  "#784: unification revisits changed and stale children" >:: (fun () ->
+      let x = VId (Type_sort, 1) and y = VId (Type_sort, 2) in
+      let a = TCons (CNam "A", []) and b = TCons (CNam "B", []) in
+      let f t = TCons (CNam "F", [t]) and g t = TCons (CNam "G", [t]) in
+      let eq l r = Eqty (l, r, dummy_loc) in
+      let sb = varmap_of_assoc [x, (f (TVar y), dummy_loc); y, (a, dummy_loc)] in
+      let solved = unify ~sb empty_q [eq (g (TVar x)) (g (f a))] in
+      assert_equal sb solved.cnj_typ;
+      let fails msg l r run =
+        assert_raises (Contradiction (Type_sort, msg, Some (l, r), dummy_loc)) run in
+      let twice = Fun (TVar x, TVar x) in
+      fails "Type mismatch" a b (fun () ->
+          ignore (unify empty_q [eq twice (Fun (a, b))]));
+      fails "Occurs check fail" (TVar x) (f (TVar x)) (fun () ->
+          ignore (unify empty_q [eq (TVar x) (f (TVar x))]));
+      (* The first child binds x to rigid y, reversing the usual orientation.
+         The second must then reject y = A. *)
+      let q = {empty_q with uni_v = (fun v -> v = y)} in
+      fails "Quantifier violation" (TVar y) a (fun () ->
+          ignore (unify ~use_quants:true q [eq (Fun (TVar y, TVar x)) (Fun (TVar x, a))])));
+
+  "#784: fixed children avoid repeated variable substitution" >:: (fun () ->
+      let v i = TVar (VId (Type_sort, i)) in
+      let ground = TCons (CNam "A", []) in
+      let rec nest n t = if n = 0 then t else nest (n-1) (Fun (v 0, t)) in
+      let cost n =
+        (* sep_unsolved processes the last equation first. A nonempty
+           substitution allocates a variable wrapper even on a miss. *)
+        let cnj = [Eqty (nest n (v 1), nest n ground, dummy_loc);
+                   Eqty (v 2, ground, dummy_loc)] in
+        let before = Gc.minor_words () in
+        let solved = unify empty_q cnj in
+        let words = Gc.minor_words () -. before in
+        assert_equal ground (subst_typ solved.cnj_typ (v 1));
+        words in
+      let small = cost 128 and large = cost 1024 in
+      assert_bool "allocation grew quadratically" (large < 16. *. small));
+
   "quantified bindings respect the prefix after composition" >::
     (fun () ->
       let x = VNam (Type_sort, "x") and u = VNam (Type_sort, "u")
@@ -100,6 +165,36 @@ let tests = "Terms" >::: [
       try ignore (unify ~use_quants:true ~sb:partial q [eq fz ru]);
           assert_failure "the earlier witness changed when its hole was filled"
       with Contradiction (Type_sort, "Quantifier violation", _, _) -> ());
+
+  "#784: singleton updates find variables inside index terms" >:: (fun () ->
+      let x = VId (Type_sort, 1) and n = VId (Int_sort, 2)
+      and o = VId (Order_sort, 3) and e = VId (Lattice_sort, 4) in
+      let unit = TCons (CNam "Unit", []) in
+      let t = Fun (TVar x, TCons (Extype 1,
+          [num (Mul [Lin (1,1,n)]); Alien (Order_term (OrderDefs.OVar o));
+           Alien (Lattice_term (LatticeDefs.Join (LatticeDefs.Bot, LatticeDefs.LVar e)))])) in
+      let key = VId (Type_sort, 5) in
+      let sb = VarMap.singleton key (t, dummy_loc) in
+      List.iter (fun (v, rhs) ->
+          let binding = rhs, dummy_loc in
+          let updated = VarMap.find key (update_one_sb v binding sb) in
+          let expected = subst_typ (VarMap.singleton v binding) t in
+          assert_equal expected (fst updated);
+          assert_equal (VarSet.mem v (fvs_typ t)) (fst updated <> t))
+        [x, unit; n, num (Cst (1,1)); o, Alien (Order_term OrderDefs.Top);
+         e, Alien (Lattice_term LatticeDefs.Top); VId (Type_sort, 6), unit]);
+
+  "#784: an absent variable needs no list of occurrence results" >:: (fun () ->
+      let x = VId (Type_sort, 1) and y = VId (Type_sort, 2) in
+      let leaf = TVar y in
+      let wide = TCons (CNam "Wide", List.init 10000 (fun _ -> leaf)) in
+      let key = VId (Type_sort, 3) in
+      let sb = VarMap.singleton key (wide, dummy_loc) in
+      let before = Gc.minor_words () in
+      let updated = update_one_sb x (leaf, dummy_loc) sb in
+      let words = Gc.minor_words () -. before in
+      assert_bool "lost the untouched binding" (fst (VarMap.find key updated) == wide);
+      assert_bool "allocated at least a word per argument" (words < 10000.));
 
   "subst_of_cnj and revert_renaming preserve numeric sorts" >:: (fun () ->
     let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n")

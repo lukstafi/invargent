@@ -1808,6 +1808,18 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
                  Smt.check ~deadline:(Unix.gettimeofday () +. 0.2) solver) in
              assert_bool "missing reason request" (List.mem "(get-info :reason-unknown)" lines);
              assert_equal (Smt.Unknown (Smt.Single "timeout")) answer));
+    "#784: checker composition keeps unaffected bindings" >:: (fun () ->
+        let x = VId (Type_sort, 1) and y = VId (Type_sort, 2)
+        and z = VId (Type_sort, 3) in
+        let a = TCons (CNam "A", []) in
+        let keep = Fun (a, a), dummy_loc in
+        let sb = varmap_of_assoc [z, keep; y, (TVar x, dummy_loc)] in
+        match Checker.bind_opt x a dummy_loc sb with
+        | None -> assert_failure "unexpected overflow"
+        | Some updated ->
+          assert_bool "unaffected binding copied" (VarMap.find z updated == keep);
+          assert_equal (a, dummy_loc) (VarMap.find y updated));
+
     "#136: deep dyadic substitution overflow hoists defining equations without quantifiers" >:: (fun () ->
         let ok_source = {|
 datatype D : num

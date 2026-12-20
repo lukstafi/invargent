@@ -449,12 +449,36 @@ let typ_make_fold op base = {
 }
 
 let typ_map tmap t =
+  (* Delay copying the prefix until a child changes. Wide tuples need
+     the same stack bound as List.map, and callbacks may have effects. *)
+  let[@tail_mod_cons] rec prefix n xs tail =
+    match xs with
+    | x::xs when n > 0 -> x :: prefix (n-1) xs tail
+    | _ -> tail in
   let rec aux = function
-    | TVar v -> tmap.map_tvar v
-    | TCons (CNam n, tys) -> tmap.map_tcons n (List.map aux tys)
-    | TCons (Extype i, tys) -> tmap.map_exty i (List.map aux tys)
-    | Fun (t1, t2) -> tmap.map_fun (aux t1) (aux t2)
-    | Alien a -> tmap.map_alien a in
+    | TVar v as t ->
+      (match tmap.map_tvar v with TVar w when w == v -> t | r -> r)
+    | TCons (CNam n, tys) as t ->
+      let args = map_args tys 0 tys in
+      if args == tys && tmap.map_tcons == typ_id_map.map_tcons then t
+      else tmap.map_tcons n args
+    | TCons (Extype i, tys) as t ->
+      let args = map_args tys 0 tys in
+      if args == tys && tmap.map_exty == typ_id_map.map_exty then t
+      else tmap.map_exty i args
+    | Fun (a, b) as t ->
+      let b' = aux b in
+      let a' = aux a in
+      if a' == a && b' == b && tmap.map_fun == typ_id_map.map_fun then t
+      else tmap.map_fun a' b'
+    | Alien a as t ->
+      (match tmap.map_alien a with Alien b when b == a -> t | r -> r)
+  and map_args original n = function
+    | [] -> original
+    | x::xs ->
+      let y = aux x in
+      if x == y then map_args original (n+1) xs
+      else prefix n original (y :: List.map aux xs) in
   aux t
 
 let typ_fold tfold t =
@@ -547,10 +571,13 @@ let fvs_typ = typ_fold
      with fold_tvar = (fun v -> VarSet.singleton v);
           fold_alien = fvs_alien_term}
 
-let has_var_typ v = typ_fold
-    {(typ_make_fold (||) false)
-     with fold_tvar = (fun v2 -> v = v2);
-          fold_alien = (has_var_alien_term v)}
+let has_var_typ v =
+  let rec occurs = function
+    | TVar w -> v = w
+    | TCons (_, args) -> List.exists occurs args
+    | Fun (a, b) -> occurs a || occurs b
+    | Alien t -> has_var_alien_term v t in
+  occurs
 
 type subst = (typ * loc) VarMap.t
 type hvsubst = var_name VarMap.t
@@ -1002,7 +1029,7 @@ let sep_unsolved cnj =
     (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
       function
       | Eqty (t1, t2, loc) when typ_is_type t1 ->
-        (t1, t2, loc)::cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
+        (t1, t2, loc, -1)::cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
       | Eqty (t1, t2, lc) when typ_is_numeric t1 ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
@@ -2595,16 +2622,24 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
          then raise
              (Contradiction (Type_sort, "Quantifier violation",
                              Some (TVar w, t'), loc)) in
+  let generation = ref 0 in
   let bind sb v t loc =
     if use_quants then check_quant_viol v t loc;
+    incr generation;
     update_one_sb_check use_quants check_quant_viol v (t, loc) sb in
   let new_notex, cnj = sep_unsolved cnj in
   let rec aux sb num_cn ord_cn lat_cn = function
     | [] -> sb, num_cn, ord_cn, lat_cn
-    | (t1, t2, loc)::cnj when t1 = t2 ->
+    | (t1, t2, _, _)::cnj when t1 = t2 ->
       aux sb num_cn ord_cn lat_cn cnj
-    | (t1, t2, loc)::cnj ->
-      match subst_typ sb t1, subst_typ sb t2 with
+    | (left, right, loc, fixed)::cnj ->
+      (* A caller's substitution need not be idempotent. Only propagate
+         a fixed point when both sides were unchanged, and only until
+         another child adds a binding. *)
+      let t2 = if fixed = !generation then right else subst_typ sb right in
+      let t1 = if fixed = !generation then left else subst_typ sb left in
+      let fixed = if t1 == left && t2 == right then !generation else -1 in
+      match t1, t2 with
       | t1, t2 when t1 = t2 -> aux sb num_cn ord_cn lat_cn cnj
       | Alien (Num_term t1), Alien (Num_term t2) ->
         aux sb (NumDefs.Eq (t1, t2, loc)::num_cn) ord_cn lat_cn cnj
@@ -2676,9 +2711,10 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
             raise
               (Contradiction (Type_sort, "Type arity mismatch",
                               Some (t1, t2), loc)) in
-        aux sb num_cn ord_cn lat_cn (List.map (fun (t1,t2)->t1,t2,loc) more_cnj @ cnj)
+        aux sb num_cn ord_cn lat_cn
+          (List.map (fun (t1,t2) -> t1,t2,loc,fixed) more_cnj @ cnj)
       | Fun (f1, a1), Fun (f2, a2) ->
-        let more_cnj = [f1, f2, loc; a1, a2, loc] in
+        let more_cnj = [f1, f2, loc, fixed; a1, a2, loc, fixed] in
         aux sb num_cn ord_cn lat_cn (more_cnj @ cnj)
       | (TCons (f, _) as t1,
                          (TCons (g, _) as t2)) ->

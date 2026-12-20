@@ -1099,10 +1099,7 @@ let subst_f_pruning sb f =
   f', !bad_ref, !eqs_ref
 
 let bind_opt v t loc sb =
-  let one = VarMap.singleton v (t, loc) in
-  try
-    Some (VarMap.add v (t, loc)
-            (VarMap.map (fun (u, l) -> subst_typ one u, l) sb))
+  try Some (update_one_sb v (t, loc) sb)
   with e when is_int_overflow e -> None
 
 (* Unify the equations among [ls], binding only variables in [flex] that are
