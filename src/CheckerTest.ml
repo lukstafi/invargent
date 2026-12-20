@@ -346,6 +346,23 @@ datacons K : ∀n[0≤n]. D n ⟶ D n
 let rec d : ∀n. D n = K d
 |}
 
+let match_knot = {|
+datatype D : int
+datacons K : ∀n[0≤n]. D n ⟶ D n
+let rec d : ∀n. D n = let result = match d with x -> K x in result
+|}
+
+(* Only the outer index changes whether the guarded assertion is reachable. *)
+let guarded_cascade index = Printf.sprintf {|
+datatype Tag : int
+datacons Zero : Tag 0
+datacons One : Tag 1
+let rec f : Tag %d → Integer 0 → Bool =
+  function
+  | Zero -> (function k when 0 <= k -> assert false)
+  | One -> (fun _ -> True)
+|} index
+
 (** {2 The reproductions of the unsound acceptances} *)
 
 (* #6: a reachable arm erased to [assert false]. *)
@@ -1113,6 +1130,12 @@ let pick = efunction
       assert_equal [] (Checker.derive_invariants malformed));
     "#37: a recursive value cannot use its own invariant" >::
       refutes_annotated invariant_knot "requirement of K";
+    "#815 match-knot: a match cannot assume the recursive value's invariant" >::
+      refutes_annotated match_knot "requirement of K";
+    "#815 inner-guard: the outer pattern excludes the assertion" >::
+      accepts_annotated (guarded_cascade 1);
+    "#815 live-guard: the inner comparison admits zero" >::
+      refutes_annotated (guarded_cascade 0) "the branch ending in assert false is reachable";
     "#80: a local let rec whose type mentions a witness cannot assume datatype invariants" >:: (fun () ->
         let decls = annotated {|
 datatype Packet : int
