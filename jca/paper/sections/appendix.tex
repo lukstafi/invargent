@@ -1533,6 +1533,9 @@ Tiling compiler, transfer, promise, and diagonal
   \code{lean/JCA} (full tiling map in \code{lean/JCA/Tiling/README.md}).}\label{tab:one-mech}
 \end{table}
 
+\begingroup
+\rightskip=0pt plus 2em
+\emergencystretch=2em
 The following are proved only on paper: the end-to-end equivalence of
 \cref{prop:ranked}, the bridge from Appendix~B's syntactic decoder
 $\Delta_k$ to Lean's algebra-valued decoder in \cref{lem:allmodes}, the
@@ -1549,31 +1552,32 @@ tiling~\cite{Tobies00}, polynomial-time execution of \code{Torus.run}, and
 \cref{app:binary}, \code{lean/JCA/} mechanizes the algebra-valued decoder,
 all-mode agreement, lifting and replay (\code{Agreement.lean}:
 \code{Problem.}\allowbreak\code{agreement}, \code{lift\_}\allowbreak\code{agreement}, \code{replay}), quotient
-recovery (\code{Quotient.lean}: \code{Problem.}\allowbreak\code{recover}), distinct-witness
+recovery (\code{Quotient.}\allowbreak\code{lean}: \code{Problem.}\allowbreak\code{recover}), distinct-witness
 slot isolation and stage-order replay (\code{Rows.lean}:
 \code{Answer.}\allowbreak\code{scoped}; \code{Replay.lean}: \code{Answer.}\allowbreak\code{solution};
-\code{Instance/}\allowbreak\code{Witness.lean}: \code{Index.}\allowbreak\code{incompatible};
-\code{Instance/}\allowbreak\code{Control.lean}: \code{laterSlot\_}\allowbreak\code{wrapped\_}\allowbreak\code{mode0\_ne}), and the
-equivalence at tuple-pattern (\code{Construction.lean}:
+\code{Instance/}\allowbreak\code{Witness.}\allowbreak\code{lean}: \code{Index.}\allowbreak\code{incompatible};
+\code{Instance/}\allowbreak\code{Control.}\allowbreak\code{lean}: \code{laterSlot\_}\allowbreak\code{wrapped\_}\allowbreak\code{mode0\_ne}), and the
+equivalence at tuple-pattern (\code{Construction.}\allowbreak\code{lean}:
 \code{Problem.}\allowbreak\code{binary\_iff}), packed-pattern (\code{Instance/}\allowbreak\code{Reduction.lean}:
 \code{Index.}\allowbreak\code{reduce\_iff}), and $\{f/2,a/0\}$ equational-answer
-(\code{BinarySignature.lean}: \code{Index.}\allowbreak\code{reduction}, \code{one\_}\allowbreak\code{equation})
+(\code{BinarySignature.}\allowbreak\code{lean}: \code{Index.}\allowbreak\code{reduction}, \code{one\_}\allowbreak\code{equation})
 semantics together with a polynomial shared-DAG gate bound
 (\code{Instance/}\allowbreak\code{Circuit.lean}: \code{Index.Input.}\allowbreak\code{circuit}); the syntactic
 $\Delta_k$-to-algebra bridge and polynomial-time execution of the reduction
 remain on paper. Separately, \code{lean/JCA/}
 mechanizes the pinned-input rigid-equation theorem
-(\code{Repeated/Veanes.lean}: \code{TapeMachine.veanes}, \code{pinned}),
-the directed counting-algebra converse (\code{Repeated/Counter.lean},
-\code{Reverse.lean}: \code{Rules.recover}, \code{Rules.encoded\_iff}), and
+(\code{Repeated/}\allowbreak\code{Veanes.lean}: \code{TapeMachine.}\allowbreak\code{veanes}, \code{pinned}),
+the directed counting-algebra converse (\code{Repeated/}\allowbreak\code{Counter.lean},
+\code{Reverse.lean}: \code{Rules.}\allowbreak\code{recover}, \code{Rules.}\allowbreak\code{encoded\_iff}), and
 undecidability of ground-hypothesis \Sreu{} with two rigid equations and
-two variables over $\{f/2,a/0\}$ (\code{FixedAlias/Fixed.lean}:
+two variables over $\{f/2,a/0\}$ (\code{FixedAlias/}\allowbreak\code{Fixed.lean}:
 \code{Ask}, \code{ask\_iff}, \code{problem\_iff}, \code{no\_list\_decider};
-\code{RigidBits/RuleLanguage.lean}: \code{Rules.universal}); as documented
-in \code{lean/JCA/Turing/README.md}, lifting the diagonal exclusions on
-program codes (\code{Turing.Diagonal.Decider.Decides}) to a standalone
+\code{RigidBits/}\allowbreak\code{RuleLanguage.lean}: \code{Rules.}\allowbreak\code{universal}); as documented
+in \code{lean/}\allowbreak\code{JCA/}\allowbreak\code{Turing/}\allowbreak\code{README.md}, lifting the diagonal exclusions on
+program codes (\code{Turing.}\allowbreak\code{Diagonal.}\allowbreak\code{Decider.}\allowbreak\code{Decides}) to a standalone
 decider on an independent serialization of target instances uses the
-external computability step of effective preprocessing.
+external computability step of effective preprocessing.\par
+\endgroup
 
 \emph{Rational and infinite trees (\cref{sec:conclusion}).} Two theorems in the file
 \code{lean/JCA/}\allowbreak\code{Halting/}\allowbreak\code{Trees.lean}, \code{branching} and
