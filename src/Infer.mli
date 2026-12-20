@@ -82,6 +82,9 @@ val recursive_answer :
   Defs.var_name list -> Defs.loc -> int -> solution ->
   Terms.hvsubst * Terms.subst * Terms.subst * Terms.typ_scheme
 val numeric_guard : Terms.formula -> NumDefs.formula
+val package_view : Terms.typ_scheme -> Terms.typ list ->
+  Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list ->
+  Terms.typ_scheme option
 val solved_index_witnesses :
   typ_sorts:(Terms.cns_name, Defs.sort list) Hashtbl.t ->
   cns_table:(Terms.cns_name,

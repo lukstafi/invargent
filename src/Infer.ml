@@ -7518,6 +7518,12 @@ type item_event =
       error : string option;
     }
 
+let package_view ((_, premise, _) as scheme) args decl =
+  try
+    Option.bind (package_body scheme args decl) (Contract.simplify_package ~premise)
+  with NumDefs.Projection_limit _ -> None
+     | Failure msg when msg = "int_of_big_int" -> None
+
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
     ?on_item_event
@@ -7589,7 +7595,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let start_time = !ntime in
     let with_views prov items bindings choices =
       if prov = Written then choices else
-      let instance ((_, premise, _) as scheme) = function
+      let instance scheme = function
         | TCons ((Extype _ as tag), args) as ty ->
           let current = List.find_map (function
               | IValConstr (_, k, vs, phi, fields, cn, params, _, _) when k = tag ->
@@ -7598,14 +7604,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           let decl = match current with
             | Some _ -> current
             | None -> Hashtbl.find_opt cns_table tag in
-          (try
-             (* Substituting the arguments can overflow a coefficient
-                before [Contract.simplify_package] sees the guard. *)
-             let body = Option.bind decl (package_body scheme args) in
-             Option.bind body (Contract.simplify_package ~premise)
-             |> Option.map (fun body -> ty, body)
-           with NumDefs.Projection_limit _ -> None
-              | Failure msg when msg = "int_of_big_int" -> None)
+          (* [package_view] can encounter coefficient overflow during
+             substitution, before [Contract.simplify_package] sees the guard. *)
+          Option.bind decl (package_view scheme args)
+          |> Option.map (fun body -> ty, body)
         | _ -> None in
       let views = List.filter_map (fun (x, ((_, _, ty) as scheme)) ->
           match List.filter_map (instance scheme) (package_instances ty) with
