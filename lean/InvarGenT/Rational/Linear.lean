@@ -74,6 +74,34 @@ def offset (t : Linear) (c : Int) := if t.coeff < 0 then -c else c
 def endpoint (A : Axis) (ρ : Nat → A.V) (t : Linear) (c : Int) : A.V :=
   A.divide t.denominator (A.add (t.rest.eval A ρ) (A.cast (t.offset c)))
 
+theorem neg_coeff (s : Linear) : (Linear.scale (-1) s).coeff = -s.coeff := by
+  simp [Linear.coeff]
+
+private theorem neg_tail (A : Axis) (ρ : Nat → A.V) (s : Linear) :
+    (Linear.scale (-1) s).tail.eval A ρ = A.neg (s.tail.eval A ρ) := by
+  simp [Linear.tail, Linear.eval, Axis.neg]
+
+theorem endpoint_neg (A : Axis) (ρ : Nat → A.V) {s : Linear}
+    (hnz : s.coeff ≠ 0) (c : Int) :
+    (Linear.scale (-1) s).endpoint A ρ (-c) = s.endpoint A ρ c := by
+  have hd : (Linear.scale (-1) s).denominator = s.denominator := by
+    unfold Linear.denominator
+    rw [neg_coeff]
+    have hnz' : -s.coeff ≠ 0 := by omega
+    simp [hnz, hnz']
+  rw [endpoint, endpoint, hd]
+  unfold Linear.rest Linear.offset
+  rw [neg_coeff]
+  by_cases hneg : s.coeff < 0
+  · have hnot : ¬ (-s.coeff < 0) := by omega
+    simp only [hneg, hnot, ↓reduceIte, Linear.eval, neg_tail,
+      show -(-c) = c by omega]
+    rw [← Axis.neg, A.neg_neg]
+  · have hlt : -s.coeff < 0 := by omega
+    simp only [hneg, hlt, ↓reduceIte, neg_tail, Linear.eval,
+      show -(-c) = c by omega]
+    rfl
+
 theorem positive_test {s : Linear} (pos : 0 < s.coeff)
     (x : A.V) (ρ : Nat → A.V) (c : Int) :
     A.le (s.eval A (push x ρ)) (A.cast c) ↔ A.le x (s.endpoint A ρ c) := by
