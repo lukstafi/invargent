@@ -13086,34 +13086,16 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           String.sub base 0 idx in
         let one_test = "test (let p = run 1 2 (S Z) in observe p)\n" in
         let min_full_c = no_test ^ one_test in
-        let lower = replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1" in
-        let b = lower base in
-        let b_const_succ = replace_all ~sub:"r -> next x r" ~by:"_ -> x" b in
-        let b_captured = replace_all ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" b in
-        let neg1 = replace_all ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" base in
-        let stage1 = replace_all ~sub:"≤0]. Integer l"
-            ~by:"≤0 ∧ min(x + -l + -1,1 + -x)≤0]. Integer l" neg1 in
-        let shifted = base
-          |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)"
-          |> replace_all ~sub:"2*r-x" ~by:"2*r-x+1" in
+        let open TestFixtures.Review43 in
+        let {b; b_const_succ; b_captured; neg1; stage1; shifted;
+             min_tri_c; min_tri_b; min_single_c; min_single_b} =
+          variants ~minimal:min_full_c base in
         (* At i=1, key 0 admits the bad payload 0. Opening at key 1
            forces the payload to 1 and proves the step at every outer key. *)
         let choice = min_full_c
           |> replace_all ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
                ~by:"i=1 ∧ 0≤x ∧ x≤1"
           |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1" in
-        let tri_base =
-          replace_all
-            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
-            ~by:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ i+x≤1" no_test in
-        let min_tri_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"x+l≤1" tri_base ^ one_test in
-        let min_tri_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x+l≤1" tri_base ^ one_test in
-        let single_base =
-          replace_all
-            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
-            ~by:"0≤i ∧ i≤1 ∧ x=i" no_test in
-        let min_single_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"l≤x" single_base ^ one_test in
-        let min_single_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ l≤x" single_base ^ one_test in
         let neighbor_assert =
           (no_test
            |> replace_all ~sub:"r -> next x r" ~by:"_ -> 1"

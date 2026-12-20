@@ -32,6 +32,50 @@ let replace_all text ~sub ~by =
   go 0 false;
   Buffer.contents buf
 
+(* The checker keeps both calls in the fixture test. Inference uses one call
+   for the triangle and singleton domains. *)
+module Review43 = struct
+  type variants = {
+    b : string;
+    b_const_succ : string;
+    b_captured : string;
+    neg1 : string;
+    stage1 : string;
+    shifted : string;
+    min_tri_c : string;
+    min_tri_b : string;
+    min_single_c : string;
+    min_single_b : string;
+  }
+
+  let lower = replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1"
+
+  let variants ~minimal base =
+    let b = lower base in
+    let b_const_succ = replace_all ~sub:"r -> next x r" ~by:"_ -> x" b in
+    let b_captured = replace_all ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" b in
+    let neg1 = replace_all ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" base in
+    let stage1 = replace_all ~sub:"≤0]. Integer l"
+        ~by:"≤0 ∧ min(x + -l + -1,1 + -x)≤0]. Integer l" neg1 in
+    let shifted = base
+      |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)"
+      |> replace_all ~sub:"2*r-x" ~by:"2*r-x+1" in
+    let tri_base =
+      replace_all
+        ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+        ~by:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ i+x≤1" minimal in
+    let min_tri_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"x+l≤1" tri_base in
+    let min_tri_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x+l≤1" tri_base in
+    let single_base =
+      replace_all
+        ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+        ~by:"0≤i ∧ i≤1 ∧ x=i" minimal in
+    let min_single_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"l≤x" single_base in
+    let min_single_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ l≤x" single_base in
+    {b; b_const_succ; b_captured; neg1; stage1; shifted;
+     min_tri_c; min_tri_b; min_single_c; min_single_b}
+end
+
 (** Replaces every occurrence of [sub] in [s], allowing [sub] to be absent.
     Use this for normalizing output; fixture edits must use {!replace_all}. *)
 let substitute_all ~sub ~by s =

@@ -1465,30 +1465,10 @@ let f n =
         let tri_key = WParams [num (Add [Cst (1,1); Lin (-1,1,i)])], [i,WScope i] in
         let single_key = WParams [num (Lin (1,1,i))], [i,WScope i] in
         let base_c = fixture_source "limit_result_keys" in
-        let pkg_b = replace_once base_c ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1" in
-        let pkg_b_neg1 = replace_once base_c ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" in
-        let pkg_stage1 =
-          replace_once base_c
-            ~sub:"∃l[l≤1 ∧ min(x+l + -1,1 + -x)≤0]"
-            ~by:"∃l[(-1)≤l ∧ l≤1 ∧ min(x+l + -1,1 + -x)≤0 ∧ min(x + -l + -1,1 + -x)≤0]" in
-        let u_shift =
-          replace_once
-            (replace_once base_c ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)")
-            ~sub:"2*r-x" ~by:"2*r-x+1" in
-        let b_const_succ = replace_once pkg_b ~sub:"r -> next x r" ~by:"_ -> x" in
-        let b_captured = replace_once pkg_b ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" in
-        let tri_base =
-          replace_once base_c
-            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
-            ~by:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ i+x≤1" in
-        let min_tri_c = replace_once tri_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"x+l≤1" in
-        let min_tri_b = replace_once tri_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x+l≤1" in
-        let single_base =
-          replace_once base_c
-            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
-            ~by:"0≤i ∧ i≤1 ∧ x=i" in
-        let min_single_c = replace_once single_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"l≤x" in
-        let min_single_b = replace_once single_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ l≤x" in
+        let TestFixtures.Review43.{b = pkg_b; b_const_succ; b_captured; neg1 = pkg_b_neg1;
+                                   stage1 = pkg_stage1; shifted = u_shift;
+                                   min_tri_c; min_tri_b; min_single_c; min_single_b} =
+          TestFixtures.Review43.variants ~minimal:base_c base_c in
         let saved_timeout = !Checker.timeout_ms and saved_rlimit = !Checker.rlimit in
         Fun.protect
           ~finally:(fun () ->
