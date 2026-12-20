@@ -162,6 +162,17 @@ def main():
         "sympy (ModuleNotFoundError: No module named 'sympy.release')."
     ), res.stderr
 
+    for pattern, reason in [
+        ("[", "unterminated character set at position 0"),
+        ("a{4294967296}", "the repetition number is too large"),
+    ]:
+        res = run_replay(["--only", pattern], all_missing, path_override="")
+        assert res.returncode == 2, res
+        assert "usage:" in res.stderr, res.stderr
+        assert f"invalid --only regex: {reason}" in res.stderr, res.stderr
+        assert "Traceback" not in res.stderr, res.stderr
+        assert res.stdout == "", res.stdout
+
     # An unmatched filter fails before either Python imports or Lake setup.
     typo = r"^replay_suport_test\.py$"
     for flags, pattern, needs_lean in [
