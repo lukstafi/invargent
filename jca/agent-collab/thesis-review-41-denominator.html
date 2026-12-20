@@ -134,9 +134,12 @@ href="#historical-revision-581f479fcb63301ed47bd89a109b259359c9ed83"
 id="toc-historical-revision-581f479fcb63301ed47bd89a109b259359c9ed83">1.
 Historical revision
 <code>581f479fcb63301ed47bd89a109b259359c9ed83</code></a></li>
-<li><a href="#current-base-d0cacd65efc5f1abc2b37908990a14a32b23cfaa"
-id="toc-current-base-d0cacd65efc5f1abc2b37908990a14a32b23cfaa">2.
-Current base
+<li><a href="#current-checkout" id="toc-current-checkout">2. Current
+checkout</a></li>
+<li><a
+href="#recorded-comparison-at-d0cacd65efc5f1abc2b37908990a14a32b23cfaa"
+id="toc-recorded-comparison-at-d0cacd65efc5f1abc2b37908990a14a32b23cfaa">Recorded
+comparison at
 <code>d0cacd65efc5f1abc2b37908990a14a32b23cfaa</code></a></li>
 </ul></li>
 </ul>
@@ -586,11 +589,20 @@ first denominator-clearing case (<code>3 l</code>,
 <code>k=0 ∧ 2 i=0</code>: got <code>sat unsat</code>, expected
 <code>sat sat</code>, exit 1).</p>
 </section>
-<section id="current-base-d0cacd65efc5f1abc2b37908990a14a32b23cfaa"
+<section id="current-checkout" class="level3">
+<h3>2. Current checkout</h3>
+<p>From the repository root, build the numeric oracle and replay Review
+41. Dune copies the current driver into the build directory.</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">dune</span> build src/NativeOracle.exe</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/replay-all.py <span class="dt">\</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--numeric-driver</span> _build/default/src/NativeOracle.exe <span class="at">--only</span> <span class="st">&#39;^thesis-review-41[.]py$&#39;</span></span></code></pre></div>
+</section>
+<section
+id="recorded-comparison-at-d0cacd65efc5f1abc2b37908990a14a32b23cfaa"
 class="level3">
-<h3>2. Current base
+<h3>Recorded comparison at
 <code>d0cacd65efc5f1abc2b37908990a14a32b23cfaa</code></h3>
-<p>Export <code>HEAD</code> into reference and mutant scratch
+<p>Export <code>d0cacd65</code> into reference and mutant scratch
 directories, copy
 <code>jca/agent-collab/thesis-review-41-numeric-current.ml</code> to
 <code>src/NativeOracle.ml</code>, append the executable stanza
@@ -598,9 +610,9 @@ directories, copy
 to <code>src/dune</code>, remove <code>norm_by_lcd</code> in the
 mutant’s <code>src/NumQuery.ml:162</code>, build
 <code>dune build src/NativeOracle.exe</code> in both, and run:</p>
-<div class="sourceCode" id="cb5"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-41.py <span class="dt">\</span></span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-head-ref/_build/default/src/NativeOracle.exe&quot;</span> <span class="dt">\</span></span>
-<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--mutant-driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-head-mutant/_build/default/src/NativeOracle.exe&quot;</span></span></code></pre></div>
+<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-41.py <span class="dt">\</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-head-ref/_build/default/src/NativeOracle.exe&quot;</span> <span class="dt">\</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--mutant-driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-head-mutant/_build/default/src/NativeOracle.exe&quot;</span></span></code></pre></div>
 <p>Observed results on <code>minix-amd-linux</code> (exit 0): identical
 to <code>581f479</code> across all 244 boundary problems (both ref and
 mutant), all 44 compact-family checks (both ref and mutant), and all 31
@@ -612,8 +624,8 @@ same reference executable also passed
 <code>thesis-review-43.py --driver</code> (92 finite-menu and 80 guard
 checks) and <code>thesis-review-44.py --driver</code> (48 guards).</p>
 <p>To run the unit test directly in the repository:</p>
-<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">env</span> OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 <span class="dt">\</span></span>
-<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>  dune exec src/Tests.exe <span class="at">--</span> <span class="at">-only-name</span> <span class="st">&#39;clears positive denominators&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="fu">env</span> OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 <span class="dt">\</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>  dune exec src/Tests.exe <span class="at">--</span> <span class="at">-only-name</span> <span class="st">&#39;clears positive denominators&#39;</span></span></code></pre></div>
 <p>On the reference tree the test passes (exit 0); on the scratch mutant
 with <code>norm_by_lcd</code> removed from
 <code>src/NumQuery.ml:162</code>, it fails on
