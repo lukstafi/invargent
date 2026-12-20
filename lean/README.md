@@ -23,6 +23,8 @@ and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
 It also imports the shared-opening and guard-cut results of thesis reviews 33, 34, 35, 36, 39 and 40.
 
+## Checking paper declarations
+
 After `lake build`, run `python3 -B check_paper_declarations.py` from
 `lean/` with Python 3.11 or later. Lean checks each name and its defining
 module in the FSCD tables `tab:one-mech` and `tab:des-mech`, the JCA README
