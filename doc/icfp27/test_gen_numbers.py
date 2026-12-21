@@ -952,8 +952,11 @@ class GenNumbersCliTest(unittest.TestCase):
             ea_header, ea_cols, ea_rows = _read_csv_with_header(
                 ROOT / "bench" / "results" / "entry_any.csv"
             )
+            ea_no_golem_header = [
+                line for line in ea_header if not line.startswith("golem:")
+            ]
             ea_no_golem = _serialize_csv(
-                ea_header, [c for c in ea_cols if "golem" not in c], ea_rows
+                ea_no_golem_header, [c for c in ea_cols if "golem" not in c], ea_rows
             )
             tc_lines = (ROOT / "bench" / "results" / "toolchain.txt").read_text(
                 encoding="utf-8"
