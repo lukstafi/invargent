@@ -310,20 +310,19 @@ python3 -B bench/search_faults.py --faults all --baseline-csv "$scratch/baseline
 python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/results.csv" --baseline-csv "$scratch/baseline.csv" --out "$scratch/annotated.csv"
 ```
 
-The committed CSVs under `bench/results/search_faults/` were recorded at
-pre-rebase study commit `637e4726` (identical search, checker, manifest and
-examples to `271fc617` on `master`, plus `src/FaultProbe.ml`). To reproduce
-freshly on a merged checkout, start with `--baseline` at `HEAD` so the fresh
-`baseline.csv` pins a local commit for `--faults`.
-On the five `other type` cells from `bench/results/ablation.csv`, the checker
-refuted one (`affine_quarters` without `branch_packages`) and accepted four,
-all of which compiled, linked and ran with zero assertion failures. Across the
-twelve seeded faults over all 251 manifest programs, 116 answers changed across
-104 distinct programs (104 interface changes, 1 newly accepted program and 11
-export-only certificate changes); the checker refused 109 (all 109 refuted, 0
-undecided; 1 recovered by `Proposer` backtracking under the ordinary CLI) and
-accepted 7 (5 executed with zero assertion failures and 2 unlinked on missing
-`getRow`, with 0 compile failures requiring `-full_annot` retry).
+The committed CSVs under `bench/results/search_faults/` were recorded at study
+commit `1daa1b51` (`1daa1b51998b097a6def87e7722e3cf31355d829`). On the five
+`other type` cells from `bench/results/ablation.csv`, the checker refuted one
+(`affine_quarters` without `branch_packages`) and accepted four, all of which
+compiled, linked and ran with zero assertion failures. Across the twelve seeded
+faults over all 251 manifest programs, outcomes changed on 129 distinct
+programs: 116 changed proposals across 104 distinct programs (104 interface
+changes, 1 newly accepted program and 11 export-only certificate changes), plus
+50 intact acceptances lost (44 search failures and 6 timeouts). The checker
+refused 109 of those 116 changed proposals (all 109 refuted, 0 undecided; 1
+recovered by `Proposer` backtracking under the ordinary CLI) and accepted 7
+(5 executed with zero assertion failures and 2 unlinked on missing `getRow`,
+with 0 compile failures requiring `-full_annot` retry).
 
 ## Guard holes
 
