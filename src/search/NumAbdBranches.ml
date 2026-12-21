@@ -290,6 +290,11 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
   let rigid_only = VarSet.diff rigid_params bvs in
   let reuse_prem_state = not (VarSet.is_empty rigid_only) in
   let cmp_v = make_cmp q in
+  let branch_scales = lazy (List.map (fun (_, _, prem, concl) ->
+      source_scale_detail ~cmp_v (prem @ concl)) brs0) in
+  let recover_with eqs ~equ w =
+    List.find_map (fun recover -> source_scale_opt (recover eqs) ~equ w)
+      (Lazy.force branch_scales) in
   let cmp_w = order_rows cmp_v in
   let brs = List.map
       (fun (_, chi_pos, prem, concl) ->
@@ -1105,7 +1110,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       ~refuse:(fun culprit ->
           let concl = match culprit with
             | None -> []
-            | Some (_, (_, _, concl)) -> num_to_formula (cnj_to_num_formula concl) in
+            | Some (_, (_, _, concl)) ->
+              num_to_formula (cnj_to_num_formula ~recover:(recover_with MonMap.empty) concl) in
           let lc = List.fold_left loc_union dummy_loc (List.map Terms.atom_loc concl) in
           Terms.Suspect (concl, lc))
       ~discard ~validation init_acc brs in
@@ -1126,7 +1132,9 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
        | None -> ans)
     | _ -> ans in
   match check_discarded ans with
-  | () -> [], ans_to_num_formula ans
+  | () ->
+    let ans_eqs, _, _, _ = ans in
+    [], ans_to_num_formula ~recover:(recover_with ans_eqs) ans
   | exception (Terms.Contradiction _ as e)
     when discard_dead && NumEnv.strategy_on env Keep_discarded_retry ->
     let saved = NumEnv.save_flags ctx in

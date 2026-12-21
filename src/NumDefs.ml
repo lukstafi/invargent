@@ -857,3 +857,5 @@ let guard_projection_limit_msg =
   "guarded numeric abduction reached repeated projection row limits"
 let hidden_extremum_msg =
   "A min/max requirement constrains an index beyond its precondition or branch premise"
+let source_range_error_msg =
+  "Numeric inference exceeded the source coefficient range"

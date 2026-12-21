@@ -345,10 +345,34 @@ val expand_atom :
   ?recover:(equ:bool -> w -> w option) ->
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
+(** Outcome of fractional [min_int] scale recovery for one candidate row.
+    [Scale_blocked loc] means an intact-mark scaled image matched the whole
+    candidate (and both bound directions for an equation) yet exceeded
+    [row_fits_atom], with [loc] spanning the candidate and witnessing source. *)
+type source_scale_result =
+  | Scale_recovered of w
+  | Scale_miss
+  | Scale_blocked of Defs.loc
+
 (** Recover a fractional comparison under the solved bindings of one export
-    site. Divide by the largest magnitude of a binding coefficient whose
-    [min_int] contribution survives intact. Partial application shares the
-    source rows. *)
+    site, rebuilding non-source affine bindings whose coefficients fit within
+    [max_int] while keeping candidate coordinates fixed. Divide by the largest
+    magnitude of a binding coefficient whose [min_int] contribution survives
+    intact. Partial application shares the source and affine rows. *)
+val source_scale_detail :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumDefs.formula -> w_subst -> equ:bool -> w -> source_scale_result
+
+(** Speculative adapter treating [Scale_blocked] as [None]. *)
+val source_scale_opt :
+  (equ:bool -> w -> source_scale_result) -> equ:bool -> w -> w option
+
+(** Strict publication adapter raising a located numeric [Terms.NoAnswer]
+    with {!NumDefs.source_range_error_msg} on [Scale_blocked]. *)
+val source_scale_strict :
+  (equ:bool -> w -> source_scale_result) -> equ:bool -> w -> w option
+
+(** Option-returning view of {!source_scale_detail}. *)
 val source_scale :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   NumDefs.formula -> w_subst -> equ:bool -> w -> w option

@@ -167,7 +167,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
       (List.mapi (fun idx (prem, br) ->
          try
            let prem = flatten_formula ~cmp_v prem in
-           let recover = source_scale ~cmp_v br in
+           let recover = source_scale_detail ~cmp_v br in
            let eqs, ineqs, optis, suboptis =
              solve ~cnj:br ~cmp_v ~cmp_w q.uni_v in
            (* Splitting an already established arm can bring irrelevant
@@ -188,7 +188,8 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
              let eqs_kept = MonMap.filter (fun m _ -> mon_all_in preserved m) eqs in
              let ineqs_kept = MonMap.filter (fun m _ -> mon_all_in preserved m) ineqs in
              let lost ~equ w =
-               expandable_row ~equ w = None && (not branch || recover eqs ~equ w = None) in
+               expandable_row ~equ w = None &&
+               (not branch || source_scale_opt (recover eqs) ~equ w = None) in
              List.exists (lost ~equ:true) (unsubst eqs_kept) ||
              List.exists (lost ~equ:false) (unsolve ineqs_kept) in
            let regions = map_some
@@ -266,7 +267,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   let verif_polytopes, polytopes = List.split region_pairs in
   (* A shared comparison needs one spelling. Keep each branch's source
      comparisons together with the bindings of its own region. *)
-  let shared ~equ w = List.find_map (fun recover -> recover ~equ w) scales in
+  let shared ~equ w = List.find_map (fun recover -> source_scale_opt recover ~equ w) scales in
   let candidate ~equ w =
     match expandable_row ~equ w with
     | Some _ as row -> row
@@ -767,8 +768,10 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   let publish = expand_atom ~recover:shared in
   let project recover poly =
     let eqn, ineqn = un_ans poly in
-    let atom equ w = Option.map (expand_atom_row equ) (export_row recover ~equ w) in
-    map_some (atom true) eqn @ map_some (atom false) ineqn in
+    let atom ~strict equ w =
+      let r = if strict then source_scale_strict recover else source_scale_opt recover in
+      Option.map (expand_atom_row equ) (export_row r ~equ w) in
+    map_some (atom ~strict:true true) eqn @ map_some (atom ~strict:false false) ineqn in
   List.map (publish false) (List.concat (eq_guards @ ineq_guards)),
   List.map expand_opti optis @
     List.map expand_subopti suboptis @

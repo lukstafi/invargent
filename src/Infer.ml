@@ -347,6 +347,8 @@ exception Not_enum
 let constructor_subst ~apply vs phi =
   try separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi
   with Failure msg when msg="int_of_big_int" -> VarMap.empty,phi
+     | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg ->
+       VarMap.empty, phi
 
 let extract_phantom_enumerations = function
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
@@ -3784,7 +3786,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         with
         | Contradiction _ | Not_found -> `No_match
         | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `Inconclusive
-        | Failure msg when msg = "int_of_big_int" -> `Inconclusive in
+        | Failure msg when msg = "int_of_big_int" -> `Inconclusive
+        | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> `Inconclusive in
     let find_accessor_call v =
       let eligible = ref [] in
       let unmet_precond = ref [] in
@@ -5691,6 +5694,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
         else Unavailable
   with Not_found | Terms.Contradiction _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
+     | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
   NumDefs.locate_size_limit (cns_str name) lc @@ fun () ->
@@ -5806,10 +5810,12 @@ let refuse_generalization loc (x, (_, _, ty)) =
    both stages the same range diagnostic before the proposer handles a
    failed candidate. *)
 let with_numeric_range_error expr f =
-  try f () with Failure msg when msg = "int_of_big_int" ->
-    raise (NoAnswer (Num_sort,
-                     "Numeric inference exceeded the source coefficient range",
-                     None, expr_loc expr))
+  try f () with
+  | Failure msg when msg = "int_of_big_int" ->
+    raise (NoAnswer (Num_sort, NumDefs.source_range_error_msg, None, expr_loc expr))
+  | NoAnswer (Num_sort, msg, None, lc)
+    when msg = NumDefs.source_range_error_msg && lc = dummy_loc ->
+    raise (NoAnswer (Num_sort, msg, None, expr_loc expr))
 
 let finish_with_meta = function
   | Direct (fc, solved) -> fc, lazy [], solved
@@ -5851,6 +5857,8 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
          with Failure msg when msg = "int_of_big_int" ->
            (* Keep an already-writable existential constraint when inlining
               its equalities would overflow a min_int coefficient. *)
+           VarMap.empty, phi
+            | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg ->
            VarMap.empty, phi in
        let ty = List.map (subst_typ sb) ty in
        let pvs = List.map
@@ -8079,7 +8087,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 items = ex_items @ [annot_item];
                 reusable_schemes = [];
               }, solved) in
-            let holes = lazy (match holes with
+            let holes = lazy (with_numeric_range_error p.expr @@ fun () ->
+                match holes with
                 | None -> []
                 | Some recorded ->
                   let nice_sb, _, _, sb, typ_sch = Lazy.force answer_tuple in
@@ -8453,7 +8462,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     ~gamma:p.ctx.gamma ~elim_extypes ~pkg_ws ~scheme:top_sch ~e () in
               let prov = if defsig <> None then Written else Inferred in
               let choices = with_views prov (ex_items @ List.rev !more_items) typ_schs choices in
-              let hole_reports = lazy (match holes with
+              let hole_reports = lazy (with_numeric_range_error p.expr @@ fun () ->
+                  match holes with
                   | None -> []
                   | Some recorded ->
                     let _, committed = Proposer.results driver in
