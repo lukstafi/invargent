@@ -2207,10 +2207,12 @@ let tower_guard name start =
       let header = "let showposts leftPost middlePost rightPost =" in
       open_left (replace_once ~sub:header
                    ~by:"let showposts : ∀c, n, k, j[0 ≤ n]. Array (c, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked);
-      (* move passes showposts an array, so it goes. *)
+      (* liquid_tower_harder's move passes showposts an array, so it goes. *)
       let without_move =
-        let tail = "\nlet rec move" in
-        let rec cut i = if String.sub masked i (String.length tail) = tail
+        let tail = "\nlet rec move" and n = String.length masked in
+        let rec cut i =
+          if i + String.length tail > n then masked
+          else if String.sub masked i (String.length tail) = tail
           then String.sub masked 0 (i + 1) else cut (i + 1) in
         cut 0 in
       open_left (replace_once ~sub:header
