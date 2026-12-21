@@ -8629,13 +8629,21 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       refused ~expected:(Source "the inferred type needs more:\n  1 ≤ n")
         "the result can be zero" "assert num 1 <= (g x); ()";
       (* An index connected through another call is followed, and a
-         universal bound outside the hole's scope stays universal. *)
-      refused ~caller:"external dec : ∀n, m[m + 1 ≤ n]. Integer n → Integer m\n\
-                       let f : ∀n. Integer n → () = fun x -> "
-        "the bound is below the argument" "assert num (g x) <= (dec x); ()";
-      refused ~caller:"let f : ∀n, m. Integer n → Integer m → () = fun x -> "
-        ~expected:(Source "the inferred type needs more:\n  n ≤ m")
+         universal bound outside the hole's scope stays universal. Pinning
+         the bound between two calls lets the solver pick a witness for it,
+         so only those rules refuse. *)
+      let dec = "external dec : ∀n, m[m + 1 ≤ n]. Integer n → Integer m\n\
+                 let f : ∀n. Integer n → () = fun x -> " in
+      refused ~caller:dec "the bound is below the argument" "assert num (g x) <= (dec x); ()";
+      (* The splice requires [n ≤ m ≤ n] with [m + 1 ≤ n], which no
+         precondition satisfies; the abduction reports it as exhausted. *)
+      refused ~caller:dec ~expected:Num_budget "the pinned bound is below the argument"
+        "let z = dec x in assert num (g x) <= z; assert num z <= (g x); ()";
+      let later = "let f : ∀n, m. Integer n → Integer m → () = fun x -> " in
+      refused ~caller:later ~expected:(Source "the inferred type needs more:\n  n ≤ m")
         "a later parameter can be smaller" "fun y -> assert num (g x) <= y; ()";
+      refused ~caller:later ~expected:(Source "the inferred type needs more:\n  n = m")
+        "a later parameter can differ" "fun y -> assert num (g x) <= y; assert num y <= (g x); ()";
       (* A caller's assertion cannot repair a step that breaks identity. *)
       refused ~step:"g (k - 1) + 2" "the step adds one too many"
         "assert num x <= (g x); ()");
