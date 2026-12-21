@@ -58,13 +58,20 @@ class CatalogueAndPurity(unittest.TestCase):
         self.assertIn("failed", out.lower())
 
     def test_missing_measured_revision_skips_locally_and_fails_in_ci(self):
+        # A SkipTest escaping here would report this test as skipped, not
+        # failed, so each outcome is caught and compared.
+        def outcome(github_actions):
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": github_actions}):
+                try:
+                    measured_revision_or_skip(self)
+                except unittest.SkipTest:
+                    return "skip"
+                except AssertionError as e:
+                    return str(e)
+            return "returned"
         with patch.object(sf, "revision_available", return_value=False):
-            with patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
-                with self.assertRaises(unittest.SkipTest):
-                    measured_revision_or_skip(self)
-            with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
-                with self.assertRaisesRegex(AssertionError, "CI's checkout must fetch it"):
-                    measured_revision_or_skip(self)
+            self.assertEqual(outcome(""), "skip")
+            self.assertIn("CI's checkout must fetch it", outcome("true"))
 
     def test_patch_purity_rejects_checker_and_outside_src(self):
         for bad, msg in [
