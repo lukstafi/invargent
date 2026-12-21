@@ -3,6 +3,7 @@
 
 import csv
 import io
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -13,6 +14,18 @@ from unittest.mock import patch
 import search_faults as sf
 
 
+def measured_revision_or_skip(test):
+    """The measured revision, skipping where the checkout lacks it.
+
+    A source archive or a shallow clone cannot read the revision. CI fetches
+    full history, so there a missing revision fails instead of skipping."""
+    rev = sf.measured_revision()
+    if not sf.revision_available(rev):
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            test.fail(f"measured revision {rev} is missing; CI's checkout must fetch it")
+        test.skipTest(f"measured revision {rev} is not in this checkout")
+    return rev
+
 
 class CatalogueAndPurity(unittest.TestCase):
     def test_manifest_and_patches_valid(self):
@@ -22,7 +35,7 @@ class CatalogueAndPurity(unittest.TestCase):
         # The counts describe the compiler at the measured revision, so the
         # patches must apply there; later edits to the working tree may move
         # the lines a patch touches without invalidating the study.
-        rev = sf.measured_revision()
+        rev = measured_revision_or_skip(self)
         with tempfile.TemporaryDirectory() as td:
             sf.extract_revision(rev, td, [e["file"] for e in entries])
             for entry in entries:
@@ -39,10 +52,19 @@ class CatalogueAndPurity(unittest.TestCase):
                              if l.startswith("-") and not l.startswith("---"))
         lines[first_removed] = "-  (* absent from the measured revision *)\n"
         with tempfile.TemporaryDirectory() as td:
-            sf.extract_revision(sf.measured_revision(), td, [entry["file"]])
+            sf.extract_revision(measured_revision_or_skip(self), td, [entry["file"]])
             status, out = sf.dry_run_patch("".join(lines).encode("utf-8"), td)
         self.assertNotEqual(status, 0, out)
         self.assertIn("failed", out.lower())
+
+    def test_missing_measured_revision_skips_locally_and_fails_in_ci(self):
+        with patch.object(sf, "revision_available", return_value=False):
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+                with self.assertRaises(unittest.SkipTest):
+                    measured_revision_or_skip(self)
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                with self.assertRaisesRegex(AssertionError, "CI's checkout must fetch it"):
+                    measured_revision_or_skip(self)
 
     def test_patch_purity_rejects_checker_and_outside_src(self):
         for bad, msg in [

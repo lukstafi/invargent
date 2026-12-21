@@ -298,25 +298,40 @@ def measured_revision(results_path=RESULTS_DIR / "results.csv"):
     return rev
 
 
-def extract_revision(rev, dest, paths=()):
-    """Export rev (only `paths`, when given) into dest with `git archive`."""
+def git_toplevel():
+    """The enclosing repository's top level, or None outside a git checkout."""
     # Under dune, ROOT is _build/default, and git reads paths (and archives
     # by default) relative to the directory it runs in.
-    top = subprocess.check_output(
-        ["git", "rev-parse", "--show-toplevel"], cwd=ROOT, text=True
-    ).strip()
-    check_rev = subprocess.run(
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+    except FileNotFoundError:
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def revision_available(rev):
+    """Whether this checkout's repository holds commit rev."""
+    top = git_toplevel()
+    return top is not None and subprocess.run(
         ["git", "cat-file", "-e", rev + "^{commit}"],
-        cwd=top, capture_output=True, text=True,
-    )
-    if check_rev.returncode != 0:
+        cwd=top, capture_output=True,
+    ).returncode == 0
+
+
+def extract_revision(rev, dest, paths=()):
+    """Export rev (only `paths`, when given) into dest with `git archive`."""
+    if not revision_available(rev):
         raise ValueError(
             f"study commit {rev} is not present in this checkout; "
             "fetch it (a shallow clone lacks it) or rerun --baseline at HEAD "
             "to reproduce on this checkout"
         )
     tar_data = subprocess.check_output(
-        ["git", "archive", "--format=tar", rev + "^{commit}", "--", *paths], cwd=top
+        ["git", "archive", "--format=tar", rev + "^{commit}", "--", *paths],
+        cwd=git_toplevel(),
     )
     subprocess.run(["tar", "-xf", "-"], input=tar_data, cwd=dest, check=True)
 
