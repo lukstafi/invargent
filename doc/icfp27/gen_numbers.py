@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Generate numbers.tex and tables.tex for the paper from the benchmark table.
 
-In sec-eval.tex, Toolchain gives the paired total and cross-machine timing
-statistics by hand. Q3 describes the individual inferred bounds and the
+In sec-eval.tex, Q3 describes the individual inferred bounds and the
 export of liquid_fft_tests by hand.
 
 The limits header of results.csv supplies the compiler and CHC solver
@@ -14,8 +13,8 @@ integer seconds. The Horn answer and model check budget is unused.
     dune build @paper                        # the same, then the PDF
 
 Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
-toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv and the three CSVs in
-mutation/. --results-dir relocates these files. For a fresh evaluation
+toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, cross_host.json
+and the three CSVs in mutation/. --results-dir relocates these files. For a fresh evaluation
 without pre_witness.csv, checker_solvers.csv or the mutation directory, the corresponding
 historical data still come from <root>/bench/results. The manifests stay
 in bench/{dsolve,liquidhaskell}.tsv.
@@ -128,12 +127,31 @@ and every reached or non-``none`` strategy in the header registry (plus
 ``no_cycles`` and ``all``). Missing or duplicate headers or columns,
 malformed rows, or out-of-set values fail closed before writing either TeX
 file.
+
+Cross-host summary boundary (``cross_host.json``): written by
+``bench/regenerate.py compare``. When absent from the results directory (as in
+a fresh single-host evaluation), the ``CrossHost*`` macros stay ``\tbd{}``.
+When present (including dangling links), the parser rejects duplicate JSON
+keys and non-finite constants, requires a JSON object with ``subset`` equal to
+``false``, ``measured_revision`` matching ``toolchain.txt``, ``table_sha256``
+matching the exact SHA-256 digests of the four CSV tables (``results.csv``,
+``entry_any.csv``, ``floor_division.csv``, ``ablation.csv``), ``paired_by_table``
+and ``paired_rows`` matching those four tables' row counts, and
+``linux_over_mac`` carrying ``results`` and ``floor_division`` groups whose
+``count`` matches completed runs taking at least 1 s on the Mac (null
+statistics when ``count`` is 0; finite nonnegative ordered statistics when
+``count`` is positive, equal when ``count`` is 1). ``repeats_seconds``,
+``publication_revision``, ``baseline_*``, and ``note`` fields are deliberately
+not read. A stale digest or malformed summary fails closed before writing
+either TeX file.
 """
 import argparse
 from collections import Counter
 import csv
 import hashlib
 import itertools
+import json
+import math
 import os
 from pathlib import Path
 import re
@@ -202,6 +220,15 @@ HIGHLIGHT_STRATEGIES = (
     "call_inputs",
 )
 NO_CYCLES_VARIANT = "no_cycles"
+CROSS_HOST_TABLES = ("results", "entry_any", "floor_division", "ablation")
+CROSS_HOST_MACROS = (
+    "CrossHostPairedRows",
+    "CrossHostManifestTimed",
+    "CrossHostManifestMedian",
+    "CrossHostManifestMin",
+    "CrossHostManifestMax",
+    "CrossHostManifestTiming",
+)
 
 
 def is_unstable_outcome(value):
@@ -743,6 +770,195 @@ def floor_counts(root, results_dir, revision, manifest):
         "Universal": sum(outcomes[p, "universal"] == "accepts" for p in callers),
         "Fft": len(fft),
         "FftHeads": sum(existential_heads(r) for r in fft),
+    }, rows
+
+
+def parse_strict_json(raw, label):
+    """Parse JSON text, rejecting duplicate keys and non-finite constants."""
+    def reject_constant(token):
+        raise ValueError(f"{label}: invalid JSON constant {token!r}")
+
+    def reject_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{label}: duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    try:
+        return json.loads(
+            raw,
+            parse_constant=reject_constant,
+            object_pairs_hook=reject_duplicates,
+        )
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{label}: invalid JSON: {exc}") from exc
+
+
+def _is_exact_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _timed_cohort_count(rows, column, verdict, label):
+    count = 0
+    for row in rows:
+        if row[verdict] in ("timeout", "killed"):
+            continue
+        raw = row.get(column)
+        try:
+            seconds = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{label}: invalid {column} {raw!r} for {row.get('program', '?')}"
+            ) from exc
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(
+                f"{label}: invalid {column} {raw!r} for {row.get('program', '?')}"
+            )
+        if seconds >= 1:
+            count += 1
+    return count
+
+
+def _validate_timing_group(group, expected_count, name, label):
+    if not isinstance(group, dict) or set(group) != {"count", "median", "min", "max"}:
+        raise ValueError(f"{label}: invalid linux_over_mac.{name} entry")
+    count = group["count"]
+    if not _is_exact_int(count) or count < 0:
+        raise ValueError(f"{label}: invalid linux_over_mac.{name}.count {count!r}")
+    if count != expected_count:
+        raise ValueError(
+            f"{label}: linux_over_mac.{name}.count is {count} "
+            f"(expected {expected_count} from {name}.csv)"
+        )
+    med, lo, hi = group["median"], group["min"], group["max"]
+    if count == 0:
+        if med is not None or lo is not None or hi is not None:
+            raise ValueError(
+                f"{label}: linux_over_mac.{name} has count 0 with non-null statistics"
+            )
+        return 0, None, None, None
+    vals = []
+    for field, val in (("median", med), ("min", lo), ("max", hi)):
+        if (
+            isinstance(val, bool)
+            or not isinstance(val, (int, float))
+            or not math.isfinite(val)
+            or val < 0
+        ):
+            raise ValueError(
+                f"{label}: invalid linux_over_mac.{name}.{field} {val!r}"
+            )
+        vals.append(float(val))
+    med_f, lo_f, hi_f = vals
+    if not (lo_f <= med_f <= hi_f):
+        raise ValueError(
+            f"{label}: linux_over_mac.{name} statistics out of order "
+            f"(min={lo_f}, median={med_f}, max={hi_f})"
+        )
+    if count == 1 and not (lo_f == med_f == hi_f):
+        raise ValueError(
+            f"{label}: linux_over_mac.{name} singleton statistics must be equal "
+            f"(min={lo_f}, median={med_f}, max={hi_f})"
+        )
+    return count, med_f, lo_f, hi_f
+
+
+def load_cross_host(results_dir, revision, table_counts, manifest_rows, floor_rows):
+    """Load and validate bench/results/cross_host.json if present."""
+    label = "cross_host.json"
+    summary_path = os.path.join(results_dir, label)
+    if not os.path.lexists(summary_path):
+        return dict.fromkeys(CROSS_HOST_MACROS, TBD)
+    with open(summary_path, encoding="utf-8") as f:
+        raw = f.read()
+    summary = parse_strict_json(raw, label)
+    if not isinstance(summary, dict):
+        raise ValueError(f"{label}: expected a JSON object")
+    if summary.get("subset") is not False:
+        raise ValueError(f"{label}: subset must be false")
+    measured = summary.get("measured_revision")
+    if (
+        not isinstance(measured, str)
+        or not re.fullmatch("[0-9a-f]{40}", measured)
+        or not revision
+        or measured != revision
+    ):
+        raise ValueError(
+            f"{label}: measured_revision {measured!r} differs from toolchain.txt {revision!r}"
+        )
+    digests = summary.get("table_sha256")
+    expected_files = {name + ".csv" for name in CROSS_HOST_TABLES}
+    if not isinstance(digests, dict) or set(digests) != expected_files:
+        raise ValueError(
+            f"{label}: table_sha256 must map {', '.join(sorted(expected_files))}"
+        )
+    for name in CROSS_HOST_TABLES:
+        filename = name + ".csv"
+        recorded = digests[filename]
+        if not isinstance(recorded, str) or not re.fullmatch("[0-9a-f]{64}", recorded):
+            raise ValueError(f"{label}: invalid SHA-256 for {filename}: {recorded!r}")
+        with open(os.path.join(results_dir, filename), "rb") as f:
+            actual = hashlib.sha256(f.read()).hexdigest()
+        if recorded != actual:
+            raise ValueError(
+                f"{label}: stale summary ({filename} SHA-256 expected {recorded}, "
+                f"actual {actual})"
+            )
+    by_table = summary.get("paired_by_table")
+    if not isinstance(by_table, dict) or set(by_table) != set(CROSS_HOST_TABLES):
+        raise ValueError(
+            f"{label}: paired_by_table must map {', '.join(CROSS_HOST_TABLES)}"
+        )
+    for name in CROSS_HOST_TABLES:
+        count = by_table[name]
+        if not _is_exact_int(count) or count != table_counts[name]:
+            raise ValueError(
+                f"{label}: paired_by_table.{name} is {count!r} "
+                f"(expected {table_counts[name]})"
+            )
+    paired_rows = summary.get("paired_rows")
+    expected_total = sum(table_counts.values())
+    if not _is_exact_int(paired_rows) or paired_rows != expected_total:
+        raise ValueError(
+            f"{label}: paired_rows is {paired_rows!r} (expected {expected_total})"
+        )
+    ratios = summary.get("linux_over_mac")
+    if not isinstance(ratios, dict) or set(ratios) != {"results", "floor_division"}:
+        raise ValueError(f"{label}: linux_over_mac must map results and floor_division")
+    manifest_ge1 = _timed_cohort_count(manifest_rows, "infer_time", "invargent", "results.csv")
+    floor_ge1 = _timed_cohort_count(floor_rows, "time", "outcome", "floor_division.csv")
+    res_count, res_med, res_lo, res_hi = _validate_timing_group(
+        ratios["results"], manifest_ge1, "results", label
+    )
+    _validate_timing_group(ratios["floor_division"], floor_ge1, "floor_division", label)
+    if res_count == 0:
+        med_s = lo_s = hi_s = "--"
+        timing_prose = (
+            r"No completed manifest run took at least 1\,s on the Mac, "
+            "so we report no ratio of Linux to Mac time."
+        )
+    elif res_count == 1:
+        med_s = lo_s = hi_s = "%.2f" % res_med
+        timing_prose = (
+            r"For the 1 completed manifest run taking at least 1\,s on the Mac, "
+            "the ratio of Linux to Mac time is %s." % med_s
+        )
+    else:
+        med_s, lo_s, hi_s = "%.2f" % res_med, "%.2f" % res_lo, "%.2f" % res_hi
+        timing_prose = (
+            r"For the %d completed manifest runs taking at least 1\,s on the Mac, "
+            "the median ratio of Linux to Mac time is %s (range %s--%s)."
+            % (res_count, med_s, lo_s, hi_s)
+        )
+    return {
+        "CrossHostPairedRows": str(paired_rows),
+        "CrossHostManifestTimed": str(res_count),
+        "CrossHostManifestMedian": med_s,
+        "CrossHostManifestMin": lo_s,
+        "CrossHostManifestMax": hi_s,
+        "CrossHostManifestTiming": timing_prose,
     }
 
 
@@ -1145,9 +1361,23 @@ def main():
     for name, value in checker_cost(accepted(rows)).items():
         define(name, value)
     try:
-        floor = floor_counts(root, results_dir, toolchain.get("invargent"), by_name)
+        floor, floor_rows = floor_counts(root, results_dir, toolchain.get("invargent"), by_name)
         for name, value in floor.items():
             define("Floor" + name, value)
+        cross_host = load_cross_host(
+            results_dir,
+            toolchain.get("invargent"),
+            {
+                "results": len(rows),
+                "entry_any": len(entry_rows),
+                "floor_division": len(floor_rows),
+                "ablation": len(ablation_base) + len(ablation_cells),
+            },
+            rows,
+            floor_rows,
+        )
+        for name, value in cross_host.items():
+            define(name, value)
         define("InvariantPrograms", invariant_programs(results_dir, accepted(rows)))
         solver_run = os.path.join(results_dir, "checker_solvers.csv")
         if args.results_dir and not os.path.lexists(solver_run):
@@ -1411,6 +1641,7 @@ def main():
     define("AblationStrategiesUnneeded", len(ab_unneeded))
     define("AblationStrategiesUnreached", len(ab_unreached))
     define("AblationNondefaultCells", len(ab_active_cells))
+    define("AblationRecordedNondefaultCells", len(ablation_cells))
     ab_initial_timeout_cells = sum(
         ab_initial_outcome(cell) == "timeout"
         for cell in ab_active_cells.values()

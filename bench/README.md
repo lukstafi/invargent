@@ -68,7 +68,8 @@ the paper, then uses [compare.py](compare.py) with ablation semantics
 for the ablation table. Each replay must give one nonnegative retry
 count per accepted program. A difference in those counts or in any
 non-timing table field stops the comparison. Use the JSON only on
-exit zero. It gives paired counts by
+exit zero. It gives the SHA-256 digests of the four Mac CSV tables
+(`table_sha256`), paired counts by
 table and in total, serial repeat times in seconds, and the count,
 median and range of Linux/Mac time ratios for completed manifest and
 floor runs taking at least one second on the Mac. An empty group has
@@ -78,8 +79,14 @@ The command leaves publication to the author. After reviewing the full
 comparison, publish the Mac CSV and Markdown files for the four tables,
 `toolchain.txt` and `invariant_retries.csv` together under `bench/results/`.
 Rerun the comparison with `--published REV` to verify those ten files
-byte for byte and fill in `publication_revision` (initially null). Keep the
-summary with the run records. The optional mutation study has its own
+byte for byte and fill in `publication_revision` (initially null), and
+publish the resulting summary as [`results/cross_host.json`](results/cross_host.json)
+so `doc/icfp27/gen_numbers.py` generates the paper's cross-host statistics
+from it and refuses a stale summary. (The initial `results/cross_host.json`
+for `3f70a1c6` was reconstructed from the two-decimal ratios and repeat times
+recorded in #870 and verified against the archived runs in #940; later runs
+overwrite it with the unrounded JSON emitted by `bench/regenerate.py compare`.)
+Keep the full run records beside the archive. The optional mutation study has its own
 [publication procedure](#mutation-study-with-the-checker-on).
 
 ### Packaging smoke step

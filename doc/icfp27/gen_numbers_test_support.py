@@ -42,10 +42,12 @@ def run_gen_numbers_on_results(
     tmp,
     *,
     results_bytes=None,
+    floor_bytes=None,
     invariant_bytes=None,
     entry_any_bytes=None,
     ablation_bytes=None,
     toolchain_bytes=None,
+    cross_host_bytes=None,
     drop_files=(),
     root_name="root",
     out_name="out",
@@ -63,20 +65,36 @@ def run_gen_numbers_on_results(
             shutil.copy(ROOT / rel, dst)
     if not (results_dir / "mutation").exists():
         shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
+    # Omit the committed cross-host summary when a test mutates one of the four
+    # paired tables without supplying its own summary, so single-table tests do
+    # not trip on the stale-summary refusal.
+    tables_mutated = any(
+        raw is not None and raw != (ROOT / "bench" / "results" / name).read_bytes()
+        for name, raw in (
+            ("results.csv", results_bytes),
+            ("floor_division.csv", floor_bytes),
+            ("entry_any.csv", entry_any_bytes),
+            ("ablation.csv", ablation_bytes),
+        )
+    )
+    effective_drop = set(drop_files)
+    if tables_mutated and cross_host_bytes is None:
+        effective_drop.add("cross_host.json")
     sources = {
         "results.csv": results_bytes,
-        "floor_division.csv": None,
+        "floor_division.csv": floor_bytes,
         "invariant_retries.csv": invariant_bytes,
         "pre_witness.csv": None,
         "checker_solvers.csv": None,
         "entry_any.csv": entry_any_bytes,
         "ablation.csv": ablation_bytes,
+        "cross_host.json": cross_host_bytes,
         "toolchain.txt": toolchain_bytes,
     }
     for name, raw in sources.items():
         dst = results_dir / name
-        if name in drop_files:
-            if dst.exists():
+        if name in effective_drop:
+            if dst.exists() or dst.is_symlink():
                 dst.unlink()
         elif raw is not None:
             dst.write_bytes(raw)

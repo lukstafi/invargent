@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import re
 import tempfile
@@ -20,10 +21,25 @@ def digest(data):
 
 class Artifact(unittest.TestCase):
     def setUp(self):
-        results = b"# box: Lukaszs-MacBook-Pro\nprogram\np\n"
+        results = b"# box: Lukaszs-MacBook-Pro\nprogram\np_results\n"
+        entry_any = b"# box: Lukaszs-MacBook-Pro\nprogram\np_entry_any\n"
+        floor = b"# box: Lukaszs-MacBook-Pro\nprogram\np_floor\n"
+        ablation = b"# box: Lukaszs-MacBook-Pro\nprogram\np_ablation\n"
+        cross_host = json.dumps({
+            "table_sha256": {
+                "results.csv": digest(results),
+                "entry_any.csv": digest(entry_any),
+                "floor_division.csv": digest(floor),
+                "ablation.csv": digest(ablation),
+            },
+        }).encode("utf-8")
         self.files = {
             package.RESULTS: results,
+            "bench/results/entry_any.csv": entry_any,
+            "bench/results/floor_division.csv": floor,
+            "bench/results/ablation.csv": ablation,
             package.RETRIES: f"# results_sha256: {digest(results)}\n".encode(),
+            package.CROSS_HOST: cross_host,
         }
 
     def test_transitive_thesis_import(self):
@@ -58,6 +74,18 @@ class Artifact(unittest.TestCase):
         files = package.anonymize(self.files)
         self.assertNotIn(b"Lukasz", files[package.RESULTS])
         self.assertIn(digest(files[package.RESULTS]).encode(), files[package.RETRIES])
+        summary = json.loads(files[package.CROSS_HOST].decode("utf-8"))
+        expected_digests = {
+            name: digest(files[f"bench/results/{name}"])
+            for name in package.CROSS_HOST_TABLES
+        }
+        self.assertEqual(len(set(expected_digests.values())), len(package.CROSS_HOST_TABLES))
+        self.assertEqual(summary["table_sha256"], expected_digests)
+
+    def test_stale_cross_host_link(self):
+        self.files["bench/results/ablation.csv"] += b"q\n"
+        with self.assertRaisesRegex(ValueError, "cross_host.json does not identify"):
+            package.anonymize(self.files)
 
     def test_stale_retry_link(self):
         recorded = digest(self.files[package.RESULTS])
