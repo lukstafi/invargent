@@ -122,6 +122,7 @@ val set_lin_thres_scaling : float -> unit
 val cli_options :
   ?on_item_event:(Infer.item_event -> unit) ->
   ?on_normalized:(normalized_constraint -> unit) ->
+  ?check:(Terms.annot_item list -> unit) ->
   unit ->
   ((Arg.key * Arg.spec * Arg.doc) * int ref option) list * (string -> int option)
 

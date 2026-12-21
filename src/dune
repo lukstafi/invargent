@@ -175,6 +175,11 @@
  (modules GuardProbe)
  (libraries invargent_shared invargent_infer invargent_driver invargent_test_manifest))
 
+(executable
+ (name FaultProbe)
+ (modules FaultProbe)
+ (libraries invargent_shared invargent_infer invargent_driver))
+
 (rule
  (target NativeOracle.ml)
  (action (copy %{dep:../jca/agent-collab/thesis-review-41-numeric-current.ml} %{target})))
