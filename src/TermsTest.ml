@@ -2020,6 +2020,10 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
 
   "#989: Interface reader classifies val kinds, isolates registries, and validates schemes" >::
     (fun () ->
+      let saved_fname = !Defs.current_file_name in
+      Fun.protect ~finally:(fun () ->
+          Defs.current_file_name := saved_fname;
+          reset_state ()) @@ fun () ->
       reset_state ();
       let src_prog =
         "order Low <= High\n\
@@ -2110,8 +2114,7 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
       assert_equal ~printer:string_of_int
         (List.length all_ex_before + 2) (List.length !Terms.all_ex_types);
       assert_equal ~printer:string_of_int
-        (sigma_count_before + 2) (Hashtbl.length Terms.sigma);
-      reset_state ());
+        (sigma_count_before + 2) (Hashtbl.length Terms.sigma));
 
 ]
 
