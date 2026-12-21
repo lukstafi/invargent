@@ -78,6 +78,10 @@ let abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs =
   | Error (exn, _) -> raise exn
 
 let loc = dummy_loc
+(* A location distinguished by its character offset alone. *)
+let point i =
+  let pos = {Lexing.dummy_pos with pos_cnum = i} in
+  make_loc pos pos
 let v name = VNam (Lattice_sort, name)
 let lv name = LVar (v name)
 let c name = Const name
@@ -384,9 +388,6 @@ let tests = "LatticeLogic" >::: [
 
   "diamond projection combines both arms and the direct edge's locations" >:: (fun () ->
     let p = poset_exn [] in
-    let point i =
-      let pos = {Lexing.dummy_pos with pos_cnum = i} in
-      make_loc pos pos in
     let a = lv "e" and b = lv "f" in
     let arm z i =
       [Leq (a, z, point i); Leq (z, b, point (i+1))] in
@@ -399,9 +400,6 @@ let tests = "LatticeLogic" >::: [
 
   "resolvents keep their order and merge a duplicate untouched edge" >:: (fun () ->
     let p = poset_exn [] in
-    let point i =
-      let pos = {Lexing.dummy_pos with pos_cnum = i} in
-      make_loc pos pos in
     let z = v "z" in
     let a1 = lv "a1" and a2 = lv "a2" and b1 = lv "b1" and b2 = lv "b2" in
     let c = lv "c" and d = lv "d" in

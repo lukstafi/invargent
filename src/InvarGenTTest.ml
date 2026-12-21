@@ -18034,7 +18034,7 @@ let rec outer_join : ∀%s[_]. Cap (%s) → Cap ⊤ = fun _ ->
           | Ok p -> p | Error m -> assert_failure m in
         [check_outer_join ~label:"outer_join e,g" "e, g" "e ⊔ g" "e";
          check_outer_join ~label:"outer_join e1,g1" "e1, g1" "e1 ⊔ g1" "e1";
-         check_outer_join ~label:"outer_join h1,g1" "h1, g1" "h1 ⊔ g1" "h1";
+         check_outer_join ~label:"outer_join h1,g1 fwd" "h1, g1" "h1 ⊔ g1" "h1";
          check_outer_join ~label:"outer_join g1,e1" "g1, e1" "g1 ⊔ e1" "g1";
          check_outer_join ~label:"outer_join h1,g1 rev" "h1, g1" "g1 ⊔ h1" "h1";
          check_outer_join ~label:"outer_join 3-way e1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "e1";
