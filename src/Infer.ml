@@ -5697,17 +5697,26 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
   NumDefs.locate_size_limit (cns_str name) lc @@ fun () ->
-  let sb, phi = constructor_subst ~apply:true vs phi in
-  let args = List.map (subst_typ sb) args in
-  let c_args = List.map
-      (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
-      c_args in
-  let vs = VarSet.inter (vars_of_list vs)
-      (fvs_formula
-         (Eqty (TCons (tuple, args),
-                TCons (tuple, c_args), dummy_loc) :: phi)) in
-  IValConstr (docu, name, VarSet.elements vs, phi,
-              args, c_n, c_args, Written, lc)
+  (* Solving the guard's equations scales coefficients, also those of a
+     package in a field, which the printer opens with its arguments (#974). *)
+  try
+    let sb, phi = constructor_subst ~apply:true vs phi in
+    let args = List.map (subst_typ sb) args in
+    let c_args = List.map
+        (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
+        c_args in
+    let vs = VarSet.inter (vars_of_list vs)
+        (fvs_formula
+           (Eqty (TCons (tuple, args),
+                  TCons (tuple, c_args), dummy_loc) :: phi)) in
+    let item = IValConstr (docu, name, VarSet.elements vs, phi,
+                           args, c_n, c_args, Written, lc) in
+    ignore (Format.asprintf "%a" pr_sig_item item);
+    item
+  with Failure msg when msg = "int_of_big_int" ->
+    raise (Report_toplevel
+             ("a number exceeds the source coefficient range in the definition of "
+              ^ cns_str name, Some lc))
 
 let program_declarations (prog : program) =
   LatticeDefs.with_lattice LatticeDefs.empty_poset @@ fun () ->
@@ -7598,7 +7607,6 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let ntime = ref (Sys.time ()) in
     let start_time = !ntime in
     let with_views prov items bindings choices =
-      if prov = Written then choices else
       let instance scheme = function
         | TCons ((Extype _ as tag), args) as ty ->
           let current = List.find_map (function
@@ -7613,11 +7621,21 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           Option.bind decl (package_view scheme args)
           |> Option.map (fun body -> ty, body)
         | _ -> None in
-      let views = List.filter_map (fun (x, ((_, _, ty) as scheme)) ->
-          match List.filter_map (instance scheme) (package_instances ty) with
-          | [] -> None
-          | views -> Some (x, views)) bindings in
-      { choices with views } in
+      let choices =
+        if prov = Written then choices else
+        let views = List.filter_map (fun (x, ((_, _, ty) as scheme)) ->
+            match List.filter_map (instance scheme) (package_instances ty) with
+            | [] -> None
+            | views -> Some (x, views)) bindings in
+        { choices with views } in
+      (* The printer opens each package that no view covers, nested packages
+         included, and the overflow that withheld a view would escape from
+         writing the interface (#974). A written binding is published as
+         solved, so its package arguments can be scaled too. Printing here
+         lets [with_numeric_range_error] report the overflow at the item. *)
+      List.iter (fun (x, scheme) ->
+          ignore (Format.asprintf "%a" (pr_binding choices.views x) scheme)) bindings;
+      choices in
     let report_value items x scheme =
       if !inform_toplevel then (
         let views = List.concat_map (function

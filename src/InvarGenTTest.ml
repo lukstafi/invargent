@@ -16978,6 +16978,63 @@ let general x y = mk x y
            val same : ∀n. Integer n → ∃k[k = n].Integer k
            val general : ∀k,n. Integer k → Integer n → ∃i[i=min(k,n)].Integer i"
           (Format.asprintf "%a" Terms.pr_signature annot));
+      "#974: a package that overflows when printed is refused at its definition" >:: (fun () ->
+        (* With coefficient [max_int], fixing or doubling [n] scales the
+           guard past the source range: the package has no view, and the
+           printer would open it itself. *)
+        let calls = Printf.sprintf {|
+external let plus : ∀i,j. Integer i → Integer j → Integer (i + j) = "(+)"
+external let mk : ∀n. Integer n → %s = "fun a -> %s"
+%s
+|} in
+        let direct c = Printf.sprintf "∃i[0 ≤ %d n]. Integer i" c in
+        let cases = [
+          "direct", 4, (fun c -> calls (direct c) "a" "let twice x = mk (plus x x)");
+          "nested", 4, (fun c ->
+              calls (Printf.sprintf "∃k.(Integer k, %s)" (direct c)) "(a, a)"
+                "let twice x = mk (plus x x)");
+          "flexible signature", 4, (fun c ->
+              calls (direct c) "a" "let twice : ∀a[_]. a = fun x -> mk (plus x x)");
+          "rigid equation", 1, (fun c -> Printf.sprintf
+              "let drop : ∀n[n = 2]. (Bool → %s) → Bool = fun f -> True" (direct c));
+          "written pattern", 4, (fun c -> Printf.sprintf {|datatype T : int
+datacons A : ∀n. (Bool → %s) ⟶ T n
+external let boxed : T 2 = "A (fun _ -> assert false)"
+let A f : T 2 = boxed|} (direct c));
+          "constructor equation", 2, (fun c -> Printf.sprintf {|datatype T : int
+datacons A : ∀n[n = 2]. (Bool → %s) ⟶ T n|} (direct c));
+          "constructor field", 2, (fun c -> Printf.sprintf {|datatype T : int
+datacons A : ∀n[n = 2]. Integer (%d n) ⟶ T n|} c);
+        ] in
+        List.iter (fun (label, line, source) ->
+            let source = source max_int in
+            (match infer_source ~check:true source with
+             | exception (Terms.NoAnswer (_, msg, _, loc) | Defs.Report_toplevel (msg, Some loc))
+               when contains msg "source coefficient range" ->
+               assert_equal ~msg:label ~printer:string_of_int line
+                 loc.Defs.beg_pos.Lexing.pos_lnum
+             | exception exn ->
+               assert_failure (label ^ ": expected a range stop, got: "
+                               ^ Printexc.to_string exn)
+             | _ -> assert_failure (label ^ ": expected a range stop"));
+            let status, out = run_invargent_cli_on_source [] source in
+            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_bool (label ^ ": expected a located range stop:\n" ^ out)
+              (contains out (Printf.sprintf "line %d," line)
+               && contains out "source coefficient range"
+               && not (contains out "Fatal error")))
+          cases;
+        let _, annot = infer_source ~check:true (calls (direct 3) "a" {|let twice x = mk (plus x x)
+let flexible : ∀a[_]. a = fun x -> mk (plus x x)
+let drop : ∀n[n = 2]. (Bool → ∃i[0 ≤ 3 n]. Integer i) → Bool = fun f -> True|}) in
+        check_and_run annot;
+        assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+          "external val plus : ∀i, j. Integer i → Integer j → Integer (i + j)
+           external val mk : ∀n. Integer n → ∃i[0 ≤ 3 n].Integer i
+           val twice : ∀n. Integer n → ∃i[0 ≤ 6 n].Integer i
+           val flexible : ∀n. Integer n → ∃i[0 ≤ 6 n].Integer i
+           val drop : (Bool → ∃i[0 ≤ 6].Integer i) → Bool"
+          (Format.asprintf "%a" Terms.pr_signature annot));
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
