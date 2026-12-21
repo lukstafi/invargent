@@ -3074,7 +3074,10 @@ let rec freshen_cnstrnt ren = function
   | Ex (vs, cn) ->
     let vs, ren = freshen_binders ren vs in Ex (vs, freshen_cnstrnt ren cn)
   | Or (b0, disjs, cn) ->
-    let b0 = Option.value (VarMap.find_opt b0 ren) ~default:b0 in
+    (* The prefix binds [b0] where it first meets an unbound one. *)
+    let b0, ren = match VarMap.find_opt b0 ren with
+      | Some w -> w, ren
+      | None -> let w = freshen_var b0 in w, VarMap.add b0 w ren in
     Or (b0, List.map (fun (bs, c_cn, entered, tr) ->
         let bs, ren = freshen_binders ren bs in
         bs, freshen_cnstrnt ren c_cn, hvsubst_formula ren entered, tr) disjs,
@@ -3626,22 +3629,48 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                       (match gh.gh_else with Some (cn, _, _) -> [cn] | None -> []) in
         (* A call that passes a formal on unchanged, such as a loop bound,
            keeps that formal's variables. This holds only when the arm's
-           plain type equations equate the actual and the formal. *)
+           plain equations, recovered shapes included, equate the actual
+           and the formal. *)
         let passed_on arrow arm_calls =
           let formals = arg_types arrow in
+          let collect = collect_plain_lets (fun acc -> function
+              | Eqty (a, b, _) as eq when typ_is_type a && typ_is_type b -> eq :: acc
+              | _ -> acc) in
+          (* As in [guard_input_shapes], an ordinary let joins once its RHS
+             has a known type. *)
+          let rec close facts openings =
+            let sep = unify ~use_quants:false ~sb:cnj_typ entry_q facts in
+            let more, waiting = List.fold_left (fun (added, waiting) ((rhs, link, _, sub) as op) ->
+                match subst_typ sep.cnj_typ (solve rhs) with
+                | TCons (CNam _, _) | Fun _ -> collect (link :: added, waiting) sub
+                | _ -> added, op :: waiting) ([], []) openings in
+            if more = [] then sep
+            else close (List.rev_append (subst_formula context (subst_formula sb more)) facts)
+                waiting in
+          let equal sep actual formal =
+            actual = formal ||
+            match actual, formal with
+            | TCons (c1, args1), TCons (c2, args2)
+              when c1 = c2 && List.compare_lengths args1 args2 = 0 ->
+              let index a = is_numeric_sort (typ_sort a) in
+              List.for_all2 (fun a f ->
+                  a = f || (index a && index f &&
+                            match NumLogic.satisfiable sep.cnj_num with
+                            | Right state ->
+                              NumLogic.implies_cnj state
+                                [NumDefs.Eq (NumLogic.num_of a, NumLogic.num_of f, dummy_loc)]
+                            | Left _ -> false)) args1 args2
+            | _ -> false in
           let fixed_at = List.map (fun (cn, calls) ->
-              let eqs = fst (collect_plain_lets (fun acc -> function
-                  | Eqty (a, b, _) as eq when typ_is_type a && typ_is_type b -> eq :: acc
-                  | _ -> acc) ([], []) cn) in
-              match unify ~use_quants:false ~sb:context entry_q
-                      (subst_formula context (subst_formula sb eqs)) with
+              let facts, openings = collect ([], []) cn in
+              match close (subst_formula context (subst_formula sb facts)) openings with
               | exception Contradiction _ -> List.map (fun _ -> false) formals
               | sep ->
                 let norm t = subst_typ sep.cnj_typ (solve t) in
                 List.mapi (fun p formal ->
                     List.for_all (fun call ->
                         match List.nth_opt (arg_types (norm call)) p with
-                        | Some actual -> actual = norm formal
+                        | Some actual -> equal sep actual (norm formal)
                         | None -> false) calls) formals) arm_calls in
           let keep = List.mapi (fun p _ -> List.for_all (fun f -> List.nth f p) fixed_at)
               formals in

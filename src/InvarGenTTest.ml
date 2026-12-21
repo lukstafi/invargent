@@ -8489,7 +8489,10 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check (recursive_guard ~caller:"let f : ∀n. Integer n → Integer 0 = fun x -> "
                ~base:"0" "g (k - 1)");
       (* A bound passed on unchanged may determine the result. *)
-      check (recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "g (k - 1) m");
+      let bound step = recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" step in
+      check (bound "g (k - 1) m");
+      check (bound "g (k - 1) (m + 0)");
+      check (bound "let y = k - 1 in g y m");
       (* Without a recursive call the result may follow an argument. *)
       check (recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "m"));
   "#773 guard: incompatible calls and results withhold the edit" >:: (fun () ->
