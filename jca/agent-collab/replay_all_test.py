@@ -93,7 +93,7 @@ def test_executable_options():
             "missing": (tmp / "absent" / "invargent", "does not exist"),
             # A lenient resolve would collapse this to the executable beside it.
             "missing parent of ..": (tmp / "absent" / ".." / "invargent", "does not exist"),
-            "not executable": (non_exec, "is not an executable"),
+            "not executable": (non_exec, "is not an executable file"),
             "symlink loop": (tmp / "loop_a", "cannot be resolved"),
         }
         for option in ("--compiler", "--numeric-driver"):

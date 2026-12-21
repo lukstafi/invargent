@@ -51,7 +51,7 @@ from tempfile import TemporaryDirectory
 import time
 
 import replay_support
-from replay_instrumented import kill_process_tree
+from replay_instrumented import kill_process_tree, validate_executable_file
 
 HERE = Path(__file__).resolve().parent
 SELF = {
@@ -257,21 +257,20 @@ def check_lean(run, compiler, files, nested_python, env):
 def executable_option(parser, option, path):
     """The resolved path of an executable named by `option`, or a usage error.
 
-    Resolution is strict: a lenient one would let `missing/../invargent` name
-    `./invargent`, which the shell would refuse. A symlink loop raises OSError,
-    or RuntimeError before Python 3.13.
+    `validate_executable_file` resolves strictly: a lenient resolve would let
+    `missing/../invargent` name `./invargent`, which the shell would refuse. A
+    symlink loop raises OSError, or RuntimeError before Python 3.13.
     """
     if path is None:
         return None
     try:
-        resolved = path.resolve(strict=True)
+        return validate_executable_file(path)
     except FileNotFoundError:
         parser.error(f"{option} does not exist: {path}")
     except (OSError, RuntimeError) as exc:
         parser.error(f"{option} cannot be resolved: {exc}")
-    if not (resolved.is_file() and os.access(resolved, os.X_OK)):
-        parser.error(f"{option} is not an executable: {resolved}")
-    return resolved
+    except ValueError as exc:
+        parser.error(f"{option} is {exc}")
 
 
 def main():
