@@ -3606,8 +3606,9 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
       let local_types = List.filter_map (function
           | _, ([], _, ty) -> Some (solve ty)
           | _ -> None) h.hole_gamma in
-      let visible = List.fold_left (fun acc t -> VarSet.union acc (fvs_typ t))
-          (images context rigid) local_types in
+      let in_locals = fvs_typs local_types in
+      let rigid_here = images context rigid in
+      let visible = VarSet.union rigid_here in_locals in
       let goal = solve h.hole_goal in
       let returning = List.filter_map (fun (i, (b, uses)) ->
           let arrow = solve (TVar b) in
@@ -3617,10 +3618,14 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                       && not (VarSet.mem v visible) && returning <> [] ->
           VarSet.singleton v
         | _ -> VarSet.empty in
-      let inputs = List.fold_left (fun acc -> function
-          | TVar v when VarSet.mem v candidates && var_sort v = Type_sort ->
-            VarSet.add v acc
-          | _ -> acc) VarSet.empty local_types in
+      (* An inferred variable stays open wherever it occurs in a local's
+         type, also as the element of a structure an earlier call fixed,
+         as [c] in [leftPost : Array (c, n)] (#969). A written binder or a
+         pattern witness stays fixed: the branch check trusts these shapes
+         and would not catch one that specializes it. *)
+      let inputs = VarSet.filter (fun v ->
+          VarSet.mem v candidates && var_sort v = Type_sort
+          && not (VarSet.mem v rigid_here)) in_locals in
       let fixed = VarSet.diff (VarSet.union visible (fvs_typ goal)) inputs in
       (* A call can force the same structure on an open outer argument.
          Erasure below still gives the two inputs independent indices. *)
