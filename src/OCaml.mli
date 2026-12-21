@@ -8,7 +8,8 @@
 *)
 
 (** Drop [assert false] clauses from exported code. Clearing this flag
-    with [-keep_assert_false] also delays negative guards by one search pass. *)
+    with [-keep_assert_false] also delays negative guards by one search pass,
+    retrying the earlier schedule on a reachable-assertion refusal. *)
 val drop_assert_false : bool ref
 
 val pr_ml :

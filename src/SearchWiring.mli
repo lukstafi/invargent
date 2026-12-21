@@ -38,3 +38,11 @@ module Host : Invargent_search.Sort.HOST
 (** Snapshot existing CLI and test references into an immutable
     {!Invargent_search.Settings.t} record. *)
 val settings_of_globals : unit -> Invargent_search.Settings.t
+
+(** When [-keep_assert_false] delayed [sort_negatives_after] by one pass,
+    return the settings with the undelayed schedule
+    ([!SearchConfig.num_neg_since]) for retrying after a reachable-assertion
+    refusal. Returns [None] when the delay is inactive or
+    [settings.sort_negatives_after] does not match it. *)
+val earlier_guard_schedule :
+  Invargent_search.Settings.t -> Invargent_search.Settings.t option

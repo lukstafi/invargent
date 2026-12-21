@@ -59,6 +59,11 @@ class Regeneration(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             result = regen.summarize(self.mac, self.linux)
         self.assertEqual(result["paired_rows"], 5)
+        self.assertEqual(
+            result["table_sha256"],
+            {name + ".csv": regen.ev.file_sha256(self.mac / (name + ".csv"))
+             for name in regen.TABLES},
+        )
         self.assertEqual(result["linux_over_mac"]["results"]["median"], 2)
         self.assertEqual(result["linux_over_mac"]["floor_division"]["count"], 0)
         self.assertIsNone(result["publication_revision"])

@@ -957,9 +957,10 @@ let rec witness_types f =
   | Checker.Atoms _ -> f
 
 (* A conclusion equating constructor terms is the equations of their
-   arguments; a numeric equation that is a linear identity holds. Without
-   this, [Num (n + -1 + 1) = Num n] would bring the type datatype into a
-   numeric problem. *)
+   arguments; a numeric equation whose polynomial difference vanishes
+   holds, while an oversized structural integer product stays for SMT.
+   Without decomposing constructor terms, [Num (n + -1 + 1) = Num n]
+   would bring the type datatype into a numeric problem. *)
 let rec decompose atom =
   match atom with
   | Eqty (t1, t2, loc) ->
@@ -971,9 +972,10 @@ let rec decompose atom =
        decompose (Eqty (a1, a2, loc)) @ decompose (Eqty (r1, r2, loc))
      | _ ->
        match Terms.num_term_of t1, Terms.num_term_of t2 with
-       | Some x, Some y
-         when Checker.Lin.(is_zero (add (of_term x) (scale (Num.num_of_int (-1)) (of_term y)))) ->
-         []
+       | Some x, Some y ->
+         (match Checker.Lin.diff x y with
+          | Some form when Checker.Lin.is_zero form -> []
+          | Some _ | None -> [atom])
        | _ -> [atom])
   | _ -> [atom]
 

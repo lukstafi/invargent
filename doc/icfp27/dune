@@ -26,6 +26,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  (glob_files %{project_root}/bench/results/cross_host.json)
   (glob_files %{project_root}/bench/results/mutation/*.csv)
   (glob_files %{project_root}/bench/results/search_faults/*.csv)
   %{project_root}/bench/search_faults/manifest.tsv
@@ -67,6 +68,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  (glob_files %{project_root}/bench/results/cross_host.json)
   (glob_files %{project_root}/bench/results/mutation/*.csv)
   (glob_files %{project_root}/bench/results/search_faults/*.csv)
   %{project_root}/bench/search_faults/manifest.tsv
@@ -102,6 +104,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  %{project_root}/bench/results/cross_host.json
   (glob_files %{project_root}/bench/results/mutation/*.csv)
   (glob_files %{project_root}/bench/results/search_faults/*.csv)
   %{project_root}/bench/search_faults/manifest.tsv
@@ -114,5 +117,11 @@
 
 (rule
  (alias runtest)
- (deps test_package_artifact.py package_artifact.py gen_numbers.py)
+ (deps
+  test_package_artifact.py
+  package_artifact.py
+  gen_numbers.py
+  artifact.md
+  %{project_root}/bench/liquid/check_upstream.py
+  %{project_root}/bench/liquid/README.md)
  (action (run python3 -B test_package_artifact.py)))

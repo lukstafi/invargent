@@ -509,28 +509,34 @@ class="math inline">\(d\)</span> and set <span class="math inline">\(t_0
 <span class="math inline">\(\Sigma\)</span>-algebra <span
 class="math inline">\(\mathfrak{D}\)</span> on <span
 class="math inline">\(\mathcal{T}(\Sigma_0) \times \mathbb{N}\)</span>
-by: - <span
+by:</p>
+<ul>
+<li><span
 class="math inline">\(g^{\mathfrak{D}}((u_1,n_1),\ldots,(u_r,n_r)) =
 (g(u_1,\ldots,u_r), 0)\)</span> for <span class="math inline">\(g \in
-\Sigma_0\)</span>; - <span
+\Sigma_0\)</span>;</li>
+<li><span
 class="math inline">\(\mathsf{cons}^{\mathfrak{D}}((u,m),(v,n)) = (v,\,
-n + [u \not\to_R^* t_0])\)</span>; - <span
-class="math inline">\(\mathsf{nil}^{\mathfrak{D}} = (c_0, 0)\)</span>
-and <span class="math inline">\(h^{\mathfrak{D}}(\ldots) = (c_0,
-0)\)</span> for all <span class="math inline">\(h \in \Sigma \setminus
-(\Sigma_0 \cup \{\mathsf{cons}\})\)</span>.</p>
+n + [u \not\to_R^* t_0])\)</span>;</li>
+<li><span class="math inline">\(\mathsf{nil}^{\mathfrak{D}} = (c_0,
+0)\)</span> and <span class="math inline">\(h^{\mathfrak{D}}(\ldots) =
+(c_0, 0)\)</span> for all <span class="math inline">\(h \in \Sigma
+\setminus (\Sigma_0 \cup \{\mathsf{cons}\})\)</span>.</li>
+</ul>
 <p>The first component of <span class="math inline">\(⟦ w
 ⟧_{\mathfrak{D}}\)</span> is <span class="math inline">\(\pi(w)\)</span>
 for every <span class="math inline">\(w \in
 \mathcal{T}(\Sigma)\)</span>. Define the preorder <span
 class="math inline">\((u,m) \preceq (v,n)\)</span> iff <span
 class="math inline">\(u \to_R^* v\)</span> and <span
-class="math inline">\(m \le n\)</span>. - <em>Monotonicity:</em> Every
-<span class="math inline">\(g \in \Sigma_0\)</span> preserves <span
-class="math inline">\(\preceq\)</span> by congruence of <span
-class="math inline">\(\to_R^*\)</span> and <span class="math inline">\(0
-\le 0\)</span>. For <span class="math inline">\(\mathsf{cons}\)</span>,
-if <span class="math inline">\(u_1 \to_R^* u_2\)</span>, then <span
+class="math inline">\(m \le n\)</span>.</p>
+<ul>
+<li><em>Monotonicity:</em> Every <span class="math inline">\(g \in
+\Sigma_0\)</span> preserves <span class="math inline">\(\preceq\)</span>
+by congruence of <span class="math inline">\(\to_R^*\)</span> and <span
+class="math inline">\(0 \le 0\)</span>. For <span
+class="math inline">\(\mathsf{cons}\)</span>, if <span
+class="math inline">\(u_1 \to_R^* u_2\)</span>, then <span
 class="math inline">\(u_2 \to_R^* t_0\)</span> implies <span
 class="math inline">\(u_1 \to_R^* t_0\)</span>, so <span
 class="math inline">\([u_1 \not\to_R^* t_0] \le [u_2 \not\to_R^*
@@ -539,27 +545,31 @@ v_2\)</span> and <span class="math inline">\(n_1 \le n_2\)</span>, <span
 class="math inline">\(\mathsf{cons}^{\mathfrak{D}}\)</span> preserves
 <span class="math inline">\(\preceq\)</span>. Both <span
 class="math inline">\(\mathsf{nil}\)</span> and foreign symbols are
-constant and preserve <span class="math inline">\(\preceq\)</span>. -
-<em>Argument pairs:</em> For each rule <span class="math inline">\(l_j
-\to r_j\)</span>, <span class="math inline">\(⟦ l_j ⟧_{\mathfrak{D}} =
-(l_j,0) \preceq (r_j,0) = ⟦ r_j ⟧_{\mathfrak{D}}\)</span>. For <span
+constant and preserve <span class="math inline">\(\preceq\)</span>.</li>
+<li><em>Argument pairs:</em> For each rule <span
+class="math inline">\(l_j \to r_j\)</span>, <span
+class="math inline">\(⟦ l_j ⟧_{\mathfrak{D}} = (l_j,0) \preceq (r_j,0) =
+⟦ r_j ⟧_{\mathfrak{D}}\)</span>. For <span
 class="math inline">\(\zeta\)</span>, <span class="math inline">\(⟦
 \mathsf{cons}(t(d),\mathsf{nil}) ⟧_{\mathfrak{D}} = (c_0, 0 + [t_0
-\not\to_R^* t_0]) = (c_0, 0) = ⟦ \mathsf{nil} ⟧_{\mathfrak{D}}\)</span>.
-- <em>Arbitrary body <span class="math inline">\(B\)</span>:</em>
+\not\to_R^* t_0]) = (c_0, 0) = ⟦ \mathsf{nil}
+⟧_{\mathfrak{D}}\)</span>.</li>
+<li><em>Arbitrary body <span class="math inline">\(B\)</span>:</em>
 Structural induction over any finite <span
 class="math inline">\(\Sigma\)</span>-term <span
 class="math inline">\(B(\bar{\xi},\zeta)\)</span> (allowing repeated or
 unused holes, nested <span class="math inline">\(\mathsf{cons}\)</span>,
 and foreign constructors) gives <span class="math inline">\(⟦ B(\bar{l},
 \mathsf{cons}(t(d),\mathsf{nil})) ⟧_{\mathfrak{D}} \preceq ⟦ B(\bar{r},
-\mathsf{nil}) ⟧_{\mathfrak{D}}\)</span>. - <em>Conclusion:</em> Writing
-<span class="math inline">\(⟦ B(\bar{r},\mathsf{nil}) ⟧_{\mathfrak{D}} =
-(v,n)\)</span>, equation (1) yields <span class="math inline">\((v,\, n
-+ [s(\pi(d)) \not\to_R^* t_0]) \preceq (v,n)\)</span>, forcing <span
+\mathsf{nil}) ⟧_{\mathfrak{D}}\)</span>.</li>
+<li><em>Conclusion:</em> Writing <span class="math inline">\(⟦
+B(\bar{r},\mathsf{nil}) ⟧_{\mathfrak{D}} = (v,n)\)</span>, equation (1)
+yields <span class="math inline">\((v,\, n + [s(\pi(d)) \not\to_R^*
+t_0]) \preceq (v,n)\)</span>, forcing <span
 class="math inline">\(s(\pi(d)) \to_R^* t(\pi(d))\)</span> with ground
 substitution <span class="math inline">\(\pi(d) \in
-\mathcal{T}(\Sigma_0)^r\)</span>.</p>
+\mathcal{T}(\Sigma_0)^r\)</span>.</li>
+</ul>
 <p><strong>All-mode binary decoder check and relation to Lean.</strong>
 In <code>app:interpolation</code>, <span
 class="math inline">\(\mathsf{nil}\)</span> is encoded by <span
@@ -571,23 +581,25 @@ class="math inline">\(j\)</span> (<span class="math inline">\(1 \le j
 \le k\)</span>). Every slot value is <span
 class="math inline">\(a\)</span> or a complete macro (state <span
 class="math inline">\(0\)</span>). Checking each slot in every mode
-<span class="math inline">\(0 \le \mu \le m\)</span>: - <span
-class="math inline">\(I_j = (l_j^{[j]}, a)\)</span> decodes to <span
-class="math inline">\((l_j, r_j)\)</span> in mode <span
+<span class="math inline">\(0 \le \mu \le m\)</span>:</p>
+<ul>
+<li><span class="math inline">\(I_j = (l_j^{[j]}, a)\)</span> decodes to
+<span class="math inline">\((l_j, r_j)\)</span> in mode <span
 class="math inline">\(j\)</span> and to the mode-<span
 class="math inline">\(\mu\)</span> default on both requests when <span
-class="math inline">\(\mu \neq j\)</span>. - <span
-class="math inline">\(O_j = (a, r_j^{[j]})\)</span> decodes to <span
-class="math inline">\(r_j\)</span> on both requests in mode <span
+class="math inline">\(\mu \neq j\)</span>.</li>
+<li><span class="math inline">\(O_j = (a, r_j^{[j]})\)</span> decodes to
+<span class="math inline">\(r_j\)</span> on both requests in mode <span
 class="math inline">\(j\)</span> and to the mode-<span
 class="math inline">\(\mu\)</span> default on both requests when <span
-class="math inline">\(\mu \neq j\)</span>. - <span
-class="math inline">\(T = (e(\mathsf{cons}(t(d&#39;),\mathsf{nil})),
-a)\)</span> decodes to <span
+class="math inline">\(\mu \neq j\)</span>.</li>
+<li><span class="math inline">\(T =
+(e(\mathsf{cons}(t(d&#39;),\mathsf{nil})), a)\)</span> decodes to <span
 class="math inline">\((\mathsf{cons}(t(d),\mathsf{nil}),
 \mathsf{nil})\)</span> in mode <span class="math inline">\(0\)</span>
 and to the mode-<span class="math inline">\(\mu\)</span> default on both
-requests when <span class="math inline">\(\mu &gt; 0\)</span>.</p>
+requests when <span class="math inline">\(\mu &gt; 0\)</span>.</li>
+</ul>
 <p>By <code>lem:parser</code>, structural induction on any binary body
 <span class="math inline">\(y\)</span> recovers (1) for <span
 class="math inline">\(B := D_0^*(y)\)</span> and <span
@@ -597,29 +609,33 @@ that <code>lean/JCA/Repeated/Reverse.lean</code>
 binary bodies directly in <code>R.counter</code> without building an
 intermediate decoded body <span class="math inline">\(B\)</span>; both
 routes use the same directed counting invariant.</p>
-<p><strong>Boundary controls.</strong> - If <span
-class="math inline">\(\mathsf{cons} \in \Sigma_0\)</span>, <span
-class="math inline">\(\pi\)</span> fails to fix <span
-class="math inline">\(R\)</span>-terms. - Directionality: for the single
-rule <span class="math inline">\(a \to b\)</span>,
-<code>lean/JCA/Repeated/Checks.lean</code> (<code>forward</code>,
-<code>stationary</code>, <code>backward</code>,
+<p><strong>Boundary controls.</strong></p>
+<ul>
+<li>If <span class="math inline">\(\mathsf{cons} \in \Sigma_0\)</span>,
+<span class="math inline">\(\pi\)</span> fails to fix <span
+class="math inline">\(R\)</span>-terms.</li>
+<li>Directionality: for the single rule <span class="math inline">\(a
+\to b\)</span>, <code>lean/JCA/Repeated/Checks.lean</code>
+(<code>forward</code>, <code>stationary</code>, <code>backward</code>,
 <code>backward_split</code>) confirms that <span class="math inline">\(a
 \to b\)</span> and <span class="math inline">\(a \to a\)</span> succeed
 while <span class="math inline">\(b \to a\)</span> fails (and splitting
-the repeated blank admits <span class="math inline">\(b \to a\)</span>).
-- Regression script
+the repeated blank admits <span class="math inline">\(b \to
+a\)</span>).</li>
+<li>Regression script
 <code>jca/agent-collab/round-17-three-branches.py</code> re-ran cleanly
 on 2026-12-14 (5,688 two-constant and 7,360 one-constant decoding
 identities across all modes and malformed bodies; reversed path accepted
-without scope guard and rejected with it). - Checked
-<code>jca/paper/sections/designated.tex</code> lines 1078 and 1506: line
-1078 cites <code>\cite[\S\S 3--4, Lemma~5]{GanzingerJV98}</code>
-alongside <code>TapeMachine.directed</code> and
-<code>Universal.source</code>. Because internal section/lemma numbers of
-<code>GanzingerJV98</code> are unconfirmed from primary full text in
-this audit, line 1078 is narrowed to <code>\cite{GanzingerJV98}</code>
-without altering the proof structure.</p>
+without scope guard and rejected with it).</li>
+<li>Checked <code>jca/paper/sections/designated.tex</code> lines 1078
+and 1506: line 1078 cites
+<code>\cite[\S\S 3--4, Lemma~5]{GanzingerJV98}</code> alongside
+<code>TapeMachine.directed</code> and <code>Universal.source</code>.
+Because internal section/lemma numbers of <code>GanzingerJV98</code> are
+unconfirmed from primary full text in this audit, line 1078 is narrowed
+to <code>\cite{GanzingerJV98}</code> without altering the proof
+structure.</li>
+</ul>
 </section>
 <section
 id="two-rigid-equations-published-literature-vs.-leanjcafixedalias"

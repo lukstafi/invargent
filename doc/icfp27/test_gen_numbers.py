@@ -22,9 +22,11 @@ and `_parse_workflow_apt_tex_packages`):
   other workflow steps, YAML anchors/folded blocks, or arbitrary shell syntax.
   Missing, duplicated, unclosed, or malformed blocks fail closed with ValueError.
 """
+import copy
 import csv
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -118,17 +120,21 @@ def _run_gen_numbers_on_results(
     *,
     label,
     results_bytes=None,
+    floor_bytes=None,
     entry_any_bytes=None,
     ablation_bytes=None,
     toolchain_bytes=None,
+    cross_host_bytes=None,
     drop_files=(),
 ):
     return run_gen_numbers_on_results(
         tmp,
         results_bytes=results_bytes,
+        floor_bytes=floor_bytes,
         entry_any_bytes=entry_any_bytes,
         ablation_bytes=ablation_bytes,
         toolchain_bytes=toolchain_bytes,
+        cross_host_bytes=cross_host_bytes,
         drop_files=drop_files,
         root_name=f"{label}-root",
         out_name=f"{label}-out",
@@ -868,7 +874,7 @@ class GenNumbersCliTest(unittest.TestCase):
             shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults")
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
                          "floor_division.csv", "invariant_retries.csv", "pre_witness.csv",
-                         "checker_solvers.csv"):
+                         "checker_solvers.csv", "cross_host.json"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
@@ -884,16 +890,19 @@ class GenNumbersCliTest(unittest.TestCase):
                     f"{fn}\n{proc.stderr}",
                 )
             # A fresh evaluation contains neither the historical baseline
-            # nor a replay of its own.
+            # nor a replay or cross-host comparison of its own.
             (results_dir / "mutation").rename(Path(tmp) / "archived-mutation")
             (results_dir / "search_faults").rename(Path(tmp) / "archived-search-faults")
             (results_dir / "pre_witness.csv").unlink()
             (results_dir / "invariant_retries.csv").unlink()
+            (results_dir / "cross_host.json").unlink()
             proc = _run_gen_numbers(
                 ["--root", str(ROOT), "--results-dir", str(results_dir), "--out", str(out_dir)])
             self.assertEqual(proc.returncode, 0, proc.stderr)
             macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual(macros["InvariantPrograms"], r"\tbd{}")
+            self.assertEqual(macros["CrossHostPairedRows"], r"\tbd{}")
+            self.assertEqual(macros["CrossHostManifestTiming"], r"\tbd{}")
             self.assertEqual(macros["PreWitnessUndecided"], "14")
             saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
             self.assertEqual(macros["MutationSample"], saved["MutationSample"])
@@ -923,10 +932,22 @@ class GenNumbersCliTest(unittest.TestCase):
             for fn in ("numbers.tex", "tables.tex"):
                 expected = (DOC_DIR / fn).read_text(encoding="utf-8")
                 if fn == "numbers.tex":
-                    # Adding provenance changes the digest that binds the replay.
-                    count = _parse_tex_macros(expected)["InvariantPrograms"]
-                    expected = expected.replace(
-                        r"\NInvariantPrograms}{%s}" % count, r"\NInvariantPrograms}{\tbd{}}")
+                    # Adding provenance changes the digest that binds the replay,
+                    # and the test helper omits the cross-host summary on mutated tables.
+                    saved_macros = _parse_tex_macros(expected)
+                    for name in (
+                        "InvariantPrograms",
+                        "CrossHostPairedRows",
+                        "CrossHostManifestTimed",
+                        "CrossHostManifestMedian",
+                        "CrossHostManifestMin",
+                        "CrossHostManifestMax",
+                        "CrossHostManifestTiming",
+                    ):
+                        expected = expected.replace(
+                            r"\N%s}{%s}" % (name, saved_macros[name]),
+                            r"\N%s}{\tbd{}}" % name,
+                        )
                 self.assertEqual((out_dir / fn).read_text(encoding="utf-8"), expected, fn)
 
     def test_stale_invariant_replay(self):
@@ -1231,12 +1252,22 @@ class GenNumbersCliTest(unittest.TestCase):
             tc_no_golem = "".join(
                 line for line in tc_lines if not line.startswith("golem:")
             ).encode("utf-8")
+            archived_cross_host = json.loads(
+                (ROOT / "bench" / "results" / "cross_host.json").read_text(encoding="utf-8")
+            )
+            archived_cross_host["table_sha256"]["results.csv"] = hashlib.sha256(
+                archived_results
+            ).hexdigest()
+            archived_cross_host["table_sha256"]["entry_any.csv"] = hashlib.sha256(
+                ea_no_golem
+            ).hexdigest()
             proc_full, out_full = _run_gen_numbers_on_results(
                 tmp,
                 label="full-archived-no-golem",
                 results_bytes=archived_results,
                 entry_any_bytes=ea_no_golem,
                 toolchain_bytes=tc_no_golem,
+                cross_host_bytes=(json.dumps(archived_cross_host, indent=2) + "\n").encode("utf-8"),
             )
             self.assertEqual(proc_full.returncode, 0, proc_full.stderr)
             full_macros = _parse_tex_macros(
@@ -1934,6 +1965,408 @@ class GenNumbersCliTest(unittest.TestCase):
                     self.assertIn(expected_err, proc.stderr, label)
                     self.assertNotIn("Traceback", proc.stderr, label)
                     self.assertEqual(list(out_dir.iterdir()), [], label)
+
+    def test_cross_host_summary(self):
+        summary_path = ROOT / "bench" / "results" / "cross_host.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        self.assertEqual(saved["CrossHostPairedRows"], str(summary["paired_rows"]))
+        manifest_stats = summary["linux_over_mac"]["results"]
+        m_count = manifest_stats["count"]
+        self.assertEqual(saved["CrossHostManifestTimed"], str(m_count))
+        if m_count == 0:
+            exp_med = exp_min = exp_max = "--"
+            exp_timing = (
+                r"No completed manifest run took at least 1\,s on the Mac, "
+                "so we report no ratio of Linux to Mac time."
+            )
+        elif m_count == 1:
+            exp_med = exp_min = exp_max = "%.2f" % manifest_stats["median"]
+            exp_timing = (
+                r"For the 1 completed manifest run taking at least 1\,s on the Mac, "
+                "the ratio of Linux to Mac time is %s." % exp_med
+            )
+        else:
+            exp_med = "%.2f" % manifest_stats["median"]
+            exp_min = "%.2f" % manifest_stats["min"]
+            exp_max = "%.2f" % manifest_stats["max"]
+            exp_timing = (
+                r"For the %d completed manifest runs taking at least 1\,s on the Mac, "
+                "the median ratio of Linux to Mac time is %s (range %s--%s)."
+                % (m_count, exp_med, exp_min, exp_max)
+            )
+        self.assertEqual(saved["CrossHostManifestMedian"], exp_med)
+        self.assertEqual(saved["CrossHostManifestMin"], exp_min)
+        self.assertEqual(saved["CrossHostManifestMax"], exp_max)
+        self.assertEqual(saved["CrossHostManifestTiming"], exp_timing)
+        self.assertEqual(
+            int(saved["AllPrograms"])
+            + int(saved["FloorRuns"])
+            + int(saved["EntryAnyAllProblems"])
+            + int(saved["AblationAllPrograms"])
+            + int(saved["AblationRecordedNondefaultCells"]),
+            int(saved["CrossHostPairedRows"]),
+        )
+
+        sec_eval = (DOC_DIR / "sec-eval.tex").read_text(encoding="utf-8")
+        self.assertIn(r"\NCrossHostPairedRows{}", sec_eval)
+        self.assertIn(r"\NAblationRecordedNondefaultCells{}", sec_eval)
+        self.assertIn(r"\NCrossHostManifestTiming{}", sec_eval)
+        self.assertIsNone(re.search(r"\b[0-9,]+\s+paired rows", sec_eval))
+        self.assertNotIn("median ratio of Linux to Mac time", sec_eval)
+
+        sec_checker = (DOC_DIR / "sec-checker.tex").read_text(encoding="utf-8")
+        self.assertNotIn(r"14\%", sec_checker)
+        self.assertIn(r"\S\ref{sec:eval-checker}", sec_checker)
+
+        res_header, res_cols, res_rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "results.csv"
+        )
+        fl_header, fl_cols, fl_rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "floor_division.csv"
+        )
+        ab_header, ab_cols, ab_rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "ablation.csv"
+        )
+
+        def encode_summary(obj):
+            return (json.dumps(obj, indent=2) + "\n").encode("utf-8")
+
+        def make_timeout_row(row):
+            timed_out = dict(row)
+            timed_out["invargent"] = "timeout"
+            timed_out["infer_time"] = "180.00"
+            timed_out["checker_time"] = ""
+            timed_out["obligations"] = ""
+            timed_out["checker_verdict"] = ""
+            timed_out["rejection_kind"] = ""
+            return timed_out
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-cross-host-", dir=_temp_parent()
+        ) as tmp:
+            # 1. Absent summary leaves all CrossHost* macros open.
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp, label="absent", drop_files=("cross_host.json",)
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            for name in (
+                "CrossHostPairedRows",
+                "CrossHostManifestTimed",
+                "CrossHostManifestMedian",
+                "CrossHostManifestMin",
+                "CrossHostManifestMax",
+                "CrossHostManifestTiming",
+            ):
+                self.assertEqual(got[name], r"\tbd{}", name)
+
+            # 2. Empty timing cohort on both manifest and floor tables
+            #    (including a 180 s manifest timeout above the 1 s cutoff).
+            fast_res = [
+                dict(r, infer_time="0.25")
+                if r["invargent"] not in ("timeout", "killed") else dict(r)
+                for r in res_rows
+            ]
+            timeout_idx = next(
+                i for i, r in enumerate(fast_res)
+                if r["invargent"] == "rejects" and r["program"] not in {
+                    r2["program"] for r2 in _read_csv_with_header(
+                        ROOT / "bench" / "results" / "pre_witness.csv"
+                    )[2] if r2["checker_verdict"] == "undecided"
+                }
+            )
+            fast_res[timeout_idx] = make_timeout_row(fast_res[timeout_idx])
+            fast_fl = [
+                dict(r, time="0.25")
+                if r["outcome"] not in ("timeout", "killed") else dict(r)
+                for r in fl_rows
+            ]
+            fast_res_bytes = _serialize_csv(res_header, res_cols, fast_res)
+            fast_fl_bytes = _serialize_csv(fl_header, fl_cols, fast_fl)
+            empty_summary = copy.deepcopy(summary)
+            empty_summary["table_sha256"]["results.csv"] = hashlib.sha256(fast_res_bytes).hexdigest()
+            empty_summary["table_sha256"]["floor_division.csv"] = hashlib.sha256(fast_fl_bytes).hexdigest()
+            empty_summary["linux_over_mac"]["results"] = {
+                "count": 0, "median": None, "min": None, "max": None,
+            }
+            empty_summary["linux_over_mac"]["floor_division"] = {
+                "count": 0, "median": None, "min": None, "max": None,
+            }
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="empty-cohort",
+                results_bytes=fast_res_bytes,
+                floor_bytes=fast_fl_bytes,
+                cross_host_bytes=encode_summary(empty_summary),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(got["CrossHostPairedRows"], str(summary["paired_rows"]))
+            self.assertEqual(got["CrossHostManifestTimed"], "0")
+            self.assertEqual(got["CrossHostManifestMedian"], "--")
+            self.assertEqual(got["CrossHostManifestMin"], "--")
+            self.assertEqual(got["CrossHostManifestMax"], "--")
+            self.assertEqual(
+                got["CrossHostManifestTiming"],
+                r"No completed manifest run took at least 1\,s on the Mac, "
+                "so we report no ratio of Linux to Mac time.",
+            )
+
+            # 3. Singleton timing cohort (with the 180 s timeout still excluded)
+            #    formats singular prose without a range.
+            single_res = [dict(r) for r in fast_res]
+            completed_indices = [
+                i for i, r in enumerate(single_res)
+                if r["invargent"] not in ("timeout", "killed")
+            ]
+            single_res[completed_indices[0]]["infer_time"] = "1.50"
+            single_res_bytes = _serialize_csv(res_header, res_cols, single_res)
+            single_summary = copy.deepcopy(empty_summary)
+            single_summary["table_sha256"]["results.csv"] = hashlib.sha256(single_res_bytes).hexdigest()
+            single_summary["linux_over_mac"]["results"] = {
+                "count": 1, "median": 1.05, "min": 1.05, "max": 1.05,
+            }
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="single-cohort",
+                results_bytes=single_res_bytes,
+                floor_bytes=fast_fl_bytes,
+                cross_host_bytes=encode_summary(single_summary),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(got["CrossHostManifestTimed"], "1")
+            self.assertEqual(got["CrossHostManifestMedian"], "1.05")
+            self.assertEqual(
+                got["CrossHostManifestTiming"],
+                r"For the 1 completed manifest run taking at least 1\,s on the Mac, "
+                "the ratio of Linux to Mac time is 1.05.",
+            )
+
+            # 4. Multi-row timing cohort with distinct ratios (different from any
+            #    published run) and the 180 s timeout excluded from count.
+            multi_res = [dict(r) for r in single_res]
+            multi_res[completed_indices[1]]["infer_time"] = "2.25"
+            multi_res_bytes = _serialize_csv(res_header, res_cols, multi_res)
+            multi_summary = copy.deepcopy(single_summary)
+            multi_summary["table_sha256"]["results.csv"] = hashlib.sha256(multi_res_bytes).hexdigest()
+            multi_summary["linux_over_mac"]["results"] = {
+                "count": 2, "median": 1.25, "min": 0.90, "max": 1.60,
+            }
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="multi-cohort",
+                results_bytes=multi_res_bytes,
+                floor_bytes=fast_fl_bytes,
+                cross_host_bytes=encode_summary(multi_summary),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(got["CrossHostManifestTimed"], "2")
+            self.assertEqual(got["CrossHostManifestMedian"], "1.25")
+            self.assertEqual(got["CrossHostManifestMin"], "0.90")
+            self.assertEqual(got["CrossHostManifestMax"], "1.60")
+            self.assertEqual(
+                got["CrossHostManifestTiming"],
+                r"For the 2 completed manifest runs taking at least 1\,s on the Mac, "
+                "the median ratio of Linux to Mac time is 1.25 (range 0.90--1.60).",
+            )
+
+            # Counting the 180 s timeout in linux_over_mac.results.count fails closed.
+            bad_timeout_count = copy.deepcopy(multi_summary)
+            bad_timeout_count["linux_over_mac"]["results"]["count"] = 3
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="bad-timeout-counted",
+                results_bytes=multi_res_bytes,
+                floor_bytes=fast_fl_bytes,
+                cross_host_bytes=encode_summary(bad_timeout_count),
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("linux_over_mac.results.count is 3 (expected 2", proc.stderr)
+            self.assertEqual(list(out_dir.iterdir()), [])
+
+            # 5. Killed ablation default with a retained 'all' row: Q5's active
+            #    cell count excludes it, while the cross-host breakdown includes it
+            #    so the breakdown still sums to CrossHostPairedRows.
+            killed_prog = next(
+                r["program"] for r in ab_rows
+                if r["strategy"] == "all" and r["baseline"] == "accepts"
+            )
+            killed_ab = []
+            for r in ab_rows:
+                if r["program"] == killed_prog:
+                    if r["strategy"] == "none":
+                        row = dict(r, outcome="killed", baseline="killed", detail="reached: unknown")
+                        killed_ab.append(row)
+                    elif r["strategy"] == "all":
+                        row = dict(r, baseline="killed", outcome="same", first_outcome="")
+                        killed_ab.append(row)
+                else:
+                    killed_ab.append(dict(r))
+            killed_ab_bytes = _serialize_csv(ab_header, ab_cols, killed_ab)
+            killed_summary = copy.deepcopy(summary)
+            killed_summary["table_sha256"]["ablation.csv"] = hashlib.sha256(killed_ab_bytes).hexdigest()
+            killed_summary["paired_by_table"]["ablation"] = len(killed_ab)
+            killed_summary["paired_rows"] = sum(killed_summary["paired_by_table"].values())
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="killed-default-retained-all",
+                ablation_bytes=killed_ab_bytes,
+                cross_host_bytes=encode_summary(killed_summary),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            excluded_progs = {
+                r["program"] for r in killed_ab
+                if r["strategy"] == "none" and r["outcome"] in ("timeout", "killed")
+            }
+            expected_recorded = sum(r["strategy"] != "none" for r in killed_ab)
+            expected_active = sum(
+                r["strategy"] != "none" and r["program"] not in excluded_progs
+                for r in killed_ab
+            )
+            self.assertGreater(expected_recorded, expected_active)
+            self.assertEqual(int(got["AblationRecordedNondefaultCells"]), expected_recorded)
+            self.assertEqual(int(got["AblationNondefaultCells"]), expected_active)
+            self.assertEqual(
+                int(got["AllPrograms"])
+                + int(got["FloorRuns"])
+                + int(got["EntryAnyAllProblems"])
+                + int(got["AblationAllPrograms"])
+                + int(got["AblationRecordedNondefaultCells"]),
+                int(got["CrossHostPairedRows"]),
+            )
+
+            # 6. Stale results.csv (one extra byte) with committed summary fails closed.
+            original_res = (ROOT / "bench" / "results" / "results.csv").read_bytes()
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="stale-results-byte",
+                results_bytes=original_res + b"\n",
+                cross_host_bytes=summary_path.read_bytes(),
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("cross_host.json: stale summary (results.csv", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual(list(out_dir.iterdir()), [])
+
+            # 7. Stale digest for each of the four tables fails closed.
+            for fname in ("results.csv", "entry_any.csv", "floor_division.csv", "ablation.csv"):
+                with self.subTest(stale_table=fname):
+                    bad = copy.deepcopy(summary)
+                    bad["table_sha256"][fname] = "0" * 64
+                    proc, out_dir = _run_gen_numbers_on_results(
+                        tmp,
+                        label="stale-" + fname.replace(".", "-"),
+                        cross_host_bytes=encode_summary(bad),
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(f"stale summary ({fname}", proc.stderr)
+                    self.assertEqual(list(out_dir.iterdir()), [])
+
+            # 8. Structural and invariant negative controls (all counts mutated
+            #    relative to the live summary or the self-contained multi-row fixture).
+            def mutated(base_obj, fn):
+                copy_obj = copy.deepcopy(base_obj)
+                fn(copy_obj)
+                return encode_summary(copy_obj)
+
+            bad_res_count = summary["paired_by_table"]["results"] - 1
+            bad_total = summary["paired_rows"] - 1
+            bad_manifest_cohort = manifest_stats["count"] + 1
+            bad_floor_cohort = summary["linux_over_mac"]["floor_division"]["count"] + 1
+
+            bad_live_cases = [
+                ("subset-true", mutated(summary, lambda s: s.__setitem__("subset", True)), "subset must be false"),
+                ("subset-int", mutated(summary, lambda s: s.__setitem__("subset", 0)), "subset must be false"),
+                ("bad-revision", mutated(summary, lambda s: s.__setitem__("measured_revision", "0" * 40)), "measured_revision"),
+                ("missing-digest-key", mutated(summary, lambda s: s["table_sha256"].pop("ablation.csv")), "table_sha256 must map"),
+                ("extra-digest-key", mutated(summary, lambda s: s["table_sha256"].__setitem__("extra.csv", "0" * 64)), "table_sha256 must map"),
+                ("bad-digest-hex", mutated(summary, lambda s: s["table_sha256"].__setitem__("results.csv", "not-hex")), "invalid SHA-256"),
+                ("bad-table-count", mutated(summary, lambda s: s["paired_by_table"].__setitem__("results", bad_res_count)), "paired_by_table.results"),
+                ("bad-paired-total", mutated(summary, lambda s: s.__setitem__("paired_rows", bad_total)), f"paired_rows is {bad_total}"),
+                ("bool-paired-total", mutated(summary, lambda s: s.__setitem__("paired_rows", True)), "paired_rows is True"),
+                ("bad-manifest-cohort", mutated(summary, lambda s: s["linux_over_mac"]["results"].__setitem__("count", bad_manifest_cohort)), f"linux_over_mac.results.count is {bad_manifest_cohort}"),
+                ("bad-floor-cohort", mutated(summary, lambda s: s["linux_over_mac"]["floor_division"].__setitem__("count", bad_floor_cohort)), f"linux_over_mac.floor_division.count is {bad_floor_cohort}"),
+                ("dup-json-key", b'{"subset": false, "subset": false}', "duplicate JSON key"),
+                ("nan-json", b'{"subset": false, "x": NaN}', "invalid JSON constant"),
+                ("non-object-json", b"[]", "expected a JSON object"),
+                ("malformed-json", b"{", "invalid JSON"),
+            ]
+            for label, payload, expected_err in bad_live_cases:
+                with self.subTest(cross_host_bad=label):
+                    proc, out_dir = _run_gen_numbers_on_results(
+                        tmp, label="bad-ch-" + label, cross_host_bytes=payload
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(expected_err, proc.stderr, label)
+                    self.assertNotIn("Traceback", proc.stderr, label)
+                    self.assertEqual(list(out_dir.iterdir()), [], label)
+
+            bad_ratio_cases = [
+                ("null-median-nonempty", mutated(multi_summary, lambda s: s["linux_over_mac"]["results"].__setitem__("median", None)), "invalid linux_over_mac.results.median"),
+                ("negative-min", mutated(multi_summary, lambda s: s["linux_over_mac"]["results"].__setitem__("min", -0.1)), "invalid linux_over_mac.results.min"),
+                ("bool-median", mutated(multi_summary, lambda s: s["linux_over_mac"]["results"].__setitem__("median", True)), "invalid linux_over_mac.results.median"),
+                ("unordered-ratios", mutated(multi_summary, lambda s: s["linux_over_mac"]["results"].update(min=1.30, median=1.25, max=1.60)), "statistics out of order"),
+            ]
+            for label, payload, expected_err in bad_ratio_cases:
+                with self.subTest(cross_host_bad=label):
+                    proc, out_dir = _run_gen_numbers_on_results(
+                        tmp,
+                        label="bad-ch-" + label,
+                        results_bytes=multi_res_bytes,
+                        floor_bytes=fast_fl_bytes,
+                        cross_host_bytes=payload,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(expected_err, proc.stderr, label)
+                    self.assertNotIn("Traceback", proc.stderr, label)
+                    self.assertEqual(list(out_dir.iterdir()), [], label)
+
+            # Empty cohort with non-null statistics must fail closed.
+            bad_empty = copy.deepcopy(empty_summary)
+            bad_empty["linux_over_mac"]["results"]["median"] = 1.0
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="bad-empty-nonnull",
+                results_bytes=fast_res_bytes,
+                floor_bytes=fast_fl_bytes,
+                cross_host_bytes=encode_summary(bad_empty),
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("count 0 with non-null statistics", proc.stderr)
+            self.assertEqual(list(out_dir.iterdir()), [])
+
+            # Singleton cohort with unequal min/max must fail closed.
+            bad_single = copy.deepcopy(single_summary)
+            bad_single["linux_over_mac"]["results"].update(min=1.0, median=1.05, max=1.1)
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="bad-single-unequal",
+                results_bytes=single_res_bytes,
+                floor_bytes=fast_fl_bytes,
+                cross_host_bytes=encode_summary(bad_single),
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("singleton statistics must be equal", proc.stderr)
+            self.assertEqual(list(out_dir.iterdir()), [])
+
+            # Dangling symlink at cross_host.json must fail closed, not fall back to \tbd{}.
+            link_results = Path(tmp) / "dangling-results"
+            link_results.mkdir()
+            for name in ("results.csv", "entry_any.csv", "ablation.csv",
+                         "floor_division.csv", "toolchain.txt"):
+                shutil.copy(ROOT / "bench" / "results" / name, link_results / name)
+            (link_results / "cross_host.json").symlink_to(Path(tmp) / "missing.json")
+            link_out = Path(tmp) / "dangling-out"
+            link_out.mkdir()
+            proc = _run_gen_numbers(
+                ["--root", str(ROOT), "--results-dir", str(link_results), "--out", str(link_out)]
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(list(link_out.iterdir()), [])
 
     def test_sec_eval_entry_any_and_ablation_sections_not_pending(self):
         sec_eval = (DOC_DIR / "sec-eval.tex").read_text(encoding="utf-8")

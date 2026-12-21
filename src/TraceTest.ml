@@ -60,6 +60,127 @@ let global_const_source =
    test (let q = run 0 4 (S (S Z)) in let ok = observe q in\n\
          let p = run 1 4 (S (S Z)) in observe p)\n"
 
+(* The [PROFILE folded] rows of a report, as frames from caller to leaf and
+   a positive count. *)
+let folded_stacks lines =
+  let prefix = "PROFILE folded " in
+  List.filter (starts_with prefix) lines |> List.map (fun row ->
+      let start = String.length prefix and last = String.rindex row ' ' in
+      let count = int_of_string (String.sub row (last+1) (String.length row-last-1)) in
+      assert_bool "nonpositive folded count" (count > 0);
+      String.split_on_char ';' (String.sub row start (last-start)), count)
+
+(* Every folded stack ends at its self frame, so summing counts by leaf gives
+   the self table, sorted by name. *)
+let folded_leaves stacks =
+  let module Counts = Map.Make(String) in
+  List.fold_left (fun counts (frames, n) ->
+      Counts.update (List.hd (List.rev frames))
+        (fun old -> Some (n + Option.value ~default:0 old)) counts)
+    Counts.empty stacks
+  |> Counts.bindings
+
+let self_rows lines =
+  lines |> List.drop_while ((<>) "PROFILE self:") |> List.tl
+  |> List.take_while (fun line -> not (starts_with "PROFILE depth=" line))
+  |> List.map (fun line -> Scanf.sscanf line "PROFILE %d %[^\n]" (fun n name -> name, n))
+  |> List.sort compare
+
+(* Runs [ProfileProbe] 4,000 frames deep, so one folded row is about 128 KB.
+   The probe's stderr is a Unix socket whose buffers the test sets to 4 KiB,
+   not a pipe, whose capacity grows with the page size (1 MiB on Linux with
+   64 KiB pages). The test reads stderr only until the report's header
+   arrives, so the report's write blocks. [signal_before_report], when given,
+   stops the probe once it has its samples (the probe's [-hold]);
+   [signal_during_report] arrives after the header. Every wait is bounded by
+   one 60 s deadline, after which the probe is killed. Returns the exit
+   status, all of stderr, and whether the probe was still alive 200 ms after
+   the last signal: with nobody reading, only a blocked report keeps it so. *)
+let interrupted_report ~signal_before_report ~signal_during_report =
+  let exe = InvarGenTTest.sibling_exe ProfileProbePath.path in
+  let args =
+    ["-frames"; "4000"; "-target-at-limit"; "0"; "-max-deep-ticks"; "5"; "-timeout"; "30"]
+    @ (if signal_before_report = None then [] else ["-hold"]) in
+  let env = [|"INVARGENT_PROFILE=10000"; "INVARGENT_PROFILE_DEPTH=4096";
+              "INVARGENT_PROFILE_FOLDED=1"|] in
+  let deadline = Unix.gettimeofday () +. 60. in
+  let out_r, out_w = Unix.pipe ~cloexec:true () in
+  let err_r, err_w = Unix.socketpair ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+  List.iter (fun fd ->
+      Unix.setsockopt_int fd Unix.SO_SNDBUF 4096;
+      Unix.setsockopt_int fd Unix.SO_RCVBUF 4096) [err_r; err_w];
+  let pid =
+    Fun.protect ~finally:(fun () -> Unix.close out_w; Unix.close err_w) (fun () ->
+        Unix.create_process_env exe (Array.of_list (exe :: args)) env
+          Unix.stdin out_w err_w) in
+  let status = ref None in
+  let rec poll_exit () =
+    !status <> None ||
+    match Unix.waitpid [Unix.WNOHANG] pid with
+    | 0, _ -> false
+    | _, s -> status := Some s; true
+    | exception Unix.Unix_error (Unix.EINTR, _, _) -> poll_exit () in
+  let remaining () =
+    let left = deadline -. Unix.gettimeofday () in
+    if left <= 0. then assert_failure "ProfileProbe did not finish within 60 s";
+    left in
+  (* Reads [fd] in small pieces into [acc] until [enough acc] holds or EOF. *)
+  let read_until fd acc enough =
+    let buf = Bytes.create 256 in
+    let rec go () =
+      if not (enough acc) then
+        match Unix.select [fd] [] [] (remaining ()) with
+        | [], _, _ -> ignore (remaining ()); go ()
+        | _ ->
+          let n = Unix.read fd buf 0 (Bytes.length buf) in
+          if n > 0 then (Buffer.add_subbytes acc buf 0 n; go ())
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> go () in
+    go () in
+  let contains sub acc = InvarGenTTest.contains (Buffer.contents acc) sub in
+  Fun.protect
+    ~finally:(fun () ->
+        if not (poll_exit ()) then begin
+          Unix.kill pid Sys.sigkill;
+          ignore (Unix.waitpid [] pid)
+        end;
+        Unix.close out_r; Unix.close err_r)
+    (fun () ->
+       Option.iter (fun s ->
+           read_until out_r (Buffer.create 64) (contains "ProfileProbe ready\n");
+           Unix.kill pid s) signal_before_report;
+       let err = Buffer.create (1 lsl 18) in
+       read_until err_r err (contains "PROFILE ");
+       Unix.kill pid signal_during_report;
+       Unix.sleepf 0.2;
+       let blocked = not (poll_exit ()) in
+       read_until err_r err (fun _ -> false);
+       while not (poll_exit ()) do ignore (remaining ()); Unix.sleepf 0.01 done;
+       Option.get !status, Buffer.contents err, blocked)
+
+(* The report a stop signal interrupted must still be whole, and the probe
+   must die of the first stop signal, SIGTERM. *)
+let assert_complete_report status err blocked =
+  let short = if String.length err > 2000 then String.sub err 0 2000 ^ "..." else err in
+  assert_equal ~printer:InvarGenTTest.pr_process_status
+    ~msg:("the probe must die of SIGTERM, which OCaml numbers -11 (SIGINT is -6)\n" ^ short)
+    (Unix.WSIGNALED Sys.sigterm) status;
+  assert_bool "the report was cut off mid-line"
+    (err <> "" && err.[String.length err - 1] = '\n');
+  let lines = List.filter ((<>) "") (String.split_on_char '\n' err) in
+  let headers = List.filter (fun line ->
+      starts_with "PROFILE " line && String.ends_with ~suffix:" ticks of 10 ms" line) lines in
+  assert_equal ~msg:"report headers" ~printer:string_of_int 1 (List.length headers);
+  let ticks = Scanf.sscanf (List.hd headers) "PROFILE %d ticks of 10 ms%!" Fun.id in
+  assert_equal ~msg:"GC lines" ~printer:string_of_int 1
+    (List.length (List.filter (starts_with "PROFILE gc minor_words=") lines));
+  let stacks = folded_stacks lines in
+  assert_equal ~msg:"folded counts must cover every tick" ~printer:string_of_int
+    ticks (List.fold_left (fun sum (_, n) -> sum + n) 0 stacks);
+  assert_equal ~msg:"folded leaf counts must reproduce self" (self_rows lines)
+    (folded_leaves stacks);
+  assert_bool "the report finished before the signal: the workload no longer fills the socket"
+    blocked
+
 let tests = "Trace" >::: [
     "profiler settings require INVARGENT_PROFILE and invalid depths use 200" >:: (fun () ->
         let report env =
@@ -92,27 +213,54 @@ let tests = "Trace" >::: [
           (List.exists (fun line ->
                starts_with "PROFILE depth=256 " line &&
                Scanf.sscanf line "PROFILE depth=256 at_limit=%d" (fun n -> n > 0)) lines);
-        let prefix = "PROFILE folded " in
-        let stacks = List.filter (starts_with prefix) lines |> List.map (fun row ->
-            let start = String.length prefix and last = String.rindex row ' ' in
-            let count = int_of_string (String.sub row (last+1) (String.length row-last-1)) in
-            assert_bool "nonpositive folded count" (count > 0);
-            String.split_on_char ';' (String.sub row start (last-start)), count) in
+        let stacks = folded_stacks lines in
         assert_bool "no long folded stack with repeated calls"
           (List.exists (fun (frames, _) ->
                List.length frames > 200 &&
                List.length (List.sort_uniq compare frames) < List.length frames) stacks);
-        (* Every stack ends at its self frame. *)
-        let module Counts = Map.Make(String) in
-        let leaves = List.fold_left (fun counts (frames, n) ->
-            Counts.update (List.hd (List.rev frames))
-              (fun old -> Some (n + Option.value ~default:0 old)) counts)
-            Counts.empty stacks in
-        let self = lines |> List.drop_while ((<>) "PROFILE self:") |> List.tl
-          |> List.take_while (fun line -> not (starts_with "PROFILE depth=" line))
-          |> List.map (fun line -> Scanf.sscanf line "PROFILE %d %[^\n]" (fun n name -> name, n))
-          |> List.sort compare in
-        assert_equal ~msg:"folded leaf counts must reproduce self" self (Counts.bindings leaves));
+        assert_equal ~msg:"folded leaf counts must reproduce self" (self_rows lines)
+          (folded_leaves stacks));
+
+    "profiler report survives SIGTERM during a blocked normal-exit report (#955)" >:: (fun () ->
+        (* PR #938's opening sampler died at once when a stop signal arrived
+           during the exit report, keeping 15 of 92 folded ticks. *)
+        let status, err, blocked =
+          interrupted_report ~signal_before_report:None ~signal_during_report:Sys.sigterm in
+        assert_complete_report status err blocked);
+
+    "profiler keeps the first stop signal when SIGINT interrupts a SIGTERM report (#955)" >:: (fun () ->
+        (* PR #938's opening sampler died of the SIGINT, mid-report. OCaml
+           blocks SIGTERM while its own handler runs, so a SIGTERM raised
+           again here waits for the report: only the later signal can cut
+           this report short. *)
+        let status, err, blocked =
+          interrupted_report ~signal_before_report:(Some Sys.sigterm)
+            ~signal_during_report:Sys.sigint in
+        assert_complete_report status err blocked);
+
+    "profiler with INVARGENT_PROFILE=0 prints folded stacks and GC but no function rows (#955)" >:: (fun () ->
+        let env = [|"INVARGENT_PROFILE=0"; "INVARGENT_PROFILE_FOLDED=1"|] in
+        let status, _, err =
+          InvarGenTTest.run_sibling_exe ~env ~streams:Split ProfileProbePath.path
+            ["-frames"; "50"; "-target-at-limit"; "0"; "-max-deep-ticks"; "3";
+             "-timeout"; "30"] in
+        assert_equal ~msg:err ~printer:InvarGenTTest.pr_process_status
+          (Unix.WEXITED 0) status;
+        let lines = List.filter ((<>) "") (String.split_on_char '\n' err) in
+        let ticks = Scanf.sscanf (List.hd lines) "PROFILE %d ticks of 10 ms%!" Fun.id in
+        let summary = List.filter (fun line -> not (starts_with "PROFILE folded " line)) lines in
+        let shape line =
+          List.find_opt (fun p -> starts_with p line)
+            ["PROFILE depth=200 at_limit="; "PROFILE gc minor_words="]
+          |> Option.value ~default:line in
+        assert_equal ~msg:"summary lines" ~printer:(String.concat "\n")
+          [List.hd lines; "PROFILE inclusive:"; "PROFILE self:";
+           "PROFILE depth=200 at_limit="; "PROFILE gc minor_words="]
+          (List.map shape summary);
+        let stacks = folded_stacks lines in
+        assert_equal ~msg:"folded counts must cover every tick" ~printer:string_of_int
+          ticks (List.fold_left (fun sum (_, n) -> sum + n) 0 stacks);
+        assert_bool "fewer than 3 ticks" (ticks >= 3));
 
     "tracing is off by default and capture restores state on exception" >:: (fun () ->
         assert_bool "tracing should be off by default" (not (Trace.enabled ()));

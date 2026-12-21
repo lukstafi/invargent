@@ -68,7 +68,8 @@ the paper, then uses [compare.py](compare.py) with ablation semantics
 for the ablation table. Each replay must give one nonnegative retry
 count per accepted program. A difference in those counts or in any
 non-timing table field stops the comparison. Use the JSON only on
-exit zero. It gives paired counts by
+exit zero. It gives the SHA-256 digests of the four Mac CSV tables
+(`table_sha256`), paired counts by
 table and in total, serial repeat times in seconds, and the count,
 median and range of Linux/Mac time ratios for completed manifest and
 floor runs taking at least one second on the Mac. An empty group has
@@ -78,9 +79,55 @@ The command leaves publication to the author. After reviewing the full
 comparison, publish the Mac CSV and Markdown files for the four tables,
 `toolchain.txt` and `invariant_retries.csv` together under `bench/results/`.
 Rerun the comparison with `--published REV` to verify those ten files
-byte for byte and fill in `publication_revision` (initially null). Keep the
-summary with the run records. The optional mutation study has its own
+byte for byte and fill in `publication_revision` (initially null), and
+publish the resulting summary as [`results/cross_host.json`](results/cross_host.json)
+so `doc/icfp27/gen_numbers.py` generates the paper's cross-host statistics
+from it and refuses a stale summary. (The initial `results/cross_host.json`
+for `3f70a1c6` was reconstructed from the two-decimal ratios and repeat times
+recorded in #870 and verified against the archived runs in #940; later runs
+overwrite it with the unrounded JSON emitted by `bench/regenerate.py compare`.)
+Keep the full run records beside the archive. The optional mutation study has its own
 [publication procedure](#mutation-study-with-the-checker-on).
+
+### Packaging smoke step
+
+Refresh the paper's generated TeX files with `dune build @paper` while
+`src/Checker.ml` and `src/Smt.ml` still match the measured revision, and
+commit the published tables together with the regenerated
+`doc/icfp27/checker-lines.tex`, `doc/icfp27/numbers.tex` and
+`doc/icfp27/tables.tex` (`package_artifact.py` reads every published file
+from `HEAD`, not the working tree). Then build the anonymized archive and
+run its enclosed README checks in a fresh directory outside the checkout.
+Choose absent `artifact` and `unpacked` directories under `$scratch`.
+
+```bash
+(
+  set -eu
+  mkdir "$scratch/artifact"
+  python3 -B doc/icfp27/package_artifact.py "$scratch/artifact"
+  mkdir "$scratch/unpacked"
+  unzip -q "$scratch/artifact/artifact.zip" -d "$scratch/unpacked"
+  cd "$scratch/unpacked"
+  dune build
+  mkdir replay
+  ocaml doc/icfp27/count_checker.ml . > replay/checker-lines.tex
+  python3 -B doc/icfp27/gen_numbers.py --out replay
+  for name in checker-lines numbers tables; do
+    cmp "doc/icfp27/$name.tex" "replay/$name.tex"
+  done
+)
+```
+
+After any failure, start again with fresh `artifact` and `unpacked`
+directories. `package_artifact.py` refuses an archive whose
+`checker-lines.tex`, `numbers.tex` or `tables.tex` differs from the
+measured compiler and anonymized tables. Unpacking into a fresh directory and running `dune build`
+with the three `cmp` checks additionally verifies that the zipped compiler
+builds from the trimmed Dune rules and that the archive's `README.md`
+commands reproduce all three TeX outputs byte for byte. To also check the
+upstream LiquidHaskell counts from the unpacked archive, run the
+`bench/liquid/check_upstream.py` commands in its `README.md`. On a host with
+Lean 4.19.0, run `cd "$scratch/unpacked/proofs" && lake build`.
 
 ## Exporting Horn headers
 
@@ -278,6 +325,21 @@ Each mutant belongs to one family.
 | Literal | 147 | 275 | 181 | 44 |
 | Constructor | 88 | 163 | 81 | 6 |
 
+To reproduce both tables from the archived cohort, extract that evaluation
+and run `--report`:
+
+```sh
+git show 1fff7276:bench/results/results.csv > "$scratch/evaluation.csv"
+python3 -B bench/mutation_study.py --report \
+  --evaluation "$scratch/evaluation.csv" \
+  --mutation-dir bench/results/mutation
+```
+
+`--report` checks that the evaluation table and `plan.csv` agree on every
+program's presence, acceptance, flags and source hash, and that `results.csv`
+and `annotated.csv` match `plan.csv` and share one compiler binary. It exits
+nonzero with no output when the files come from different cohorts.
+
 Of the 322 executions, 72 ran explicit tests. No assertion failed.
 Three edits of `only_guarded_arm` reproduced the original's match failure
 on `Pick 0`. See the [guard](https://github.com/lukstafi/invargent/issues/837),
@@ -376,7 +438,7 @@ dune build src/Main.exe src/ShapeProbe.exe
 python3 bench/constraint_shapes.py --parity --jobs 2 --timeout 180 --check-timeout 60000
 ```
 
-`bench/constraint_shapes.py` runs `ShapeProbe.exe` (with optional `Main.exe` parity checks) across the 250 programs in [the manifest at `0014e1ea`](programs_0014e1ea.tsv) under `-no_verif -no_ml -check_timeout 60000` and each row's manifest flags. It measures constructor index-term depth and cross-index variable sharing from `Infer.program_declarations`, observes each definition's first ordinary solver attempt between `Infer.normalize_with_arms` and `Infer.simplify`, reconciles the manifest against the 244-file `decaa1eb` snapshot from Git, and writes the committed tables and E2 one-implication JSONL export to [`results/constraint_shapes/`](results/constraint_shapes/README.md). `bench/test_constraint_shapes.py` checks hand calculations, fail-closed negative controls, compiler parity, and artifact consistency under `dune test`.
+`bench/constraint_shapes.py` runs `ShapeProbe.exe` (with optional `Main.exe` parity checks) across the 250 programs in [the manifest at `0014e1ea`](programs_0014e1ea.tsv) under `-no_verif -no_ml -check_timeout 60000` and each row's manifest flags. It measures constructor index-term depth and cross-index variable sharing from `Infer.program_declarations`, observes each definition's first ordinary solver attempt between `Infer.normalize_with_arms` and `Infer.simplify`, reconciles the manifest against the 244-file `decaa1eb` snapshot from Git, and writes the committed tables and E2 one-implication JSONL export to [`results/constraint_shapes/`](results/constraint_shapes/README.md). `bench/test_constraint_shapes.py` checks hand calculations, fail-closed negative controls, compiler parity, and artifact consistency under `dune test`. It takes the two binaries as `--probe-bin` and `--main-bin`, and hands every other argument to unittest, so `python3 -B bench/test_constraint_shapes.py --probe-bin _build/default/src/ShapeProbe.exe HandCalculationTests.test_pointwise_refine_hand_calculation NegativeControlsTests.test_connected_component_does_not_split_joined_degree_one_var` runs just those two tests.
 
 New runs write the same provenance to `provenance.json` and `summary.json`. Run the recorded shell command from the extractor root. It builds only default executables and preserves supplied paths, the selected rows, pin checks, limits and parallelism. SHA-256 identifies the extractor script and each executable used. A binary's `checkout_rev` names its enclosing checkout at extraction time, or is null for a standalone copy. The path alone cannot tell us which revision built the executable. Keep the inputs stable for the run.
 

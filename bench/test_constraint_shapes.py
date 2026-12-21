@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
-"""Unit, hand-calculation, parity, and negative-control tests for FSCD E1 (#688)."""
+"""Unit, hand-calculation, parity, and negative-control tests for FSCD E1 (#688).
+
+Usage: python3 -B bench/test_constraint_shapes.py [--probe-bin PATH] [--main-bin PATH] [unittest
+arguments...]. The two options name ShapeProbe.exe and Main.exe. An absent option falls back to
+SHAPE_PROBE_BIN or INVARGENT_MAIN_BIN, then to the binary under _build. Every other word, test names
+included, goes to unittest unchanged and in order (#958).
+"""
 
 from __future__ import annotations
 
+import argparse
 import copy
 import csv
 import json
@@ -27,6 +34,20 @@ import evaluate  # noqa: E402
 
 PROBE_BIN = Path(os.environ.get("SHAPE_PROBE_BIN", str(cs.DEFAULT_PROBE_BIN)))
 MAIN_BIN = Path(os.environ.get("INVARGENT_MAIN_BIN", str(cs.DEFAULT_MAIN_BIN)))
+
+
+def parse_cli(argv: list[str]) -> tuple[Path, Path, list[str]]:
+    """Split this script's command line into the two binaries and unittest's own argv.
+
+    Only `--probe-bin PATH` and `--main-bin PATH` (or `--probe-bin=PATH`) are read here, spelled in
+    full: an abbreviation such as `--probe` goes to unittest, which refuses it. Every other word keeps
+    its place in the list handed to unittest, so positional test names are never taken for binaries.
+    """
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--probe-bin", type=Path, default=PROBE_BIN)
+    parser.add_argument("--main-bin", type=Path, default=MAIN_BIN)
+    known, rest = parser.parse_known_args(argv[1:])
+    return known.probe_bin.resolve(), known.main_bin.resolve(), [argv[0], *rest]
 
 
 def run_probe_on_source(name: str, source: str, flags: list[str] | None = None) -> dict:
@@ -844,8 +865,56 @@ class PublishedArtifactConsistencyTests(unittest.TestCase):
             self.assertEqual(cs.validate_e2_record(rec), [])
 
 
+class CommandLineTests(unittest.TestCase):
+    """The binaries come from options, and positional words stay unittest's test names (#958)."""
+
+    TWO_TESTS = [
+        "NegativeControlsTests.test_intra_index_repetition_is_not_cross_index_sharing",
+        "NegativeControlsTests.test_connected_component_does_not_split_joined_degree_one_var",
+    ]
+
+    def test_cli_options_name_binaries_and_keep_test_names(self) -> None:
+        probe, main, rest = parse_cli(
+            ["prog", "--probe-bin", "a/probe", "--main-bin=b/main", *self.TWO_TESTS]
+        )
+        self.assertEqual((probe, main), (Path("a/probe").resolve(), Path("b/main").resolve()))
+        self.assertEqual(rest, ["prog", *self.TWO_TESTS])
+
+    def test_cli_two_test_names_alone_keep_the_default_binaries(self) -> None:
+        self.assertEqual(
+            parse_cli(["prog", *self.TWO_TESTS]),
+            (PROBE_BIN.resolve(), MAIN_BIN.resolve(), ["prog", *self.TWO_TESTS]),
+        )
+
+    def test_cli_unittest_options_pass_through_in_order(self) -> None:
+        _, _, rest = parse_cli(
+            ["prog", "-v", "-k", "pat", "--probe-bin", "p", "--durations", "3", "--probe", "x"]
+        )
+        self.assertEqual(rest, ["prog", "-v", "-k", "pat", "--durations", "3", "--probe", "x"])
+
+    def run_script(self, probe_bin: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve()),
+             "--probe-bin", str(probe_bin), "--main-bin", str(MAIN_BIN), "-v", *self.TWO_TESTS],
+            capture_output=True, text=True, timeout=600,
+        )
+
+    def test_cli_runs_two_named_tests_with_the_named_probe(self) -> None:
+        # The first named test runs ShapeProbe; the second reads no binary.
+        good = self.run_script(PROBE_BIN)
+        self.assertEqual(good.returncode, 0, good.stderr[-2000:])
+        self.assertIn("Ran 2 tests", good.stderr)
+        for name in self.TWO_TESTS:
+            self.assertIn(name.split(".")[1], good.stderr)
+        with tempfile.TemporaryDirectory(prefix="test_e1_cli_") as td:
+            missing = Path(td).resolve() / "no-such-probe"
+            bad = self.run_script(missing)
+        self.assertNotEqual(bad.returncode, 0, bad.stderr[-2000:])
+        self.assertIn("Ran 2 tests", bad.stderr)
+        self.assertIn("test_intra_index_repetition_is_not_cross_index_sharing", bad.stderr)
+        self.assertIn(str(missing), bad.stderr)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and not sys.argv[1].startswith("-"):
-        PROBE_BIN = Path(sys.argv.pop(1)).resolve()
-        MAIN_BIN = Path(sys.argv.pop(1)).resolve()
-    unittest.main()
+    PROBE_BIN, MAIN_BIN, unittest_argv = parse_cli(sys.argv)
+    unittest.main(argv=unittest_argv)

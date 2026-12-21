@@ -227,7 +227,9 @@ def summarize(mac, linux, baseline=None, published=None):
     if revision != second["measured_revision"] or first["subset"] != second["subset"]:
         raise ValueError("both hosts must measure the same revision and selection")
     summary = dict(measured_revision=revision, publication_revision=None,
-                   subset=first["subset"], repeats_seconds=dict(mac=mac_times, linux=linux_times))
+                   subset=first["subset"],
+                   table_sha256={name + ".csv": first["sha256"][name + ".csv"] for name in TABLES},
+                   repeats_seconds=dict(mac=mac_times, linux=linux_times))
     if published:
         publication = commit(published)
         for path in PUBLICATION:

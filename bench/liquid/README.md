@@ -94,15 +94,28 @@ The source table also gives the physical line counts, excluding blank
 lines, delimiter-only lines and termination metrics. The unannotated
 queens and FFT programs fall outside the comparison.
 
-To check the five annotated examples, run the following command here
-with local Git repositories for LiquidHaskell and its tutorial.
+To check the five annotated examples without cloning full histories, set
+`upstream` to a directory outside the checkout, fetch only the two pinned
+commits into fresh bare repositories, and run `check_upstream.py` from here
+(existing local clones that contain those commits also work).
 The script reads the commits linked below directly from Git. It locates
 each named refinement, checks its line range and adds up the physical
 lines for each example. It compares the number of signatures with the
 last columns of the ports table and `../dsolve.tsv`.
 
 ```bash
-python3 check_upstream.py /path/to/liquidhaskell /path/to/liquidhaskell-tutorial
+(
+  set -eu
+  git init --bare "$upstream/liquidhaskell"
+  git -C "$upstream/liquidhaskell" fetch --depth=1 \
+    https://github.com/ucsd-progsys/liquidhaskell.git \
+    d82390c815d53461a85aa5eaf0eed660f337f5cf
+  git init --bare "$upstream/liquidhaskell-tutorial"
+  git -C "$upstream/liquidhaskell-tutorial" fetch --depth=1 \
+    https://github.com/ucsd-progsys/liquidhaskell-tutorial.git \
+    077437f37e77d13a28ffabbf9be0330f88055ba6
+  python3 check_upstream.py "$upstream/liquidhaskell" "$upstream/liquidhaskell-tutorial"
+)
 ```
 
 | Example | Lines | Source ranges | Scope |

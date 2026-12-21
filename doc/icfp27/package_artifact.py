@@ -13,7 +13,9 @@ or the contents of linked sites. The packager itself stays outside the zip.
 
 In the replay's leading comment lines, require exactly one literal
 '# results_sha256:' field with one space and the published results digest.
-Ignore the CSV body when checking this link.
+Ignore the CSV body when checking this link. In cross_host.json, require
+table_sha256 to match the four published CSVs before redaction and rewrite
+those four digests after redaction.
 
 Use a stable, ordinary output directory and private temporary storage. Create
 artifact.zip exclusively at an absent path. Refuse existing files, directories,
@@ -26,6 +28,7 @@ import argparse
 import hashlib
 import io
 from itertools import takewhile
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -48,6 +51,8 @@ SF_BASELINE = "bench/results/search_faults/baseline.csv"
 SF_ABLATION = "bench/results/search_faults/ablation_other_type.csv"
 SF_RESULTS = "bench/results/search_faults/results.csv"
 SF_ANNOTATED = "bench/results/search_faults/annotated.csv"
+CROSS_HOST = "bench/results/cross_host.json"
+CROSS_HOST_TABLES = ("results.csv", "entry_any.csv", "floor_division.csv", "ablation.csv")
 MEASURED = (
     "LICENSE", "dune", "dune-project", "src", "examples/*.gadt",
     "examples/*.gadti.target", "bench/programs.tsv", "bench/floor/*.gadt",
@@ -61,7 +66,7 @@ PUBLISHED = (
     RESULTS, RETRIES, "bench/results/toolchain.txt",
     "bench/results/entry_any.csv", "bench/results/ablation.csv",
     "bench/results/checker_solvers.csv", "bench/results/floor_division.csv",
-    "bench/results/pre_witness.csv", "bench/results/mutation/*.csv",
+    "bench/results/pre_witness.csv", CROSS_HOST, "bench/results/mutation/*.csv",
     "bench/results/search_faults/*.csv",
     f"{PAPER}/gen_numbers.py", f"{PAPER}/numbers.tex", f"{PAPER}/tables.tex",
     f"{PAPER}/count_checker.ml", f"{PAPER}/checker-lines.tex", f"{PAPER}/artifact.md",
@@ -207,14 +212,23 @@ def _rebind_digest(files, target_path, source_path, field, orig_digest):
 
 
 def anonymize(files):
-    # gen_numbers omits retry counts on a stale digest. Preserve the link
-    # only when the published replay already identified these exact results.
+    # gen_numbers omits retry counts on a stale digest and refuses a stale
+    # cross-host summary. Preserve both links only when the published files
+    # already identified these exact results.
     original = hashlib.sha256(files[RESULTS]).hexdigest()
     ab_orig = hashlib.sha256(files[ABLATION]).hexdigest() if ABLATION in files else None
     sf_base_orig = hashlib.sha256(files[SF_BASELINE]).hexdigest() if SF_BASELINE in files else None
     sf_res_orig = hashlib.sha256(files[SF_RESULTS]).hexdigest() if SF_RESULTS in files else None
+    original_tables = {
+        name: hashlib.sha256(files[f"bench/results/{name}"]).hexdigest()
+        for name in CROSS_HOST_TABLES
+    }
     files = {p: redact(p, data) for p, data in files.items()}
     updated = hashlib.sha256(files[RESULTS]).hexdigest()
+    updated_tables = {
+        name: hashlib.sha256(files[f"bench/results/{name}"]).hexdigest()
+        for name in CROSS_HOST_TABLES
+    }
     link = f"# results_sha256: {original}".encode()
     header = takewhile(lambda line: line.startswith(b"#"), files[RETRIES].splitlines())
     links = [line for line in header if line.startswith(b"# results_sha256:")]
@@ -231,6 +245,11 @@ def anonymize(files):
         _rebind_digest(files, SF_RESULTS, SF_BASELINE, "baseline_sha256", sf_base_orig)
     if sf_res_orig is not None:
         _rebind_digest(files, SF_ANNOTATED, SF_RESULTS, "results_sha256", sf_res_orig)
+    summary = gen_numbers.parse_strict_json(files[CROSS_HOST].decode("utf-8"), CROSS_HOST)
+    if not isinstance(summary, dict) or summary.get("table_sha256") != original_tables:
+        raise ValueError("cross_host.json does not identify the published tables")
+    summary["table_sha256"] = updated_tables
+    files[CROSS_HOST] = (json.dumps(summary, indent=2, allow_nan=False) + "\n").encode("utf-8")
     for path, data in files.items():
         check_text(path, data)
     return files

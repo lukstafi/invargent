@@ -109,6 +109,7 @@ module Make
 
   val quantifier : session -> Quantifier.t
   val branches : session -> Problem.raw_branch list
+  val has_search_negatives : session -> bool
   val is_rec_exchi : session -> int -> bool
   val last_round : session -> int
   val set_last_round : session -> int -> unit

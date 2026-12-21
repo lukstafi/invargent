@@ -51,7 +51,7 @@ from tempfile import TemporaryDirectory
 import time
 
 import replay_support
-from replay_instrumented import kill_process_tree
+from replay_instrumented import kill_process_tree, validate_executable_file
 
 HERE = Path(__file__).resolve().parent
 SELF = {
@@ -254,6 +254,25 @@ def check_lean(run, compiler, files, nested_python, env):
             env=dict(env, LEAN_PATH=base))
 
 
+def executable_option(parser, option, path):
+    """The resolved path of an executable named by `option`, or a usage error.
+
+    `validate_executable_file` resolves strictly: a lenient resolve would let
+    `missing/../invargent` name `./invargent`, which the shell would refuse. A
+    symlink loop raises OSError, or RuntimeError before Python 3.13.
+    """
+    if path is None:
+        return None
+    try:
+        return validate_executable_file(path)
+    except FileNotFoundError:
+        parser.error(f"{option} does not exist: {path}")
+    except (OSError, RuntimeError) as exc:
+        parser.error(f"{option} cannot be resolved: {exc}")
+    except ValueError as exc:
+        parser.error(f"{option} is {exc}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -276,9 +295,8 @@ def main():
     args = parser.parse_args()
     if args.check_timeout is not None and args.check_timeout < 0:
         parser.error("--check-timeout must be non-negative")
-    numeric_driver = args.numeric_driver.resolve() if args.numeric_driver else None
-    if numeric_driver and not (numeric_driver.is_file() and os.access(numeric_driver, os.X_OK)):
-        parser.error(f"--numeric-driver is not an executable: {numeric_driver}")
+    numeric_driver = executable_option(parser, "--numeric-driver", args.numeric_driver)
+    compiler = executable_option(parser, "--compiler", args.compiler)
     run = Run(args.logs.resolve() if args.logs else None, args.timeout)
     try:
         selected = re.compile(args.only) if args.only is not None else None
@@ -289,9 +307,6 @@ def main():
     def wanted(name):
         return selected is None or selected.search(name)
 
-    compiler = args.compiler.resolve(strict=True) if args.compiler else None
-    if compiler and not (compiler.is_file() and os.access(compiler, os.X_OK)):
-        parser.error(f"not an executable: {compiler}")
     revision = args.revision
     if compiler and not revision:
         revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, text=True,

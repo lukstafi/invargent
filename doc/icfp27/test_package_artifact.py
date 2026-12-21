@@ -1,7 +1,10 @@
 """Exercise the publication boundary without needing a Git checkout in Dune."""
 
 import hashlib
+import importlib.util
+import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,10 +21,25 @@ def digest(data):
 
 class Artifact(unittest.TestCase):
     def setUp(self):
-        results = b"# box: Lukaszs-MacBook-Pro\nprogram\np\n"
+        results = b"# box: Lukaszs-MacBook-Pro\nprogram\np_results\n"
+        entry_any = b"# box: Lukaszs-MacBook-Pro\nprogram\np_entry_any\n"
+        floor = b"# box: Lukaszs-MacBook-Pro\nprogram\np_floor\n"
+        ablation = b"# box: Lukaszs-MacBook-Pro\nprogram\np_ablation\n"
+        cross_host = json.dumps({
+            "table_sha256": {
+                "results.csv": digest(results),
+                "entry_any.csv": digest(entry_any),
+                "floor_division.csv": digest(floor),
+                "ablation.csv": digest(ablation),
+            },
+        }).encode("utf-8")
         self.files = {
             package.RESULTS: results,
+            "bench/results/entry_any.csv": entry_any,
+            "bench/results/floor_division.csv": floor,
+            "bench/results/ablation.csv": ablation,
             package.RETRIES: f"# results_sha256: {digest(results)}\n".encode(),
+            package.CROSS_HOST: cross_host,
         }
 
     def test_transitive_thesis_import(self):
@@ -56,6 +74,18 @@ class Artifact(unittest.TestCase):
         files = package.anonymize(self.files)
         self.assertNotIn(b"Lukasz", files[package.RESULTS])
         self.assertIn(digest(files[package.RESULTS]).encode(), files[package.RETRIES])
+        summary = json.loads(files[package.CROSS_HOST].decode("utf-8"))
+        expected_digests = {
+            name: digest(files[f"bench/results/{name}"])
+            for name in package.CROSS_HOST_TABLES
+        }
+        self.assertEqual(len(set(expected_digests.values())), len(package.CROSS_HOST_TABLES))
+        self.assertEqual(summary["table_sha256"], expected_digests)
+
+    def test_stale_cross_host_link(self):
+        self.files["bench/results/ablation.csv"] += b"q\n"
+        with self.assertRaisesRegex(ValueError, "cross_host.json does not identify"):
+            package.anonymize(self.files)
 
     def test_stale_retry_link(self):
         recorded = digest(self.files[package.RESULTS])
@@ -67,7 +97,7 @@ class Artifact(unittest.TestCase):
         self.assertIn(f"actual {actual}", str(error.exception))
 
     def test_search_faults_redaction_and_digest_rebind(self):
-        ab_src = b"# box: Lukaszs-MacBook-Pro\nprogram,strategy,outcome\np,s,other type\n"
+        ab_src = self.files[package.ABLATION]
         sf_base = b"# box: LukaszsacStudio.fritz.box\nprogram\np\n"
         sf_ab = (
             "# box: LukaszsacStudio.fritz.box\n"
@@ -86,7 +116,6 @@ class Artifact(unittest.TestCase):
         ).encode()
         files = {
             **self.files,
-            package.ABLATION: ab_src,
             package.SF_BASELINE: sf_base,
             package.SF_ABLATION: sf_ab,
             package.SF_RESULTS: sf_res,
@@ -110,11 +139,11 @@ class Artifact(unittest.TestCase):
         )
         stale_base = dict(files)
         stale_base[package.SF_BASELINE] = sf_base + b"q\n"
-        with self.assertRaisesRegex(ValueError, "does not identify"):
+        with self.assertRaisesRegex(ValueError, "results.csv does not identify"):
             package.anonymize(stale_base)
         stale_ab = dict(files)
         stale_ab[package.ABLATION] = ab_src + b"q,s,same\n"
-        with self.assertRaisesRegex(ValueError, "does not identify"):
+        with self.assertRaisesRegex(ValueError, "ablation_other_type.csv does not identify"):
             package.anonymize(stale_ab)
 
     def test_measured_sources(self):
@@ -154,6 +183,30 @@ class Artifact(unittest.TestCase):
                 patch.object(package.subprocess, "check_output", return_value=b"new"), \
                 self.assertRaisesRegex(ValueError, "checker-lines.tex differs"):
             package.verify(Path(root), {"doc/icfp27/checker-lines.tex": b"old"})
+
+    def test_upstream_check_packaged(self):
+        self.assertIn("bench/liquid", package.PUBLISHED)
+        self.assertIn("bench/dsolve.tsv", package.PUBLISHED)
+        script = package.ROOT / "bench/liquid/check_upstream.py"
+        spec = importlib.util.spec_from_file_location("check_upstream", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertTrue(module.PINS)
+        for rel in ("bench/liquid/check_upstream.py", "bench/liquid/README.md",
+                    "doc/icfp27/artifact.md"):
+            with self.subTest(path=rel):
+                data = (package.ROOT / rel).read_bytes()
+                package.check_text(rel, data)
+        for rel in ("doc/icfp27/artifact.md", "bench/liquid/README.md"):
+            text = (package.ROOT / rel).read_text(encoding="utf-8")
+            unwrapped = re.sub(r"\s*\\\n\s*", " ", text)
+            with self.subTest(readme=rel):
+                self.assertIn("check_upstream.py", unwrapped)
+                for repo, sha in module.PINS.items():
+                    self.assertIn(
+                        f"fetch --depth=1 https://github.com/ucsd-progsys/{repo}.git {sha}",
+                        unwrapped,
+                    )
 
 
 if __name__ == "__main__":
