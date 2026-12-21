@@ -149,6 +149,11 @@ SOLVER_PROSE_NAMES = {
     "eldarica": "Eldarica",
     "golem": "Golem",
 }
+SOLVER_CITATIONS = {
+    "spacer": "komuravelli2014smt",
+    "eldarica": "hojjat2018eldarica",
+    "golem": "blicha2023golem",
+}
 # The rows of Table 1 of the Liquid Types paper, in its order.
 MAIN = ["liquid_dotprod", "liquid_bcopy", "liquid_bsearch", "liquid_queen",
         "liquid_isort", "liquid_tower", "liquid_matmult", "liquid_heapsort",
@@ -1187,13 +1192,37 @@ def main():
         define("Mutation" + name, count)
     define("ResultsDate", toolchain.get("date", "?")[:10])
     define("ResultsMachine", toolchain.get("machine", "?").split(",", 1)[-1].strip())
-    define("ZthreeVersion", re.sub(r"^Z3 version (\S+).*", r"\1", toolchain.get("spacer", "?")))
-    define("EldaricaVersion", toolchain.get("eldarica", "?").replace("Eldarica v", ""))
-    define("GolemVersion", toolchain.get("golem", TBD).removeprefix("Golem "))
+    z3_version = re.sub(r"^Z3 version (\S+).*", r"\1", toolchain.get("spacer", "?"))
+    eldarica_version = toolchain.get("eldarica", "?").replace("Eldarica v", "")
+    golem_version = toolchain.get("golem", TBD).removeprefix("Golem ")
+    define("ZthreeVersion", z3_version)
+    define("EldaricaVersion", eldarica_version)
+    define("GolemVersion", golem_version)
     # The introduction names each solver once. Both Spacer readings count
     # towards the combined total.
     define("HornSolverNames",
            join_prose([SOLVER_PROSE_NAMES[s] for s in solvers if s != "spacer_int"]))
+    toolchain_versions = {
+        "spacer": f"Z3 {z3_version}",
+        "eldarica": f"Eldarica {eldarica_version}",
+        "golem": f"Golem {golem_version}",
+    }
+    define("ToolchainSolverVersions",
+           join_prose([toolchain_versions[s] for s in solvers if s != "spacer_int"]))
+    # Integer-only CHC solvers (Spacer runs on both readings and is stated
+    # separately in sec-eval.tex). Keeping citations and solved counts on the
+    # same list prevents a run without Golem from naming or citing it.
+    int_only_solvers = [s for s in solvers if s not in ("spacer", "spacer_int")]
+    int_cited = [
+        r"%s~\cite{%s}" % (SOLVER_PROSE_NAMES[s], SOLVER_CITATIONS[s])
+        for s in int_only_solvers
+    ]
+    int_verb = "uses" if len(int_only_solvers) == 1 else "use"
+    define("HornIntSolversSetup",
+           f"{join_prose(int_cited)} {int_verb} the integer reading")
+    define("HornIntSolversSolved",
+           join_prose([f"{SOLVER_PROSE_NAMES[s]} solves {summary['all'][s]}"
+                       for s in int_only_solvers]))
     if "golem" not in solvers:
         define("AllGolem", TBD)
 

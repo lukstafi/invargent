@@ -46,7 +46,7 @@ The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a
 
 \paragraph{Toolchain}
 The benchmark driver builds the tool, runs the programs and solvers, and writes the data for the tables.
-The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with Z3 \NZthreeVersion{}, Eldarica \NEldaricaVersion{} and Golem \NGolemVersion.
+The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with \NToolchainSolverVersions{}.
 We repeated the evaluation at the same commit on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 logical cores).
 The two machines agree on every non-timing field in all 1,181 paired rows.
 These comprise the \NAllPrograms{} manifest programs, \NFloorRuns{} floor-division variants and controls, \NEntryAnyAllProblems{} unconstrained-entry problems and \NAblationAllPrograms{} default runs with \NAblationNondefaultCells{} non-default ablation cells.
@@ -175,14 +175,14 @@ For the non-numeric GADT programs we neither count the signatures GHC and OCaml 
 Of the \NAllAccepted{} accepted programs, \NAllNonumeric{} have no numeric constraint and \NAllNothing{} have every numeric constraint given in the source.
 The remaining \NAllWithPredicates{} have something for a solver to find.
 We run Spacer~\cite{komuravelli2014smt}, as shipped in Z3, on the default export with declared index sorts and on the integer reading.
-Eldarica~\cite{hojjat2018eldarica} and Golem~\cite{blicha2023golem} use the integer reading.
+\NHornIntSolversSetup{}.
 Each run has a limit of \NChcLimit{}.
 Table~\ref{tab:chc} gives the results.
 
 \paragraph{The solvers do well on the problem they are given}
 \NAllChc{} problems are ordinary CHC.
 Spacer solves \NAllSpacer{} on the default export and \NAllSpacerInt{} on the integer reading.
-On the integer reading, Eldarica solves \NAllEldarica{} and Golem solves \NAllGolem.
+On the integer reading, \NHornIntSolversSolved{}.
 \NAllAny{} problems have a solution from at least one configuration.
 Every model satisfies the exported clauses~(\S\ref{sec:horn-guards}).
 At least one configuration solves every ordinary CHC problem exported from the accepted whole DSolve programs.
