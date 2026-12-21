@@ -52,7 +52,7 @@
 (library
  (name invargent_driver)
  (wrapped false)
- (modules SearchWiring SearchReplays InvarGenT)
+ (modules Profile SearchWiring SearchReplays InvarGenT)
  (libraries
   invargent_shared
   invargent_infer
@@ -64,6 +64,11 @@
  (public_name invargent)
  (package invargent)
  (modules Main)
+ (libraries invargent_driver))
+
+(executable
+ (name ProfileProbe)
+ (modules ProfileProbe)
  (libraries invargent_driver unix))
 
 ; Make `Main.exe` a build dependency of `Tests.exe`, so targeted runs via
@@ -76,6 +81,15 @@
    %{target}
    (run python3 -c
     "import hashlib, pathlib; print('let path = \"Main.exe\"'); print('let sha256 = \"' + hashlib.sha256(pathlib.Path('Main.exe').read_bytes()).hexdigest() + '\"')"))))
+
+; Make `ProfileProbe.exe` a build dependency of `Tests.exe` for the same reason.
+(rule
+ (target ProfileProbePath.ml)
+ (deps ProfileProbe.exe)
+ (action
+  (with-stdout-to
+   %{target}
+   (echo "let path = \"ProfileProbe.exe\"\n"))))
 
 ; Shared by the test drivers without bringing either parser into scope.
 (library
@@ -93,6 +107,7 @@
  (modules
   Tests
   MainExePath
+  ProfileProbePath
   TestFixtures
   TermsTest
   InferTest
@@ -124,6 +139,7 @@
   unix)
  (deps
   Main.exe
+  ProfileProbe.exe
   (source_tree ../examples)
   (glob_files ../jca/agent-collab/*.gadt)
   (glob_files ../bench/floor/*.gadt)

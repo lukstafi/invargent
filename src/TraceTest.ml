@@ -71,22 +71,21 @@ let tests = "Trace" >::: [
         assert_bool "profiling was enabled" (not (List.exists (starts_with "PROFILE ") off));
         let lines = report [|"INVARGENT_PROFILE="; "INVARGENT_PROFILE_DEPTH=0"|] in
         assert_has_line ~msg:"default depth" (starts_with "PROFILE depth=200 ") lines;
-        assert_has_line ~msg:"GC snapshot" (starts_with "PROFILE gc minor_words=") lines);
+        assert_has_line ~msg:"GC snapshot" (starts_with "PROFILE gc minor_words=") lines;
+        let custom = report [|"INVARGENT_PROFILE=10000"; "INVARGENT_PROFILE_DEPTH=256"|] in
+        assert_has_line ~msg:"custom depth" (starts_with "PROFILE depth=256 ") custom);
 
     "profiler retains recursive callers beyond 200 frames" >:: (fun () ->
-        (* Unifying nested Box types spends many ticks below the old limit. *)
-        let term = String.concat "" (List.init 350 (fun _ -> "Box (")) ^
-                   "A" ^ String.make 350 ')' in
-        let source =
-          "datatype A\ndatacons A : A\ndatatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" ^
-          String.concat "" (List.init 5 (fun i -> Printf.sprintf "let deep%d = %s\n" i term)) in
+        (* Spin at 300 recursive frames until the profiler takes a sample at
+           the 256-frame cap, so passing does not depend on when SIGPROF fires. *)
         let env = [|"INVARGENT_PROFILE=10000"; "INVARGENT_PROFILE_DEPTH=256";
                     "INVARGENT_PROFILE_FOLDED=1"|] in
-        let status, _, err = InvarGenTTest.with_export_dir (fun dir ->
-            let path = Filename.concat dir "deep.gadt" in
-            InvarGenTTest.write_text_file path source;
-            InvarGenTTest.run_cli_raw ~env ~streams:Split ["-no_check"; "-no_ml"; path]) in
-        assert_equal (Unix.WEXITED 0) status;
+        let status, _, err =
+          InvarGenTTest.run_sibling_exe ~env ~streams:Split ProfileProbePath.path
+            ["-frames"; "300"; "-target-at-limit"; "2"; "-max-deep-ticks"; "5";
+             "-timeout"; "30"] in
+        assert_equal ~msg:err ~printer:InvarGenTTest.pr_process_status
+          (Unix.WEXITED 0) status;
         let lines = String.split_on_char '\n' err in
         (* Inlined calls can give more names than raw frames. *)
         assert_bool "no sample reached 256 raw frames"
