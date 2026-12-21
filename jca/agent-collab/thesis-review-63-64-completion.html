@@ -592,20 +592,24 @@ zero-slope rows if <span class="math inline">\(\min_e |r_e| &lt;
 </tr>
 </tbody>
 </table>
-<p>To see that the six conditions are mutually exclusive and exhaustive:
-- If <span class="math inline">\(\min_e r_e &gt; 1\)</span>, Regime 1
-holds. - If <span class="math inline">\(\min_e r_e = 1\)</span>, then
-<span class="math inline">\(\max_e r_e \ge 1\)</span>, giving Regime 2
-(<span class="math inline">\(\max_e r_e = 1\)</span>) or Regime 3 (<span
-class="math inline">\(\max_e r_e &gt; 1\)</span>). - If <span
-class="math inline">\(\min_e r_e &lt; 1\)</span>, split by <span
-class="math inline">\(\max_e |r_e|\)</span>: if <span
+<p>To see that the six conditions are mutually exclusive and
+exhaustive:</p>
+<ul>
+<li>If <span class="math inline">\(\min_e r_e &gt; 1\)</span>, Regime 1
+holds.</li>
+<li>If <span class="math inline">\(\min_e r_e = 1\)</span>, then <span
+class="math inline">\(\max_e r_e \ge 1\)</span>, giving Regime 2 (<span
+class="math inline">\(\max_e r_e = 1\)</span>) or Regime 3 (<span
+class="math inline">\(\max_e r_e &gt; 1\)</span>).</li>
+<li>If <span class="math inline">\(\min_e r_e &lt; 1\)</span>, split by
+<span class="math inline">\(\max_e |r_e|\)</span>: if <span
 class="math inline">\(\max_e |r_e| \le 1\)</span>, Regime 6 holds; if
 <span class="math inline">\(\max_e |r_e| &gt; 1\)</span>, split by <span
 class="math inline">\(\min_e r_e &lt; 0\)</span> (Regime 4) vs. <span
 class="math inline">\(\min_e r_e \ge 0\)</span> (Regime 5, where <span
 class="math inline">\(0 \le \min_e r_e &lt; 1\)</span> and <span
-class="math inline">\(\max_e |r_e| = \max_e r_e &gt; 1\)</span>).</p>
+class="math inline">\(\max_e |r_e| = \max_e r_e &gt; 1\)</span>).</li>
+</ul>
 <p>Let us verify the necessity of the subspace and slack constraints in
 Regimes 2–6 for any point or recession ray <span
 class="math inline">\((y_0, t_0, \lambda_0) \in K_T\)</span> of a closed
@@ -735,18 +739,20 @@ class="math inline">\(w_g \in E^*\)</span> (<span
 class="math inline">\(M_{w_g}|_L = g\)</span>). Moreover, if some <span
 class="math inline">\(e_0 \in E\)</span> has <span
 class="math inline">\(|r_{e_0}| &lt; 1\)</span>, then for every <span
-class="math inline">\(g \in J_{\mathrm{full}}\)</span>: 1. if <span
-class="math inline">\(r_{e_0} = 0\)</span> (reset), there is a positive
-word <span class="math inline">\(w\)</span> ending in <span
-class="math inline">\(e_0\)</span> (applied first) with <span
+class="math inline">\(g \in J_{\mathrm{full}}\)</span>:</p>
+<ol type="1">
+<li>if <span class="math inline">\(r_{e_0} = 0\)</span> (reset), there
+is a positive word <span class="math inline">\(w\)</span> ending in
+<span class="math inline">\(e_0\)</span> (applied first) with <span
 class="math inline">\(M_w|_L = g\)</span> and slack product <span
-class="math inline">\(0\)</span>; 2. if <span class="math inline">\(0
-&lt; |r_{e_0}| &lt; 1\)</span> (strict contraction), there are positive
-words <span class="math inline">\(w_k\)</span> (<span
-class="math inline">\(k \ge 1\)</span>) with <span
-class="math inline">\(M_{w_k}|_L = g\)</span> and slack product tending
-to <span class="math inline">\(0\)</span> as <span
-class="math inline">\(k \to \infty\)</span>.</p>
+class="math inline">\(0\)</span>;</li>
+<li>if <span class="math inline">\(0 &lt; |r_{e_0}| &lt; 1\)</span>
+(strict contraction), there are positive words <span
+class="math inline">\(w_k\)</span> (<span class="math inline">\(k \ge
+1\)</span>) with <span class="math inline">\(M_{w_k}|_L = g\)</span> and
+slack product tending to <span class="math inline">\(0\)</span> as <span
+class="math inline">\(k \to \infty\)</span>.</li>
+</ol>
 <p><em>Proof.</em> Every basis vector of <span
 class="math inline">\(L\)</span> has a finite orbit under <span
 class="math inline">\(\{M_e\}\)</span>, and a linear map on <span
@@ -764,16 +770,18 @@ class="math inline">\(g \in J_{\mathrm{full}}\)</span> is realized by a
 positive word <span class="math inline">\(w_g \in E^*\)</span>.</p>
 <p>Now let <span class="math inline">\(|r_{e_0}| &lt; 1\)</span> and
 <span class="math inline">\(m_0 = \operatorname{ord}(M_{e_0}|_L) \ge
-1\)</span>. 1. If <span class="math inline">\(r_{e_0} = 0\)</span>:
-choose a positive word <span class="math inline">\(u\)</span> with <span
+1\)</span>.</p>
+<ol type="1">
+<li>If <span class="math inline">\(r_{e_0} = 0\)</span>: choose a
+positive word <span class="math inline">\(u\)</span> with <span
 class="math inline">\(M_u|_L = g (M_{e_0}|_L)^{m_0 - 1}\)</span>.
 Applying <span class="math inline">\(e_0\)</span> first and then <span
 class="math inline">\(u\)</span> gives measured action <span
 class="math inline">\(M_u M_{e_0}|_L = g\)</span> and slack product
-<span class="math inline">\(r_u \cdot 0 = 0\)</span>. 2. If <span
-class="math inline">\(0 &lt; |r_{e_0}| &lt; 1\)</span>: choose a
-positive word <span class="math inline">\(w_g\)</span> with <span
-class="math inline">\(M_{w_g}|_L = g\)</span>. For every <span
+<span class="math inline">\(r_u \cdot 0 = 0\)</span>.</li>
+<li>If <span class="math inline">\(0 &lt; |r_{e_0}| &lt; 1\)</span>:
+choose a positive word <span class="math inline">\(w_g\)</span> with
+<span class="math inline">\(M_{w_g}|_L = g\)</span>. For every <span
 class="math inline">\(k \ge 1\)</span>, applying <span
 class="math inline">\(e_0\)</span> a total of <span
 class="math inline">\(k m_0\)</span> times and then <span
@@ -781,23 +789,27 @@ class="math inline">\(w_g\)</span> gives measured action <span
 class="math inline">\(M_{w_g} (M_{e_0}|_L)^{k m_0} = g\)</span> and
 slack product <span class="math inline">\(r_{w_g} r_{e_0}^{k m_0} \to
 0\)</span> as <span class="math inline">\(k \to \infty\)</span>. <span
-class="math inline">\(\square\)</span></p>
+class="math inline">\(\square\)</span></li>
+</ol>
 <p><strong>Theorem 1 (Necessity and inductiveness of the finite-domain
 regimes).</strong> In Regimes 2, 4, 5, and 6, the polyhedron defined by
 the table above is the greatest closed rational polyhedral typing
 (possibly <span class="math inline">\(\emptyset\)</span>).</p>
-<p><em>Proof.</em> <em>Necessity:</em> - In Regime 2, every <span
-class="math inline">\(h \in H_{\mathrm{fin}}\)</span> is a positive word
-by Lemma 3 (applied to <span class="math inline">\(L_H\)</span>),
-forcing <span class="math inline">\(b_i h y \le c_i \lambda +
-t\)</span>. - In Regimes 4 and 5, <span class="math inline">\((y, 0,
-\lambda) \in K_T\)</span> and every <span class="math inline">\(g \in
+<p><em>Proof.</em> <em>Necessity:</em></p>
+<ul>
+<li>In Regime 2, every <span class="math inline">\(h \in
+H_{\mathrm{fin}}\)</span> is a positive word by Lemma 3 (applied to
+<span class="math inline">\(L_H\)</span>), forcing <span
+class="math inline">\(b_i h y \le c_i \lambda + t\)</span>.</li>
+<li>In Regimes 4 and 5, <span class="math inline">\((y, 0, \lambda) \in
+K_T\)</span> and every <span class="math inline">\(g \in
 J_{\mathrm{full}}\)</span> is a positive word <span
 class="math inline">\(w_g\)</span>, so <span class="math inline">\((g y,
 0, \lambda) \in K_T\)</span>, forcing <span class="math inline">\(b_i g
 y \le c_i \lambda\)</span> (plus <span class="math inline">\(t =
 0\)</span> in Regime 4 and <span class="math inline">\(t \ge 0\)</span>
-in Regime 5). - In Regime 6, consider the finite directed graph on <span
+in Regime 5).</li>
+<li>In Regime 6, consider the finite directed graph on <span
 class="math inline">\(J_{\mathrm{full}} \times \{+1, -1\}\)</span>
 rooted at <span class="math inline">\((I, +1)\)</span> with edges <span
 class="math inline">\((g, s) \xrightarrow{e} (M_e|_L g,\, s
@@ -824,7 +836,8 @@ to <span class="math inline">\(0\)</span> (strict contraction); taking
 the scalar limit of <span class="math inline">\(b_i g y \le c_i \lambda
 + r_{w_k} t\)</span> forces <span class="math inline">\(b_i g y \le c_i
 \lambda\)</span> (without even needing closedness of <span
-class="math inline">\(K_T\)</span>).</p>
+class="math inline">\(K_T\)</span>).</li>
+</ul>
 <p><em>Sufficiency (inductiveness and guard satisfaction):</em> In each
 of Regimes 2, 4, 5, and 6, the finite-orbit subspaces <span
 class="math inline">\(L\)</span> and <span
@@ -836,8 +849,10 @@ class="math inline">\(D^*\)</span> is a finite intersection of those
 rational equations and the finitely many inequalities above on the <span
 class="math inline">\(M_e\)</span>-invariant subspace <span
 class="math inline">\(L\)</span> (or <span
-class="math inline">\(L_H\)</span>), hence a closed rational polyhedron.
-- Written guards hold because <span class="math inline">\((I,
+class="math inline">\(L_H\)</span>), hence a closed rational
+polyhedron.</p>
+<ul>
+<li>Written guards hold because <span class="math inline">\((I,
 +1)\)</span> is the empty-word root (giving <span
 class="math inline">\(b_i y \le c_i \lambda + t\)</span> directly in
 Regimes 2 and 6; in Regimes 4 and 5, <span class="math inline">\(t \ge
@@ -850,23 +865,27 @@ class="math inline">\((I, +1)\)</span> still retains the empty-word
 guard <span class="math inline">\(b_i y \le c_i \lambda + t\)</span>
 alongside the zero-slope rows <span class="math inline">\(b_i g y \le
 c_i \lambda\)</span>—which is essential to reject unsafe negative-slack
-callers at depth 0. - For one-step inductiveness under field <span
+callers at depth 0.</li>
+<li>For one-step inductiveness under field <span
 class="math inline">\(e\)</span>: <span
 class="math inline">\(M_e\)</span> preserves <span
 class="math inline">\(L\)</span> (and <span
-class="math inline">\(L_H\)</span>). - Regimes 2, 4, 5: <span
-class="math inline">\(h M_e \in H_{\mathrm{fin}}\)</span> (or <span
-class="math inline">\(g M_e \in J_{\mathrm{full}}\)</span>), <span
-class="math inline">\(t = 0 \implies r_e t = 0\)</span>, and <span
-class="math inline">\(t \ge 0, r_e \ge 0 \implies r_e t \ge 0\)</span>,
-so every defining row at <span class="math inline">\((M_e y, r_e t,
-\lambda)\)</span> is already a defining row at <span
-class="math inline">\((y, t, \lambda)\)</span>. - Regime 6: for any
-zero-slope row <span class="math inline">\((g, 0)\)</span>, <span
-class="math inline">\(g M_e \in J_{\mathrm{full}}\)</span> is already a
-zero-slope row. For any reachable <span class="math inline">\((g,
-s)\)</span> with bound <span class="math inline">\(q = q_{\max}(g,
-s)\)</span>: if <span class="math inline">\(r_e = 0\)</span>, then <span
+class="math inline">\(L_H\)</span>).
+<ul>
+<li>Regimes 2, 4, 5: <span class="math inline">\(h M_e \in
+H_{\mathrm{fin}}\)</span> (or <span class="math inline">\(g M_e \in
+J_{\mathrm{full}}\)</span>), <span class="math inline">\(t = 0 \implies
+r_e t = 0\)</span>, and <span class="math inline">\(t \ge 0, r_e \ge 0
+\implies r_e t \ge 0\)</span>, so every defining row at <span
+class="math inline">\((M_e y, r_e t, \lambda)\)</span> is already a
+defining row at <span class="math inline">\((y, t,
+\lambda)\)</span>.</li>
+<li>Regime 6: for any zero-slope row <span class="math inline">\((g,
+0)\)</span>, <span class="math inline">\(g M_e \in
+J_{\mathrm{full}}\)</span> is already a zero-slope row. For any
+reachable <span class="math inline">\((g, s)\)</span> with bound <span
+class="math inline">\(q = q_{\max}(g, s)\)</span>: if <span
+class="math inline">\(r_e = 0\)</span>, then <span
 class="math inline">\(\min |r| = 0 &lt; 1\)</span>, so the zero-slope
 row for <span class="math inline">\(g M_e\)</span> is present and gives
 <span class="math inline">\(b_i g (M_e y) \le c_i \lambda + 0\)</span>.
@@ -884,12 +903,14 @@ class="math inline">\(s \operatorname{sgn}(r_e) q_{\max}\)</span>, so
 (<code>thesis-review-63.lean</code>) proves the inequality for both
 signs of <span class="math inline">\(t\)</span>. When all <span
 class="math inline">\(|r_e| = 1\)</span>, <span class="math inline">\(q
-|r_e| = 1 = q_{\max}\)</span>, so the exact row is already present.
+|r_e| = 1 = q_{\max}\)</span>, so the exact row is already present.</li>
+</ul>
 Hence <span class="math inline">\(D^*\)</span> is inductive (and when
 <span class="math inline">\(D^* \cap \{\lambda = 1\} =
 \emptyset\)</span>, no caller has a polyhedral typing and <span
 class="math inline">\(\emptyset\)</span> is greatest). <span
-class="math inline">\(\square\)</span></p>
+class="math inline">\(\square\)</span></li>
+</ul>
 </section>
 </section>
 <section id="neutral" class="level2">
@@ -971,25 +992,30 @@ class="math inline">\(\mathbb{Q}^k \times \mathbb{Q}\)</span>, and let
 <span class="math inline">\(\mathcal{P}_{\mathrm{red}}\)</span> be the
 set of closed rational polyhedral typings of the reduced strictly
 expanding system on <span class="math inline">\(U \times
-\mathbb{Q}\)</span>. Then: 1. <span
-class="math inline">\(\mathcal{P}_{\mathrm{orig}} \subseteq
-\mathcal{P}_{\mathrm{red}}\)</span>. 2. For every <span
-class="math inline">\(P \in \mathcal{P}_{\mathrm{red}}\)</span>, the
-neutral saturation <span class="math inline">\(S(P) :=
+\mathbb{Q}\)</span>. Then:</p>
+<ol type="1">
+<li><span class="math inline">\(\mathcal{P}_{\mathrm{orig}} \subseteq
+\mathcal{P}_{\mathrm{red}}\)</span>.</li>
+<li>For every <span class="math inline">\(P \in
+\mathcal{P}_{\mathrm{red}}\)</span>, the neutral saturation <span
+class="math inline">\(S(P) :=
 \overline{\operatorname{conv}}\big(\bigcup_{h \in H_{\mathrm{fin}}} h
 \cdot P\big)\)</span> (with <span class="math inline">\(h \cdot (y, t) =
 (h y, t)\)</span>) belongs to <span
 class="math inline">\(\mathcal{P}_{\mathrm{orig}}\)</span> and satisfies
-<span class="math inline">\(P \subseteq S(P)\)</span>. 3. <span
-class="math inline">\(\mathcal{P}_{\mathrm{orig}}\)</span> has a
-greatest element if and only if <span
+<span class="math inline">\(P \subseteq S(P)\)</span>.</li>
+<li><span class="math inline">\(\mathcal{P}_{\mathrm{orig}}\)</span> has
+a greatest element if and only if <span
 class="math inline">\(\mathcal{P}_{\mathrm{red}}\)</span> does; when it
 exists, the greatest elements coincide (<span
 class="math inline">\(T^*_{\mathrm{orig}} = T^*_{\mathrm{red}} =
 S(T^*_{\mathrm{red}})\)</span>), and by Lemma 1 this holds if and only
 if the observable quotient of the reduced system on <span
-class="math inline">\(U\)</span> has a greatest typing.</p>
-<p><em>Proof.</em> 1. Take <span class="math inline">\(T \in
+class="math inline">\(U\)</span> has a greatest typing.</li>
+</ol>
+<p><em>Proof.</em></p>
+<ol type="1">
+<li>Take <span class="math inline">\(T \in
 \mathcal{P}_{\mathrm{orig}}\)</span>. By Section 2, <span
 class="math inline">\(T \subseteq U \times \mathbb{Q}\)</span>. Every
 <span class="math inline">\(h \in H_{\mathrm{fin}}\)</span> is a
@@ -999,8 +1025,8 @@ so for every <span class="math inline">\((y, t) \in T\)</span> we have
 class="math inline">\(b_i h y \le c_i + t\)</span> and <span
 class="math inline">\((M_e h y, r_e t) \in T\)</span> for all <span
 class="math inline">\(e \in E_{&gt;1}\)</span>. Thus <span
-class="math inline">\(T \in \mathcal{P}_{\mathrm{red}}\)</span>. 2. If
-<span class="math inline">\(P = \emptyset\)</span>, then <span
+class="math inline">\(T \in \mathcal{P}_{\mathrm{red}}\)</span>.</li>
+<li>If <span class="math inline">\(P = \emptyset\)</span>, then <span
 class="math inline">\(S(\emptyset) = \emptyset \in
 \mathcal{P}_{\mathrm{orig}}\)</span>. Assume <span
 class="math inline">\(P \ne \emptyset\)</span> and let <span
@@ -1034,8 +1060,8 @@ macro-fields <span class="math inline">\(E_{\mathrm{red}}\)</span>), so
 <span class="math inline">\(e(S(P)) \subseteq
 \overline{\operatorname{conv}}(P) = P \subseteq S(P)\)</span>. Hence
 <span class="math inline">\(S(P) \in
-\mathcal{P}_{\mathrm{orig}}\)</span>. 3. If <span
-class="math inline">\(P^*\)</span> is greatest in <span
+\mathcal{P}_{\mathrm{orig}}\)</span>.</li>
+<li>If <span class="math inline">\(P^*\)</span> is greatest in <span
 class="math inline">\(\mathcal{P}_{\mathrm{red}}\)</span>, then <span
 class="math inline">\(S(P^*) \in \mathcal{P}_{\mathrm{orig}} \subseteq
 \mathcal{P}_{\mathrm{red}}\)</span>, so <span class="math inline">\(P^*
@@ -1057,7 +1083,8 @@ class="math inline">\(T^*\)</span> is greatest in <span
 class="math inline">\(\mathcal{P}_{\mathrm{red}}\)</span>. Applying
 Lemma 1 to the observable projection of the reduced system on <span
 class="math inline">\(U\)</span> completes the proof. <span
-class="math inline">\(\square\)</span></p>
+class="math inline">\(\square\)</span></li>
+</ol>
 <p>Neutral saturation can flip greatest-type existence from false to
 true even when <span class="math inline">\(U = \mathbb{Q}^k\)</span> and
 <span class="math inline">\(H_{\mathrm{fin}}\)</span> is finite. Take
@@ -1184,50 +1211,57 @@ a_i) \cdot (p, \lambda) \le r_w t\},
 taking transposes gives the same set of words and products because
 rational multiplication commutes.)</p>
 <p><strong>Lemma 5 (Homogenization and zero-slack face
-duality).</strong> 1. In <span class="math inline">\((p, \lambda,
-t)\)</span> coordinates, <span class="math inline">\(K_{\mathrm{safe}} =
+duality).</strong></p>
+<ol type="1">
+<li>In <span class="math inline">\((p, \lambda, t)\)</span> coordinates,
+<span class="math inline">\(K_{\mathrm{safe}} =
 \overline{\operatorname{cone}}\{(p, 1, t) : (p, t) \in
 S_{\mathrm{safe}}\}\)</span>: its <span class="math inline">\(\lambda =
 1\)</span> section is <span
 class="math inline">\(S_{\mathrm{safe}}\)</span> and its <span
 class="math inline">\(\lambda = 0\)</span> section is <span
-class="math inline">\(\operatorname{rec}(S_{\mathrm{safe}})\)</span>. 2.
-Its zero-slack face <span class="math inline">\(K_0 := \{(p, \lambda) :
-(p, \lambda, 0) \in K_{\mathrm{safe}}\}\)</span> equals the negative
-dual cone <span class="math inline">\(C^\circ_{\mathrm{cone}} = \{x \in
-\mathbb{R}^{k+1} : \forall u \in C,\, u \cdot x \le 0\}\)</span>. 3. If
-<span class="math inline">\(S_{\mathrm{safe}}\)</span> is a polyhedron
-(even over <span class="math inline">\(\mathbb{R}\)</span>), then <span
-class="math inline">\(C\)</span> is a polyhedral cone.</p>
-<p><em>Proof.</em> 1. For <span class="math inline">\(\lambda &gt;
-0\)</span>, <span class="math inline">\((p, \lambda, t) \in
-K_{\mathrm{safe}} \iff (p/\lambda, t/\lambda) \in
-S_{\mathrm{safe}}\)</span>. For <span class="math inline">\(\lambda =
-0\)</span>, if <span class="math inline">\((p, 0, t) \in
-K_{\mathrm{safe}}\)</span> then for every <span class="math inline">\(s
-\ge 0\)</span>, <span class="math inline">\(b_i M_w(0 + s p) \le s r_w t
-\le c_i + r_w(t_0 + s t)\)</span> (using <span class="math inline">\(c_i
-+ r_w t_0 \ge 1\)</span>), so <span class="math inline">\((p, t) \in
+class="math inline">\(\operatorname{rec}(S_{\mathrm{safe}})\)</span>.</li>
+<li>Its zero-slack face <span class="math inline">\(K_0 := \{(p,
+\lambda) : (p, \lambda, 0) \in K_{\mathrm{safe}}\}\)</span> equals the
+negative dual cone <span class="math inline">\(C^\circ_{\mathrm{cone}} =
+\{x \in \mathbb{R}^{k+1} : \forall u \in C,\, u \cdot x \le
+0\}\)</span>.</li>
+<li>If <span class="math inline">\(S_{\mathrm{safe}}\)</span> is a
+polyhedron (even over <span class="math inline">\(\mathbb{R}\)</span>),
+then <span class="math inline">\(C\)</span> is a polyhedral cone.</li>
+</ol>
+<p><em>Proof.</em></p>
+<ol type="1">
+<li>For <span class="math inline">\(\lambda &gt; 0\)</span>, <span
+class="math inline">\((p, \lambda, t) \in K_{\mathrm{safe}} \iff
+(p/\lambda, t/\lambda) \in S_{\mathrm{safe}}\)</span>. For <span
+class="math inline">\(\lambda = 0\)</span>, if <span
+class="math inline">\((p, 0, t) \in K_{\mathrm{safe}}\)</span> then for
+every <span class="math inline">\(s \ge 0\)</span>, <span
+class="math inline">\(b_i M_w(0 + s p) \le s r_w t \le c_i + r_w(t_0 + s
+t)\)</span> (using <span class="math inline">\(c_i + r_w t_0 \ge
+1\)</span>), so <span class="math inline">\((p, t) \in
 \operatorname{rec}(S_{\mathrm{safe}})\)</span>; conversely, if <span
 class="math inline">\((0, t_0) + s(p, t) \in S_{\mathrm{safe}}\)</span>
 for all <span class="math inline">\(s &gt; 0\)</span>, dividing by <span
 class="math inline">\(s\)</span> and letting <span
 class="math inline">\(s \to \infty\)</span> gives <span
 class="math inline">\(b_i M_w p \le r_w t\)</span> and <span
-class="math inline">\(t \ge 0\)</span>. 2. Setting <span
-class="math inline">\(t = 0\)</span> in the definition of <span
-class="math inline">\(K_{\mathrm{safe}}\)</span> yields <span
+class="math inline">\(t \ge 0\)</span>.</li>
+<li>Setting <span class="math inline">\(t = 0\)</span> in the definition
+of <span class="math inline">\(K_{\mathrm{safe}}\)</span> yields <span
 class="math inline">\(K_0 = \{x : d \cdot x \le 0,\ \forall i, w,\, (D_w
 a_i) \cdot x \le 0\} = C^\circ_{\mathrm{cone}}\)</span> by linearity and
-continuity of the dot product. 3. If <span
-class="math inline">\(S_{\mathrm{safe}}\)</span> is polyhedral, then its
-homogenization <span class="math inline">\(K_{\mathrm{safe}}\)</span> is
-a polyhedral cone, so its face <span class="math inline">\(K_0 =
-K_{\mathrm{safe}} \cap \{t = 0\}\)</span> is a polyhedral cone. By the
-cone bipolar theorem and Minkowski–Weyl duality, <span
-class="math inline">\(C =
+continuity of the dot product.</li>
+<li>If <span class="math inline">\(S_{\mathrm{safe}}\)</span> is
+polyhedral, then its homogenization <span
+class="math inline">\(K_{\mathrm{safe}}\)</span> is a polyhedral cone,
+so its face <span class="math inline">\(K_0 = K_{\mathrm{safe}} \cap \{t
+= 0\}\)</span> is a polyhedral cone. By the cone bipolar theorem and
+Minkowski–Weyl duality, <span class="math inline">\(C =
 (C^\circ_{\mathrm{cone}})^\circ_{\mathrm{cone}} = K_0^\circ\)</span> is
-a polyhedral cone. <span class="math inline">\(\square\)</span></p>
+a polyhedral cone. <span class="math inline">\(\square\)</span></li>
+</ol>
 <p>Let <span class="math inline">\(G = \overline{\{D_w : w \in E^*\}}
 \le O(\widetilde{Q})\)</span> be the compact closure of the dual
 semigroup (a compact subgroup by the same compactness argument as Lemma
@@ -1236,37 +1270,43 @@ semigroup (a compact subgroup by the same compactness argument as Lemma
 class="math inline">\(M = \sum_{e \in E} \operatorname{im}(D_e -
 I)\)</span>.</p>
 <p><strong>Lemma 6 (Metric-free orthogonal decomposition and Haar
-relative-interior approximation).</strong> 1. <span
-class="math inline">\(\mathbb{R}^{k+1} = F \oplus_{\widetilde{Q}}
-M\)</span>, so both <span class="math inline">\(F\)</span> and <span
+relative-interior approximation).</strong></p>
+<ol type="1">
+<li><span class="math inline">\(\mathbb{R}^{k+1} = F
+\oplus_{\widetilde{Q}} M\)</span>, so both <span
+class="math inline">\(F\)</span> and <span
 class="math inline">\(M\)</span> are rational subspaces and the <span
 class="math inline">\(\widetilde{Q}\)</span>-orthogonal projection <span
 class="math inline">\(f_a = \operatorname{proj}_F(a)\)</span> is
 computed by rational linear equations without knowing <span
-class="math inline">\(\widetilde{Q}\)</span>. 2. For every <span
-class="math inline">\(a \in \mathcal{A}\)</span>, <span
-class="math inline">\(f_a\)</span> lies in the relative interior of
-<span class="math inline">\(K_a := \operatorname{conv}(G \cdot
-a)\)</span>. 3. For every <span class="math inline">\(a \in
-\mathcal{A}\)</span>, there is a finite word set <span
-class="math inline">\(F_a \subset E^*\)</span> such that <span
-class="math inline">\(f_a\)</span> is a rational convex combination of
-<span class="math inline">\(\{D_w a : w \in F_a\}\)</span> and <span
+class="math inline">\(\widetilde{Q}\)</span>.</li>
+<li>For every <span class="math inline">\(a \in \mathcal{A}\)</span>,
+<span class="math inline">\(f_a\)</span> lies in the relative interior
+of <span class="math inline">\(K_a := \operatorname{conv}(G \cdot
+a)\)</span>.</li>
+<li>For every <span class="math inline">\(a \in \mathcal{A}\)</span>,
+there is a finite word set <span class="math inline">\(F_a \subset
+E^*\)</span> such that <span class="math inline">\(f_a\)</span> is a
+rational convex combination of <span class="math inline">\(\{D_w a : w
+\in F_a\}\)</span> and <span
 class="math inline">\(\operatorname{cone}\{D_w a - f_a : w \in F_a\} =
-V_a := \operatorname{span}\{D_w a - f_a : w \in E^*\}\)</span>.</p>
-<p><em>Proof.</em> 1. The <span
-class="math inline">\(\widetilde{Q}\)</span>-adjoint of <span
-class="math inline">\(D_e \in O(\widetilde{Q})\)</span> is <span
+V_a := \operatorname{span}\{D_w a - f_a : w \in E^*\}\)</span>.</li>
+</ol>
+<p><em>Proof.</em></p>
+<ol type="1">
+<li>The <span class="math inline">\(\widetilde{Q}\)</span>-adjoint of
+<span class="math inline">\(D_e \in O(\widetilde{Q})\)</span> is <span
 class="math inline">\(D_e^* = D_e^{-1}\)</span>. Thus <span
 class="math inline">\(u \perp_{\widetilde{Q}} M \iff \forall e, v,\,
 \langle (D_e^{-1} - I) u, v \rangle_{\widetilde{Q}} = 0 \iff \forall
 e,\, D_e u = u \iff u \in F\)</span>. Hence <span
 class="math inline">\(M = F^\perp\)</span> and <span
 class="math inline">\(\mathbb{R}^{k+1} = F \oplus_{\widetilde{Q}}
-M\)</span>. 2. Because <span class="math inline">\(G\)</span> is
-compact, <span class="math inline">\(G \cdot a\)</span> is compact, so
-<span class="math inline">\(K_a = \operatorname{conv}(G \cdot
-a)\)</span> is compact by Carathéodory’s theorem. Let <span
+M\)</span>.</li>
+<li>Because <span class="math inline">\(G\)</span> is compact, <span
+class="math inline">\(G \cdot a\)</span> is compact, so <span
+class="math inline">\(K_a = \operatorname{conv}(G \cdot a)\)</span> is
+compact by Carathéodory’s theorem. Let <span
 class="math inline">\(\mu\)</span> be the normalized Haar measure on
 <span class="math inline">\(G\)</span> and set <span
 class="math inline">\(\bar{a} = \int_G g a\,d\mu(g) \in K_a\)</span>.
@@ -1292,8 +1332,8 @@ open subset of <span class="math inline">\(G\)</span>, <span
 class="math inline">\(\ell(g a - f_a) = 0\)</span> for all <span
 class="math inline">\(g \in G\)</span>, contradicting <span
 class="math inline">\(\ell \not\equiv 0\)</span> on <span
-class="math inline">\(K_a - f_a\)</span>. 3. If <span
-class="math inline">\(r = \dim V_a = 0\)</span>, then <span
+class="math inline">\(K_a - f_a\)</span>.</li>
+<li>If <span class="math inline">\(r = \dim V_a = 0\)</span>, then <span
 class="math inline">\(G \cdot a = \{a\} = \{f_a\}\)</span> and <span
 class="math inline">\(F_a = \{\varepsilon\}\)</span> suffices. If <span
 class="math inline">\(r \ge 1\)</span>, pick a basis <span
@@ -1332,7 +1372,8 @@ class="math inline">\(f_a\)</span> and all <span
 class="math inline">\(D_w a\)</span> are rational, real feasibility of
 <span class="math inline">\(\sum_{w \in F_a} \alpha_w D_w a = f_a,\ \sum
 \alpha_w = 1,\ \alpha_w \ge 0\)</span> implies rational feasibility.
-<span class="math inline">\(\square\)</span></p>
+<span class="math inline">\(\square\)</span></li>
+</ol>
 <p>Form <span class="math inline">\(C_F = \operatorname{cone}\{f_a : a
 \in \mathcal{A}\}\)</span>, its lineality <span
 class="math inline">\(J_{\mathrm{lin}} = C_F \cap (-C_F)\)</span>, and
@@ -1340,28 +1381,34 @@ the <span class="math inline">\(G\)</span>-invariant rational subspace
 <span class="math inline">\(W = \operatorname{span}\{D_w a : a \in
 \mathcal{A},\, f_a \in J_{\mathrm{lin}},\, w \in E^*\}\)</span>.</p>
 <p><strong>Lemma 7 (Lineality-face lemma and <span
-class="math inline">\(W = \operatorname{lin}(C)\)</span>).</strong> 1.
-Whenever <span class="math inline">\(f_a \in J_{\mathrm{lin}}\)</span>
-and <span class="math inline">\(-f_a = \sum_{b \in \mathcal{A}}
-\lambda_b f_b\)</span> with <span class="math inline">\(\lambda_b \ge
-0\)</span>, every <span class="math inline">\(b \in \mathcal{A}\)</span>
-with <span class="math inline">\(\lambda_b &gt; 0\)</span> also
-satisfies <span class="math inline">\(f_b \in J_{\mathrm{lin}}\)</span>.
-2. There is a finite subset <span class="math inline">\(S_W \subseteq
+class="math inline">\(W = \operatorname{lin}(C)\)</span>).</strong></p>
+<ol type="1">
+<li>Whenever <span class="math inline">\(f_a \in
+J_{\mathrm{lin}}\)</span> and <span class="math inline">\(-f_a = \sum_{b
+\in \mathcal{A}} \lambda_b f_b\)</span> with <span
+class="math inline">\(\lambda_b \ge 0\)</span>, every <span
+class="math inline">\(b \in \mathcal{A}\)</span> with <span
+class="math inline">\(\lambda_b &gt; 0\)</span> also satisfies <span
+class="math inline">\(f_b \in J_{\mathrm{lin}}\)</span>.</li>
+<li>There is a finite subset <span class="math inline">\(S_W \subseteq
 (\{D_w a_i\} \cup \{d\}) \cap W\)</span> such that <span
-class="math inline">\(\operatorname{cone}(S_W) = W\)</span>. 3. <span
-class="math inline">\(C \cap (-C) = W\)</span>, and the quotient cone
-<span class="math inline">\(C / W \subseteq \mathbb{R}^{k+1} /
-W\)</span> is closed and pointed.</p>
-<p><em>Proof.</em> 1. For any <span class="math inline">\(b\)</span>
-with <span class="math inline">\(\lambda_b &gt; 0\)</span>, <span
+class="math inline">\(\operatorname{cone}(S_W) = W\)</span>.</li>
+<li><span class="math inline">\(C \cap (-C) = W\)</span>, and the
+quotient cone <span class="math inline">\(C / W \subseteq
+\mathbb{R}^{k+1} / W\)</span> is closed and pointed.</li>
+</ol>
+<p><em>Proof.</em></p>
+<ol type="1">
+<li><p>For any <span class="math inline">\(b\)</span> with <span
+class="math inline">\(\lambda_b &gt; 0\)</span>, <span
 class="math inline">\(-f_b = \lambda_b^{-1}(f_a + \sum_{b&#39; \ne b}
 \lambda_{b&#39;} f_{b&#39;}) \in C_F\)</span>, so <span
 class="math inline">\(f_b \in C_F \cap (-C_F) =
-J_{\mathrm{lin}}\)</span>. 2. For each <span class="math inline">\(a \in
-\mathcal{A}\)</span> with <span class="math inline">\(f_a \in
-J_{\mathrm{lin}}\)</span>, express <span class="math inline">\(-f_a =
-\sum_{b : f_b \in J_{\mathrm{lin}}} \lambda_b f_b\)</span> (<span
+J_{\mathrm{lin}}\)</span>.</p></li>
+<li><p>For each <span class="math inline">\(a \in \mathcal{A}\)</span>
+with <span class="math inline">\(f_a \in J_{\mathrm{lin}}\)</span>,
+express <span class="math inline">\(-f_a = \sum_{b : f_b \in
+J_{\mathrm{lin}}} \lambda_b f_b\)</span> (<span
 class="math inline">\(\lambda_b \ge 0\)</span>) by part 1. Substitute
 Lemma 6(3) for each <span class="math inline">\(f_b\)</span> (using
 <span class="math inline">\(f_d = d\)</span> directly if <span
@@ -1381,9 +1428,9 @@ class="math inline">\(a\)</span> with <span class="math inline">\(f_a
 \in J_{\mathrm{lin}}\)</span> gives a finite set <span
 class="math inline">\(S_W \subseteq (\{D_w a_i\} \cup \{d\}) \cap
 W\)</span> with <span class="math inline">\(W \subseteq
-\operatorname{cone}(S_W) \subseteq W\)</span>. 3. Set <span
-class="math inline">\(\mathcal{A}_+ = \{a \in \mathcal{A} : f_a \notin
-J_{\mathrm{lin}}\}\)</span>. If <span
+\operatorname{cone}(S_W) \subseteq W\)</span>.</p></li>
+<li><p>Set <span class="math inline">\(\mathcal{A}_+ = \{a \in
+\mathcal{A} : f_a \notin J_{\mathrm{lin}}\}\)</span>. If <span
 class="math inline">\(\mathcal{A}_+ = \emptyset\)</span>, then every
 <span class="math inline">\(D_w a \in W\)</span>, so <span
 class="math inline">\(C = W\)</span> and <span class="math inline">\(C/W
@@ -1432,20 +1479,25 @@ class="math inline">\(C\)</span> is closed and <span
 class="math inline">\(W\)</span>-saturated (<span
 class="math inline">\(C + W = C\)</span>), <span class="math inline">\(C
 / W\)</span> is closed and pointed. <span
-class="math inline">\(\square\)</span></p>
+class="math inline">\(\square\)</span></p></li>
+</ol>
 <p><strong>Theorem 3 (Finite-orbit criterion for greatest-type
 existence).</strong> In Regime 1 (strictly expanding observable system),
-the following are equivalent: 1. A greatest closed rational polyhedral
-typing <span class="math inline">\(T^*\)</span> exists. 2. <span
-class="math inline">\(S_{\mathrm{safe}}\)</span> is a real polyhedron.
-3. Every initial normal <span class="math inline">\(a \in
+the following are equivalent:</p>
+<ol type="1">
+<li>A greatest closed rational polyhedral typing <span
+class="math inline">\(T^*\)</span> exists.</li>
+<li><span class="math inline">\(S_{\mathrm{safe}}\)</span> is a real
+polyhedron.</li>
+<li>Every initial normal <span class="math inline">\(a \in
 \mathcal{A}\)</span> has a finite orbit modulo <span
 class="math inline">\(W\)</span> under <span class="math inline">\(\{D_e
-: e \in E\}\)</span>. 4. <span
-class="math inline">\(S_{\mathrm{safe}}\)</span> is defined by <span
-class="math inline">\(t \ge 0\)</span> together with finitely many
+: e \in E\}\)</span>.</li>
+<li><span class="math inline">\(S_{\mathrm{safe}}\)</span> is defined by
+<span class="math inline">\(t \ge 0\)</span> together with finitely many
 actual word guards <span class="math inline">\(b_i M_w p \le c_i + r_w
-t\)</span>.</p>
+t\)</span>.</li>
+</ol>
 <p><em>Proof.</em> (4) <span class="math inline">\(\implies\)</span> (1)
 <span class="math inline">\(\implies\)</span> (2) holds by Lemma 4.</p>
 <ol start="2" type="1">
@@ -1943,18 +1995,21 @@ exact.</li>
 <code>thesis-review-64.py:differential</code> (all pairs from <span
 class="math inline">\((a, b) \in \{(1, 0), (0, -1)\}\)</span> and <span
 class="math inline">\((z, c) \in \{(0, 0), (1, -1), (-1, -1), (1, 1),
-(-1, 1)\}\)</span>): - <strong>With floor <span class="math inline">\(t
-\ge 1\)</span></strong>: 33 positive, <strong>12 certified
+(-1, 1)\}\)</span>):</p>
+<ul>
+<li><strong>With floor <span class="math inline">\(t \ge
+1\)</span></strong>: 33 positive, <strong>12 certified
 negative</strong>—in closed form, exactly the 12 pairs whose <span
 class="math inline">\(z\)</span>-coefficients are nonzero and have the
-same sign (<span class="math inline">\(z_1 z_2 &gt; 0\)</span>). -
-<strong>Without floor (<span class="math inline">\(t \ge
+same sign (<span class="math inline">\(z_1 z_2 &gt; 0\)</span>).</li>
+<li><strong>Without floor (<span class="math inline">\(t \ge
 0\)</span>)</strong>: 29 positive, <strong>16 certified
 negative</strong>—in closed form, those 12 same-sign pairs plus the 4
 opposite-<span class="math inline">\(z\)</span> pairs with <span
 class="math inline">\(c_1 + c_2 &gt; 0\)</span> (all 4 have <span
 class="math inline">\(c_1 = c_2 = 1\)</span> and flip to positive under
-any floor <span class="math inline">\(t \ge \tau &gt; 0\)</span>).</p>
+any floor <span class="math inline">\(t \ge \tau &gt; 0\)</span>).</li>
+</ul>
 </section>
 </section>
 <section id="obstructions" class="level2">
@@ -1982,12 +2037,13 @@ class="math inline">\((q, v, \delta, \lambda, \ell, w_1, w_2)\)</span>
 satisfies (writing <span class="math inline">\(q_{\mathrm{obs}} = B
 q\)</span>, <span class="math inline">\(v_{\mathrm{obs}} = B v\)</span>,
 <span class="math inline">\(p^*_{\mathrm{obs}} = q_{\mathrm{obs}} +
-\delta v_{\mathrm{obs}}\)</span>): 1. <span
-class="math inline">\(\lambda \in \{0, 1\}\)</span>, <span
+\delta v_{\mathrm{obs}}\)</span>):</p>
+<ol type="1">
+<li><span class="math inline">\(\lambda \in \{0, 1\}\)</span>, <span
 class="math inline">\(\delta &gt; 0\)</span>, and <span
 class="math inline">\(M_e q_{\mathrm{obs}} = q_{\mathrm{obs}}\)</span>
-for every <span class="math inline">\(e \in E\)</span>. 2. For every
-guard <span class="math inline">\(i \in I\)</span>, <span
+for every <span class="math inline">\(e \in E\)</span>.</li>
+<li>For every guard <span class="math inline">\(i \in I\)</span>, <span
 class="math inline">\(\eta_i := c_i \lambda - b_i q_{\mathrm{obs}} \ge
 0\)</span>; if <span class="math inline">\(\eta_i = 0\)</span> (tight
 guard), <span class="math inline">\(v_{\mathrm{obs}}\)</span> is
@@ -1995,8 +2051,9 @@ orthogonal to the entire cyclic span <span
 class="math inline">\(\operatorname{span}\{b_i M_w : w \in
 E^*\}\)</span>; if <span class="math inline">\(\eta_i &gt; 0\)</span>
 (strict guard), <span class="math inline">\(\delta^2 (b_i P^{-1}
-b_i^T)(v_{\mathrm{obs}}^T P v_{\mathrm{obs}}) \le \eta_i^2\)</span>. 3.
-<span class="math inline">\(\ell \ge 3\)</span> is an <strong>odd
+b_i^T)(v_{\mathrm{obs}}^T P v_{\mathrm{obs}}) \le
+\eta_i^2\)</span>.</li>
+<li><span class="math inline">\(\ell \ge 3\)</span> is an <strong>odd
 prime</strong> coprime to every denominator of the restricted matrices
 <span class="math inline">\(M_e|_{V_{p^*}}\)</span> and their inverses
 on the observable cyclic span <span class="math inline">\(V_{p^*} =
@@ -2005,7 +2062,8 @@ generator words <span class="math inline">\(w_1, w_2 \in E^*\)</span>
 satisfy <span class="math inline">\(M_{w_1}|_{V_{p^*}} \ne
 M_{w_2}|_{V_{p^*}}\)</span> while <span
 class="math inline">\(M_{w_1}|_{V_{p^*}} \equiv M_{w_2}|_{V_{p^*}}
-\pmod{\ell}\)</span>.</p>
+\pmod{\ell}\)</span>.</li>
+</ol>
 <p>Then <strong>no closed rational polyhedral typing covers all
 individually typable callers</strong>, and no finite guard unfolding
 stabilizes at any horizon <span class="math inline">\(N \in
@@ -2027,16 +2085,17 @@ class="math inline">\((p, \lambda, t)\)</span> coordinates for <span
 class="math inline">\(K_{\mathrm{safe}}\)</span>, which corresponds to
 <span class="math inline">\((p^*_{\mathrm{obs}}, 0, \lambda) \in
 K_{T^*}\)</span> in the <span class="math inline">\((y, t,
-\lambda)\)</span> coordinates of Section 2): - if <span
-class="math inline">\(\lambda = 1\)</span>, every <span
+\lambda)\)</span> coordinates of Section 2):</p>
+<ul>
+<li>if <span class="math inline">\(\lambda = 1\)</span>, every <span
 class="math inline">\((p^*_{\mathrm{obs}}, \varepsilon)\)</span> (<span
 class="math inline">\(\varepsilon &gt; 0\)</span>) is strictly safe with
 positive slack, hence in <span
 class="math inline">\(\mathcal{T}_{\mathrm{pt}}\)</span> (Review 62), so
 <span class="math inline">\((p^*_{\mathrm{obs}}, 0, 1) \in
 K_{T^*}\)</span> for any greatest typing <span
-class="math inline">\(T^*\)</span>; - if <span
-class="math inline">\(\lambda = 0\)</span>, taking <span
+class="math inline">\(T^*\)</span>;</li>
+<li>if <span class="math inline">\(\lambda = 0\)</span>, taking <span
 class="math inline">\((0, t_0) \in S_{\mathrm{safe}}\)</span> with <span
 class="math inline">\(t_0 &gt; 0\)</span> (Lemma 4), every <span
 class="math inline">\((s p^*_{\mathrm{obs}}, t_0)\)</span> (<span
@@ -2044,7 +2103,8 @@ class="math inline">\(s \ge 0\)</span>) is safe with positive slack,
 hence in <span class="math inline">\(\mathcal{T}_{\mathrm{pt}}\)</span>,
 so the recession direction <span
 class="math inline">\((p^*_{\mathrm{obs}}, 0, 0)\)</span> lies in <span
-class="math inline">\(K_{T^*}\)</span>.</p>
+class="math inline">\(K_{T^*}\)</span>.</li>
+</ul>
 <p>By (3), <span class="math inline">\(h = (M_{w_2}|_{V_{p^*}})^{-1}
 (M_{w_1}|_{V_{p^*}}) \in \mathrm{GL}(V_{p^*})\)</span> lies in the
 congruence kernel modulo the odd prime <span
@@ -2065,19 +2125,22 @@ K_{T^*}\)</span>. <span class="math inline">\(\square\)</span></p>
 applies after <code>neutral_reduction</code>
 (<code>verify_mixed_negative_certificate</code>), transferring the
 obstruction back to the original system by Theorem 2. Notice why both
-preconditions in <code>verify_negative_certificate</code> are mandatory:
-- <strong>Observable orbit</strong>: the block rotation with gain <span
-class="math inline">\(2\)</span> and single guard <span
+preconditions in <code>verify_negative_certificate</code> are
+mandatory:</p>
+<ul>
+<li><strong>Observable orbit</strong>: the block rotation with gain
+<span class="math inline">\(2\)</span> and single guard <span
 class="math inline">\(z \le 1 + t\)</span> has greatest typing <span
 class="math inline">\(\{t \ge 0, z \le 1 + t\}\)</span>, yet raw <span
 class="math inline">\((q, v, \delta, \lambda) = (0, (1, 0, 0), 1/2,
 1)\)</span> has an unobservable infinite rotation; computing <span
 class="math inline">\(B\)</span> inside the verifier rejects it because
-<span class="math inline">\(V_{p^*}\)</span> is trivial. -
-<strong>Strictly expanding gains</strong>: in Regime 3, safe
+<span class="math inline">\(V_{p^*}\)</span> is trivial.</li>
+<li><strong>Strictly expanding gains</strong>: in Regime 3, safe
 infinite-orbit callers exist alongside a greatest typing on <span
 class="math inline">\(U\)</span>, so the verifier rejects non-expanding
-inputs directly.</p>
+inputs directly.</li>
+</ul>
 <section
 id="featured-negative-instance-and-all-horizons-depth-m-breaker"
 class="level3">
