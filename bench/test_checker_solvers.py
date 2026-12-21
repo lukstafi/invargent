@@ -21,36 +21,35 @@ UNKNOWN = query("(check-sat)\n; -> unknown\n(get-info :reason-unknown)\n; -> (:r
 PORTFOLIO_RETRY = UNKNOWN.replace("(pop 1)", "(check-sat-using qe)\n; -> unsat\n(pop 1)")
 
 
+def checked_compile(output):
+    """Stand in for a checked compile that prints `output` and logs one unsat query."""
+    def run(cmd, *, cwd, **kwargs):
+        (cwd / "p.gadti").touch()
+        (cwd / "queries").write_text(UNSAT)
+        return subprocess.CompletedProcess(cmd, 0, output, "")
+    return run
+
+
 class CheckerSolvers(unittest.TestCase):
     def test_checked_run_requires_one_summary(self):
         legacy = "Checker: 7 obligations, 1 solver queries, 0.004s\n"
         current = legacy.replace("queries,", "queries (0 quantified),")
-
-        def compile_fixture(cmd, *, cwd, **kwargs):
-            (cwd / "p.gadti").touch()
-            (cwd / "queries").write_text(UNSAT)
-            return subprocess.CompletedProcess(cmd, 0, output, "")
-
-        with mock.patch("checker_solvers.subprocess.run", side_effect=compile_fixture):
-            for output in (legacy, current):
-                with self.subTest(output=output), tempfile.TemporaryDirectory() as work:
-                    self.assertEqual(check(Path(work), "p", "", b"", "z3 -in", None),
-                                     ("accepted", transcript(UNSAT)))
-            output = legacy * 2
-            with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(
-                    RuntimeError, "expected one checker timing summary, found 2"):
-                check(Path(work), "p", "", b"", "z3 -in", None)
+        for output in (legacy, current):
+            with (self.subTest(output=output),
+                  mock.patch("checker_solvers.subprocess.run", side_effect=checked_compile(output)),
+                  tempfile.TemporaryDirectory() as work):
+                self.assertEqual(check(Path(work), "p", "", b"", "z3 -in", None),
+                                 ("accepted", transcript(UNSAT)))
+        with (mock.patch("checker_solvers.subprocess.run", side_effect=checked_compile(legacy * 2)),
+              tempfile.TemporaryDirectory() as work,
+              self.assertRaisesRegex(RuntimeError, "expected one checker timing summary, found 2")):
+            check(Path(work), "p", "", b"", "z3 -in", None)
 
     def test_quantified_summary_counts_every_query(self):
         # The quantified count is a subset of the queries, so a summary of two
         # queries needs two answers in the transcript even when one is quantified.
-        def compile_fixture(cmd, *, cwd, **kwargs):
-            (cwd / "p.gadti").touch()
-            (cwd / "queries").write_text(UNSAT)
-            return subprocess.CompletedProcess(
-                cmd, 0, "Checker: 7 obligations, 2 solver queries (1 quantified), 0.004s\n", "")
-
-        with (mock.patch("checker_solvers.subprocess.run", side_effect=compile_fixture),
+        output = "Checker: 7 obligations, 2 solver queries (1 quantified), 0.004s\n"
+        with (mock.patch("checker_solvers.subprocess.run", side_effect=checked_compile(output)),
               tempfile.TemporaryDirectory() as work,
               self.assertRaisesRegex(ValueError, "^p/z3 -in: transcript and checker query counts differ$")):
             check(Path(work), "p", "", b"", "z3 -in", None)

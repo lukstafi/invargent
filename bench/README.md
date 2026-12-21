@@ -156,7 +156,7 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 The constraint-shape and certificate-search artifacts pin the raw bytes of [the snapshot at `0014e1ea`](programs_0014e1ea.tsv), including comments. Edit the live `programs.tsv` when the suite changes.
 
-`programs.tsv` lists every example that has an expected signature (`.gadti.target`), and sixteen without one that its header describes. For each one it gives the tier, the flags the test suite runs it with, its tags, and a note. The `tags` column uses a closed comma-separated allowlist; `cyclic` marks programs with a direct constructor cycle handled by the `Cycles` plugin (written direct cycles also reach `cycle_written` in `-reached`).
+`programs.tsv` lists the selected benchmark examples. Sixteen of them have no expected signature (`.gadti.target`) of their own, as its header describes. For each example it gives the tier, the flags the test suite runs it with, its tags, and a note. The `tags` column uses a closed comma-separated allowlist; `cyclic` marks programs with a direct constructor cycle handled by the `Cycles` plugin (written direct cycles also reach `cycle_written` in `-reached`).
 
 `dune test` compares the flags with the literal fixture entries in `src/FixtureRegistry.ml`, including cases marked `todo`, and checks each row's `cyclic` tag against its parsed `.gadt` fixture (`CheckCyclicTags`). If a fixture also has a separate fully annotated run, the table follows the unannotated run. A fixture run only with full annotations gets `-full_annot`.
 
