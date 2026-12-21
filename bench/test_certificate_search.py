@@ -7,6 +7,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -708,6 +709,74 @@ class StubVerificationTests(unittest.TestCase):
         for rid, info in res.items():
             self.assertTrue(info["ok"], f"stub verification failed for {rid}: {info}")
             self.assertTrue(info["regenerated_record_exact_match"])
+
+
+def _regen_segments(command: str) -> list[list[str]]:
+    """Split a recorded command into its `&&`-joined steps, honouring shell quoting."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    segments: list[list[str]] = [[]]
+    depth = 0
+    for tok in lexer:
+        if tok == "&&" and depth == 0:
+            segments.append([])
+            continue
+        depth += {"(": 1, ")": -1}.get(tok, 0)
+        segments[-1].append(tok)
+    return segments
+
+
+class RegenerationCommandTests(unittest.TestCase):
+    """The recorded command replays the inputs the run read (#954), as E1's does (#923)."""
+
+    def _override_args(self, root: Path, *extra: str):
+        return e2.build_arg_parser().parse_args([
+            "--e1-dir", str(root / "e1 export"),
+            "--out-dir", str(root / "e2 results"),
+            "--manifest", str(root / "user manifest.tsv"),
+            "--examples-dir", str(root / "fixture dir"),
+            "--lean-dir", str(root / "lean project"),
+            "--probe-bin", str(root / "old probe"),
+            "--verify-pin", "--verify-stubs",
+            "--instance-timeout", "12", "--budget-control-timeout", "2.5",
+            *extra,
+        ])
+
+    def test_regeneration_preserves_overrides(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="E2 user's inputs ") as td:
+            root = Path(td).resolve()
+            args = self._override_args(root, "--lean-replay")
+            steps = _regen_segments(e2._build_regen_command(args, "ShapeProbe.exe"))
+            # A supplied probe is not rebuilt; Lean builds where the replay reads it.
+            self.assertEqual(steps[:-1], [["(", "cd", str(root / "lean project"),
+                                           "&&", "lake", "build", ")"]])
+            self.assertEqual(steps[-1][:2], ["python3", "bench/certificate_search.py"])
+            self.assertEqual(e2.build_arg_parser().parse_args(steps[-1][2:]), args)
+
+    def test_regeneration_records_only_inputs_read(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="E2 user's inputs ") as td:
+            root = Path(td).resolve()
+            args = self._override_args(root)
+            steps = _regen_segments(e2._build_regen_command(args, "omitted_stubs"))
+            self.assertEqual(len(steps), 1)
+            replayed = e2.build_arg_parser().parse_args(steps[0][2:])
+            self.assertEqual(replayed.lean_dir, str(e2.DEFAULT_LEAN_DIR))
+            self.assertEqual(replayed.probe_bin, str(cs.DEFAULT_PROBE_BIN))
+            for field in ("e1_dir", "out_dir", "manifest", "examples_dir"):
+                self.assertEqual(getattr(replayed, field), getattr(args, field))
+
+    def test_default_inputs_reproduce_committed_command(self) -> None:
+        args = e2.build_arg_parser().parse_args(
+            ["--verify-pin", "--verify-stubs", "--lean-replay"]
+        )
+        prov = json.loads(
+            (e2.DEFAULT_OUT_DIR / "provenance.json").read_text(encoding="utf-8")
+        )
+        # The committed run probed the legacy E1 pin's stubs with the default probe.
+        self.assertEqual(
+            e2._build_regen_command(args, "ShapeProbe.exe"),
+            prov["regeneration_command"],
+        )
 
 
 class LiveControlsTests(unittest.TestCase):

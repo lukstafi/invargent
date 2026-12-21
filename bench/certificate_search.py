@@ -2910,11 +2910,25 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
 
 
 def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
+    """Replay from the repository root with the inputs this run read.
+
+    A path override is recorded, resolved, when it differs from its default and the run
+    read it: the Lean directory only under `--lean-replay`, the probe only when the legacy
+    stub check ran. An explicit `--examples-dir` is always recorded, since its absence
+    selects the pinned fixtures. A supplied probe is never rebuilt; `lake build` runs in
+    the Lean directory the replay reads.
+    """
+    probe_used = stub_source == "ShapeProbe.exe"
+    probe_bin = Path(args.probe_bin).resolve()
+    probe_override = probe_used and probe_bin != cs.DEFAULT_PROBE_BIN.resolve()
+    lean_dir = Path(args.lean_dir).resolve()
+    lean_override = args.lean_replay and lean_dir != DEFAULT_LEAN_DIR.resolve()
     parts: list[str] = []
-    if stub_source == "ShapeProbe.exe":
+    if probe_used and not probe_override:
         parts.append("dune build src/ShapeProbe.exe")
     if args.lean_replay:
-        parts.append("(cd lean && lake build)")
+        lean_cd = shlex.quote(str(lean_dir)) if lean_override else "lean"
+        parts.append(f"(cd {lean_cd} && lake build)")
     cmd = ["python3", "bench/certificate_search.py"]
     if args.verify_pin:
         cmd.append("--verify-pin")
@@ -2923,9 +2937,17 @@ def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     for flag, value, default in [
         ("--e1-dir", args.e1_dir, DEFAULT_E1_DIR),
         ("--out-dir", args.out_dir, DEFAULT_OUT_DIR),
+        ("--manifest", args.manifest, cs.PINNED_MANIFEST),
     ]:
-        if Path(value).resolve() != default:
+        if Path(value).resolve() != Path(default).resolve():
             cmd.extend([flag, str(Path(value).resolve())])
+    examples_dir = cs.resolve_examples_dir(args)
+    if examples_dir is not None:
+        cmd.extend(["--examples-dir", str(examples_dir)])
+    if lean_override:
+        cmd.extend(["--lean-dir", str(lean_dir)])
+    if probe_override:
+        cmd.extend(["--probe-bin", str(probe_bin)])
     if args.verify_stubs:
         cmd.append("--verify-stubs")
     if args.lean_replay:
