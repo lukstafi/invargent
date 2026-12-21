@@ -1,0 +1,11 @@
+# retry: -full_annot on compile failures
+# date: 2026-12-21T14:28:34
+# invargent: 637e4726775f4546515c4d4413a694e3f9152e22
+# ocaml: 5.5.1
+# z3: Z3 version 5.4.1 - 64 bit
+# box: LukaszsacStudio.fritz.box
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Max, 16 cores
+# results_sha256: 6b30efde67714b704f1b5d2428758e4be66dae754641c656f60a30e00d3e7f6a
+# manifest_sha256: 55ae069b039a97c077474966b48e3520d52f9395b1fb6c4e26a79e2fcfe8c83a
+# limits: inference 180 s, checker 60000 ms, compile/link/run 30 s each
+fault,program,on_verdict,compile,link,runtime,detail
