@@ -5682,15 +5682,20 @@ let inhabits_arm known (_,ty,c) = match ty,closed_fields c with
     List.for_all (inhabited (Lazy.force known)) fields
   | _ -> false
 
-(* A test witnesses the input and arm. Without tests we need an admitted
-   integer tuple and a finite constructor tree for every other argument.
-   The live arm must pack its own result even if
+(* A test witnesses the input and arm. When no test refutes the step, an
+   admitted integer tuple and a finite constructor tree for every other
+   argument witness it instead: a test can miss the arm or reach it only at
+   inputs where the step holds. Tests go first, in every arm, so the
+   diagnostic names the program's own call. The live arm must pack its own result even if
    [branch_packages] moves the introduction inside the match. *)
 let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~tests =
   preserving_fresh_ids @@ fun () ->
   let open NumDefs in
   let exception Refuted_step of string * loc in
   let calls = lazy (concrete_test_calls name arrow tests) in
+  (* Sampling waits until the tests' calls have met every arm, so a test
+     reaching a later arm still names the diagnostic. *)
+  let sampled = ref [] in
   let inputs = arg_types arrow in
   let known = inhabited_types () in
   let integer_index = function
@@ -5727,18 +5732,17 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
                  successor_bound_msg NumDefs.pr_atom bound NumDefs.pr_term payload
                  NumDefs.pr_formula (fixed @ sampled) in
              raise (Refuted_step (msg,expr_loc live)) in
-         if tests = [] then (
-           if List.for_all (inhabits_arm known) constructors then
-             let terms = List.filter_map (fun ty ->
-                 match integer_index ty with
-                 | Some _ as t -> t
-                 | None when inhabited (Lazy.force known) ty -> None
-                 | None -> raise Not_found) inputs in
-             if terms <> [] then check terms [])
-         else
-           List.iter (fun (_,args) ->
-               if List.for_all (matches_arm args) constructors then
-                 Option.iter (check []) (fixed_inputs loc args)) (Lazy.force calls));
+         List.iter (fun (_,args) ->
+             if List.for_all (matches_arm args) constructors then
+               Option.iter (check []) (fixed_inputs loc args)) (Lazy.force calls);
+         if List.for_all (inhabits_arm known) constructors then
+           let terms = List.filter_map (fun ty ->
+               match integer_index ty with
+               | Some _ as t -> t
+               | None when inhabited (Lazy.force known) ty -> None
+               | None -> raise Not_found) inputs in
+           if terms <> [] then sampled := (fun () -> check terms []) :: !sampled);
+    List.iter (fun sample -> sample ()) (List.rev !sampled);
     None
   with Refuted_step (msg,loc) -> Some (Contradiction (Num_sort,msg,None,loc))
      | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None

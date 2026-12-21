@@ -13495,7 +13495,25 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[l=1")
           ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
         let neighbor_num = replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" neighbor_assert in
-        let refutes (name,source,bound) =
+        (* Neither test refutes the step: one misses the recursive arm, the
+           other reaches it at i = 0, where the step holds (#962). *)
+        let missed = no_test ^ "test (let p = run 1 2 Z in observe p)\n"
+        and sound_call = no_test ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
+        (* Every admitted input fails the step, and alone the sampler picks
+           i = 0. The test's own call at i = 1 must name the diagnostic. *)
+        let all_fail = lower no_test
+          |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + -1)"
+          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-x-1\"" in
+        let concrete_first = all_fail ^ "test (let p = run 1 2 (S Z) in observe p)\n" in
+        (* The sampled S arm comes first, but the test reaches only T. *)
+        let later_arm =
+          let arm = "  | S d -> let prior = run x lo d in\n" ^
+                    "           (match prior with r when lo <= r -> assert false | r -> next x r)\n" in
+          (all_fail
+           |> replace_all ~sub:"datacons S : Nat ⟶ Nat\n" ~by:"datacons S : Nat ⟶ Nat\ndatacons T : Nat ⟶ Nat\n"
+           |> replace_all ~sub:arm ~by:(arm ^ replace_all ~sub:"| S d" ~by:"| T d" arm))
+          ^ "test (let p = run 1 2 (T Z) in observe p)\n" in
+        let refutes ?(line=15) (name,source,bound) =
           let reached,lines = Trace.capture (fun () ->
               Strategy.without [] (fun () ->
                   (match infer_source source with
@@ -13504,7 +13522,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                      assert_bool (name ^ ": " ^ msg)
                        (starts_with "The recursive step violates the written result bound " msg &&
                         contains msg bound);
-                     assert_equal ~msg:name 15 loc.beg_pos.pos_lnum
+                     assert_equal ~msg:name line loc.beg_pos.pos_lnum
                    | exception exn -> assert_failure (name ^ ": " ^ Terms.pr_to_str Terms.pr_exception exn)
                    | _ -> assert_failure (name ^ " accepted"));
                   assert_equal ~msg:name Defs.empty_solver_flags (Defs.save_solver_flags ());
@@ -13520,7 +13538,11 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "notest_B",lower no_test,zero ^ " at i = 1 ∧ i + 1 = 2";
           "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
           "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
-          "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero] in
+          "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero;
+          "missed arm",lower missed,zero ^ " at i = 1 ∧ i + 1 = 2";
+          "sound call",lower sound_call,zero ^ " at i = 1 ∧ i + 1 = 2";
+          "concrete call names the input",concrete_first,
+          "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2"] in
         let saved_iter = !SearchConfig.iterations_timeout
         and saved_abd = !GuardBudget.abd_timeout_count in
         Fun.protect
@@ -13534,15 +13556,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               List.iter (fun src ->
                   let _, annot = infer_source src in
                   check_and_run annot)
-                [no_test; min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c; neighbor_num; choice];
+                [no_test; missed; min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c;
+                 neighbor_num; choice];
               (* Reachable guard fails definitely via call-key admission. *)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;
               List.iter refutes cases;
-              let extra_arg = lower no_test
+              let add_extra source = source
                 |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
                 |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
                 |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
+              let extra_arg = add_extra (lower no_test) in
               (* Stop at the first attempt. A missing constructor witness
                  should leave the obligation to ordinary inference. *)
               let needs_search source =
@@ -13559,11 +13583,16 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                   |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"));
               needs_search (empty ^ replace_all ~sub:"→ Nat → Nat →" ~by:"→ Void → Nat →" extra_arg);
               refutes ("extra inhabited argument",extra_arg,zero);
-              let calls a b = extra_arg ^
+              (* The call passing [z] by name witnesses no constructor tree and
+                 must not hide the call passing [Z], in either order. Every
+                 input fails, so only the test's call names i = 1. *)
+              let calls a b = add_extra all_fail ^
                 "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
                 "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
-              refutes ("concrete call first",calls "Z" "z",zero);
-              refutes ("concrete call last",calls "z" "Z",zero);
+              let at_one = "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2" in
+              refutes ("concrete call first",calls "Z" "z",at_one);
+              refutes ("concrete call last",calls "z" "Z",at_one);
+              refutes ~line:18 ("concrete call in a later arm",later_arm,at_one);
               SearchConfig.iterations_timeout := saved_iter;
               GuardBudget.abd_timeout_count := saved_abd;
               List.iter refutes cases;
