@@ -1084,15 +1084,18 @@ type local_written_entry = {
   lw_scope : guard_observation Lazy.t list;
 }
 
-let connected_undirected seed phi =
+(* The items connected to [seed] through the variables [vars] projects. *)
+let connected_by vars seed items =
   let rec loop vs =
     let vs' = List.fold_left (fun acc a ->
-        let avs = fvs_atom a in
+        let avs = vars a in
         if VarSet.is_empty (VarSet.inter acc avs) then acc
-        else VarSet.union acc avs) vs phi in
+        else VarSet.union acc avs) vs items in
     if VarSet.cardinal vs' = VarSet.cardinal vs then vs else loop vs' in
   let reach = loop seed in
-  List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (fvs_atom a)))) phi
+  List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (vars a)))) items
+
+let connected_undirected seed phi = connected_by fvs_atom seed phi
 
 let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(shadowed_scalars=CNames.empty) ?(rigid_without_chi=false) ?rigid_params ?rigid_preconds ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
   let is_trusted_scalar = function
@@ -3697,11 +3700,10 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
         let caller_atoms = match identity with
           | Some i when single_hole h ->
             let atoms, lets = Lazy.force item_atoms in
-            Some (List.concat_map (fun (concl, a) ->
+            Some (List.filter_map (fun (concl, a) ->
                 match a with
-                | PredVarU (j, _, _) when j = i -> []
-                | _ -> List.map (fun a -> concl, a)
-                         (subst_formula cnj_typ (subst_formula sb [a])))
+                | PredVarU (j, _, _) when j = i -> None
+                | _ -> Some (concl, subst_atom cnj_typ (subst_atom sb a)))
                 atoms, lets)
           | _ -> None in
         let calls = List.map (fun (i, (vs, phi)) ->
@@ -4256,25 +4258,17 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
              | Some (atoms, _)
                when VarSet.for_all (fun v ->
                    var_sort v = Int_sort && not (fixed v)) private_results ->
-               let atoms = List.concat_map (fun (concl, a) ->
-                   List.map (fun a -> concl, a, fvs_formula [a])
-                     (subst_formula typ_sb [a])) atoms in
-               let rec connected comp =
-                 let touching = List.filter (fun (_, _, fvs) ->
-                     not (VarSet.disjoint fvs comp)) atoms in
-                 let comp' = List.fold_left (fun acc (_, _, fvs) ->
-                     VarSet.union acc (VarSet.filter (fun v -> not (fixed v)) fvs))
-                     comp touching in
-                 if VarSet.equal comp comp' then touching else connected comp' in
-               List.fold_left (fun acc (concl, a, fvs) ->
+               let atoms = List.map (fun (concl, a) -> concl, subst_atom typ_sb a) atoms in
+               let open_vars (_, a) = VarSet.filter (fun v -> not (fixed v)) (fvs_atom a) in
+               List.fold_left (fun acc (concl, a) ->
                    Option.bind acc (fun acc ->
-                       if not (VarSet.disjoint fvs ex_enclosing) then None else
+                       if not (VarSet.disjoint (fvs_atom a) ex_enclosing) then None else
                        match a with
                        | Eqty (t1, t2, _) when t1 = t2 -> Some acc
                        | NotEx _ -> Some acc
                        | (Eqty _ | Terms.A (Num_atom _)) when concl -> Some (a :: acc)
                        | _ -> None))
-                 (Some []) (connected private_results)
+                 (Some []) (connected_by open_vars private_results atoms)
              | _ -> None in
            let known_use use = match subst_typ typ_sb use with
              | Fun (arg, TVar v) when open_caller_result v -> known arg
