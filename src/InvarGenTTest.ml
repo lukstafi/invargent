@@ -2598,7 +2598,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
                  \  fun _ -> function ? in g 1 (Succ Zero)\n" in
       match fst (run_hole_obs_test src) with
       | [{ Holes.split = Some { Holes.arms = [_, Holes.Impossible; _, Holes.Open succ_r];
-                                reason = None; _ }; _ }] ->
+                                reason = None; _ }; _ } as r] ->
+        assert_equal ~printer:Fun.id "Bool" (Holes.goal_str r);
+        assert_equal ~printer:Fun.id "Bool" (Holes.goal_str succ_r);
         assert_equal ~printer:(String.concat " ∧ ")
           ["k + 1 = n"; "1 ≤ n"; "0 ≤ k"] (Holes.atoms_str succ_r.Holes.given)
       | _ -> assert_failure "expected an impossible Zero arm and an open Succ arm");
