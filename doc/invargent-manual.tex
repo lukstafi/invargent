@@ -910,6 +910,14 @@ numbers (or other sorts to come in the future).
 
   \item[\tmverbatim{-no\_sig}] Do not generate the \tmverbatim{.gadti} file.
 
+  \item[\tmverbatim{-verify}] Read the existing \tmverbatim{.gadti} file beside
+  the source and verify every \tmverbatim{val} entry as a rigid contract without
+  rewriting \tmverbatim{.gadti}.
+
+  \item[\tmverbatim{-update}] Read the existing \tmverbatim{.gadti} file beside
+  the source, retry failing definitions without their interface annotations, and
+  regenerate \tmverbatim{.gadti}.
+
   \item[\tmverbatim{-no\_ml}] Do not generate the \tmverbatim{.ml} file.
 
   \item[\tmverbatim{-overwrite\_ml}] Overwrite the \tmverbatim{.ml} file if it
