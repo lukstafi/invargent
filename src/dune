@@ -201,7 +201,7 @@
   (glob_files ../bench/results/constraint_shapes/*)
   (source_tree ../examples))
  (action
-  (run python3 -B ../bench/test_constraint_shapes.py %{exe:ShapeProbe.exe} %{exe:Main.exe})))
+  (run python3 -B ../bench/test_constraint_shapes.py --probe-bin %{exe:ShapeProbe.exe} --main-bin %{exe:Main.exe})))
 
 (rule
  (alias runtest)
