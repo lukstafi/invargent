@@ -234,8 +234,6 @@ type auto_outcome = {
   attempts : auto_attempt list;
 }
 
-exception Auto_attempt_timeout
-
 let rec expr_has_pos_assertions = function
   | AssertLeq _ | AssertEqty _ -> true
   | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> false
@@ -297,7 +295,7 @@ let diff_auto_flags ~baseline cfg =
   |> add_bool "-prefer_bound_to_local" baseline.prefer_bound_to_local cfg.prefer_bound_to_local
   |> add_bool "-same_with_assertions" baseline.same_with_assertions cfg.same_with_assertions
 
-let auto_schedule ~has_pos_assertions baseline =
+let auto_schedule ~has_pos_assertions ?(richer_answers = false) baseline =
   let candidates =
     (if has_pos_assertions then
        [{ baseline with same_with_assertions = true }]
@@ -305,7 +303,11 @@ let auto_schedule ~has_pos_assertions baseline =
     @ [
       { baseline with prefer_bound_to_local = true; only_off_by_1 = true };
       { baseline with prefer_bound_to_local = true };
-      { baseline with prefer_guess = true };
+    ]
+    (* [-richer_answers] already enables parameter-equality guessing in
+       [TermAbd], so [-prefer_guess] would repeat the baseline search. *)
+    @ (if richer_answers then [] else [{ baseline with prefer_guess = true }])
+    @ [
       { baseline with iterations_timeout = max baseline.iterations_timeout 24 };
       { baseline with
         term_abd_timeout = max baseline.term_abd_timeout 3000;
@@ -341,7 +343,7 @@ let with_attempt_timeout seconds f =
   else
     let prev_handler =
       Sys.signal Sys.sigvtalrm
-        (Sys.Signal_handle (fun _ -> raise Auto_attempt_timeout)) in
+        (Sys.Signal_handle (fun _ -> raise Defs.Attempt_timeout)) in
     let prev_timer =
       try
         Unix.setitimer Unix.ITIMER_VIRTUAL
@@ -378,7 +380,7 @@ let with_buffered_stdout f =
   res, Buffer.contents buf
 
 let is_auto_timeout = function
-  | Auto_attempt_timeout | Fun.Finally_raised Auto_attempt_timeout -> true
+  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
   | _ -> false
 
 let is_auto_retryable ~timeout_active = function
@@ -436,12 +438,26 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     else (
       let baseline = snapshot_auto_config () in
       let baseline_reward = !SearchConfig.reward_constrn in
-      let initial_stats = Checker.save_stats () in
+      let initial_checker = Checker.save_state () in
+      let target_log = !Checker.log_file in
       let has_pos_assertions = program_has_pos_assertions parsed in
-      let schedule = auto_schedule ~has_pos_assertions baseline in
+      let schedule =
+        auto_schedule ~has_pos_assertions ~richer_answers:!SearchConfig.richer_answers
+          baseline in
       let timeout_active = auto_timeout > 0 in
       let flush_buffered s =
         if s <> "" then (output_string stdout s; flush stdout) in
+      let publish_log staged =
+        if target_log <> "" && staged <> "" then (
+          Checker.reset_log ();
+          if Sys.file_exists staged then (
+            let ic = open_in_bin staged in
+            let data =
+              Fun.protect ~finally:(fun () -> close_in_noerr ic)
+                (fun () -> In_channel.input_all ic) in
+            let oc = open_out_bin target_log in
+            Fun.protect ~finally:(fun () -> close_out_noerr oc)
+              (fun () -> output_string oc data))) in
       let run_schedule () =
         let rec loop idx rev_attempts first_concrete = function
           | [] ->
@@ -451,7 +467,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                 cb { winning_flags = None; winning_attempt = None; attempts })
               on_auto_result;
             (match first_concrete with
-             | Some (exn, flags) ->
+             | Some (exn, flags, pkg_snap) ->
+               Proposer.restore pkg_snap;
                Defs.restore_solver_flags flags;
                raise exn
              | None ->
@@ -467,9 +484,23 @@ let process_file ?(do_sig=false) ?(do_ml=false)
               Terms.reset_state ();
               Infer.reset_state ();
               Defs.clear_solver_flags ();
-              Checker.restore_stats initial_stats;
-              Checker.reset_log ());
+              Checker.restore_state initial_checker);
             apply_auto_config ~reward_constrn:baseline_reward cfg;
+            (* Stage [-check_log] per attempt and publish only when an attempt
+               succeeds, so failed or exhausted attempts never create or
+               truncate the requested log path. *)
+            let staged_log =
+              if target_log = "" then ""
+              else (
+                let path = Filename.temp_file "invargent_auto_check_" ".smt2" in
+                (try Sys.remove path with Sys_error _ -> ());
+                Checker.log_file := path;
+                path) in
+            let cleanup_staged () =
+              if staged_log <> "" then (
+                Checker.reset_log ();
+                (try Sys.remove staged_log with Sys_error _ -> ());
+                Checker.log_file := target_log) in
             let t0 = Unix.gettimeofday () in
             let outcome, buffered =
               with_buffered_stdout (fun () ->
@@ -484,10 +515,12 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                     Ok (annot, reached)
                   with exn ->
                     let bt = Printexc.get_raw_backtrace () in
-                    Error (exn, bt, Defs.save_solver_flags ())) in
+                    Error (exn, bt, Defs.save_solver_flags (),
+                           Proposer.save ~include_constructors:true ())) in
             let dt = Unix.gettimeofday () -. t0 in
             match outcome with
             | Ok (annot, reached) ->
+              Fun.protect ~finally:cleanup_staged (fun () -> publish_log staged_log);
               List.iter Strategy.mark reached;
               let attempt = {
                 attempt_index = idx;
@@ -506,7 +539,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                        attempts })
                 on_auto_result;
               annot
-            | Error (exn, bt, flags_snap) ->
+            | Error (exn, bt, flags_snap, pkg_snap) ->
+              cleanup_staged ();
               if is_auto_retryable ~timeout_active exn then (
                 let timed_out = timeout_active && is_auto_timeout exn in
                 let attempt = {
@@ -517,7 +551,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                 } in
                 let first_concrete =
                   if timed_out || first_concrete <> None then first_concrete
-                  else Some (exn, flags_snap) in
+                  else Some (exn, flags_snap, pkg_snap) in
                 loop (idx + 1) (attempt :: rev_attempts) first_concrete rest)
               else (
                 let attempt = {
@@ -537,6 +571,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       let annot =
         Fun.protect
           ~finally:(fun () ->
+              Checker.reset_log ();
+              Checker.log_file := target_log;
               apply_auto_config ~reward_constrn:baseline_reward baseline;
               restore_annotations ())
           run_schedule in

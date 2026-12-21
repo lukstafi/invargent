@@ -19510,6 +19510,43 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                "-prefer_guess";
                "-num_abduction_rotations 4"]
               (List.map (fun (_, fs) -> String.concat " " fs) custom_sched);
+            (* -richer_answers implies -prefer_guess, so -prefer_guess is skipped. *)
+            let richer_sched =
+              InvarGenT.auto_schedule ~has_pos_assertions:false ~richer_answers:true base in
+            assert_equal ~printer:(String.concat " | ")
+              ["";
+               "-prefer_bound_to_local -only_off_by_1";
+               "-prefer_bound_to_local";
+               "-iterations_timeout 24";
+               "-term_abduction_timeout 3000 -num_abduction_rotations 4";
+               "-num_abduction_timeout 40"]
+              (List.map (fun (_, fs) -> String.concat " " fs) richer_sched);
+            (* Defs.Attempt_timeout escapes JointAbd.run probes rather than returning false. *)
+            (match
+               Invargent_search.JointAbd.run
+                 ~probe_unsolvable:(fun _ -> raise Defs.Attempt_timeout)
+                 ~sort:Defs.Num_sort ~limit:0 ~observe:ignore ~note:ignore
+                 ~taut:(fun _ -> false) ~cut:(fun _ -> ())
+                 ~attempt:(fun ~discard:_ ~validation:_ _ _ -> Invargent_search.JointAbd.Out_of_budget)
+                 ~refuse:(fun _ -> Failure "should not refuse")
+                 ~discard:[] ~validation:() () [()]
+             with
+             | _ -> assert_failure "expected Defs.Attempt_timeout to escape JointAbd probe_unsolvable"
+             | exception Defs.Attempt_timeout -> ());
+            let probe_calls = ref 0 in
+            (match
+               Invargent_search.JointAbd.run
+                 ~sort:Defs.Num_sort ~limit:0 ~observe:ignore ~note:ignore
+                 ~taut:(fun _ -> false) ~cut:(fun _ -> ())
+                 ~attempt:(fun ~discard:_ ~validation:_ _ _ ->
+                     incr probe_calls;
+                     if !probe_calls = 1 then Invargent_search.JointAbd.Out_of_budget
+                     else raise Defs.Attempt_timeout)
+                 ~refuse:(fun _ -> Failure "should not refuse")
+                 ~discard:[] ~validation:() () [()]
+             with
+             | _ -> assert_failure "expected Defs.Attempt_timeout to escape JointAbd default probe"
+             | exception Defs.Attempt_timeout -> ());
             let parsed_of name =
               Terms.reset_state ();
               Infer.reset_state ();
@@ -19670,11 +19707,13 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                       (fun o q u -> o, q, u) in
                 assert_equal ~msg:"Checker stats accumulated failed attempts"
                   (checker_obligations out_direct) (checker_obligations out_auto);
-                (* -check_log must contain only the winning attempt's sessions. *)
-                assert_equal ~msg:"-check_log retained failed-attempt sessions"
-                  ~printer:string_of_int
-                  (count_sub ~sub:"(reset)" (input_file direct_log))
-                  (count_sub ~sub:"(reset)" (input_file auto_log));
+                (* -check_log must match the direct winner byte for byte,
+                   verifying both staged log publication and Checker.fresh_id
+                   restoration across attempts. *)
+                assert_equal ~msg:"-check_log differed from direct winning replay"
+                  ~printer:(fun x -> x)
+                  (input_file direct_log)
+                  (input_file auto_log);
                 (* -reached must match the direct winning run. *)
                 assert_equal ~msg:"-reached polluted by failed attempts"
                   ~printer:(fun x -> x) err_direct err_auto);
@@ -19759,19 +19798,63 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               "let f x = assert num x <= x; x + True\n" in
             with_export_dir ~prefix:"invargent_auto_exh_" (fun dir ->
                 let s1 = Filename.concat dir "u1.gadt"
-                and s2 = Filename.concat dir "u2.gadt" in
+                and s2 = Filename.concat dir "u2.gadt"
+                and exh_log = Filename.concat dir "exhausted.smt2"
+                and existing_log = Filename.concat dir "existing.smt2" in
                 write_text_file s1 untypable_no_pos;
                 write_text_file s2 untypable_with_pos;
-                let st1, out1, _ = run_cli ~streams:Split ["-auto"; "-time"; "-no_verif"; "-no_ml"; s1] in
+                write_text_file existing_log "; sentinel\n";
+                let st1, out1, _ =
+                  run_cli ~streams:Split
+                    ["-auto"; "-time"; "-check_log"; exh_log; "-no_verif"; "-no_ml"; s1] in
                 assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st1;
                 assert_equal ~msg:out1 ~printer:string_of_int 7
                   (count_sub ~sub:"InvarGenT: Auto attempt " out1);
                 assert_bool "exhausted run must not write .gadti"
                   (not (Sys.file_exists (Filename.concat dir "u1.gadti")));
+                assert_bool "exhausted run must not publish -check_log"
+                  (not (Sys.file_exists exh_log));
+                let st_ms_log, _, _ =
+                  run_cli ~streams:Split
+                    ["-auto"; "-check_solver"; "nonexistent-invargent-solver";
+                     "-check_log"; existing_log; "-no_verif"; "-no_ml"; s1] in
+                assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st_ms_log;
+                assert_equal ~msg:"missing solver truncated existing -check_log"
+                  ~printer:(fun x -> x) "; sentinel\n" (input_file existing_log);
                 let st2, out2, _ = run_cli ~streams:Split ["-auto"; "-time"; "-no_verif"; "-no_ml"; s2] in
                 assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st2;
                 assert_equal ~msg:out2 ~printer:string_of_int 8
-                  (count_sub ~sub:"InvarGenT: Auto attempt " out2));
+                  (count_sub ~sub:"InvarGenT: Auto attempt " out2);
+                (* Exhaustion restores the first concrete failure's existential
+                   packages in Terms.sigma so formatting the error never raises
+                   Not_found even when later attempts fail without that package. *)
+                Terms.reset_state ();
+                Infer.reset_state ();
+                let pkg_src = Filename.concat dir "pkg.gadt" in
+                write_text_file pkg_src "let f x = x\n";
+                let attempt_no = ref 0 in
+                let check _ =
+                  incr attempt_no;
+                  if !attempt_no = 1 then (
+                    let id = incr Terms.extype_id; !Terms.extype_id in
+                    let tag = Terms.Extype id in
+                    Terms.all_ex_types := (id, Defs.dummy_loc) :: !Terms.all_ex_types;
+                    Hashtbl.add Terms.sigma tag ([], [], [Terms.TCons (Terms.booltype, [])], tag, []);
+                    raise (Terms.NoAnswer
+                             (Defs.Type_sort, "pkg-failure",
+                              Some (Terms.TCons (tag, []), Terms.TCons (Terms.booltype, [])),
+                              Defs.dummy_loc)))
+                  else
+                    raise (Terms.NoAnswer
+                             (Defs.Type_sort, "later-failure", None, Defs.dummy_loc)) in
+                (match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
+                         ~auto:true ~auto_timeout:0 ~check pkg_src with
+                 | _ -> assert_failure "expected exhausted NoAnswer with package"
+                 | exception (Terms.NoAnswer (Defs.Type_sort, msg, _, _) as exn) ->
+                   assert_equal ~printer:(fun x -> x) "pkg-failure" msg;
+                   let rendered = Format.asprintf "%a" Terms.pr_exception exn in
+                   assert_bool ("expected formatted exception:\n" ^ rendered)
+                     (contains rendered "pkg-failure")));
             (* Exhaustion after attempt-1 timeout pairs attempt 2's flags with attempt 2's exception. *)
             Terms.reset_state ();
             Infer.reset_state ();
