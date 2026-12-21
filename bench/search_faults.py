@@ -289,9 +289,17 @@ def run_cli_checked(main_exe, source_bytes, flags, expected_sig, *,
         return "tool_error"
 
 
-def build_patched_binaries(rev, patch_path, build_root):
-    """Extract rev into build_root, apply patch_path, and build FaultProbe + Main."""
-    build_root = Path(build_root)
+def measured_revision(results_path=RESULTS_DIR / "results.csv"):
+    """The revision whose compiler the committed fault counts were measured on."""
+    header, _, _ = ev.read_csv_with_header(str(results_path), strict=True)
+    rev = ev.parse_header_meta(header, keys={"invargent"}).get("invargent")
+    if rev is None or not re.fullmatch(r"[0-9a-f]{40}", rev):
+        raise ValueError(f"{results_path}: expected a 40-hex `# invargent:` revision, got {rev!r}")
+    return rev
+
+
+def extract_revision(rev, dest, paths=()):
+    """Export rev (only `paths`, when given) into dest with `git archive`."""
     check_rev = subprocess.run(
         ["git", "cat-file", "-e", rev + "^{commit}"],
         cwd=ROOT, capture_output=True, text=True,
@@ -299,12 +307,28 @@ def build_patched_binaries(rev, patch_path, build_root):
     if check_rev.returncode != 0:
         raise ValueError(
             f"study commit {rev} is not present in this checkout; "
-            "rerun --baseline at HEAD to reproduce on this checkout"
+            "fetch it (a shallow clone lacks it) or rerun --baseline at HEAD "
+            "to reproduce on this checkout"
         )
     tar_data = subprocess.check_output(
-        ["git", "archive", "--format=tar", rev + "^{commit}"], cwd=ROOT
+        ["git", "archive", "--format=tar", rev + "^{commit}", "--", *paths], cwd=ROOT
     )
-    subprocess.run(["tar", "-xf", "-"], input=tar_data, cwd=build_root, check=True)
+    subprocess.run(["tar", "-xf", "-"], input=tar_data, cwd=dest, check=True)
+
+
+def dry_run_patch(patch_bytes, tree):
+    """Return patch's exit status and output for a dry run of patch_bytes in tree."""
+    proc = subprocess.run(
+        ["patch", "--dry-run", "-p1", "--batch", "--forward"],
+        input=patch_bytes, cwd=tree, capture_output=True,
+    )
+    return proc.returncode, (proc.stdout + proc.stderr).decode("utf-8", "replace")
+
+
+def build_patched_binaries(rev, patch_path, build_root):
+    """Extract rev into build_root, apply patch_path, and build FaultProbe + Main."""
+    build_root = Path(build_root)
+    extract_revision(rev, build_root)
     if patch_path is not None:
         ap = subprocess.run(
             ["patch", "-p1", "--batch", "--forward"],

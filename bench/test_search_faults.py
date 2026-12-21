@@ -5,7 +5,6 @@ import csv
 import io
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,25 +13,36 @@ from unittest.mock import patch
 import search_faults as sf
 
 
-ROOT = Path(sf.ROOT)
-
 
 class CatalogueAndPurity(unittest.TestCase):
     def test_manifest_and_patches_valid(self):
         digest, entries = sf.load_manifest()
         self.assertEqual(len(digest), 64)
         self.assertEqual(len(entries), 12)
-        for entry in entries:
-            with self.subTest(fault=entry["fault"]):
-                proc = subprocess.run(
-                    ["patch", "--dry-run", "-p1", "--batch", "--forward"],
-                    input=entry["patch_path"].read_bytes(),
-                    cwd=ROOT, capture_output=True,
-                )
-                self.assertEqual(
-                    proc.returncode, 0,
-                    proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace"),
-                )
+        # The counts describe the compiler at the measured revision, so the
+        # patches must apply there; later edits to the working tree may move
+        # the lines a patch touches without invalidating the study.
+        rev = sf.measured_revision()
+        with tempfile.TemporaryDirectory() as td:
+            sf.extract_revision(rev, td, [e["file"] for e in entries])
+            for entry in entries:
+                with self.subTest(fault=entry["fault"]):
+                    status, out = sf.dry_run_patch(entry["patch_path"].read_bytes(), td)
+                    self.assertEqual(status, 0, out)
+
+    def test_patch_check_fails_on_a_patch_the_measured_revision_rejects(self):
+        _, entries = sf.load_manifest()
+        entry = next(e for e in entries if e["fault"] == "03_dropped_branch")
+        lines = entry["patch_path"].read_text(encoding="utf-8").splitlines(keepends=True)
+        # A removed line, unlike an edge context line, gets no fuzz.
+        first_removed = next(i for i, l in enumerate(lines)
+                             if l.startswith("-") and not l.startswith("---"))
+        lines[first_removed] = "-  (* absent from the measured revision *)\n"
+        with tempfile.TemporaryDirectory() as td:
+            sf.extract_revision(sf.measured_revision(), td, [entry["file"]])
+            status, out = sf.dry_run_patch("".join(lines).encode("utf-8"), td)
+        self.assertNotEqual(status, 0, out)
+        self.assertIn("failed", out.lower())
 
     def test_patch_purity_rejects_checker_and_outside_src(self):
         for bad, msg in [

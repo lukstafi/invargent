@@ -27,7 +27,11 @@ jobs:
         # each job spends setting up OCaml and its dependencies.
         slice: [1, 2]
     steps:
+      # bench/test_search_faults.py applies the seeded-fault patches to the
+      # revision the fault study measured, which a shallow clone lacks.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # Some AWS ubuntu-26.04 runners boot with an empty ubuntu.sources, so
       # setup-ocaml cannot install musl-tools (actions/runner-images#15501).
