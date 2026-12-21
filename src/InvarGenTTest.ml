@@ -936,6 +936,19 @@ let run_cli_on_source ?(prefix = "invargent_cli_src_") ~streams extra_args sourc
       write_text_file src_file source;
       run_cli ~streams (extra_args @ [src_file]))
 
+(* Verify [file] in process with a callback that only observes contract
+   verdicts; true when the run still refuses with a message naming [needle]. *)
+let observer_refuses file needle =
+  let saved_fname = !Defs.current_file_name in
+  Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_fname)
+  @@ fun () ->
+  Terms.reset_state ();
+  Infer.reset_state ();
+  match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
+          ~interface_mode:InvarGenT.Verify ~on_written_schemes:ignore file with
+  | _ -> false
+  | exception Defs.Report_toplevel (msg, _) -> contains msg needle
+
 let run_invargent_cli_on_source extra_args source =
   let status, out, _ = run_cli_on_source ~streams:Merged extra_args source in
   status, out
@@ -19978,16 +19991,6 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                   (contains out_bad "-update" && not (contains out_bad "add _"));
                 assert_equal ~msg:"refused verify must leave .gadti bytes unchanged" ~printer:Fun.id
                   weaker_sig (input_file sig_file);
-                let observer_refuses file needle =
-                  let saved_fname = !Defs.current_file_name in
-                  Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_fname)
-                  @@ fun () ->
-                  Terms.reset_state ();
-                  Infer.reset_state ();
-                  match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
-                          ~interface_mode:InvarGenT.Verify ~on_written_schemes:ignore file with
-                  | _ -> false
-                  | exception Defs.Report_toplevel (msg, _) -> contains msg needle in
                 assert_bool "an observing callback must not waive the interface of bad"
                   (observer_refuses src_file "1 ≤ n");
                 (* Zero equality refusal: missing n = 0. *)
@@ -20040,16 +20043,6 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_bad, out_bad = run_invargent_cli ["-verify"; "-no_ml"; ann_file] in
                 assert_equal ~msg:out_bad ~printer:pr_process_status (Unix.WEXITED 2) st_bad;
                 assert_bool ("expected missing atom 1 ≤ n:\n" ^ out_bad) (contains out_bad "1 ≤ n");
-                let observer_refuses file needle =
-                  let saved_fname = !Defs.current_file_name in
-                  Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_fname)
-                  @@ fun () ->
-                  Terms.reset_state ();
-                  Infer.reset_state ();
-                  match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
-                          ~interface_mode:InvarGenT.Verify ~on_written_schemes:ignore file with
-                  | _ -> false
-                  | exception Defs.Report_toplevel (msg, _) -> contains msg needle in
                 assert_bool "an observing callback must not waive the interface of annotated f"
                   (observer_refuses ann_file "1 ≤ n");
                 (* An uninhabited interface precondition is refused on an
@@ -20171,28 +20164,38 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_upd, out_upd = run_invargent_cli ["-update"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_upd ~printer:pr_process_status (Unix.WEXITED 0) st_upd;
                 assert_bool (input_file sig_file) (contains (input_file sig_file) "Box n");
-                (* A scheme that needs a declaration placed after its definition
-                   is refused by -verify, and -update infers the definition anew
-                   so that a fresh reader accepts the regenerated file. *)
-                List.iter (fun (label, src, iface) ->
+                (* A kept scheme that needs a declaration placed after its
+                   definition would print an unreadable interface: -update infers
+                   without the interface, and a fresh reader accepts the result.
+                   Where the scheme names a later declared constant or datatype,
+                   -verify refuses it at its site. *)
+                List.iter (fun (label, src, iface, site_refused) ->
                     let d_file = Filename.concat dir (label ^ ".gadt") in
                     let d_sig = Filename.concat dir (label ^ ".gadti") in
                     write_text_file d_file src;
                     write_text_file d_sig iface;
-                    let st_dv, out_dv = run_invargent_cli ["-verify"; "-no_ml"; d_file] in
-                    assert_equal ~msg:(label ^ " verify: " ^ out_dv) ~printer:pr_process_status
-                      (Unix.WEXITED 2) st_dv;
-                    assert_bool (label ^ ": " ^ out_dv) (contains out_dv "is incompatible with");
+                    if site_refused then (
+                      let st_dv, out_dv = run_invargent_cli ["-verify"; "-no_ml"; d_file] in
+                      assert_equal ~msg:(label ^ " verify: " ^ out_dv) ~printer:pr_process_status
+                        (Unix.WEXITED 2) st_dv;
+                      assert_bool (label ^ ": " ^ out_dv) (contains out_dv "is incompatible with"));
                     let st_du, out_du = run_invargent_cli ["-update"; "-no_ml"; d_file] in
                     assert_equal ~msg:(label ^ " update: " ^ out_du) ~printer:pr_process_status
                       (Unix.WEXITED 0) st_du;
+                    assert_bool (label ^ ": expected the read-back fallback:\n" ^ out_du)
+                      (contains out_du "does not read back");
                     let st_dr, out_dr = run_invargent_cli ["-verify"; "-no_ml"; d_file] in
                     assert_equal ~msg:(label ^ " reread: " ^ out_dr ^ "\n" ^ input_file d_sig)
                       ~printer:pr_process_status (Unix.WEXITED 0) st_dr)
                   ["order_after", "let id x = x\norder Low <= High\nlet z = True\n",
-                   "order Low <= High\nval id : ∀o[o ≤ High]. Bool → Bool\n";
+                   "order Low <= High\nval id : ∀o[o ≤ High]. Bool → Bool\n", true;
                    "datatype_after", "let id x = x\ndatatype Box : type\nlet z = True\n",
-                   "datatype Box : type\nval id : Box (Bool, Bool) → Box (Bool, Bool)\n"];
+                   "datatype Box : type\nval id : Box (Bool, Bool) → Box (Bool, Bool)\n", true;
+                   "order_vars_after", "let rec id x = x\norder Low <= High\nlet z = True\n",
+                   "order Low <= High\nval id : ∀o, p[o ≤ p]. Bool → Bool\n", false;
+                   "array_after", "let id x = x\ndatatype Array : type\nlet z = True\n",
+                   "datatype Array : type\nval id : Array (Bool, Bool) → Array (Bool, Bool)\n",
+                   false];
                 (* Shadowing: k = n, 0 < k < n, and k > n; external val ignored for val matching. *)
                 let sh_file = Filename.concat dir "sh.gadt" in
                 let sh_sig = Filename.concat dir "sh.gadti" in

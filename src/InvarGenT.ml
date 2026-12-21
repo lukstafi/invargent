@@ -307,11 +307,14 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   let add_published_check loc pair =
     let prev = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
     Hashtbl.replace published_checks loc (prev @ [pair]) in
-  (* A regenerated interface prints each scheme at its definition's place,
-     so the scheme may use only the declarations that precede the site: a
-     later datatype or order would make the printed file unreadable. *)
+  (* Verify mode checks a scheme against the declarations before its
+     definition, for a sharper refusal. Update mode checks it against the
+     whole program; whether its regenerated file reads back is checked on
+     the printed text instead. *)
   let validate_or_fail idx x (entry : Interface.val_entry) =
-    let before = List.filteri (fun i _ -> i < idx) parsed in
+    let before = match mode with
+      | Verify -> List.filteri (fun i _ -> i < idx) parsed
+      | Update | Infer_default -> parsed in
     let lookup = index_sorts (List.filter_map (function
         | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
           Some (name, sorts)
@@ -576,20 +579,58 @@ let process_file ?(do_sig=false) ?(do_ml=false)
          | Some key when not (List.mem key disabled) -> Error key
          | _ -> raise exn)
       | _ -> raise exn in
+  let reset_for_replay () =
+    Terms.reset_state ();
+    Infer.reset_state ();
+    Defs.restore_solver_flags initial_solver_flags;
+    Defs.deadcode_flag := initial_deadcode;
+    Infer.uses_pos_assertions := false in
   let rec run_passes disabled pass_parsed pass_prep_opt =
     match run_single_pass ~disabled pass_parsed pass_prep_opt with
     | Ok res -> res
     | Error failed_key ->
-      Terms.reset_state ();
-      Infer.reset_state ();
-      Defs.restore_solver_flags initial_solver_flags;
-      Defs.deadcode_flag := initial_deadcode;
-      Infer.uses_pos_assertions := false;
+      reset_for_replay ();
       let disabled = failed_key :: disabled in
       let next_parsed, next_prep_opt = parse_pass disabled in
       run_passes disabled next_parsed next_prep_opt in
-  let _, annot =
-    try run_passes [] parsed prep_opt
+  (* [Aux.write_file_atomically] adds the final newline. *)
+  let sig_body annot = Format.asprintf "%a" pr_signature annot in
+  let read_back_failure body =
+    match Interface.parse_string ~file:sig_fname (body ^ "\n") with
+    | _ -> None
+    | exception ((Report_toplevel _ | Contradiction _ | NoAnswer _ | Failure _) as exn) ->
+      Some (String.trim (Format.asprintf "%a" pr_exception exn)) in
+  let annot, update_body =
+    try
+      let _, annot = run_passes [] parsed prep_opt in
+      match interface_mode with
+      | Update when do_sig ->
+        let body = sig_body annot in
+        (match read_back_failure body with
+         | None -> annot, Some body
+         | Some reason ->
+           (* A kept contract printed before a declaration it needs makes
+              the file unreadable; the flagless inference prints in source
+              order with no imported scheme. *)
+           Format.printf
+             "InvarGenT: The regenerated %s does not read back, inferring \
+              without it:@\n%s@\n%!" sig_fname reason;
+           reset_for_replay ();
+           let all_named = List.filter_map (function
+               | LetRecVal (_, x, _, _, _, loc) | LetVal (_, PVar (x, _), _, _, loc) ->
+                 Some (x, loc)
+               | _ -> None) parsed in
+           let fb_parsed, fb_prep = parse_pass all_named in
+           let _, annot = run_passes all_named fb_parsed fb_prep in
+           let body = sig_body annot in
+           match read_back_failure body with
+           | None -> annot, Some body
+           | Some reason ->
+             raise (Report_toplevel
+                      (Printf.sprintf
+                         "Refusing to write %s: even the interface inferred without it \
+                          does not read back:\n%s" sig_fname reason, None)))
+      | _ -> annot, None
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
   (match check with
@@ -605,7 +646,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   if write_sig then (
     (match interface_mode with
      | Update ->
-       write_file_atomically ~allow_in_place_regular:false sig_fname pr_signature annot
+       let body = Option.get update_body in
+       write_file_atomically ~allow_in_place_regular:false sig_fname
+         Format.pp_print_string body
      | Infer_default | Verify ->
        write_file sig_fname pr_signature);
     Format.printf "InvarGenT: Generated file %s@\n%!" sig_fname);
