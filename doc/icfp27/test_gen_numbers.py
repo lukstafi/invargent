@@ -621,6 +621,164 @@ class GenNumbersCliTest(unittest.TestCase):
                                  int(old["MutationAssertions"]) + 1)
                 shutil.copy(ROOT / "bench/results/mutation" / name, path)
 
+    def test_search_fault_counts(self):
+        root = ROOT / "bench/results/search_faults"
+        with (ROOT / "bench/search_faults/manifest.tsv").open(encoding="utf-8") as f:
+            faults = list(csv.DictReader(f, delimiter="\t"))
+        _, _, ab_rows = _read_csv_with_header(root / "ablation_other_type.csv")
+        _, _, ab_src = _read_csv_with_header(ROOT / "bench/results/ablation.csv")
+        ab_header, _, _ = _read_csv_with_header(root / "ablation_other_type.csv")
+        ab_sha = hashlib.sha256((ROOT / "bench/results/ablation.csv").read_bytes()).hexdigest()
+        self.assertIn(f"ablation_sha256: {ab_sha}", ab_header)
+        self.assertEqual(
+            [(r["program"], r["strategy"]) for r in ab_rows],
+            [(r["program"], r["strategy"]) for r in ab_src if r["outcome"] == "other type"],
+        )
+        _, _, rows = _read_csv_with_header(root / "results.csv")
+        _, _, retry = _read_csv_with_header(root / "annotated.csv")
+        changed = [r for r in rows if r["answer_differs"] == "yes"]
+        retry_by_key = {(r["fault"], r["program"]): r for r in retry}
+        accepted = [r for r in changed if r["on_verdict"] == "accepted"]
+        eff = [retry_by_key.get((r["fault"], r["program"]), r) for r in accepted]
+        macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        expected_ab = {
+            "Cells": len(ab_rows),
+            "Programs": len({r["program"] for r in ab_rows}),
+            "Refused": sum(r["on_verdict"] in ("refuted", "undecided") for r in ab_rows),
+            "Accepted": sum(r["on_verdict"] == "accepted" for r in ab_rows),
+            "Run": sum(bool(r["runtime"]) for r in ab_rows),
+            "Unlinked": sum(r["link"] == "failed" for r in ab_rows),
+            "Assertions": sum(r["runtime"] == "assertion" for r in ab_rows),
+        }
+        for name, count in expected_ab.items():
+            self.assertEqual(int(macros["AblationOther" + name]), count, name)
+        expected_sf = {
+            "Count": len(faults),
+            "Changed": len(changed),
+            "ChangedPrograms": len({r["program"] for r in changed}),
+            "ChangedSig": sum(r["diff_kind"] == "sig_changed" for r in changed),
+            "ChangedNew": sum(r["diff_kind"] == "new_accept" for r in changed),
+            "ChangedMlOnly": sum(r["diff_kind"] == "ml_only" for r in changed),
+            "Refused": sum(r["on_verdict"] in ("refuted", "undecided") for r in changed),
+            "Refuted": sum(r["on_verdict"] == "refuted" for r in changed),
+            "Undecided": sum(r["on_verdict"] == "undecided" for r in changed),
+            "CliRecovered": sum(
+                r["on_verdict"] in ("refuted", "undecided")
+                and r["cli_verdict"] in ("accepted_same", "accepted_other")
+                for r in changed
+            ),
+            "Accepted": len(accepted),
+            "Run": sum(bool(r["runtime"]) for r in eff),
+            "Retried": sum(bool(r["runtime"]) for r in retry),
+            "Unlinked": sum(r["link"] == "failed" for r in eff),
+            "Assertions": sum(r["runtime"] == "assertion" for r in eff),
+        }
+        for name, count in expected_sf.items():
+            self.assertEqual(int(macros["SearchFault" + name]), count, name)
+        self.assertEqual(expected_sf["Changed"], expected_sf["Refused"] + expected_sf["Accepted"])
+        self.assertEqual(expected_sf["Accepted"], expected_sf["Run"] + expected_sf["Unlinked"])
+        self.assertLess(expected_sf["ChangedPrograms"], expected_sf["Changed"])
+        prose = (DOC_DIR / "sec-checker.tex").read_text(encoding="utf-8")
+        self.assertNotIn(r"\pending{", prose)
+        for macro in (
+            "AblationOtherCells", "AblationOtherRefused", "AblationOtherAccepted",
+            "AblationOtherRun", "AblationOtherAssertions",
+            "SearchFaultCount", "SearchFaultChanged", "SearchFaultChangedPrograms",
+            "SearchFaultRefused", "SearchFaultAccepted", "SearchFaultRun",
+            "SearchFaultAssertions",
+        ):
+            self.assertIn(r"\N" + macro, prose)
+        self.assertIn(r"\SearchFaultsTable", prose)
+        appendix = (DOC_DIR / "appendix.tex").read_text(encoding="utf-8")
+        self.assertNotIn("Faults in the search", appendix)
+
+    def test_search_fault_coverage(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            results = Path(tmp) / "results"
+            shutil.copytree(ROOT / "bench/results/search_faults", results / "search_faults",
+                            copy_function=shutil.copyfile)
+            shutil.copytree(ROOT / "bench/results/mutation", results / "mutation",
+                            copy_function=shutil.copyfile)
+            for table in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
+                          "floor_division.csv"):
+                shutil.copy(ROOT / "bench/results" / table, results)
+            args = ["--root", str(ROOT), "--results-dir", str(results), "--out", tmp]
+
+            sf_dir = results / "search_faults"
+            res_path = sf_dir / "results.csv"
+            ann_path = sf_dir / "annotated.csv"
+            ab_path = sf_dir / "ablation_other_type.csv"
+            res_header, res_cols, res_rows = _read_csv_with_header(res_path)
+            ann_header, ann_cols, ann_rows = _read_csv_with_header(ann_path)
+            ab_header, ab_cols, ab_rows = _read_csv_with_header(ab_path)
+
+            def rewrite_results(new_rows):
+                raw = _serialize_csv(res_header, res_cols, new_rows)
+                res_path.write_bytes(raw)
+                digest = hashlib.sha256(raw).hexdigest()
+                new_ann_h = [
+                    f"results_sha256: {digest}" if h.startswith("results_sha256:") else h
+                    for h in ann_header
+                ]
+                ann_path.write_bytes(_serialize_csv(new_ann_h, ann_cols, ann_rows))
+
+            def refuses(message):
+                proc = _run_gen_numbers(args)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("search_faults: " + message, proc.stderr)
+
+            def restore():
+                shutil.copy(ROOT / "bench/results/search_faults/results.csv", res_path)
+                shutil.copy(ROOT / "bench/results/search_faults/annotated.csv", ann_path)
+                shutil.copy(ROOT / "bench/results/search_faults/ablation_other_type.csv", ab_path)
+
+            # Missing row, duplicate row, stale annotated digest, bad diff classification,
+            # unexpected export on refused row, unreported signal/timeout/other runtime.
+            rewrite_results(res_rows[:-1])
+            refuses("incomplete or unexpected rows")
+            rewrite_results(res_rows + res_rows[-1:])
+            refuses("duplicate row")
+            restore()
+            res_path.write_bytes(res_path.read_bytes() + b"\n")
+            refuses("wrong provenance in annotated.csv")
+            restore()
+            changed_ref = next(r for r in res_rows if r["answer_differs"] == "yes" and r["on_verdict"] == "refuted")
+            rewrite_results([dict(r, answer_differs="no") if r is changed_ref else r for r in res_rows])
+            refuses("diff classification mismatch")
+            rewrite_results([dict(r, compile="ok") if r is changed_ref else r for r in res_rows])
+            refuses("unexpected export stage on refused row")
+            target = next(r for r in res_rows if r["answer_differs"] == "yes" and r["runtime"] == "ok")
+            for outcome in ("signal", "timeout", "other"):
+                rewrite_results([dict(r, runtime=outcome) if r is target else r for r in res_rows])
+                refuses("unreported runtime " + outcome)
+            restore()
+
+            # Positive sensitivity control: an assertion failure increments SearchFaultAssertions by 1.
+            old = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+            rewrite_results([dict(r, runtime="assertion") if r is target else r for r in res_rows])
+            proc = _run_gen_numbers(args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            updated = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(int(updated["SearchFaultAssertions"]), int(old["SearchFaultAssertions"]) + 1)
+            restore()
+
+            # Ablation first-row sensitivity and refusal controls.
+            ab_ok = next(r for r in ab_rows if r["runtime"] == "ok")
+            ab_path.write_bytes(_serialize_csv(
+                ab_header, ab_cols,
+                [dict(r, runtime="signal") if r is ab_ok else r for r in ab_rows],
+            ))
+            refuses("unreported ablation runtime signal")
+            ab_path.write_bytes(_serialize_csv(
+                ab_header, ab_cols,
+                [dict(r, runtime="assertion") if r is ab_ok else r for r in ab_rows],
+            ))
+            proc = _run_gen_numbers(args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            updated = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(int(updated["AblationOtherAssertions"]), int(old["AblationOtherAssertions"]) + 1)
+            restore()
+
     def test_reads_results_dir(self):
         # --results-dir replaces <root>/bench/results, which this root lacks;
         # the manifests still come from <root>/bench, and generated TeX matches
@@ -635,7 +793,10 @@ class GenNumbersCliTest(unittest.TestCase):
             results_dir.mkdir()
             for name in ("dsolve.tsv", "liquidhaskell.tsv"):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)
+            (root / "bench/search_faults").mkdir(parents=True)
+            shutil.copy(ROOT / "bench/search_faults/manifest.tsv", root / "bench/search_faults/manifest.tsv")
             shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
+            shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults")
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
                          "floor_division.csv", "invariant_retries.csv", "pre_witness.csv",
                          "checker_solvers.csv"):
@@ -656,6 +817,7 @@ class GenNumbersCliTest(unittest.TestCase):
             # A fresh evaluation contains neither the historical baseline
             # nor a replay of its own.
             (results_dir / "mutation").rename(Path(tmp) / "archived-mutation")
+            (results_dir / "search_faults").rename(Path(tmp) / "archived-search-faults")
             (results_dir / "pre_witness.csv").unlink()
             (results_dir / "invariant_retries.csv").unlink()
             proc = _run_gen_numbers(
@@ -666,6 +828,7 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(macros["PreWitnessUndecided"], "14")
             saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
             self.assertEqual(macros["MutationSample"], saved["MutationSample"])
+            self.assertEqual(macros["SearchFaultChanged"], saved["SearchFaultChanged"])
 
             empty_out = Path(tmp) / "out-empty-results-dir"
             empty_out.mkdir()

@@ -284,6 +284,44 @@ on `Pick 0`. See the [guard](https://github.com/lukstafi/invargent/issues/837),
 [literal](https://github.com/lukstafi/invargent/issues/838) and
 [premise](https://github.com/lukstafi/invargent/issues/839) reproducers.
 
+## Faults in the search
+
+[The fault catalogue](search_faults/manifest.tsv) holds twelve single-site
+unified patches against the search (`bench/search_faults/*.patch`), covering
+Review 41's denominator clearing in `src/NumQuery.ml`, the four historical
+checker-found repairs, and seven deletions in numeric abduction, disjunction
+elimination and pruning. No patch touches `src/Checker.ml`, `src/Smt.ml` or
+`src/SmtDecls.ml`.
+
+`bench/search_faults.py` drives the study using `src/FaultProbe.ml`, which
+runs inference without checker-guided `Proposer` backtracking, writes the
+unchecked interface and OCaml export (setting `OCaml.drop_assert_false := false`
+after inference so `assert false` arms remain executable without altering
+`SearchWiring.sort_negatives_after`), and checks that exact in-memory
+annotation directly with `Checker.check_program`. On every changed proposal,
+the runner also invokes the patched `Main.exe` with checking enabled to record
+whether `Proposer` backtracking recovers a checked-valid alternative.
+
+```sh
+dune build src/FaultProbe.exe src/Main.exe
+python3 -B bench/search_faults.py --ablation-other-type --out "$scratch/ablation_other_type.csv"
+python3 -B bench/search_faults.py --baseline --jobs 4 --out "$scratch/baseline.csv"
+python3 -B bench/search_faults.py --faults all --baseline-csv "$scratch/baseline.csv" --jobs 4 --out "$scratch/results.csv"
+python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/results.csv" --out "$scratch/annotated.csv"
+```
+
+The committed CSVs under `bench/results/search_faults/` were recorded at
+compiler sources matching `271fc617` (with `FaultProbe` added at `637e4726`).
+On the five `other type` cells from `bench/results/ablation.csv`, the checker
+refuted one (`affine_quarters` without `branch_packages`) and accepted four,
+all of which compiled, linked and ran with zero assertion failures. Across the
+twelve seeded faults over all 251 manifest programs, 116 answers changed across
+104 distinct programs (104 interface changes, 1 newly accepted program and 11
+export-only certificate changes); the checker refused 109 (all 109 refuted, 0
+undecided; 1 recovered by `Proposer` backtracking under the ordinary CLI) and
+accepted 7 (5 executed with zero assertion failures and 2 unlinked on missing
+`getRow`, with 0 compile failures requiring `-full_annot` retry).
+
 ## Guard holes
 
 `python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.

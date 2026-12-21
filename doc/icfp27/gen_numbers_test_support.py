@@ -57,12 +57,15 @@ def run_gen_numbers_on_results(
     results_dir = fake_root / "bench" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
     create_floor_placeholders(fake_root)
-    for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv"):
+    for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv", "bench/search_faults/manifest.tsv"):
         dst = fake_root / rel
         if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, dst)
     if not (results_dir / "mutation").exists():
         shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
+    if not (results_dir / "search_faults").exists():
+        shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults")
     sources = {
         "results.csv": results_bytes,
         "floor_division.csv": None,

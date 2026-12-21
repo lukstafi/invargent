@@ -66,6 +66,41 @@ class Artifact(unittest.TestCase):
         self.assertIn(f"recorded {recorded}", str(error.exception))
         self.assertIn(f"actual {actual}", str(error.exception))
 
+    def test_search_faults_redaction_and_digest_rebind(self):
+        sf_base = b"# box: LukaszsacStudio.fritz.box\nprogram\np\n"
+        sf_res = (
+            "# box: LukaszsacStudio.fritz.box\n"
+            f"# baseline_sha256: {digest(sf_base)}\n"
+            "fault,program\n"
+        ).encode()
+        sf_ann = (
+            "# box: LukaszsacStudio.fritz.box\n"
+            f"# results_sha256: {digest(sf_res)}\n"
+            "fault,program\n"
+        ).encode()
+        files = {
+            **self.files,
+            package.SF_BASELINE: sf_base,
+            package.SF_RESULTS: sf_res,
+            package.SF_ANNOTATED: sf_ann,
+        }
+        anon = package.anonymize(files)
+        for path in (package.SF_BASELINE, package.SF_RESULTS, package.SF_ANNOTATED):
+            self.assertNotIn(b"Lukasz", anon[path])
+            self.assertIn(b"box: mac-studio", anon[path])
+        self.assertIn(
+            f"# baseline_sha256: {digest(anon[package.SF_BASELINE])}".encode(),
+            anon[package.SF_RESULTS],
+        )
+        self.assertIn(
+            f"# results_sha256: {digest(anon[package.SF_RESULTS])}".encode(),
+            anon[package.SF_ANNOTATED],
+        )
+        stale = dict(files)
+        stale[package.SF_BASELINE] = sf_base + b"q\n"
+        with self.assertRaisesRegex(ValueError, "does not identify"):
+            package.anonymize(stale)
+
     def test_measured_sources(self):
         revision = "a" * 40
         self.files["bench/results/toolchain.txt"] = f"invargent: {revision}\n".encode()

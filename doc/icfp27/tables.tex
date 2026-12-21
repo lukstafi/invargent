@@ -21,6 +21,30 @@ Program & Current outcome & Changed inputs \\
 \bottomrule
 \end{tabular}}
 
+\newcommand{\SearchFaultsTable}{%
+\begin{tabular}{llrrrrr}
+\toprule
+Fault / configuration & Site & Changed & Refused & Accepted & Run & Assert. \\
+\midrule
+Ablation \texttt{other type} (5 cells) & -- & 5 & 1 & 4 & 4 & 0 \\
+\midrule
+Omit denominator clearing before rounding & \texttt{NumQuery.ml} & 0 & 0 & 0 & 0 & 0 \\
+Drop hidden min/max residual check & \texttt{SearchChecks.ml} & 2 & 2 & 0 & 0 & 0 \\
+Drop discarded-branch check & \texttt{NumAbdBranches.ml} & 1 & 1 & 0 & 0 & 0 \\
+Erase guarded real-code arms & \texttt{Infer.ml} & 0 & 0 & 0 & 0 & 0 \\
+Export hidden pattern type & \texttt{Infer.ml} & 1 & 1 & 0 & 0 & 0 \\
+Omit abduction scope guard & \texttt{NumAbdSimple.ml} & 0 & 0 & 0 & 0 & 0 \\
+Ignore quantifier violations & \texttt{NumAbdSimple.ml} & 0 & 0 & 0 & 0 & 0 \\
+Omit extremum vars from validation & \texttt{NumAbdSimple.ml} & 0 & 0 & 0 & 0 & 0 \\
+Omit recursive-call branch validation & \texttt{NumAbdBranches.ml} & 2 & 0 & 2 & 2 & 0 \\
+Omit conclusion inequalities & \texttt{NumAbdBranches.ml} & 97 & 95 & 2 & 2 & 0 \\
+Omit cross-branch arm check in disjelim & \texttt{NumDisjElim.ml} & 13 & 10 & 3 & 1 & 0 \\
+Omit equivalence check in pruning & \texttt{NumPrune.ml} & 0 & 0 & 0 & 0 & 0 \\
+\midrule
+Seeded faults total (12) &  & 116 & 109 & 7 & 5 & 0 \\
+\bottomrule
+\end{tabular}}
+
 \newcommand{\SummaryTable}{%
 \begin{tabular}{lrrrrrrrrr}
 \toprule
