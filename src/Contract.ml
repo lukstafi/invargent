@@ -206,6 +206,17 @@ let same_atom a b =
     (match canonical_linear_diff a1 a2, canonical_linear_diff b1 b2 with
      | Some l1, Some l2 -> eq_linear (norm_eq_linear l1) (norm_eq_linear l2)
      | _ -> false)
+  | Terms.A (Num_atom (NumDefs.Subopti (a1, a2, _))),
+    Terms.A (Num_atom (NumDefs.Subopti (b1, b2, _)))
+  | Terms.A (Num_atom (NumDefs.Opti (a1, a2, _))),
+    Terms.A (Num_atom (NumDefs.Opti (b1, b2, _))) ->
+    let zero = NumDefs.Cst (0, 1) in
+    let same_branch x y =
+      match canonical_linear_diff x zero, canonical_linear_diff y zero with
+      | Some l1, Some l2 -> eq_linear (norm_leq_linear l1) (norm_leq_linear l2)
+      | _ -> false in
+    (same_branch a1 b1 && same_branch a2 b2)
+    || (same_branch a1 b2 && same_branch a2 b1)
   | _ -> false
 
 let unimplied_checked ?(max_rows = 4096) ?(round_int = false) premise goal =
@@ -586,8 +597,8 @@ let dedup_atoms atoms =
       if List.exists (same_atom a) acc then acc else a :: acc) [] atoms
   |> List.rev
 
-let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
-    ~published:(s_vs, s_phi, s_ty) () =
+let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
+    ~written:(w_vs, w_phi, w_ty) ~published:(s_vs, s_phi, s_ty) () =
   if binder_images = [] && (w_vs, w_phi, w_ty) = (s_vs, s_phi, s_ty) then
     let id_sb = List.fold_left (fun acc v -> VarMap.add v (TVar v, dummy_loc) acc)
         VarMap.empty s_vs in
@@ -629,6 +640,24 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
           | TCons (c1, args1), TCons (c2, args2)
             when c1 = c2 && List.length args1 = List.length args2 ->
             List.iter2 match_pair args1 args2
+          | TCons (Extype _ as c1, args1), TCons (Extype _ as c2, args2)
+            when c1 <> c2 && ex_pairs <> None ->
+            let pairs = Option.get ex_pairs in
+            pairs := (TCons (c1, args1), TCons (c2, args2)) :: !pairs;
+            (* Match outer variables that appear only in package parameters
+               when parameter lists align by sort (e.g. [∀n[n ≤ 0]. ∃k[n ≤ k]. ...]). *)
+            if List.length args1 = List.length args2
+               && List.for_all2 (fun x y ->
+                   let sx = typ_sort x and sy = typ_sort y in
+                   sx = sy || (is_numeric_sort sx && is_numeric_sort sy)) args1 args2
+            then
+              List.iter2 (fun x y ->
+                  match index_var_of_typ x with
+                  | Some s when VarSet.mem s s_set && not (VarMap.mem s !sigma_s)
+                                && not (VarSet.mem s (fvs_typ y))
+                                && typ_fits_sort y (var_sort s) ->
+                    sigma_s := update_one_sb s (y, dummy_loc) !sigma_s
+                  | _ -> ()) args1 args2
           | _ ->
             (match index_var_of_typ a with
              | Some s when VarSet.mem s s_set
@@ -652,6 +681,10 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
       List.iter (fun (w, t) -> match_pair t (TVar w)) (List.sort by_w_order compound_imgs);
       let apply_sigma atoms =
         List.map (fun a -> norm_num_atom (subst_atom !sigma_s a)) atoms in
+      Option.iter (fun pairs ->
+          pairs := List.rev_map (fun (a, b) ->
+              norm_num_typ (subst_typ !sigma_s a),
+              norm_num_typ (subst_typ w_typ_sb b)) !pairs) ex_pairs;
       let match_reqs = apply_sigma !eq_reqs in
       let phi_reqs = apply_sigma s_phi' in
       let sigma_orig =
@@ -748,11 +781,45 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
         List.partition (fun (_, a) -> not (is_private_atom a)) tagged_idx in
       let priv_atoms = List.map snd priv_atoms in
       let extra_pub = ref [] in
+      (* Drop private numeric variables that occur only with one sign across
+         linear inequalities (and in no equalities, extrema, or nonlinear
+         atoms). Over both Z and Q, a finite system of purely lower (or purely
+         upper) linear bounds on an unshared existential is always satisfiable. *)
+      let rec elim_one_sided_num rem atoms =
+        let pick = VarSet.fold (fun v acc ->
+            match acc with
+            | Some _ -> acc
+            | None ->
+              let sign = ref 0 and ok = ref true and seen = ref false in
+              List.iter (fun a ->
+                  if !ok && VarSet.mem v (NumDefs.fvs_atom a) then (
+                    seen := true;
+                    match a with
+                    | NumDefs.Leq (t1, t2, _) ->
+                      (match canonical_linear_diff t1 t2 with
+                       | Some (vs, _) ->
+                         (match List.assoc_opt v vs with
+                          | Some k ->
+                            let s = Num.sign_num k in
+                            if !sign = 0 then sign := s
+                            else if !sign <> s then ok := false
+                          | None -> ())
+                       | None -> ok := false)
+                    | NumDefs.Eq _ | NumDefs.Opti _ | NumDefs.Subopti _ ->
+                      ok := false)) atoms;
+              if !ok && !seen && !sign <> 0 then Some v else None) rem None in
+        match pick with
+        | None -> rem, atoms
+        | Some v ->
+          let rem' = VarSet.remove v rem in
+          let atoms' = List.filter (fun a -> not (VarSet.mem v (NumDefs.fvs_atom a))) atoms in
+          elim_one_sided_num rem' atoms' in
       (* Discharge private numeric existentials. *)
       let priv_num = numeric priv_atoms in
       let priv_num_linked =
         mentions_exposed (List.map (fun a -> Terms.A (Num_atom a)) priv_num) in
       let rem_num = VarSet.inter rem_priv (NumDefs.fvs_formula priv_num) in
+      let rem_num, priv_num = elim_one_sided_num rem_num priv_num in
       if not (VarSet.is_empty rem_num) then (
         let all_rat = VarSet.for_all (fun v -> var_sort v = Num_sort) rem_num in
         let has_ext = List.exists (fun a ->
@@ -898,14 +965,147 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
              | None -> Satisfied, sigma_orig, goal_public
              | Some reason -> finish_undetermined reason)
 
-let lacks_raw ?(binder_images = []) ~ambient ~written ~published () =
-  try lacks_raw_inner ~binder_images ~ambient ~written ~published ()
+let lacks_raw ?(binder_images = []) ?ex_pairs ~ambient ~written ~published () =
+  try lacks_raw_inner ~binder_images ?ex_pairs ~ambient ~written ~published ()
   with Failure msg when msg = "int_of_big_int" ->
     Undetermined "numeric coefficient overflow", VarMap.empty, []
 
 let lacks ?binder_images ~ambient ~written ~published () =
   preserving_fresh_ids (fun () ->
       lacks_raw ?binder_images ~ambient ~written ~published ())
+
+let rec typ_has_extype = function
+  | TVar _ | Alien _ -> false
+  | Fun (a, b) -> typ_has_extype a || typ_has_extype b
+  | TCons (Extype _, _) -> true
+  | TCons (CNam _, args) -> List.exists typ_has_extype args
+
+let atom_has_extype = function
+  | Eqty (a, b, _) | PredVarB (_, a, b, _) | RetType (a, b, _) ->
+    typ_has_extype a || typ_has_extype b
+  | PredVarU (_, t, _) | NotEx (t, _) -> typ_has_extype t
+  | A _ | CFalse _ -> false
+
+let scheme_has_extype (_, phi, ty) =
+  typ_has_extype ty || List.exists atom_has_extype phi
+
+let unfold_package ~views ~extra_packages ctx_scheme = function
+  | TCons ((Extype _ as tag), args) as pkg_ty ->
+    (match List.assoc_opt pkg_ty views with
+     | Some body -> Some body
+     | None ->
+       let decl = match List.assoc_opt tag extra_packages with
+         | Some _ as d -> d
+         | None ->
+           Option.map (fun (vs, phi, fields, cn, pvs) ->
+               vs, phi, fields, cn, List.map (fun v -> TVar v) pvs)
+             (Hashtbl.find_opt sigma tag) in
+       Option.bind decl (package_body ctx_scheme args))
+  | _ -> None
+
+let same_type_modulo_extypes ex_pairs t1 t2 =
+  let rec go a b =
+    let a = norm_num_typ a and b = norm_num_typ b in
+    if a = b then true
+    else match a, b with
+      | Fun (a1, a2), Fun (b1, b2) -> go a1 b1 && go a2 b2
+      | TCons (c1, args1), TCons (c2, args2)
+        when c1 = c2 && List.length args1 = List.length args2 ->
+        List.for_all2 go args1 args2
+      | TCons (Extype _ as c1, args1), TCons (Extype _ as c2, args2)
+        when c1 <> c2 ->
+        ex_pairs := (TCons (c1, args1), TCons (c2, args2)) :: !ex_pairs;
+        true
+      | _ -> false in
+  go t1 t2
+
+(* Syntactic tautology check under the identity variable mapping (ignoring
+   source locations). Handles identical round-tripped schemes with guard-only
+   or high-dimensional numeric binders without invoking projection. *)
+let syntactic_entails ~ambient ~written:(w_vs, w_phi, w_ty)
+    ~published:(s_vs, s_phi, s_ty) =
+  let w_set = vars_of_list w_vs and s_set = vars_of_list s_vs in
+  if not (VarSet.subset s_set w_set) then None
+  else
+    let pairs = ref [] in
+    if not (same_type_modulo_extypes pairs s_ty w_ty) then None
+    else
+      let prem = ambient @ w_phi in
+      if List.for_all (fun a -> List.exists (same_atom a) prem) s_phi then
+        let id_sb = List.fold_left (fun acc v -> VarMap.add v (TVar v, dummy_loc) acc)
+            VarMap.empty s_vs in
+        Some (List.rev !pairs, id_sb, w_phi)
+      else None
+
+let check_interface_scheme ?(views = []) ?(written_packages = [])
+    ~written ~published () =
+  preserving_fresh_ids @@ fun () ->
+  let rec check_rec ~depth ~ambient ~w_pkgs ~p_pkgs ~p_views ~written ~published =
+    if depth > 16 then Undetermined "nested existential package depth limit"
+    else
+      let fast = syntactic_entails ~ambient ~written ~published in
+      let outcome, pairs_list, sigma_orig, goal = match fast with
+        | Some (pairs_list, id_sb, goal) ->
+          Satisfied, pairs_list, id_sb, goal
+        | None ->
+          if not (scheme_has_extype written || scheme_has_extype published) then
+            let outcome, sigma_orig, goal = lacks_raw ~ambient ~written ~published () in
+            outcome, [], sigma_orig, goal
+          else
+            let pairs = ref [] in
+            let outcome, sigma_orig, goal =
+              lacks_raw ~ex_pairs:pairs ~ambient ~written ~published () in
+            outcome, !pairs, sigma_orig, goal in
+      match outcome with
+      | Strengthened _ | Undetermined _ -> outcome
+      | Satisfied ->
+        if pairs_list = [] then Satisfied
+        else
+        let w_vs, w_phi, w_ty = written in
+        let ambient' = ambient @ w_phi @ goal in
+        let apply_view_opt pkg =
+          List.find_map (fun (v_pkg, v_body) ->
+              if norm_num_typ (subst_typ sigma_orig v_pkg) = pkg then
+                let evs, v_phi, v_ty = v_body in
+                let bound = vars_of_list evs in
+                let outer_sb = VarMap.filter (fun v _ -> not (VarSet.mem v bound)) sigma_orig in
+                Some (evs,
+                      List.map (fun a -> norm_num_atom (subst_atom outer_sb a)) v_phi,
+                      norm_num_typ (subst_typ outer_sb v_ty))
+              else None) p_views in
+        let rec check_pairs = function
+          | [] -> Satisfied
+          | (pub_pkg_sub, writ_pkg) :: rest ->
+            let p_body_opt =
+              match apply_view_opt pub_pkg_sub with
+              | Some _ as res -> res
+              | None ->
+                unfold_package ~views:[] ~extra_packages:p_pkgs
+                  (w_vs, ambient', w_ty) pub_pkg_sub in
+            let w_body_opt =
+              unfold_package ~views:[] ~extra_packages:w_pkgs
+                (w_vs, ambient', w_ty) writ_pkg in
+            (match p_body_opt, w_body_opt with
+             | Some p_body, Some w_body ->
+               (* Bidirectional equivalence: forward verifies [published] packs
+                  into [written] (naming concrete missing atoms on failure);
+                  backward checks the converse and fails closed as [Undetermined]. *)
+               (match check_rec ~depth:(depth + 1) ~ambient:ambient'
+                        ~w_pkgs:p_pkgs ~p_pkgs:w_pkgs ~p_views:[]
+                        ~written:p_body ~published:w_body with
+                | (Strengthened _ | Undetermined _) as fail -> fail
+                | Satisfied ->
+                  match check_rec ~depth:(depth + 1) ~ambient:ambient'
+                          ~w_pkgs ~p_pkgs ~p_views:[]
+                          ~written:w_body ~published:p_body with
+                  | Satisfied -> check_pairs rest
+                  | Strengthened _ | Undetermined _ ->
+                    Undetermined "existential package is not equivalent to the interface package")
+             | _ ->
+               Undetermined "missing existential package definition") in
+        check_pairs pairs_list in
+  check_rec ~depth:0 ~ambient:[] ~w_pkgs:written_packages ~p_pkgs:[]
+    ~p_views:views ~written ~published
 
 let covers_written_domain written published =
   match lacks ~ambient:[] ~written ~published () with
@@ -1151,10 +1351,27 @@ let format_strengthened witnesses atoms =
   | ws ->
     "∃" ^ String.concat ", " (List.map var_str ws) ^ ". " ^ body
 
-let format_one v =
-  match v.outcome with
-  | Satisfied -> ""
-  | Strengthened (witnesses, atoms) ->
+type refusal_origin =
+  | Source
+  | Interface of string
+
+let with_extra_packages extra_packages f =
+  if extra_packages = [] then f ()
+  else
+    let added = List.filter_map (fun (tag, (vs, phi, fields, cn, params)) ->
+        if Hashtbl.mem sigma tag then None
+        else
+          let pvs = List.filter_map (function TVar v -> Some v | _ -> None) params in
+          Hashtbl.add sigma tag (vs, phi, fields, cn, pvs);
+          Some tag) extra_packages in
+    Fun.protect
+      ~finally:(fun () -> List.iter (Aux.hashtbl_remove_all sigma) added)
+      f
+
+let format_one ~origin v =
+  match origin, v.outcome with
+  | _, Satisfied -> ""
+  | Source, Strengthened (witnesses, atoms) ->
     Printf.sprintf
       "The written type of %s is a contract, and the inferred type needs more:\n\
       \  %s\n\
@@ -1164,12 +1381,30 @@ let format_one v =
       (format_strengthened witnesses atoms)
       (one_line pr_typscheme v.written)
       (one_line pr_typscheme v.published)
-  | Undetermined reason ->
+  | Source, Undetermined reason ->
     Printf.sprintf
       "The written type of %s is a contract, and the check could not decide whether it entails the inferred type (%s):\n\
       \  written: %s\n\
       \  inferred: %s"
       v.name reason
+      (one_line pr_typscheme v.written)
+      (one_line pr_typscheme v.published)
+  | Interface iface, Strengthened (witnesses, atoms) ->
+    Printf.sprintf
+      "The interface %s requires a more general type for %s, and the inferred type needs more:\n\
+      \  %s\n\
+      \  interface: %s\n\
+      \  inferred: %s"
+      iface v.name
+      (format_strengthened witnesses atoms)
+      (one_line pr_typscheme v.written)
+      (one_line pr_typscheme v.published)
+  | Interface iface, Undetermined reason ->
+    Printf.sprintf
+      "The interface %s could not be verified for %s (%s):\n\
+      \  interface: %s\n\
+      \  inferred: %s"
+      iface v.name reason
       (one_line pr_typscheme v.written)
       (one_line pr_typscheme v.published)
 
@@ -1180,17 +1415,31 @@ let failing_rigid verdicts =
       | Strengthened _ | Undetermined _ -> true)
     verdicts
 
-let format_refusal verdicts =
+let format_refusal_with ~origin ?(extra_packages = []) verdicts =
+  with_extra_packages extra_packages @@ fun () ->
   match failing_rigid verdicts with
   | [] -> ""
   | primary :: rest ->
-    let parts = format_one primary :: List.map format_one rest in
-    String.concat "\n" parts
-    ^ "\nThe search chose this answer; it does not prove that the written type fails.\n\
-       Write the atoms in the precondition, or add _ to let inference add them."
+    let parts = format_one ~origin primary :: List.map (format_one ~origin) rest in
+    let footer = match origin with
+      | Source ->
+        "\nThe search chose this answer; it does not prove that the written type fails.\n\
+         Write the atoms in the precondition, or add _ to let inference add them."
+      | Interface iface ->
+        Printf.sprintf
+          "\nThe search chose this answer; it does not prove that the interface type fails.\n\
+           Update the interface %s, or run with -update to regenerate it."
+          iface in
+    String.concat "\n" parts ^ footer
 
-let refuse verdicts =
+let format_refusal verdicts =
+  format_refusal_with ~origin:Source verdicts
+
+let refuse_with ~origin ?(extra_packages = []) verdicts =
   match failing_rigid verdicts with
   | [] -> ()
   | primary :: _ as failing ->
-    raise (Report_toplevel (format_refusal failing, Some primary.loc))
+    raise (Report_toplevel (format_refusal_with ~origin ~extra_packages failing, Some primary.loc))
+
+let refuse verdicts =
+  refuse_with ~origin:Source verdicts

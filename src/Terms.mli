@@ -262,6 +262,12 @@ val typ_out : typ_loc -> typ
 (** Set [extype_id] and [predvar_id] to [0]. *)
 val reset_state : unit -> unit
 
+(** Value declaration form in a parsed [.gadti] interface (#989). *)
+type sig_val_kind =
+  | Sig_external
+  | Sig_external_val
+  | Sig_val
+
 (** [string option] stores the documentation comment appearing in
     front of a definition or declaration. *)
 type struct_item =

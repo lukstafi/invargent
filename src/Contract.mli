@@ -96,6 +96,20 @@ val lacks :
   unit ->
   outcome * Terms.subst * Terms.formula
 
+(** Compare an interface scheme [written] against a committed [published]
+    scheme, unfolding distinct [Extype] packages via bidirectional package
+    equivalence (#989). [written_packages] supplies package definitions for
+    unactivated interface entries without mutating [Terms.sigma]. *)
+val check_interface_scheme :
+  ?views:(Terms.typ * Terms.typ_scheme) list ->
+  ?written_packages:
+    (Terms.cns_name *
+     (Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list)) list ->
+  written:Terms.typ_scheme ->
+  published:Terms.typ_scheme ->
+  unit ->
+  outcome
+
 (** True when every instance admitted by [written] is already an instance of
     [published] (i.e. {!lacks} returns [Satisfied]). Used by [value_patterns]
     to skip retries that cannot broaden the published guard; fails closed
@@ -109,10 +123,34 @@ val check_item :
   ?solved:item_solved ->
   Terms.struct_item -> Terms.annot_item list -> verdict list
 
+(** Whether a contract refusal comes from a source annotation or a [.gadti]
+    interface file (#989). *)
+type refusal_origin =
+  | Source
+  | Interface of string
+
 (** Render a failing refusal message for non-satisfied rigid verdicts
     (innermost first). *)
 val format_refusal : verdict list -> string
 
+(** Like {!format_refusal}, with explicit origin and optional package
+    definitions for printing unactivated interface existentials. *)
+val format_refusal_with :
+  origin:refusal_origin ->
+  ?extra_packages:
+    (Terms.cns_name *
+     (Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list)) list ->
+  verdict list -> string
+
 (** Raise [Defs.Report_toplevel] at the innermost rigid verdict whose outcome
     is [Strengthened] or [Undetermined]. *)
 val refuse : verdict list -> unit
+
+(** Like {!refuse}, with explicit origin and optional package definitions for
+    printing unactivated interface existentials. *)
+val refuse_with :
+  origin:refusal_origin ->
+  ?extra_packages:
+    (Terms.cns_name *
+     (Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list)) list ->
+  verdict list -> unit

@@ -1131,6 +1131,11 @@ type texpr = (typ_scheme * bool * provenance, (typ * typ) option) expr
 let extype_id = ref 0
 let predvar_id = ref 0
 
+type sig_val_kind =
+  | Sig_external
+  | Sig_external_val
+  | Sig_val
+
 type struct_item =
 | OrderDecl of string option * string list list * loc
 | LatticeDecl of string option * string list list * loc
