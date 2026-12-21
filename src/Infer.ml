@@ -1094,6 +1094,19 @@ let connected_undirected seed phi =
   let reach = loop seed in
   List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (fvs_atom a)))) phi
 
+(* A hole's value can reach a guard's detached branches along any path the
+   observation graph follows (#966). When a guard's branches use a local,
+   the item's ordinary holes are refused rather than tracked along each
+   path. [hole_reports] applies this to the item's body and tests
+   together, since each is generated on its own. *)
+let refuse_beside_detached_guards holes =
+  if List.exists (fun h -> match h.hole_guard with
+      | Some gh -> gh.gh_uses <> []
+      | None -> false) holes
+  then List.iter (fun h ->
+      if Option.is_none h.hole_guard then
+        h.hole_obs_unavailable := Some obs_detached_guard_msg) holes
+
 let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(shadowed_scalars=CNames.empty) ?(rigid_without_chi=false) ?rigid_params ?rigid_preconds ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
   let is_trusted_scalar = function
     | TCons (c, [_]) when c = integertype && not (CNames.mem c shadowed_scalars) -> true
@@ -1317,6 +1330,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     take [] !recorded in
   let before_all = match holes with Some r -> !r | None -> [] in
   let detached_mode = ref false in
+  (* The branches of a guard hole are generated detached, so their uses of
+     a local never reach the observation graph. Read them off the source. *)
+  let branch_uses locals branches =
+    List.filter (fun x -> List.exists (expr_uses_var x) branches)
+      (List.sort_uniq String.compare (List.map fst locals)) in
   let split_gamma gamma =
     let rec split acc g =
       if g == gamma0 then List.rev acc, g
@@ -1535,6 +1553,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_else = Some (gh_else_cn, gh_else_chis, expr_holes e2 <> []);
             gh_ex_link = ex_link_info;
             gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
+            gh_uses = branch_uses locals [e1; e2];
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -1996,6 +2015,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_else = None;
             gh_ex_link = None;
             gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
+            gh_uses = branch_uses locals [e];
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -3197,6 +3217,7 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
 let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
+  refuse_beside_detached_guards observations;
   (* Display substitutions run in three stages:
      1. provisional naming ([nice_sb]);
      2. published eliminations ([top_elim]), keeping products factored when a

@@ -4122,7 +4122,111 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
 let f = fun u -> let p = ? in (fun x -> if ? then positive x else positive x) p
 |hole} in
       assert_equal ~printer:string_of_int 2 (List.length rs);
-      assert_hole_unavail "detached branches" "later use" (List.hd rs));
+      (* The guard's branches use a local, so the definition's ordinary
+         holes are refused (#966). *)
+      assert_hole_unavail "detached branches" "detached branches of a guard hole" (List.hd rs));
+  ("#966: a guard hole's branches use a let-bound hole" >:::
+   (* Holes are reported in source order. [idx] is the hole under test:
+      [Some reason] refuses it for that reason; [None] keeps it a goal of
+      any type with no requirements. A guard always keeps its report. *)
+   let case (label, item, holes, idx, refusal) =
+     label >:: (fun () ->
+         let rs, _ = run_hole_obs_test ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let id : ∀a. a → a = "fun x -> x"
+|hole} ^ "let f " ^ item ^ "\n") in
+         assert_equal ~msg:label ~printer:string_of_int holes (List.length rs);
+         assert_bool (label ^ ": a guard keeps its report")
+           (List.exists (fun r -> r.Holes.guard <> None) rs);
+         let r = List.nth rs idx in
+         match refusal with
+         | Some reason -> assert_hole_unavail label reason r
+         | None -> assert_hole_goal_req label (Some "any type") [] r) in
+   List.map case [
+     "both branches",
+     "= fun u -> let p = ? in if ? then positive p else positive p",
+     2, 0, Some "detached branches";
+     "one branch",
+     "= fun u -> let p = ? in if ? then positive p else True",
+     2, 0, Some "detached branches";
+     "returned from eif",
+     ": Integer 0 → ∃n[0 ≤ n]. Integer n = fun u -> let p = ? in eif ? then p else 0",
+     2, 0, Some "detached branches";
+     "invoked closure",
+     "= fun u -> let p = ? in let k = fun y -> if ? then positive p else True in k 0",
+     2, 0, Some "detached branches";
+     "when guard",
+     "= fun u -> let p = ? in match u with True when ? -> positive p | _ -> True",
+     2, 0, Some "detached branches";
+     "hole in a closure",
+     "= fun u -> let g = fun x -> ? in if ? then positive (g 0) else True",
+     2, 0, Some "detached branches";
+     "closure captured by a returned function",
+     "= fun u -> let g = fun x -> ? in fun y -> if ? then positive (g 0) else True",
+     2, 0, Some "detached branches";
+     "attached argument",
+     "= fun u -> (fun x -> if ? then positive x else True) ?",
+     2, 1, Some "detached branches";
+     "attached argument in a closure",
+     "= fun u -> (fun x -> let g = fun z -> x in if ? then positive (g 0) else True) ?",
+     2, 1, Some "detached branches";
+     "attached argument beside a lexical hole",
+     "= fun u -> (fun x -> let g = fun z -> let _ = ? in x in if ? then positive (g 0) else True) ?",
+     3, 2, Some "detached branches";
+     "attached argument through a tuple",
+     "= fun u -> (fun x -> let pair = ((fun z -> x), 0) in if ? then (let (g, _) = pair in positive (g 0)) else True) ?",
+     2, 1, Some "detached branches";
+     "attached argument past a branch choice",
+     "= fun u -> (fun x -> (fun g -> match u with y when ? -> positive (g 0) | _ -> True) (fun z -> x)) ?",
+     2, 1, Some "detached branches";
+     "attached argument through arithmetic",
+     "= fun u -> (fun x -> let p = x + 1 in if ? then positive p else True) ?",
+     2, 1, Some "detached branches";
+     "attached argument through a polymorphic call",
+     "= fun u -> (fun x -> let p = id x in if ? then positive p else True) ?",
+     2, 1, Some "detached branches";
+     "guard nested in a choice arm",
+     "= fun u -> (fun x -> match u with y when 0 <= 1 -> let p = x in if ? then positive p else True | _ -> True) ?",
+     2, 1, Some "detached branches";
+     "recursive result",
+     "= fun u -> let p = ? in let rec g = fun k -> let _ = if ? then positive (g 0) else True in p in g 1",
+     2, 0, Some "detached branches";
+     "hole in the recursive definition",
+     "= fun u -> let rec g = fun k -> let _ = if ? then positive (g 0) else True in ? in g 1",
+     2, 1, Some "detached branches";
+     "recursive argument",
+     "= fun u -> let p = ? in let rec g = fun k -> let _ = k p in let _ = if ? then g positive else True in True in g (fun _ -> True)",
+     2, 0, Some "detached branches";
+     "closure shadowing the enclosing function",
+     "= fun u -> let rec g = fun k -> let g = fun z -> ? in if ? then positive (g 0) else True in g 0",
+     2, 0, Some "detached branches";
+     "guard result",
+     "= fun u -> let p = if ? then 0 else 1 in if ? then positive p else True",
+     2, 0, Some "later use";
+     "unused",
+     "= fun u -> let p = ? in if ? then True else False",
+     2, 0, None;
+     "shadowed in a branch",
+     "= fun u -> let p = ? in if ? then (let p = 0 in positive p) else True",
+     2, 0, None;
+     "ignored lambda argument",
+     "= fun u -> let p = ? in (fun _ -> if ? then True else False) p",
+     2, 0, None;
+   ]);
+  "#966: the refusal covers an item's body and tests together" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let rec f = fun x -> if ? then positive x else True
+  test f ?
+let rec g = fun x -> let p = ? in True
+  test let y = 0 in if ? then positive y else True
+let h = fun u -> ?
+|hole} in
+      assert_equal ~printer:string_of_int 5 (List.length rs);
+      let guard label r = assert_bool (label ^ ": the guard keeps its report") (r.Holes.guard <> None) in
+      guard "guard in the body" (List.nth rs 0);
+      assert_hole_unavail "hole in the test" "detached branches of a guard hole" (List.nth rs 1);
+      assert_hole_unavail "hole in the body" "detached branches of a guard hole" (List.nth rs 2);
+      guard "guard in the test" (List.nth rs 3);
+      assert_hole_goal_req "separate definition" (Some "any type") [] (List.nth rs 4));
   "#774: a scalar call discharges both arithmetic operands" >:: (fun () ->
       let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let f = fun u -> let b = positive (? + ?) in (fun x -> x) b
@@ -8522,7 +8626,8 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
         "let f = fun b -> (); (if b then (fun z -> ?) else (fun z -> ()))", "unresolved branch";
         "let f = fun b -> (); (if b then (fun z -> if ? then () else ()) else (fun z -> ()))", "unresolved branch";
       ];
-      (* Beside a guard result the frame exempts, the closure stays refused. *)
+      (* Beside a guard result the frame exempts, the closure stays refused,
+         now because the guard's branches use [x] (#966). *)
       let mixed = seq_guard_header ^ {hole|let f : ∀n. Integer n → Bool → () = fun x b ->
   let g = fun () -> if b then (if ? then (fun z -> need_pos x) else (fun z -> ())) else (fun z -> ?) in
   let _ = ((); g ()) in ()
@@ -8530,7 +8635,7 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
       match fst (run_hole_obs_test mixed) with
       | [guard; closure] ->
         assert_equal Holes.Goal guard.Holes.status;
-        assert_hole_unavail "closure beside a guard" "unresolved branch" closure
+        assert_hole_unavail "closure beside a guard" "detached branches of a guard hole" closure
       | rs -> assert_failure (Printf.sprintf "expected two holes, got %d" (List.length rs)));
   "#968 refusal: a closure returned from an unused sequence tail" >:: (fun () ->
       assert_seq_refusals [
