@@ -52,6 +52,13 @@
 \newcommand{\Q}{\mathcal{Q}}
 \newcommand{\I}{\mathcal{I}}
 
+%% Lean citations, checked by lean/check_paper_declarations.py after lake build.
+%% The declaration macro takes an optional namespace, the defining module and the
+%% printed name, and names InvarGenT.<namespace>.<name>. The module macro prints
+%% and names a module under InvarGenT. Use them only in sections the script reads.
+\newcommand{\leandecl}[3][]{\texttt{#3}}
+\newcommand{\leanmod}[1]{\texttt{#1}}
+
 \newtcolorbox{pendingbox}{colback=yellow!12,colframe=orange!70!black,
   boxrule=0.5pt,left=4pt,right=4pt,top=2pt,bottom=2pt,fontupper=\small}
 \newcommand{\pending}[1]{\begin{pendingbox}\textbf{Pending.} #1\end{pendingbox}}

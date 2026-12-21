@@ -78,6 +78,10 @@ let abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs =
   | Error (exn, _) -> raise exn
 
 let loc = dummy_loc
+(* A location distinguished by its character offset alone. *)
+let point i =
+  let pos = {Lexing.dummy_pos with pos_cnum = i} in
+  make_loc pos pos
 let v name = VNam (Lattice_sort, name)
 let lv name = LVar (v name)
 let c name = Const name
@@ -384,9 +388,6 @@ let tests = "LatticeLogic" >::: [
 
   "diamond projection combines both arms and the direct edge's locations" >:: (fun () ->
     let p = poset_exn [] in
-    let point i =
-      let pos = {Lexing.dummy_pos with pos_cnum = i} in
-      make_loc pos pos in
     let a = lv "e" and b = lv "f" in
     let arm z i =
       [Leq (a, z, point i); Leq (z, b, point (i+1))] in
@@ -396,6 +397,29 @@ let tests = "LatticeLogic" >::: [
     let expected = [Leq (a, b, loc_union direct (loc_union (point 1) (point 5)))] in
     assert_equal ([], expected) (project_exists ~poset:p ~vars cnj);
     assert_equal expected (project_consequences ~poset:p ~vars cnj));
+
+  "resolvents keep their order and merge a duplicate untouched edge" >:: (fun () ->
+    let p = poset_exn [] in
+    let z = v "z" in
+    let a1 = lv "a1" and a2 = lv "a2" and b1 = lv "b1" and b2 = lv "b2" in
+    let c = lv "c" and d = lv "d" in
+    let cnj = [
+      Leq (a1, LVar z, point 1); Leq (a2, LVar z, point 2);
+      Leq (LVar z, b1, point 3); Leq (LVar z, b2, point 4);
+      Leq (a1, b2, point 5); Leq (c, d, point 6);
+    ] in
+    let free, lowers, uppers =
+      LatticeLogic.split_edges_on_var p z (LatticeLogic.decompose_formula p cnj) in
+    let span i j = loc_union (point i) (point j) in
+    (* Greedy pruning reads this order: the last lower bound first, each
+       with the last upper bound first, then the untouched edges. The
+       untouched copy of a1 ≤ b2 keeps the resolvent's place and adds its
+       location. *)
+    assert_equal
+      [a2, b2, span 2 4; a2, b1, span 2 3;
+       a1, b2, loc_union (span 1 4) (point 5); a1, b1, span 1 3;
+       c, d, point 6]
+      (LatticeLogic.resolve_var_edges p free lowers uppers));
 
   "disjelim join upper bound and meet lower bound" >:: (fun () ->
     let p = poset_exn [["Read"]; ["Write"]; ["Exn"]] in

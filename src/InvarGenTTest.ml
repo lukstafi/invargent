@@ -793,9 +793,11 @@ let assert_fixture_refuted name expected =
             assert_bool msg (contains msg expected)))
 
 (* Render with the requested annotations directly. The CLI can hide a
-   compilation error by retrying with more annotations. *)
+   compilation error by retrying with more annotations. A [preamble]
+   defines what external expansions refer to but the source cannot
+   declare, such as a module. *)
 let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
-    ?(ocamlc_flags="-w -25") ?(run_suffix="") annot =
+    ?(ocamlc_flags="-w -25") ?(preamble="") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
   OCaml.drop_assert_false := drop_assert_false;
   let ml = Filename.temp_file "invargent_export_" ".ml" in
@@ -807,6 +809,7 @@ let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false
       let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys ~lettys) annot in
       let ch = open_out ml in
       Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+          if preamble <> "" then (output_string ch preamble; output_char ch '\n');
           output_string ch rendered;
           if run_suffix <> "" then (output_char ch '\n'; output_string ch run_suffix);
           output_char ch '\n');
@@ -1820,7 +1823,7 @@ let decode_and_splice_split_cli src =
     String.sub src end_ (String.length src - end_) in
   h, split, arms, (beg, end_, rep_text), spliced
 
-let assert_available_split_cli ~expected_patterns ~fills src =
+let assert_available_split_cli ?(run = false) ~expected_patterns ~fills src =
   let _, _, arms, _, spliced = decode_and_splice_split_cli src in
   let pats = List.map (fun (pat, af) ->
       assert_equal ~msg:"open arm" false af;
@@ -1828,7 +1831,8 @@ let assert_available_split_cli ~expected_patterns ~fills src =
   assert_equal ~printer:(String.concat ", ") expected_patterns pats;
   let filled =
     List.fold_left (fun acc (sub, by) -> replace_once ~sub ~by acc) spliced fills in
-  ignore (infer_source ~check:true filled)
+  let _, annot = infer_source ~check:true filled in
+  if run then check_and_run annot
 
 let run_hole_obs_stats src =
   Terms.reset_state ();
@@ -2021,6 +2025,19 @@ let check_rebind_goal label d r =
   assert_equal ~msg ~printer:Fun.id "Integer n" (Holes.goal_str r);
   assert_equal ~msg ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires)
 
+(* The #662 cases pin one run's coverage counters with each fixture's own
+   formulas. Every insert is removed again, and [ops] is the total of the
+   five counters. *)
+let assert_coverage_counters label ~lookups ~pass_checks ~pair_checks ~inserts ~ops s =
+  let check name expected actual =
+    assert_equal ~msg:(label ^ " " ^ name) ~printer:string_of_int expected actual in
+  check "lookups" lookups s.HoleObs.obs_coverage_lookups;
+  check "pass checks" pass_checks s.HoleObs.obs_coverage_pass_checks;
+  check "pair checks" pair_checks s.HoleObs.obs_coverage_pair_checks;
+  check "inserts" inserts s.HoleObs.obs_coverage_inserts;
+  check "removes" s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+  check "coverage ops" ops (HoleObs.obs_coverage_ops s)
+
 let check_rec_branch label body =
   let src = Printf.sprintf
       "external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
@@ -2121,19 +2138,19 @@ let simplex_outer name start =
 
 let simplex_inner name start norm check_guard =
   guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
-      (* The outer choice makes the result of row_op_aux3 ambiguous at
-         the tail of [norm ...; row_op_aux3 ...]. A plain let removes
-         that sequence frame while keeping the same calls. *)
-      (match fst (run_hole_obs_test masked) with
-       | [r] ->
-         assert_hole_unavail name "unresolved branch" r;
-         assert_equal None r.guard
-       | _ -> assert_failure "expected one inner guard");
-      let r, g = single_guard (replace_once ~sub:(norm ^ ";")
-                                 ~by:("let _ = " ^ norm ^ " in") masked) in
-      assert_equal Holes.Goal r.status;
-      assert_equal (Some (Terms.TCons (Terms.tuple, []))) r.goal;
-      check_guard g)
+      (* The outer choice returns the guard's result from one branch of
+         row_op_aux3, at the unused tail of [norm ...; row_op_aux3 ...].
+         The sequence keeps the report that a plain let gives (#968). *)
+      let report source =
+        let r, g = single_guard source in
+        assert_equal Holes.Goal r.status;
+        assert_equal (Some (Terms.TCons (Terms.tuple, []))) r.goal;
+        check_guard g;
+        Format.asprintf "%a" (Holes.pr_report ?source:None) r in
+      let seq = report masked in
+      let plain = report (replace_once ~sub:(norm ^ ";")
+                            ~by:("let _ = " ^ norm ^ " in") masked) in
+      assert_equal ~msg:name ~printer:Fun.id plain seq)
 
 let tower_guard name start =
   guard_mask_case name start "i + 1 <= sz - 1" (fun masked ->
@@ -2149,6 +2166,30 @@ let tower_guard name start =
       let _, control = single_guard (replace_once ~sub:"∀n, a [0≤n]. Array (a, n) → Integer n"
           ~by:"∀n [0≤n]. Array (Int, n) → Integer n" masked) in
       assert_guard_bounds 4 control)
+
+let seq_guard_header =
+  "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n"
+
+let seq_branch_guard body =
+  seq_guard_header ^ "let f : ∀n. Integer n → Bool → () = fun x b ->\n  " ^ body ^ "\n"
+
+(* The same program with its first [in (); ] written as a plain let. *)
+let as_let source = replace_once ~sub:"in (); " ~by:"in let _ = () in " source
+
+let same_report_as_let source =
+  let show r = Format.asprintf "%a" (Holes.pr_report ?source:None) r in
+  (* Run the reference first: a later run resets the types [r] shows. *)
+  let plain = show (fst (single_guard (as_let source))) in
+  let r, g = single_guard source in
+  assert_equal ~msg:source ~printer:Fun.id plain (show r);
+  r, g
+
+let assert_seq_refusals cases =
+  List.iter (fun (body, reason) ->
+      match fst (run_hole_obs_test (seq_guard_header ^ body ^ "\n")) with
+      | [r] -> assert_hole_unavail body reason r
+      | rs -> assert_failure (Printf.sprintf "expected one hole, got %d in %s" (List.length rs) body))
+    cases
 
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
@@ -2554,6 +2595,68 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_hole_given ~goal:"any type"
         "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> let _ = ? in True in g 1\n"
         ["1 ≤ n"]);
+  "#965: a split under a curried argument reads the written arrow" >:: (fun () ->
+      let src =
+        "let h = let rec g : ∀n[1 ≤ n]. Integer n → Bool → Bool = fun _ -> function ? in g 1 True\n" in
+      assert_hole_report src {hole|File "<src>", line 1, characters 83-84:
+Hole in h : Bool
+  goal: Bool
+  given: 1 ≤ n
+  g : ∀k[1 ≤ k]. Integer k → Bool → Bool
+  split on Bool:
+    | True -> ?
+      goal: Bool
+      given: 1 ≤ n
+      g : ∀k[1 ≤ k]. Integer k → Bool → Bool
+    | False -> ?
+      goal: Bool
+      given: 1 ≤ n
+      g : ∀k[1 ≤ k]. Integer k → Bool → Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_available_split_cli ~run:true ~expected_patterns:["True"; "False"]
+        ~fills:["-> ?", "-> True"; "-> ?", "-> False"] src);
+  "#965: a split on a matched value stays a split on Bool" >:: (fun () ->
+      assert_hole_report "let h = match True with ?\n" {hole|File "<src>", line 1, characters 24-25:
+Hole in h : ∀a. a
+  goal: any type
+  split on Bool:
+    | True -> ?
+      goal: any type
+    | False -> ?
+      goal: any type
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#965: the written precondition rules out a curried GADT arm" >:: (fun () ->
+      let src = "datatype Nat : num\n\
+                 datacons Zero : Nat 0\n\
+                 datacons Succ : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
+                 let h = let rec g : ∀n[1 ≤ n]. Integer n → Nat n → Bool =\n\
+                 \  fun _ -> function ? in g 1 (Succ Zero)\n" in
+      match fst (run_hole_obs_test src) with
+      | [{ Holes.split = Some { Holes.arms = [_, Holes.Impossible; _, Holes.Open succ_r];
+                                reason = None; _ }; _ } as r] ->
+        assert_equal ~printer:Fun.id "Bool" (Holes.goal_str r);
+        assert_equal ~printer:Fun.id "Bool" (Holes.goal_str succ_r);
+        assert_equal ~printer:(String.concat " ∧ ")
+          ["k + 1 = n"; "1 ≤ n"; "0 ≤ k"] (Holes.atoms_str succ_r.Holes.given)
+      | _ -> assert_failure "expected an impossible Zero arm and an open Succ arm");
+  "#965: a curried field split keeps the sibling-refinement check" >:: (fun () ->
+      let src =
+        "let h = let rec g : ∀n[1 ≤ n]. Integer n → (Bool, Bool) → Bool =\n\
+        \  fun _ -> function (x, y) -> ?[x] in g 1 (True, True)\n" in
+      assert_available_split_cli ~run:true
+        ~expected_patterns:["((True as x), y)"; "((False as x), y)"]
+        ~fills:["-> ?", "-> y"; "-> ?", "-> y"] src;
+      assert_withheld_json
+        ~expected_patterns:["Pair (TB, (True as x))"; "Pair (TB, (False as x))"]
+        ~reason_substr:"sibling pattern refinement"
+        "datatype Tag : type\n\
+         datacons TB : Tag Bool\n\
+         datatype Pair\n\
+         datacons Pair : ∀a. Tag a * a ⟶ Pair\n\
+         let h = let rec g : ∀n[1 ≤ n]. Integer n → Pair → Bool =\n\
+         \  fun _ -> function Pair (TB, x) -> ?[x] in g 1\n");
   "#432: a later failure keeps the reports already made" >:: (fun () ->
       let status, out, err, produced = run_hole_cli {hole|let f = ?
 let g = missing
@@ -3562,18 +3665,9 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
                 assert_equal ~msg:"plain nested requires" ~printer:(String.concat "; ") []
                   (Holes.atoms_str r.Holes.requires))
               rs;
-            assert_equal ~msg:"plain lookups" ~printer:string_of_int
-              d s.HoleObs.obs_coverage_lookups;
-            assert_equal ~msg:"plain pass checks" ~printer:string_of_int
-              (d - 1) s.HoleObs.obs_coverage_pass_checks;
-            assert_equal ~msg:"plain pair checks" ~printer:string_of_int
-              (2 * d - 2) s.HoleObs.obs_coverage_pair_checks;
-            assert_equal ~msg:"plain inserts" ~printer:string_of_int
-              (d - 1) s.HoleObs.obs_coverage_inserts;
-            assert_equal ~msg:"plain removes" ~printer:string_of_int
-              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
-            assert_equal ~msg:"plain coverage ops" ~printer:string_of_int
-              (6 * d - 5) (HoleObs.obs_coverage_ops s);
+            assert_coverage_counters "plain" ~lookups:d
+              ~pass_checks:(d - 1) ~pair_checks:(2 * d - 2)
+              ~inserts:(d - 1) ~ops:(6 * d - 5) s;
             s)
           depths in
       assert_linear_series "plain nested fresh holes" "visit" 120
@@ -3591,18 +3685,9 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             assert_equal ~msg:"constrained nested hole count" ~printer:string_of_int
               d (List.length rs);
             List.iter (check_rebind_goal "constrained nested fresh holes" d) rs;
-            assert_equal ~msg:"constrained lookups" ~printer:string_of_int
-              (2 * d) s.HoleObs.obs_coverage_lookups;
-            assert_equal ~msg:"constrained pass checks" ~printer:string_of_int
-              (2 * d - 1) s.HoleObs.obs_coverage_pass_checks;
-            assert_equal ~msg:"constrained pair checks" ~printer:string_of_int
-              (3 * d - 2) s.HoleObs.obs_coverage_pair_checks;
-            assert_equal ~msg:"constrained inserts" ~printer:string_of_int
-              (2 * d - 1) s.HoleObs.obs_coverage_inserts;
-            assert_equal ~msg:"constrained removes" ~printer:string_of_int
-              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
-            assert_equal ~msg:"constrained coverage ops" ~printer:string_of_int
-              (11 * d - 5) (HoleObs.obs_coverage_ops s);
+            assert_coverage_counters "constrained" ~lookups:(2 * d)
+              ~pass_checks:(2 * d - 1) ~pair_checks:(3 * d - 2)
+              ~inserts:(2 * d - 1) ~ops:(11 * d - 5) s;
             s)
           depths in
       assert_linear_series "constrained nested fresh holes" "visit" 200
@@ -3623,18 +3708,9 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             assert_equal ~msg:"rebind nested hole count" ~printer:string_of_int
               (d + 1) (List.length rs);
             List.iter (check_rebind_goal "rebind nested fresh holes" d) rs;
-            assert_equal ~msg:"rebind lookups" ~printer:string_of_int
-              (3 * d + 1) s.HoleObs.obs_coverage_lookups;
-            assert_equal ~msg:"rebind pass checks" ~printer:string_of_int
-              (3 * d) s.HoleObs.obs_coverage_pass_checks;
-            assert_equal ~msg:"rebind pair checks" ~printer:string_of_int
-              (4 * d) s.HoleObs.obs_coverage_pair_checks;
-            assert_equal ~msg:"rebind inserts" ~printer:string_of_int
-              (3 * d) s.HoleObs.obs_coverage_inserts;
-            assert_equal ~msg:"rebind removes" ~printer:string_of_int
-              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
-            assert_equal ~msg:"rebind coverage ops" ~printer:string_of_int
-              (16 * d + 1) (HoleObs.obs_coverage_ops s);
+            assert_coverage_counters "rebind" ~lookups:(3 * d + 1)
+              ~pass_checks:(3 * d) ~pair_checks:(4 * d)
+              ~inserts:(3 * d) ~ops:(16 * d + 1) s;
             s)
           depths in
       assert_linear_series "rebind nested fresh holes" "visit" 320
@@ -3654,18 +3730,9 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             let rs, s = run_hole_obs_stats src in
             assert_equal ~msg:"flat tuple hole count" ~printer:string_of_int d (List.length rs);
             List.iter (check_rebind_goal "flat tuple constrained holes" d) rs;
-            assert_equal ~msg:"flat lookups" ~printer:string_of_int
-              (d + 1) s.HoleObs.obs_coverage_lookups;
-            assert_equal ~msg:"flat pass checks" ~printer:string_of_int
-              d s.HoleObs.obs_coverage_pass_checks;
-            assert_equal ~msg:"flat pair checks" ~printer:string_of_int
-              (2 * d - 1) s.HoleObs.obs_coverage_pair_checks;
-            assert_equal ~msg:"flat inserts" ~printer:string_of_int
-              d s.HoleObs.obs_coverage_inserts;
-            assert_equal ~msg:"flat removes" ~printer:string_of_int
-              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
-            assert_equal ~msg:"flat coverage ops" ~printer:string_of_int
-              (6 * d) (HoleObs.obs_coverage_ops s);
+            assert_coverage_counters "flat" ~lookups:(d + 1)
+              ~pass_checks:d ~pair_checks:(2 * d - 1)
+              ~inserts:d ~ops:(6 * d) s;
             s)
           widths in
       assert_linear_series "flat tuple constrained holes" "visit" 160
@@ -3681,16 +3748,9 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
         run_hole_obs_stats
           "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
            let f = fun u -> positive ?\n" in
-      assert_equal ~msg:"single attach lookups" ~printer:string_of_int
-        1 single_s.HoleObs.obs_coverage_lookups;
-      assert_equal ~msg:"single attach pass checks" ~printer:string_of_int
-        0 single_s.HoleObs.obs_coverage_pass_checks;
-      assert_equal ~msg:"single attach pair checks" ~printer:string_of_int
-        0 single_s.HoleObs.obs_coverage_pair_checks;
-      assert_equal ~msg:"single attach inserts" ~printer:string_of_int
-        0 single_s.HoleObs.obs_coverage_inserts;
-      assert_equal ~msg:"single attach removes" ~printer:string_of_int
-        0 single_s.HoleObs.obs_coverage_removes;
+      assert_coverage_counters "single attach" ~lookups:1
+        ~pass_checks:0 ~pair_checks:0
+        ~inserts:0 ~ops:1 single_s;
       let depths = [4; 8; 12; 16; 20] in
       let fixed_stats =
         List.map (fun d ->
@@ -3698,18 +3758,9 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
               run_hole_obs_stats (rebind_tuples "let rec fresh = fun _ -> 0" d "(positive ?)") in
             assert_equal ~msg:"fixed-hole count" ~printer:string_of_int 1 (List.length rs);
             check_rebind_goal "fixed-hole rebinding" d (List.hd rs);
-            assert_equal ~msg:"fixed-hole lookups" ~printer:string_of_int
-              (d + 1) s.HoleObs.obs_coverage_lookups;
-            assert_equal ~msg:"fixed-hole pass checks" ~printer:string_of_int
-              d s.HoleObs.obs_coverage_pass_checks;
-            assert_equal ~msg:"fixed-hole pair checks" ~printer:string_of_int
-              d s.HoleObs.obs_coverage_pair_checks;
-            assert_equal ~msg:"fixed-hole inserts" ~printer:string_of_int
-              d s.HoleObs.obs_coverage_inserts;
-            assert_equal ~msg:"fixed-hole removes" ~printer:string_of_int
-              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
-            assert_equal ~msg:"fixed-hole coverage ops" ~printer:string_of_int
-              (5 * d + 1) (HoleObs.obs_coverage_ops s);
+            assert_coverage_counters "fixed-hole" ~lookups:(d + 1)
+              ~pass_checks:d ~pair_checks:d
+              ~inserts:d ~ops:(5 * d + 1) s;
             s)
           depths in
       assert_linear_series "fixed-hole rebinding" "visit" 180
@@ -8358,6 +8409,81 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
       assert_hole_unavail "cached then ordinary frame guard" "invoked local closure" (List.nth ref_rs 2);
       assert_hole_unavail "partial builtin_progseq guard" "invoked local closure" (List.nth ref_rs 3);
       assert_hole_unavail "overapplied builtin_progseq guard" "unresolved branch" (List.nth ref_rs 4));
+  "#968 guard: a branch at an unused sequence tail keeps its lexical report" >:: (fun () ->
+      let one = seq_branch_guard "let g = fun () -> if b then (if ? then need_pos x else ()) else () in (); g ()" in
+      let r, g = same_report_as_let one in
+      assert_equal Holes.Goal r.Holes.status;
+      assert_equal [] r.requires;
+      assert_equal (Some "1 <= x") g.Holes.guard_edit;
+      let spliced = apply_guard one in
+      let _, annot = infer_source (spliced ^ "let run_pos = f 2 True\nlet run_zero = f 0 True\n") in
+      check_and_run annot;
+      (* The enclosing comparison stays a premise of the guard. *)
+      let premise = seq_guard_header ^ {hole|let f : ∀n. Integer n → () = fun x ->
+  let g = fun () -> if 1 <= x then (if ? then need_pos x else ()) else () in (); g ()
+|hole} in
+      let r, g = same_report_as_let premise in
+      assert_equal ~printer:(String.concat "; ") ["1 ≤ n"] (Holes.atoms_str r.Holes.given);
+      assert_equal Holes.Guard_not_needed g.Holes.guard_outcome;
+      (* A second unused tail replays the cached call. *)
+      let _, g = single_guard (seq_branch_guard
+          "let g = fun () -> if b then (if ? then need_pos x else ()) else () in (); g (); (); g ()") in
+      assert_equal (Some "1 <= x") g.Holes.guard_edit);
+  "#968 guard: no branch is charged a requirement it does not enter" >:: (fun () ->
+      (* Each guard answers for its own branch only. *)
+      let siblings = seq_branch_guard
+          "let g = fun () -> if b then (if ? then need_pos x else ()) else (if ? then () else need_pos x) in (); g ()" in
+      let texts source = List.map (fun (r, _) ->
+          Format.asprintf "%a" (Holes.pr_report ?source:None) r) (guard_reports source) in
+      let plain = texts (as_let siblings) in
+      assert_equal ~printer:(String.concat "\n") plain (texts siblings);
+      (match guard_reports siblings with
+       | [(_, then_g); (_, else_g)] ->
+         assert_equal (Some "1 <= x") then_g.Holes.guard_edit;
+         assert_equal Holes.Guard_not_needed else_g.Holes.guard_outcome
+       | rs -> assert_failure (Printf.sprintf "expected 2 guards, got %d" (List.length rs)));
+      (* The caller's callback runs only in the other branch. The signature
+         implies its requirement, so the report cannot show a charge; the
+         direct graph test in InferTest inspects the raw requirements. *)
+      let _, g = same_report_as_let (seq_guard_header ^ {hole|let f : ∀n, m[1 ≤ m]. Integer n → Integer m → Bool → () = fun x y b ->
+  let run = fun k -> if b then (if ? then need_pos x else ()) else k y in (); run (fun z -> need_pos z)
+|hole}) in
+      assert_equal (Some "1 <= x") g.Holes.guard_edit);
+  "#968 refusal: a closure built in a branch at an unused sequence tail" >:: (fun () ->
+      assert_seq_refusals [
+        "let f = fun b -> (); (if b then (fun z -> ?) else (fun z -> ()))", "unresolved branch";
+        "let f = fun b -> (); (if b then (fun z -> if ? then () else ()) else (fun z -> ()))", "unresolved branch";
+      ];
+      (* Beside a guard result the frame exempts, the closure stays refused. *)
+      let mixed = seq_guard_header ^ {hole|let f : ∀n. Integer n → Bool → () = fun x b ->
+  let g = fun () -> if b then (if ? then (fun z -> need_pos x) else (fun z -> ())) else (fun z -> ?) in
+  let _ = ((); g ()) in ()
+|hole} in
+      match fst (run_hole_obs_test mixed) with
+      | [guard; closure] ->
+        assert_equal Holes.Goal guard.Holes.status;
+        assert_hole_unavail "closure beside a guard" "unresolved branch" closure
+      | rs -> assert_failure (Printf.sprintf "expected two holes, got %d" (List.length rs)));
+  "#968 refusal: a closure returned from an unused sequence tail" >:: (fun () ->
+      assert_seq_refusals [
+        "let f = fun b -> let g = fun z -> ? in (); g", "unresolved branch";
+      ]);
+  "#968 refusal: a guard result bound before the sequence" >:: (fun () ->
+      assert_seq_refusals [
+        "let f : ∀n. Integer n → Bool → () = fun x b -> let g = fun () -> if b then (if ? then need_pos x else ()) else () in let r = g () in (); r",
+        "unresolved branch";
+      ]);
+  "#968 refusal: consumed and caller-dependent uses of a branch guard" >:: (fun () ->
+      let guard = "let g = fun () -> if b then (if ? then need_pos x else ()) else () in " in
+      let sig_ = "let f : ∀n. Integer n → Bool → () = fun x b -> " in
+      assert_seq_refusals [
+        sig_ ^ guard ^ "let p = g () in (); g ()", "invoked local closure";
+        sig_ ^ guard ^ "(); g (); let p = g () in p", "invoked local closure";
+        sig_ ^ "let h = fun () -> if ? then need_pos x else () in let run = fun k -> if b then () else k () in h (); (); run h",
+        "unresolved branch";
+        sig_ ^ "let run = fun k -> if b then k () else () in (); run (fun () -> if ? then need_pos x else ())",
+        "unresolved branch";
+      ]);
   "#773 guard: inferred countdown checks every input and recursive call" >:: (fun () ->
       let check name operand body =
         let source = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
@@ -8534,15 +8660,22 @@ let tag_pair_decls =
   "datatype Pair\n" ^
   "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n"
 
-let check_pair_failure source =
+(* The preamble declares a counter for an external of the source to
+   increment, as the #882 case does in its scrutinee. When the call fails,
+   the counter must equal [evaluations], so the exported fallback cannot
+   evaluate the scrutinee a second time. *)
+let check_pair_failure ?(evaluations=0) source =
   let _, annot = infer_source (tag_pair_decls ^ source) in
   Checker.check_program annot;
   List.iter (fun (drop_assert_false, funtys, lettys) ->
       ignore (compile_exported_ml ~drop_assert_false ~funtys ~lettys
                 ~ocamlc_flags:"-warn-error +a"
-                ~run_suffix:"let () = match f (Both (A, A)) with\n\
-                             | exception Stdlib.Match_failure _ -> ()\n\
-                             | _ -> assert false" annot))
+                ~preamble:"let scrutinee_evaluations = ref 0"
+                ~run_suffix:(Printf.sprintf
+                               "let () = match f (Both (A, A)) with\n\
+                                | exception Stdlib.Match_failure _ ->\n  \
+                                assert (!scrutinee_evaluations = %d)\n\
+                                | _ -> assert false" evaluations) annot))
     [true, false, false; false, false, false; false, true, true]
 
 let type_mismatch = "Contradiction in type: Type mismatch"
@@ -10064,6 +10197,9 @@ let f : Bool =
       "#188 #882: exhausting an inhabited match raises Match_failure" >:: (fun () ->
         check_pair_failure
           "let f : Pair → Bool = function Both (A, B) -> assert false";
+        check_pair_failure ~evaluations:1
+          "external let tick : Pair → Pair = \"fun p -> incr scrutinee_evaluations; p\"\n\
+           let f : Pair → Bool = fun p -> match tick p with Both (A, B) -> assert false";
         check_pair_failure {|
 datatype Error
 datacons Match_failure : Error
@@ -10072,7 +10208,7 @@ let f : Pair → Bool = fun p -> match p with
   | Both (A, B) -> assert false
   | Both (B, A) -> assert false
 |});
-      "#188: export boundaries preserve type aliases and equal_assert" >:: (fun () ->
+      "#188: export boundaries preserve type aliases and equal_assert and fall back on empty GADT payloads" >:: (fun () ->
         let _, annot_alias = infer_source
             "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
              let f : Eq (Int, Integer 0) → Bool = function Refl -> assert false" in
@@ -10253,13 +10389,21 @@ let _ : void = Void_phantom
 let () = assert ok
 |} annot));
       "#884: only the re-export declares a constructor at a module path" >:: (fun () ->
-        let check expansion renamed =
+        let check expansion renamed run_suffix =
           let _, annot = infer_source ~check:true
               (Printf.sprintf "external type Shadow = %S\ndatatype Void\n" expansion) in
-          let ml = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
+          let ml = compile_exported_ml
+              ~preamble:"module Void_phantom = struct type t = Void_phantom end"
+              ~run_suffix annot in
           assert_equal ~msg:ml ~printer:string_of_bool renamed (contains ml "Void_phantom'") in
-        check "Void_phantom.t" false;
-        check "Void_phantom.t = private Void_phantom" true);
+        check "Void_phantom.t" false {|
+let _ : void = Void_phantom
+let _ : shadow = Void_phantom.Void_phantom
+|};
+        check "Void_phantom.t = private Void_phantom" true {|
+let _ : void = Void_phantom'
+let () = match (Void_phantom.Void_phantom : shadow) with Void_phantom -> ()
+|});
       "#884: escapes in an attribute cannot hide a constructor" >::: (
         List.map (fun literal ->
             literal >:: (fun () ->
@@ -13143,7 +13287,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "review 43 guarded non-inductive packages fail before search (#698, #788)" >:: (fun () ->
+      "review 43 guarded non-inductive packages fail before search (#698, #788, #879)" >:: (fun () ->
         let base = input_file (example_path "limit_result_keys" ^ ".gadt") in
         let no_test =
           let marker = "test (" in
@@ -18082,10 +18226,11 @@ let rec outer_sum : ∀n, n1[%s_]. Vec (n + n1) → Vec 1 = fun _ ->
   h (make_vec_le0 True)
 |} guard) in
             check_and_run annot) ["0 ≤ n + n1 ∧ "; ""]);
-      "#657: renaming compound lattice operands keeps the inferred outer guard unchanged" >:: (fun () ->
+      "#657: renaming compound lattice operands keeps the inferred outer guard unchanged" >::: (
         let open Terms in
         let open LatticeDefs in
         let check_outer_join ~label binders expr hvar =
+          label >:: fun () ->
           let src = Printf.sprintf {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
@@ -18114,19 +18259,20 @@ let rec outer_join : ∀%s[_]. Cap (%s) → Cap ⊤ = fun _ ->
             assert_failure (label ^ ": expected unrestricted Cap f -> Cap Top, got " ^
                             pr_to_str pr_typscheme outer)
           | None -> assert_failure (label ^ ": missing outer_join") in
-        check_outer_join ~label:"e,g" "e, g" "e ⊔ g" "e";
-        check_outer_join ~label:"e1,g1" "e1, g1" "e1 ⊔ g1" "e1";
-        check_outer_join ~label:"h1,g1" "h1, g1" "h1 ⊔ g1" "h1";
-        check_outer_join ~label:"g1,e1" "g1, e1" "g1 ⊔ e1" "g1";
-        check_outer_join ~label:"h1,g1 rev" "h1, g1" "g1 ⊔ h1" "h1";
-        check_outer_join ~label:"3-way e1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "e1";
-        check_outer_join ~label:"3-way f1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "f1";
-        check_outer_join ~label:"3-way g1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "g1";
         let lat_atoms phi =
           List.filter_map (function A (Lattice_atom a) -> Some a | _ -> None) phi in
-        let poset = match build_poset [["A"; "Top"]; ["B"; "Top"]] with
+        let poset () = match build_poset [["A"; "Top"]; ["B"; "Top"]] with
           | Ok p -> p | Error m -> assert_failure m in
-        List.iter (fun (v1, v2) ->
+        [check_outer_join ~label:"outer_join e,g" "e, g" "e ⊔ g" "e";
+         check_outer_join ~label:"outer_join e1,g1" "e1, g1" "e1 ⊔ g1" "e1";
+         check_outer_join ~label:"outer_join h1,g1 fwd" "h1, g1" "h1 ⊔ g1" "h1";
+         check_outer_join ~label:"outer_join g1,e1" "g1, e1" "g1 ⊔ e1" "g1";
+         check_outer_join ~label:"outer_join h1,g1 rev" "h1, g1" "g1 ⊔ h1" "h1";
+         check_outer_join ~label:"outer_join 3-way e1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "e1";
+         check_outer_join ~label:"outer_join 3-way f1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "f1";
+         check_outer_join ~label:"outer_join 3-way g1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "g1"]
+        @ List.map (fun (v1, v2) ->
+            Printf.sprintf "outer_join_both %s,%s" v1 v2 >:: fun () ->
             let src = Printf.sprintf {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
@@ -18150,12 +18296,13 @@ let rec outer_join_both : ∀%s, %s[_]. Cap (%s ⊔ %s) → Bool = fun _ ->
               assert_bool
                 (Printf.sprintf "outer_join_both (%s,%s): expected e <= A join B, got %s"
                    v1 v2 (pr_to_str pr_typscheme sch))
-                (LatticeLogic.equiv_formula poset (lat_atoms phi) expected)
+                (LatticeLogic.equiv_formula (poset ()) (lat_atoms phi) expected)
             | Some sch ->
               assert_failure (Printf.sprintf "outer_join_both (%s,%s): unexpected %s"
                                 v1 v2 (pr_to_str pr_typscheme sch))
             | None -> assert_failure "missing outer_join_both")
-          [("e1", "g1"); ("h1", "g1")];
+          [("e1", "g1"); ("h1", "g1")]
+        @ ["outer_join_const" >:: (fun () ->
         let _, annot_const = infer_source ~check:true {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
@@ -18176,10 +18323,12 @@ let rec outer_join_const : ∀e[_]. Cap (e ⊔ A) → Bool = fun _ ->
              Leq (LVar arg, Join (Const "A", Const "B"), Defs.dummy_loc);
            ] in
            assert_bool ("outer_join_const: got " ^ pr_to_str pr_typscheme sch)
-             (LatticeLogic.equiv_formula poset (lat_atoms phi) expected)
+             (LatticeLogic.equiv_formula (poset ()) (lat_atoms phi) expected)
          | Some sch -> assert_failure ("outer_join_const: unexpected " ^ pr_to_str pr_typscheme sch)
-         | None -> assert_failure "missing outer_join_const");
-        List.iter (fun (v1, v2, ret_top) ->
+         | None -> assert_failure "missing outer_join_const"))]
+        @ List.map (fun (v1, v2, ret_top) ->
+            Printf.sprintf "outer_meet %s,%s to %s" v1 v2 (if ret_top then "Cap Top" else "Bool")
+            >:: fun () ->
             let ret, body =
               if ret_top then "Cap ⊤", "h (make_cap_ge_a True)"
               else "Bool", "let _ = h (make_cap_ge_a True) in True" in

@@ -353,6 +353,11 @@ let fixtures = [
   fixture "liquid_gauss_harder_annotated";
   fixture "liquid_gauss_harder_annotated_inplace";
   fixture "liquid_fft_ffor";
+  (* Without [-same_with_assertions], the [_exact] and [_existential_floor]
+     controls of [liquid_fft_simpler] and [liquid_fft_full_asserted] spend
+     the 8,192-row budget in [abd_branches.validate] (#752). Each exact
+     control then fails inference, and each existential one did not finish
+     in 600 s. *)
   fixture ~same_with_assertions:true "liquid_fft_simpler";
   fixture ~same_with_assertions:true "liquid_fft_simpler_existential_floor";
   fixture ~same_with_assertions:true "liquid_fft_simpler_exact";
@@ -365,6 +370,7 @@ let fixtures = [
   fixture "liquid_fft_full";
   fixture "liquid_fft_full_existential_floor";
   fixture "liquid_fft_full_exact";
+  (* These controls need the flag as well; see [liquid_fft_simpler]. *)
   fixture ~same_with_assertions:true "liquid_fft_full_asserted";
   fixture ~same_with_assertions:true "liquid_fft_full_asserted_existential_floor";
   fixture ~same_with_assertions:true "liquid_fft_full_asserted_exact";

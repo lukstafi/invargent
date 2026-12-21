@@ -2,9 +2,21 @@
 r"""Check paper declaration maps and Lean PR paths after lake build (Python 3.11+).
 
 Read the file-and-name cells of FSCD's tab:one-mech and tab:des-mech,
-literal two-argument \leandecl citations in the ICFP appendix and tables
-under ## Declaration map in lean/JCA/*/README.md. These are source formats:
-no TeX expansion, prose references, statement comparison or Markdown rendering.
+tables under ## Declaration map in lean/JCA/*/README.md, and literal
+\leandecl[Namespace]{Module}{Name} and \leanmod{Module} citations in the ICFP
+appendix and sec-checker.tex. The ICFP paper.tex must define both macros once,
+exactly as LEAN_MACROS spells them. Follow \input{name} from paper.tex,
+nested inputs too; every input is a Lean PR path, and no input but the two
+read ones may use the macros. Refuse the other inclusion commands that
+INCLUSION lists, and a citation right after a control word, which is how
+\def, \let or \newcommand would redefine a macro. In the appendix's
+Machine-checked steps and in sec-checker.tex from its marker comment to the
+next subsection, every \texttt must be one of these citations.
+These are source formats: no TeX expansion, comment stripping, other macro
+spellings, file reads other than INCLUSION's commands (\openin, \read, names
+built with \csname, macros that expand to an inclusion), raw \texttt names
+elsewhere in the paper, the prose's pairing of a name with a module, statement
+comparison or Markdown rendering.
 
 Use the local lean_lib roots and srcDir entries of lakefile.toml (no
 package dependencies) and Lean's transitive imports. Accept the workflow's
@@ -25,6 +37,8 @@ LEAN = Path(__file__).resolve().parent
 APPENDIX = LEAN.parent / "jca/paper/sections/appendix.tex"
 DESIGNATED = APPENDIX.with_name("designated.tex")
 ICFP = LEAN.parent / "doc/icfp27/appendix.tex"
+ICFP_PAPER = ICFP.with_name("paper.tex")
+ICFP_CHECKER = ICFP.with_name("sec-checker.tex")
 WORKFLOW = LEAN.parent / ".github/workflows/lean.yml"
 TILING_MAP = LEAN / "JCA/Tiling/README.md"
 NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
@@ -67,19 +81,76 @@ def paper_map(source, label, base=None):
             yield from citations(names, [root / file], namespace)
 
 
-def icfp_map(source):
-    definition = r"\newcommand{\leandecl}[2]{\texttt{#2}}"
-    _, body = source.split(definition)
-    _, steps = body.split(r"\paragraph{Machine-checked steps}")
-    steps = steps.split(r"\ifdraft")[0]
-    if r"\leandecl" not in steps or r"\texttt" in steps.replace(r"\texttt{InvarGenT}", ""):
-        raise ValueError(r"use \leandecl for the machine-checked steps")
-    for entry in body.split(r"\leandecl")[1:]:
-        match = re.match(rf"\{{({NAME})\}}\{{({NAME})\}}", entry.replace(r"\_", "_"), re.ASCII)
+LEAN_MACROS = (r"\newcommand{\leandecl}[3][]{\texttt{#3}}",
+               r"\newcommand{\leanmod}[1]{\texttt{#1}}")
+LEAN_CITE = re.compile(r"\\lean(?:decl|mod)(?![A-Za-z])")
+# The inclusion commands of LaTeX and of the import and subfiles packages, and
+# any \input but \input{name}.
+INCLUSION = re.compile(r"\\input(?!\{[\w.-]+\})|\\(?:include|InputIfFileExists|@{1,2}input"
+                       r"|(?:sub)?(?:import|inputfrom|includefrom)|subfile)(?![A-Za-z])",
+                       re.ASCII)
+CITATION = re.compile(rf"\\leandecl(?:\[({NAME})\])?\{{({NAME})\}}\{{({NAME})\}}"
+                      rf"|\\leanmod\{{({NAME})\}}", re.ASCII)
+
+
+def icfp_preamble(source):
+    """Check the macros that print ICFP citations; paper.tex itself cites nothing."""
+    rest = source
+    for macro in LEAN_MACROS:
+        if rest.count(macro) != 1:
+            raise ValueError(f"expected one {macro}")
+        rest = rest.replace(macro, "")
+    if LEAN_CITE.search(rest):
+        raise ValueError(r"cite Lean names in a section the checker reads, not in paper.tex")
+    for path, text in icfp_inputs(source):
+        if path not in PAPERS and LEAN_CITE.search(text):
+            raise ValueError(f"{path.name} cites Lean names, and the checker does not read it")
+    yield from ()
+
+
+def icfp_inputs(source):
+    r"""Yield each file and its text that paper.tex reaches through \input{name}, nested ones too.
+
+    Only a bare name in doc/icfp27 is accepted; INCLUSION's commands are refused.
+    """
+    seen, pending = set(), [source]
+    while pending:
+        text = pending.pop()
+        if found := INCLUSION.search(text):
+            raise ValueError(rf"include ICFP sources only by \input{{name}} from doc/icfp27, "
+                             rf"not {text[found.start():][:40]}")
+        for name in re.findall(r"\\input\{([\w.-]+)\}", text, re.ASCII):
+            path = ICFP_PAPER.with_name(name if name.endswith(".tex") else f"{name}.tex")
+            if path not in seen:
+                seen.add(path)
+                pending.append(path.read_text(encoding="utf-8"))
+                yield path, pending[-1]
+
+
+def icfp_map(source, start, end, allowed=()):
+    """Yield ICFP citations after checking that [start, end) cites only through them."""
+    if source.count(start) != 1:
+        raise ValueError(f"expected one {start}")
+    region = source.split(start)[1].split(end)[0]
+    for text in allowed:
+        region = region.replace(text, "")
+    if not LEAN_CITE.search(region) or r"\texttt" in region:
+        raise ValueError(r"use \leandecl and \leanmod for the Lean names after " + start)
+    text = source.replace(r"\_", "_")
+    for found in LEAN_CITE.finditer(text):
+        # The whole text before the citation: a bounded look-back lets padding through.
+        if re.search(r"\\[A-Za-z]+\*?\s*\{?\s*\Z", text[:found.start()], re.ASCII):
+            raise ValueError(f"a Lean citation must not follow a command: "
+                             f"{text[:found.start()][-40:]}{text[found.start():][:40]}")
+        match = CITATION.match(text, found.start())
         if not match:
-            raise ValueError(f"malformed Lean citation: {entry[:80]}")
-        module, name = match.groups()
-        yield f"InvarGenT.{name}", [module]
+            raise ValueError(f"malformed Lean citation: {text[found.start():][:80]}")
+        namespace, module, name, cited = match.groups()
+        # A module citation has no declaration name: check_declarations checks the module.
+        if cited:
+            yield None, [f"InvarGenT.{cited}"]
+        else:
+            yield ".".join(filter(None, ("InvarGenT", namespace, name))), [module]
 
 
 def readme_map(source, path):
@@ -166,7 +237,11 @@ def check_paths(workflow, maps, sources):
 PAPERS = {
     APPENDIX: partial(paper_map, label="tab:one-mech"),
     DESIGNATED: partial(paper_map, label="tab:des-mech", base=Path("Designated")),
-    ICFP: icfp_map,
+    ICFP_PAPER: icfp_preamble,
+    ICFP: partial(icfp_map, start=r"\paragraph{Machine-checked steps}", end=r"\ifdraft",
+                  allowed=[r"\texttt{InvarGenT}"]),
+    ICFP_CHECKER: partial(icfp_map, end=r"\subsection",
+                          start="% lean/check_paper_declarations.py checks every Lean citation"),
 }
 
 
@@ -181,6 +256,11 @@ private def checkDeclaration (source : String) (name : Name) (modules : List Nam
   let actual := env.header.moduleNames[i.toNat]!
   unless modules.contains actual do
     throwError "{source}: {name} is defined in {actual}, cited in {modules}"
+
+open Lean Elab Command in
+private def checkModule (source : String) (module : Name) : CommandElabM Unit := do
+  unless (← getEnv).header.moduleNames.contains module do
+    throwError "{source}: unknown module {module}"
 """)
     count = 0
     for path, text in maps.items():
@@ -189,7 +269,10 @@ private def checkDeclaration (source : String) (name : Name) (modules : List Nam
             reader = PAPERS.get(path, partial(readme_map, path=path))
             for name, modules in reader(text):
                 candidates = ", ".join(f"`{module}" for module in modules)
-                source.append(f"run_cmd checkDeclaration {json.dumps(location)} `{name} [{candidates}]")
+                if name is None:
+                    source.append(f"run_cmd checkModule {json.dumps(location)} {candidates}")
+                else:
+                    source.append(f"run_cmd checkDeclaration {json.dumps(location)} `{name} [{candidates}]")
                 count += 1
         except (OSError, ValueError) as exc:
             raise ValueError(f"{location}: {exc}") from exc
@@ -206,9 +289,11 @@ def main():
     readmes = sorted(set(LEAN.glob("JCA/*/README.md")) | {TILING_MAP})
     maps = {path: path.read_text(encoding="utf-8") for path in [*PAPERS, *readmes]}
     count, sources = check_declarations(maps)
-    check_paths(WORKFLOW.read_text(encoding="utf-8"), maps, sources)
-    print(f"Checked {count} Lean declaration citations and PR paths for the maps "
-          f"and {len(sources)} Lean sources")
+    # A citation added to any ICFP input must run this check on its own PR.
+    inputs = [path for path, _ in icfp_inputs(maps[ICFP_PAPER])]
+    check_paths(WORKFLOW.read_text(encoding="utf-8"), [*maps, *inputs], sources)
+    print(f"Checked {count} Lean citations and PR paths for the maps, "
+          f"{len(inputs)} ICFP inputs and {len(sources)} Lean sources")
     return 0
 
 

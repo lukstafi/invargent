@@ -345,7 +345,14 @@ and expansion_skip kind = parse
   | '{' (ocaml_extension ocaml_blank+)? (ocaml_delimiter as id) '|'
       { expansion_quoted id lexbuf; expansion_skip kind lexbuf }
   | eof { () }
-  (* Consume the prime in f' before looking for a character such as ']'. *)
+  (* Consume the prime in f' before looking for a character such as ']'.
+     OCaml's comment lexer reads two adjacent apostrophes as one token,
+     not as the start of a character literal, and so must this scan. The
+     "empty quotes in a comment" test puts the pair before a quote
+     character literal and a string that holds a comment closer. Read
+     alone, the second apostrophe and the following space would form a
+     character literal, so the quote would open a string that ends before
+     the closer, and the comment would end early, exposing [Ex1]. *)
   | ocaml_ident | ocaml_string | ocaml_char | "''" | _ { expansion_skip kind lexbuf }
 
 and expansion_quoted id = parse
