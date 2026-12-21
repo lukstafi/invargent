@@ -12674,12 +12674,53 @@ let _ = emit ((match 3 with z -> emit z); z)
       run_example
         ~description:"a premise-killing guard wins a negation_elim tie over a conclusion-refuting negation (#323)"
         (take_fixture "guard_kills_sibling_arm");
-      "guard_kills_sibling_arm: -keep_assert_false leaves the assertion reachable (#881)" >:: (fun () ->
+      "guard_kills_sibling_arm: -keep_assert_false retries the earlier guard schedule (#881, #963)" >:: (fun () ->
         let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
-        let status, msg = run_invargent_cli_on_source
-            ["-allow_dead_code"; "-keep_assert_false"] source in
-        assert_equal ~msg ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_bool msg (contains msg Invargent_search.Problem.reachable_assert_msg));
+        let expected = input_file (example_path "guard_kills_sibling_arm" ^ ".gadti.target") in
+        with_export_dir ~prefix:"invargent_keep_guard_" (fun dir ->
+            let src_file = Filename.concat dir "source.gadt" in
+            write_text_file src_file source;
+            let status, out, err = run_cli ~streams:Split
+                ["-allow_dead_code"; "-keep_assert_false"; "-trace"; "-overwrite_ml"; src_file] in
+            let msg = out ^ "\n" ^ err in
+            assert_equal ~msg ~printer:pr_process_status (Unix.WEXITED 0) status;
+            assert_bool ("expected earlier_guard_schedule retry in stderr:\n" ^ err)
+              (contains err "TRACE solve retry=earlier_guard_schedule");
+            let actual = input_file (Filename.concat dir "source.gadti") in
+            assert_bool (Printf.sprintf "expected:\n%s\ngot:\n%s" expected actual)
+              (equal_signature_tokens expected actual);
+            let ml = input_file (Filename.concat dir "source.ml") in
+            assert_bool ("expected exported OCaml to keep assert false:\n" ^ ml)
+              (contains ml "assert false"));
+        let saved_drop = !OCaml.drop_assert_false in
+        Fun.protect ~finally:(fun () -> OCaml.drop_assert_false := saved_drop) (fun () ->
+            OCaml.drop_assert_false := false;
+            with_nodeadcode false (fun () ->
+                let ok_source =
+                  source ^
+                  "\nexternal let check : Integer 1 → Bool = \"fun n -> assert (n = 1); true\"" ^
+                  "\nlet ok = check (f 0 A)" in
+                let sigs, annot = infer_source ok_source in
+                let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
+                assert_bool actual
+                  (equal_signature_tokens "∀n[n ≤ 0]. Integer n → A → Integer 1" actual);
+                check_and_run annot;
+                let rendered = compile_exported_ml ~drop_assert_false:false annot in
+                assert_bool ("expected exported OCaml to retain assert false:\n" ^ rendered)
+                  (contains rendered "assert false");
+                assert_rejects "positive argument violates f's inferred precondition under -keep_assert_false"
+                  Num_abduction (source ^ "\nlet bad = f 1 A"))));
+      "#963: genuinely reachable assertion stays rejected under -keep_assert_false" >:: (fun () ->
+        let source = "let f = if 0 <= 0 then assert false else 1\n" in
+        List.iter (fun args ->
+            let status, msg = run_invargent_cli_on_source args source in
+            assert_equal ~msg ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_bool msg (contains msg Invargent_search.Problem.reachable_assert_msg))
+          [
+            ["-keep_assert_false"];
+            ["-allow_dead_code"; "-keep_assert_false"];
+            ["-allow_dead_code"; "-keep_assert_false"; "-no_check"];
+          ]);
       "guard_kills_sibling_arm admits nonpositive calls and rejects positive calls under -allow_dead_code (#323)" >:: (fun () ->
         let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
         with_nodeadcode false (fun () ->
@@ -16974,6 +17015,44 @@ let test_wrap n =
         ~around:(skip_long_fixture "long test: 69s")
         (take_fixture "liquid_fft_full_asserted_exact");
       test_case ~around:skip_debug_fixture (take_fixture "issue2");
+      "#963: issue2 keeps empty-result interface under -keep_assert_false without retrying" >:: (fun () ->
+        let source = input_file (example_path "issue2" ^ ".gadt") in
+        let expected = input_file (example_path "issue2" ^ ".gadti.target") in
+        with_export_dir ~prefix:"invargent_issue2_keep_" (fun dir ->
+            let src_file = Filename.concat dir "source.gadt" in
+            write_text_file src_file source;
+            let status, out, err = run_cli ~streams:Split
+                ["-full_annot"; "-keep_assert_false"; "-trace"; "-no_ml"; "-no_verif"; src_file] in
+            let msg = out ^ "\n" ^ err in
+            assert_equal ~msg ~printer:pr_process_status (Unix.WEXITED 0) status;
+            assert_bool ("issue2 must not retry earlier_guard_schedule:\n" ^ err)
+              (not (contains err "TRACE solve retry=earlier_guard_schedule"));
+            let actual = input_file (Filename.concat dir "source.gadti") in
+            assert_bool (Printf.sprintf "expected:\n%s\ngot:\n%s" expected actual)
+              (equal_signature_tokens expected actual));
+        let saved_drop = !OCaml.drop_assert_false in
+        Fun.protect ~finally:(fun () -> OCaml.drop_assert_false := saved_drop) (fun () ->
+            OCaml.drop_assert_false := false;
+            let client_source =
+              let idx =
+                let prefix = "external plusF : Float -> Float -> Float" in
+                assert_bool "issue2 must declare plusF" (contains source prefix);
+                String.length prefix in
+              let pos =
+                let len = String.length source in
+                let rec find i =
+                  if i + idx > len then assert_failure "plusF declaration not found"
+                  else if String.sub source i idx = "external plusF : Float -> Float -> Float" then i
+                  else find (i + 1) in
+                find 0 in
+              String.sub source 0 pos ^
+              "external let plusF : Float → Float → Float = \"( +. )\"" ^
+              String.sub source (pos + idx) (String.length source - pos - idx) ^
+              "\nexternal let oneF : Float = \"1.0\"" ^
+              "\nexternal let check_empty : List (Float, 0) → Bool = \"function LNil -> true | LCons _ -> assert false\"" ^
+              "\nlet ok = let (rest, _) = eval (LCons (oneF, LNil), Var) in check_empty rest\n" in
+            let _, annot = infer_source client_source in
+            check_and_run annot));
       test_case ~around:skip_debug_fixture (take_fixture "compact_array");
       test_case ~around:skip_debug_fixture (take_fixture "eval_alt_syntax");
       test_case ~around:skip_debug_fixture (take_fixture "matrix_flatten");

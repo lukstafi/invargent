@@ -81,7 +81,7 @@ Runtime wiring, replay driver, and CLI built on [invargent_search].
 
 - {{:../invargent_driver@c32d1b4d57ae/Profile/index.html}[Profile]} — Sampling profiler armed by [INVARGENT_PROFILE].
 - {{:../invargent_driver@c32d1b4d57ae/SearchWiring/index.html}[SearchWiring]} — Native sort instantiations, runtime environment snapshot, and global settings adapter.
-- {{:../invargent_driver@c32d1b4d57ae/SearchReplays/index.html}[SearchReplays]} — Driver-level replays ([call_inputs], [guardless_callers], [export_precondition]) over the search loop.
+- {{:../invargent_driver@c32d1b4d57ae/SearchReplays/index.html}[SearchReplays]} — Driver-level replays ([call_inputs], [guardless_callers], [export_precondition], and the [-keep_assert_false] earlier-guard-schedule retry) over the search loop.
 - {{:../invargent_driver@c32d1b4d57ae/InvarGenT/index.html}[InvarGenT]} — CLI option handling, file processing, and top-level compilation driver.
 
 {1 Test manifest ([invargent_test_manifest])}

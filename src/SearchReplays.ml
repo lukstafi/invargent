@@ -1,5 +1,6 @@
-(** Driver-level replays ([call_inputs], [guardless_callers], and
-    [export_precondition]) over the rewritten search loop (#349).
+(** Driver-level replays ([call_inputs], [guardless_callers],
+    [export_precondition], and the [-keep_assert_false] earlier-guard-schedule
+    retry) over the rewritten search loop (#349, #963).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -114,204 +115,271 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
       on_replay orig_f
     | other -> on_passthrough other
 
+  type attempt_outcome =
+    | Attempt_ok of Search_impl.converged * Search_impl.checked
+    | Attempt_failed of {
+        failure : Problem.failure;
+        round : int;
+        after_conv : Search_impl.converged option;
+      }
+
+  (* Match [Search.Make.prepare]: each negative branch takes the location of
+     the first [CFalse] in its conclusion before filtering out [check_only]. *)
+  let has_search_negatives ~check_only brs =
+    List.exists (fun (_, concl) ->
+        match List.find_map (function CFalse loc -> Some loc | _ -> None) concl with
+        | Some loc -> not (List.mem loc check_only)
+        | None -> false) brs
+
   (* Bound on runs inside [solve]:
      - [call_inputs]: at most two runs per proposal (producers + resumed full),
        at most one initial proposal plus one per strictly shrinking deferred set;
      - [guardless_callers]: at most one strengthened rerun of [search];
      - [export_precondition]: each [Phase.resume] spends a round and
        preserves the least atom count. Only a new minimum can refill the
-       budget during the replay. *)
-  let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
-      ?written ?rigid_params ?rigid_inhabs ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
-    let settings = match settings with
-      | Some s -> s
-      | None -> SearchWiring.settings_of_globals () in
+       budget during the replay;
+     - [earlier_guard_schedule]: at most one fresh attempt with the undelayed
+       negative-guard schedule after a reachable-assertion refusal. *)
+  let solve_internal ~(settings : Settings.t) ~earlier_guard_settings
+      ?(check_only = []) ?(arms = []) ?on_unreachable_arm
+      ?written ?rigid_params ?rigid_inhabs ~uses_pos_assertions
+      q_ops new_ex_types exty_res_chi brs =
     SearchConfig.with_assertion_settings ~uses_pos_assertions (fun () ->
-        let session =
-          Search_impl.prepare ~settings ~check_only ~arms ?on_unreachable_arm
-            ?written ?rigid_params ?rigid_inhabs q_ops new_ex_types exty_res_chi brs in
-        let q = Search_impl.quantifier session in
-        let is_rec_exchi = Search_impl.is_rec_exchi session in
-        let get_round () = Search_impl.last_round session in
-        let set_round r = Search_impl.set_last_round session r in
         let is_limit exn =
           SearchChecks.is_solver_limit Defs.empty_solver_flags exn in
-
-        let search branches =
-          let initial = Search_impl.run session ~branches () in
-          route_call_inputs initial
-            ~on_passthrough:Fun.id
-            ~on_replay:(fun _orig_f ->
-                let err = initial in
-                preserving_reachable_assert ~get_round ~set_round ~is_limit err (fun () ->
-                    let is_caller (br : Problem.raw_branch) =
-                      ReplayHelpers.opens_result_at_caller ~is_rec_exchi br.prem in
-                    let callers, producers = List.partition is_caller branches in
-                    let propose samples =
-                      Strategy.mark Strategy.call_inputs;
-                      Trace.solve_retry "call_inputs";
-                      if callers = [] then
-                        (* No external result opening: fresh unseeded run on all
-                           branches with [samples], outside producer [keeping]. *)
-                        Search_impl.run session ~branches ~call_inputs:samples (), None
-                      else
-                        match keeping ~orig:err (fun () ->
-                            Search_impl.run session ~branches:producers
-                              ~call_inputs:samples ()) with
-                        | (Search_impl.Backtrack _ | Search_impl.Abort _) as res ->
-                          res, None
-                        | Search_impl.Run_ok prod_conv ->
-                          match Search_impl.resume_seed prod_conv with
-                          | None ->
-                            let loc = formula_loc
-                                (Aux.concat_map (fun (br : Problem.raw_branch) -> br.prem)
-                                   callers) in
-                            let f = Problem.not_converging
-                                ~flags:(Search_impl.converged_flags prod_conv) loc in
-                            let d : Search_impl.descent = {
-                              d_phase = Search_impl.converged_phase prod_conv;
-                              d_seen_finite_states = Sorts.empty_finite_history;
-                            } in
-                            Search_impl.Abort (f, d), None
-                          | Some seed ->
-                            Search_impl.resume seed ~branches ~call_inputs:[] (),
-                            Some (Search_impl.converged_solution prod_conv) in
-                    let previous = if callers = [] then err, None else propose [] in
-                    match previous with
-                    | Search_impl.Backtrack (f, _), _ when f.sort = Type_sort ->
-                      let sites = List.filter (fun (br : Problem.raw_branch) ->
-                          List.exists (function
-                              | PredVarU (i, TVar _, _) -> not (q.is_chiK i)
-                              | _ -> false) br.concl) branches in
-                      let required = ReplayHelpers.forced_call_guard q.op
-                          (List.map (fun (br : Problem.raw_branch) ->
-                               br.prem, br.concl) branches) in
-                      let known, deferred =
-                        List.partition (fun (br : Problem.raw_branch) ->
-                            required br.prem) sites in
-                      let samples =
-                        ReplayHelpers.call_input_samples q branches known in
-                      let rec retry samples deferred = function
-                        | (Search_impl.Backtrack (rf, _) as failure),
-                          Some (sol : Problem.solution)
-                          when rf.sort = Type_sort && deferred <> [] ->
-                          let expand (br : Problem.raw_branch) =
-                            if is_caller br
-                            then Quantifier.sb_formula_pred q false sol.rol sol.sol br.prem
-                            else br.prem in
-                          let context = Aux.map_some (fun (br : Problem.raw_branch) ->
-                              if List.exists (function PredVarU _ -> true | _ -> false) br.prem
-                              then None
-                              else Some (expand br, br.concl @ Aux.concat_map (function
-                                  | PredVarU _ as pred ->
-                                    Quantifier.sb_atom_pred q true sol.rol sol.sol pred
-                                  | _ -> []) br.concl)) branches in
-                          let reachable = ReplayHelpers.forced_call_guard q.op context in
-                          let new_sites, rest =
-                            List.partition (fun br -> reachable (expand br)) deferred in
-                          (match ReplayHelpers.call_input_samples q branches new_sites with
-                           | [] -> failure
-                           | extra ->
-                             let samples = samples @ extra in
-                             retry samples rest (propose samples))
-                        | result, _ -> result in
-                      retry samples (List.filter is_caller deferred)
-                        (if samples = [] then previous else propose samples)
-                    | result, _ -> result)) in
-
-        let search_with_guardless () =
-          match search (Search_impl.branches session) with
-          | Search_impl.Backtrack (orig_f, _) as err
-            when orig_f.sort = Type_sort
-                 && not !Defs.force_nodeadcode
-                 && Strategy.is_enabled Strategy.guardless_callers ->
-            preserving_reachable_assert ~get_round ~set_round ~is_limit err (fun () ->
-                match
-                  ReplayHelpers.strengthen_guarded_callers ~is_chiK:q.is_chiK
-                    (Search_impl.branches session)
-                with
-                | None -> err
-                | Some strengthened ->
-                  Strategy.mark Strategy.guardless_callers;
-                  Trace.solve_retry "guardless_callers";
-                  keeping ~orig:err (fun () -> search strengthened))
-          | result -> result in
-
-        let fail_export (e : SearchChecks.export) : Problem.failure = {
-          sort = Num_sort;
-          exn = e.refusal;
-          flags = Defs.empty_solver_flags;
-          limit = false;
-        } in
-
-        let allow_export () = Strategy.is_enabled Strategy.export_precondition in
-
-        let rec settle (conv : Search_impl.converged) :
-            (Search_impl.checked, Problem.failure) result =
-          let can_export =
-            check_only = [] && Option.is_some (Search_impl.resume_seed conv) in
-          match Search_impl.check ~allow_export ~can_export conv with
-          | Ok checked -> Ok checked
-          | Error (Search_impl.Refused f) -> Error f
-          | Error (Search_impl.Proposed e) ->
-            if not (Strategy.on Strategy.export_precondition) then
-              Error (fail_export e)
-            else
-              let keeps_guard solution =
-                Search_impl.owner_implies session ~owner:e.owner ~solution
-                  (NumLogic.formula_of_sort e.instantiated) in
-              try
-                let conv' =
-                  Search_impl.add_owner_guard ~owner:e.owner
-                    ~guard:(NumLogic.num_to_formula e.guard) conv in
-                if not (keeps_guard (Search_impl.converged_solution conv')) then
-                  Error (fail_export e)
-                else
-                  match
-                    Search_impl.resume_seed ~flags:Defs.empty_solver_flags conv'
-                  with
-                  | None -> Error (fail_export e)
-                  | Some seed ->
-                    Trace.solve_retry "export_precondition";
-                    match Search_impl.resume seed () with
-                    | Search_impl.Backtrack _ | Search_impl.Abort _ ->
-                      Error (fail_export e)
-                    | Search_impl.Run_ok replay ->
-                      match settle replay with
-                      | Error _ -> Error (fail_export e)
-                      | Ok checked ->
-                        if keeps_guard (Search_impl.solution checked) then Ok checked
-                        else Error (fail_export e)
-              with
-              | NoAnswer _ | Contradiction _ -> Error (fail_export e)
-              | Failure msg when msg = "int_of_big_int" -> Error (fail_export e) in
-
+        let has_negatives = has_search_negatives ~check_only brs in
         let publish_before_end flags_opt r =
           Option.iter Defs.restore_solver_flags flags_opt;
           SearchConfig.last_solve_pass := r in
+        let last_session_round = ref (-1) in
+        let in_settle = ref false in
+
+        let run_attempt attempt_settings =
+          in_settle := false;
+          let session =
+            Search_impl.prepare ~settings:attempt_settings ~check_only ~arms
+              ?on_unreachable_arm ?written ?rigid_params ?rigid_inhabs
+              q_ops new_ex_types exty_res_chi brs in
+          let q = Search_impl.quantifier session in
+          let is_rec_exchi = Search_impl.is_rec_exchi session in
+          let get_round () = Search_impl.last_round session in
+          let set_round r = Search_impl.set_last_round session r in
+
+          let search branches =
+            let initial = Search_impl.run session ~branches () in
+            route_call_inputs initial
+              ~on_passthrough:Fun.id
+              ~on_replay:(fun _orig_f ->
+                  let err = initial in
+                  preserving_reachable_assert ~get_round ~set_round ~is_limit err (fun () ->
+                      let is_caller (br : Problem.raw_branch) =
+                        ReplayHelpers.opens_result_at_caller ~is_rec_exchi br.prem in
+                      let callers, producers = List.partition is_caller branches in
+                      let propose samples =
+                        Strategy.mark Strategy.call_inputs;
+                        Trace.solve_retry "call_inputs";
+                        if callers = [] then
+                          (* No external result opening: fresh unseeded run on all
+                             branches with [samples], outside producer [keeping]. *)
+                          Search_impl.run session ~branches ~call_inputs:samples (), None
+                        else
+                          match keeping ~orig:err (fun () ->
+                              Search_impl.run session ~branches:producers
+                                ~call_inputs:samples ()) with
+                          | (Search_impl.Backtrack _ | Search_impl.Abort _) as res ->
+                            res, None
+                          | Search_impl.Run_ok prod_conv ->
+                            match Search_impl.resume_seed prod_conv with
+                            | None ->
+                              let loc = formula_loc
+                                  (Aux.concat_map (fun (br : Problem.raw_branch) -> br.prem)
+                                     callers) in
+                              let f = Problem.not_converging
+                                  ~flags:(Search_impl.converged_flags prod_conv) loc in
+                              let d : Search_impl.descent = {
+                                d_phase = Search_impl.converged_phase prod_conv;
+                                d_seen_finite_states = Sorts.empty_finite_history;
+                              } in
+                              Search_impl.Abort (f, d), None
+                            | Some seed ->
+                              Search_impl.resume seed ~branches ~call_inputs:[] (),
+                              Some (Search_impl.converged_solution prod_conv) in
+                      let previous = if callers = [] then err, None else propose [] in
+                      match previous with
+                      | Search_impl.Backtrack (f, _), _ when f.sort = Type_sort ->
+                        let sites = List.filter (fun (br : Problem.raw_branch) ->
+                            List.exists (function
+                                | PredVarU (i, TVar _, _) -> not (q.is_chiK i)
+                                | _ -> false) br.concl) branches in
+                        let required = ReplayHelpers.forced_call_guard q.op
+                            (List.map (fun (br : Problem.raw_branch) ->
+                                 br.prem, br.concl) branches) in
+                        let known, deferred =
+                          List.partition (fun (br : Problem.raw_branch) ->
+                              required br.prem) sites in
+                        let samples =
+                          ReplayHelpers.call_input_samples q branches known in
+                        let rec retry samples deferred = function
+                          | (Search_impl.Backtrack (rf, _) as failure),
+                            Some (sol : Problem.solution)
+                            when rf.sort = Type_sort && deferred <> [] ->
+                            let expand (br : Problem.raw_branch) =
+                              if is_caller br
+                              then Quantifier.sb_formula_pred q false sol.rol sol.sol br.prem
+                              else br.prem in
+                            let context = Aux.map_some (fun (br : Problem.raw_branch) ->
+                                if List.exists (function PredVarU _ -> true | _ -> false) br.prem
+                                then None
+                                else Some (expand br, br.concl @ Aux.concat_map (function
+                                    | PredVarU _ as pred ->
+                                      Quantifier.sb_atom_pred q true sol.rol sol.sol pred
+                                    | _ -> []) br.concl)) branches in
+                            let reachable = ReplayHelpers.forced_call_guard q.op context in
+                            let new_sites, rest =
+                              List.partition (fun br -> reachable (expand br)) deferred in
+                            (match ReplayHelpers.call_input_samples q branches new_sites with
+                             | [] -> failure
+                             | extra ->
+                               let samples = samples @ extra in
+                               retry samples rest (propose samples))
+                          | result, _ -> result in
+                        retry samples (List.filter is_caller deferred)
+                          (if samples = [] then previous else propose samples)
+                      | result, _ -> result)) in
+
+          let search_with_guardless () =
+            match search (Search_impl.branches session) with
+            | Search_impl.Backtrack (orig_f, _) as err
+              when orig_f.sort = Type_sort
+                   && not !Defs.force_nodeadcode
+                   && Strategy.is_enabled Strategy.guardless_callers ->
+              preserving_reachable_assert ~get_round ~set_round ~is_limit err (fun () ->
+                  match
+                    ReplayHelpers.strengthen_guarded_callers ~is_chiK:q.is_chiK
+                      (Search_impl.branches session)
+                  with
+                  | None -> err
+                  | Some strengthened ->
+                    Strategy.mark Strategy.guardless_callers;
+                    Trace.solve_retry "guardless_callers";
+                    keeping ~orig:err (fun () -> search strengthened))
+            | result -> result in
+
+          let fail_export (e : SearchChecks.export) : Problem.failure = {
+            sort = Num_sort;
+            exn = e.refusal;
+            flags = Defs.empty_solver_flags;
+            limit = false;
+          } in
+
+          let allow_export () = Strategy.is_enabled Strategy.export_precondition in
+
+          let rec settle (conv : Search_impl.converged) :
+              (Search_impl.checked, Problem.failure) result =
+            let can_export =
+              check_only = [] && Option.is_some (Search_impl.resume_seed conv) in
+            match Search_impl.check ~allow_export ~can_export conv with
+            | Ok checked -> Ok checked
+            | Error (Search_impl.Refused f) -> Error f
+            | Error (Search_impl.Proposed e) ->
+              if not (Strategy.on Strategy.export_precondition) then
+                Error (fail_export e)
+              else
+                let keeps_guard solution =
+                  Search_impl.owner_implies session ~owner:e.owner ~solution
+                    (NumLogic.formula_of_sort e.instantiated) in
+                try
+                  let conv' =
+                    Search_impl.add_owner_guard ~owner:e.owner
+                      ~guard:(NumLogic.num_to_formula e.guard) conv in
+                  if not (keeps_guard (Search_impl.converged_solution conv')) then
+                    Error (fail_export e)
+                  else
+                    match
+                      Search_impl.resume_seed ~flags:Defs.empty_solver_flags conv'
+                    with
+                    | None -> Error (fail_export e)
+                    | Some seed ->
+                      Trace.solve_retry "export_precondition";
+                      match Search_impl.resume seed () with
+                      | Search_impl.Backtrack _ | Search_impl.Abort _ ->
+                        Error (fail_export e)
+                      | Search_impl.Run_ok replay ->
+                        match settle replay with
+                        | Error _ -> Error (fail_export e)
+                        | Ok checked ->
+                          if keeps_guard (Search_impl.solution checked) then Ok checked
+                          else Error (fail_export e)
+                with
+                | NoAnswer _ | Contradiction _ -> Error (fail_export e)
+                | Failure msg when msg = "int_of_big_int" -> Error (fail_export e) in
+
+          try
+            match search_with_guardless () with
+            | Search_impl.Backtrack (f, _) | Search_impl.Abort (f, _) ->
+              let r = get_round () in
+              last_session_round := r;
+              Attempt_failed { failure = f; round = r; after_conv = None }
+            | Search_impl.Run_ok conv ->
+              in_settle := true;
+              match settle conv with
+              | Ok checked ->
+                let r = get_round () in
+                last_session_round := r;
+                Attempt_ok (conv, checked)
+              | Error f ->
+                let r = get_round () in
+                last_session_round := r;
+                Attempt_failed { failure = f; round = r; after_conv = Some conv }
+          with exn ->
+            let bt = Printexc.get_raw_backtrace () in
+            last_session_round := get_round ();
+            Printexc.raise_with_backtrace exn bt in
+
+        let retry_earlier_guard_schedule orig =
+          match orig, earlier_guard_settings with
+          | Attempt_failed { failure = orig_f; _ }, Some retry_settings
+            when has_negatives && Problem.is_reachable_assert orig_f.exn ->
+            Trace.solve_retry "earlier_guard_schedule";
+            (try
+               match run_attempt retry_settings with
+               | Attempt_ok _ as ok -> ok
+               | Attempt_failed { failure = rf; _ } as lim when rf.limit -> lim
+               | Attempt_failed _ -> orig
+             with
+             | (NoAnswer _ | Contradiction _) as exn when is_limit exn -> raise exn
+             | NoAnswer _ | Contradiction _ -> orig)
+          | _ -> orig in
 
         settings.on_solve_begin ();
         let outcome =
-          try Ok (search_with_guardless ())
+          try retry_earlier_guard_schedule (run_attempt settings)
           with exn ->
             let bt = Printexc.get_raw_backtrace () in
-            let r = get_round () in
-            let status = match exn with
-              | NoAnswer (_, "Answers do not converge", _, _) -> "timeout"
-              | _ -> "failed" in
+            let r = !last_session_round in
+            let status =
+              if !in_settle then "failed-after-convergence"
+              else match exn with
+                | NoAnswer (_, "Answers do not converge", _, _) -> "timeout"
+                | _ -> "failed" in
             publish_before_end None r;
             settings.on_solve_end status r;
             Printexc.raise_with_backtrace exn bt in
         match outcome with
-        | Error _ -> assert false
-        | Ok (Search_impl.Backtrack (f, _) | Search_impl.Abort (f, _)) ->
-          let r = get_round () in
-          publish_before_end (Some f.flags) r;
-          settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") r;
+        | Attempt_failed { failure = f; round; after_conv = None } ->
+          publish_before_end (Some f.flags) round;
+          settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") round;
           raise f.exn
-        | Ok (Search_impl.Run_ok conv) ->
+        | Attempt_failed { failure = f; after_conv = Some conv; _ } ->
+          (match
+             Search_impl.finalize ~check:(fun _ -> Error f)
+               ~before_end:publish_before_end conv
+           with
+           | Error (f, _) -> raise f.exn
+           | Ok _ -> assert false)
+        | Attempt_ok (conv, checked) ->
           match
-            Search_impl.finalize ~check:settle
+            Search_impl.finalize ~check:(fun _ -> Ok checked)
               ~before_end:publish_before_end conv
           with
           | Error (f, _) -> raise f.exn
@@ -323,9 +391,22 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
               res.packages;
             res.q_ops, res.residual, res.sol)
 
+  let solve ?settings ?check_only ?arms ?on_unreachable_arm
+      ?written ?rigid_params ?rigid_inhabs ~uses_pos_assertions
+      q_ops new_ex_types exty_res_chi brs =
+    let settings, earlier_guard_settings = match settings with
+      | Some s -> s, None
+      | None ->
+        let s = SearchWiring.settings_of_globals () in
+        s, SearchWiring.earlier_guard_schedule s in
+    solve_internal ~settings ~earlier_guard_settings ?check_only ?arms
+      ?on_unreachable_arm ?written ?rigid_params ?rigid_inhabs
+      ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs
+
   module For_tests = struct
     module Search_impl = Search_impl
     let preserving_reachable_assert = preserving_reachable_assert
     let keeping = keeping
     let route_call_inputs = route_call_inputs
+    let solve_with_earlier_guard = solve_internal
   end
