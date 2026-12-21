@@ -13319,6 +13319,16 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[l=1")
           ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
         let neighbor_num = replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" neighbor_assert in
+        (* Neither test refutes the step: one misses the recursive arm, the
+           other reaches it at i = 0, where the step holds (#962). *)
+        let missed = no_test ^ "test (let p = run 1 2 Z in observe p)\n"
+        and sound_call = no_test ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
+        (* Every admitted input fails the step, and alone the sampler picks
+           i = 0. The test's own call at i = 1 must name the diagnostic. *)
+        let concrete_first = (lower no_test
+          |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + -1)"
+          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-x-1\"")
+          ^ "test (let p = run 1 2 (S Z) in observe p)\n" in
         let refutes (name,source,bound) =
           let reached,lines = Trace.capture (fun () ->
               Strategy.without [] (fun () ->
@@ -13344,7 +13354,11 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "notest_B",lower no_test,zero ^ " at i = 1 ∧ i + 1 = 2";
           "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
           "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
-          "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero] in
+          "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero;
+          "missed arm",lower missed,zero ^ " at i = 1 ∧ i + 1 = 2";
+          "sound call",lower sound_call,zero ^ " at i = 1 ∧ i + 1 = 2";
+          "concrete call names the input",concrete_first,
+          "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2"] in
         let saved_iter = !SearchConfig.iterations_timeout
         and saved_abd = !GuardBudget.abd_timeout_count in
         Fun.protect
@@ -13358,7 +13372,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               List.iter (fun src ->
                   let _, annot = infer_source src in
                   check_and_run annot)
-                [no_test; min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c; neighbor_num; choice];
+                [no_test; missed; min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c;
+                 neighbor_num; choice];
               (* Reachable guard fails definitely via call-key admission. *)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;
