@@ -1241,6 +1241,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         incr target_path_checks;
         if p = path then (p, h :: hs) :: rest else entry :: insert rest in
     insert per_arm in
+  let rec peel_app args oe =
+    incr target_visits;
+    match oe.oe_kind with
+    | Oe_app (e1, e2) -> peel_app (e2 :: args) e1
+    | _ -> (oe, args) in
   let rec split_arg_holes path (direct, per_arm, crossed) oe =
     incr target_visits;
     if oe.oe_lo > oe.oe_hi then (direct, per_arm, crossed)
@@ -1264,11 +1269,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         let acc = split_arg_holes path (direct, per_arm, crossed) rhs in
         split_arg_holes path acc body
       | Oe_app _ ->
-        let rec peel_app args e =
-          incr target_visits;
-          match e.oe_kind with
-          | Oe_app (e1, e2) -> peel_app (e2 :: args) e1
-          | _ -> (e, args) in
         let head, args = peel_app [] oe in
         let acc = List.fold_left (split_arg_holes path) (direct, per_arm, crossed) args in
         let rec apply_head acc e remaining =
@@ -1301,10 +1301,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         (* An unapplied lambda body is not evaluated at the enclosing call or
            constructor site; its holes are handled when invoked or deferred. *)
         (direct, per_arm, crossed) in
-  let rec spine_args acc oe =
-    match oe.oe_kind with
-    | Oe_app (e1, e2) -> spine_args (e2 :: acc) e1
-    | _ -> acc in
   let split_arg_list arg_oes =
     List.fold_left (split_arg_holes []) ([], [], []) arg_oes in
   let known_target_ids direct per_arm crossed =
@@ -1636,7 +1632,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
               finish_app (mk_oe (Oe_app (oe1, oe2))) direct per_arm crossed
           | _ ->
             let oe = mk_oe (Oe_app (oe1, oe2)) in
-            let direct, per_arm, crossed = split_arg_list (spine_args [] oe) in
+            let direct, per_arm, crossed = split_arg_list (snd (peel_app [] oe)) in
             finish_app oe direct per_arm crossed
         else mk_oe (Oe_app (oe1, oe2)) in
       let notex =

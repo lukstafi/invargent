@@ -2023,6 +2023,11 @@ let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_
       visits) depths in
   assert_linear_series label "visit" max_step_delta counts
 
+let nest_tuples elem inner depth =
+  let rec loop n acc =
+    if n <= 0 then acc else loop (n - 1) ("(" ^ elem ^ ", " ^ acc ^ ")") in
+  loop depth inner
+
 let rebind_tuples fresh depth inner =
   let rec loop n acc =
     if n <= 0 then acc
@@ -3719,13 +3724,9 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
       assert_hole_unavail "hole component" "unresolved branch" (List.nth rs 1));
   "#662: nested tuples with a fresh hole per level keep coverage linear" >:: (fun () ->
       let depths = [4; 8; 12; 16; 20] in
-      let wrap_fresh_tuples elem depth =
-        let rec loop n acc =
-          if n <= 0 then acc else loop (n - 1) ("(" ^ elem ^ ", " ^ acc ^ ")") in
-        loop depth "0" in
       let plain_stats =
         List.map (fun d ->
-            let src = Printf.sprintf "let f = fun u -> %s\n" (wrap_fresh_tuples "?" d) in
+            let src = Printf.sprintf "let f = fun u -> %s\n" (nest_tuples "?" "0" d) in
             let rs, s = run_hole_obs_stats src in
             assert_equal ~msg:"plain nested hole count" ~printer:string_of_int d (List.length rs);
             List.iter (fun r ->
@@ -3748,7 +3749,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
               Printf.sprintf
                 "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
                  let f = fun u -> %s\n"
-                (wrap_fresh_tuples "positive ?" d) in
+                (nest_tuples "positive ?" "0" d) in
             let rs, s = run_hole_obs_stats src in
             assert_equal ~msg:"constrained nested hole count" ~printer:string_of_int
               d (List.length rs);
@@ -3865,21 +3866,17 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
          does quadratic work, and cubic work where the per-arm paths differ.
          Sharing the lists between tuples would lower these counts. Update
          the formulas then. *)
-      let nest elem inner d =
-        let rec loop n acc =
-          if n = 0 then acc else loop (n - 1) ("(" ^ elem ^ ", " ^ acc ^ ")") in
-        loop d inner in
       let choice = "datatype Choice\ndatacons Left : Choice\ndatacons Right : Choice\n" in
       let families = [
-        "direct", "", nest "?" "0", (fun d -> d),
+        "direct", "", nest_tuples "?" "0", (fun d -> d),
         (fun d -> 2 * d * d), (fun _ -> 0), (fun d -> d * (d + 1) / 2);
-        "one hole", "", nest "0" "?", (fun _ -> 1),
+        "one hole", "", nest_tuples "0" "?", (fun _ -> 1),
         (fun d -> 2 * d * d), (fun _ -> 0), (fun d -> d);
-        "per-arm", choice, nest "(match x with Left -> ? | Right -> ?)" "0", (fun d -> 2 * d),
-        (fun d -> 5 * d * d + 4 * d), (fun d -> d * (d + 1) * (4 * d - 1) / 6),
+        "per-arm", choice, nest_tuples "(match x with Left -> ? | Right -> ?)" "0", (fun d -> 2 * d),
+        (fun d -> 5 * d * d + 6 * d), (fun d -> d * (d + 1) * (4 * d - 1) / 6),
         (fun d -> d * (d + 1));
-        "crossed", choice, nest "(match x with _ -> 0 | Left -> ?)" "0", (fun d -> d),
-        (fun d -> 5 * d * d + 4 * d), (fun _ -> 0), (fun d -> d * (d + 1) / 2);
+        "crossed", choice, nest_tuples "(match x with _ -> 0 | Left -> ?)" "0", (fun d -> d),
+        (fun d -> 5 * d * d + 6 * d), (fun _ -> 0), (fun d -> d * (d + 1) / 2);
       ] in
       List.iter (fun (label, decls, body, holes, visits, path_checks, entries) ->
           List.iter (fun d ->
@@ -3893,8 +3890,13 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
               check "entries" (entries d) s.HoleObs.obs_target_entries)
             [4; 8; 12; 16; 20])
         families;
+      let _, s = run_hole_obs_stats
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let f = fun u -> positive ?\n" in
+      assert_equal ~msg:"visits of the call, its head and its hole"
+        ~printer:string_of_int 3 s.HoleObs.obs_target_visits;
       let rs, s = run_hole_obs_stats
-          ("let rec f = fun x -> " ^ nest "0" "0" 8 ^ "\ntest ?\n") in
+          ("let rec f = fun x -> " ^ nest_tuples "0" "0" 8 ^ "\ntest ?\n") in
       assert_equal ~msg:"hole in a test" ~printer:string_of_int 1 (List.length rs);
       assert_equal ~msg:"visits of the hole-free body" ~printer:string_of_int
         16 s.HoleObs.obs_target_visits;
