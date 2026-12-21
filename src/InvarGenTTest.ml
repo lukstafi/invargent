@@ -1823,7 +1823,7 @@ let decode_and_splice_split_cli src =
     String.sub src end_ (String.length src - end_) in
   h, split, arms, (beg, end_, rep_text), spliced
 
-let assert_available_split_cli ~expected_patterns ~fills src =
+let assert_available_split_cli ?(run = false) ~expected_patterns ~fills src =
   let _, _, arms, _, spliced = decode_and_splice_split_cli src in
   let pats = List.map (fun (pat, af) ->
       assert_equal ~msg:"open arm" false af;
@@ -1831,7 +1831,8 @@ let assert_available_split_cli ~expected_patterns ~fills src =
   assert_equal ~printer:(String.concat ", ") expected_patterns pats;
   let filled =
     List.fold_left (fun acc (sub, by) -> replace_once ~sub ~by acc) spliced fills in
-  ignore (infer_source ~check:true filled)
+  let _, annot = infer_source ~check:true filled in
+  if run then check_and_run annot
 
 let run_hole_obs_stats src =
   Terms.reset_state ();
@@ -2594,6 +2595,68 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_hole_given ~goal:"any type"
         "let f = let rec g : ∀n[1 ≤ n]. Integer n → Bool = fun _ -> let _ = ? in True in g 1\n"
         ["1 ≤ n"]);
+  "#965: a split under a curried argument reads the written arrow" >:: (fun () ->
+      let src =
+        "let h = let rec g : ∀n[1 ≤ n]. Integer n → Bool → Bool = fun _ -> function ? in g 1 True\n" in
+      assert_hole_report src {hole|File "<src>", line 1, characters 83-84:
+Hole in h : Bool
+  goal: Bool
+  given: 1 ≤ n
+  g : ∀k[1 ≤ k]. Integer k → Bool → Bool
+  split on Bool:
+    | True -> ?
+      goal: Bool
+      given: 1 ≤ n
+      g : ∀k[1 ≤ k]. Integer k → Bool → Bool
+    | False -> ?
+      goal: Bool
+      given: 1 ≤ n
+      g : ∀k[1 ≤ k]. Integer k → Bool → Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_available_split_cli ~run:true ~expected_patterns:["True"; "False"]
+        ~fills:["-> ?", "-> True"; "-> ?", "-> False"] src);
+  "#965: a split on a matched value stays a split on Bool" >:: (fun () ->
+      assert_hole_report "let h = match True with ?\n" {hole|File "<src>", line 1, characters 24-25:
+Hole in h : ∀a. a
+  goal: any type
+  split on Bool:
+    | True -> ?
+      goal: any type
+    | False -> ?
+      goal: any type
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#965: the written precondition rules out a curried GADT arm" >:: (fun () ->
+      let src = "datatype Nat : num\n\
+                 datacons Zero : Nat 0\n\
+                 datacons Succ : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
+                 let h = let rec g : ∀n[1 ≤ n]. Integer n → Nat n → Bool =\n\
+                 \  fun _ -> function ? in g 1 (Succ Zero)\n" in
+      match fst (run_hole_obs_test src) with
+      | [{ Holes.split = Some { Holes.arms = [_, Holes.Impossible; _, Holes.Open succ_r];
+                                reason = None; _ }; _ } as r] ->
+        assert_equal ~printer:Fun.id "Bool" (Holes.goal_str r);
+        assert_equal ~printer:Fun.id "Bool" (Holes.goal_str succ_r);
+        assert_equal ~printer:(String.concat " ∧ ")
+          ["k + 1 = n"; "1 ≤ n"; "0 ≤ k"] (Holes.atoms_str succ_r.Holes.given)
+      | _ -> assert_failure "expected an impossible Zero arm and an open Succ arm");
+  "#965: a curried field split keeps the sibling-refinement check" >:: (fun () ->
+      let src =
+        "let h = let rec g : ∀n[1 ≤ n]. Integer n → (Bool, Bool) → Bool =\n\
+        \  fun _ -> function (x, y) -> ?[x] in g 1 (True, True)\n" in
+      assert_available_split_cli ~run:true
+        ~expected_patterns:["((True as x), y)"; "((False as x), y)"]
+        ~fills:["-> ?", "-> y"; "-> ?", "-> y"] src;
+      assert_withheld_json
+        ~expected_patterns:["Pair (TB, (True as x))"; "Pair (TB, (False as x))"]
+        ~reason_substr:"sibling pattern refinement"
+        "datatype Tag : type\n\
+         datacons TB : Tag Bool\n\
+         datatype Pair\n\
+         datacons Pair : ∀a. Tag a * a ⟶ Pair\n\
+         let h = let rec g : ∀n[1 ≤ n]. Integer n → Pair → Bool =\n\
+         \  fun _ -> function Pair (TB, x) -> ?[x] in g 1\n");
   "#432: a later failure keeps the reports already made" >:: (fun () ->
       let status, out, err, produced = run_hole_cli {hole|let f = ?
 let g = missing
