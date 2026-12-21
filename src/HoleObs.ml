@@ -3,8 +3,18 @@
 open Defs
 open Terms
 
-(** Deterministic work counters reported by {!Make.run_obs_graph}. *)
+(** Deterministic work counters for one definition body or test.
+    {!Make.run_obs_graph} counts the replay. Constraint generation adds the
+    counts for the target lists it built. *)
 type obs_stats = {
+  obs_target_visits : int;
+  (** Graph node visits while sorting each call's and constructor's holes into
+      target lists. Unwinding an application and looking for a lambda at its
+      head count too. *)
+  obs_target_path_checks : int;
+  (** Branch paths compared while grouping per-arm targets. *)
+  obs_target_entries : int;
+  (** Total length of the target lists. *)
   obs_visits : int;
   (** Graph node visits across collection and discovery. *)
   obs_coverage_lookups : int;
@@ -20,6 +30,9 @@ type obs_stats = {
 }
 
 let empty_obs_stats = {
+  obs_target_visits = 0;
+  obs_target_path_checks = 0;
+  obs_target_entries = 0;
   obs_visits = 0;
   obs_coverage_lookups = 0;
   obs_coverage_pass_checks = 0;
@@ -29,6 +42,9 @@ let empty_obs_stats = {
 }
 
 let add_obs_stats a b = {
+  obs_target_visits = a.obs_target_visits + b.obs_target_visits;
+  obs_target_path_checks = a.obs_target_path_checks + b.obs_target_path_checks;
+  obs_target_entries = a.obs_target_entries + b.obs_target_entries;
   obs_visits = a.obs_visits + b.obs_visits;
   obs_coverage_lookups = a.obs_coverage_lookups + b.obs_coverage_lookups;
   obs_coverage_pass_checks = a.obs_coverage_pass_checks + b.obs_coverage_pass_checks;
@@ -1628,7 +1644,7 @@ end) = struct
       seq_exempted;
     Hashtbl.iter (fun _ -> set_hole_unavailable obs_later_use_msg) later_uses;
     Option.iter (fun f ->
-        f {
+        f { empty_obs_stats with
           obs_visits = !visits;
           obs_coverage_lookups = !coverage_lookups;
           obs_coverage_pass_checks = !coverage_pass_checks;

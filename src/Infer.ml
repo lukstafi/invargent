@@ -1205,7 +1205,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           inner.oe_fvs, (inner.oe_lo, inner.oe_hi) in
       { oe_id = !next_oe_id; oe_fvs; oe_lo; oe_hi; oe_kind }
     end in
+  let target_visits = ref 0 and target_path_checks = ref 0 and target_entries = ref 0 in
   let rec collect_all_holes acc oe =
+    incr target_visits;
     if oe.oe_lo > oe.oe_hi then acc
     else match oe.oe_kind with
       | Oe_hole h -> h :: acc
@@ -1226,6 +1228,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) ->
         collect_all_holes acc inner in
   let rec unwrap_lam prefix oe =
+    incr target_visits;
     match oe.oe_kind with
     | Oe_lam (_, arms, shadowed_arms) -> Some (prefix, oe.oe_id, arms, shadowed_arms)
     | Oe_seq (es, Some ret) -> unwrap_lam (es @ prefix) ret
@@ -1234,10 +1237,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
   let add_per_arm path h per_arm =
     let rec insert = function
       | [] -> [(path, [h])]
-      | (p, hs) :: rest when p = path -> (p, h :: hs) :: rest
-      | entry :: rest -> entry :: insert rest in
+      | (p, hs as entry) :: rest ->
+        incr target_path_checks;
+        if p = path then (p, h :: hs) :: rest else entry :: insert rest in
     insert per_arm in
   let rec split_arg_holes path (direct, per_arm, crossed) oe =
+    incr target_visits;
     if oe.oe_lo > oe.oe_hi then (direct, per_arm, crossed)
     else match oe.oe_kind with
       | Oe_hole h ->
@@ -1260,6 +1265,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         split_arg_holes path acc body
       | Oe_app _ ->
         let rec peel_app args e =
+          incr target_visits;
           match e.oe_kind with
           | Oe_app (e1, e2) -> peel_app (e2 :: args) e1
           | _ -> (e, args) in
@@ -1316,7 +1322,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (* Any hole syntactically attached to an [App] or [Cons] cannot bypass a
          sequencing frame, since an enclosing partial application could still
          drop its requirements. *)
-      let disqualify h = h.hole_seq_eligible := false in
+      let disqualify h =
+        incr target_entries;
+        h.hole_seq_eligible := false in
       List.iter disqualify direct;
       List.iter (fun (_, hs) -> List.iter disqualify hs) per_arm;
       List.iter disqualify crossed;
@@ -2173,9 +2181,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
   (match holes with
    | None -> ()
    | Some recorded ->
+     let on_hole_obs replay =
+       Option.iter (fun f ->
+           f { replay with
+               HoleObs.obs_target_visits = !target_visits;
+               obs_target_path_checks = !target_path_checks;
+               obs_target_entries = !target_entries }) on_hole_obs in
      match slice_holes ~since:before_all recorded with
-     | [] -> ()
-     | new_holes -> run_obs_graph ?on_hole_obs ~globals:gamma0 new_holes root_oe);
+     | [] ->
+       (* A body can be free of holes while one of its tests has some. *)
+       on_hole_obs HoleObs.empty_obs_stats
+     | new_holes -> run_obs_graph ~on_hole_obs ~globals:gamma0 new_holes root_oe);
   (* Keep every variable a hole's report will name (#432). *)
   Option.iter (List.iter (fun h ->
       let observed = List.concat_map (fun o ->
