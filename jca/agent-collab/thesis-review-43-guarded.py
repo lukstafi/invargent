@@ -371,7 +371,7 @@ def check_compiler(compiler, *, refute_successors=False):
                     check_successor(name, proc.stdout, proc.stderr)
             proc, _ = compile_case("C_ind", def_flags, base_timeout=60)
             assert proc.returncode == 0 and checker_ran(proc), proc
-            print("Verified the guarded controls and eight successor refusals at both bounds.")
+            print(f"Verified the guarded controls and {len(SUCCESSOR_FAILURES)} successor refusals at both bounds.")
             return
 
         # 4. Non-inductive guarded packages under review-43 bounds fail in inference

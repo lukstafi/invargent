@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -78,15 +79,28 @@ class VerifyTutorialLineTest(unittest.TestCase):
             (4, 'external let compare : t\n  "compare"\nlet bsearch key vec = ()\n'),
             (12, "val bsearch : t\n"),
         ]
-        with tempfile.TemporaryDirectory(prefix="invargent-vt-") as tmp:
-            root = Path(tmp)
-            examples = root / "examples"
-            examples.mkdir()
-            (examples / "liquid_bsearch2_harder4_annotated_inplace.gadt").touch()
-            result = subprocess.CompletedProcess(["invargent"], 0, "wrong signature\n")
-            with mock.patch.object(vt, "run", return_value=result):
-                with self.assertRaisesRegex(SystemExit, r"^manual\.tex:12: invargent -inform"):
-                    vt.check_bsearch(blocks, "invargent", examples, root, source_name="manual.tex")
+        comparator = subprocess.CompletedProcess(["ocaml"], 0, "")
+        matched = subprocess.CompletedProcess(
+            ["invargent"], 0, "val bsearch : t\nInvarGenT: Generated file bsearch.gadti\n")
+        wrong = subprocess.CompletedProcess(["invargent"], 0, "wrong signature\n")
+        # The displayed program runs first, then the annotated example, and
+        # both compare their output with the signature displayed at line 12.
+        for source, runs in (
+            ("bsearch.gadt", [comparator, wrong]),
+            ("liquid_bsearch2_harder4_annotated_inplace.gadt", [comparator, matched, wrong]),
+        ):
+            with self.subTest(source=source), \
+                    tempfile.TemporaryDirectory(prefix="invargent-vt-") as tmp:
+                root = Path(tmp)
+                examples = root / "examples"
+                examples.mkdir()
+                (examples / "liquid_bsearch2_harder4_annotated_inplace.gadt").touch()
+                with mock.patch.object(vt, "run", side_effect=runs):
+                    with self.assertRaisesRegex(
+                            SystemExit,
+                            rf"^manual\.tex:12: invargent -inform {re.escape(source)} exited 0"):
+                        vt.check_bsearch(blocks, "invargent", examples, root,
+                                         source_name="manual.tex")
 
     def test_unrecognized_transcript_and_timeout_report_manual_source_line(self):
         bad_manual = (

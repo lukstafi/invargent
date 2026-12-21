@@ -626,7 +626,8 @@ class StubVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "anchor and omitted stubs disagree"):
             e2.classify_and_translate(rec)
 
-    def test_schema_2_replays_offline_and_rejects_downgrade(self) -> None:
+    def _schema_2_replay(self):
+        """Return schema 2 records, their index and a replay over a scratch copy of E1."""
         # In this corpus each omitted branch fills the sole gap in the branch
         # indices and binds original variable 0. Recreate those rows without OCaml.
         records, by_id = _load_e1_records()
@@ -645,48 +646,57 @@ class StubVerificationTests(unittest.TestCase):
                     "quant": "exists", "fresh_outside_stubs": True,
                 })
 
-        with tempfile.TemporaryDirectory(prefix="test_e2_stubs_") as td:
-            inputs = Path(td) / "e1"
-            shutil.copytree(e2.DEFAULT_E1_DIR, inputs, copy_function=shutil.copyfile)
+        td = tempfile.TemporaryDirectory(prefix="test_e2_stubs_")
+        self.addCleanup(td.cleanup)
+        inputs = Path(td.name) / "e1"
+        shutil.copytree(e2.DEFAULT_E1_DIR, inputs, copy_function=shutil.copyfile)
 
-            def replay(verify=False, pins=e2.PINNED_E1_EXPORTS):
-                (inputs / "e2_one_implication.jsonl").write_text(
-                    "".join(json.dumps(r, sort_keys=True) + "\n" for r in records), encoding="utf-8"
-                )
-                return e2.replay_saved_results(
-                    e1_dir=inputs, expected_jsonl_sha256=pins, verify_stubs=verify,
-                    probe_bin=inputs / "absent", use_lean=False,
-                )
+        def replay(verify=False, pins=e2.PINNED_E1_EXPORTS):
+            (inputs / "e2_one_implication.jsonl").write_text(
+                "".join(json.dumps(r, sort_keys=True) + "\n" for r in records), encoding="utf-8"
+            )
+            return e2.replay_saved_results(
+                e1_dir=inputs, expected_jsonl_sha256=pins, verify_stubs=verify,
+                probe_bin=inputs / "absent", use_lean=False,
+            )
 
-            for verify in (False, True):
+        return records, by_id, replay
+
+    def test_schema_2_replays_offline(self) -> None:
+        _, _, replay = self._schema_2_replay()
+        for verify in (False, True):
+            with self.subTest(verify_stubs=verify):
                 res = replay(verify)
                 self.assertTrue(res["stubs_verified"])
                 self.assertEqual(res["stub_source"], "omitted_stubs")
                 self.assertEqual(res["stubs_checked"], 17)
                 self.assertEqual(res["witnesses_replayed"], 18)
 
-            # An excluded component need not contain the parent stub's predicate.
-            comp = by_id["impossible_maximum::item3:safe::comp2"]
-            counts = comp["parent_branch_counts"]
-            comp["omitted_stubs"].append({
-                "branch_index": counts["total"], "pred_u_id": 99, "arg_kind": "var",
-                "var_id": 999, "quant": "exists", "fresh_outside_stubs": True,
-            })
-            comp["full_prefix_blocks"][0]["vars"].append(999)
-            for key in ("total", "non_empty_concl", "stubs"):
-                counts[key] += 1
-            self.assertEqual(replay(pins=None)["witnesses_replayed"], 18)
+    def test_schema_2_excluded_component_needs_no_parent_predicate(self) -> None:
+        _, by_id, replay = self._schema_2_replay()
+        comp = by_id["impossible_maximum::item3:safe::comp2"]
+        counts = comp["parent_branch_counts"]
+        comp["omitted_stubs"].append({
+            "branch_index": counts["total"], "pred_u_id": 99, "arg_kind": "var",
+            "var_id": 999, "quant": "exists", "fresh_outside_stubs": True,
+        })
+        comp["full_prefix_blocks"][0]["vars"].append(999)
+        for key in ("total", "non_empty_concl", "stubs"):
+            counts[key] += 1
+        self.assertEqual(replay(pins=None)["witnesses_replayed"], 18)
 
-            rx = by_id["non_outsidein_rx::item3:rx::cond2"]
-            rx["omitted_stubs"][0]["pred_u_id"] = 999
-            with self.assertRaisesRegex(ValueError, "E1 JSONL SHA-256 mismatch"):
-                replay()
-            with self.assertRaisesRegex(ValueError, "pred_u id"):
-                replay(pins=None)
-            rx["e2_schema_version"] = 1
-            del rx["omitted_stubs"]
-            with self.assertRaisesRegex(ValueError, "requires the exact E1 pin"):
-                replay(pins=None)
+    def test_schema_2_rejects_wrong_predicate_and_downgrade(self) -> None:
+        _, by_id, replay = self._schema_2_replay()
+        rx = by_id["non_outsidein_rx::item3:rx::cond2"]
+        rx["omitted_stubs"][0]["pred_u_id"] = 999
+        with self.assertRaisesRegex(ValueError, "E1 JSONL SHA-256 mismatch"):
+            replay()
+        with self.assertRaisesRegex(ValueError, "pred_u id"):
+            replay(pins=None)
+        rx["e2_schema_version"] = 1
+        del rx["omitted_stubs"]
+        with self.assertRaisesRegex(ValueError, "requires the exact E1 pin"):
+            replay(pins=None)
 
     def test_live_shape_probe_verifies_all_17_omitted_stubs(self) -> None:
         if not PROBE_BIN.is_file():

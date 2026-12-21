@@ -165,6 +165,14 @@ We hold measure and datatype declarations fixed.
   cannot range over `CustomList.List`, and the inferred result refinement
   is `true`. The signature supplies the missing equation.
 
+  To inspect a query, add `-fplugin-opt=LiquidHaskell:--save-query` to the
+  build's GHC options. LiquidHaskell writes the binary query
+  `.liquid/<Module>.hs.bfq` before it pretty-prints the query, and the
+  printer can stall, as it did on `Blind.Simplex`. Bound the build with
+  `timeout`. A `.bfq` file written before the stall is usable: in #891 the
+  `FlattenPairs` query saved this way replayed with LiquidHaskell's solver
+  settings.
+
   Run `python3 check_len_sum.py` here to build the unchanged built-in
   port twice against fresh copies of LiquidHaskell. The first build
   verifies the guard. Deleting just the additive qualifier leaves the

@@ -1274,6 +1274,19 @@ flagship, lineality, and <code>split_nonneg_square_tier3b</code>),
 together with the 21-case comparison ledger, uncertified positive cases,
 and every perturbation counterexample (including full parent and child
 witnesses for lifted counterexamples).</p>
+<p>To check a saved dump without synthesizing its certificates again,
+write it to a file and pass that file to <code>--verify-dump</code>:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-65-polyhedron.py <span class="at">--dump</span> <span class="op">&gt;</span>review-65.json</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-65-polyhedron.py <span class="at">--verify-dump</span> review-65.json</span></code></pre></div>
+<p>The second command decodes each entry of
+<code>public_certificates</code> and <code>lifted_certificates</code>
+and runs the <a href="#checker">exact checkers</a> on its problem and
+certificate. It prints
+<code>Verified 4 public and 12 lifted certificates.</code> and exits 0,
+or lists every certificate that fails or cannot be decoded and exits 1.
+A duplicate JSON key is an error. The replay reads only those two
+sections: it does not check the comparison ledger, the uncertified
+positives or the perturbations.</p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>
