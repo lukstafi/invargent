@@ -82,6 +82,9 @@
  (deps
   test_gen_numbers.py
   count_checker.ml
+  checker-lines.tex
+  %{project_root}/src/Checker.ml
+  %{project_root}/src/Smt.ml
   gen_numbers_test_support.py
   gen_numbers.py
   numbers.tex
