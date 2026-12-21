@@ -7597,7 +7597,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let with_views prov items bindings choices =
       if prov = Written then choices else
       let instance scheme = function
-        | TCons ((Extype _ as tag), args) as ty ->
+        | TCons ((Extype i as tag), args) as ty ->
           let current = List.find_map (function
               | IValConstr (_, k, vs, phi, fields, cn, params, _, _) when k = tag ->
                 Some (vs, phi, fields, cn, params)
@@ -7607,8 +7607,15 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             | None -> Hashtbl.find_opt cns_table tag in
           (* [package_view] can encounter coefficient overflow during
              substitution, before [Contract.simplify_package] sees the guard. *)
-          Option.bind decl (package_view scheme args)
-          |> Option.map (fun body -> ty, body)
+          (match Option.bind decl (package_view scheme args) with
+           | Some body -> Some (ty, body)
+           | None ->
+             (* Without a view the printer opens the package itself, and the
+                same overflow would escape from writing the interface (#974).
+                Opening it here lets [with_numeric_range_error] locate it at
+                the item. *)
+             if Hashtbl.mem sigma tag then ignore (unviewed_package i args);
+             None)
         | _ -> None in
       let views = List.filter_map (fun (x, ((_, _, ty) as scheme)) ->
           match List.filter_map (instance scheme) (package_instances ty) with

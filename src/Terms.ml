@@ -2904,15 +2904,18 @@ let package_body (vs, pre, ty) args (ws, guard, fields, _, params) =
     Some (open_package ~avoid args (ws, guard, payload, pvs))
   | _ -> None
 
+(* The body the printer shows for a package instance without a view. *)
+let unviewed_package i args =
+  let vs, phi, ty, _, pvs = Hashtbl.find sigma (Extype i) in
+  let ty = match ty with [ty] -> ty | _ -> assert false in
+  open_package args (vs, phi, ty, pvs)
+
 let () = pr_exty :=
   fun (print, views) ppf (i, args) ->
     let evs, phi, ty =
       match List.assoc_opt (TCons (Extype i, args)) views with
       | Some body -> body
-      | None ->
-        let vs, phi, ty, _, pvs = Hashtbl.find sigma (Extype i) in
-        let ty = match ty with [ty] -> ty | _ -> assert false in
-        open_package args (vs, phi, ty, pvs) in
+      | None -> unviewed_package i args in
     (* A package body introduces a new scope. *)
     let pr_conj = print, [] in
     if !show_extypes then fprintf ppf "∃%d:" i else fprintf ppf "∃";

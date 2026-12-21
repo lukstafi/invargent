@@ -675,6 +675,9 @@ val package_instances : typ -> typ list
     of the enclosing scheme's variables. *)
 val package_body : typ_scheme -> typ list ->
   Defs.var_name list * formula * typ list * cns_name * typ list -> typ_scheme option
+
+(** The body printed for an instance of package [i] that has no view. *)
+val unviewed_package : int -> typ list -> typ_scheme
 val pr_written_scheme :
   Format.formatter -> written_scheme -> unit
 val pr_ans :
