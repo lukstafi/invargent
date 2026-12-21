@@ -5,8 +5,6 @@ ResourceWarning. Callers assert on the exit code and any other diagnostics.
 """
 
 from pathlib import Path
-import hashlib
-import re
 import shutil
 import subprocess
 import sys
@@ -97,8 +95,23 @@ def run_gen_numbers_on_results(
         "cross_host.json": cross_host_bytes,
         "toolchain.txt": toolchain_bytes,
     }
+    ablation_mutated = (
+        ablation_bytes is not None
+        and ablation_bytes != (ROOT / "bench" / "results" / "ablation.csv").read_bytes()
+    )
+    if ablation_mutated:
+        # Keep the committed search_faults/ paired with the committed ablation.csv
+        # under fake_root and pass the mutated results via --results-dir without
+        # search_faults/, matching gen_numbers.py's historical fallback.
+        shutil.copyfile(ROOT / "bench" / "results" / "ablation.csv", results_dir / "ablation.csv")
+        target_dir = Path(tmp) / f"{root_name}_results"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if not (target_dir / "mutation").exists():
+            shutil.copytree(ROOT / "bench/results/mutation", target_dir / "mutation")
+    else:
+        target_dir = results_dir
     for name, raw in sources.items():
-        dst = results_dir / name
+        dst = target_dir / name
         if name in effective_drop:
             if dst.exists() or dst.is_symlink():
                 dst.unlink()
@@ -106,26 +119,12 @@ def run_gen_numbers_on_results(
             dst.write_bytes(raw)
         elif not dst.exists():
             shutil.copy(ROOT / "bench" / "results" / name, dst)
-    if ablation_bytes is not None:
-        sf_ab = results_dir / "search_faults" / "ablation_other_type.csv"
-        if sf_ab.exists():
-            new_sha = hashlib.sha256(ablation_bytes).hexdigest()
-            sf_ab.write_text(
-                re.sub(
-                    r"^# ablation_sha256: [0-9a-f]{64}$",
-                    f"# ablation_sha256: {new_sha}",
-                    sf_ab.read_text(encoding="utf-8"),
-                    count=1,
-                    flags=re.M,
-                ),
-                encoding="utf-8",
-            )
     out_dir = Path(tmp) / out_name
     out_dir.mkdir(parents=True, exist_ok=True)
-    proc = run_gen_numbers(
-        ["--root", str(fake_root), "--out", str(out_dir)],
-        script=script, cwd=cwd, env=env,
-    )
+    cli_args = ["--root", str(fake_root), "--out", str(out_dir)]
+    if ablation_mutated:
+        cli_args.extend(["--results-dir", str(target_dir)])
+    proc = run_gen_numbers(cli_args, script=script, cwd=cwd, env=env)
     return proc, out_dir
 
 
