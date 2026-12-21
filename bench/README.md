@@ -82,6 +82,46 @@ byte for byte and fill in `publication_revision` (initially null). Keep the
 summary with the run records. The optional mutation study has its own
 [publication procedure](#mutation-study-with-the-checker-on).
 
+### Packaging smoke step
+
+Refresh the paper's generated TeX files with `dune build @paper` while
+`src/Checker.ml` and `src/Smt.ml` still match the measured revision, and
+commit the published tables together with the regenerated
+`doc/icfp27/checker-lines.tex`, `doc/icfp27/numbers.tex` and
+`doc/icfp27/tables.tex` (`package_artifact.py` reads every published file
+from `HEAD`, not the working tree). Then build the anonymized archive and
+run its enclosed README checks in a fresh directory outside the checkout.
+Choose absent `artifact` and `unpacked` directories under `$scratch`.
+
+```bash
+(
+  set -eu
+  mkdir "$scratch/artifact"
+  python3 -B doc/icfp27/package_artifact.py "$scratch/artifact"
+  mkdir "$scratch/unpacked"
+  unzip -q "$scratch/artifact/artifact.zip" -d "$scratch/unpacked"
+  cd "$scratch/unpacked"
+  dune build
+  mkdir replay
+  ocaml doc/icfp27/count_checker.ml . > replay/checker-lines.tex
+  python3 -B doc/icfp27/gen_numbers.py --out replay
+  for name in checker-lines numbers tables; do
+    cmp "doc/icfp27/$name.tex" "replay/$name.tex"
+  done
+)
+```
+
+After any failure, start again with fresh `artifact` and `unpacked`
+directories. `package_artifact.py` refuses an archive whose
+`checker-lines.tex`, `numbers.tex` or `tables.tex` differs from the
+measured compiler and anonymized tables. Unpacking into a fresh directory and running `dune build`
+with the three `cmp` checks additionally verifies that the zipped compiler
+builds from the trimmed Dune rules and that the archive's `README.md`
+commands reproduce all three TeX outputs byte for byte. To also check the
+upstream LiquidHaskell counts from the unpacked archive, run the
+`bench/liquid/check_upstream.py` commands in its `README.md`. On a host with
+Lean 4.19.0, run `cd "$scratch/unpacked/proofs" && lake build`.
+
 ## Exporting Horn headers
 
 ```bash

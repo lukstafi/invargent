@@ -107,5 +107,11 @@
 
 (rule
  (alias runtest)
- (deps test_package_artifact.py package_artifact.py gen_numbers.py)
+ (deps
+  test_package_artifact.py
+  package_artifact.py
+  gen_numbers.py
+  artifact.md
+  %{project_root}/bench/liquid/check_upstream.py
+  %{project_root}/bench/liquid/README.md)
  (action (run python3 -B test_package_artifact.py)))

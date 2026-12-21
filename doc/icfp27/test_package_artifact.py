@@ -1,7 +1,9 @@
 """Exercise the publication boundary without needing a Git checkout in Dune."""
 
 import hashlib
+import importlib.util
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -103,6 +105,30 @@ class Artifact(unittest.TestCase):
                 patch.object(package.subprocess, "check_output", return_value=b"new"), \
                 self.assertRaisesRegex(ValueError, "checker-lines.tex differs"):
             package.verify(Path(root), {"doc/icfp27/checker-lines.tex": b"old"})
+
+    def test_upstream_check_packaged(self):
+        self.assertIn("bench/liquid", package.PUBLISHED)
+        self.assertIn("bench/dsolve.tsv", package.PUBLISHED)
+        script = package.ROOT / "bench/liquid/check_upstream.py"
+        spec = importlib.util.spec_from_file_location("check_upstream", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertTrue(module.PINS)
+        for rel in ("bench/liquid/check_upstream.py", "bench/liquid/README.md",
+                    "doc/icfp27/artifact.md"):
+            with self.subTest(path=rel):
+                data = (package.ROOT / rel).read_bytes()
+                package.check_text(rel, data)
+        for rel in ("doc/icfp27/artifact.md", "bench/liquid/README.md"):
+            text = (package.ROOT / rel).read_text(encoding="utf-8")
+            unwrapped = re.sub(r"\s*\\\n\s*", " ", text)
+            with self.subTest(readme=rel):
+                self.assertIn("check_upstream.py", unwrapped)
+                for repo, sha in module.PINS.items():
+                    self.assertIn(
+                        f"fetch --depth=1 https://github.com/ucsd-progsys/{repo}.git {sha}",
+                        unwrapped,
+                    )
 
 
 if __name__ == "__main__":
