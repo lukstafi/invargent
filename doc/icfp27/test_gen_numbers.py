@@ -1986,10 +1986,18 @@ class GenNumbersCliTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
-            self.assertEqual(
-                int(got["AblationRecordedNondefaultCells"]),
-                int(got["AblationNondefaultCells"]) + 1,
+            excluded_progs = {
+                r["program"] for r in killed_ab
+                if r["strategy"] == "none" and r["outcome"] in ("timeout", "killed")
+            }
+            expected_recorded = sum(r["strategy"] != "none" for r in killed_ab)
+            expected_active = sum(
+                r["strategy"] != "none" and r["program"] not in excluded_progs
+                for r in killed_ab
             )
+            self.assertGreater(expected_recorded, expected_active)
+            self.assertEqual(int(got["AblationRecordedNondefaultCells"]), expected_recorded)
+            self.assertEqual(int(got["AblationNondefaultCells"]), expected_active)
             self.assertEqual(
                 int(got["AllPrograms"])
                 + int(got["FloorRuns"])
