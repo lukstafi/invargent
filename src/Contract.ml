@@ -1080,11 +1080,15 @@ let check_interface_scheme ?(views = []) ?(written_packages = [])
           List.find_map (fun (v_pkg, v_body) ->
               if norm_num_typ (subst_typ sigma_orig v_pkg) = pkg then
                 let evs, v_phi, v_ty = v_body in
-                let bound = vars_of_list evs in
-                let outer_sb = VarMap.filter (fun v _ -> not (VarSet.mem v bound)) sigma_orig in
+                (* The view's witnesses are fresh only for the published
+                   scheme; freshen them so that the matched outer scope
+                   cannot capture them. *)
+                let evs, ren = freshening_vars evs in
+                let v_phi = hvsubst_formula ren v_phi
+                and v_ty = hvsubst_typ ren v_ty in
                 Some (evs,
-                      List.map (fun a -> norm_num_atom (subst_atom outer_sb a)) v_phi,
-                      norm_num_typ (subst_typ outer_sb v_ty))
+                      List.map (fun a -> norm_num_atom (subst_atom sigma_orig a)) v_phi,
+                      norm_num_typ (subst_typ sigma_orig v_ty))
               else None) p_views in
         let rec check_pairs = function
           | [] -> Satisfied

@@ -301,18 +301,22 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
             let prev = Option.value (Hashtbl.find_opt pat_matches idx) ~default:[] in
             Hashtbl.replace pat_matches idx (prev @ [x, entry])) paired)
     (List.rev !name_order);
-  let lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
-        Some (name, sorts)
-      | _ -> None) parsed) in
-  let order = order_of_struct_items parsed in
   let cur_lattice = ref LatticeDefs.empty_poset in
   let active_imported = Hashtbl.create 32 in
   let published_checks = Hashtbl.create 16 in
   let add_published_check loc pair =
     let prev = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
     Hashtbl.replace published_checks loc (prev @ [pair]) in
-  let validate_or_fail x (entry : Interface.val_entry) =
+  (* A regenerated interface prints each scheme at its definition's place,
+     so the scheme may use only the declarations that precede the site: a
+     later datatype or order would make the printed file unreadable. *)
+  let validate_or_fail idx x (entry : Interface.val_entry) =
+    let before = List.filteri (fun i _ -> i < idx) parsed in
+    let lookup = index_sorts (List.filter_map (function
+        | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+          Some (name, sorts)
+        | _ -> None) before) in
+    let order = order_of_struct_items before in
     match Interface.validate_scheme_in_program ~lookup ~order ~lattice:!cur_lattice entry with
     | Ok () -> true
     | Error msg ->
@@ -334,7 +338,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
         | LetRecVal (doc, x, e, None, tests, loc) ->
           (match Hashtbl.find_opt named_matches idx with
            | Some entry when not (List.mem (x, loc) disabled) ->
-             if validate_or_fail x entry then (
+             if validate_or_fail idx x entry then (
                let ex_items = Interface.activate_entry entry in
                Hashtbl.replace active_imported (x, loc) entry;
                ex_items @ [LetRecVal (doc, x, e,
@@ -345,7 +349,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
         | LetVal (doc, (PVar (x, _) as p), e, None, loc) ->
           (match Hashtbl.find_opt named_matches idx with
            | Some entry when not (List.mem (x, loc) disabled) ->
-             if validate_or_fail x entry then (
+             if validate_or_fail idx x entry then (
                let ex_items = Interface.activate_entry entry in
                Hashtbl.replace active_imported (x, loc) entry;
                ex_items @ [LetVal (doc, p, e,
@@ -358,7 +362,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
           (if mode = Verify then
              match Hashtbl.find_opt named_matches idx with
              | Some entry ->
-               if validate_or_fail x entry then
+               if validate_or_fail idx x entry then
                  add_published_check loc (x, entry)
              | None -> ());
           [item]
@@ -367,7 +371,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
              match Hashtbl.find_opt pat_matches idx with
              | Some pairs ->
                List.iter (fun (x, entry) ->
-                   if validate_or_fail x entry then
+                   if validate_or_fail idx x entry then
                      add_published_check loc (x, entry)) pairs
              | None -> ());
           [item]
@@ -382,50 +386,31 @@ let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
   let check_inhabited (entry : Interface.val_entry) =
     let _, phi, _ = entry.ve_scheme in
     ignore (Infer.check_rigid_inhabited entry.ve_loc phi) in
+  let check_binding ~loc ~choices name (entry : Interface.val_entry) published =
+    check_inhabited entry;
+    let views = Option.value (List.assoc_opt name choices.views) ~default:[] in
+    let written_packages = Interface.packages_of_entry entry in
+    let outcome =
+      Contract.check_interface_scheme ~views ~written_packages
+        ~written:entry.ve_scheme ~published () in
+    if outcome <> Contract.Satisfied then
+      on_verdicts ~extra_packages:written_packages
+        [Contract.{ name; loc; local = false; written = entry.ve_scheme;
+                    published; flexible = false; outcome }] in
+  let pairs_at loc = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
   List.iter (function
       | ILetRecVal (_, x, _, sch, _, choices, _, loc) ->
-        (match Hashtbl.find_opt published_checks loc with
-         | None -> ()
-         | Some pairs ->
-           List.iter (fun (name, (entry : Interface.val_entry)) ->
-               if name = x then
-                 let () = check_inhabited entry in
-                 let views = Option.value (List.assoc_opt x choices.views) ~default:[] in
-                 let written_packages = Interface.packages_of_entry entry in
-                 let outcome =
-                   Contract.check_interface_scheme ~views ~written_packages
-                     ~written:entry.ve_scheme ~published:sch () in
-                 if outcome <> Contract.Satisfied then
-                   let verdict = Contract.{
-                       name = x; loc; local = false;
-                       written = entry.ve_scheme; published = sch;
-                       flexible = false; outcome;
-                     } in
-                   on_verdicts ~extra_packages:written_packages [verdict]) pairs)
+        List.iter (fun (name, entry) ->
+            if name = x then check_binding ~loc ~choices x entry sch) (pairs_at loc)
       | ILetVal (_, _, _, _, typ_schs, choices, _, loc) ->
-        (match Hashtbl.find_opt published_checks loc with
-         | None -> ()
-         | Some pairs ->
-           List.iter (fun (name, (entry : Interface.val_entry)) ->
-               match List.assoc_opt name typ_schs with
-               | None ->
-                 raise (Report_toplevel
-                          (Printf.sprintf "Interface %s declares val %s, which produced no binding"
-                             sig_fname name, Some entry.ve_loc))
-               | Some pub_sch ->
-                 check_inhabited entry;
-                 let views = Option.value (List.assoc_opt name choices.views) ~default:[] in
-                 let written_packages = Interface.packages_of_entry entry in
-                 let outcome =
-                   Contract.check_interface_scheme ~views ~written_packages
-                     ~written:entry.ve_scheme ~published:pub_sch () in
-                 if outcome <> Contract.Satisfied then
-                   let verdict = Contract.{
-                       name; loc; local = false;
-                       written = entry.ve_scheme; published = pub_sch;
-                       flexible = false; outcome;
-                     } in
-                   on_verdicts ~extra_packages:written_packages [verdict]) pairs)
+        List.iter (fun (name, (entry : Interface.val_entry)) ->
+            match List.assoc_opt name typ_schs with
+            | None ->
+              raise (Report_toplevel
+                       (Printf.sprintf "Interface %s declares val %s, which produced no binding"
+                          sig_fname name, Some entry.ve_loc))
+            | Some pub_sch -> check_binding ~loc ~choices name entry pub_sch)
+          (pairs_at loc)
       | _ -> ()) items
 
 let same_existing_path p1 p2 =
@@ -447,10 +432,17 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let base = Filename.remove_extension fname in
   let sig_fname = base ^ ".gadti" in
   let ml_fname = match ml_fname with None -> base ^ ".ml" | Some f -> f in
-  if interface_mode <> Infer_default && do_ml && same_existing_path ml_fname sig_fname then
-    raise (Report_toplevel
-             ("Refusing to write OCaml export over the input interface " ^ sig_fname,
-              None));
+  (* Every file the run may write, so that none of them replaces the
+     interface it reads. *)
+  if interface_mode <> Infer_default then
+    List.iter (fun (what, enabled, path) ->
+        if enabled && path <> "" && same_existing_path path sig_fname then
+          raise (Report_toplevel
+                   (Printf.sprintf "Refusing to write %s over the input interface %s"
+                      what sig_fname, None)))
+      ["OCaml export", do_ml, ml_fname;
+       "checker log", true, !Checker.log_file;
+       "Horn clauses", true, !Horn.output_file];
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
   let source = read_text_file ~what:None fname in
@@ -502,21 +494,22 @@ let process_file ?(do_sig=false) ?(do_ml=false)
          if non_imported <> [] then (
            source_refused := true;
            default_source non_imported)) in
+  let make_commit_handler prep_opt =
+    match interface_mode, prep_opt with
+    | Verify, Some prep ->
+      Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
+              ~on_verdicts:(fun ~extra_packages vs ->
+                  match on_written_schemes with
+                  | Some f -> f vs
+                  | None ->
+                    Contract.refuse_with ~origin:(Contract.Interface sig_fname)
+                      ~extra_packages vs))
+    | _ -> None in
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();
     let source_refused = ref false in
     let hole_written = make_written_handler ~mode:interface_mode prep_opt source_refused in
-    let hole_commit = match interface_mode, prep_opt with
-      | Verify, Some prep ->
-        Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
-                ~on_verdicts:(fun ~extra_packages vs ->
-                    match on_written_schemes with
-                    | Some f -> f vs
-                    | None ->
-                      Contract.refuse_with ~origin:(Contract.Interface sig_fname)
-                        ~extra_packages vs))
-      | _ -> None in
-    report_holes ~json:holes_json ~source ?on_commit:hole_commit
+    report_holes ~json:holes_json ~source ?on_commit:(make_commit_handler prep_opt)
       ~on_written_schemes:hole_written fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
@@ -546,16 +539,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let run_single_pass ~disabled pass_parsed pass_prep_opt =
     let source_refused = ref false in
     let eff_written = make_written_handler ~mode:interface_mode pass_prep_opt source_refused in
-    let eff_commit = match interface_mode, pass_prep_opt with
-      | Verify, Some prep ->
-        Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
-                ~on_verdicts:(fun ~extra_packages vs ->
-                    match on_written_schemes with
-                    | Some f -> f vs
-                    | None ->
-                      Contract.refuse_with ~origin:(Contract.Interface sig_fname)
-                        ~extra_packages vs))
-      | _ -> None in
+    let eff_commit = make_commit_handler pass_prep_opt in
     let current_item = ref None in
     let failed_item = ref None in
     let eff_item_event = match interface_mode, on_item_event with

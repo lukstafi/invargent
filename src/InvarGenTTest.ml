@@ -20073,7 +20073,30 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_hbad, out_hbad = run_invargent_cli ["-verify"; "-no_ml"; hid_file] in
                 assert_equal ~msg:out_hbad ~printer:pr_process_status (Unix.WEXITED 2) st_hbad;
                 assert_bool ("expected refusal on lo naming 0 ≤ n:\n" ^ out_hbad)
-                  (contains out_hbad "for lo" && contains out_hbad "0 ≤")));
+                  (contains out_hbad "for lo" && contains out_hbad "0 ≤");
+                (* The package view of a pattern-bound [f] keeps its witness
+                   apart from the matched outer variable: [∃j[j = k]] does not
+                   hold of a successor, while an alpha-renamed bound does. *)
+                List.iter (fun (label, ext_scheme, iface, expected) ->
+                    let v_file = Filename.concat dir (label ^ ".gadt") in
+                    let v_sig = Filename.concat dir (label ^ ".gadti") in
+                    write_text_file v_file
+                      ("external let grow : " ^ ext_scheme ^ " = \"fun x -> x + 1\"\n\
+                        let (f, b) = (grow, True)\n");
+                    let st_vg, out_vg = run_invargent_cli ["-no_ml"; v_file] in
+                    assert_equal ~msg:(label ^ " gen: " ^ out_vg) ~printer:pr_process_status
+                      (Unix.WEXITED 0) st_vg;
+                    write_text_file v_sig iface;
+                    let st_vv, out_vv = run_invargent_cli ["-verify"; "-no_ml"; v_file] in
+                    assert_equal ~msg:(label ^ ": " ^ out_vv) ~printer:pr_process_status
+                      (Unix.WEXITED expected) st_vv;
+                    if expected = 2 then
+                      assert_bool (label ^ ": expected refusal on f:\n" ^ out_vv)
+                        (contains out_vv "for f"))
+                  ["view_capture", "∀n. Integer n → ∃i[n ≤ i ∧ n ≤ i + 1]. Integer i",
+                   "val f : ∀k. Integer k → ∃j[j = k]. Integer j\n", 2;
+                   "view_alpha", "∀n. Integer n → ∃i[n + 1 ≤ i ∧ n ≤ i]. Integer i",
+                   "val f : ∀k. Integer k → ∃j[k + 1 ≤ j]. Integer j\n", 0]));
 
           "verify refuses unmatched val, missing/malformed .gadti, and incompatible datatype arity" >:: (fun () ->
             with_export_dir ~prefix:"invargent_989_err_" (fun dir ->
@@ -20124,6 +20147,28 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_upd, out_upd = run_invargent_cli ["-update"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_upd ~printer:pr_process_status (Unix.WEXITED 0) st_upd;
                 assert_bool (input_file sig_file) (contains (input_file sig_file) "Box n");
+                (* A scheme that needs a declaration placed after its definition
+                   is refused by -verify, and -update infers the definition anew
+                   so that a fresh reader accepts the regenerated file. *)
+                List.iter (fun (label, src, iface) ->
+                    let d_file = Filename.concat dir (label ^ ".gadt") in
+                    let d_sig = Filename.concat dir (label ^ ".gadti") in
+                    write_text_file d_file src;
+                    write_text_file d_sig iface;
+                    let st_dv, out_dv = run_invargent_cli ["-verify"; "-no_ml"; d_file] in
+                    assert_equal ~msg:(label ^ " verify: " ^ out_dv) ~printer:pr_process_status
+                      (Unix.WEXITED 2) st_dv;
+                    assert_bool (label ^ ": " ^ out_dv) (contains out_dv "is incompatible with");
+                    let st_du, out_du = run_invargent_cli ["-update"; "-no_ml"; d_file] in
+                    assert_equal ~msg:(label ^ " update: " ^ out_du) ~printer:pr_process_status
+                      (Unix.WEXITED 0) st_du;
+                    let st_dr, out_dr = run_invargent_cli ["-verify"; "-no_ml"; d_file] in
+                    assert_equal ~msg:(label ^ " reread: " ^ out_dr ^ "\n" ^ input_file d_sig)
+                      ~printer:pr_process_status (Unix.WEXITED 0) st_dr)
+                  ["order_after", "let id x = x\norder Low <= High\nlet z = True\n",
+                   "order Low <= High\nval id : ∀o[o ≤ High]. Bool → Bool\n";
+                   "datatype_after", "let id x = x\ndatatype Box : type\nlet z = True\n",
+                   "datatype Box : type\nval id : Box (Bool, Bool) → Box (Bool, Bool)\n"];
                 (* Shadowing: k = n, 0 < k < n, and k > n; external val ignored for val matching. *)
                 let sh_file = Filename.concat dir "sh.gadt" in
                 let sh_sig = Filename.concat dir "sh.gadti" in
@@ -20169,8 +20214,25 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                   (contains updated "val stale1 : ∀n[1 ≤ n]. Integer n → Integer n");
                 assert_bool ("valid restrictive contract on keep must survive:\n" ^ updated)
                   (contains updated "val keep : ∀n[5 ≤ n]. Integer n → Integer n");
-                assert_bool ("stale2 must recover existential result:\n" ^ updated)
-                  (contains updated "val stale2 :" && contains updated "∃");
+                let val_block text name =
+                  let rec skip = function
+                    | [] -> []
+                    | l :: rest ->
+                      if String.starts_with ~prefix:("val " ^ name ^ " :") l then l :: take rest
+                      else skip rest
+                  and take = function
+                    | [] | "" :: _ -> []
+                    | l :: rest -> l :: take rest in
+                  String.concat "\n" (skip (String.split_on_char '\n' text)) in
+                let fl_file = Filename.concat dir "multi_flagless.gadt" in
+                write_text_file fl_file (input_file src_file);
+                let st_fl0, out_fl0 = run_invargent_cli ["-no_ml"; fl_file] in
+                assert_equal ~msg:out_fl0 ~printer:pr_process_status (Unix.WEXITED 0) st_fl0;
+                let flagless_stale2 =
+                  val_block (input_file (Filename.concat dir "multi_flagless.gadti")) "stale2" in
+                assert_bool "flagless stale2 is existential" (contains flagless_stale2 "∃");
+                assert_equal ~msg:"stale2 must recover its flagless scheme" ~printer:Fun.id
+                  flagless_stale2 (val_block updated "stale2");
                 let st_v, out_v = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_v ~printer:pr_process_status (Unix.WEXITED 0) st_v;
                 (* Full-fallback oracle with nested non-target efunction: must match flagless output byte for byte. *)
@@ -20243,6 +20305,23 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                   (Unix.WEXITED 2) st_ml_alias;
                 assert_bool out_ml_alias (contains out_ml_alias "Refusing to write OCaml export");
                 assert_equal ~printer:Fun.id "val id : ∀a. a → a\n" (input_file sig_file);
+                (* The checker log and the Horn export may not name the input
+                   interface either. *)
+                List.iter (fun (label, flags, needle) ->
+                    let st, out = run_invargent_cli (flags @ ["-no_ml"; src_file]) in
+                    assert_equal ~msg:(label ^ ": " ^ out) ~printer:pr_process_status
+                      (Unix.WEXITED 2) st;
+                    assert_bool (label ^ ": " ^ out) (contains out needle);
+                    assert_equal ~msg:label ~printer:Fun.id "val id : ∀a. a → a\n"
+                      (input_file sig_file))
+                  ["verify+check_log", ["-verify"; "-check_log"; sig_file],
+                   "Refusing to write checker log";
+                   "update+check_log", ["-update"; "-check_log"; sig_file],
+                   "Refusing to write checker log";
+                   "verify+horn", ["-verify"; "-horn"; sig_file],
+                   "Refusing to write Horn clauses";
+                   "update+horn", ["-update"; "-horn"; sig_file],
+                   "Refusing to write Horn clauses"];
                 (* -verify -no_sig is accepted as redundant. *)
                 let st_vn, out_vn = run_invargent_cli ["-verify"; "-no_sig"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_vn ~printer:pr_process_status (Unix.WEXITED 0) st_vn;
