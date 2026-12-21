@@ -4167,6 +4167,21 @@ external let id : ∀a. a → a = "fun x -> x"
      "= fun u -> let p = ? in (fun _ -> if ? then True else False) p",
      2, 0, None;
    ]);
+  "#966: the refusal covers an item's body and tests together" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let rec f = fun x -> if ? then positive x else True
+  test f ?
+let rec g = fun x -> let p = ? in True
+  test let y = 0 in if ? then positive y else True
+let h = fun u -> ?
+|hole} in
+      assert_equal ~printer:string_of_int 5 (List.length rs);
+      let guard label r = assert_bool (label ^ ": the guard keeps its report") (r.Holes.guard <> None) in
+      guard "guard in the body" (List.nth rs 0);
+      assert_hole_unavail "hole in the test" "detached branches of a guard hole" (List.nth rs 1);
+      assert_hole_unavail "hole in the body" "detached branches of a guard hole" (List.nth rs 2);
+      guard "guard in the test" (List.nth rs 3);
+      assert_hole_goal_req "separate definition" (Some "any type") [] (List.nth rs 4));
   "#774: a scalar call discharges both arithmetic operands" >:: (fun () ->
       let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let f = fun u -> let b = positive (? + ?) in (fun x -> x) b

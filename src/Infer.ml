@@ -1094,6 +1094,20 @@ let connected_undirected seed phi =
   let reach = loop seed in
   List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (fvs_atom a)))) phi
 
+(* A hole's value can reach a guard's detached branches along any path the
+   observation graph follows (#966). When a guard's branches use a local,
+   the item's ordinary holes are refused rather than tracked along each
+   path. Constraint generation applies this to each expression before
+   discovery; [hole_reports] applies it again to the item's body and tests
+   together. *)
+let refuse_beside_detached_guards holes =
+  if List.exists (fun h -> match h.hole_guard with
+      | Some gh -> gh.gh_uses <> []
+      | None -> false) holes
+  then List.iter (fun h ->
+      if Option.is_none h.hole_guard then
+        h.hole_obs_unavailable := Some obs_detached_guard_msg) holes
+
 let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(shadowed_scalars=CNames.empty) ?(rigid_without_chi=false) ?rigid_params ?rigid_preconds ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
   let is_trusted_scalar = function
     | TCons (c, [_]) when c = integertype && not (CNames.mem c shadowed_scalars) -> true
@@ -2160,16 +2174,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
      match slice_holes ~since:before_all recorded with
      | [] -> ()
      | new_holes ->
-       (* A hole's value can reach a guard's detached branches along any
-          path the observation graph follows (#966). When a guard's
-          branches use a local, the definition's ordinary holes are refused
-          rather than tracked along each path. *)
-       if List.exists (fun h -> match h.hole_guard with
-           | Some gh -> gh.gh_uses <> []
-           | None -> false) new_holes
-       then List.iter (fun h ->
-           if Option.is_none h.hole_guard then
-             h.hole_obs_unavailable := Some obs_detached_guard_msg) new_holes;
+       refuse_beside_detached_guards new_holes;
        run_obs_graph ?on_hole_obs ~globals:gamma0 new_holes root_oe);
   (* Keep every variable a hole's report will name (#432). *)
   Option.iter (List.iter (fun h ->
@@ -3215,6 +3220,7 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
 let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
+  refuse_beside_detached_guards observations;
   (* Display substitutions run in three stages:
      1. provisional naming ([nice_sb]);
      2. published eliminations ([top_elim]), keeping products factored when a
