@@ -8,6 +8,43 @@ val version : string
 (** Annotate [let-in] nodes in fallback mode of .ml generation. *)
 val let_in_fallback : bool ref
 
+(** Per-attempt OCaml CPU time limit in seconds under [-auto] (0 disables). *)
+val auto_timeout : int ref
+
+(** The eight user-level search parameters varied by [-auto]. *)
+type auto_config = {
+  same_with_assertions : bool;
+  prefer_bound_to_local : bool;
+  only_off_by_1 : bool;
+  prefer_guess : bool;
+  iterations_timeout : int;
+  term_abd_timeout : int;
+  num_abd_rotations : int;
+  abd_timeout_count : int;
+}
+
+type auto_attempt_status =
+  | Auto_ok
+  | Auto_failed
+  | Auto_timeout
+
+type auto_attempt = {
+  attempt_index : int;
+  attempt_flags : string list;
+  attempt_status : auto_attempt_status;
+  attempt_wall_time : float;
+}
+
+type auto_outcome = {
+  winning_flags : string list option;
+  winning_attempt : int option;
+  attempts : auto_attempt list;
+}
+
+val snapshot_auto_config : unit -> auto_config
+val auto_schedule : has_pos_assertions:bool -> auto_config -> (auto_config * string list) list
+val program_has_pos_assertions : Terms.struct_item list -> bool
+
 type normalized_constraint = {
   nc_q_ops : Defs.quant_ops;
   nc_prefix : NumQuery.quant_block list;
@@ -109,6 +146,9 @@ val process_file :
   ?verif_ml:bool ->
   ?full_annot:bool ->
   ?holes_json:bool ->
+  ?auto:bool ->
+  ?auto_timeout:int ->
+  ?on_auto_result:(auto_outcome -> unit) ->
   ?on_item_event:(Infer.item_event -> unit) ->
   ?on_normalized:(normalized_constraint -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
