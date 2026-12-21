@@ -58,7 +58,7 @@ EDIT_KINDS = frozenset({"guard", "literal", "premise", "index"})
 EVAL_FIELDS = ("program", "tier", "invargent", "flags", "fixture_sha256")
 EVAL_OUTCOMES = frozenset({"accepts", "rejects", "checker rejects", "timeout", "killed"})
 REJECT_VERDICTS = frozenset({
-    "search_failure", "value_restriction", "refuted", "undecided", "timeout", "tool_error",
+    "search_failure", "value_restriction", "refuted", "undecided", "timeout",
 })
 RUNTIME_OUTCOMES = frozenset({"ok", "assertion", "other", "signal", "timeout"})
 RETRY_MARKER = "-full_annot on compile failures"
@@ -392,7 +392,9 @@ def _read_mutation_results(path, expected_keys, plan_digest, *, is_retry):
             )
         else:
             valid = (
-                (v in REJECT_VERDICTS or (v == "parse_error" and key[1] == "excluded"))
+                (v in REJECT_VERDICTS
+                 or (v == "tool_error" and key[1] in EDIT_KINDS)
+                 or (v == "parse_error" and key[1] == "excluded"))
                 and not (c or link or run)
             )
         if not valid:

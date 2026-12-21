@@ -282,9 +282,9 @@ To reproduce both tables from the archived cohort, extract that evaluation
 and run `--report`:
 
 ```sh
-git show 1fff7276:bench/results/results.csv > "$scratch/results.csv"
+git show 1fff7276:bench/results/results.csv > "$scratch/evaluation.csv"
 python3 -B bench/mutation_study.py --report \
-  --evaluation "$scratch/results.csv" \
+  --evaluation "$scratch/evaluation.csv" \
   --mutation-dir bench/results/mutation
 ```
 

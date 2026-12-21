@@ -368,6 +368,16 @@ class Reporting(unittest.TestCase):
                    for r in prows]
             self._write_csv(mut_dir / "results.csv", ph, study.RESULT_FIELDS, bad)
 
+        def baseline_tool_error(_ev, mut_dir, _eh, _ef, _er, _pr, ph, prows, _rh, _rrows):
+            bad = [r if r[:2] != ["s1", "original"] else ["s1", "original", "", "", "tool_error", "", "", "", "err"]
+                   for r in prows]
+            self._write_csv(mut_dir / "results.csv", ph, study.RESULT_FIELDS, bad)
+
+        def excluded_tool_error(_ev, mut_dir, _eh, _ef, _er, _pr, ph, prows, _rh, _rrows):
+            bad = [r if r[:2] != ["s2", "excluded"] else ["s2", "excluded", "", "", "tool_error", "", "", "", "err"]
+                   for r in prows]
+            self._write_csv(mut_dir / "results.csv", ph, study.RESULT_FIELDS, bad)
+
         def bad_plan_counts(_ev, mut_dir, _eh, _ef, _er, plan_rows, _ph, _prows, _rh, _rrows):
             bad = [r if r[:2] != ["d1", "original"] else [*r[:6], "2", *r[7:]] for r in plan_rows]
             self._write_csv(mut_dir / "plan.csv", [], study.PLAN_FIELDS, bad)
@@ -383,10 +393,20 @@ class Reporting(unittest.TestCase):
             ("extra retry row", extra_retry_row, "row keys do not match"),
             ("accepted excluded", accepted_excluded, "excluded program accepted"),
             ("inconsistent stage", inconsistent_stage, "inconsistent stages"),
+            ("original tool_error", baseline_tool_error, "inconsistent stages"),
+            ("excluded tool_error", excluded_tool_error, "inconsistent stages"),
             ("plan counts mismatch", bad_plan_counts, "sample count"),
         ]:
             with self.subTest(case=label):
                 run_bad(fn, pattern)
+
+        # A tool_error on a mutant edit stays valid and counts as non-accepted.
+        with tempfile.TemporaryDirectory() as tmp:
+            eval_path, mut_dir, _eh, _ef, _er, _pr, ph, prows, _rh, _rrows = self._make_cohort(Path(tmp))
+            with_err = [r if r[:2] != ["s1", "guard"] else ["s1", "guard", "5", "7", "tool_error", "", "", "", "err"]
+                        for r in prows]
+            self._write_csv(mut_dir / "results.csv", ph, study.RESULT_FIELDS, with_err)
+            self.assertIn("| Guard | 2 | 2 | 1 | 1 |", study.report(eval_path, mut_dir))
 
     def test_cli_rejects_report_flags_in_other_modes(self):
         script = str(Path(study.__file__).resolve())
