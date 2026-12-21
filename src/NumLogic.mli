@@ -366,6 +366,15 @@ type source_scale_result =
     remaining degree-1 solved constants from [eqs]. Multi-step inequality
     cycles of three or more inequalities are outside this boundary.
 
+    Recovery is guaranteed only when this height-ordered elimination keeps
+    the marked coordinate tied to the candidate's coordinates. Redundant
+    rows inside the boundary can fix it without them, by assembling a
+    constant from several rows or by pivoting on another coordinate first.
+    Such a case is a miss: projection drops the equation, a weaker answer
+    that stays sound, and separation raises [Failure "int_of_big_int"],
+    which [Search] and [Infer] turn into a located numeric
+    [Terms.NoAnswer].
+
     Divides by the largest magnitude of a binding coefficient whose [min_int]
     contribution survives intact. For a witnessed equation whose scaled image
     still exceeds [row_fits_atom], publishes a two-summand integer split

@@ -779,6 +779,28 @@ let tests = "NumLogic" >::: [
               | _ -> false) phi in
         let check name source expected guard =
           check_projection ~exact_row:eq_row_match name source expected guard in
+        (* Outside the boundary stated in [NumLogic.mli]: redundant rows fix
+           the marked coordinate without the roots, so recovery misses. The
+           answer must stay implied by both inputs and drop the equation. *)
+        let check_miss name source lost guard =
+          name >:: (fun () ->
+              let lost = numeric_formula lost in
+              let guard = numeric_formula guard in
+              let preserve = NumDefs.fvs_formula (lost @ guard) in
+              let opposite = match guard with
+                | [Leq (a, b, lc)] -> [Leq (b, a, lc)]
+                | _ -> assert false in
+              let br = numeric_formula source in
+              let inputs = [br @ guard; br @ opposite] in
+              let _, _, ans, regions = disjelim empty_q ~target_vs:preserve ~preserve
+                  ~bvs:preserve (List.map (fun phi -> [], phi) inputs) in
+              List.iter (fun input ->
+                  assert_bool "input implies answer" (implies_cnj (satisfiable_exn input) ans))
+                inputs;
+              List.iter (fun phi ->
+                  assert_bool "a stated miss drops the equation"
+                    (not (implies_cnj (satisfiable_exn phi) lost)))
+                (ans :: regions)) in
         [
           check "unit affine equation"
             ("z = x - y ∧ 1/2 = " ^ low ^ " z")
@@ -841,6 +863,13 @@ let tests = "NumLogic" >::: [
             ("y = 8589934592 x ∧ 2305843009213693952/2147483649 = " ^ low ^
              " y ∧ y = -1/4294967298")
             ("268435456/2147483649 = " ^ low ^ " x") "0 ≤ w";
+          check_miss "stated miss: constant assembled from two affine rows"
+            ("y = 2305843009213693952 x ∧ 2305843009213693952/3 = " ^ low ^
+             " y ∧ y + z = -1/6 ∧ y - z ≤ -1/6 ∧ -1/6 ≤ y - z")
+            ("1/3 = " ^ low ^ " x") "0 ≤ w";
+          check_miss "stated miss: solved zero displaced by an affine pivot"
+            ("z = 0 ∧ y = 4 x + z ∧ 4/3 + z = " ^ low ^ " y")
+            ("1/3 = " ^ low ^ " x") "0 ≤ w";
           check "alias survives constant reached through an intermediate binding"
             ("x3 = x ∧ y = 4 x ∧ y + x3 - x = -1/" ^ d_const ^ " ∧ 4/3 = " ^ low ^ " y")
             ("1/3 = " ^ low ^ " x") "0 ≤ w";
@@ -3037,6 +3066,22 @@ let tests = "NumLogic" >::: [
       check_eq "split candidate survives oversized source image" ~keep:["z"; "x1"; "x2"; "x3"]
         ~image:("z = " ^ half_low ^ " x1 + x3 + " ^ high ^ " x2 + " ^ high ^ " x2")
         ["2 z = " ^ low ^ " x1 + 1/2 w + " ^ high ^ " y ∧ w = 4 x3 ∧ y = 4 x2"];
+      (* A stated miss (see [NumLogic.mli]) keeps #739's contract: the
+         unpublishable equation raises [Failure] rather than vanishing. *)
+      "stated miss: constant assembled from two affine rows raises Failure" >:: (fun () ->
+          let input = numeric_formula
+              ("y = 2305843009213693952 x ∧ 2305843009213693952/3 = " ^ low ^
+               " y ∧ y + z = -1/6 ∧ y - z ≤ -1/6 ∧ -1/6 ≤ y - z") in
+          List.iter (fun apply ->
+              assert_raises (Failure "int_of_big_int")
+                (fun () -> ignore (separate_subst empty_q ~apply input)))
+            [false; true]);
+      "stated miss: solved zero displaced by an affine pivot raises Failure" >:: (fun () ->
+          let input = numeric_formula ("z = 0 ∧ y = 4 x + z ∧ 4/3 + z = " ^ low ^ " y") in
+          List.iter (fun apply ->
+              assert_raises (Failure "int_of_big_int")
+                (fun () -> ignore (separate_subst empty_q ~apply input)))
+            [false; true]);
       "cancelling nonlinear bindings survive affine recovery" >:: (fun () ->
           let keep = vars_of_list (List.map v ["x"; "y"]) in
           let input = numeric_formula

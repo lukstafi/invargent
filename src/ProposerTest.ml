@@ -597,6 +597,38 @@ let f = fun x -> Mk x
           assert_equal "Numeric inference exceeded the source coefficient range" msg;
           assert_bool "Search refusal carries a source location" (lc <> dummy_loc));
 
+    "#959: stated affine reconstruction misses give located NoAnswer" >:: (fun () ->
+        (* Both conjunctions lie outside the recovery boundary stated in
+           [NumLogic.mli], so the compiler refuses them with a location. *)
+        let program phi = Printf.sprintf {|
+datatype Pair : num * num
+datacons Mk : ∀x, w. (Num x, Num w) ⟶ Pair (x, w)
+
+datatype Guard
+datacons G1 : ∀x, y, z, w[%s ∧ 0 ≤ w].
+  (Num x, Num w) ⟶ Guard
+datacons G2 : ∀x, y, z, w[%s ∧ w ≤ 0].
+  (Num x, Num w) ⟶ Guard
+
+let f = efunction
+  | G1 (x, w) -> Mk (x, w)
+  | G2 (x, w) -> Mk (x, w)
+|} phi phi in
+        let k = 1 lsl 61 in
+        List.iter (fun phi ->
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let prog = Infer.normalize_program
+                (InvarGenT.parse (Lexing.from_string (program phi))) in
+            match InvarGenT.infer ~check:true prog with
+            | _ -> assert_failure ("expected located numeric NoAnswer: " ^ phi)
+            | exception NoAnswer (Num_sort, msg, None, lc) ->
+              assert_equal "Numeric inference exceeded the source coefficient range" msg;
+              assert_bool "refusal carries a source location" (lc <> dummy_loc))
+          [Printf.sprintf "y = %d x ∧ %d/3 = %d y ∧ y + z = -1/6 ∧ y - z ≤ -1/6 ∧ -1/6 ≤ y - z"
+             k k min_int;
+           Printf.sprintf "z = 0 ∧ y = 4 x + z ∧ 4/3 + z = %d y" min_int]);
+
     "Tentative propagates through inner Problem layers before the checker gate runs" >:: (fun () ->
         let checked_count = ref 0 in
         let driver = Proposer.create
