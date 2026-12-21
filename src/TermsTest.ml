@@ -62,15 +62,18 @@ let assert_rigid_underscore_error parser_fn label source =
   | exception Report_toplevel (msg, None) ->
     assert_failure (label ^ ": expected located error, got unlocated: " ^ msg)
 
+let parse_program text =
+  reset_state ();
+  Parser.program Lexer.token (Lexing.from_string text)
+
+let parse_single_binding text =
+  match parse_program text with
+  | [LetVal (_, _, body, _, _)] -> body
+  | _ -> assert_failure ("expected one binding in " ^ text)
+
 let round_trip_assertion source =
-  let parse text =
-    reset_state ();
-    Parser.program Lexer.token (Lexing.from_string text) in
   Fun.protect ~finally:reset_state (fun () ->
-      let printed = pr_to_str pr_program (parse source) in
-      match parse printed with
-      | [LetVal (_, _, body, _, _)] -> body
-      | _ -> assert_failure ("expected one binding in " ^ printed))
+      parse_single_binding (pr_to_str pr_program (parse_program source)))
 
 let tests = "Terms" >::: [
   "#784: mapping reuses untouched types and siblings" >:: (fun () ->
@@ -85,6 +88,25 @@ let tests = "Terms" >::: [
       match subst_typ sb (Fun (keep, TVar x)) with
       | Fun (left, TVar v) when v = y -> assert_bool "unchanged sibling" (left == keep)
       | _ -> assert_failure "missing substitution");
+
+  "n_subst_typ replaces a match whole and descends elsewhere" >:: (fun () ->
+      let c name args = TCons (CNam name, args) in
+      let x = TVar (VId (Type_sort, 1)) in
+      (* A replacement for [List] that accepts only element type [Int]. *)
+      let sb = [CNam "List", (function
+          | [TCons (CNam "Int", [])] -> c "Ints" []
+          | _ -> raise Not_found);
+         CNam "Box", (fun args -> c "Wrapped" args)] in
+      let printer = pr_to_str pr_ty in
+      assert_equal ~msg:"replacement receives the original arguments" ~printer
+        (c "Wrapped" [c "List" [c "Int" []]; x])
+        (n_subst_typ sb (c "Box" [c "List" [c "Int" []]; x]));
+      assert_equal ~msg:"unmatched constructors and arrows descend" ~printer
+        (c "Pair" [Fun (c "Ints" [], x); c "Wrapped" []])
+        (n_subst_typ sb (c "Pair" [Fun (c "List" [c "Int" []], x); c "Box" []]));
+      assert_equal ~msg:"Not_found from the replacement descends" ~printer
+        (c "List" [c "Wrapped" [x]])
+        (n_subst_typ sb (c "List" [c "Box" [x]])));
 
   "#784: callbacks visit each occurrence in order" >:: (fun () ->
       let seen = ref [] in
@@ -398,11 +420,7 @@ external filter : ∀n, a. List (a, n) → ∃k[k ≤ n].List (a, k) =
     );
 
   "#776: a sequence keeps its right operand outside the let" >:: (fun () ->
-    let parse expr =
-      reset_state ();
-      match Parser.program Lexer.token (Lexing.from_string ("let a = " ^ expr)) with
-      | [LetVal (_, _, body, _, _)] -> body
-      | _ -> assert_failure expr in
+    let parse expr = parse_single_binding ("let a = " ^ expr) in
     Fun.protect ~finally:reset_state (fun () ->
         let printed = pr_to_str pr_uexpr (parse "((let z = 0 in ()); z)") in
         match parse printed with
