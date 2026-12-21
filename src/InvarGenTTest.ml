@@ -16787,25 +16787,32 @@ let general x y = mk x y
           (Format.asprintf "%a" Terms.pr_signature annot));
       "#974: a package that overflows when printed is refused at its definition" >:: (fun () ->
         (* Doubling [n] scales the guard's coefficient past [max_int]: the
-           package has no view, and the printer would open it itself. *)
-        let source coefficient = Printf.sprintf {|
+           package has no view, and the printer would open it itself, also
+           where it sits inside another package's payload. *)
+        let source (result, impl) coefficient = Printf.sprintf {|
 external let plus : ∀i,j. Integer i → Integer j → Integer (i + j) = "(+)"
-external let mk : ∀n. Integer n → ∃i[0 ≤ %d n]. Integer i = "fun a -> a"
+external let mk : ∀n. Integer n → %s = "fun a -> %s"
 let twice x = mk (plus x x)
-|} coefficient in
-        (match infer_source ~check:true (source max_int) with
-         | exception Terms.NoAnswer (Defs.Num_sort, msg, _, loc)
-           when contains msg "source coefficient range" ->
-           assert_equal ~printer:string_of_int 4 loc.Defs.beg_pos.Lexing.pos_lnum
-         | exception exn ->
-           assert_failure ("expected a range stop at twice, got: " ^ Printexc.to_string exn)
-         | _ -> assert_failure "expected a range stop at twice");
-        let status, out = run_invargent_cli_on_source [] (source max_int) in
-        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_bool ("expected a located range stop:\n" ^ out)
-          (contains out "line 4" && contains out "source coefficient range"
-           && not (contains out "Fatal error"));
-        let _, annot = infer_source ~check:true (source 3) in
+|} (result coefficient) impl in
+        let direct = Printf.sprintf "∃i[0 ≤ %d n]. Integer i", "a"
+        and nested = Printf.sprintf "∃k.(Integer k, ∃i[0 ≤ %d n]. Integer i)", "(a, a)" in
+        List.iter (fun (label, payload) ->
+            (match infer_source ~check:true (source payload max_int) with
+             | exception Terms.NoAnswer (Defs.Num_sort, msg, _, loc)
+               when contains msg "source coefficient range" ->
+               assert_equal ~msg:label ~printer:string_of_int 4
+                 loc.Defs.beg_pos.Lexing.pos_lnum
+             | exception exn ->
+               assert_failure (label ^ ": expected a range stop at twice, got: "
+                               ^ Printexc.to_string exn)
+             | _ -> assert_failure (label ^ ": expected a range stop at twice"));
+            let status, out = run_invargent_cli_on_source [] (source payload max_int) in
+            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_bool (label ^ ": expected a located range stop:\n" ^ out)
+              (contains out "line 4" && contains out "source coefficient range"
+               && not (contains out "Fatal error")))
+          ["direct", direct; "nested", nested];
+        let _, annot = infer_source ~check:true (source direct 3) in
         check_and_run annot;
         assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
           "external val plus : ∀i, j. Integer i → Integer j → Integer (i + j)
