@@ -2118,8 +2118,11 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
 
   "#989: Interface scheme check matches existential arguments by role, not parameter order" >::
     (fun () ->
-      Terms.reset_state ();
-      Defs.current_file_name := "roles.gadt";
+      let saved_fname = !Defs.current_file_name in
+      Fun.protect ~finally:(fun () ->
+          Defs.current_file_name := saved_fname;
+          reset_state ()) @@ fun () ->
+      reset_state ();
       (* Package parameters are sorted by name, so after swapping [m] and
          [n] they align by name but not by role; the ordinary arguments
          after the package fix the roles. *)

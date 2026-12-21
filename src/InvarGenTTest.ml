@@ -19979,6 +19979,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 assert_equal ~msg:"refused verify must leave .gadti bytes unchanged" ~printer:Fun.id
                   weaker_sig (input_file sig_file);
                 let observer_refuses file needle =
+                  let saved_fname = !Defs.current_file_name in
+                  Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_fname)
+                  @@ fun () ->
                   Terms.reset_state ();
                   Infer.reset_state ();
                   match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
@@ -20038,6 +20041,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 assert_equal ~msg:out_bad ~printer:pr_process_status (Unix.WEXITED 2) st_bad;
                 assert_bool ("expected missing atom 1 ≤ n:\n" ^ out_bad) (contains out_bad "1 ≤ n");
                 let observer_refuses file needle =
+                  let saved_fname = !Defs.current_file_name in
+                  Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_fname)
+                  @@ fun () ->
                   Terms.reset_state ();
                   Infer.reset_state ();
                   match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
@@ -20386,6 +20392,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 (* Repeated in-process library calls must not leak state. *)
                 let r_file = Filename.concat dir "rep.gadt" in
                 write_text_file r_file "let f x = if 1 <= x then x else assert false\n";
+                let saved_fname = !Defs.current_file_name in
+                Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_fname)
+                @@ fun () ->
                 Terms.reset_state ();
                 Infer.reset_state ();
                 ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false ~verif_ml:false r_file);
