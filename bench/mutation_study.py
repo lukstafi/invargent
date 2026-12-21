@@ -208,19 +208,19 @@ def run_job(job):
         return key + ["accepted", *run_export(work)]
 
 
+def _row_key(row):
+    return tuple(row[k] for k in RESULT_FIELDS[:4])
+
+
 def retry_exports(all_jobs, digest, primary=PLAN.with_name("results.csv")):
     header, _, rows = ev.read_csv_with_header(primary, strict=True)
     if ev.parse_header_meta(header, keys={"plan_sha256"}).get("plan_sha256") != digest:
         raise ValueError("primary run used a different plan")
-
-    def key(row):
-        return tuple(row[k] for k in RESULT_FIELDS[:4])
-
-    by_key = {key(row): row for row in rows}
-    if len(by_key) != len(rows) or by_key.keys() != {key(job[0]) for job in all_jobs}:
+    by_key = {_row_key(row): row for row in rows}
+    if len(by_key) != len(rows) or by_key.keys() != {_row_key(job[0]) for job in all_jobs}:
         raise ValueError("primary run does not cover the plan exactly once")
     return [(row, src, [*flags, "-full_annot"]) for row, src, flags in all_jobs
-            if by_key[key(row)]["compile"] == "failed"]
+            if by_key[_row_key(row)]["compile"] == "failed"]
 
 
 def run_study(plan, retry=False, plan_path=PLAN):
@@ -259,10 +259,6 @@ def _is_hex(value, length):
 
 def _is_uint(value):
     return bool(re.fullmatch(r"0|[1-9][0-9]*", value or ""))
-
-
-def _row_key(row):
-    return tuple(row[k] for k in RESULT_FIELDS[:4])
 
 
 def _read_plan(plan_path):

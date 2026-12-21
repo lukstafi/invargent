@@ -228,7 +228,8 @@ class Reporting(unittest.TestCase):
         ]
         retry_rows = [
             ["d1", "literal", "20", "21", "accepted", "ok", "failed", "", "link err"],
-            ["s1", "premise", "15", "20", "accepted", "ok", "ok", "ok", ""],
+            # A timed-out replay leaves the primary acceptance intact.
+            ["s1", "premise", "15", "20", "timeout", "", "", "", ""],
         ]
         self._write_csv(mut_dir / "annotated.csv", retry_header, study.RESULT_FIELDS, retry_rows)
         return eval_path, mut_dir, eval_header, eval_fields, eval_rows, plan_rows, primary_header, primary_rows, retry_header, retry_rows
