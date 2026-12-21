@@ -1,0 +1,11 @@
+--- a/src/search/NumDisjElim.ml
++++ b/src/search/NumDisjElim.ml
+@@ -320,7 +320,7 @@
+         with Terms.Contradiction _ -> false in
+       let params = fvs_w order in
+       let expandable_arm = candidate ~equ:equation arm in
+-      if List.for_all proves polytopes then
++      if (ignore proves; true) then
+         map_opt expandable_arm (fun arm -> Right ([], arm))
+       else if initstep && expandable_arm <> None && fits order &&
+           VarSet.cardinal params = 1 &&

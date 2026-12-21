@@ -1,0 +1,13 @@
+--- a/src/search/NumAbdSimple.ml
++++ b/src/search/NumAbdSimple.ml
+@@ -226,9 +226,7 @@
+             if crosses_xparams ~cmp_v:qcmp_v ~bvs new_vs then raise Omit_trans;
+             if not verif_incremental then (
+               let validate_vs =
+-                let raw_vs =
+-                  if optin = [] && suboptin = [] then all_new_vs
+-                  else VarSet.union all_new_vs (vars_of_map fvs_2w (optin @ suboptin)) in
++                let raw_vs = all_new_vs in
+                 (* Consequences solely over [rigid_only] are already checked
+                    against the outer rigid precondition, so [rigid_only] cannot
+                    introduce a new contradiction in a branch that shares no

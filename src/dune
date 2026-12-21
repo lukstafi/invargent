@@ -236,13 +236,28 @@
 
 (alias
  (name runtest)
- (deps (alias mutation-check)))
+ (deps (alias mutation-check) (alias search-faults-check)))
 
 (rule
  (alias mutation-check)
  (deps ../bench/test_mutation_study.py ../bench/mutation_study.py ../bench/evaluate.py
        ../bench/results/mutation/plan.csv ../examples/liquid_bsearch2_harder4_exact.gadt)
  (action (run python3 -B ../bench/test_mutation_study.py %{exe:GuardProbe.exe} %{exe:Main.exe})))
+
+(rule
+ (alias search-faults-check)
+ (deps ../bench/test_search_faults.py ../bench/search_faults.py ../bench/mutation_study.py
+       ../bench/evaluate.py ../bench/programs.tsv ../bench/results/ablation.csv
+       (glob_files ../bench/search_faults/*)
+       NumQuery.ml Infer.ml
+       search/SearchChecks.ml search/NumAbdBranches.ml search/NumAbdSimple.ml
+       search/NumDisjElim.ml search/NumPrune.ml
+       ../examples/liquid_bsearch2_harder4_exact.gadt
+       ../examples/affine_quarters.gadt
+       ../examples/liquid_bsearch2_simpler.gadt
+       ../examples/translated_coordinate.gadt
+       ../examples/weighted_prefix_cycle.gadt)
+ (action (run python3 -B ../bench/test_search_faults.py %{exe:FaultProbe.exe} %{exe:Main.exe})))
 
 (test
  (name CheckNativeLink)

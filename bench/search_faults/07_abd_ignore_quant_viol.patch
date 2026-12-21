@@ -1,0 +1,17 @@
+--- a/src/search/NumAbdSimple.ml
++++ b/src/search/NumAbdSimple.ml
+@@ -254,12 +254,12 @@
+                 else validation in
+               let eqn, ineqn, optin, suboptin = split_w_atom a' in
+               let (_, _, _, _, new_viol as acc) =
+-                solve_scoped ~use_quants:(if VarSet.is_empty rigid_only then Fail_viol bvs else Store_viol param_bvs)
++                solve_scoped ~use_quants:Ignore_viol
+                   ~charge:(NumEnv.search_row_charge env "abd_simple.solve")
+                   ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
+                   ~optis:(optin @ optis_acc) ~suboptis:(suboptin @ suboptis_acc)
+                   ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
+-              if not (List.for_all rigid_viol_ok new_viol) then raise Omit_trans;
++              ignore (rigid_viol_ok, new_viol);
+               let src_optis_in = if source_ext then optin @ src_optis0 else src_optis0
+               and src_suboptis_in = if source_ext then suboptin @ src_suboptis0 else src_suboptis0 in
+               try_trans validation (acc, optin, suboptin, src_optis_in, src_suboptis_in)

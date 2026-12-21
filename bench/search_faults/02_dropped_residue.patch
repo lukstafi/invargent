@@ -1,0 +1,20 @@
+--- a/src/search/SearchChecks.ml
++++ b/src/search/SearchChecks.ml
+@@ -1131,15 +1131,8 @@
+             check ~fallback true (facts @ kept) rest
+           | None -> fail hidden_extremum_budget_msg
+           | Some false -> refuse () in
+-    match check ~fallback:true false [] residual with
+-    | false, _ -> Covered None
+-    | true, replaced ->
+-      (* A replacement can join hidden-index groups that passed separately, so
+-         recheck the combined residual unconditionally before it reaches the
+-         negative branches. *)
+-      ignore (check ~fallback:false false [] replaced);
+-      Covered (Some replaced)
+-    | exception Proposed export -> export
++    ignore check;
++    Covered None
+ 
+   let check_hidden_extrema q ?(row_budget = default_hidden_extremum_rows)
+       ?(allow_export = fun () -> true) ~can_export
