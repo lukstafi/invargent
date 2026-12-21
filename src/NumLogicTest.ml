@@ -833,6 +833,9 @@ let tests = "NumLogic" >::: [
       check "surviving mark alongside perturbed mark"
         ("z = 2 x - 2 y ∧ 1/2 + " ^ low ^ " x = " ^ low ^ " z")
         ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
+      check "alias survives fitting solved constant"
+        ("y = 4 x ∧ 4/3 = " ^ low ^ " y")
+        ("1/3 = " ^ low ^ " x") "0 ≤ w";
     ]);
   "#739 widening and simplification retain a fractional bound" >:: (fun () ->
     let phi = numeric_formula ("1/2 ≤ " ^ string_of_int min_int ^ " x") in
@@ -2967,6 +2970,34 @@ let tests = "NumLogic" >::: [
       check_eq "non-constant fractional source" ~keep:["w"; "x"; "y"]
         ~image:("1/4 w + " ^ low ^ " y = " ^ low ^ " x")
         ["z = 2 x - 2 y ∧ 1/2 w = " ^ low ^ " z"];
+      check_eq "alias survives fitting solved constant"
+        ~image:("1/3 = " ^ low ^ " x")
+        ["y = 4 x ∧ 4/3 = " ^ low ^ " y"];
+      "integer-summand equation fallback stays publishable" >:: (fun () ->
+          let keep = vars_of_list (List.map v ["x1"; "x2"; "x3"]) in
+          let input = numeric_formula
+              ("z = " ^ low ^ " x1 + 1/2 w + " ^ high ^ " y ∧ w = 2 x3 ∧ y = 2 x2") in
+          let equivalent = TestFixtures.assert_subst_equiv "integer-summand fallback" input in
+          List.iter (fun apply ->
+              let sb, _, rem = separate_subst empty_q ~keep ~apply input in
+              equivalent sb rem)
+            [false; true]);
+      "cancelling nonlinear bindings survive affine recovery" >:: (fun () ->
+          let keep = vars_of_list (List.map v ["x"; "y"]) in
+          let input = numeric_formula
+              ("z = x + y*y ∧ w = y*y ∧ 1/2 + " ^ low ^ " w ≤ " ^ low ^ " z") in
+          let sb, _, rem = separate_subst empty_q ~keep ~apply:true input in
+          let expected = List.hd (numeric_formula ("1/2 ≤ " ^ low ^ " x")) in
+          let same a b = match flatten ~cmp_v:compare a, flatten ~cmp_v:compare b with
+            | Leq_w x, Leq_w y -> equal_w ~cmp_v:compare x y
+            | _ -> false in
+          assert_bool "recovers 1/2 <= min_int x" (List.exists (same expected) rem);
+          TestFixtures.assert_subst_equiv "cancelling nonlinear bindings" input sb rem);
+      "implies_projected stays inconclusive on blocked fractional reconstruction" >:: (fun () ->
+          let keep_vars = vars_of_list (List.map v ["x"; "y"]) in
+          let goal = numeric_formula ("z = 2 x - 2 y ∧ 1/" ^ high ^ " = " ^ low ^ " z") in
+          assert_bool "implies_projected returns false rather than raising NoAnswer"
+            (not (NumQuery.implies_projected ~max_rows:8192 ~keep_vars [] goal)));
       check_refused "unpublishable doubled denominator equation"
         ["z = 2 x - 2 y ∧ 1/" ^ high ^ " = " ^ low ^ " z"];
       check_refused "unpublishable doubled denominator equation keep x y" ~keep:["x"; "y"]

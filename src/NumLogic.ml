@@ -1013,6 +1013,13 @@ let row_vars_fit_sides (vars, _, _) =
 let row_fits_sides (vars, cst, _ as row) =
   num_fits_int (abs_num cst) && row_vars_fit_sides row
 
+let row_fits_split_eq (vars, cst, _) =
+  let limit = minus_num (!/min_int +/ !/min_int) in
+  let fits c =
+    let m = abs_num c in
+    num_fits_int m || (is_integer_num m && m <=/ limit) in
+  fits cst && List.for_all (fun (_, c) -> fits c) vars
+
 let can_expand_term w = row_fits_int (norm_by_gcd w)
 
 let row_fits_rhs (vars, cst, loc) =
@@ -1215,6 +1222,9 @@ let source_scale_detail ~cmp_v cnj =
       then None else Some (equation, row, marked)
     | _ -> None in
   let sources = lazy (List.filter_map source cnj) in
+  let source_vars = lazy (List.fold_left (fun acc (_, (vs, _, _), _) ->
+      List.fold_left (fun acc (m, _) -> VarSet.union acc (Coord.vars m)) acc vs)
+      VarSet.empty (Lazy.force sources)) in
   (* Solving [z = 2 x - 2 y] together with [1/2 = min_int z] replaces [z]
      with a constant. Retain non-source affine equations whose coefficients
      fit within [max_int] so candidate coordinates can rebuild the binding
@@ -1228,8 +1238,9 @@ let source_scale_detail ~cmp_v cnj =
            | _ -> None)
         | _ -> None) cnj) in
   (* Incremental reduced row echelon elimination on affine rows. Ordering
-     surviving coordinates last expresses every determined non-root in those
-     coordinates alone without modifying [solve]. *)
+     source coordinates first and surviving coordinates last expresses
+     source terms in surviving coordinates before consulting solved fallback
+     constants, without modifying [solve]. *)
   let elim_affine ~cmp_v rows =
     let rec loop acc = function
       | [] -> Some acc
@@ -1249,27 +1260,29 @@ let source_scale_detail ~cmp_v cnj =
     if vars = [] then Scale_miss else
     let root_vars = List.fold_left (fun acc (m, _) ->
         VarSet.union acc (Coord.vars m)) VarSet.empty vars in
+    let src_vars = Lazy.force source_vars in
     let is_root m = match Coord.as_var m with
       | Some v -> VarSet.mem v root_vars
       | None -> false in
+    let tier v =
+      if VarSet.mem v root_vars then 2
+      else if VarSet.mem v src_vars then 0
+      else 1 in
     let cmp_v' v1 v2 =
-      let r1 = VarSet.mem v1 root_vars and r2 = VarSet.mem v2 root_vars in
-      if r1 <> r2 then (if r1 then 1 else -1)
+      let t1 = tier v1 and t2 = tier v2 in
+      if t1 <> t2 then compare t1 t2
       else cmp_v v1 v2 in
-    let safe_eqs = MonMap.fold (fun m rhs acc ->
-        if not (Coord.is_nonlin m || w_has_nonlinear rhs) && row_fits_sides rhs then
-          diff ~cmp_v ([m, !/1], !/0, loc) rhs :: acc
-        else acc) eqs (Lazy.force affine_eqs) in
-    match elim_affine ~cmp_v:cmp_v' safe_eqs with
+    match elim_affine ~cmp_v:cmp_v' (Lazy.force affine_eqs) with
     | None -> Scale_miss
     | Some raw_sb ->
       let affine_sb = MonMap.fold (fun m rhs acc ->
           if is_root m then acc else MonMap.add m (norm_w ~cmp_v rhs) acc)
           raw_sb MonMap.empty in
-      let eqs_fallback = MonMap.filter (fun m (rhs_vars, _, _ as rhs) ->
-          not (Coord.is_nonlin m || w_has_nonlinear rhs || is_root m ||
-               MonMap.mem m affine_sb) &&
-          not (List.exists (fun (m', _) -> MonMap.mem m' affine_sb) rhs_vars)) eqs in
+      (* Keep degree-1 solved bindings not rebuilt by [affine_sb], including
+         nonlinear right-hand sides that cancel after substitution. *)
+      let eqs_fallback = MonMap.filter (fun m (rhs_vars, _, _) ->
+          not (Coord.is_nonlin m || is_root m || MonMap.mem m affine_sb) &&
+          not (List.exists (fun (m', _) -> sb_touches_mon affine_sb m') rhs_vars)) eqs in
       let affine_sb =
         if MonMap.is_empty eqs_fallback then affine_sb
         else MonMap.map (subst_w ~cmp_v eqs_fallback) affine_sb in
@@ -1301,10 +1314,13 @@ let source_scale_detail ~cmp_v cnj =
         else Some (equation, ratio >/ !/0, row_fits_atom w, w, loc_union src_loc loc) in
       let rec find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc = function
         | [] ->
-          (match blocked_eq, pos_loc, neg_loc with
-           | Some lc, _, _ -> Scale_blocked lc
-           | None, Some lc1, Some lc2 -> Scale_blocked (loc_union lc1 lc2)
-           | _ -> Scale_miss)
+          (* Leave two-summand integer equations to [expand_signed_sides]. *)
+          if equ && row_fits_split_eq candidate then Scale_miss
+          else
+            (match blocked_eq, pos_loc, neg_loc with
+             | Some lc, _, _ -> Scale_blocked lc
+             | None, Some lc1, Some lc2 -> Scale_blocked (loc_union lc1 lc2)
+             | _ -> Scale_miss)
         | source :: rest ->
           match image source with
           | Some (true,_,true,w,_) when equ -> Scale_recovered w
