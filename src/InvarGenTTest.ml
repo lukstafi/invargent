@@ -20164,6 +20164,23 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_upd, out_upd = run_invargent_cli ["-update"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_upd ~printer:pr_process_status (Unix.WEXITED 0) st_upd;
                 assert_bool (input_file sig_file) (contains (input_file sig_file) "Box n");
+                (* A stale [Array] contract against an annotated polymorphic
+                   identity: the built-in passes the site check before its
+                   declaration, and only the whole program fixes its arity and
+                   sorts. *)
+                List.iter (fun (label, decl, expected, needle) ->
+                    let a_file = Filename.concat dir (label ^ ".gadt") in
+                    let a_sig = Filename.concat dir (label ^ ".gadti") in
+                    write_text_file a_file
+                      ("let id : ∀a. a → a = fun x -> x\ndatatype Array : " ^ decl ^ "\n");
+                    write_text_file a_sig "datatype Array : type\nval id : Array Bool → Array Bool\n";
+                    let st_a, out_a = run_invargent_cli ["-verify"; "-no_ml"; a_file] in
+                    assert_equal ~msg:(label ^ ": " ^ out_a) ~printer:pr_process_status
+                      (Unix.WEXITED expected) st_a;
+                    assert_bool (label ^ ": " ^ out_a) (contains out_a needle))
+                  ["array_arity_changed", "type * int", 2, "Type arity mismatch for Array";
+                   "array_sort_changed", "int", 2, "Sort mismatch for Array";
+                   "array_unchanged", "type", 0, ""];
                 (* A kept scheme that needs a declaration placed after its
                    definition would print an unreadable interface: -update infers
                    without the interface, and a fresh reader accepts the result.

@@ -307,20 +307,24 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   let add_published_check loc pair =
     let prev = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
     Hashtbl.replace published_checks loc (prev @ [pair]) in
-  (* Verify mode checks a scheme against the declarations before its
-     definition, for a sharper refusal. Update mode checks it against the
-     whole program; whether its regenerated file reads back is checked on
-     the printed text instead. *)
-  let validate_or_fail idx x (entry : Interface.val_entry) =
-    let before = match mode with
-      | Verify -> List.filteri (fun i _ -> i < idx) parsed
-      | Update | Infer_default -> parsed in
+  (* Every scheme is checked against the whole program's declarations:
+     a built-in such as [Array] passes the site check before its own
+     declaration, so only the whole program fixes its arity and sorts.
+     Verify mode also checks the declarations before the definition, for a
+     sharper refusal; whether update mode's regenerated file reads back is
+     checked on the printed text instead. *)
+  let validate_against items entry =
     let lookup = index_sorts (List.filter_map (function
         | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
           Some (name, sorts)
-        | _ -> None) before) in
-    let order = order_of_struct_items before in
-    match Interface.validate_scheme_in_program ~lookup ~order ~lattice:!cur_lattice entry with
+        | _ -> None) items) in
+    let order = order_of_struct_items items in
+    Interface.validate_scheme_in_program ~lookup ~order ~lattice:!cur_lattice entry in
+  let validate_or_fail idx x (entry : Interface.val_entry) =
+    let at_site () = match mode with
+      | Verify -> validate_against (List.filteri (fun i _ -> i < idx) parsed) entry
+      | Update | Infer_default -> Ok () in
+    match Result.bind (at_site ()) (fun () -> validate_against parsed entry) with
     | Ok () -> true
     | Error msg ->
       match mode with
