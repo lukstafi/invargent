@@ -837,6 +837,13 @@ let tests = "NumLogic" >::: [
           check "alias survives redundant constant binding"
             ("y = 4 x ∧ 4/3 = " ^ low ^ " y ∧ y = -1/" ^ d_const)
             ("1/3 = " ^ low ^ " x") "0 ≤ w";
+          check "alias above the height of a redundant constant"
+            ("y = 8589934592 x ∧ 2305843009213693952/2147483649 = " ^ low ^
+             " y ∧ y = -1/4294967298")
+            ("268435456/2147483649 = " ^ low ^ " x") "0 ≤ w";
+          check "alias survives constant reached through an intermediate binding"
+            ("x3 = x ∧ y = 4 x ∧ y + x3 - x = -1/" ^ d_const ^ " ∧ 4/3 = " ^ low ^ " y")
+            ("1/3 = " ^ low ^ " x") "0 ≤ w";
           check "opposite affine bounds witness binding"
             ("z ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ low ^ " z")
             ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
@@ -3004,6 +3011,14 @@ let tests = "NumLogic" >::: [
       check_eq "alias survives redundant constant binding"
         ~image:("1/3 = " ^ low ^ " x")
         ["y = 4 x ∧ 4/3 = " ^ low ^ " y ∧ y = -1/" ^ string_of_int (-(min_int / 4) * 3)];
+      check_eq "alias above the height of a redundant constant"
+        ~image:("268435456/2147483649 = " ^ low ^ " x")
+        ["y = 8589934592 x ∧ 2305843009213693952/2147483649 = " ^ low ^
+         " y ∧ y = -1/4294967298"];
+      check_eq "alias survives constant reached through an intermediate binding"
+        ~image:("1/3 = " ^ low ^ " x")
+        ["x3 = x ∧ y = 4 x ∧ y + x3 - x = -1/" ^ string_of_int (-(min_int / 4) * 3) ^
+         " ∧ 4/3 = " ^ low ^ " y"];
       check_eq "opposite affine bounds witness binding" ~keep:["x"; "y"]
         ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
         ["z ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ low ^ " z"];
