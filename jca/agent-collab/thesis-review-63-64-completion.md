@@ -190,6 +190,7 @@ The domain $D^*$ is a finite intersection of those rational equations and the fi
     If $r_e \ne 0$, concatenating $e$ before a realizing word for $(g, s)$ shows $(g M_e, s \operatorname{sgn}(r_e))$ is reachable with $0 < q |r_e| \le q_{\max}(g M_e, s \operatorname{sgn}(r_e))$.
     When $\min |r| < 1$, the slope $s \operatorname{sgn}(r_e) q |r_e|$ lies between $0$ and $s \operatorname{sgn}(r_e) q_{\max}$, so `NeutralFields.slope_interval` (`thesis-review-63.lean`) proves the inequality for both signs of $t$.
     When all $|r_e| = 1$, $q |r_e| = 1 = q_{\max}$, so the exact row is already present.
+
   Hence $D^*$ is inductive (and when $D^* \cap \{\lambda = 1\} = \emptyset$, no caller has a polyhedral typing and $\emptyset$ is greatest). $\square$
 
 ## 3. Admissible subspace and neutral saturation into Review 64 {#neutral}
