@@ -8839,8 +8839,7 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
         (match monomorphic_local r "arr" with
          | Terms.TCons (CNam "Array", [TCons (CNam "Int", []); _]) -> ()
          | _ -> assert_failure ("expected an Int array: " ^ header));
-        assert_equal ~msg:header 2 (List.length g.Holes.comparisons);
-        assert_equal ~msg:header (Some Holes.Else_checks) g.else_status in
+        assert_guard_bounds 2 g in
       let refused ((header, _) as parts) =
         let r, g = single_guard (source parts) in
         assert_quantifier_refusal g;
