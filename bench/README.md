@@ -373,14 +373,15 @@ python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/result
 ```
 
 The committed CSVs under `bench/results/search_faults/` were recorded at study
-commit `1daa1b51` (`1daa1b51998b097a6def87e7722e3cf31355d829`). On the five
+commit `f5916c7c` (`f5916c7c1e7c156bf583432ee983526441601a23`). On the five
 `other type` cells from `bench/results/ablation.csv`, the checker refuted one
 (`affine_quarters` without `branch_packages`) and accepted four, all of which
 compiled, linked and ran with zero assertion failures. Across the twelve seeded
-faults over all 251 manifest programs, outcomes changed on 129 distinct
+faults over all 251 manifest programs, outcomes changed on 128 distinct
 programs: 116 changed proposals across 104 distinct programs (104 interface
 changes, 1 newly accepted program and 11 export-only certificate changes), plus
-50 intact acceptances lost (44 search failures and 6 timeouts). The checker
+46 intact acceptances lost (45 to search failure and 1 to the 180 s
+inference limit). The checker
 refused 109 of those 116 changed proposals (all 109 refuted, 0 undecided; 1
 recovered by `Proposer` backtracking under the ordinary CLI) and accepted 7
 (5 executed with zero assertion failures and 2 unlinked on missing `getRow`,
