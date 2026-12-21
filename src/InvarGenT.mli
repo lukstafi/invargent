@@ -130,14 +130,23 @@ exception Incomplete_program of int
     and its error went to standard error after a JSON report. *)
 exception Incomplete_program_failed of int
 
+(** How an existing [.gadti] file beside the source is used (#989). *)
+type interface_mode =
+  | Infer_default
+  | Verify
+  | Update
+
 (** Infers a program that holds holes, with the checker off, and prints a
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
     in a committed definition is unreached. Holes of unfinished definitions,
-    including those skipped because a binding was unavailable, are unsolved. *)
+    including those skipped because a binding was unavailable, are unsolved.
+    A refusal raised by [on_commit] or [on_written_schemes] is raised after
+    the reports, so it does not cut later holes short. *)
 val report_holes :
   json:bool ->
   source:string ->
+  ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   string ->
   Terms.struct_item list ->
@@ -152,7 +161,8 @@ val report_holes :
     winner's transcript is copied to [!Checker.log_file] after the Horn
     sessions. A relative log path resolves at that point, against the
     working directory then, so an [on_auto_result] callback that changes
-    directory moves where the log lands. *)
+    directory moves where the log lands. [auto] refuses an [interface_mode]
+    other than [Infer_default]. *)
 val process_file :
   ?do_sig:bool ->
   ?do_ml:bool ->
@@ -161,6 +171,7 @@ val process_file :
   ?verif_ml:bool ->
   ?full_annot:bool ->
   ?holes_json:bool ->
+  ?interface_mode:interface_mode ->
   ?auto:bool ->
   ?auto_timeout:int ->
   ?on_auto_result:(auto_outcome -> unit) ->

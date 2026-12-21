@@ -212,6 +212,7 @@ let finalize_match_case arm_loc when_loc pat guards body =
 
 type parsed_item =
   | Ready of Terms.struct_item
+  | ReadySigVal of Terms.struct_item * Terms.sig_val_kind
   | RawValConstr of
       string option * cns_name * var_name list * formula * typ list *
       typ * (cns_name * loc) option * loc * loc
@@ -294,7 +295,7 @@ let struct_item_uses_order = function
         if scheme_uses_order sch then local := true; sch) VarSet.empty e)) (e :: tests);
     !local || Option.fold ~none:false ~some:(fun w -> scheme_uses_order w.scheme) sch
 
-let finalize_program raw_items =
+let finalize_items raw_items =
   let order_decls = List.filter_map (function
       | Ready (OrderDecl (_, chains, loc)) -> Some (chains, loc)
       | _ -> None) raw_items in
@@ -383,13 +384,13 @@ let finalize_program raw_items =
                     ^", which neither its own ∀ nor an enclosing written scheme binds",
                     Some loc));
         sch) in
-  let items = List.map (function
+  let tagged = List.map (function
       | Ready (LatticeDecl (doc, chains, loc)) ->
         (match LatticeDefs.extend_poset !cur_lattice chains with
          | Ok p ->
            cur_lattice := p;
            LatticeDefs.set_lattice p;
-           LatticeDecl (doc, chains, loc)
+           LatticeDecl (doc, chains, loc), None
          | Error msg -> raise (Report_toplevel (msg, Some loc)))
       | Ready (ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)) ->
         let lattice = !cur_lattice in
@@ -398,20 +399,23 @@ let finalize_program raw_items =
         (match n with
          | Extype _ -> Hashtbl.replace sigma n (vs, phi, args, c_n, c_args)
          | CNam _ -> ());
-        ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)
+        ValConstr (doc, n, vs, phi, args, c_n, c_args, loc), None
       | Ready (PrimVal (doc, x, sch, ext, loc)) ->
-        PrimVal (doc, x, resolve_scheme loc sch, ext, loc)
+        PrimVal (doc, x, resolve_scheme loc sch, ext, loc), None
+      | ReadySigVal (PrimVal (doc, x, sch, ext, loc), kind) ->
+        PrimVal (doc, x, resolve_scheme loc sch, ext, loc), Some kind
+      | ReadySigVal (item, kind) -> item, Some kind
       | Ready (LetVal (doc, p, e, sch, loc)) ->
         let sch = Option.map (fun w -> { w with scheme = resolve_scheme loc w.scheme }) sch in
         (* Inference binds the written variables of a pattern binding
            nowhere around its body, so they do not reach local schemes. *)
         let bound = match p with PVar _ -> written_names sch | _ -> VarSet.empty in
-        LetVal (doc, p, resolve_local_schemes bound e, sch, loc)
+        LetVal (doc, p, resolve_local_schemes bound e, sch, loc), None
       | Ready (LetRecVal (doc, x, e, sch, tests, loc)) ->
         let sch = Option.map (fun w -> { w with scheme = resolve_scheme loc w.scheme }) sch in
         LetRecVal (doc, x, resolve_local_schemes (written_names sch) e, sch,
-                   List.map (resolve_local_schemes VarSet.empty) tests, loc)
-      | Ready item -> item
+                   List.map (resolve_local_schemes VarSet.empty) tests, loc), None
+      | Ready item -> item, None
       | RawValConstr (doc, n, vs, phi, args, res, expected_cn, res_loc, loc) ->
         NumDefs.locate_size_limit (cns_str n) loc @@ fun () ->
         let lattice = !cur_lattice in
@@ -433,8 +437,9 @@ let finalize_program raw_items =
         let more_phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice res_loc more_phi in
         let vs = Aux.unique_sorted (c_args @ vs) in
         let phi = more_phi @ phi in
-        ValConstr (doc, n, vs, phi, args, c_n, c_args, loc))
+        ValConstr (doc, n, vs, phi, args, c_n, c_args, loc), None)
       raw_items in
+  let items, kinds = List.split tagged in
   (* An order declaration may follow unrelated items, but must precede any
      item that uses the order sort or any declared order constant. *)
   (match decl_loc with
@@ -452,7 +457,10 @@ let finalize_program raw_items =
        items);
   let items = check_source_sorts items in
   check_unattached_field_splits items;
-  items
+  List.combine items kinds
+
+let finalize_program raw_items =
+  List.map fst (finalize_items raw_items)
 
 %}
 
@@ -501,8 +509,9 @@ let finalize_program raw_items =
 %nonassoc prec_constr_appl              /* above AS BAR COLONCOLON COMMA */
 %nonassoc LPAREN LBRACKET
 
-%start program signature typ formula cn_branches
+%start program signature interface typ formula cn_branches
 %type <Terms.struct_item list> program signature
+%type <(Terms.struct_item * Terms.sig_val_kind option) list> interface
 %type <Terms.typ> simple_typ typ
 %type <Terms.formula> formula
 %type <(Terms.formula * Terms.formula) list> cn_branches
@@ -1298,15 +1307,18 @@ sig_item_raw:
         Ready (PrimTyp ($1, CNam $4, [], $4, get_loc ())) }
   | opt_docucomment EXTERNAL lident COLON opt_constr_intro typ
       { let vs, phi = rigid_intro $5 in
-        Ready (PrimVal ($1, $3, (vs, phi, $6), Aux.Left $3, get_loc ())) }
+        ReadySigVal (PrimVal ($1, $3, (vs, phi, $6), Aux.Left $3, get_loc ()),
+                     Sig_external) }
   | opt_docucomment EXTERNAL LIDENT_RESERVED lident COLON opt_constr_intro typ
       { if $3 <> "val" then syntax_error ("expected val, got " ^ $3) 3;
         let vs, phi = rigid_intro $6 in
-        Ready (PrimVal ($1, $4, (vs, phi, $7), Aux.Right $4, get_loc ())) }
+        ReadySigVal (PrimVal ($1, $4, (vs, phi, $7), Aux.Right $4, get_loc ()),
+                     Sig_external_val) }
   | opt_docucomment LIDENT_RESERVED lident COLON opt_constr_intro typ
       { if $2 <> "val" then syntax_error ("expected val, got " ^ $2) 2;
         let vs, phi = rigid_intro $5 in
-        Ready (PrimVal ($1, $3, (vs, phi, $6), Aux.Right $3, get_loc ())) }
+        ReadySigVal (PrimVal ($1, $3, (vs, phi, $6), Aux.Right $3, get_loc ()),
+                     Sig_val) }
 ;
 
 sig_item:
@@ -1323,6 +1335,11 @@ sig_item_list:
 signature:
   | start_declarations EOF { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
   | start_declarations sig_item_list EOF { finalize_program (List.concat (List.rev $2)) }
+;
+
+interface:
+  | start_declarations EOF { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
+  | start_declarations sig_item_list EOF { finalize_items (List.concat (List.rev $2)) }
 ;
 
 lident:

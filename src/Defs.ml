@@ -282,7 +282,10 @@ let pr_loc_long ppf loc =
   (* Keep the location on one unbreakable line so editors and compile modes
      parse it even when the file path exceeds the formatter margin (#478). *)
   if loc = dummy_loc then fprintf ppf "{no loc}" else
-    fprintf ppf "File \"%s\", %a:" !current_file_name pr_loc_span loc
+    let fname =
+      if loc.beg_pos.pos_fname <> "" then loc.beg_pos.pos_fname
+      else !current_file_name in
+    fprintf ppf "File \"%s\", %a:" fname pr_loc_span loc
 
 let guard_calls loc = List.sort_uniq compare (List.map fst loc.call_guards)
 

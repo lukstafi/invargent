@@ -23,6 +23,7 @@
   Holes
   Parser
   Lexer
+  Interface
   OCaml
   SmtDecls
   Smt
