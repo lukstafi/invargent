@@ -1634,6 +1634,16 @@ type stats = { mutable queries : int; mutable obligations : int; mutable time : 
 (* [quantified] counts the queries whose goal keeps a quantifier. *)
 let stats = { queries = 0; obligations = 0; time = 0.; quantified = 0 }
 
+let save_stats () =
+  { queries = stats.queries; obligations = stats.obligations;
+    time = stats.time; quantified = stats.quantified }
+
+let restore_stats saved =
+  stats.queries <- saved.queries;
+  stats.obligations <- saved.obligations;
+  stats.time <- saved.time;
+  stats.quantified <- saved.quantified
+
 let rec quantified = function
   | Atoms _ -> false
   | Conj fs -> List.exists quantified fs
@@ -2372,6 +2382,14 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
 let solver_error ?hint msg =
   let msg = match hint with None -> msg | Some hint -> msg ^ "\n" ^ hint in
   raise (Report_toplevel ("Checker: " ^ msg, None))
+
+let reset_log () =
+  if !log_file <> "" then
+    match !Smt.log with
+    | None -> ()
+    | Some ch ->
+      Smt.log := None;
+      close_out_noerr ch
 
 let start_solver ?(timeout = !timeout_ms) ?hint () =
   if !log_file <> "" && !Smt.log = None then

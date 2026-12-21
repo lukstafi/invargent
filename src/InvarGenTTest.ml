@@ -19448,6 +19448,373 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             let _, annot_ex = infer_source exlam_src in
             check_and_run annot_ex);
         ];
+      "meta-automatic mode (-auto)" >::: (
+        let count_sub ~sub s =
+          let slen = String.length sub and n = String.length s in
+          if slen = 0 then 0
+          else
+            let rec loop i acc =
+              if i + slen > n then acc
+              else if String.sub s i slen = sub then loop (i + slen) (acc + 1)
+              else loop (i + 1) acc in
+            loop 0 0 in
+        let run_cli_copy fixture args =
+          with_scratch_copy (example_path fixture) (fun out ->
+              let src = out ^ ".gadt" in
+              let status, stdout, stderr = run_cli ~streams:Split (args @ [src]) in
+              let gadti = out ^ ".gadti" in
+              let sig_text =
+                if Sys.file_exists gadti then Some (input_file gadti) else None in
+              status, stdout, stderr, sig_text) in
+        [
+          "auto_schedule order, assertion guard, and deduplication" >:: (fun () ->
+            let base = InvarGenT.snapshot_auto_config () in
+            let with_pos = InvarGenT.auto_schedule ~has_pos_assertions:true base in
+            let without_pos = InvarGenT.auto_schedule ~has_pos_assertions:false base in
+            assert_equal ~printer:(String.concat " | ")
+              ["";
+               "-same_with_assertions";
+               "-prefer_bound_to_local -only_off_by_1";
+               "-prefer_bound_to_local";
+               "-prefer_guess";
+               "-iterations_timeout 24";
+               "-term_abduction_timeout 3000 -num_abduction_rotations 4";
+               "-num_abduction_timeout 40"]
+              (List.map (fun (_, fs) -> String.concat " " fs) with_pos);
+            assert_equal ~printer:(String.concat " | ")
+              ["";
+               "-prefer_bound_to_local -only_off_by_1";
+               "-prefer_bound_to_local";
+               "-prefer_guess";
+               "-iterations_timeout 24";
+               "-term_abduction_timeout 3000 -num_abduction_rotations 4";
+               "-num_abduction_timeout 40"]
+              (List.map (fun (_, fs) -> String.concat " " fs) without_pos);
+            (* User-supplied -only_off_by_1 collapses steps 2 and 3. *)
+            let only1 = { base with only_off_by_1 = true } in
+            let only1_sched = InvarGenT.auto_schedule ~has_pos_assertions:false only1 in
+            assert_equal ~printer:string_of_int 6 (List.length only1_sched);
+            assert_equal ~printer:(String.concat " ")
+              ["-prefer_bound_to_local"] (snd (List.nth only1_sched 1));
+            (* Higher user limits are preserved and duplicate profiles skipped. *)
+            let custom = { base with
+              iterations_timeout = 30;
+              term_abd_timeout = 5000;
+              abd_timeout_count = 20;
+            } in
+            let custom_sched = InvarGenT.auto_schedule ~has_pos_assertions:false custom in
+            assert_equal ~printer:(String.concat " | ")
+              ["";
+               "-prefer_bound_to_local -only_off_by_1";
+               "-prefer_bound_to_local";
+               "-prefer_guess";
+               "-num_abduction_rotations 4"]
+              (List.map (fun (_, fs) -> String.concat " " fs) custom_sched);
+            let parsed_of name =
+              Terms.reset_state ();
+              Infer.reset_state ();
+              InvarGenT.parse (Lexing.from_string (input_file (example_path name ^ ".gadt"))) in
+            assert_bool "liquid_fft_simpler has positive assertions"
+              (InvarGenT.program_has_pos_assertions (parsed_of "liquid_fft_simpler"));
+            assert_bool "non_pointwise_leq has no positive assertions"
+              (not (InvarGenT.program_has_pos_assertions (parsed_of "non_pointwise_leq")));
+            assert_bool "capped_pair has no positive assertions"
+              (not (InvarGenT.program_has_pos_assertions (parsed_of "capped_pair"))));
+
+          "off by default and first-attempt success" >:: (fun () ->
+            let st_fail, out_fail, _, sig_fail =
+              run_cli_copy "non_pointwise_leq" ["-no_verif"; "-no_ml"] in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st_fail;
+            assert_bool ("unexpected auto line without -auto:\n" ^ out_fail)
+              (not (contains out_fail "Auto settings:"));
+            assert_equal None sig_fail;
+            let st_plain, out_plain, _, sig_plain =
+              run_cli_copy "simple_eval" ["-no_verif"; "-no_ml"] in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 0) st_plain;
+            assert_bool ("unexpected auto line without -auto:\n" ^ out_plain)
+              (not (contains out_plain "Auto settings:"));
+            let st_auto, out_auto, err_auto, sig_auto =
+              run_cli_copy "simple_eval" ["-auto"; "-no_verif"; "-no_ml"] in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 0) st_auto;
+            assert_bool ("expected initial attempt 1 line:\n" ^ out_auto)
+              (contains out_auto "InvarGenT: Auto settings: initial (attempt 1)");
+            assert_equal ~printer:(fun x -> x) "" err_auto;
+            assert_equal sig_plain sig_auto);
+
+          "recovery and byte-for-byte replay across steering schedules" >:: (fun () ->
+            let check_recovery fixture expected_flags expected_attempt =
+              let st_auto, out_auto, _, sig_auto =
+                run_cli_copy fixture ["-auto"; "-no_verif"; "-no_ml"; "-check_timeout"; "60000"] in
+              assert_equal ~msg:(fixture ^ ":\n" ^ out_auto)
+                ~printer:pr_process_status (Unix.WEXITED 0) st_auto;
+              let expected_line =
+                Printf.sprintf "InvarGenT: Auto settings: %s (attempt %d)"
+                  (String.concat " " expected_flags) expected_attempt in
+              assert_bool (fixture ^ " missing winner line:\n" ^ out_auto)
+                (contains out_auto expected_line);
+              let st_replay, out_replay, _, sig_replay =
+                run_cli_copy fixture
+                  (expected_flags @ ["-no_verif"; "-no_ml"; "-check_timeout"; "60000"]) in
+              assert_equal ~msg:(fixture ^ " replay:\n" ^ out_replay)
+                ~printer:pr_process_status (Unix.WEXITED 0) st_replay;
+              assert_equal ~msg:(fixture ^ " byte-for-byte replay mismatch")
+                sig_replay sig_auto;
+              let target = input_file (example_path fixture ^ ".gadti.target") in
+              let got = Option.get sig_auto in
+              assert_bool (fixture ^ " did not match .gadti.target")
+                (equal_signature_tokens target got) in
+            check_recovery "non_pointwise_leq" ["-prefer_guess"] 4;
+            check_recovery "liquid_simplex_step_3a" ["-prefer_bound_to_local"; "-only_off_by_1"] 2;
+            check_recovery "capped_pair" ["-iterations_timeout"; "24"] 5;
+            check_recovery "flatten_septs"
+              ["-term_abduction_timeout"; "3000"; "-num_abduction_rotations"; "4"] 6);
+
+          "in-process config restoration, refutation retry, and step 3 / step 7 branches" >:: (fun () ->
+            let check_step ~expect_flags ~expect_attempt predicate =
+              Terms.reset_state ();
+              Infer.reset_state ();
+              let saved_iter = !SearchConfig.iterations_timeout
+              and saved_abd = !GuardBudget.abd_timeout_count in
+              let recorded = ref None in
+              let check _annot =
+                if not (predicate ()) then
+                  raise (Checker.Rejected {
+                      msg = "synthetic refutation"; loc = Defs.dummy_loc; refuted = true }) in
+              with_export_dir ~prefix:"invargent_auto_step_" (fun dir ->
+                  let src = Filename.concat dir "p.gadt" in
+                  write_text_file src "let id x = x\n";
+                  ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false
+                            ~verif_ml:false ~auto:true ~auto_timeout:0 ~check
+                            ~on_auto_result:(fun o -> recorded := Some o) src));
+              assert_equal ~printer:string_of_int saved_iter !SearchConfig.iterations_timeout;
+              assert_equal ~printer:string_of_int saved_abd !GuardBudget.abd_timeout_count;
+              let o = Option.get !recorded in
+              assert_equal (Some expect_flags) o.winning_flags;
+              assert_equal (Some expect_attempt) o.winning_attempt in
+            check_step
+              ~expect_flags:["-prefer_bound_to_local"] ~expect_attempt:3
+              (fun () -> !SearchConfig.prefer_bound_to_local && not !SearchConfig.only_off_by_1);
+            check_step
+              ~expect_flags:["-num_abduction_timeout"; "40"] ~expect_attempt:7
+              (fun () -> !GuardBudget.abd_timeout_count = 40));
+
+          "timeout interrupts FFT default stall, wins on -same_with_assertions, and preserves reward_constrn" >:: (fun () ->
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let saved_reward = !SearchConfig.reward_constrn
+            and saved_same = !SearchConfig.same_with_assertions
+            and saved_timeout = !Checker.timeout_ms in
+            let recorded = ref None in
+            Fun.protect
+              ~finally:(fun () ->
+                  SearchConfig.reward_constrn := saved_reward;
+                  SearchConfig.same_with_assertions := saved_same;
+                  Checker.timeout_ms := saved_timeout)
+              (fun () ->
+                  Checker.timeout_ms := 60000;
+                  with_scratch_copy (example_path "liquid_fft_simpler") (fun out ->
+                      ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false
+                                ~verif_ml:false ~auto:true ~auto_timeout:25
+                                ~on_auto_result:(fun o -> recorded := Some o)
+                                (out ^ ".gadt"));
+                      let got = input_file (out ^ ".gadti") in
+                      let target = input_file (example_path "liquid_fft_simpler" ^ ".gadti.target") in
+                      assert_bool "FFT target mismatch after timeout retry"
+                        (equal_signature_tokens target got)));
+            assert_equal ~msg:"reward_constrn leaked across timeout retry"
+              ~printer:string_of_int saved_reward !SearchConfig.reward_constrn;
+            assert_equal ~msg:"same_with_assertions leaked"
+              ~printer:string_of_bool saved_same !SearchConfig.same_with_assertions;
+            let o = Option.get !recorded in
+            assert_equal (Some ["-same_with_assertions"]) o.winning_flags;
+            assert_equal (Some 2) o.winning_attempt;
+            assert_equal InvarGenT.Auto_timeout (List.hd o.attempts).attempt_status;
+            assert_equal InvarGenT.Auto_ok (List.nth o.attempts 1).attempt_status);
+
+          "isolation: multi-def commit rollback, -inform buffering, -time, -check_log, -reached, and no stale outputs" >:: (fun () ->
+            let multi_src =
+              "let ok_first x = x\n" ^ input_file (example_path "capped_pair" ^ ".gadt") in
+            with_export_dir ~prefix:"invargent_auto_iso_" (fun dir ->
+                let src = Filename.concat dir "multi.gadt" in
+                write_text_file src multi_src;
+                let auto_log = Filename.concat dir "auto.smt2"
+                and direct_log = Filename.concat dir "direct.smt2" in
+                let st_direct, out_direct, err_direct =
+                  run_cli ~streams:Split
+                    ["-iterations_timeout"; "24"; "-inform"; "-time"; "-reached";
+                     "-check_log"; direct_log; "-no_verif"; "-no_ml"; src] in
+                assert_equal ~msg:out_direct ~printer:pr_process_status (Unix.WEXITED 0) st_direct;
+                let direct_gadti = input_file (Filename.concat dir "multi.gadti") in
+                Sys.remove (Filename.concat dir "multi.gadti");
+                let st_auto, out_auto, err_auto =
+                  run_cli ~streams:Split
+                    ["-auto"; "-inform"; "-time"; "-reached";
+                     "-check_log"; auto_log; "-no_verif"; "-no_ml"; src] in
+                assert_equal ~msg:out_auto ~printer:pr_process_status (Unix.WEXITED 0) st_auto;
+                let auto_gadti = input_file (Filename.concat dir "multi.gadti") in
+                assert_equal ~msg:"multi-def .gadti differs from direct winner"
+                  direct_gadti auto_gadti;
+                assert_equal ~msg:"-inform leaked val ok_first from failed attempts"
+                  ~printer:string_of_int 1 (count_sub ~sub:"val ok_first :" out_auto);
+                assert_equal ~msg:"expected 5 Auto attempt timing lines under -time"
+                  ~printer:string_of_int 5 (count_sub ~sub:"InvarGenT: Auto attempt " out_auto);
+                assert_bool ("missing winner line:\n" ^ out_auto)
+                  (contains out_auto "InvarGenT: Auto settings: -iterations_timeout 24 (attempt 5)");
+                (* Checker stats (obligations count) must match the direct winner, not accumulate failed attempts. *)
+                let checker_obligations s =
+                  let lines = String.split_on_char '\n' s in
+                  match List.find_opt (String.starts_with ~prefix:"Checker: ") lines with
+                  | None -> assert_failure ("missing Checker: line in:\n" ^ s)
+                  | Some line ->
+                    Scanf.sscanf line "Checker: %d obligations, %d solver queries (%d quantified),"
+                      (fun o q u -> o, q, u) in
+                assert_equal ~msg:"Checker stats accumulated failed attempts"
+                  (checker_obligations out_direct) (checker_obligations out_auto);
+                (* -check_log must contain only the winning attempt's sessions. *)
+                assert_equal ~msg:"-check_log retained failed-attempt sessions"
+                  ~printer:string_of_int
+                  (count_sub ~sub:"(reset)" (input_file direct_log))
+                  (count_sub ~sub:"(reset)" (input_file auto_log));
+                (* -reached must match the direct winning run. *)
+                assert_equal ~msg:"-reached polluted by failed attempts"
+                  ~printer:(fun x -> x) err_direct err_auto);
+            (* Re-parse after [Terms.reset_state ()] must keep [Terms.extype_id]
+               at or above the highest parsed [ExLam] id so later existential
+               allocations cannot collide with parsed packages. *)
+            Terms.reset_state ();
+            Infer.reset_state ();
+            with_scratch_copy (example_path "capped_pair") (fun out ->
+                ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false
+                          ~verif_ml:false ~auto:true ~auto_timeout:0 (out ^ ".gadt"));
+                assert_bool "expected Terms.extype_id >= 1 after ExLam retry"
+                  (!Terms.extype_id >= 1)));
+
+          "hard stops do not retry (syntax, value restriction, holes, missing solver, undecided, ocamlc)" >:: (fun () ->
+            (* Syntax error *)
+            let st_syn, out_syn, _ =
+              run_cli_on_source ~streams:Split ["-auto"; "-time"; "-no_verif"; "-no_ml"] "let = (" in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st_syn;
+            assert_equal ~printer:string_of_int 0 (count_sub ~sub:"InvarGenT: Auto attempt " out_syn);
+            (* Value restriction *)
+            let st_vr, out_vr, _ =
+              with_scratch_copy (example_path "pointwise_zip2_harder") (fun out ->
+                  run_cli ~streams:Split ["-auto"; "-time"; "-no_verif"; "-no_ml"; out ^ ".gadt"]) in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st_vr;
+            assert_equal ~msg:out_vr ~printer:string_of_int 1
+              (count_sub ~sub:"InvarGenT: Auto attempt " out_vr);
+            (* Typed hole with -holes_json stays valid JSON and exits 1 *)
+            let st_h, out_h, _ =
+              run_cli_on_source ~streams:Split ["-auto"; "-holes_json"] "let f x = ?" in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_h;
+            assert_bool ("expected JSON start:\n" ^ out_h)
+              (String.length out_h > 0 && out_h.[0] = '{');
+            assert_bool ("unexpected Auto line in -holes_json:\n" ^ out_h)
+              (not (contains out_h "Auto settings:"));
+            (* Missing SMT solver *)
+            let st_ms, out_ms, _ =
+              run_cli_on_source ~streams:Split
+                ["-auto"; "-time"; "-check_solver"; "nonexistent-invargent-solver";
+                 "-no_verif"; "-no_ml"]
+                "let f x = x" in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st_ms;
+            assert_equal ~msg:out_ms ~printer:string_of_int 1
+              (count_sub ~sub:"InvarGenT: Auto attempt " out_ms);
+            (* Checker undecided stops on attempt 1 *)
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let recorded = ref None in
+            let check _ =
+              raise (Checker.Rejected {
+                  msg = "undecided control"; loc = Defs.dummy_loc; refuted = false }) in
+            with_export_dir ~prefix:"invargent_auto_undec_" (fun dir ->
+                let src = Filename.concat dir "u.gadt" in
+                write_text_file src "let f x = x\n";
+                (match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
+                         ~auto:true ~auto_timeout:0 ~check
+                         ~on_auto_result:(fun o -> recorded := Some o) src with
+                 | _ -> assert_failure "expected Checker.Rejected"
+                 | exception Checker.Rejected { refuted = false; _ } -> ()));
+            let o = Option.get !recorded in
+            assert_equal None o.winning_attempt;
+            assert_equal ~printer:string_of_int 1 (List.length o.attempts);
+            (* Post-inference ocamlc failure does not re-enter inference *)
+            let bad_ocaml_src =
+              "external let bad : Int = \"this is not valid ocaml @@@\"\n\
+               let x = bad\n" in
+            let st_ml, out_ml, _ =
+              run_cli_on_source ~streams:Split ["-auto"; "-time"; "-overwrite_ml"] bad_ocaml_src in
+            assert_bool ("expected non-zero ocamlc exit, got: " ^ pr_process_status st_ml)
+              (st_ml <> Unix.WEXITED 0);
+            assert_equal ~msg:out_ml ~printer:string_of_int 1
+              (count_sub ~sub:"InvarGenT: Auto attempt " out_ml);
+            assert_bool ("expected Auto settings line before ocamlc failure:\n" ^ out_ml)
+              (contains out_ml "InvarGenT: Auto settings: initial (attempt 1)"));
+
+          "exhaustion count, paired flags/exception, no files written, and CLI interactions" >:: (fun () ->
+            let untypable_no_pos =
+              "datatype T : int\n\
+               datacons A : T 0\n\
+               let f = function A -> 1 + True\n" in
+            let untypable_with_pos =
+              "let f x = assert num x <= x; x + True\n" in
+            with_export_dir ~prefix:"invargent_auto_exh_" (fun dir ->
+                let s1 = Filename.concat dir "u1.gadt"
+                and s2 = Filename.concat dir "u2.gadt" in
+                write_text_file s1 untypable_no_pos;
+                write_text_file s2 untypable_with_pos;
+                let st1, out1, _ = run_cli ~streams:Split ["-auto"; "-time"; "-no_verif"; "-no_ml"; s1] in
+                assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st1;
+                assert_equal ~msg:out1 ~printer:string_of_int 7
+                  (count_sub ~sub:"InvarGenT: Auto attempt " out1);
+                assert_bool "exhausted run must not write .gadti"
+                  (not (Sys.file_exists (Filename.concat dir "u1.gadti")));
+                let st2, out2, _ = run_cli ~streams:Split ["-auto"; "-time"; "-no_verif"; "-no_ml"; s2] in
+                assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st2;
+                assert_equal ~msg:out2 ~printer:string_of_int 8
+                  (count_sub ~sub:"InvarGenT: Auto attempt " out2));
+            (* Exhaustion after attempt-1 timeout pairs attempt 2's flags with attempt 2's exception. *)
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let call = ref 0 in
+            let check _ =
+              incr call;
+              if !call = 1 then (
+                let rec spin () = spin () in
+                spin ())
+              else (
+                Defs.iter_timeout_flag := true;
+                raise (Terms.NoAnswer (Defs.Type_sort, "attempt-2 synthetic", None, Defs.dummy_loc))) in
+            with_export_dir ~prefix:"invargent_auto_pair_" (fun dir ->
+                let src = Filename.concat dir "p.gadt" in
+                write_text_file src "let f x = x\n";
+                (match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
+                         ~auto:true ~auto_timeout:1 ~check src with
+                 | _ -> assert_failure "expected exhausted NoAnswer"
+                 | exception Terms.NoAnswer (Defs.Type_sort, msg, _, _) ->
+                   assert_equal ~printer:(fun x -> x) "attempt-2 synthetic" msg;
+                   assert_bool "expected attempt 2's iter_timeout_flag restored with its exception"
+                     !Defs.iter_timeout_flag));
+            (* Negative -auto_timeout fails option parsing *)
+            let st_neg, out_neg, err_neg =
+              run_cli_on_source ~streams:Split ["-auto"; "-auto_timeout"; "-1"; "-no_verif"; "-no_ml"]
+                "let f x = x" in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st_neg;
+            assert_equal ~printer:(fun x -> x) "" out_neg;
+            assert_bool ("expected nonnegative timeout error:\n" ^ err_neg)
+              (contains err_neg "nonnegative auto timeout");
+            (* -auto with -disable all, -no_cycles, -no_check, -auto_timeout 0, -ml_file, and -iterations_timeout 30 *)
+            with_scratch_copy (example_path "non_pointwise_leq") (fun out ->
+                let ml = out ^ "_custom.ml" in
+                let st, out_s, _ =
+                  run_cli ~streams:Split
+                    ["-auto"; "-auto_timeout"; "0"; "-disable"; "all"; "-no_cycles";
+                     "-no_check"; "-no_verif"; "-iterations_timeout"; "30";
+                     "-ml_file"; ml; out ^ ".gadt"] in
+                assert_equal ~msg:out_s ~printer:pr_process_status (Unix.WEXITED 0) st;
+                assert_bool ("missing winner:\n" ^ out_s)
+                  (contains out_s "InvarGenT: Auto settings: -prefer_guess (attempt 4)");
+                assert_bool "expected custom -ml_file" (Sys.file_exists ml)));
+        ]);
     ] in
   if Hashtbl.length available_fixtures <> 0 then
     failwith ("fixture cases absent from suite: " ^
