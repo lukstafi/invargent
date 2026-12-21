@@ -1,0 +1,68 @@
+{
+  "measured_revision": "3f70a1c6c5550113b561bb15df7126f96a259957",
+  "publication_revision": "499e1b93cb44d213aec1754d8ca81edac86a104b",
+  "subset": false,
+  "table_sha256": {
+    "results.csv": "8d0ba4a3ee490bd3be460ca32930b8ed9ad336f0920850fbac34a6d298e561e1",
+    "entry_any.csv": "b223f7496c415573db1670c6ed4a9e9445646269868a5e471426d661beec8555",
+    "floor_division.csv": "33517a429d76dad8ce7e5af4f9fa98eae746c35817cd8263f05d96d27bb17e34",
+    "ablation.csv": "a99b6b705ec76866b0c8c959af8c33295414ec0fb4321de11fb31e506a4d9634"
+  },
+  "repeats_seconds": {
+    "mac": {
+      "binary_plus_harder": [
+        79.52,
+        78.66,
+        78.59
+      ],
+      "interior_result_key": [
+        15.45,
+        15.34,
+        15.37
+      ],
+      "switched_result_band": [
+        20.68,
+        20.8,
+        20.59
+      ]
+    },
+    "linux": {
+      "binary_plus_harder": [
+        82.4,
+        82.13,
+        82.57
+      ],
+      "interior_result_key": [
+        16.0,
+        15.84,
+        15.74
+      ],
+      "switched_result_band": [
+        21.02,
+        21.56,
+        21.22
+      ]
+    }
+  },
+  "paired_by_table": {
+    "results": 251,
+    "entry_any": 127,
+    "floor_division": 61,
+    "ablation": 742
+  },
+  "paired_rows": 1181,
+  "linux_over_mac": {
+    "results": {
+      "count": 40,
+      "median": 1.01,
+      "min": 0.86,
+      "max": 1.14
+    },
+    "floor_division": {
+      "count": 18,
+      "median": 1.01,
+      "min": 0.98,
+      "max": 1.09
+    }
+  }
+}

@@ -26,6 +26,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  %{project_root}/bench/results/cross_host.json
   (glob_files %{project_root}/bench/results/mutation/*.csv)
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
@@ -65,6 +66,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  %{project_root}/bench/results/cross_host.json
   (glob_files %{project_root}/bench/results/mutation/*.csv)
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
@@ -84,6 +86,7 @@
   gen_numbers.py
   numbers.tex
   tables.tex
+  sec-checker.tex
   sec-eval.tex
   appendix.tex
   %{project_root}/README.md
@@ -97,6 +100,7 @@
   %{project_root}/bench/results/pre_witness.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
+  %{project_root}/bench/results/cross_host.json
   (glob_files %{project_root}/bench/results/mutation/*.csv)
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
