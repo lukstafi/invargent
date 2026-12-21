@@ -19970,6 +19970,18 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                "-term_abduction_timeout 3000 -num_abduction_rotations 4";
                "-num_abduction_timeout 40"]
               (List.map (fun (_, fs) -> String.concat " " fs) without_pos);
+            (* A baseline that already has the assertion overrides
+               ([-prefer_bound_to_local -reward_constrn -1]) gets no
+               -same_with_assertions step; another reward keeps it. *)
+            let pbl = { base with prefer_bound_to_local = true } in
+            let has_same sched =
+              List.exists (fun (_, fs) -> List.mem "-same_with_assertions" fs) sched in
+            assert_bool "-same_with_assertions repeats a baseline with its overrides"
+              (not (has_same (InvarGenT.auto_schedule ~has_pos_assertions:true
+                                ~reward_constrn:(-1) pbl)));
+            assert_bool "-same_with_assertions dropped for a different reward"
+              (has_same (InvarGenT.auto_schedule ~has_pos_assertions:true
+                           ~reward_constrn:0 pbl));
             (* User-supplied -only_off_by_1 collapses steps 2 and 3. *)
             let only1 = { base with only_off_by_1 = true } in
             let only1_sched = InvarGenT.auto_schedule ~has_pos_assertions:false only1 in
@@ -20013,6 +20025,19 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              with
              | _ -> assert_failure "expected Defs.Attempt_timeout to escape JointAbd probe_unsolvable"
              | exception Defs.Attempt_timeout -> ());
+            (* A tick during a probe's own cleanup arrives wrapped. *)
+            (match
+               Invargent_search.JointAbd.run
+                 ~probe_unsolvable:(fun _ ->
+                     raise (Fun.Finally_raised Defs.Attempt_timeout))
+                 ~sort:Defs.Num_sort ~limit:0 ~observe:ignore ~note:ignore
+                 ~taut:(fun _ -> false) ~cut:(fun _ -> ())
+                 ~attempt:(fun ~discard:_ ~validation:_ _ _ -> Invargent_search.JointAbd.Out_of_budget)
+                 ~refuse:(fun _ -> Failure "should not refuse")
+                 ~discard:[] ~validation:() () [()]
+             with
+             | _ -> assert_failure "expected a wrapped Defs.Attempt_timeout to escape probe_unsolvable"
+             | exception Fun.Finally_raised Defs.Attempt_timeout -> ());
             let probe_calls = ref 0 in
             (match
                Invargent_search.JointAbd.run
@@ -20020,13 +20045,17 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                  ~taut:(fun _ -> false) ~cut:(fun _ -> ())
                  ~attempt:(fun ~discard:_ ~validation:_ _ _ ->
                      incr probe_calls;
-                     if !probe_calls = 1 then Invargent_search.JointAbd.Out_of_budget
+                     (* Calls 1 and 2 are the scan and the revisit of the
+                        one branch; call 3 is the default probe. *)
+                     if !probe_calls <= 2 then Invargent_search.JointAbd.Out_of_budget
                      else raise Defs.Attempt_timeout)
                  ~refuse:(fun _ -> Failure "should not refuse")
                  ~discard:[] ~validation:() () [()]
              with
              | _ -> assert_failure "expected Defs.Attempt_timeout to escape JointAbd default probe"
              | exception Defs.Attempt_timeout -> ());
+            assert_equal ~msg:"the timeout did not come from the default probe"
+              ~printer:string_of_int 3 !probe_calls;
             let parsed_of name =
               Terms.reset_state ();
               Infer.reset_state ();
@@ -20114,6 +20143,80 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             check_step
               ~expect_flags:["-num_abduction_timeout"; "40"] ~expect_attempt:7
               (fun () -> !GuardBudget.abd_timeout_count = 40));
+
+          "in-process: -reached keeps the reported failure's strategies, and an open solver log receives the winner" >:: (fun () ->
+            let s1, s2 = match Strategy.all () with
+              | a :: b :: _ -> a, b
+              | _ -> assert_failure "expected two strategies" in
+            let run_failing ~refuted =
+              Terms.reset_state ();
+              Infer.reset_state ();
+              let attempt = ref 0 in
+              let check _annot =
+                incr attempt;
+                Strategy.mark (if !attempt = 1 then s1 else s2);
+                raise (Checker.Rejected {
+                    msg = "synthetic"; loc = Defs.dummy_loc; refuted }) in
+              fst (Strategy.preserving_reached (fun () ->
+                  with_export_dir ~prefix:"invargent_auto_reached_" (fun dir ->
+                      let src = Filename.concat dir "p.gadt" in
+                      write_text_file src "let id x = x\n";
+                      (try
+                         ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false
+                                   ~verif_ml:false ~auto:true ~auto_timeout:0
+                                   ~check src);
+                         assert_failure "expected the synthetic rejection"
+                       with Checker.Rejected _ -> ());
+                      !attempt, Strategy.reached ()))) in
+            (* Undecided stops at once; a refutation on every attempt reports
+               attempt 1, so only attempt 1's strategy stays reached. *)
+            List.iter (fun (refuted, expect_attempts) ->
+                let attempts, reached = run_failing ~refuted in
+                assert_equal ~printer:string_of_int expect_attempts attempts;
+                assert_bool "reported failure's strategy not reached" (List.memq s1 reached);
+                assert_bool "a later attempt's strategy leaked" (not (List.memq s2 reached)))
+              [false, 1; true, 7];
+            with_export_dir ~prefix:"invargent_auto_openlog_" (fun dir ->
+                let src = Filename.concat dir "ok.gadt"
+                and log = Filename.concat dir "shared.smt2" in
+                write_text_file src
+                  "let ok_checked = fun n -> if n <= 0 then True else False\n";
+                let saved_log_file = !Checker.log_file
+                and saved_smt_log = !Smt.log
+                and saved_enabled = !Checker.enabled in
+                Fun.protect
+                  ~finally:(fun () ->
+                      if !Smt.log != saved_smt_log then
+                        Option.iter close_out_noerr !Smt.log;
+                      Smt.log := saved_smt_log;
+                      Checker.log_file := saved_log_file;
+                      Checker.enabled := saved_enabled)
+                  (fun () ->
+                     Smt.log := None;
+                     Checker.enabled := true;
+                     Checker.log_file := log;
+                     Terms.reset_state ();
+                     Infer.reset_state ();
+                     ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false
+                               ~verif_ml:false src);
+                     let open_log = !Smt.log in
+                     let ch = match open_log with
+                       | Some ch -> ch
+                       | None -> assert_failure "a direct run left no solver log open" in
+                     flush ch;
+                     let first = input_file log in
+                     assert_bool "the direct run logged nothing" (first <> "");
+                     Terms.reset_state ();
+                     Infer.reset_state ();
+                     ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false
+                               ~verif_ml:false ~auto:true ~auto_timeout:0 src);
+                     assert_bool "the open solver log was not restored" (!Smt.log == open_log);
+                     flush ch;
+                     let after = input_file log in
+                     (* Reopening the path would truncate [first] away. *)
+                     assert_bool ("the winner did not append to the open log:\n" ^ after)
+                       (String.length after > String.length first
+                        && String.sub after 0 (String.length first) = first))));
 
           "timeout interrupts FFT default stall, wins on -same_with_assertions, and preserves reward_constrn" >:: (fun () ->
             Terms.reset_state ();

@@ -295,9 +295,16 @@ let diff_auto_flags ~baseline cfg =
   |> add_bool "-prefer_bound_to_local" baseline.prefer_bound_to_local cfg.prefer_bound_to_local
   |> add_bool "-same_with_assertions" baseline.same_with_assertions cfg.same_with_assertions
 
-let auto_schedule ~has_pos_assertions ?(richer_answers = false) baseline =
+let auto_schedule ~has_pos_assertions ?(richer_answers = false)
+    ?(reward_constrn = !SearchConfig.reward_constrn) baseline =
+  (* Without [-same_with_assertions], [SearchConfig.with_assertion_settings]
+     searches an assertion program under [-prefer_bound_to_local
+     -reward_constrn -1]; a baseline that already has both makes the
+     assertion step repeat attempt 1. *)
+  let assertion_step_differs =
+    not (baseline.prefer_bound_to_local && reward_constrn = -1) in
   let candidates =
-    (if has_pos_assertions then
+    (if has_pos_assertions && assertion_step_differs then
        [{ baseline with same_with_assertions = true }]
      else [])
     @ [
@@ -403,10 +410,13 @@ let is_auto_retryable ~timeout_active = function
    in [Smt.log]; failed, timed-out, exhausted, or solver-less attempts leave
    the requested destination untouched. On a winning attempt, the staging
    channel stays open across post-inference Horn solver sessions and is
-   published once after those sessions finish. Every path out of the run,
+   published once after those sessions finish. A solver log already open in
+   [Smt.log] when the run starts receives the transcript in place of the
+   requested path, as a direct run's sessions would append to it. Every path
+   out of the run,
    publication failures and raising callbacks included, removes the
    staging file and restores [Smt.log]. *)
-let publish_staged_log ~target staged_path staged_ch =
+let publish_staged_log ?into ~target staged_path staged_ch =
   Smt.log := None;
   let logged =
     try
@@ -419,17 +429,20 @@ let publish_staged_log ~target staged_path staged_ch =
       raise exn in
   if logged then (
     let ic = open_in_bin staged_path in
-    let data =
-      Fun.protect ~finally:(fun () -> close_in_noerr ic)
-        (fun () -> In_channel.input_all ic) in
-    let oc = open_out_bin target in
-    try
-      output_string oc data;
-      flush oc;
-      close_out oc
-    with exn ->
-      close_out_noerr oc;
-      raise exn)
+    let copy oc =
+      let buf = Bytes.create 65536 in
+      let rec loop () =
+        let n = input ic buf 0 (Bytes.length buf) in
+        if n > 0 then (output oc buf 0 n; loop ()) in
+      loop ();
+      flush oc in
+    Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+        match into with
+        | Some oc -> copy oc
+        | None ->
+          let oc = open_out_bin target in
+          try copy oc; close_out oc
+          with exn -> close_out_noerr oc; raise exn))
 
 let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
@@ -502,12 +515,14 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       let has_pos_assertions = program_has_pos_assertions parsed in
       let schedule =
         auto_schedule ~has_pos_assertions ~richer_answers:!SearchConfig.richer_answers
-          baseline in
+          ~reward_constrn:baseline_reward baseline in
       let timeout_active = auto_timeout > 0 in
       let flush_buffered s =
         if s <> "" then (output_string stdout s; flush stdout) in
       let run_schedule () =
-        let rec loop idx rev_attempts first_concrete = function
+        (* [-reached] reports the strategies of the attempt whose outcome
+           the run reports, or of every attempt when all of them timed out. *)
+        let rec loop idx rev_attempts first_concrete timed_out_reached = function
           | [] ->
             let attempts = List.rev rev_attempts in
             print_auto_attempts attempts;
@@ -515,11 +530,13 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                 cb { winning_flags = None; winning_attempt = None; attempts })
               on_auto_result;
             (match first_concrete with
-             | Some (exn, flags, pkg_snap) ->
+             | Some (exn, flags, pkg_snap, reached) ->
+               List.iter Strategy.mark reached;
                Proposer.restore pkg_snap;
                Defs.restore_solver_flags flags;
                raise exn
              | None ->
+               List.iter Strategy.mark timed_out_reached;
                Defs.clear_solver_flags ();
                raise (Report_toplevel
                         (Printf.sprintf
@@ -536,28 +553,39 @@ let process_file ?(do_sig=false) ?(do_ml=false)
             apply_auto_config ~reward_constrn:baseline_reward cfg;
             (* Holding the private 0o600 file open in [Smt.log] keeps
                [Checker.start_solver] from opening the target path. *)
-            if target_log <> "" then (
+            if target_log <> "" || saved_smt_log <> None then (
               let path, ch =
                 Filename.open_temp_file ~mode:[Open_binary] ~perms:0o600
                   "invargent_auto_check_" ".smt2" in
               staged_log := Some (path, ch);
               Smt.log := Some ch);
             let t0 = Unix.gettimeofday () in
+            let failed_reached = ref [] in
             let outcome, buffered =
               with_buffered_stdout (fun () ->
                   try
                     let annot, reached =
                       Strategy.preserving_reached (fun () ->
-                          with_attempt_timeout auto_timeout (fun () ->
-                              let attempt_parsed =
-                                if idx = 1 then parsed
-                                else parse (Lexing.from_string source) in
-                              run_once attempt_parsed)) in
+                          (* Entered outside the timer, so a tick that lands
+                             while a search installs its guard budget cannot
+                             leave that budget to the next attempt. *)
+                          GuardBudget.without_guard_search_budget (fun () ->
+                              try
+                                with_attempt_timeout auto_timeout (fun () ->
+                                    let attempt_parsed =
+                                      if idx = 1 then parsed
+                                      else parse (Lexing.from_string source) in
+                                    run_once attempt_parsed)
+                              with exn ->
+                                let bt = Printexc.get_raw_backtrace () in
+                                failed_reached := Strategy.reached ();
+                                Printexc.raise_with_backtrace exn bt)) in
                     Ok (annot, reached)
                   with exn ->
                     let bt = Printexc.get_raw_backtrace () in
                     Error (exn, bt, Defs.save_solver_flags (),
-                           Proposer.save ~include_constructors:true ())) in
+                           Proposer.save ~include_constructors:true (),
+                           !failed_reached)) in
             let dt = Unix.gettimeofday () -. t0 in
             match outcome with
             | Ok (annot, reached) ->
@@ -579,7 +607,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                        attempts })
                 on_auto_result;
               annot
-            | Error (exn, bt, flags_snap, pkg_snap) ->
+            | Error (exn, bt, flags_snap, pkg_snap, reached) ->
               discard_staged ();
               if is_auto_retryable ~timeout_active exn then (
                 let timed_out = timeout_active && is_auto_timeout exn in
@@ -591,8 +619,12 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                 } in
                 let first_concrete =
                   if timed_out || first_concrete <> None then first_concrete
-                  else Some (exn, flags_snap, pkg_snap) in
-                loop (idx + 1) (attempt :: rev_attempts) first_concrete rest)
+                  else Some (exn, flags_snap, pkg_snap, reached) in
+                let timed_out_reached =
+                  if timed_out then reached @ timed_out_reached
+                  else timed_out_reached in
+                loop (idx + 1) (attempt :: rev_attempts) first_concrete
+                  timed_out_reached rest)
               else (
                 let attempt = {
                   attempt_index = idx;
@@ -606,11 +638,13 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                 Option.iter (fun cb ->
                     cb { winning_flags = None; winning_attempt = None; attempts })
                   on_auto_result;
+                List.iter Strategy.mark reached;
                 Printexc.raise_with_backtrace exn bt) in
-        loop 1 [] None schedule in
+        loop 1 [] None [] schedule in
       let publish () =
         Option.iter (fun (staged_path, staged_ch) ->
-            publish_staged_log ~target:target_log staged_path staged_ch)
+            publish_staged_log ?into:saved_smt_log ~target:target_log
+              staged_path staged_ch)
           !staged_log in
       Fun.protect
         ~finally:(fun () ->

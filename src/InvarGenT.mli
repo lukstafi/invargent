@@ -45,6 +45,7 @@ val snapshot_auto_config : unit -> auto_config
 val auto_schedule :
   has_pos_assertions:bool ->
   ?richer_answers:bool ->
+  ?reward_constrn:int ->
   auto_config ->
   (auto_config * string list) list
 val program_has_pos_assertions : Terms.struct_item list -> bool
