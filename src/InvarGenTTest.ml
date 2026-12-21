@@ -17034,20 +17034,10 @@ let test_wrap n =
         Fun.protect ~finally:(fun () -> OCaml.drop_assert_false := saved_drop) (fun () ->
             OCaml.drop_assert_false := false;
             let client_source =
-              let idx =
-                let prefix = "external plusF : Float -> Float -> Float" in
-                assert_bool "issue2 must declare plusF" (contains source prefix);
-                String.length prefix in
-              let pos =
-                let len = String.length source in
-                let rec find i =
-                  if i + idx > len then assert_failure "plusF declaration not found"
-                  else if String.sub source i idx = "external plusF : Float -> Float -> Float" then i
-                  else find (i + 1) in
-                find 0 in
-              String.sub source 0 pos ^
-              "external let plusF : Float → Float → Float = \"( +. )\"" ^
-              String.sub source (pos + idx) (String.length source - pos - idx) ^
+              replace_once
+                ~sub:"external plusF : Float -> Float -> Float"
+                ~by:"external let plusF : Float → Float → Float = \"( +. )\""
+                source ^
               "\nexternal let oneF : Float = \"1.0\"" ^
               "\nexternal let check_empty : List (Float, 0) → Bool = \"function LNil -> true | LCons _ -> assert false\"" ^
               "\nlet ok = let (rest, _) = eval (LCons (oneF, LNil), Var) in check_empty rest\n" in

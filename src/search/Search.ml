@@ -298,6 +298,7 @@ module Make
 
   let quantifier s = s.q
   let branches s = s.branches
+  let has_search_negatives s = s.search_negatives <> []
   let is_rec_exchi s = s.is_rec_exchi
   let last_round s = s.last_round
   let set_last_round s r = s.last_round <- r

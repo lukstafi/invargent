@@ -120,16 +120,9 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
     | Attempt_failed of {
         failure : Problem.failure;
         round : int;
+        has_negatives : bool;
         after_conv : Search_impl.converged option;
       }
-
-  (* Match [Search.Make.prepare]: each negative branch takes the location of
-     the first [CFalse] in its conclusion before filtering out [check_only]. *)
-  let has_search_negatives ~check_only brs =
-    List.exists (fun (_, concl) ->
-        match List.find_map (function CFalse loc -> Some loc | _ -> None) concl with
-        | Some loc -> not (List.mem loc check_only)
-        | None -> false) brs
 
   (* Bound on runs inside [solve]:
      - [call_inputs]: at most two runs per proposal (producers + resumed full),
@@ -147,7 +140,6 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
     SearchConfig.with_assertion_settings ~uses_pos_assertions (fun () ->
         let is_limit exn =
           SearchChecks.is_solver_limit Defs.empty_solver_flags exn in
-        let has_negatives = has_search_negatives ~check_only brs in
         let publish_before_end flags_opt r =
           Option.iter Defs.restore_solver_flags flags_opt;
           SearchConfig.last_solve_pass := r in
@@ -314,12 +306,13 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                 | NoAnswer _ | Contradiction _ -> Error (fail_export e)
                 | Failure msg when msg = "int_of_big_int" -> Error (fail_export e) in
 
+          let has_negatives = Search_impl.has_search_negatives session in
           try
             match search_with_guardless () with
             | Search_impl.Backtrack (f, _) | Search_impl.Abort (f, _) ->
               let r = get_round () in
               last_session_round := r;
-              Attempt_failed { failure = f; round = r; after_conv = None }
+              Attempt_failed { failure = f; round = r; has_negatives; after_conv = None }
             | Search_impl.Run_ok conv ->
               in_settle := true;
               match settle conv with
@@ -330,7 +323,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
               | Error f ->
                 let r = get_round () in
                 last_session_round := r;
-                Attempt_failed { failure = f; round = r; after_conv = Some conv }
+                Attempt_failed { failure = f; round = r; has_negatives; after_conv = Some conv }
           with exn ->
             let bt = Printexc.get_raw_backtrace () in
             last_session_round := get_round ();
@@ -338,7 +331,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
 
         let retry_earlier_guard_schedule orig =
           match orig, earlier_guard_settings with
-          | Attempt_failed { failure = orig_f; _ }, Some retry_settings
+          | Attempt_failed { failure = orig_f; has_negatives; _ }, Some retry_settings
             when has_negatives && Problem.is_reachable_assert orig_f.exn ->
             Trace.solve_retry "earlier_guard_schedule";
             (try
