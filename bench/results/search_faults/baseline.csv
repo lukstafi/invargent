@@ -1,11 +1,11 @@
-# date: 2026-12-21T13:35:17
-# invargent: 637e4726775f4546515c4d4413a694e3f9152e22
+# date: 2026-12-21T15:44:20
+# invargent: 1daa1b51998b097a6def87e7722e3cf31355d829
 # compiler_sha256: 42879143507a4025e144d3c4ad0796dff3e73242688c0d2fa5af259089338052
 # ocaml: 5.5.1
 # z3: Z3 version 5.4.1 - 64 bit
 # box: LukaszsacStudio.fritz.box
-# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Max, 16 cores
-# main_sha256: 649735b79bcf66a591dc6b314e539d7d30049e9bd1c4e483ae6c1e8405112a9d
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, not installed, 16 cores
+# main_sha256: 5d888a44019acc1743589dcf865c701036740c438fa74bf790514168d843d16e
 # limits: inference 180 s, checker 60000 ms, compile/link/run 30 s each
 program,tier,flags,fixture_sha256,off_verdict,off_sig_sha256,off_ml_sha256,on_verdict,detail
 affine_cyclic_values,sprint,-full_annot,89f96b9749603fbab23e17db6b1a830bca325e17c9ee10dbcb0b101600bc69de,accepted,4f703b41cf9812530cf3cfea2201953f206f04bd6aa05b35cf07963d59606e8a,9342edc6df0da5b6e0cedfadae18f47ec173ea0b290b32cdefa50ace847615eb,accepted,
