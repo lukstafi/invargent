@@ -3688,11 +3688,13 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
               | None | exception Contradiction _ -> List.map (fun _ -> false) formals
               | Some sep ->
                 let norm t = subst_typ sep.cnj_typ (solve t) in
+                (* An exhausted budget leaves the argument unproved. *)
                 let state = lazy (
                   match NumLogic.satisfiable ~max_rows:!GuardBudget.search_max_rows
                           sep.cnj_num with
                   | Right state -> Some state
-                  | Left _ -> None) in
+                  | Left _ -> None
+                  | exception NumLogic.Projection_limit _ -> None) in
                 (* Index arguments also count as equal when the call's
                    numeric equations entail it, as for [m + 0]. *)
                 let entailed a f =
@@ -3701,7 +3703,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                   | Some state ->
                     (try NumLogic.implies_cnj ~max_rows:!GuardBudget.search_max_rows state
                            [NumDefs.Eq (NumLogic.num_of a, NumLogic.num_of f, dummy_loc)]
-                     with Contradiction _ | NoAnswer _ -> false) in
+                     with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _ -> false) in
                 let equal actual formal =
                   actual = formal ||
                   match actual, formal with
