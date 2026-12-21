@@ -114,6 +114,8 @@
   OrderLogicTest
   LatticeLogicTest
   NumLogicTest
+  RationalSimplex
+  RationalSimplexTest
   TermAbdTest
   TermDisjElimTest
   SearchSolveTest
