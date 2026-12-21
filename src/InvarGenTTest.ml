@@ -872,12 +872,18 @@ type cli_streams =
   | Merged  (** standard output and standard error share one file *)
   | Split   (** standard output and standard error are captured separately *)
 
-(** Runs the built [invargent] executable with exact [args] and optional
+(** Resolves a built sibling executable next to [Tests.exe] and checks that it
+    exists. *)
+let sibling_exe name =
+  let exe = Filename.concat (Filename.dirname Sys.executable_name) name in
+  assert_bool ("missing sibling executable: " ^ exe) (Sys.file_exists exe);
+  exe
+
+(** Runs the built sibling executable [exe_name] with exact [args] and optional
     child [env], returning its exit status, stdout (or merged stdout+stderr
     under [Merged]), and stderr (empty under [Merged]). *)
-let run_cli_raw ?env ~streams args =
-  let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-  assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
+let run_sibling_exe ?env ~streams exe_name args =
+  let exe = sibling_exe exe_name in
   let open_out_fd path =
     Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
   let rec wait pid =
@@ -906,6 +912,12 @@ let run_cli_raw ?env ~streams args =
               spawn argv fd_out fd_err) in
         let _, status = wait pid in
         status, input_file out_file, input_file err_file)
+
+(** Runs the built [invargent] executable with exact [args] and optional
+    child [env], returning its exit status, stdout (or merged stdout+stderr
+    under [Merged]), and stderr (empty under [Merged]). *)
+let run_cli_raw ?env ~streams args =
+  run_sibling_exe ?env ~streams MainExePath.path args
 
 (** Runs the built [invargent] executable on [args]. *)
 let run_cli ~streams args =
