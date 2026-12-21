@@ -388,6 +388,12 @@ The [#845 rerun](https://github.com/lukstafi/invargent/pull/845#issuecomment-782
 (`run-12` on `minix-amd-linux` at `9b9ea55d`) covered 294 sites.
 All eight edits passed. Another 44 sites gave index-only answers and
 four were undecided.
+[#967](https://github.com/lukstafi/invargent/issues/967) let the shape pass
+read type equations beneath nested comparisons and in the contracts of local
+helpers. The two outer simplex guards,
+`liquid_simplex_step_6a` `[2862,2873)` and `liquid_simplex_step_6a_3`
+`[2689,2700)`, moved from `failed` to index-only. Against base `d32bfbed` on
+`minix-amd-linux`, index-only sites rose from 45 to 47, and no other row changed.
 
 ## Constraint shapes (FSCD E1)
 

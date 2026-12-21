@@ -836,13 +836,25 @@ open Obs
 
 (* An ordinary let links the pattern to its RHS. Wait for the type of
    the RHS before following the continuation across a possible opening. *)
-let rec collect_plain_lets add_atom (facts, openings as acc) = function
+(* [under] says which premises the traversal may cross. *)
+let rec collect_plain_lets ?(under = fun _ -> false) add_atom (facts, openings as acc) = function
   | A atoms -> List.fold_left add_atom facts atoms, openings
-  | And parts -> List.fold_left (collect_plain_lets add_atom) acc parts
-  | Ex (_, part) | Impl ([], part) -> collect_plain_lets add_atom acc part
+  | And parts -> List.fold_left (collect_plain_lets ~under add_atom) acc parts
+  | Ex (_, part) | Impl ([], part) -> collect_plain_lets ~under add_atom acc part
+  | Impl (prem, part) when under prem -> collect_plain_lets ~under add_atom acc part
   | Or (v, (_, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: _, sub)
     when x = v && t = rhs -> facts, (rhs, link, [], sub) :: openings
   | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc
+
+(* A call's instance of a local definition's necessary contract: a fresh
+   copy of its arrow equated with the call's type, and the contract atoms
+   that [keep] selects. *)
+let contract_instance ~keep contract t loc facts =
+  match Lazy.force contract with
+  | None -> facts
+  | Some scheme ->
+    let _, phi, arrow = freshen_val_scheme scheme in
+    Eqty (t, arrow, loc) :: List.rev_append (List.filter keep phi) facts
 
 (* Keep necessary first-order observations. Existential names are fresh per
    occurrence. A plain let binds the RHS itself. A package supplies its local
@@ -851,11 +863,7 @@ let guard_context contracts observations =
   let boundaries = ref [] in
   let add_atom facts = function
     | PredVarU (i, t, loc) when Hashtbl.mem contracts i ->
-      (match Lazy.force (Hashtbl.find contracts i) with
-       | None -> facts
-       | Some scheme ->
-         let _, phi, arrow = freshen_val_scheme scheme in
-         Eqty (t, arrow, loc) :: List.rev_append phi facts)
+      contract_instance ~keep:(fun _ -> true) (Hashtbl.find contracts i) t loc facts
     | atom -> if guard_atom atom then atom :: facts else facts in
   let collect = collect_plain_lets add_atom in
   let observe acc = function
@@ -1520,6 +1528,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_then_holes = (expr_holes e1 <> []);
             gh_else = Some (gh_else_cn, gh_else_chis, expr_holes e2 <> []);
             gh_ex_link = ex_link_info;
+            gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -1710,7 +1719,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           lazy (Local_precond (chi_b, Some (Hashtbl.find_all local_uses chi_id))) :: scope
         else scope in
       let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma tb e1 in
-      if collecting then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
+      if collecting || holes <> None then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
       let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let def_cn = 
         All (vars_of_list [b],
@@ -1806,7 +1815,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
              :: lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope
         else scope in
       let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma anchor e1 in
-      if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
+      if collecting || holes <> None then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
       let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let precondition = List.filter (function
           | Eqty (t, _, _) -> not (typ_is_type t)
@@ -1980,6 +1989,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_then_holes = (expr_holes e <> []);
             gh_else = None;
             gh_ex_link = None;
+            gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -3066,16 +3076,39 @@ let guard_scope_order rank v w =
 
 (* Discover the structure forced on an otherwise open input, without
    assuming a branch's bounds. Each branch has its own result during this
-   projection only. The actual check must still agree on one result. *)
+   projection only. The actual check must still agree on one result.
+
+   The projection reads only type-sort equations, from three sources (#967):
+   - those a branch asserts unconditionally;
+   - those beneath premises that are all integer comparisons, which is how a
+     nested [if] arm is generated: a comparison cannot entail a type
+     equation, so the arm's structure does not depend on the guard;
+   - the necessary contract of a call to a local definition complete at the
+     hole, which summarizes that definition's own body rather than its
+     solution inferred around the hole.
+   Premises with any other atom, universal binders and disjunctions stay
+   opaque. No numeric atom enters, so neither a comparison nor a bound becomes
+   a fact. A written binder stays fixed: should the extended equations bind
+   one, or otherwise contradict each other, the shapes from the unconditional
+   equations alone stand. *)
 let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
   let rank v =
     if VarSet.mem v fixed then 0 else if VarSet.mem v inputs then 1 else 2 in
   let q = { empty_q with cmp_v = guard_scope_order rank;
                          uni_v = (fun v -> VarSet.mem v fixed) } in
-  let collect = collect_plain_lets (fun acc -> function
-      | Eqty (a, b, _) as atom when typ_is_type a && typ_is_type b -> atom :: acc
-      | _ -> acc) in
-  let equations cn =
+  let structural = function
+    | Eqty (a, b, _) -> typ_is_type a && typ_is_type b
+    | _ -> false in
+  let comparisons = List.for_all (function
+      | Terms.A (Num_atom (NumDefs.Leq _)) -> true
+      | _ -> false) in
+  let shallow = collect_plain_lets (fun acc atom ->
+      if structural atom then atom :: acc else acc) in
+  let extended = collect_plain_lets ~under:comparisons (fun acc -> function
+      | PredVarU (i, t, loc) when List.mem_assoc i gh.gh_contracts ->
+        contract_instance ~keep:structural (List.assoc i gh.gh_contracts) t loc acc
+      | atom -> if structural atom then atom :: acc else acc) in
+  let equations collect cn =
     let _, rename = freshening (VarSet.elements result) in
     let rec close previous (facts, openings) =
       let facts = List.rev_append (hvsubst_formula rename (solve facts)) previous in
@@ -3087,13 +3120,16 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
           | _ -> added, op :: waiting) ([], []) openings in
       if more = [] then facts else close facts (more, waiting) in
     close [] (collect ([], []) cn) in
-  let project () =
-    let facts = aliases @ equations gh.gh_then_cn @
-      (match gh.gh_else with Some (cn, _, false) -> equations cn | _ -> []) in
+  let project collect =
+    let facts = aliases @ equations collect gh.gh_then_cn @
+      (match gh.gh_else with Some (cn, _, false) -> equations collect cn | _ -> []) in
     unify ~use_quants:true q facts in
-  match project () with
-  | exception Contradiction _ -> VarMap.empty
-  | sep ->
+  let projected =
+    try Some (project extended) with Contradiction _ ->
+      try Some (project shallow) with Contradiction _ -> None in
+  match projected with
+  | None -> VarMap.empty
+  | Some sep ->
     let shapes = VarMap.filter (fun v _ -> VarSet.mem v inputs) sep.cnj_typ in
     (* A branch's existential binders cannot also bind variables of the
        entry prefix. Keep shared element types, including captured ones. *)

@@ -66,6 +66,10 @@ end) = struct
     gh_then_holes : bool;
     gh_else : (cnstrnt * (int * int) * bool) option;
     gh_ex_link : (int * int * typ * loc) option;
+    gh_contracts : (int * typ_scheme option Lazy.t) list;
+    (** Necessary contracts of the local definitions complete at the hole.
+        A definition enclosing the hole is not yet complete, so its
+        contract, which would summarize the hole's own body, is absent. *)
   }
 
   (* What constraint generation saw at a hole (#432): its expected type, the
