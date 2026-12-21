@@ -8451,6 +8451,47 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let r, loop = single_guard "let f x = let rec g k = if ? then g (k + 1) else k in g x" in
       assert_equal Holes.Guard_not_needed loop.guard_outcome;
       assert_bool "the shared result remains open" r.any_type);
+  "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
+      let check source =
+        let r, g = single_guard source in
+        assert_bool "the report keeps its open goal" r.Holes.any_type;
+        assert_equal ~msg:source Holes.Guard_abduced g.Holes.guard_outcome;
+        assert_equal ~msg:source
+          (Some (Holes.Else_fails (Some "the result differs between recursive calls")))
+          g.else_status;
+        assert_equal ~msg:source
+          (Some "recursive calls cannot share a result that depends on their argument")
+          g.guard_reason;
+        assert_equal ~msg:source None g.guard_edit;
+        assert_equal ~msg:source None (Holes.guard_replacement ~source r) in
+      let countdown = recursive_guard "g (k - 1)" in
+      check countdown;
+      assert_rejects "the base arm returns its argument" Num_deadcode
+        (replace_once ~sub:"?" ~by:"1 <= k" countdown);
+      check (recursive_guard ~base:"k + 0" "g (k - 1)");
+      check (recursive_guard ~use:"()" "g (k - 1)");
+      let swapped = recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "g (k - 1) k" in
+      check swapped;
+      assert_rejects "the step passes a different bound" Not_converging
+        (replace_once ~sub:"?" ~by:"1 <= k" swapped));
+  "#960 guard: stopping-bound loops keep their edits" >:: (fun () ->
+      let check source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source Holes.Guard_abduced g.Holes.guard_outcome;
+        assert_equal ~msg:source (Some Holes.Else_checks) g.else_status;
+        assert_equal ~msg:source (Some "1 <= k") g.guard_edit;
+        let spliced = apply_guard source in
+        let _, annot = infer_source (spliced ^ "let positive = f 2\nlet zero = f 0\n") in
+        check_and_run annot in
+      check (recursive_guard ~base:"0" "g (k - 1)");
+      check (recursive_guard ~base:"x" "g (k - 1)");
+      check (recursive_guard ~base:"0" "let y = g (k - 1) in y");
+      check (recursive_guard ~caller:"let f : ∀n. Integer n → Integer 0 = fun x -> "
+               ~base:"0" "g (k - 1)");
+      (* A bound passed on unchanged may determine the result. *)
+      check (recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "g (k - 1) m");
+      (* Without a recursive call the result may follow an argument. *)
+      check (recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "m"));
   "#773 guard: incompatible calls and results withhold the edit" >:: (fun () ->
       let guard body =
         let _, g = single_guard ({hole|external need_pos : ∀k[1 ≤ k]. Integer k → ()

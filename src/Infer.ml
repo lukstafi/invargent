@@ -3051,6 +3051,8 @@ let safe_projection_accessors ~constructors committed =
         acc)
     Strings.empty committed
 
+let recursive_result_msg = "the result differs between recursive calls"
+
 type guard_entry = {
   local_preconds : formula;
   open_result : VarSet.t;
@@ -3058,7 +3060,45 @@ type guard_entry = {
   calls : (int * answer) list;
   use_checks : formula;
   identity_uses : typ list;
+  instance_vars : VarSet.t;
 }
+
+(* A copy of [cn] with the free variables in [ren] renamed and every binder
+   fresh, so that the copy and the original can share one prefix. *)
+let rec freshen_cnstrnt ren = function
+  | A phi -> A (hvsubst_formula ren phi)
+  | And cns -> And (List.map (freshen_cnstrnt ren) cns)
+  | Impl (prem, cn) -> Impl (hvsubst_formula ren prem, freshen_cnstrnt ren cn)
+  | All (vs, cn) ->
+    let vs, ren = freshen_binders ren vs in All (vs, freshen_cnstrnt ren cn)
+  | Ex (vs, cn) ->
+    let vs, ren = freshen_binders ren vs in Ex (vs, freshen_cnstrnt ren cn)
+  | Or (b0, disjs, cn) ->
+    let b0 = Option.value (VarMap.find_opt b0 ren) ~default:b0 in
+    Or (b0, List.map (fun (bs, c_cn, entered, tr) ->
+        let bs, ren = freshen_binders ren bs in
+        bs, freshen_cnstrnt ren c_cn, hvsubst_formula ren entered, tr) disjs,
+        freshen_cnstrnt ren cn)
+  | ArmCheck _ as cn -> cn
+  | RigidInhab (phi, lc) -> RigidInhab (hvsubst_formula ren phi, lc)
+and freshen_binders ren vs =
+  VarSet.fold (fun v (vs, ren) ->
+      let w = freshen_var v in VarSet.add w vs, VarMap.add v w ren)
+    vs (VarSet.empty, ren)
+
+(* The types at which [cn] calls predicate [i], at any depth. *)
+let rec chi_calls i acc = function
+  | A atoms ->
+    List.fold_left (fun acc -> function
+        | PredVarU (j, t, _) when i = j -> t :: acc
+        | _ -> acc) acc atoms
+  | And cns -> List.fold_left (chi_calls i) acc cns
+  | Impl (prem, cn) -> chi_calls i (chi_calls i acc (A prem)) cn
+  | All (_, cn) | Ex (_, cn) -> chi_calls i acc cn
+  | Or (_, disjs, cn) ->
+    List.fold_left (fun acc (_, c_cn, entered, _) ->
+        chi_calls i (chi_calls i acc (A entered)) c_cn) (chi_calls i acc cn) disjs
+  | ArmCheck _ | RigidInhab _ -> acc
 
 let guard_scope_order rank v w =
   let a = rank v and b = rank w in
@@ -3467,7 +3507,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     raw_scrut, scrut_shown, typ_sb, rename, raw_locals, raw_outer, requires_sep in
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
   let plain_entry = {local_preconds = []; open_result = VarSet.empty;
-                     linked = VarSet.empty; calls = chi_sb; use_checks = []; identity_uses = []} in
+                     linked = VarSet.empty; calls = chi_sb; use_checks = []; identity_uses = [];
+                     instance_vars = VarSet.empty} in
   let guard_entry h gh given_sep requires =
     let locals = if gh.gh_kind <> Guard_if || gh.gh_then_holes then [] else
         List.filter_map (fun o -> match Lazy.force o with
@@ -3577,10 +3618,62 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                       | Eqty (a, b, lc) when typ_is_type a && typ_is_type b ->
                         Some (Eqty (erase a, erase b, lc))
                       | _ -> None)) uses) locals in
+        (* Every recursive call in an arm returns the one shared result,
+           so that result cannot depend on what a call instantiates afresh:
+           the local's generalized variables other than the result, which
+           recovered shapes replace by their per-call index arguments. *)
+        let arm_cns = gh.gh_then_cn ::
+                      (match gh.gh_else with Some (cn, _, _) -> [cn] | None -> []) in
+        (* A call that passes a formal on unchanged, such as a loop bound,
+           keeps that formal's variables. This holds only when the arm's
+           plain type equations equate the actual and the formal. *)
+        let passed_on arrow arm_calls =
+          let formals = arg_types arrow in
+          let fixed_at = List.map (fun (cn, calls) ->
+              let eqs = fst (collect_plain_lets (fun acc -> function
+                  | Eqty (a, b, _) as eq when typ_is_type a && typ_is_type b -> eq :: acc
+                  | _ -> acc) ([], []) cn) in
+              match unify ~use_quants:false ~sb:context entry_q
+                      (subst_formula context (subst_formula sb eqs)) with
+              | exception Contradiction _ -> List.map (fun _ -> false) formals
+              | sep ->
+                let norm t = subst_typ sep.cnj_typ (solve t) in
+                List.mapi (fun p formal ->
+                    List.for_all (fun call ->
+                        match List.nth_opt (arg_types (norm call)) p with
+                        | Some actual -> actual = norm formal
+                        | None -> false) calls) formals) arm_calls in
+          let keep = List.mapi (fun p _ -> List.for_all (fun f -> List.nth f p) fixed_at)
+              formals in
+          let vars_where b = List.fold_left2 (fun acc f k ->
+              if k = b then VarSet.union acc (fvs_typ f) else acc)
+              VarSet.empty formals keep in
+          VarSet.diff (vars_where true) (vars_where false) in
+        let instance_vars =
+          if identity <> None then VarSet.empty else
+          List.fold_left (fun acc (i, arrow, _) ->
+              let arm_calls = List.filter_map (fun cn ->
+                  match chi_calls i [] cn with
+                  | [] -> None
+                  | calls -> Some (cn, calls)) arm_cns in
+              match List.assoc_opt i chi_sb with
+              | Some (vs, _) when arm_calls <> [] ->
+                let passed = passed_on arrow arm_calls in
+                List.fold_left (fun acc u ->
+                    if VarSet.mem u result || VarSet.mem u passed then acc else
+                    let image = fvs_typ (subst_typ cnj_typ (TVar u)) in
+                    let image = if VarMap.mem u shapes then
+                        VarSet.filter (fun w ->
+                            var_sort w <> Type_sort || List.mem w vs) image
+                      else image in
+                    VarSet.union acc image) acc vs
+              | _ -> acc) VarSet.empty
+            (if VarSet.is_empty result then [] else returning) in
         let linked = fvs_formula (subst_formula cnj_typ links) in
         {given_sep with cnj_typ},
         {local_preconds = sep_formula entry @ entry.cnj_so; open_result;
-         linked = VarSet.union linked rigid; calls; use_checks; identity_uses} in
+         linked = VarSet.union linked rigid; calls; use_checks; identity_uses;
+         instance_vars} in
       let alternative = match VarSet.elements result, returning, gh.gh_else with
         | [r], [i, Fun (TVar p, TVar res), uses], Some (_, _, false)
           when res = r && VarMap.mem p shapes ->
@@ -3866,7 +3959,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         ~requires:base_requires ~extra_scrut in
     match h.hole_guard with
     | Some gh ->
-      let {local_preconds; open_result; linked; calls; use_checks; identity_uses} = entry in
+      let {local_preconds; open_result; linked; calls; use_checks; identity_uses;
+           instance_vars} = entry in
       let mk_guard outcome ~comparisons ~carriers ~else_status ~edit ~reason =
         { outer_report with
           Holes.guard = Some {
@@ -3965,7 +4059,12 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                if base_requires_raw = [] then resolved_cn
                else cn_and resolved_cn (A base_requires_raw) in
              body_cn, has_unres in
-           let wrap_body (body_cn, has_unres) =
+           let instance_vars = VarSet.inter all_enclosing
+               (VarSet.fold (fun v acc ->
+                    VarSet.union acc (fvs_typ (subst_typ typ_sb (TVar v))))
+                   instance_vars VarSet.empty) in
+           let wrap_body ?(copies = VarSet.empty, []) (body_cn, has_unres) =
+             let copy_vs, copy_prem = copies in
              let body_cn = match use_checks with
                | [] -> body_cn
                | _ ->
@@ -3975,9 +4074,10 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                if VarSet.is_empty ex_enclosing then body_cn
                else Ex (ex_enclosing, body_cn) in
              let wrapped =
-               let inner = Impl (entry_prem_raw, body_cn) in
-               if VarSet.is_empty all_enclosing then inner
-               else All (all_enclosing, inner) in
+               let inner = Impl (entry_prem_raw @ copy_prem, body_cn) in
+               let univ = VarSet.union all_enclosing copy_vs in
+               if VarSet.is_empty univ then inner
+               else All (univ, inner) in
              { gb_cn = wrapped; gb_has_unresolved_local_pred = has_unres } in
            let then_body = build_body gh.gh_then_cn gh.gh_then_chis in
            let then_input = wrap_body then_body in
@@ -4016,7 +4116,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                    ([], false) comps_raw in
                let neg_cs = List.rev neg_cs in
                if neg_cs = [] then
-                 Guard_check_undecided "comparison has no integer complement"
+                 Guard_check_undecided "comparison has no integer complement", false
                else
                  (* Arm reachability for [then] and disjunctive arm reachability
                     for [else] have already been verified. Strip [ArmCheck] so
@@ -4031,14 +4131,40 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                      neg_cs in
                  let joint_body =
                    And (Impl (comps_terms, then_no_arms) :: else_disjuncts) in
-                 let inp = wrap_body (joint_body, then_unres || else_unres) in
-                 let v = gs.gs_check_branch inp in
+                 let unres = then_unres || else_unres in
+                 let single () = gs.gs_check_branch (wrap_body (joint_body, unres)) in
+                 (* Two instances at independent arguments must reach the same
+                    result. The guard solver picks a type witness per clause,
+                    so each pair of arms shares one clause. A second copy,
+                    rather than quantifying the result first, also catches an
+                    index that a nested existential ties to the argument, as in
+                    [k + 0]. *)
+                 let v, disagree =
+                   if VarSet.is_empty instance_vars then single (), false else
+                     let copy_vs, ren = freshen_binders VarMap.empty instance_vars in
+                     let arms = (comps_terms, then_no_arms) ::
+                                List.map (fun c -> [Terms.A (Num_atom c)], else_no_arms) neg_cs in
+                     let pairs = List.concat_map (fun (p1, c1) ->
+                         List.map (fun (p2, c2) ->
+                             Impl (p1 @ hvsubst_formula ren p2,
+                                   And [freshen_cnstrnt VarMap.empty c1; freshen_cnstrnt ren c2]))
+                           arms) arms in
+                     let copies = copy_vs, hvsubst_formula ren entry_prem_raw in
+                     match gs.gs_check_branch (wrap_body ~copies (And pairs, unres)) with
+                     | Guard_checks -> Guard_checks, false
+                     | paired ->
+                       match single () with
+                       | Guard_checks ->
+                         (match paired with
+                          | Guard_fails _ -> Guard_fails (Some recursive_result_msg), true
+                          | v -> v, false)
+                       | v -> v, false in
                  if has_missing then
                    (match v with
-                    | Guard_fails _ as f -> f
-                    | _ -> Guard_check_undecided "comparison has no integer complement")
-                 else v
-             | _ -> Guard_checks in
+                    | Guard_fails _ as f -> f, disagree
+                    | _ -> Guard_check_undecided "comparison has no integer complement", false)
+                 else v, disagree
+             | _ -> Guard_checks, false in
            match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
                    ?else_input:else_input_opt then_input with
            | Guard_abduce_failed msg ->
@@ -4059,22 +4185,22 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                mk_guard Holes.Guard_not_needed ~comparisons:[] ~carriers:[]
                  ~else_status ~edit:None ~reason:None
            | Guard_abduced comps_raw ->
-             let else_status = match gh.gh_else, else_input_opt with
-               | None, _ -> None
+             let else_status, disagree = match gh.gh_else, else_input_opt with
+               | None, _ -> None, false
                | Some _, None when else_has_holes ->
-                 Some (Holes.Else_undecided "else branch contains an unresolved hole")
+                 Some (Holes.Else_undecided "else branch contains an unresolved hole"), false
                | Some _, Some ei ->
                  let v_else = gs.gs_check_else_negation ~comparisons:comps_raw ei in
-                 let v_final = match v_else with
+                 let v_final, disagree = match v_else with
                    | Guard_checks when unwritten_eif_unconstrained ->
-                     Guard_check_undecided "unwritten eif has no written existential result type"
+                     Guard_check_undecided "unwritten eif has no written existential result type", false
                    | Guard_checks -> check_joint_if_result comps_raw
-                   | v -> v in
+                   | v -> v, false in
                  (match v_final with
                   | Guard_checks -> Some Holes.Else_checks
                   | Guard_fails msg -> Some (Holes.Else_fails msg)
-                  | Guard_check_undecided msg -> Some (Holes.Else_undecided msg))
-               | Some _, None -> None in
+                  | Guard_check_undecided msg -> Some (Holes.Else_undecided msg)), disagree
+               | Some _, None -> None, false in
              let display_index v = norm_num_typ (hvsubst_typ rename (name_typ (TVar v))) in
              let comps_shown = List.map (fun comp ->
                  let named = NumDefs.hvsubst_atom nice_sb comp in
@@ -4100,6 +4226,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
              let edit, reason = match comps_raw with
                | [single_raw] ->
                  (match else_status with
+                  | Some (Holes.Else_fails _) when disagree ->
+                    None, Some "recursive calls cannot share a result that depends on their argument"
                   | Some (Holes.Else_fails _) ->
                     None, Some "else branch does not check under the negation"
                   | Some (Holes.Else_undecided msg) ->
