@@ -520,6 +520,115 @@ let rec forever = Grow forever
               (fun () -> InvarGenTTest.infer_program ~solver prog)) in
         assert_bool "the affine cycle strategy ran" (List.memq Strategy.cycle_affine reached));
 
+    "#959: fractional min_int equation through affine binding compiles and checks" >:: (fun () ->
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let source = Printf.sprintf {|
+datatype Pair : num * num
+datacons Mk : ∀x, y. (Num x, Num y) ⟶ Pair (x, y)
+
+datatype Guard
+datacons G1 : ∀x, y, z[z = 2 x - 2 y ∧ 1/2 = %d z ∧ 0 ≤ y].
+  (Num x, Num y) ⟶ Guard
+datacons G2 : ∀x, y, z[z = 2 x - 2 y ∧ 1/2 = %d z ∧ y ≤ 0].
+  (Num x, Num y) ⟶ Guard
+
+let f = efunction
+  | G1 (x, y) -> Mk (x, y)
+  | G2 (x, y) -> Mk (x, y)
+|} min_int min_int in
+        let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+        let _, items = InvarGenT.infer ~check:true prog in
+        let expected = Parser.formula Lexer.token
+            (Lexing.from_string (Printf.sprintf "1/4 + %d y = %d x" min_int min_int)) in
+        let expected_num = NumLogic.sort_formula expected in
+        let found_ex = List.exists (function
+            | IValConstr (_, Extype _, _, phi, _, _, _, _, _) ->
+              let phi_num = NumLogic.sort_formula
+                  (List.filter (function A (Num_atom _) -> true | _ -> false) phi) in
+              (match NumLogic.satisfiable phi_num with
+               | Aux.Right st -> NumLogic.implies_cnj st expected_num
+               | Aux.Left _ -> false)
+            | _ -> false) items in
+        assert_bool "inferred existential keeps 1/4 + min_int y = min_int x" found_ex);
+
+    "#959: unrecoverable fractional min_int overflow gives located NoAnswer in infer and Search" >:: (fun () ->
+        let check_infer_refused source =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+          match InvarGenT.infer ~check:true prog with
+          | _ -> assert_failure "expected located numeric NoAnswer"
+          | exception NoAnswer (Num_sort, msg, None, lc) ->
+            assert_equal "Numeric inference exceeded the source coefficient range" msg;
+            assert_bool "refusal carries a source location" (lc <> dummy_loc) in
+        check_infer_refused (Printf.sprintf {|
+datatype Pair : num * num
+datacons Mk : ∀x, y. (Num x, Num y) ⟶ Pair (x, y)
+
+datatype Guard
+datacons G1 : ∀x, y, z[z = 2 x - 2 y ∧ 1/%d = %d z ∧ 0 ≤ y].
+  (Num x, Num y) ⟶ Guard
+datacons G2 : ∀x, y, z[z = 2 x - 2 y ∧ 1/%d = %d z ∧ y ≤ 0].
+  (Num x, Num y) ⟶ Guard
+
+let f = efunction
+  | G1 (x, y) -> Mk (x, y)
+  | G2 (x, y) -> Mk (x, y)
+|} max_int min_int max_int min_int);
+        (* Direct SearchReplays.solve settles an unrecoverable int_of_big_int
+           overflow as a located numeric NoAnswer instead of leaking Failure. *)
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let direct_src = Printf.sprintf {|
+datatype T : int
+datacons Mk : ∀i, k, l[l = 3 k ∧ k = %d i]. Integer i ⟶ T l
+let f = fun x -> Mk x
+|} max_int in
+        let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string direct_src)) in
+        let new_ex_types, preserve, orig_cn = Infer.infer_prog_mockup prog in
+        let q_ops, cn = Infer.prenexize orig_cn in
+        let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q_ops cn in
+        let brs = Infer.simplify preserve q_ops brs in
+        match SearchReplays.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
+                q_ops new_ex_types exty_res_of_chi brs with
+        | _ -> assert_failure "expected located numeric NoAnswer from SearchReplays.solve"
+        | exception NoAnswer (Num_sort, msg, None, lc) ->
+          assert_equal "Numeric inference exceeded the source coefficient range" msg;
+          assert_bool "Search refusal carries a source location" (lc <> dummy_loc));
+
+    "#959: stated affine reconstruction misses give located NoAnswer" >:: (fun () ->
+        (* Both conjunctions lie outside the recovery boundary stated in
+           [NumLogic.mli], so the compiler refuses them with a location. *)
+        let program phi = Printf.sprintf {|
+datatype Pair : num * num
+datacons Mk : ∀x, w. (Num x, Num w) ⟶ Pair (x, w)
+
+datatype Guard
+datacons G1 : ∀x, y, z, w[%s ∧ 0 ≤ w].
+  (Num x, Num w) ⟶ Guard
+datacons G2 : ∀x, y, z, w[%s ∧ w ≤ 0].
+  (Num x, Num w) ⟶ Guard
+
+let f = efunction
+  | G1 (x, w) -> Mk (x, w)
+  | G2 (x, w) -> Mk (x, w)
+|} phi phi in
+        let k = 1 lsl 61 in
+        List.iter (fun phi ->
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let prog = Infer.normalize_program
+                (InvarGenT.parse (Lexing.from_string (program phi))) in
+            match InvarGenT.infer ~check:true prog with
+            | _ -> assert_failure ("expected located numeric NoAnswer: " ^ phi)
+            | exception NoAnswer (Num_sort, msg, None, lc) ->
+              assert_equal "Numeric inference exceeded the source coefficient range" msg;
+              assert_bool "refusal carries a source location" (lc <> dummy_loc))
+          [Printf.sprintf "y = %d x ∧ %d/3 = %d y ∧ y + z = -1/6 ∧ y - z ≤ -1/6 ∧ -1/6 ≤ y - z"
+             k k min_int;
+           Printf.sprintf "z = 0 ∧ y = 4 x + z ∧ 4/3 + z = %d y" min_int]);
+
     "Tentative propagates through inner Problem layers before the checker gate runs" >:: (fun () ->
         let checked_count = ref 0 in
         let driver = Proposer.create

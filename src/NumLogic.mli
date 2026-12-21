@@ -345,10 +345,56 @@ val expand_atom :
   ?recover:(equ:bool -> w -> w option) ->
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
+(** Outcome of fractional [min_int] scale recovery for one candidate row.
+    [Scale_blocked loc] means an intact-mark scaled image matched the whole
+    candidate (and both bound directions for an equation) yet neither the
+    scaled image nor (for equations) a two-summand integer split spelling
+    could be published, with [loc] spanning the candidate and witnessing
+    source. *)
+type source_scale_result =
+  | Scale_recovered of w
+  | Scale_miss
+  | Scale_blocked of Defs.loc
+
 (** Recover a fractional comparison under the solved bindings of one export
-    site. Divide by the largest magnitude of a binding coefficient whose
-    [min_int] contribution survives intact. Partial application shares the
-    source rows. *)
+    site, keeping candidate coordinates fixed.
+
+    Closed binding boundary: rebuilds non-source affine bindings from explicit
+    [Eq] atoms and direct (possibly differently scaled) opposite [Leq] pairs
+    in the conjunction that have at least two variables and fit within
+    [max_int], ordered by integer height [max(|num|, |den|)], then composes
+    remaining degree-1 solved constants from [eqs]. Multi-step inequality
+    cycles of three or more inequalities are outside this boundary.
+
+    Recovery is guaranteed only when this height-ordered elimination keeps
+    the marked coordinate tied to the candidate's coordinates. Redundant
+    rows inside the boundary can fix it without them, by assembling a
+    constant from several rows or by pivoting on another coordinate first.
+    Such a case is a miss: projection drops the equation, a weaker answer
+    that stays sound, and separation raises [Failure "int_of_big_int"],
+    which [Search] and [Infer] turn into a located numeric
+    [Terms.NoAnswer].
+
+    Divides by the largest magnitude of a binding coefficient whose [min_int]
+    contribution survives intact. For a witnessed equation whose scaled image
+    still exceeds [row_fits_atom], publishes a two-summand integer split
+    spelling when the image or normalized candidate satisfies
+    [row_fits_split_eq]; otherwise returns [Scale_blocked]. Partial
+    application shares the source and affine rows. *)
+val source_scale_detail :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumDefs.formula -> w_subst -> equ:bool -> w -> source_scale_result
+
+(** Speculative adapter treating [Scale_blocked] as [None]. *)
+val source_scale_opt :
+  (equ:bool -> w -> source_scale_result) -> equ:bool -> w -> w option
+
+(** Strict publication adapter raising a located numeric [Terms.NoAnswer]
+    with {!NumDefs.source_range_error_msg} on [Scale_blocked]. *)
+val source_scale_strict :
+  (equ:bool -> w -> source_scale_result) -> equ:bool -> w -> w option
+
+(** Option-returning view of {!source_scale_detail}. *)
 val source_scale :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   NumDefs.formula -> w_subst -> equ:bool -> w -> w option

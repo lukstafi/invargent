@@ -640,7 +640,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                    | Left _ -> []
                    | Right _ -> pre)
               with Contradiction _ | Not_found | NumLogic.Projection_limit _ -> []
-                 | Failure msg when msg = "int_of_big_int" -> [] in
+                 | Failure msg when msg = "int_of_big_int" -> []
+                 | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> [] in
           Hashtbl.add table b pre;
           pre in
     let relevant_written seeds pre =
@@ -1087,7 +1088,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
              Some (Export { owner = b; guard; instantiated = cell; refusal })
            | _ -> None
          with Not_found | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination | Contradiction _ -> None
-            | Failure msg when msg = "int_of_big_int" -> None)
+            | Failure msg when msg = "int_of_big_int" -> None
+            | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> None)
       | _ -> None in
     let exception Proposed of extremum_check in
     let rec check ~fallback replaced kept atoms =

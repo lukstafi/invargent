@@ -95,6 +95,28 @@ module Make
     mutable last_round : int;
   }
 
+  let session_loc s fallback =
+    if fallback <> dummy_loc then fallback
+    else
+      match List.find_opt (fun lc -> lc <> dummy_loc) s.check_only with
+      | Some lc -> lc
+      | None ->
+        let branch_loc (b : raw_branch) =
+          let lc = formula_loc b.concl in
+          if lc <> dummy_loc then lc else formula_loc b.prem in
+        match List.find_map (fun b ->
+            let lc = branch_loc b in
+            if lc <> dummy_loc then Some lc else None) s.branches with
+        | Some lc -> lc
+        | None ->
+          match List.find_opt (fun (_, lc) -> lc <> dummy_loc) s.neg_cns with
+          | Some (_, lc) -> lc
+          | None -> dummy_loc
+
+  let range_error s fallback =
+    NoAnswer (Num_sort, NumDefs.source_range_error_msg, None,
+              session_loc s fallback)
+
   type converged = {
     session : session;
     phase : Phase.t;
@@ -971,7 +993,10 @@ module Make
       | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
         (* Exceptions from [SearchChecks.check_recursive_guards] or other unguarded
            steps bypass the enclosing retries in [run_loop]. *)
-        Step_abort { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn } in
+        Step_abort { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
+      | Failure msg when msg = "int_of_big_int" ->
+        let exn = range_error s (formula_loc st.residual) in
+        Step_abort { sort = Num_sort; exn; flags; limit = false } in
 
     (* Each ordinary advance, retry or resume decreases the pair
        (least postcondition atom count observed in widening, rounds left).
@@ -1217,9 +1242,14 @@ module Make
             ~max_rows:s.settings.hidden_extremum_rows
             ~brs:s.branches ~rol ~sol ans_res;
         Ok { converged = conv; residual_state }
-    with (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
+    with
+    | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
       let flags = !settle_flags in
       Error (Refused { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn })
+    | Failure msg when msg = "int_of_big_int" ->
+      let flags = !settle_flags in
+      let exn = range_error s (formula_loc conv.residual) in
+      Error (Refused { sort = Num_sort; exn; flags; limit = false })
 
   let solution (c : checked) = c.converged.solution
 
@@ -1315,9 +1345,14 @@ module Make
         flags = Defs.empty_solver_flags;
         last_round = final_round;
       }
-    with (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
+    with
+    | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
       let flags = Defs.empty_solver_flags in
       Error { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
+    | Failure msg when msg = "int_of_big_int" ->
+      let flags = Defs.empty_solver_flags in
+      let exn = range_error s (formula_loc ans_res) in
+      Error { sort = Num_sort; exn; flags; limit = false }
 
   let default_check conv =
     match check ~can_export:false conv with
