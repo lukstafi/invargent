@@ -70,6 +70,10 @@ val guard_calls : loc -> span list
 
 exception Report_toplevel of string * loc option
 exception Internal_inference_error of string * loc * Printexc.raw_backtrace
+(** Raised by [-auto_timeout] to cancel a single meta-automatic attempt;
+    catch-all probe handlers must propagate it rather than treating it as
+    an ordinary search failure. *)
+exception Attempt_timeout
 
 val min_pos : Lexing.position -> Lexing.position -> Lexing.position
 val max_pos : Lexing.position -> Lexing.position -> Lexing.position

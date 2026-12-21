@@ -1634,15 +1634,24 @@ type stats = { mutable queries : int; mutable obligations : int; mutable time : 
 (* [quantified] counts the queries whose goal keeps a quantifier. *)
 let stats = { queries = 0; obligations = 0; time = 0.; quantified = 0 }
 
-let save_stats () =
-  { queries = stats.queries; obligations = stats.obligations;
-    time = stats.time; quantified = stats.quantified }
+type saved_state = {
+  saved_stats : stats;
+  saved_fresh_id : int;
+}
 
-let restore_stats saved =
-  stats.queries <- saved.queries;
-  stats.obligations <- saved.obligations;
-  stats.time <- saved.time;
-  stats.quantified <- saved.quantified
+let save_state () = {
+  saved_stats =
+    { queries = stats.queries; obligations = stats.obligations;
+      time = stats.time; quantified = stats.quantified };
+  saved_fresh_id = !fresh_id;
+}
+
+let restore_state s =
+  stats.queries <- s.saved_stats.queries;
+  stats.obligations <- s.saved_stats.obligations;
+  stats.time <- s.saved_stats.time;
+  stats.quantified <- s.saved_stats.quantified;
+  fresh_id := s.saved_fresh_id
 
 let rec quantified = function
   | Atoms _ -> false
