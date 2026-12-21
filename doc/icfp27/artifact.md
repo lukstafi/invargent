@@ -39,6 +39,7 @@ commits into fresh bare repositories without history and pass both paths to
 the script (existing local clones that contain those commits also work):
 
 ```sh
+set -e
 git init --bare replay/upstream/liquidhaskell
 git -C replay/upstream/liquidhaskell fetch --depth=1 \
     https://github.com/ucsd-progsys/liquidhaskell.git \

@@ -104,15 +104,18 @@ lines for each example. It compares the number of signatures with the
 last columns of the ports table and `../dsolve.tsv`.
 
 ```bash
-git init --bare "$upstream/liquidhaskell"
-git -C "$upstream/liquidhaskell" fetch --depth=1 \
-  https://github.com/ucsd-progsys/liquidhaskell.git \
-  d82390c815d53461a85aa5eaf0eed660f337f5cf
-git init --bare "$upstream/liquidhaskell-tutorial"
-git -C "$upstream/liquidhaskell-tutorial" fetch --depth=1 \
-  https://github.com/ucsd-progsys/liquidhaskell-tutorial.git \
-  077437f37e77d13a28ffabbf9be0330f88055ba6
-python3 check_upstream.py "$upstream/liquidhaskell" "$upstream/liquidhaskell-tutorial"
+(
+  set -eu
+  git init --bare "$upstream/liquidhaskell"
+  git -C "$upstream/liquidhaskell" fetch --depth=1 \
+    https://github.com/ucsd-progsys/liquidhaskell.git \
+    d82390c815d53461a85aa5eaf0eed660f337f5cf
+  git init --bare "$upstream/liquidhaskell-tutorial"
+  git -C "$upstream/liquidhaskell-tutorial" fetch --depth=1 \
+    https://github.com/ucsd-progsys/liquidhaskell-tutorial.git \
+    077437f37e77d13a28ffabbf9be0330f88055ba6
+  python3 check_upstream.py "$upstream/liquidhaskell" "$upstream/liquidhaskell-tutorial"
+)
 ```
 
 | Example | Lines | Source ranges | Scope |

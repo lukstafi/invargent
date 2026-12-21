@@ -94,12 +94,12 @@ run its enclosed README checks in a fresh directory outside the checkout.
 Choose absent `artifact` and `unpacked` directories under `$scratch`.
 
 ```bash
-mkdir "$scratch/artifact"
-python3 -B doc/icfp27/package_artifact.py "$scratch/artifact"
-mkdir "$scratch/unpacked"
-unzip -q "$scratch/artifact/artifact.zip" -d "$scratch/unpacked"
 (
-  set -e
+  set -eu
+  mkdir "$scratch/artifact"
+  python3 -B doc/icfp27/package_artifact.py "$scratch/artifact"
+  mkdir "$scratch/unpacked"
+  unzip -q "$scratch/artifact/artifact.zip" -d "$scratch/unpacked"
   cd "$scratch/unpacked"
   dune build
   mkdir replay
@@ -111,9 +111,10 @@ unzip -q "$scratch/artifact/artifact.zip" -d "$scratch/unpacked"
 )
 ```
 
-`package_artifact.py` refuses an archive whose `checker-lines.tex`,
-`numbers.tex` or `tables.tex` differs from the measured compiler and
-anonymized tables. Unpacking into a fresh directory and running `dune build`
+After any failure, start again with fresh `artifact` and `unpacked`
+directories. `package_artifact.py` refuses an archive whose
+`checker-lines.tex`, `numbers.tex` or `tables.tex` differs from the
+measured compiler and anonymized tables. Unpacking into a fresh directory and running `dune build`
 with the three `cmp` checks additionally verifies that the zipped compiler
 builds from the trimmed Dune rules and that the archive's `README.md`
 commands reproduce all three TeX outputs byte for byte. To also check the
