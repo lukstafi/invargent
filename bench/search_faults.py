@@ -300,9 +300,14 @@ def measured_revision(results_path=RESULTS_DIR / "results.csv"):
 
 def extract_revision(rev, dest, paths=()):
     """Export rev (only `paths`, when given) into dest with `git archive`."""
+    # Under dune, ROOT is _build/default, and git reads paths (and archives
+    # by default) relative to the directory it runs in.
+    top = subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], cwd=ROOT, text=True
+    ).strip()
     check_rev = subprocess.run(
         ["git", "cat-file", "-e", rev + "^{commit}"],
-        cwd=ROOT, capture_output=True, text=True,
+        cwd=top, capture_output=True, text=True,
     )
     if check_rev.returncode != 0:
         raise ValueError(
@@ -311,7 +316,7 @@ def extract_revision(rev, dest, paths=()):
             "to reproduce on this checkout"
         )
     tar_data = subprocess.check_output(
-        ["git", "archive", "--format=tar", rev + "^{commit}", "--", *paths], cwd=ROOT
+        ["git", "archive", "--format=tar", rev + "^{commit}", "--", *paths], cwd=top
     )
     subprocess.run(["tar", "-xf", "-"], input=tar_data, cwd=dest, check=True)
 
