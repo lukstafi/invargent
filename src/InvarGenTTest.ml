@@ -2175,20 +2175,43 @@ let simplex_inner name start norm check_report =
                             ~by:("let _ = " ^ norm ^ " in") masked) in
       assert_equal ~msg:name ~printer:Fun.id plain seq)
 
+(* An inferred element type stays open inside the structure that
+   array_length fixed, so showpiece can specialize it to Int (#969). Each
+   post keeps its own length, and the conjunction matches the control's,
+   whose array_length is written at Int. *)
 let tower_guard name start =
   guard_mask_case name start "i + 1 <= sz - 1" (fun masked ->
       let r, g = single_guard masked in
-      assert_quantifier_refusal g;
-      (* array_length has already fixed the array structure. Its element
-         remains universal, so showpiece cannot specialize it to Int.
-         The failed projection also leaves the other inputs open. *)
-      (match monomorphic_local r "leftPost", monomorphic_local r "middlePost",
-             monomorphic_local r "rightPost", monomorphic_local r "i" with
-       | Terms.TCons (CNam "Array", [TVar _; _]), TVar _, TVar _, TVar _ -> ()
-       | _ -> assert_failure "expected only the left array structure");
+      assert_guard_bounds 4 g;
+      assert_integer_locals r ["i"; "sz"];
+      let length name = match monomorphic_local r name with
+        | Terms.TCons (CNam "Array", [TCons (CNam "Int", []); n]) -> n
+        | _ -> assert_failure ("expected an Int array: " ^ name) in
+      let lengths = List.map length ["leftPost"; "middlePost"; "rightPost"] in
+      assert_equal 3 (List.length (List.sort_uniq compare lengths));
+      (match monomorphic_local r "sz" with
+       | Terms.TCons (CNam "Integer", [n]) -> assert_equal (List.hd lengths) n
+       | _ -> assert_failure "expected sz : Integer");
       let _, control = single_guard (replace_once ~sub:"∀n, a [0≤n]. Array (a, n) → Integer n"
           ~by:"∀n [0≤n]. Array (Int, n) → Integer n" masked) in
-      assert_guard_bounds 4 control)
+      assert_guard_bounds 4 control;
+      assert_same_comparisons g control;
+      (* A written or pattern-bound element is not the definition's to
+         specialize. It stays open, and the guard is refused. *)
+      let open_left source =
+        let r, g = single_guard source in
+        assert_quantifier_refusal g;
+        match monomorphic_local r "leftPost" with
+        | Terms.TCons (CNam "Array", [TVar _; _]) -> ()
+        | _ -> assert_failure "expected the left element to stay open" in
+      let header = "let showposts leftPost middlePost rightPost =" in
+      open_left (replace_once ~sub:header
+                   ~by:"let showposts : ∀c, n, k, j. Array (c, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked);
+      open_left (replace_once ~sub:header
+                   ~by:"datatype Box : num\ndatacons Box : ∀a, n. Array (a, n) ⟶ Box n\nlet showposts box middlePost rightPost = match box with Box leftPost ->" masked);
+      let _, written_int = single_guard (replace_once ~sub:header
+          ~by:"let showposts : ∀n, k, j. Array (Int, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked) in
+      assert_same_comparisons g written_int)
 
 let seq_guard_header =
   "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n"
@@ -8789,6 +8812,37 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
       assert_guard_bounds 5 g);
   tower_guard "liquid_tower_harder" 1648;
   tower_guard "liquid_tower_showposts" 1324;
+  "#969 guard: an inferred element type is specialized, a written one is not" >:: (fun () ->
+      let source (header, trailer) =
+        "datatype Array : type * int\n\
+         external let array_length : ∀n, a [0≤n]. Array (a, n) → Integer n = \"fun a -> Array.length a\"\n\
+         external let array_get : ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = \"fun a b -> Array.get a b\"\n\
+         external let consume : Int → () = \"ignore\"\n" ^ header ^
+        " let len = array_length arr in\n\
+         let rec loop i = if ? then (consume (array_get arr i); loop (i + 1)) else () in\n\
+         loop 0" ^ trailer ^ "\n" in
+      let top header = header, "" in
+      let local scheme =
+        "let walk arr0 = let rec go : " ^ scheme ^ " = fun arr ->", " in go arr0" in
+      let bounds ((header, _) as parts) =
+        let r, g = single_guard (source parts) in
+        assert_integer_locals r ["i"];
+        (match monomorphic_local r "arr" with
+         | Terms.TCons (CNam "Array", [TCons (CNam "Int", []); _]) -> ()
+         | _ -> assert_failure ("expected an Int array: " ^ header));
+        assert_equal ~msg:header 2 (List.length g.Holes.comparisons);
+        assert_equal ~msg:header (Some Holes.Else_checks) g.else_status in
+      let refused ((header, _) as parts) =
+        let r, g = single_guard (source parts) in
+        assert_quantifier_refusal g;
+        match monomorphic_local r "arr" with
+        | Terms.TCons (CNam "Array", [TVar _; _]) -> ()
+        | _ -> assert_failure ("expected the element to stay open: " ^ header) in
+      bounds (top "let walk arr =");
+      bounds (top "let walk : ∀n. Array (Int, n) → () = fun arr ->");
+      refused (top "let walk : ∀n, a. Array (a, n) → () = fun arr ->");
+      bounds (local "∀n. Array (Int, n) → ()");
+      refused (local "∀n, a. Array (a, n) → ()"));
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
