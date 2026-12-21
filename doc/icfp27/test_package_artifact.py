@@ -21,10 +21,10 @@ def digest(data):
 
 class Artifact(unittest.TestCase):
     def setUp(self):
-        results = b"# box: Lukaszs-MacBook-Pro\nprogram\np\n"
-        entry_any = b"# box: Lukaszs-MacBook-Pro\nprogram\np\n"
-        floor = b"# box: Lukaszs-MacBook-Pro\nprogram\np\n"
-        ablation = b"# box: Lukaszs-MacBook-Pro\nprogram\np\n"
+        results = b"# box: Lukaszs-MacBook-Pro\nprogram\np_results\n"
+        entry_any = b"# box: Lukaszs-MacBook-Pro\nprogram\np_entry_any\n"
+        floor = b"# box: Lukaszs-MacBook-Pro\nprogram\np_floor\n"
+        ablation = b"# box: Lukaszs-MacBook-Pro\nprogram\np_ablation\n"
         cross_host = json.dumps({
             "table_sha256": {
                 "results.csv": digest(results),
@@ -75,11 +75,12 @@ class Artifact(unittest.TestCase):
         self.assertNotIn(b"Lukasz", files[package.RESULTS])
         self.assertIn(digest(files[package.RESULTS]).encode(), files[package.RETRIES])
         summary = json.loads(files[package.CROSS_HOST].decode("utf-8"))
-        self.assertEqual(
-            summary["table_sha256"],
-            {name: digest(files[f"bench/results/{name}"])
-             for name in package.CROSS_HOST_TABLES},
-        )
+        expected_digests = {
+            name: digest(files[f"bench/results/{name}"])
+            for name in package.CROSS_HOST_TABLES
+        }
+        self.assertEqual(len(set(expected_digests.values())), len(package.CROSS_HOST_TABLES))
+        self.assertEqual(summary["table_sha256"], expected_digests)
 
     def test_stale_cross_host_link(self):
         self.files["bench/results/ablation.csv"] += b"q\n"

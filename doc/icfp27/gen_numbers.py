@@ -942,13 +942,13 @@ def load_cross_host(results_dir, revision, table_counts, manifest_rows, floor_ro
     elif res_count == 1:
         med_s = lo_s = hi_s = "%.2f" % res_med
         timing_prose = (
-            r"For the 1 manifest run taking at least 1\,s on the Mac, "
+            r"For the 1 completed manifest run taking at least 1\,s on the Mac, "
             "the ratio of Linux to Mac time is %s." % med_s
         )
     else:
         med_s, lo_s, hi_s = "%.2f" % res_med, "%.2f" % res_lo, "%.2f" % res_hi
         timing_prose = (
-            r"For the %d manifest runs taking at least 1\,s on the Mac, "
+            r"For the %d completed manifest runs taking at least 1\,s on the Mac, "
             "the median ratio of Linux to Mac time is %s (range %s--%s)."
             % (res_count, med_s, lo_s, hi_s)
         )
@@ -1641,6 +1641,7 @@ def main():
     define("AblationStrategiesUnneeded", len(ab_unneeded))
     define("AblationStrategiesUnreached", len(ab_unreached))
     define("AblationNondefaultCells", len(ab_active_cells))
+    define("AblationRecordedNondefaultCells", len(ablation_cells))
     ab_initial_timeout_cells = sum(
         ab_initial_outcome(cell) == "timeout"
         for cell in ab_active_cells.values()
