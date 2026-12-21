@@ -8415,17 +8415,28 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
          assert_equal (Some "1 <= x") then_g.Holes.guard_edit;
          assert_equal Holes.Guard_not_needed else_g.Holes.guard_outcome
        | rs -> assert_failure (Printf.sprintf "expected 2 guards, got %d" (List.length rs)));
-      (* The caller's callback runs only in the other branch. *)
-      let r, g = same_report_as_let (seq_guard_header ^ {hole|let f : ∀n, m[1 ≤ m]. Integer n → Integer m → Bool → () = fun x y b ->
+      (* The caller's callback runs only in the other branch. The signature
+         implies its requirement, so the report cannot show a charge; the
+         direct graph test in InferTest inspects the raw requirements. *)
+      let _, g = same_report_as_let (seq_guard_header ^ {hole|let f : ∀n, m[1 ≤ m]. Integer n → Integer m → Bool → () = fun x y b ->
   let run = fun k -> if b then (if ? then need_pos x else ()) else k y in (); run (fun z -> need_pos z)
 |hole}) in
-      assert_equal [] r.Holes.requires;
       assert_equal (Some "1 <= x") g.Holes.guard_edit);
   "#968 refusal: a closure built in a branch at an unused sequence tail" >:: (fun () ->
       assert_seq_refusals [
         "let f = fun b -> (); (if b then (fun z -> ?) else (fun z -> ()))", "unresolved branch";
         "let f = fun b -> (); (if b then (fun z -> if ? then () else ()) else (fun z -> ()))", "unresolved branch";
-      ]);
+      ];
+      (* Beside a guard result the frame exempts, the closure stays refused. *)
+      let mixed = seq_guard_header ^ {hole|let f : ∀n. Integer n → Bool → () = fun x b ->
+  let g = fun () -> if b then (if ? then (fun z -> need_pos x) else (fun z -> ())) else (fun z -> ?) in
+  let _ = ((); g ()) in ()
+|hole} in
+      match fst (run_hole_obs_test mixed) with
+      | [guard; closure] ->
+        assert_equal Holes.Goal guard.Holes.status;
+        assert_hole_unavail "closure beside a guard" "unresolved branch" closure
+      | rs -> assert_failure (Printf.sprintf "expected two holes, got %d" (List.length rs)));
   "#968 refusal: a closure returned from an unused sequence tail" >:: (fun () ->
       assert_seq_refusals [
         "let f = fun b -> let g = fun z -> ? in (); g", "unresolved branch";

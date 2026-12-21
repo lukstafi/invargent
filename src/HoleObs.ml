@@ -385,7 +385,9 @@ end) = struct
       List.iter (fun h ->
           if lo <= h.hole_id && h.hole_id <= hi then f h)
         recorded in
-    let iter_val_holes allowed f v =
+    (* The roots share one [seen] table, so a graph several roots capture
+       is traversed once. *)
+    let iter_vals_holes allowed f vs =
       let seen = Hashtbl.create 8 in
       let rec visit = function
         | Ov_none | Ov_unknown | Ov_hole _ | Ov_exhausted | Ov_cns_ref _ -> ()
@@ -411,7 +413,8 @@ end) = struct
               arms;
             List.iter (fun (_, cv) -> visit cv) cap_env
           end in
-      visit v in
+      List.iter visit vs in
+    let iter_val_holes allowed f v = iter_vals_holes allowed f [v] in
     let mark_val_holes_unavailable msg allowed v =
       iter_val_holes allowed (set_hole_unavailable msg) v in
     let merge_intervals ivs =
@@ -1366,22 +1369,23 @@ end) = struct
           Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
               walk ~eff_unused:inner_unused ~rel_pos:inner_pos allowed env inner) in
         if is_seq_scope then begin
+          (* The frame drops an unused value. A guard whose own result a
+             branch returned keeps its report when this frame exempted it. A
+             result computed before the sequence never passed this frame's
+             check, and a closure built in a branch holds holes that have not
+             run (#968). *)
+          let exempted = function
+            | Ov_result (h, _) ->
+              (match exempt with
+               | Some ids -> Hashtbl.mem ids h.hole_id
+               | None -> false)
+            | _ -> false in
           (match res with
            | Ov_result _ -> ()  (* A direct result already passed through check_hole_frame. *)
-           | Ov_ambiguous (_, vs) when inner_unused ->
-             (* The frame drops this value. A guard whose own result a branch
-                returned keeps its report when this frame exempted it. A result
-                computed before the sequence never passed this frame's check,
-                and a closure built in a branch holds holes that have not run
-                (#968). *)
-             let exempted h = match exempt with
-               | Some ids -> Hashtbl.mem ids h.hole_id
-               | None -> false in
-             let kept = List.filter (function
-                 | Ov_result (h, _) -> not (exempted h)
-                 | _ -> true) vs in
-             (* One traversal shares the [seen] table across the members. *)
-             mark_val_holes_unavailable obs_ambiguous_msg allowed (intern_ambiguous kept)
+           | Ov_ambiguous (_, vs)
+             when inner_unused && Option.is_some exempt && List.exists exempted vs ->
+             iter_vals_holes allowed (set_hole_unavailable obs_ambiguous_msg)
+               (List.filter (fun v -> not (exempted v)) vs)
            | _ -> mark_val_holes_unavailable obs_ambiguous_msg allowed res);
           let seq_res =
             match res with
