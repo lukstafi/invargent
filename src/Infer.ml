@@ -3184,6 +3184,13 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         | _ -> [plain] in
       shallow_atoms entered cn
     | Rigid _ | Local_precond _ -> [] in
+  (* A rigid local's arrow can stay under its precondition and never
+     reach the outer substitution. The lambda's type equation recovers
+     its argument and result from that arrow, so a split under a curried
+     argument sees its scrutinee's written type (#965). *)
+  let observed_with_links o = match Lazy.force o with
+    | Local_precond ((Eqty _ as link), _) -> [link]
+    | obs -> observed obs in
   let nice_names = VarMap.fold (fun v _ acc -> VarSet.add v acc) nice_sb VarSet.empty in
   let _, sch_phi, sch_ty = scheme in
   let scheme_names = VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty) in
@@ -4221,8 +4228,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
           let sibling_refinement_reason = match site, h.hole_split_outer, raw_scrut with
             | Holes.Field { binder; var_loc; pat; _ }, Some (outer_scrut, outer_scope),
               TCons (d, arg_tys) ->
-              let outer_given =
-                resolve (List.concat_map (fun o -> observed (Lazy.force o)) outer_scope) in
+              let outer_given = resolve (List.concat_map observed_with_links outer_scope) in
               let path_pat = prune_pat_to_var var_loc pat in
               let fits =
                 try
@@ -4258,12 +4264,9 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
        bindings = []; split = None; guard = None}
     | None ->
     let plain = h.hole_cases = None && h.hole_guard = None in
-    (* A rigid local's arrow can stay under its precondition and never
-       reach the outer substitution. Recover the lambda's result from
-       that arrow. Guards and splits use the links separately. *)
-    let facts o = match Lazy.force o with
-      | Local_precond ((Eqty _ as link), _) when plain -> [link]
-      | obs -> observed obs in
+    (* Guards use the lambda links separately. *)
+    let facts o =
+      if h.hole_guard = None then observed_with_links o else observed (Lazy.force o) in
     let base_given = resolve (List.concat_map facts h.hole_scope) in
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
