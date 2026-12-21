@@ -432,10 +432,12 @@ def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None):
             raise ValueError(f"unknown fault id(s): {', '.join(missing)}")
         selected = [by_id[fid] for fid in fault_ids]
     baseline_digest, base_meta, base_rows = load_baseline(baseline_path)
-    rev = revision or clean_head_revision()
+    rev = revision or base_meta.get("invargent") or clean_head_revision()
+    if not re.fullmatch(r"[0-9a-f]{40}", rev):
+        raise ValueError(f"expected 40-hex study revision, got {rev!r}")
     if base_meta.get("invargent") != rev:
         raise ValueError(
-            f"baseline.csv revision {base_meta.get('invargent')!r} != current revision {rev!r}"
+            f"baseline.csv revision {base_meta.get('invargent')!r} != study revision {rev!r}"
         )
     programs = ev.load_programs()
     sources, hashes = ev.snapshot_fixtures(programs)
@@ -629,9 +631,11 @@ def retry_exports(results_path, *, jobs=2, revision=None):
     if fieldnames != list(RESULT_FIELDS):
         raise ValueError(f"results.csv: unexpected columns {fieldnames}")
     meta = ev.parse_header_meta(header, keys={"invargent", "manifest_sha256"})
-    rev = revision or clean_head_revision()
+    rev = revision or meta.get("invargent") or clean_head_revision()
+    if not re.fullmatch(r"[0-9a-f]{40}", rev):
+        raise ValueError(f"expected 40-hex study revision, got {rev!r}")
     if meta.get("invargent") != rev or meta.get("manifest_sha256") != manifest_digest:
-        raise ValueError("results.csv provenance disagrees with current revision or manifest")
+        raise ValueError("results.csv provenance disagrees with study revision or manifest")
     programs = {r[0]: r for r in ev.load_programs()}
     failed = [r for r in rows if r["compile"] == "failed"]
 
