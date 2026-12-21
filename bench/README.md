@@ -278,6 +278,21 @@ Each mutant belongs to one family.
 | Literal | 147 | 275 | 181 | 44 |
 | Constructor | 88 | 163 | 81 | 6 |
 
+To reproduce both tables from the archived cohort, extract that evaluation
+and run `--report`:
+
+```sh
+git show 1fff7276:bench/results/results.csv > "$scratch/results.csv"
+python3 -B bench/mutation_study.py --report \
+  --evaluation "$scratch/results.csv" \
+  --mutation-dir bench/results/mutation
+```
+
+`--report` checks that the evaluation table and `plan.csv` agree on every
+program's presence, acceptance, flags and source hash, and that `results.csv`
+and `annotated.csv` match `plan.csv` and share one compiler binary. It exits
+nonzero with no output when the files come from different cohorts.
+
 Of the 322 executions, 72 ran explicit tests. No assertion failed.
 Three edits of `only_guarded_arm` reproduced the original's match failure
 on `Pick 0`. See the [guard](https://github.com/lukstafi/invargent/issues/837),
