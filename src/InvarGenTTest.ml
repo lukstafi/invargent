@@ -8681,7 +8681,22 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
       (match monomorphic_local r "x" with
        | Terms.TVar _ -> ()
        | _ -> assert_failure "expected the written binder");
-      assert_quantifier_refusal g);
+      assert_quantifier_refusal g;
+      (* Types do not depend on reachability: an arm that no input reaches
+         must still type, also under -allow_dead_code. The edit [1 <= j]
+         would leave [need_pos k] applied to unit. *)
+      let dead = header ^ "let f x = let rec g k j = if ? then (need_pos j; if 1 <= 0 then need_pos k else ()) else () in g () 1; ()\n" in
+      let old = !Defs.nodeadcode in
+      Fun.protect ~finally:(fun () -> Defs.nodeadcode := old) (fun () ->
+          Defs.nodeadcode := false;
+          let r, g = single_guard dead in
+          assert_integer_locals r ["k"; "j"];
+          assert_equal None g.Holes.guard_edit;
+          assert_equal Holes.Guard_failed g.guard_outcome;
+          assert_equal (Some "Type mismatch") g.guard_reason;
+          match infer_source ~check:false (replace_once ~sub:"if ?" ~by:"if 1 <= j" dead) with
+          | exception Terms.Contradiction _ -> ()
+          | _ -> assert_failure "expected the edited program to be ill-typed"));
   simplex_outer "liquid_simplex_step_6a" 2862;
   simplex_outer "liquid_simplex_step_6a_3" 2689;
   (* The external row_op_aux2 exposes all its argument types to the shape
