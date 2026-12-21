@@ -13325,11 +13325,19 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         and sound_call = no_test ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
         (* Every admitted input fails the step, and alone the sampler picks
            i = 0. The test's own call at i = 1 must name the diagnostic. *)
-        let concrete_first = (lower no_test
+        let all_fail = lower no_test
           |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + -1)"
-          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-x-1\"")
-          ^ "test (let p = run 1 2 (S Z) in observe p)\n" in
-        let refutes (name,source,bound) =
+          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-x-1\"" in
+        let concrete_first = all_fail ^ "test (let p = run 1 2 (S Z) in observe p)\n" in
+        (* The sampled S arm comes first, but the test reaches only T. *)
+        let later_arm =
+          let arm = "  | S d -> let prior = run x lo d in\n" ^
+                    "           (match prior with r when lo <= r -> assert false | r -> next x r)\n" in
+          (all_fail
+           |> replace_all ~sub:"datacons S : Nat ⟶ Nat\n" ~by:"datacons S : Nat ⟶ Nat\ndatacons T : Nat ⟶ Nat\n"
+           |> replace_all ~sub:arm ~by:(arm ^ replace_all ~sub:"| S d" ~by:"| T d" arm))
+          ^ "test (let p = run 1 2 (T Z) in observe p)\n" in
+        let refutes ?(line=15) (name,source,bound) =
           let reached,lines = Trace.capture (fun () ->
               Strategy.without [] (fun () ->
                   (match infer_source source with
@@ -13338,7 +13346,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                      assert_bool (name ^ ": " ^ msg)
                        (starts_with "The recursive step violates the written result bound " msg &&
                         contains msg bound);
-                     assert_equal ~msg:name 15 loc.beg_pos.pos_lnum
+                     assert_equal ~msg:name line loc.beg_pos.pos_lnum
                    | exception exn -> assert_failure (name ^ ": " ^ Terms.pr_to_str Terms.pr_exception exn)
                    | _ -> assert_failure (name ^ " accepted"));
                   assert_equal ~msg:name Defs.empty_solver_flags (Defs.save_solver_flags ());
@@ -13403,6 +13411,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
               refutes ("concrete call first",calls "Z" "z",zero);
               refutes ("concrete call last",calls "z" "Z",zero);
+              refutes ~line:18 ("concrete call in a later arm",later_arm,
+                                "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2");
               SearchConfig.iterations_timeout := saved_iter;
               GuardBudget.abd_timeout_count := saved_abd;
               List.iter refutes cases;
