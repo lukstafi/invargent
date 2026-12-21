@@ -1770,6 +1770,90 @@ let at_zero = f 0
             check_answer ~int annot)
           [false; true]);
 
+    "#957: oversized integer equalities" >::: (
+      let _, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
+      let guard = "[0 = " ^ prod ^ "]" in
+      let identity pre result = Printf.sprintf
+          "let rec large_guard : ∀%s%s. Integer (%s) → Integer %d = fun v -> v"
+          vars pre prod result in
+      let check_invalid label src () =
+        let bad_annot = CheckerTest.annotated src in
+        List.iter (fun int ->
+            let mode = if int then "-horn_int" else "default" in
+            with_export_annot ~int bad_annot (fun file text ->
+                assert_header text "; Clauses: 0 rules, 1 queries.";
+                assert_header text "; Arithmetic: nonlinear.";
+                if int then assert_header text "; Numbers: Int (-horn_int).";
+                assert_bool (label ^ " (" ^ mode ^ "): expected a product of sums")
+                  (contains text "(* (+ ");
+                (match check_answer ~int bad_annot with
+                 | () -> assert_failure (label ^ " (" ^ mode ^ "): expected check_answer to refute")
+                 | exception Checker.Rejected { refuted = true; msg; _ } ->
+                   assert_bool (label ^ " (" ^ mode ^ "): " ^ msg)
+                     (contains msg "does not follow (type)" && contains msg "large_guard")
+                 | exception Checker.Rejected { refuted = false; msg; _ } ->
+                   assert_failure (label ^ " (" ^ mode ^ "): expected refuted, got undecided:\n" ^ msg));
+                assert_equal ~printer:Fun.id "unsat" (spacer_verdict file)))
+          [false; true] in
+      [
+        "guarded identity" >:: (fun () ->
+            let valid_annot = infer (identity guard 0) in
+            List.iter (fun int ->
+                let mode = if int then "-horn_int" else "default" in
+                with_export_annot ~int valid_annot (fun file text ->
+                    assert_header text "; Clauses: 0 rules, 1 queries.";
+                    assert_header text "; Arithmetic: nonlinear.";
+                    if int then assert_header text "; Numbers: Int (-horn_int).";
+                    assert_bool (mode ^ ": expected a product of sums") (contains text "(* (+ ");
+                    assert_bool (mode ^ ": no type datatype needed")
+                      (not (contains text "declare-datatypes"));
+                    check_answer ~int valid_annot;
+                    assert_equal ~printer:Fun.id "sat" (spacer_verdict file)))
+              [false; true]);
+        "wrong result" >:: check_invalid "wrong result" (identity guard 1);
+        "missing guard" >:: check_invalid "missing guard" (identity "" 0);
+        "guarded call through inferred predicate" >:: (fun () ->
+            let with_pred = infer (Printf.sprintf
+                "let rec id x = assert num 0 <= x; x\n\
+                 let rec large_guard : ∀%s%s. Integer (%s) → Integer 0 = fun v -> id v"
+                vars guard prod) in
+            List.iter (fun int ->
+                let mode = if int then "-horn_int" else "default" in
+                with_export_annot ~int with_pred (fun file text ->
+                    assert_header text "; Clauses: 1 rules, 2 queries.";
+                    assert_header text "; Arithmetic: nonlinear.";
+                    if int then assert_header text "; Numbers: Int (-horn_int).";
+                    assert_bool (mode ^ ": expected a product of sums") (contains text "(* (+ ");
+                    check_answer ~int with_pred;
+                    with_spacer file (fun verdict model ->
+                        assert_equal ~printer:Fun.id "sat" verdict;
+                        check_model ~int with_pred model)))
+              [false; true]);
+        "decompose keeps oversized integer products and rejects oversized rationals" >:: (fun () ->
+            let open Terms in
+            let loc = Defs.dummy_loc in
+            let int_t t = TCons (integertype, [Alien (Num_term t)]) in
+            let num_t t = TCons (numtype, [Alien (Num_term t)]) in
+            let _, _, int_prod = TestFixtures.make_int_prod_term "n" "m" 65 in
+            let zero = NumDefs.Cst (0, 1) in
+            assert_equal [Eqty (Alien (Num_term int_prod), Alien (Num_term zero), loc)]
+              (Horn.decompose (Eqty (int_t int_prod, int_t zero, loc)));
+            let n = Defs.VNam (Defs.Int_sort, "n") and m = Defs.VNam (Defs.Int_sort, "m") in
+            let ln = NumDefs.Lin (1, 1, n) and lm = NumDefs.Lin (1, 1, m) in
+            assert_equal []
+              (Horn.decompose (Eqty (int_t (NumDefs.Add [ln; NumDefs.Cst (-1, 1); NumDefs.Cst (1, 1)]),
+                                     int_t ln, loc)));
+            assert_equal []
+              (Horn.decompose (Eqty (int_t (NumDefs.Mul [ln; lm]),
+                                     int_t (NumDefs.Mul [lm; ln]), loc)));
+            let rat_sum p =
+              NumDefs.Add (List.init 65 (fun i ->
+                  NumDefs.Lin (1, 1, Defs.VNam (Defs.Num_sort, Printf.sprintf "%s%d" p i)))) in
+            let rat_prod = NumDefs.Mul [rat_sum "x"; rat_sum "y"] in
+            assert_raises (NumDefs.Projection_limit NumDefs.Expansion) (fun () ->
+                ignore (Horn.decompose (Eqty (num_t rat_prod, num_t zero, loc)))));
+      ]);
+
     "#545: Horn locates NumDefs.Projection_limit Expansion at the item without touching output file" >:: (fun () ->
         let _, _, rat_vars, rat_prod = TestFixtures.make_prod_source "x" "y" 65 in
         let ns, ms, int_vars, _ = TestFixtures.make_prod_source "n" "m" 65 in
