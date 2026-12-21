@@ -20369,11 +20369,14 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let src = Filename.concat dir "ok.gadt"
                 and target = Filename.concat dir "auto.smt2"
                 and follow = Filename.concat dir "follow.smt2"
-                and staging_dir = Filename.concat dir "staging" in
+                and staging_dir = Filename.concat dir "staging"
+                and elsewhere = Filename.concat dir "elsewhere" in
                 Unix.mkdir staging_dir 0o700;
+                Unix.mkdir elsewhere 0o700;
                 write_text_file src
                   "let ok_checked = fun n -> if n <= 0 then True else False\n";
-                let saved_tmp = Filename.get_temp_dir_name ()
+                let saved_cwd = Sys.getcwd ()
+                and saved_tmp = Filename.get_temp_dir_name ()
                 and saved_log_file = !Checker.log_file
                 and saved_smt_log = !Smt.log
                 and saved_enabled = !Checker.enabled in
@@ -20386,22 +20389,29 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                       Smt.log := saved_smt_log;
                       Checker.log_file := saved_log_file;
                       Checker.enabled := saved_enabled;
-                      Filename.set_temp_dir_name saved_tmp)
+                      Filename.set_temp_dir_name saved_tmp;
+                      Sys.chdir saved_cwd)
                   (fun () ->
+                     (* Relative staging and log paths, and callbacks that
+                        change directory: the run must resolve both paths
+                        where it started. *)
+                     Sys.chdir dir;
                      Terms.reset_state ();
                      Infer.reset_state ();
                      Checker.enabled := true;
-                     Checker.log_file := target;
-                     Filename.set_temp_dir_name staging_dir;
+                     Checker.log_file := "auto.smt2";
+                     Filename.set_temp_dir_name "staging";
                      let on_auto_result (o : InvarGenT.auto_outcome) =
                        if o.winning_attempt <> None then (
                          staged_at_win := listing staging_dir;
                          log_open_at_win := !Smt.log <> None;
+                         Sys.chdir elsewhere;
                          raise Exit) in
                      assert_raises Exit (fun () ->
                          InvarGenT.process_file ~do_sig:false ~do_ml:false
                            ~verif_ml:false ~auto:true ~auto_timeout:0
                            ~on_auto_result src);
+                     Sys.chdir dir;
                      (* Without a staging file open at the win, the checks
                         below would pass whatever the cleanup did. *)
                      assert_equal ~msg:"expected one staging file at the win"
@@ -20414,6 +20424,23 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                        (!Smt.log == saved_smt_log);
                      assert_bool "an unfinished run published -check_log"
                        (not (Sys.file_exists target));
+                     (* A callback that changes directory and returns must
+                        not move the publication either. *)
+                     Terms.reset_state ();
+                     Infer.reset_state ();
+                     Checker.log_file := "auto2.smt2";
+                     ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false
+                               ~verif_ml:false ~auto:true ~auto_timeout:0
+                               ~on_auto_result:(fun _ -> Sys.chdir elsewhere) src);
+                     Sys.chdir dir;
+                     let published = Filename.concat dir "auto2.smt2" in
+                     assert_bool "the winner was not published where the run started"
+                       (Sys.file_exists published
+                        && (Unix.stat published).Unix.st_size > 0);
+                     assert_equal ~msg:"a file landed in the callback's directory"
+                       ~printer:pr_listing [] (listing elsewhere);
+                     assert_equal ~msg:"staging file left behind after publication"
+                       ~printer:pr_listing [] (listing staging_dir);
                      (* A later checker session must open its own destination,
                         not append to the abandoned staging channel. *)
                      Terms.reset_state ();
@@ -20618,6 +20645,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             (* -auto with -disable all, -no_cycles, -no_check, -auto_timeout 0, -ml_file, and -iterations_timeout 30 *)
             with_scratch_copy (example_path "non_pointwise_leq") (fun out ->
                 let ml = out ^ "_custom.ml" in
+                Fun.protect ~finally:(fun () -> remove_if_exists ml) @@ fun () ->
                 let st, out_s, _ =
                   run_cli ~streams:Split
                     ["-auto"; "-auto_timeout"; "0"; "-disable"; "all"; "-no_cycles";

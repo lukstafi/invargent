@@ -494,13 +494,22 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in
+  let infer_annot attempt_parsed =
+    snd (infer ~check:check_in_driver ?on_item_event ?on_normalized ~on_written_schemes
+           (Infer.normalize_program attempt_parsed)) in
   let run_once attempt_parsed =
-    let _, annot =
-      infer ~check:check_in_driver ?on_item_event ?on_normalized ~on_written_schemes
-        (Infer.normalize_program attempt_parsed) in
+    let annot = infer_annot attempt_parsed in
     Option.iter (fun check_fn -> check_fn annot) check;
     annot in
-  let target_log = !Checker.log_file in
+  (* Resolved once against the starting directory, where a direct run's
+     first solver session would open the log, so an [on_auto_result]
+     callback that changes directory cannot redirect publication or the
+     removal of a staging file. *)
+  let absolute path =
+    if path = "" || not (Filename.is_relative path) then path
+    else Filename.concat (Sys.getcwd ()) path in
+  let target_log = absolute !Checker.log_file in
+  let staging_dir = absolute (Filename.get_temp_dir_name ()) in
   let saved_smt_log = !Smt.log in
   (* Under [-auto], the private staging file of the attempt in flight, and
      after a win the winning one, which post-inference Horn sessions append
@@ -521,9 +530,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     if !Horn.answer_check then Horn.check_answer annot in
   let annot =
     if not auto then (
-      let _, annot =
-        try infer ~check:check_in_driver ?on_item_event ?on_normalized ~on_written_schemes
-              (Infer.normalize_program parsed)
+      let annot =
+        try infer_annot parsed
         with exn -> restore_annotations (); raise exn in
       restore_annotations ();
       (match check with
@@ -579,6 +587,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
             if target_log <> "" || saved_smt_log <> None then (
               let path, ch =
                 Filename.open_temp_file ~mode:[Open_binary] ~perms:0o600
+                  ~temp_dir:staging_dir
                   "invargent_auto_check_" ".smt2" in
               staged_log := Some (path, ch);
               Smt.log := Some ch);
