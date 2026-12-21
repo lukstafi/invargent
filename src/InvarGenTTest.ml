@@ -2206,11 +2206,17 @@ let tower_guard name start =
         | _ -> assert_failure "expected the left element to stay open" in
       let header = "let showposts leftPost middlePost rightPost =" in
       open_left (replace_once ~sub:header
-                   ~by:"let showposts : ∀c, n, k, j. Array (c, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked);
+                   ~by:"let showposts : ∀c, n, k, j[0 ≤ n]. Array (c, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked);
+      (* move passes showposts an array, so it goes. *)
+      let without_move =
+        let tail = "\nlet rec move" in
+        let rec cut i = if String.sub masked i (String.length tail) = tail
+          then String.sub masked 0 (i + 1) else cut (i + 1) in
+        cut 0 in
       open_left (replace_once ~sub:header
-                   ~by:"datatype Box : num\ndatacons Box : ∀a, n. Array (a, n) ⟶ Box n\nlet showposts box middlePost rightPost = match box with Box leftPost ->" masked);
+                   ~by:"datatype Box : num\ndatacons Box : ∀a, n. Array (a, n) ⟶ Box n\nlet showposts box middlePost rightPost = match box with Box leftPost ->" without_move);
       let _, written_int = single_guard (replace_once ~sub:header
-          ~by:"let showposts : ∀n, k, j. Array (Int, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked) in
+          ~by:"let showposts : ∀n, k, j[0 ≤ n]. Array (Int, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked) in
       assert_same_comparisons g written_int)
 
 let seq_guard_header =
@@ -8839,10 +8845,10 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
         | Terms.TCons (CNam "Array", [TVar _; _]) -> ()
         | _ -> assert_failure ("expected the element to stay open: " ^ header) in
       bounds (top "let walk arr =");
-      bounds (top "let walk : ∀n. Array (Int, n) → () = fun arr ->");
-      refused (top "let walk : ∀n, a. Array (a, n) → () = fun arr ->");
-      bounds (local "∀n. Array (Int, n) → ()");
-      refused (local "∀n, a. Array (a, n) → ()"));
+      bounds (top "let walk : ∀n[0 ≤ n]. Array (Int, n) → () = fun arr ->");
+      refused (top "let walk : ∀n, a[0 ≤ n]. Array (a, n) → () = fun arr ->");
+      bounds (local "∀n[0 ≤ n]. Array (Int, n) → ()");
+      refused (local "∀n, a[0 ≤ n]. Array (a, n) → ()"));
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
