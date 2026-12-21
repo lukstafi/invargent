@@ -846,6 +846,16 @@ let rec collect_plain_lets ?(under = fun _ -> false) add_atom (facts, openings a
     when x = v && t = rhs -> facts, (rhs, link, [], sub) :: openings
   | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc
 
+(* A call's instance of a local definition's necessary contract: a fresh
+   copy of its arrow equated with the call's type, and the contract atoms
+   that [keep] selects. *)
+let contract_instance ~keep contract t loc facts =
+  match Lazy.force contract with
+  | None -> facts
+  | Some scheme ->
+    let _, phi, arrow = freshen_val_scheme scheme in
+    Eqty (t, arrow, loc) :: List.rev_append (List.filter keep phi) facts
+
 (* Keep necessary first-order observations. Existential names are fresh per
    occurrence. A plain let binds the RHS itself. A package supplies its local
    witness only after entry into that let's body. *)
@@ -853,11 +863,7 @@ let guard_context contracts observations =
   let boundaries = ref [] in
   let add_atom facts = function
     | PredVarU (i, t, loc) when Hashtbl.mem contracts i ->
-      (match Lazy.force (Hashtbl.find contracts i) with
-       | None -> facts
-       | Some scheme ->
-         let _, phi, arrow = freshen_val_scheme scheme in
-         Eqty (t, arrow, loc) :: List.rev_append phi facts)
+      contract_instance ~keep:(fun _ -> true) (Hashtbl.find contracts i) t loc facts
     | atom -> if guard_atom atom then atom :: facts else facts in
   let collect = collect_plain_lets add_atom in
   let observe acc = function
@@ -3100,11 +3106,7 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
       if structural atom then atom :: acc else acc) in
   let extended = collect_plain_lets ~under:comparisons (fun acc -> function
       | PredVarU (i, t, loc) when List.mem_assoc i gh.gh_contracts ->
-        (match Lazy.force (List.assoc i gh.gh_contracts) with
-         | None -> acc
-         | Some scheme ->
-           let _, phi, arrow = freshen_val_scheme scheme in
-           Eqty (t, arrow, loc) :: List.rev_append (List.filter structural phi) acc)
+        contract_instance ~keep:structural (List.assoc i gh.gh_contracts) t loc acc
       | atom -> if structural atom then atom :: acc else acc) in
   let equations collect cn =
     let _, rename = freshening (VarSet.elements result) in

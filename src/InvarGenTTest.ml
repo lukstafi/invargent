@@ -2130,6 +2130,23 @@ let assert_integer_locals r names =
       | _ -> assert_failure ("expected an integer local: " ^ name))
     names
 
+(* Name each index by the bindings that carry it, so that two reports'
+   conjunctions compare whatever inference variables they use. *)
+let carried_comparisons g =
+  let names = List.fold_left (fun sb c ->
+      let carried = List.sort compare (List.map fst c.Holes.carrier_bindings) in
+      Defs.VarMap.add c.Holes.carrier_var
+        (Defs.VNam (Defs.Num_sort, String.concat "," carried)) sb)
+      Defs.VarMap.empty g.Holes.carriers in
+  List.map (NumDefs.hvsubst_atom names) g.Holes.comparisons
+
+let assert_same_comparisons g1 g2 =
+  let c1 = carried_comparisons g1 and c2 = carried_comparisons g2 in
+  let shown c = String.concat " ∧ " (Holes.atoms_str
+      (List.map (fun a -> Terms.A (Terms.Num_atom a)) c)) in
+  assert_bool (Printf.sprintf "different conjunctions: %s vs %s" (shown c1) (shown c2))
+    (NumDefs.subformula c1 c2 && NumDefs.subformula c2 c1)
+
 let simplex_outer name start =
   guard_mask_case name start "i' + 1 <= m" (fun masked ->
       let r, g = single_guard masked in
@@ -2139,7 +2156,8 @@ let simplex_outer name start =
       assert_guard_bounds 4 g;
       let _, control = single_guard (replace_once ~sub:"if i' <= i"
           ~by:"let _ = j + 0 in if i' <= i" masked) in
-      assert_guard_bounds 4 control)
+      assert_guard_bounds 4 control;
+      assert_same_comparisons g control)
 
 let simplex_inner name start norm check_report =
   guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
@@ -8694,9 +8712,9 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
           assert_equal None g.Holes.guard_edit;
           assert_equal Holes.Guard_failed g.guard_outcome;
           assert_equal (Some "Type mismatch") g.guard_reason;
-          match infer_source ~check:false (replace_once ~sub:"if ?" ~by:"if 1 <= j" dead) with
-          | exception Terms.Contradiction _ -> ()
-          | _ -> assert_failure "expected the edited program to be ill-typed"));
+          assert_rejected "the edit leaves need_pos applied to unit" Type_mismatch
+            (fun () -> ignore (infer_source ~check:false
+                                 (replace_once ~sub:"if ?" ~by:"if 1 <= j" dead)))));
   simplex_outer "liquid_simplex_step_6a" 2862;
   simplex_outer "liquid_simplex_step_6a_3" 2689;
   (* The external row_op_aux2 exposes all its argument types to the shape
