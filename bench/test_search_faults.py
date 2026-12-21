@@ -192,8 +192,11 @@ class DiffClassification(unittest.TestCase):
 class ProbeExecution(unittest.TestCase):
     def test_probe_accepted_and_repeatable(self):
         src = b"let rec f x = x\ntest (f True)\n"
-        r1 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_if_accepted=True)
-        r2 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_predicate=lambda s, m: False)
+        # The predicate overrides the boolean in both directions, so neither
+        # input alone can decide whether run_fault_batch exports a change.
+        r1 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_predicate=lambda s, m: True)
+        r2 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_if_accepted=True,
+                                    export_predicate=lambda s, m: False)
         self.assertEqual(r1["off_verdict"], "accepted")
         self.assertEqual(r1["on_verdict"], "accepted")
         self.assertEqual((r1["compile"], r1["link"], r1["runtime"]), ("ok", "ok", "ok"))
