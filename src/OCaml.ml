@@ -840,12 +840,20 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
           | eqs', bindings -> Some (cl, eqs', bindings))
         cls in
     if live_with_env = [] then
-      let empty ~for_refutation =
-        is_uninhabited ctx ~for_refutation ~depth:3 ~visited:CNames.empty eqs scrut_oty in
+      let empty_ty ~for_refutation ty =
+        is_uninhabited ctx ~for_refutation ~depth:3 ~visited:CNames.empty eqs ty in
+      let empty ~for_refutation = empty_ty ~for_refutation scrut_oty in
       let fallback body = Lam ((ann, None), [One lam_loc, [], body], lam_loc) in
-      if empty ~for_refutation:true then
-        if scrut_anchor = `Anchored then
-          Lam ((ann, Some None), [], lam_loc)
+      let bare = Lam ((ann, Some None), [], lam_loc) in
+      (* OCaml checks a bare refutation against the type it sees. When that
+         type is already empty, the specialized one need not be printable. *)
+      let visible_empty =
+        match scrut_anchor with
+        | `Specialized visible -> empty_ty ~for_refutation:true visible
+        | `Anchored | `Unanchored -> false in
+      if visible_empty then bare
+      else if empty ~for_refutation:true then
+        if scrut_anchor = `Anchored then bare
         else
           match oty_to_printable_typ id_names eqs scrut_oty with
           | Some ty -> Lam ((ann, Some (Some ty)), [], lam_loc)
