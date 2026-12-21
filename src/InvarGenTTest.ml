@@ -8504,6 +8504,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check (bound "g (k - 1) (m + 0)");
       check (bound "let y = k - 1 in g y m");
       check (bound "let y = m in g (k - 1) y");
+      check (bound "g (k - 1) (let z = 0 in m)");
       check (bound "(if 2 <= k then g (k - 2) m else g (k - 1) m)");
       (* Without a recursive call the result may follow an argument. *)
       check (recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "m"));

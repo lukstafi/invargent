@@ -3648,37 +3648,49 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
             | Eqty (a, b, _) -> typ_is_type a && typ_is_type b
             | _ -> false) in
         (* Each call to [i] with the equations of every enclosing level and of
-           its own level, or [None] where a scope is not followed. A let's
-           continuation is followed when the let cannot open a package, or
-           once its RHS has a known type. *)
+           its own level, or [None] where a scope is not followed. A level
+           takes in the continuation of an ordinary let, as in
+           [guard_input_shapes], when the let cannot open a package or once
+           its RHS has a known type. Nested implications keep their own
+           premises. *)
         let rec scoped_calls i facts cn =
-          let rec level (eqs, calls, nested as acc) = function
+          let unknown c = List.map (fun t -> t, None) (chi_calls i [] c) in
+          let rec level (eqs, calls, nested, lets as acc) = function
             | A atoms ->
-              List.rev_append (type_eqs atoms) eqs, chi_calls i calls (A atoms), nested
+              List.rev_append (type_eqs atoms) eqs, chi_calls i calls (A atoms), nested, lets
             | And cns -> List.fold_left level acc cns
             | Ex (_, c) | All (_, c) -> level acc c
-            | (Impl _ | Or _) as c -> eqs, calls, c :: nested
+            | Or (b0, ((bs, A [NotEx (rhs, _)], [Eqty (TVar x, t, _)], _) :: rest), _) as c
+              when VarSet.is_empty bs && x = b0 && t = rhs ->
+              eqs, calls, nested, (rhs, rest = [], c) :: lets
+            | (Impl _ | Or _) as c -> eqs, calls, c :: nested, lets
             | ArmCheck _ | RigidInhab _ -> acc in
-          let eqs, calls, nested = level ([], [], []) cn in
+          let rec close (eqs, calls, nested, lets) =
+            let known rhs =
+              match solve_facts (eqs @ facts) with
+              | exception Contradiction _ -> false
+              | sep -> match subst_typ sep.cnj_typ (solve rhs) with
+                | TCons (CNam _, _) | Fun _ -> true
+                | _ -> false in
+            let opened, waiting = List.partition (fun (rhs, plain, _) -> plain || known rhs) lets in
+            if opened = [] then (eqs, calls, nested), waiting else
+              close (List.fold_left (fun acc (_, _, c) ->
+                  match c with
+                  | Or (_, ((_, _, [link], _) :: _ as disjs), sub) ->
+                    let eqs, calls, nested, lets = level acc sub in
+                    (* A call inside a disjunct itself is not followed. *)
+                    let disjuncts = List.map (fun (_, c_cn, entered, _) ->
+                        And [c_cn; A entered]) disjs in
+                    link :: eqs, calls, disjuncts @ nested, lets
+                  | _ -> acc) (eqs, calls, nested, waiting) opened) in
+          let (eqs, calls, nested), waiting = close (level ([], [], [], []) cn) in
           let facts = eqs @ facts in
-          let unknown c = List.map (fun t -> t, None) (chi_calls i [] c) in
           List.map (fun t -> t, Some facts) calls @
+          List.concat_map (fun (_, _, c) -> unknown c) waiting @
           List.concat_map (function
               | Impl (prem, c) ->
                 List.map (fun t -> t, Some facts) (chi_calls i [] (A prem))
                 @ scoped_calls i (type_eqs prem @ facts) c
-              | Or (b0, ((bs, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: rest
-                         as disjs), sub)
-                when VarSet.is_empty bs && x = b0 && t = rhs ->
-                let plain = rest = [] ||
-                  (match solve_facts facts with
-                   | exception Contradiction _ -> false
-                   | sep -> match subst_typ sep.cnj_typ (solve rhs) with
-                     | TCons (CNam _, _) | Fun _ -> true
-                     | _ -> false) in
-                List.concat_map (fun (_, c_cn, entered, _) ->
-                    unknown c_cn @ unknown (A entered)) disjs
-                @ (if plain then scoped_calls i (link :: facts) sub else unknown sub)
               | c -> unknown c) nested in
         let passed_on i arrow =
           let formals = arg_types arrow in
