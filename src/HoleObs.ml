@@ -102,7 +102,9 @@ end) = struct
        returned directly by the top-level definition) through local closures
        invoked under non-operator saturated unshadowed sequencing ([e1; e2],
        whose [Oe_arg_scope] frame carries [seq_scope = true] because
-       [builtin_progseq] carries no precondition). An unshadowed built-in
+       [builtin_progseq] carries no precondition). Such a guard keeps its
+       report when a branch returns its result from an unused sequence tail
+       (#968). An unshadowed built-in
        [Integer] or [Bool] parameter can receive an [Ov_unknown] or [Ov_hole]
        argument. So can a global with no precondition whose first parameter
        is universally quantified, including through a single [let k = g]
@@ -1001,7 +1003,11 @@ end) = struct
     let d_steps = ref 0 in
     let has_seq_eligible =
       List.exists (fun h -> !(h.hole_seq_eligible)) recorded in
-    let active_arg_frames : (int list * bool * (int * bool, unit) Hashtbl.t) list ref = ref [] in
+    (* Each frame holds its known targets, whether it sequences, the
+       summaries it checked, and, at a sequence tail, the guards it exempted. *)
+    let active_arg_frames :
+      (int list * bool * (int * bool, unit) Hashtbl.t * (int, unit) Hashtbl.t option) list ref =
+      ref [] in
     let hole_collectors : reached_summary list ref = ref [] in
     let seq_exempted : (int, hole_observation) Hashtbl.t = Hashtbl.create 8 in
     let consumed_reach : (int, unit) Hashtbl.t = Hashtbl.create 8 in
@@ -1010,10 +1016,12 @@ end) = struct
       | Pos_discarded -> true
       | Pos_tail -> outer_unused
       | Pos_consumed -> false in
-    let check_hole_frame h ~result_unused (known, is_seq_scope, _) =
+    let check_hole_frame h ~result_unused (known, is_seq_scope, _, exempt) =
       if not (List.mem h.hole_id known) then begin
-        if is_seq_scope && result_unused && !(h.hole_seq_eligible) then
-          Hashtbl.replace seq_exempted h.hole_id h
+        if is_seq_scope && result_unused && !(h.hole_seq_eligible) then begin
+          Hashtbl.replace seq_exempted h.hole_id h;
+          Option.iter (fun ids -> Hashtbl.replace ids h.hole_id ()) exempt
+        end
         else
           set_hole_unavailable obs_indirect_target_msg h
       end in
@@ -1046,7 +1054,7 @@ end) = struct
         visit_consumed eff_unused summary
       end;
       if !active_arg_frames <> [] then
-        List.iter (fun ((_, _, checked) as frame) ->
+        List.iter (fun ((_, _, checked, _) as frame) ->
             let rec visit cur_unused s =
               let key = (s.rs_id, cur_unused) in
               if not (Hashtbl.mem checked key) then begin
@@ -1352,13 +1360,28 @@ end) = struct
           | Seq_discard_scope -> true, Pos_discarded
           | Ordinary_scope | Seq_tail_scope -> eff_unused, rel_pos in
         let saved = !active_arg_frames in
-        active_arg_frames := (known_ids, is_seq_scope, Hashtbl.create 8) :: saved;
+        let exempt = if scope_kind = Seq_tail_scope then Some (Hashtbl.create 8) else None in
+        active_arg_frames := (known_ids, is_seq_scope, Hashtbl.create 8, exempt) :: saved;
         let res, br =
           Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
               walk ~eff_unused:inner_unused ~rel_pos:inner_pos allowed env inner) in
         if is_seq_scope then begin
           (match res with
            | Ov_result _ -> ()  (* A direct result already passed through check_hole_frame. *)
+           | Ov_ambiguous (_, vs) when inner_unused ->
+             (* The frame drops this value. A guard whose own result a branch
+                returned keeps its report when this frame exempted it. A result
+                computed before the sequence never passed this frame's check,
+                and a closure built in a branch holds holes that have not run
+                (#968). *)
+             let exempted h = match exempt with
+               | Some ids -> Hashtbl.mem ids h.hole_id
+               | None -> false in
+             let kept = List.filter (function
+                 | Ov_result (h, _) -> not (exempted h)
+                 | _ -> true) vs in
+             (* One traversal shares the [seen] table across the members. *)
+             mark_val_holes_unavailable obs_ambiguous_msg allowed (intern_ambiguous kept)
            | _ -> mark_val_holes_unavailable obs_ambiguous_msg allowed res);
           let seq_res =
             match res with

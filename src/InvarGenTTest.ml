@@ -2121,19 +2121,19 @@ let simplex_outer name start =
 
 let simplex_inner name start norm check_guard =
   guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
-      (* The outer choice makes the result of row_op_aux3 ambiguous at
-         the tail of [norm ...; row_op_aux3 ...]. A plain let removes
-         that sequence frame while keeping the same calls. *)
-      (match fst (run_hole_obs_test masked) with
-       | [r] ->
-         assert_hole_unavail name "unresolved branch" r;
-         assert_equal None r.guard
-       | _ -> assert_failure "expected one inner guard");
-      let r, g = single_guard (replace_once ~sub:(norm ^ ";")
-                                 ~by:("let _ = " ^ norm ^ " in") masked) in
-      assert_equal Holes.Goal r.status;
-      assert_equal (Some (Terms.TCons (Terms.tuple, []))) r.goal;
-      check_guard g)
+      (* The outer choice returns the guard's result from one branch of
+         row_op_aux3, at the unused tail of [norm ...; row_op_aux3 ...].
+         The sequence keeps the report that a plain let gives (#968). *)
+      let report source =
+        let r, g = single_guard source in
+        assert_equal Holes.Goal r.status;
+        assert_equal (Some (Terms.TCons (Terms.tuple, []))) r.goal;
+        check_guard g;
+        Format.asprintf "%a" (Holes.pr_report ?source:None) r in
+      let seq = report masked in
+      let plain = report (replace_once ~sub:(norm ^ ";")
+                            ~by:("let _ = " ^ norm ^ " in") masked) in
+      assert_equal ~msg:name ~printer:Fun.id plain seq)
 
 let tower_guard name start =
   guard_mask_case name start "i + 1 <= sz - 1" (fun masked ->
@@ -2149,6 +2149,30 @@ let tower_guard name start =
       let _, control = single_guard (replace_once ~sub:"∀n, a [0≤n]. Array (a, n) → Integer n"
           ~by:"∀n [0≤n]. Array (Int, n) → Integer n" masked) in
       assert_guard_bounds 4 control)
+
+let seq_guard_header =
+  "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n"
+
+let seq_branch_guard body =
+  seq_guard_header ^ "let f : ∀n. Integer n → Bool → () = fun x b ->\n  " ^ body ^ "\n"
+
+(* The same program with its first [in (); ] written as a plain let. *)
+let as_let source = replace_once ~sub:"in (); " ~by:"in let _ = () in " source
+
+let same_report_as_let source =
+  let show r = Format.asprintf "%a" (Holes.pr_report ?source:None) r in
+  (* Run the reference first: a later run resets the types [r] shows. *)
+  let plain = show (fst (single_guard (as_let source))) in
+  let r, g = single_guard source in
+  assert_equal ~msg:source ~printer:Fun.id plain (show r);
+  r, g
+
+let assert_seq_refusals cases =
+  List.iter (fun (body, reason) ->
+      match fst (run_hole_obs_test (seq_guard_header ^ body ^ "\n")) with
+      | [r] -> assert_hole_unavail body reason r
+      | rs -> assert_failure (Printf.sprintf "expected one hole, got %d in %s" (List.length rs) body))
+    cases
 
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
@@ -8358,6 +8382,70 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
       assert_hole_unavail "cached then ordinary frame guard" "invoked local closure" (List.nth ref_rs 2);
       assert_hole_unavail "partial builtin_progseq guard" "invoked local closure" (List.nth ref_rs 3);
       assert_hole_unavail "overapplied builtin_progseq guard" "unresolved branch" (List.nth ref_rs 4));
+  "#968 guard: a branch at an unused sequence tail keeps its lexical report" >:: (fun () ->
+      let one = seq_branch_guard "let g = fun () -> if b then (if ? then need_pos x else ()) else () in (); g ()" in
+      let r, g = same_report_as_let one in
+      assert_equal Holes.Goal r.Holes.status;
+      assert_equal [] r.requires;
+      assert_equal (Some "1 <= x") g.Holes.guard_edit;
+      let spliced = apply_guard one in
+      let _, annot = infer_source (spliced ^ "let run_pos = f 2 True\nlet run_zero = f 0 True\n") in
+      check_and_run annot;
+      (* The enclosing comparison stays a premise of the guard. *)
+      let premise = seq_guard_header ^ {hole|let f : ∀n. Integer n → () = fun x ->
+  let g = fun () -> if 1 <= x then (if ? then need_pos x else ()) else () in (); g ()
+|hole} in
+      let r, g = same_report_as_let premise in
+      assert_equal ~printer:(String.concat "; ") ["1 ≤ n"] (Holes.atoms_str r.Holes.given);
+      assert_equal Holes.Guard_not_needed g.Holes.guard_outcome;
+      (* A second unused tail replays the cached call. *)
+      let _, g = single_guard (seq_branch_guard
+          "let g = fun () -> if b then (if ? then need_pos x else ()) else () in (); g (); (); g ()") in
+      assert_equal (Some "1 <= x") g.Holes.guard_edit);
+  "#968 guard: no branch is charged a requirement it does not enter" >:: (fun () ->
+      (* Each guard answers for its own branch only. *)
+      let siblings = seq_branch_guard
+          "let g = fun () -> if b then (if ? then need_pos x else ()) else (if ? then () else need_pos x) in (); g ()" in
+      let texts source = List.map (fun (r, _) ->
+          Format.asprintf "%a" (Holes.pr_report ?source:None) r) (guard_reports source) in
+      let plain = texts (as_let siblings) in
+      assert_equal ~printer:(String.concat "\n") plain (texts siblings);
+      (match guard_reports siblings with
+       | [(_, then_g); (_, else_g)] ->
+         assert_equal (Some "1 <= x") then_g.Holes.guard_edit;
+         assert_equal Holes.Guard_not_needed else_g.Holes.guard_outcome
+       | rs -> assert_failure (Printf.sprintf "expected 2 guards, got %d" (List.length rs)));
+      (* The caller's callback runs only in the other branch. *)
+      let r, g = same_report_as_let (seq_guard_header ^ {hole|let f : ∀n, m[1 ≤ m]. Integer n → Integer m → Bool → () = fun x y b ->
+  let run = fun k -> if b then (if ? then need_pos x else ()) else k y in (); run (fun z -> need_pos z)
+|hole}) in
+      assert_equal [] r.Holes.requires;
+      assert_equal (Some "1 <= x") g.Holes.guard_edit);
+  "#968 refusal: a closure built in a branch at an unused sequence tail" >:: (fun () ->
+      assert_seq_refusals [
+        "let f = fun b -> (); (if b then (fun z -> ?) else (fun z -> ()))", "unresolved branch";
+        "let f = fun b -> (); (if b then (fun z -> if ? then () else ()) else (fun z -> ()))", "unresolved branch";
+      ]);
+  "#968 refusal: a closure returned from an unused sequence tail" >:: (fun () ->
+      assert_seq_refusals [
+        "let f = fun b -> let g = fun z -> ? in (); g", "unresolved branch";
+      ]);
+  "#968 refusal: a guard result bound before the sequence" >:: (fun () ->
+      assert_seq_refusals [
+        "let f : ∀n. Integer n → Bool → () = fun x b -> let g = fun () -> if b then (if ? then need_pos x else ()) else () in let r = g () in (); r",
+        "unresolved branch";
+      ]);
+  "#968 refusal: consumed and caller-dependent uses of a branch guard" >:: (fun () ->
+      let guard = "let g = fun () -> if b then (if ? then need_pos x else ()) else () in " in
+      let sig_ = "let f : ∀n. Integer n → Bool → () = fun x b -> " in
+      assert_seq_refusals [
+        sig_ ^ guard ^ "let p = g () in (); g ()", "invoked local closure";
+        sig_ ^ guard ^ "(); g (); let p = g () in p", "invoked local closure";
+        sig_ ^ "let h = fun () -> if ? then need_pos x else () in let run = fun k -> if b then () else k () in h (); (); run h",
+        "unresolved branch";
+        sig_ ^ "let run = fun k -> if b then k () else () in (); run (fun () -> if ? then need_pos x else ())",
+        "unresolved branch";
+      ]);
   "#773 guard: inferred countdown checks every input and recursive call" >:: (fun () ->
       let check name operand body =
         let source = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
