@@ -211,9 +211,12 @@ let same_atom a b =
   | Terms.A (Num_atom (NumDefs.Opti (a1, a2, _))),
     Terms.A (Num_atom (NumDefs.Opti (b1, b2, _))) ->
     let zero = NumDefs.Cst (0, 1) in
+    (* Compare unscaled canonical addend lists so reordered sums like
+       [1 + -i] vs [-i + 1] match while scaled extrema like [2 a1] vs [a1]
+       still go through the solver (#183). *)
     let same_branch x y =
       match canonical_linear_diff x zero, canonical_linear_diff y zero with
-      | Some l1, Some l2 -> eq_linear (norm_leq_linear l1) (norm_leq_linear l2)
+      | Some l1, Some l2 -> eq_linear l1 l2
       | _ -> false in
     (same_branch a1 b1 && same_branch a2 b2)
     || (same_branch a1 b2 && same_branch a2 b1)
