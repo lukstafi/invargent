@@ -70,6 +70,11 @@ end) = struct
     (** Necessary contracts of the local definitions complete at the hole.
         A definition enclosing the hole is not yet complete, so its
         contract, which would summarize the hole's own body, is absent. *)
+    gh_uses : string list;
+    (** The local variables the detached branches use (#966). Their
+        constraints never reach the observation graph. Inference refuses
+        the definition's ordinary holes when any guard has a use, and
+        discovery reads another guard's result among them. *)
   }
 
   (* What constraint generation saw at a hole (#432): its expected type, the
@@ -221,6 +226,8 @@ end) = struct
   let obs_external_cb_msg = "hole requirement depends on a constrained function passed as a callback"
   let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
   let obs_later_use_msg = "hole requirement depends on a later use of its result"
+  let obs_detached_guard_msg =
+    "hole requirement may depend on the detached branches of a guard hole"
 
   (* Cache keys reserve 0 through -3 for fixed values and positive IDs for
      interned values. Each hole h (starting at 1) gets three distinct keys
@@ -1185,6 +1192,16 @@ end) = struct
       | Oe_cns _ -> Ov_none, false
       | Oe_hole h ->
         let lo, hi = allowed in
+        (* Another guard's result that the branches use has a later use
+           there. Inference has already refused every ordinary hole. *)
+        Option.iter (fun gh ->
+            List.iter (fun x ->
+                match List.assoc_opt x env with
+                | Some (Ov_result (h', _)) when h'.hole_id <> h.hole_id && Option.is_some h'.hole_guard ->
+                  later_use h'
+                | _ -> ())
+              gh.gh_uses)
+          h.hole_guard;
         if lo <= h.hole_id && h.hole_id <= hi then record_reached_hole ~eff_unused ~rel_pos h;
         let scope = if Hashtbl.mem attached h.hole_id then In_spine else Escaped in
         Ov_result (h, scope), false

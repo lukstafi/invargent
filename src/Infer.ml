@@ -1317,6 +1317,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     take [] !recorded in
   let before_all = match holes with Some r -> !r | None -> [] in
   let detached_mode = ref false in
+  (* The branches of a guard hole are generated detached, so their uses of
+     a local never reach the observation graph. Read them off the source. *)
+  let branch_uses locals branches =
+    List.filter (fun x -> List.exists (expr_uses_var x) branches)
+      (List.sort_uniq String.compare (List.map fst locals)) in
   let split_gamma gamma =
     let rec split acc g =
       if g == gamma0 then List.rev acc, g
@@ -1535,6 +1540,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_else = Some (gh_else_cn, gh_else_chis, expr_holes e2 <> []);
             gh_ex_link = ex_link_info;
             gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
+            gh_uses = branch_uses locals [e1; e2];
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -1996,6 +2002,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_else = None;
             gh_ex_link = None;
             gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
+            gh_uses = branch_uses locals [e];
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -2152,7 +2159,18 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
    | Some recorded ->
      match slice_holes ~since:before_all recorded with
      | [] -> ()
-     | new_holes -> run_obs_graph ?on_hole_obs ~globals:gamma0 new_holes root_oe);
+     | new_holes ->
+       (* A hole's value can reach a guard's detached branches along any
+          path the observation graph follows (#966). When a guard's
+          branches use a local, the definition's ordinary holes are refused
+          rather than tracked along each path. *)
+       if List.exists (fun h -> match h.hole_guard with
+           | Some gh -> gh.gh_uses <> []
+           | None -> false) new_holes
+       then List.iter (fun h ->
+           if Option.is_none h.hole_guard then
+             h.hole_obs_unavailable := Some obs_detached_guard_msg) new_holes;
+       run_obs_graph ?on_hole_obs ~globals:gamma0 new_holes root_oe);
   (* Keep every variable a hole's report will name (#432). *)
   Option.iter (List.iter (fun h ->
       let observed = List.concat_map (fun o ->
