@@ -43,7 +43,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PAPER = "doc/icfp27"
 RESULTS = "bench/results/results.csv"
 RETRIES = "bench/results/invariant_retries.csv"
+ABLATION = "bench/results/ablation.csv"
 SF_BASELINE = "bench/results/search_faults/baseline.csv"
+SF_ABLATION = "bench/results/search_faults/ablation_other_type.csv"
 SF_RESULTS = "bench/results/search_faults/results.csv"
 SF_ANNOTATED = "bench/results/search_faults/annotated.csv"
 MEASURED = (
@@ -208,6 +210,7 @@ def anonymize(files):
     # gen_numbers omits retry counts on a stale digest. Preserve the link
     # only when the published replay already identified these exact results.
     original = hashlib.sha256(files[RESULTS]).hexdigest()
+    ab_orig = hashlib.sha256(files[ABLATION]).hexdigest() if ABLATION in files else None
     sf_base_orig = hashlib.sha256(files[SF_BASELINE]).hexdigest() if SF_BASELINE in files else None
     sf_res_orig = hashlib.sha256(files[SF_RESULTS]).hexdigest() if SF_RESULTS in files else None
     files = {p: redact(p, data) for p, data in files.items()}
@@ -222,6 +225,8 @@ def anonymize(files):
             message += f" (results.csv SHA-256 recorded {recorded}, actual {original})"
         raise ValueError(message)
     files[RETRIES] = files[RETRIES].replace(link, f"# results_sha256: {updated}".encode(), 1)
+    if ab_orig is not None:
+        _rebind_digest(files, SF_ABLATION, ABLATION, "ablation_sha256", ab_orig)
     if sf_base_orig is not None:
         _rebind_digest(files, SF_RESULTS, SF_BASELINE, "baseline_sha256", sf_base_orig)
     if sf_res_orig is not None:

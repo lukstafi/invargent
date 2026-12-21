@@ -311,7 +311,10 @@ python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/result
 ```
 
 The committed CSVs under `bench/results/search_faults/` were recorded at
-compiler sources matching `271fc617` (with `FaultProbe` added at `637e4726`).
+pre-rebase study commit `637e4726` (identical search, checker, manifest and
+examples to `271fc617` on `master`, plus `src/FaultProbe.ml`). To reproduce
+freshly on a merged checkout, start with `--baseline` at `HEAD` so the fresh
+`baseline.csv` pins a local commit for `--faults`.
 On the five `other type` cells from `bench/results/ablation.csv`, the checker
 refuted one (`affine_quarters` without `branch_packages`) and accepted four,
 all of which compiled, linked and ran with zero assertion failures. Across the

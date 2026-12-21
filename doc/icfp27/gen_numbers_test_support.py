@@ -5,6 +5,8 @@ ResourceWarning. Callers assert on the exit code and any other diagnostics.
 """
 
 from pathlib import Path
+import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -65,7 +67,8 @@ def run_gen_numbers_on_results(
     if not (results_dir / "mutation").exists():
         shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
     if not (results_dir / "search_faults").exists():
-        shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults")
+        shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults",
+                        copy_function=shutil.copyfile)
     sources = {
         "results.csv": results_bytes,
         "floor_division.csv": None,
@@ -85,6 +88,20 @@ def run_gen_numbers_on_results(
             dst.write_bytes(raw)
         elif not dst.exists():
             shutil.copy(ROOT / "bench" / "results" / name, dst)
+    if ablation_bytes is not None:
+        sf_ab = results_dir / "search_faults" / "ablation_other_type.csv"
+        if sf_ab.exists():
+            new_sha = hashlib.sha256(ablation_bytes).hexdigest()
+            sf_ab.write_text(
+                re.sub(
+                    r"^# ablation_sha256: [0-9a-f]{64}$",
+                    f"# ablation_sha256: {new_sha}",
+                    sf_ab.read_text(encoding="utf-8"),
+                    count=1,
+                    flags=re.M,
+                ),
+                encoding="utf-8",
+            )
     out_dir = Path(tmp) / out_name
     out_dir.mkdir(parents=True, exist_ok=True)
     proc = run_gen_numbers(

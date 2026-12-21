@@ -67,7 +67,13 @@ class Artifact(unittest.TestCase):
         self.assertIn(f"actual {actual}", str(error.exception))
 
     def test_search_faults_redaction_and_digest_rebind(self):
+        ab_src = b"# box: Lukaszs-MacBook-Pro\nprogram,strategy,outcome\np,s,other type\n"
         sf_base = b"# box: LukaszsacStudio.fritz.box\nprogram\np\n"
+        sf_ab = (
+            "# box: LukaszsacStudio.fritz.box\n"
+            f"# ablation_sha256: {digest(ab_src)}\n"
+            "program,strategy\n"
+        ).encode()
         sf_res = (
             "# box: LukaszsacStudio.fritz.box\n"
             f"# baseline_sha256: {digest(sf_base)}\n"
@@ -80,14 +86,20 @@ class Artifact(unittest.TestCase):
         ).encode()
         files = {
             **self.files,
+            package.ABLATION: ab_src,
             package.SF_BASELINE: sf_base,
+            package.SF_ABLATION: sf_ab,
             package.SF_RESULTS: sf_res,
             package.SF_ANNOTATED: sf_ann,
         }
         anon = package.anonymize(files)
-        for path in (package.SF_BASELINE, package.SF_RESULTS, package.SF_ANNOTATED):
+        for path in (package.SF_BASELINE, package.SF_ABLATION, package.SF_RESULTS, package.SF_ANNOTATED):
             self.assertNotIn(b"Lukasz", anon[path])
             self.assertIn(b"box: mac-studio", anon[path])
+        self.assertIn(
+            f"# ablation_sha256: {digest(anon[package.ABLATION])}".encode(),
+            anon[package.SF_ABLATION],
+        )
         self.assertIn(
             f"# baseline_sha256: {digest(anon[package.SF_BASELINE])}".encode(),
             anon[package.SF_RESULTS],
@@ -96,10 +108,14 @@ class Artifact(unittest.TestCase):
             f"# results_sha256: {digest(anon[package.SF_RESULTS])}".encode(),
             anon[package.SF_ANNOTATED],
         )
-        stale = dict(files)
-        stale[package.SF_BASELINE] = sf_base + b"q\n"
+        stale_base = dict(files)
+        stale_base[package.SF_BASELINE] = sf_base + b"q\n"
         with self.assertRaisesRegex(ValueError, "does not identify"):
-            package.anonymize(stale)
+            package.anonymize(stale_base)
+        stale_ab = dict(files)
+        stale_ab[package.ABLATION] = ab_src + b"q,s,same\n"
+        with self.assertRaisesRegex(ValueError, "does not identify"):
+            package.anonymize(stale_ab)
 
     def test_measured_sources(self):
         revision = "a" * 40

@@ -634,6 +634,12 @@ class GenNumbersCliTest(unittest.TestCase):
             [(r["program"], r["strategy"]) for r in ab_rows],
             [(r["program"], r["strategy"]) for r in ab_src if r["outcome"] == "other type"],
         )
+        _, _, base_rows = _read_csv_with_header(root / "baseline.csv")
+        _, _, main_rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        self.assertCountEqual(
+            [(r["program"], r["fixture_sha256"], r["flags"]) for r in base_rows],
+            [(r["program"], r["fixture_sha256"], r["flags"]) for r in main_rows],
+        )
         _, _, rows = _read_csv_with_header(root / "results.csv")
         _, _, retry = _read_csv_with_header(root / "annotated.csv")
         changed = [r for r in rows if r["answer_differs"] == "yes"]
@@ -653,6 +659,7 @@ class GenNumbersCliTest(unittest.TestCase):
         for name, count in expected_ab.items():
             self.assertEqual(int(macros["AblationOther" + name]), count, name)
         expected_sf = {
+            "Programs": len(base_rows),
             "Count": len(faults),
             "Changed": len(changed),
             "ChangedPrograms": len({r["program"] for r in changed}),
@@ -683,7 +690,8 @@ class GenNumbersCliTest(unittest.TestCase):
         for macro in (
             "AblationOtherCells", "AblationOtherRefused", "AblationOtherAccepted",
             "AblationOtherRun", "AblationOtherAssertions",
-            "SearchFaultCount", "SearchFaultChanged", "SearchFaultChangedPrograms",
+            "SearchFaultPrograms", "SearchFaultCount", "SearchFaultChanged",
+            "SearchFaultChangedPrograms",
             "SearchFaultRefused", "SearchFaultAccepted", "SearchFaultRun",
             "SearchFaultAssertions",
         ):
@@ -728,12 +736,12 @@ class GenNumbersCliTest(unittest.TestCase):
                 self.assertIn("search_faults: " + message, proc.stderr)
 
             def restore():
-                shutil.copy(ROOT / "bench/results/search_faults/results.csv", res_path)
-                shutil.copy(ROOT / "bench/results/search_faults/annotated.csv", ann_path)
-                shutil.copy(ROOT / "bench/results/search_faults/ablation_other_type.csv", ab_path)
+                shutil.copyfile(ROOT / "bench/results/search_faults/results.csv", res_path)
+                shutil.copyfile(ROOT / "bench/results/search_faults/annotated.csv", ann_path)
+                shutil.copyfile(ROOT / "bench/results/search_faults/ablation_other_type.csv", ab_path)
 
             # Missing row, duplicate row, stale annotated digest, bad diff classification,
-            # unexpected export on refused row, unreported signal/timeout/other runtime.
+            # unexpected export on refused row, unreported terminal stages.
             rewrite_results(res_rows[:-1])
             refuses("incomplete or unexpected rows")
             rewrite_results(res_rows + res_rows[-1:])
@@ -748,9 +756,15 @@ class GenNumbersCliTest(unittest.TestCase):
             rewrite_results([dict(r, compile="ok") if r is changed_ref else r for r in res_rows])
             refuses("unexpected export stage on refused row")
             target = next(r for r in res_rows if r["answer_differs"] == "yes" and r["runtime"] == "ok")
-            for outcome in ("signal", "timeout", "other"):
-                rewrite_results([dict(r, runtime=outcome) if r is target else r for r in res_rows])
-                refuses("unreported runtime " + outcome)
+            for fields, msg in (
+                ({"runtime": "signal"}, "unreported terminal stage"),
+                ({"runtime": "timeout"}, "unreported terminal stage"),
+                ({"runtime": "other"}, "unreported terminal stage"),
+                ({"compile": "timeout", "link": "", "runtime": ""}, "unreported terminal stage"),
+                ({"link": "timeout", "runtime": ""}, "unreported terminal stage"),
+            ):
+                rewrite_results([dict(r, **fields) if r is target else r for r in res_rows])
+                refuses(msg)
             restore()
 
             # Positive sensitivity control: an assertion failure increments SearchFaultAssertions by 1.
@@ -762,13 +776,31 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(int(updated["SearchFaultAssertions"]), int(old["SearchFaultAssertions"]) + 1)
             restore()
 
-            # Ablation first-row sensitivity and refusal controls.
+            # Ablation first-row provenance, coverage, signature, terminal-stage, and sensitivity controls.
             ab_ok = next(r for r in ab_rows if r["runtime"] == "ok")
+            bad_ab_h = [
+                f"ablation_sha256: {'0' * 64}" if h.startswith("ablation_sha256:") else h
+                for h in ab_header
+            ]
+            ab_path.write_bytes(_serialize_csv(bad_ab_h, ab_cols, ab_rows))
+            refuses("wrong provenance in ablation_other_type.csv")
+            ab_path.write_bytes(_serialize_csv(ab_header, ab_cols, ab_rows[:-1]))
+            refuses("ablation_other_type.csv does not cover all 'other type' rows")
             ab_path.write_bytes(_serialize_csv(
                 ab_header, ab_cols,
-                [dict(r, runtime="signal") if r is ab_ok else r for r in ab_rows],
+                [dict(r, off_sig_sha256=r["default_sig_sha256"]) if r is ab_ok else r for r in ab_rows],
             ))
-            refuses("unreported ablation runtime signal")
+            refuses("invalid ablation recheck row")
+            for fields in (
+                {"runtime": "signal"},
+                {"compile": "timeout", "link": "", "runtime": ""},
+                {"link": "timeout", "runtime": ""},
+            ):
+                ab_path.write_bytes(_serialize_csv(
+                    ab_header, ab_cols,
+                    [dict(r, **fields) if r is ab_ok else r for r in ab_rows],
+                ))
+                refuses("unreported ablation terminal stage")
             ab_path.write_bytes(_serialize_csv(
                 ab_header, ab_cols,
                 [dict(r, runtime="assertion") if r is ab_ok else r for r in ab_rows],

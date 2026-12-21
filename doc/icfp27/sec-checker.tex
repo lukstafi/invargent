@@ -253,7 +253,7 @@ A disabled strategy is a search configuration rather than a fault, so Table~\ref
 With the checker on at revision \texttt{\NSearchFaultRevision}, it refuses \NAblationOtherRefused{} cell (\texttt{affine\_quarters} without \texttt{branch\_packages}) and accepts the other \NAblationOtherAccepted{}.
 All \NAblationOtherRun{} accepted exports compile, link and run with \NAblationOtherAssertions{} assertion failures.
 
-We then seed \NSearchFaultCount{} single-site faults into the search, one unified patch at a time, and run each faulty search over all \NAllPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}.
+We then seed \NSearchFaultCount{} single-site faults into the search, one unified patch at a time, and run each faulty search over all \NSearchFaultPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}.
 The catalogue includes removing denominator clearing before rounding a strict inequality to a weak one over the integers, reverts of the four repairs in this section, and seven single-site deletions in numeric abduction, disjunction elimination and pruning.
 Because the ordinary driver lets the proposal loop backtrack past a checker refutation, a benchmark probe runs inference with checking disabled, records the unchecked interface and OCaml export (preserving $\kw{assert\ false}$ arms after inference without disturbing the search schedule), and hands that exact in-memory annotation to the checker.
 Even on the intact search, one manifest program (\texttt{affine\_quarters}) emits an unchecked proposal that the checker refutes before backtracking recovers the accepted answer; rows unchanged from the intact baseline do not count as fault-induced changes.
@@ -265,7 +265,7 @@ Of those \NSearchFaultAccepted{} exports, \NSearchFaultRun{} compile, link and r
 Removing denominator clearing changes zero manifest answers despite breaking its unit-level integer-observation test.
 
 \begin{table}
-\caption{Recheck of the ablation's \texttt{other type} cells (first row) and \NSearchFaultCount{} single-site faults seeded into the search over the \NAllPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}.}
+\caption{Recheck of the ablation's \texttt{other type} cells (first row) and \NSearchFaultCount{} single-site faults seeded into the search over the \NSearchFaultPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}.}
 \label{tab:search-faults}
 \small\setlength{\tabcolsep}{4pt}
 \SearchFaultsTable

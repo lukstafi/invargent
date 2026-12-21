@@ -39,11 +39,79 @@ class CatalogueAndPurity(unittest.TestCase):
             ("--- a/src/Checker.ml\n+++ b/src/Checker.ml\n", "forbidden checker file"),
             ("--- a/src/Smt.ml\n+++ b/src/Smt.ml\n", "forbidden checker file"),
             ("--- a/src/SmtDecls.ml\n+++ b/src/SmtDecls.ml\n", "forbidden checker file"),
-            ("--- a/bench/evaluate.py\n+++ b/bench/evaluate.py\n", "outside src/"),
+            ("--- a/src/./Checker.ml\n+++ b/src/./Checker.ml\n", "non-canonical patch target"),
+            ("--- a/src/../src/Checker.ml\n+++ b/src/../src/Checker.ml\n", "non-canonical patch target"),
+            ("--- a/bench/evaluate.py\n+++ b/bench/evaluate.py\n", "unsupported path"),
+            ("--- a/src/dune\n+++ b/src/dune\n", "unsupported path"),
             ("", "modifies no files"),
         ]:
             with self.subTest(msg=msg), self.assertRaisesRegex(ValueError, msg):
                 sf.parse_patch_targets(bad, "synthetic")
+
+    def test_merge_rejects_incompatible_batch_provenance(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rev = "a" * 40
+            base = td / "baseline.csv"
+            base.write_text(
+                f"# invargent: {rev}\n# compiler_sha256: {'b' * 64}\n# main_sha256: {'c' * 64}\n"
+                + ",".join(sf.BASELINE_FIELDS) + "\n",
+                encoding="utf-8",
+            )
+            base_sha = sf.bytes_digest(base.read_bytes())
+            man_sha, _ = sf.load_manifest()
+            hdr = (
+                f"# date: 2026-12-21T00:00:00\n# invargent: {rev}\n"
+                f"# baseline_sha256: {base_sha}\n# manifest_sha256: {man_sha}\n"
+                "# ocaml: 5.5.1\n# box: mac-studio\n# machine: m4\n# limits: L1\n"
+            )
+            b1 = td / "b1.csv"
+            b2 = td / "b2.csv"
+            b1.write_text(hdr + "# z3: Z3 version 5.4.1\n" + ",".join(sf.RESULT_FIELDS) + "\n", encoding="utf-8")
+            b2.write_text(hdr + "# z3: Z3 version 4.13.0\n" + ",".join(sf.RESULT_FIELDS) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "provenance z3 mismatch"):
+                sf.merge_batches([b1, b2], base)
+
+    def test_retry_exports_checks_fixture_and_signature(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rev = "a" * 40
+            base = td / "baseline.csv"
+            base.write_text(
+                f"# invargent: {rev}\n# compiler_sha256: {'b' * 64}\n# main_sha256: {'c' * 64}\n"
+                + ",".join(sf.BASELINE_FIELDS) + "\n"
+                f"p,sprint,,{'1' * 64},accepted,{'2' * 64},{'3' * 64},accepted,\n",
+                encoding="utf-8",
+            )
+            base_sha = sf.bytes_digest(base.read_bytes())
+            man_sha, entries = sf.load_manifest()
+            fid = entries[0]["fault"]
+            res = td / "results.csv"
+            res.write_text(
+                f"# invargent: {rev}\n# baseline_sha256: {base_sha}\n# manifest_sha256: {man_sha}\n"
+                + ",".join(sf.RESULT_FIELDS) + "\n"
+                f"{fid},p,accepted,{'4' * 64},{'5' * 64},sig_changed,yes,accepted,accepted_same,failed,,,\n",
+                encoding="utf-8",
+            )
+            fake_progs = [("p", "sprint", "", "", "")]
+            with (
+                patch.object(sf.ev, "load_programs", return_value=fake_progs),
+                patch.object(sf, "build_patched_binaries", return_value=(Path("probe"), Path("main"), "0", "0")),
+                patch.object(sf.ev, "read_fixture", return_value=(b"let x = 1", "9" * 64)),
+            ):
+                with self.assertRaisesRegex(ValueError, "fixture or flags changed"):
+                    sf.retry_exports(res, base, revision=rev)
+            with (
+                patch.object(sf.ev, "load_programs", return_value=fake_progs),
+                patch.object(sf, "build_patched_binaries", return_value=(Path("probe"), Path("main"), "0", "0")),
+                patch.object(sf.ev, "read_fixture", return_value=(b"let x = 1", "1" * 64)),
+                patch.object(sf, "run_probe_on_source", return_value={
+                    "off_verdict": "accepted", "off_sig_sha256": "8" * 64, "off_ml_sha256": "5" * 64,
+                    "on_verdict": "accepted", "compile": "ok", "link": "ok", "runtime": "ok", "detail": "",
+                }),
+            ):
+                with self.assertRaisesRegex(ValueError, "proposal signature changed"):
+                    sf.retry_exports(res, base, revision=rev)
 
     def test_manifest_rejects_tampered_sha(self):
         with tempfile.TemporaryDirectory() as td:

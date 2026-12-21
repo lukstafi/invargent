@@ -926,7 +926,7 @@ def _expected_search_diff(base_row, row):
     return "both_failed", "no"
 
 
-def search_fault_counts(directory, manifest_path):
+def search_fault_counts(directory, manifest_path, ablation_path):
     """Validate and summarize bench/results/search_faults/ and manifest.tsv."""
     manifest_raw = Path(manifest_path).read_bytes()
     manifest_digest = hashlib.sha256(manifest_raw).hexdigest()
@@ -985,7 +985,18 @@ def search_fault_counts(directory, manifest_path):
             if r["off_sig_sha256"] or r["off_ml_sha256"] or r["on_verdict"]:
                 raise ValueError(f"search_faults: unexpected digest/verdict on failed baseline {prog}")
 
-    # Separate first row: five `other type` cells from ablation.csv rerun with checker on.
+    # Separate first row: `other type` cells from ablation.csv rerun with checker on.
+    ab_src_raw = Path(ablation_path).read_bytes()
+    ab_src_digest = hashlib.sha256(ab_src_raw).hexdigest()
+    _, _, ab_src_rows = read_csv_table(ablation_path, "ablation.csv")
+    expected_ab_cells = {
+        (r["program"], r["strategy"]): (r["tier"], r["flags"], r["fixture_sha256"])
+        for r in ab_src_rows
+        if r.get("outcome") == "other type"
+    }
+    if not expected_ab_cells:
+        raise ValueError("search_faults: source ablation.csv has no 'other type' rows")
+
     ab_path = os.path.join(directory, "ablation_other_type.csv")
     ab_header, ab_cols, ab_rows = read_csv_table(ab_path, "search_faults/ablation_other_type.csv")
     ab_req = [
@@ -999,20 +1010,29 @@ def search_fault_counts(directory, manifest_path):
         ab_header, {"invargent", "ablation_sha256"}, "search_faults/ablation_other_type.csv"
     )
     if (ab_meta.get("invargent") != rev
-            or not re.fullmatch("[a-f0-9]{64}", ab_meta.get("ablation_sha256", ""))):
+            or ab_meta.get("ablation_sha256") != ab_src_digest):
         raise ValueError("search_faults: wrong provenance in ablation_other_type.csv")
-    if not ab_rows:
-        raise ValueError("search_faults: empty ablation_other_type.csv")
     seen_ab = set()
     ab_refused = ab_accepted = ab_run = ab_unlinked = ab_assertions = 0
     for r in ab_rows:
         if any(r.get(c) is None for c in ab_req):
             raise ValueError("search_faults: missing cell in ablation_other_type.csv")
         key = (r["program"], r["strategy"])
-        if key in seen_ab or r["program"] not in baseline:
+        if key in seen_ab or key not in expected_ab_cells or r["program"] not in baseline:
             raise ValueError(f"search_faults: invalid or duplicate ablation cell {key}")
         seen_ab.add(key)
-        if (r["off_verdict"] != "accepted" or r["sig_differs"] != "yes"
+        exp_tier, exp_flags, exp_fhash = expected_ab_cells[key]
+        if (r["tier"] != exp_tier
+                or r["flags"].split() != exp_flags.split()
+                or r["fixture_sha256"] != exp_fhash):
+            raise ValueError(f"search_faults: ablation cell metadata mismatch for {key}")
+        if (not re.fullmatch("[a-f0-9]{64}", r["default_sig_sha256"])
+                or not re.fullmatch("[a-f0-9]{64}", r["off_sig_sha256"])
+                or not re.fullmatch("[a-f0-9]{64}", r["off_ml_sha256"])):
+            raise ValueError(f"search_faults: invalid ablation digest for {key}")
+        recomputed_diff = "yes" if (r["off_verdict"] == "accepted" and r["off_sig_sha256"] != r["default_sig_sha256"]) else "no"
+        if (r["off_verdict"] != "accepted" or r["sig_differs"] != recomputed_diff
+                or recomputed_diff != "yes"
                 or r["on_verdict"] not in SEARCH_FAULT_ON_VERDICTS
                 or r["cli_verdict"] not in SEARCH_FAULT_CLI_VERDICTS):
             raise ValueError(f"search_faults: invalid ablation recheck row {key}")
@@ -1020,19 +1040,23 @@ def search_fault_counts(directory, manifest_path):
         if r["on_verdict"] == "accepted":
             if not _valid_export_stages(c, link, run):
                 raise ValueError(f"search_faults: inconsistent ablation stages for {key}")
-            if run in {"signal", "timeout", "other"}:
-                raise ValueError(f"search_faults: unreported ablation runtime {run} for {key}")
-            ab_accepted += 1
-            if run:
+            if c == "ok" and link == "ok" and run in {"ok", "assertion"}:
                 ab_run += 1
                 if run == "assertion":
                     ab_assertions += 1
-            if link == "failed":
+            elif c == "ok" and link == "failed" and not run:
                 ab_unlinked += 1
+            else:
+                raise ValueError(
+                    f"search_faults: unreported ablation terminal stage {(c, link, run)} for {key}"
+                )
+            ab_accepted += 1
         else:
             if c or link or run:
                 raise ValueError(f"search_faults: unexpected export stage on refused ablation {key}")
             ab_refused += 1
+    if seen_ab != expected_ab_cells.keys():
+        raise ValueError("search_faults: ablation_other_type.csv does not cover all 'other type' rows")
 
     # Seeded-fault matrix (results.csv + annotated.csv).
     res_path = os.path.join(directory, "results.csv")
@@ -1143,12 +1167,18 @@ def search_fault_counts(directory, manifest_path):
         raise ValueError("search_faults: refused + accepted != changed")
 
     ran = {}
+    unlinked = 0
     for k in accepted_keys:
         eff = effective[k]
-        if eff["runtime"] in {"signal", "timeout", "other"}:
-            raise ValueError(f"search_faults: unreported runtime {eff['runtime']} for {k}")
-        if eff["runtime"]:
+        c, link, run = eff["compile"], eff["link"], eff["runtime"]
+        if c == "ok" and link == "ok" and run in {"ok", "assertion"}:
             ran[k] = eff
+        elif c == "ok" and link == "failed" and not run:
+            unlinked += 1
+        else:
+            raise ValueError(
+                f"search_faults: unreported terminal stage {(c, link, run)} for {k}"
+            )
 
     per_fault = []
     for f in faults:
@@ -1180,6 +1210,7 @@ def search_fault_counts(directory, manifest_path):
     }
     fault_summary = {
         "Revision": rev[:8],
+        "Programs": len(baseline),
         "Count": len(faults),
         "Changed": len(changed_keys),
         "ChangedPrograms": len({k[1] for k in changed_keys}),
@@ -1197,7 +1228,7 @@ def search_fault_counts(directory, manifest_path):
         "Accepted": len(accepted_keys),
         "Run": len(ran),
         "Retried": len(ran.keys() & retry.keys()),
-        "Unlinked": sum(effective[k]["link"] == "failed" for k in accepted_keys),
+        "Unlinked": unlinked,
         "Assertions": sum(r["runtime"] == "assertion" for r in ran.values()),
     }
     return ablation_summary, fault_summary, per_fault
@@ -1405,17 +1436,19 @@ def main():
         if args.results_dir and not os.path.lexists(history):
             history = path("bench", "results", "mutation")
         mutation = mutation_counts(history)
-        faults_dir = os.path.join(results_dir, "search_faults")
-        if args.results_dir and not os.path.lexists(faults_dir):
-            faults_dir = path("bench", "results", "search_faults")
-        ablation_other, search_faults, search_fault_rows = search_fault_counts(
-            faults_dir, path("bench", "search_faults", "manifest.tsv")
-        )
         entry_solvers, entry_rows, entry_chc_timeout_sec = load_entry_any(
             os.path.join(results_dir, "entry_any.csv")
         )
         ablation_strats, ablation_base, ablation_cells, ablation_timeout_sec, ablation_recheck_passes = load_ablation(
             os.path.join(results_dir, "ablation.csv")
+        )
+        faults_dir = os.path.join(results_dir, "search_faults")
+        sf_ablation = os.path.join(results_dir, "ablation.csv")
+        if args.results_dir and not os.path.lexists(faults_dir):
+            faults_dir = path("bench", "results", "search_faults")
+            sf_ablation = path("bench", "results", "ablation.csv")
+        ablation_other, search_faults, search_fault_rows = search_fault_counts(
+            faults_dir, path("bench", "search_faults", "manifest.tsv"), sf_ablation
         )
     except (OSError, ValueError) as e:
         sys.exit("gen_numbers.py: %s" % e)

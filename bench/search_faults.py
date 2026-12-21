@@ -32,6 +32,7 @@ from hashlib import sha256
 import io
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
@@ -103,7 +104,7 @@ def bytes_digest(data):
 
 
 def parse_patch_targets(patch_text, label):
-    """Return target paths modified by a unified diff, failing closed on checker files."""
+    """Return canonical target paths modified by a unified diff, failing closed on checker files."""
     targets = []
     for line in patch_text.splitlines():
         if line.startswith("--- ") or line.startswith("+++ "):
@@ -112,15 +113,19 @@ def parse_patch_targets(patch_text, label):
                 continue
             if raw.startswith("a/") or raw.startswith("b/"):
                 raw = raw[2:]
-            targets.append(raw)
+            norm = posixpath.normpath(raw)
+            if (not raw or raw.startswith("/") or "\\" in raw
+                    or norm != raw or ".." in norm.split("/")):
+                raise ValueError(f"{label}: non-canonical patch target {raw!r}")
+            targets.append(norm)
     unique = sorted(set(targets))
     if not unique:
         raise ValueError(f"{label}: patch modifies no files")
     for path in unique:
         if path in CHECKER_FILES:
             raise ValueError(f"{label}: patch touches forbidden checker file {path}")
-        if not path.startswith("src/"):
-            raise ValueError(f"{label}: patch touches path outside src/: {path}")
+        if not path.startswith("src/") or not path.endswith((".ml", ".mli")):
+            raise ValueError(f"{label}: patch targets unsupported path {path!r}")
     return unique
 
 
@@ -282,6 +287,15 @@ def run_cli_checked(main_exe, source_bytes, flags, expected_sig, *,
 def build_patched_binaries(rev, patch_path, build_root):
     """Extract rev into build_root, apply patch_path, and build FaultProbe + Main."""
     build_root = Path(build_root)
+    check_rev = subprocess.run(
+        ["git", "cat-file", "-e", rev + "^{commit}"],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    if check_rev.returncode != 0:
+        raise ValueError(
+            f"study commit {rev} is not present in this checkout; "
+            "rerun --baseline at HEAD to reproduce on this checkout"
+        )
     tar_data = subprocess.check_output(
         ["git", "archive", "--format=tar", rev + "^{commit}"], cwd=ROOT
     )
@@ -580,6 +594,13 @@ def merge_batches(batch_paths, baseline_path):
             raise ValueError(f"{bpath}: manifest_sha256 mismatch")
         if first_meta is None:
             first_meta = meta
+        else:
+            for k in ("ocaml", "z3", "box", "machine", "limits"):
+                if meta.get(k) != first_meta.get(k):
+                    raise ValueError(
+                        f"{bpath}: provenance {k} mismatch "
+                        f"({meta.get(k)!r} vs {first_meta.get(k)!r})"
+                    )
         for line in header:
             if line.startswith("fault_") and ":" in line:
                 k, v = line.split(":", 1)
@@ -620,22 +641,26 @@ def merge_batches(batch_paths, baseline_path):
     return buf.getvalue()
 
 
-def retry_exports(results_path, *, jobs=2, revision=None):
+def retry_exports(results_path, baseline_path=RESULTS_DIR / "baseline.csv", *,
+                  jobs=2, revision=None):
     """Retry any accepted changed answer whose initial OCaml compilation failed."""
     manifest_digest, entries = load_manifest()
     by_id = {e["fault"]: e for e in entries}
+    baseline_digest, base_meta, base_rows = load_baseline(baseline_path)
     results_path = Path(results_path)
     raw = results_path.read_bytes()
     results_digest = bytes_digest(raw)
     header, fieldnames, rows = ev.read_csv_with_header(str(results_path), strict=True)
     if fieldnames != list(RESULT_FIELDS):
         raise ValueError(f"results.csv: unexpected columns {fieldnames}")
-    meta = ev.parse_header_meta(header, keys={"invargent", "manifest_sha256"})
+    meta = ev.parse_header_meta(header, keys={"invargent", "baseline_sha256", "manifest_sha256"})
     rev = revision or meta.get("invargent") or clean_head_revision()
     if not re.fullmatch(r"[0-9a-f]{40}", rev):
         raise ValueError(f"expected 40-hex study revision, got {rev!r}")
-    if meta.get("invargent") != rev or meta.get("manifest_sha256") != manifest_digest:
-        raise ValueError("results.csv provenance disagrees with study revision or manifest")
+    if (meta.get("invargent") != rev or base_meta.get("invargent") != rev
+            or meta.get("baseline_sha256") != baseline_digest
+            or meta.get("manifest_sha256") != manifest_digest):
+        raise ValueError("results.csv provenance disagrees with baseline, study revision, or manifest")
     programs = {r[0]: r for r in ev.load_programs()}
     failed = [r for r in rows if r["compile"] == "failed"]
 
@@ -651,12 +676,21 @@ def retry_exports(results_path, *, jobs=2, revision=None):
 
             def one(r):
                 name = r["program"]
+                if name not in programs or name not in base_rows:
+                    raise ValueError(f"retry_exports: unknown program {name!r}")
                 _, _, flags, _, _ = programs[name]
-                src_bytes, _ = ev.read_fixture(name)
+                base = base_rows[name]
+                src_bytes, fhash = ev.read_fixture(name)
+                if fhash != base["fixture_sha256"] or ev.normalize_flags(flags) != ev.normalize_flags(base["flags"]):
+                    raise ValueError(f"retry_exports: fixture or flags changed for {name}")
                 flag_list = flags.split()
                 if "-full_annot" not in flag_list:
                     flag_list.append("-full_annot")
                 res = run_probe_on_source(probe_exe, src_bytes, flag_list, export_if_accepted=True)
+                if res["off_verdict"] != "accepted" or res["off_sig_sha256"] != r["off_sig_sha256"]:
+                    raise ValueError(
+                        f"retry_exports: proposal signature changed for {fid}/{name} under -full_annot"
+                    )
                 return [fid, name, res["on_verdict"], res["compile"], res["link"], res["runtime"], res["detail"]]
 
             with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -704,7 +738,7 @@ def main():
     elif args.merge:
         text = merge_batches(args.merge, args.baseline_csv)
     else:
-        text = retry_exports(args.results_csv, jobs=args.jobs)
+        text = retry_exports(args.results_csv, args.baseline_csv, jobs=args.jobs)
     write_output(text, args.out)
 
 
