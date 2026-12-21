@@ -153,11 +153,19 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = Contract.refuse
   if json then (Infer.inform_toplevel := false; Infer.time_toplevel := false);
   let collected_verdicts = ref [] in
   let deferred_written vs = collected_verdicts := !collected_verdicts @ vs in
+  (* A refusal from [on_commit] waits, like the written-scheme verdicts,
+     until every hole has been visited. *)
+  let commit_failure = ref None in
+  let deferred_commit = Option.map (fun f items ->
+      if !commit_failure = None then
+        try f items
+        with (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn ->
+          commit_failure := Some exn) on_commit in
   let infer_failure =
     Fun.protect ~finally:(fun () ->
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
-          ignore (infer ~check:false ?on_commit
+          ignore (infer ~check:false ?on_commit:deferred_commit
                     ~on_holes:(fun rs -> reports := rs @ !reports)
                     ~on_hole_commit:(fun loc -> Hashtbl.replace committed loc ())
                     ~on_written_schemes:deferred_written
@@ -168,9 +176,9 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = Contract.refuse
   (* Deliver accumulated rigid-scheme verdicts even when a later definition
      failed inference so earlier contract diagnostics are not lost. *)
   let contract_failure =
-    if !collected_verdicts = [] then None
+    if !collected_verdicts = [] then !commit_failure
     else
-      (try on_written_schemes !collected_verdicts; None
+      (try on_written_schemes !collected_verdicts; !commit_failure
        with (Report_toplevel _ | Contradiction _ | NoAnswer _
             | Internal_inference_error _) as exn -> Some exn) in
   (* A hole of a committed definition that has no report is one typing
@@ -368,6 +376,12 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   { annotated; active_imported; published_checks }
 
 let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
+  (* An unannotated definition takes the interface scheme as its rigid
+     contract, which inference refuses when uninhabited; a published scheme
+     entails any vacuous precondition, so check the same refusal here. *)
+  let check_inhabited (entry : Interface.val_entry) =
+    let _, phi, _ = entry.ve_scheme in
+    ignore (Infer.check_rigid_inhabited entry.ve_loc phi) in
   List.iter (function
       | ILetRecVal (_, x, _, sch, _, choices, _, loc) ->
         (match Hashtbl.find_opt published_checks loc with
@@ -375,6 +389,7 @@ let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
          | Some pairs ->
            List.iter (fun (name, (entry : Interface.val_entry)) ->
                if name = x then
+                 let () = check_inhabited entry in
                  let views = Option.value (List.assoc_opt x choices.views) ~default:[] in
                  let written_packages = Interface.packages_of_entry entry in
                  let outcome =
@@ -398,6 +413,7 @@ let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
                           (Printf.sprintf "Interface %s declares val %s, which produced no binding"
                              sig_fname name, Some entry.ve_loc))
                | Some pub_sch ->
+                 check_inhabited entry;
                  let views = Option.value (List.assoc_opt name choices.views) ~default:[] in
                  let written_packages = Interface.packages_of_entry entry in
                  let outcome =

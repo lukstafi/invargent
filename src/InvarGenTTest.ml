@@ -20028,6 +20028,18 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_bad, out_bad = run_invargent_cli ["-verify"; "-no_ml"; ann_file] in
                 assert_equal ~msg:out_bad ~printer:pr_process_status (Unix.WEXITED 2) st_bad;
                 assert_bool ("expected missing atom 1 ≤ n:\n" ^ out_bad) (contains out_bad "1 ≤ n");
+                (* An uninhabited interface precondition is refused on an
+                   annotated definition, as it is on an unannotated one. *)
+                List.iter (fun (label, src) ->
+                    write_text_file ann_file src;
+                    write_text_file ann_sig "val f : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n → Integer n\n";
+                    let st_un, out_un = run_invargent_cli ["-verify"; "-no_ml"; ann_file] in
+                    assert_equal ~msg:(label ^ ": " ^ out_un) ~printer:pr_process_status
+                      (Unix.WEXITED 2) st_un;
+                    assert_bool (label ^ ": expected refusal at the interface:\n" ^ out_un)
+                      (contains out_un "ann.gadti" && contains out_un "Failed numeric inequality"))
+                  ["annotated", "let f : ∀n. Integer n → Integer n = fun x -> x\n";
+                   "unannotated", "let f x = x\n"];
                 (* Unannotated pattern binding: weakened .gadti refused via on_commit. *)
                 let pat_file = Filename.concat dir "pat.gadt" in
                 let pat_sig = Filename.concat dir "pat.gadti" in
@@ -20246,6 +20258,22 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_hu, out_hu = run_invargent_cli ["-update"; "-no_ml"; h_file] in
                 assert_equal ~msg:out_hu ~printer:pr_process_status (Unix.WEXITED 1) st_hu;
                 assert_equal ~printer:Fun.id h_orig (input_file h_sig);
+                (* An interface refusal on an earlier annotated definition waits
+                   until a later hole has been reported with its goal. *)
+                let hr_file = Filename.concat dir "holed_refused.gadt" in
+                let hr_sig = Filename.concat dir "holed_refused.gadti" in
+                let hr_orig = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n" in
+                write_text_file hr_file
+                  "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> x\n\
+                   let g x = (?) + 1\n";
+                write_text_file hr_sig hr_orig;
+                let st_hr, out_hr = run_invargent_cli ["-verify"; "-no_ml"; hr_file] in
+                assert_equal ~msg:out_hr ~printer:pr_process_status (Unix.WEXITED 2) st_hr;
+                assert_bool ("expected the later hole's goal:\n" ^ out_hr)
+                  (contains out_hr "Hole in g" && contains out_hr "goal: Integer");
+                assert_bool ("expected the interface refusal on f:\n" ^ out_hr)
+                  (contains out_hr "The interface" && contains out_hr "1 ≤ n");
+                assert_equal ~printer:Fun.id hr_orig (input_file hr_sig);
                 (* Representative fixtures (including order, lattice, and already-annotated local let rec). *)
                 List.iter (fun name ->
                     let f = Filename.concat dir (name ^ ".gadt") in

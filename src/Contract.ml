@@ -633,6 +633,7 @@ let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
         List.map (fun (w, t) -> w, hvsubst_typ ren_s t) binder_images in
       let sigma_s = ref VarMap.empty in
       let eq_reqs = ref [] in
+      let pending_params = ref [] in
       let rec match_pair a b =
         let a = norm_num_typ (subst_typ !sigma_s a)
         and b = norm_num_typ (subst_typ w_typ_sb b) in
@@ -647,20 +648,7 @@ let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
             when c1 <> c2 && ex_pairs <> None ->
             let pairs = Option.get ex_pairs in
             pairs := (TCons (c1, args1), TCons (c2, args2)) :: !pairs;
-            (* Match outer variables that appear only in package parameters
-               when parameter lists align by sort (e.g. [∀n[n ≤ 0]. ∃k[n ≤ k]. ...]). *)
-            if List.length args1 = List.length args2
-               && List.for_all2 (fun x y ->
-                   let sx = typ_sort x and sy = typ_sort y in
-                   sx = sy || (is_numeric_sort sx && is_numeric_sort sy)) args1 args2
-            then
-              List.iter2 (fun x y ->
-                  match index_var_of_typ x with
-                  | Some s when VarSet.mem s s_set && not (VarMap.mem s !sigma_s)
-                                && not (VarSet.mem s (fvs_typ y))
-                                && typ_fits_sort y (var_sort s) ->
-                    sigma_s := update_one_sb s (y, dummy_loc) !sigma_s
-                  | _ -> ()) args1 args2
+            pending_params := !pending_params @ [args1, args2]
           | _ ->
             (match index_var_of_typ a with
              | Some s when VarSet.mem s s_set
@@ -682,6 +670,24 @@ let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
         compare (index_of w1 w_order) (index_of w2 w_order) in
       List.iter (fun (w, t) -> match_pair t (TVar w)) (List.sort by_w_order bare_imgs);
       List.iter (fun (w, t) -> match_pair t (TVar w)) (List.sort by_w_order compound_imgs);
+      (* Package parameters are ordered by variable name, not by role, so
+         they bind only the published variables that the rest of the type
+         left unmatched (e.g. [∀n[n ≤ 0]. ∃k[n ≤ k]. ...]). *)
+      List.iter (fun (args1, args2) ->
+          let args1 = List.map (fun x -> norm_num_typ (subst_typ !sigma_s x)) args1
+          and args2 = List.map (fun y -> norm_num_typ (subst_typ w_typ_sb y)) args2 in
+          if List.length args1 = List.length args2
+             && List.for_all2 (fun x y ->
+                 let sx = typ_sort x and sy = typ_sort y in
+                 sx = sy || (is_numeric_sort sx && is_numeric_sort sy)) args1 args2
+          then
+            List.iter2 (fun x y ->
+                match index_var_of_typ (norm_num_typ (subst_typ !sigma_s x)) with
+                | Some s when VarSet.mem s s_set && not (VarMap.mem s !sigma_s)
+                              && not (VarSet.mem s (fvs_typ y))
+                              && typ_fits_sort y (var_sort s) ->
+                  sigma_s := update_one_sb s (y, dummy_loc) !sigma_s
+                | _ -> ()) args1 args2) !pending_params;
       let apply_sigma atoms =
         List.map (fun a -> norm_num_atom (subst_atom !sigma_s a)) atoms in
       Option.iter (fun pairs ->

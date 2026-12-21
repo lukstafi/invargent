@@ -2116,5 +2116,28 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
       assert_equal ~printer:string_of_int
         (sigma_count_before + 2) (Hashtbl.length Terms.sigma));
 
+  "#989: Interface scheme check matches existential arguments by role, not parameter order" >::
+    (fun () ->
+      Terms.reset_state ();
+      Defs.current_file_name := "roles.gadt";
+      (* Package parameters are sorted by name, so after swapping [m] and
+         [n] they align by name but not by role; the ordinary arguments
+         after the package fix the roles. *)
+      let published_text =
+        "val f : ∀m, n[n ≤ m]. (∃k[n ≤ k ∧ k ≤ m]. Integer k) → Integer m → Integer n → Integer m\n" in
+      let written_text =
+        "val f : ∀n, m[m ≤ n]. (∃k[m ≤ k ∧ k ≤ n]. Integer k) → Integer n → Integer m → Integer n\n" in
+      let entry text file =
+        List.hd (Interface.parse_string ~file text).Interface.values in
+      let published = entry published_text "published.gadti" in
+      let written = entry written_text "written.gadti" in
+      ignore (Interface.activate_entry published);
+      let outcome =
+        Contract.check_interface_scheme
+          ~written_packages:(Interface.packages_of_entry written)
+          ~written:written.ve_scheme ~published:published.ve_scheme () in
+      assert_bool "alpha-renamed scheme with an existential argument must be Satisfied"
+        (outcome = Contract.Satisfied));
+
 ]
 

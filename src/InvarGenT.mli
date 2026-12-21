@@ -98,7 +98,9 @@ type interface_mode =
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
     in a committed definition is unreached. Holes of unfinished definitions,
-    including those skipped because a binding was unavailable, are unsolved. *)
+    including those skipped because a binding was unavailable, are unsolved.
+    A refusal raised by [on_commit] or [on_written_schemes] is raised after
+    the reports, so it does not cut later holes short. *)
 val report_holes :
   json:bool ->
   source:string ->
