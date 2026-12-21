@@ -20134,14 +20134,14 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                                 ~verif_ml:false ~auto:true ~auto_timeout:25
                                 ~on_auto_result:(fun o -> recorded := Some o)
                                 (out ^ ".gadt"));
+                      assert_equal ~msg:"reward_constrn leaked across timeout retry"
+                        ~printer:string_of_int saved_reward !SearchConfig.reward_constrn;
+                      assert_equal ~msg:"same_with_assertions leaked"
+                        ~printer:string_of_bool saved_same !SearchConfig.same_with_assertions;
                       let got = input_file (out ^ ".gadti") in
                       let target = input_file (example_path "liquid_fft_simpler" ^ ".gadti.target") in
                       assert_bool "FFT target mismatch after timeout retry"
                         (equal_signature_tokens target got)));
-            assert_equal ~msg:"reward_constrn leaked across timeout retry"
-              ~printer:string_of_int saved_reward !SearchConfig.reward_constrn;
-            assert_equal ~msg:"same_with_assertions leaked"
-              ~printer:string_of_bool saved_same !SearchConfig.same_with_assertions;
             let o = Option.get !recorded in
             assert_equal (Some ["-same_with_assertions"]) o.winning_flags;
             assert_equal (Some 2) o.winning_attempt;
@@ -20196,7 +20196,60 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                   (input_file auto_log);
                 (* -reached must match the direct winning run. *)
                 assert_equal ~msg:"-reached polluted by failed attempts"
-                  ~printer:(fun x -> x) err_direct err_auto);
+                  ~printer:(fun x -> x) err_direct err_auto;
+                (* Post-inference Horn sessions (-horn invariant derivation on
+                   capped_pair and -horn_check_answer on simple_eval) must
+                   append to the winning -check_log rather than truncating it. *)
+                let horn_auto = Filename.concat dir "capped_auto.smt2"
+                and horn_direct = Filename.concat dir "capped_direct.smt2"
+                and log_h_auto = Filename.concat dir "capped_auto.log.smt2"
+                and log_h_direct = Filename.concat dir "capped_direct.log.smt2" in
+                with_scratch_copy (example_path "capped_pair") (fun out ->
+                    let g = out ^ ".gadt" in
+                    let st_d, out_d, _ =
+                      run_cli ~streams:Split
+                        ["-iterations_timeout"; "24"; "-horn"; horn_direct;
+                         "-check_log"; log_h_direct; "-no_verif"; "-no_ml"; g] in
+                    assert_equal ~msg:out_d ~printer:pr_process_status (Unix.WEXITED 0) st_d;
+                    let st_a, out_a, _ =
+                      run_cli ~streams:Split
+                        ["-auto"; "-horn"; horn_auto;
+                         "-check_log"; log_h_auto; "-no_verif"; "-no_ml"; g] in
+                    assert_equal ~msg:out_a ~printer:pr_process_status (Unix.WEXITED 0) st_a;
+                    assert_bool "expected multiple solver sessions in capped_pair -horn -check_log"
+                      (count_sub ~sub:"(reset)" (input_file log_h_direct) >= 2);
+                    assert_equal ~msg:"-auto -horn truncated winning -check_log"
+                      ~printer:(fun x -> x)
+                      (input_file log_h_direct) (input_file log_h_auto));
+                let ans_horn_auto = Filename.concat dir "ans_auto.smt2"
+                and ans_horn_direct = Filename.concat dir "ans_direct.smt2"
+                and log_ans_auto = Filename.concat dir "ans_auto.log.smt2"
+                and log_ans_direct = Filename.concat dir "ans_direct.log.smt2" in
+                with_scratch_copy (example_path "capped_pair") (fun out ->
+                    let g = out ^ ".gadt" in
+                    let st_d, out_d, _ =
+                      run_cli ~streams:Split
+                        ["-iterations_timeout"; "24"; "-horn"; ans_horn_direct;
+                         "-horn_check_answer"; "-check_log"; log_ans_direct;
+                         "-no_verif"; "-no_ml"; g] in
+                    assert_equal ~msg:out_d ~printer:pr_process_status (Unix.WEXITED 0) st_d;
+                    let st_a, out_a, _ =
+                      run_cli ~streams:Split
+                        ["-auto"; "-horn"; ans_horn_auto;
+                         "-horn_check_answer"; "-check_log"; log_ans_auto;
+                         "-no_verif"; "-no_ml"; g] in
+                    assert_equal ~msg:out_a ~printer:pr_process_status (Unix.WEXITED 0) st_a;
+                    assert_equal ~msg:"-auto -horn_check_answer truncated winning -check_log"
+                      ~printer:(fun x -> x)
+                      (input_file log_ans_direct) (input_file log_ans_auto));
+                (* Failed log publication (e.g. destination is a directory) must
+                   propagate an error rather than reporting success. *)
+                let pub_src = Filename.concat dir "pub.gadt" in
+                write_text_file pub_src "let ok x = x\n";
+                let st_pub, out_pub, _ =
+                  run_cli ~streams:Split
+                    ["-auto"; "-check_log"; dir; "-no_verif"; "-no_ml"; pub_src] in
+                assert_equal ~msg:out_pub ~printer:pr_process_status (Unix.WEXITED 2) st_pub);
             (* Re-parse after [Terms.reset_state ()] must keep [Terms.extype_id]
                at or above the highest parsed [ExLam] id so later existential
                allocations cannot collide with parsed packages. *)
@@ -20271,18 +20324,23 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
 
           "exhaustion count, paired flags/exception, no files written, and CLI interactions" >:: (fun () ->
             let untypable_no_pos =
-              "datatype T : int\n\
+              "let ok_checked = fun n -> if n <= 0 then True else False\n\
+               datatype T : int\n\
                datacons A : T 0\n\
                let f = function A -> 1 + True\n" in
+            let typable_for_solver =
+              "let ok_checked = fun n -> if n <= 0 then True else False\n" in
             let untypable_with_pos =
               "let f x = assert num x <= x; x + True\n" in
             with_export_dir ~prefix:"invargent_auto_exh_" (fun dir ->
                 let s1 = Filename.concat dir "u1.gadt"
                 and s2 = Filename.concat dir "u2.gadt"
+                and s_ok = Filename.concat dir "ok.gadt"
                 and exh_log = Filename.concat dir "exhausted.smt2"
                 and existing_log = Filename.concat dir "existing.smt2" in
                 write_text_file s1 untypable_no_pos;
                 write_text_file s2 untypable_with_pos;
+                write_text_file s_ok typable_for_solver;
                 write_text_file existing_log "; sentinel\n";
                 let st1, out1, _ =
                   run_cli ~streams:Split
@@ -20292,13 +20350,15 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                   (count_sub ~sub:"InvarGenT: Auto attempt " out1);
                 assert_bool "exhausted run must not write .gadti"
                   (not (Sys.file_exists (Filename.concat dir "u1.gadti")));
-                assert_bool "exhausted run must not publish -check_log"
+                assert_bool "exhausted run must not publish -check_log even after earlier checked def"
                   (not (Sys.file_exists exh_log));
-                let st_ms_log, _, _ =
+                let st_ms_log, out_ms_log, _ =
                   run_cli ~streams:Split
                     ["-auto"; "-check_solver"; "nonexistent-invargent-solver";
-                     "-check_log"; existing_log; "-no_verif"; "-no_ml"; s1] in
+                     "-check_log"; existing_log; "-no_verif"; "-no_ml"; s_ok] in
                 assert_equal ~printer:pr_process_status (Unix.WEXITED 2) st_ms_log;
+                assert_bool ("expected missing solver diagnostic:\n" ^ out_ms_log)
+                  (contains out_ms_log "not installed or not in PATH");
                 assert_equal ~msg:"missing solver truncated existing -check_log"
                   ~printer:(fun x -> x) "; sentinel\n" (input_file existing_log);
                 let st2, out2, _ = run_cli ~streams:Split ["-auto"; "-time"; "-no_verif"; "-no_ml"; s2] in
@@ -20335,7 +20395,8 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                    let rendered = Format.asprintf "%a" Terms.pr_exception exn in
                    assert_bool ("expected formatted exception:\n" ^ rendered)
                      (contains rendered "pkg-failure")));
-            (* Exhaustion after attempt-1 timeout pairs attempt 2's flags with attempt 2's exception. *)
+            (* Exhaustion after attempt-1 timeout pairs attempt 2's flags with attempt 2's exception,
+               not a later attempt's flags or exception. *)
             Terms.reset_state ();
             Infer.reset_state ();
             let call = ref 0 in
@@ -20344,9 +20405,16 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               if !call = 1 then (
                 let rec spin () = spin () in
                 spin ())
+              else if !call = 2 then (
+                Defs.clear_solver_flags ();
+                Defs.term_abd_timeout_flag := true;
+                raise (Terms.NoAnswer (Defs.Type_sort, "attempt-2 synthetic", None, Defs.dummy_loc)))
               else (
+                Defs.clear_solver_flags ();
                 Defs.iter_timeout_flag := true;
-                raise (Terms.NoAnswer (Defs.Type_sort, "attempt-2 synthetic", None, Defs.dummy_loc))) in
+                raise (Terms.NoAnswer
+                         (Defs.Type_sort, Printf.sprintf "attempt-%d synthetic" !call,
+                          None, Defs.dummy_loc))) in
             with_export_dir ~prefix:"invargent_auto_pair_" (fun dir ->
                 let src = Filename.concat dir "p.gadt" in
                 write_text_file src "let f x = x\n";
@@ -20355,8 +20423,10 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                  | _ -> assert_failure "expected exhausted NoAnswer"
                  | exception Terms.NoAnswer (Defs.Type_sort, msg, _, _) ->
                    assert_equal ~printer:(fun x -> x) "attempt-2 synthetic" msg;
-                   assert_bool "expected attempt 2's iter_timeout_flag restored with its exception"
-                     !Defs.iter_timeout_flag));
+                   assert_bool "expected attempt 2's term_abd_timeout_flag restored"
+                     !Defs.term_abd_timeout_flag;
+                   assert_bool "must not leak later attempts' iter_timeout_flag"
+                     (not !Defs.iter_timeout_flag)));
             (* Negative -auto_timeout fails option parsing *)
             let st_neg, out_neg, err_neg =
               run_cli_on_source ~streams:Split ["-auto"; "-auto_timeout"; "-1"; "-no_verif"; "-no_ml"]

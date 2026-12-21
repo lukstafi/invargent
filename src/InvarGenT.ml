@@ -391,6 +391,44 @@ let is_auto_retryable ~timeout_active = function
   | exn when timeout_active && is_auto_timeout exn -> true
   | _ -> false
 
+(* Closed destination-kind boundary for staged [-check_log] publication:
+   - Absent path: creates a regular file (mode 0o666 masked by umask).
+   - Regular file: truncates and overwrites in place.
+   - Symlink: follows the symlink to its target.
+   - FIFO, device (e.g. /dev/null, /dev/full), or descriptor path: opens and
+     writes directly through OS semantics; write/flush/close errors propagate
+     as [Sys_error].
+   - Directory or other non-writable path: fails with [Sys_error].
+   Each tentative attempt writes to a private (0o600) staging file held open
+   in [Smt.log]; failed, timed-out, exhausted, or solver-less attempts leave
+   the requested destination untouched. On a winning attempt, the staging
+   channel stays open across post-inference Horn solver sessions and is
+   published once after those sessions finish. *)
+let publish_staged_log ~target staged_path staged_ch =
+  Smt.log := None;
+  let logged =
+    try
+      flush staged_ch;
+      let n = pos_out staged_ch in
+      close_out staged_ch;
+      n > 0
+    with exn ->
+      close_out_noerr staged_ch;
+      raise exn in
+  if logged then (
+    let ic = open_in_bin staged_path in
+    let data =
+      Fun.protect ~finally:(fun () -> close_in_noerr ic)
+        (fun () -> In_channel.input_all ic) in
+    let oc = open_out_bin target in
+    try
+      output_string oc data;
+      flush oc;
+      close_out oc
+    with exn ->
+      close_out_noerr oc;
+      raise exn)
+
 let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
@@ -424,6 +462,13 @@ let process_file ?(do_sig=false) ?(do_ml=false)
         (Infer.normalize_program attempt_parsed) in
     Option.iter (fun check_fn -> check_fn annot) check;
     annot in
+  let target_log = !Checker.log_file in
+  let saved_smt_log = !Smt.log in
+  let winning_log : (string * out_channel) option ref = ref None in
+  let discard_staged (staged_path, staged_ch) =
+    Smt.log := None;
+    close_out_noerr staged_ch;
+    (try Sys.remove staged_path with Sys_error _ -> ()) in
   let annot =
     if not auto then (
       let _, annot =
@@ -439,7 +484,6 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       let baseline = snapshot_auto_config () in
       let baseline_reward = !SearchConfig.reward_constrn in
       let initial_checker = Checker.save_state () in
-      let target_log = !Checker.log_file in
       let has_pos_assertions = program_has_pos_assertions parsed in
       let schedule =
         auto_schedule ~has_pos_assertions ~richer_answers:!SearchConfig.richer_answers
@@ -447,17 +491,6 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       let timeout_active = auto_timeout > 0 in
       let flush_buffered s =
         if s <> "" then (output_string stdout s; flush stdout) in
-      let publish_log staged =
-        if target_log <> "" && staged <> "" then (
-          Checker.reset_log ();
-          if Sys.file_exists staged then (
-            let ic = open_in_bin staged in
-            let data =
-              Fun.protect ~finally:(fun () -> close_in_noerr ic)
-                (fun () -> In_channel.input_all ic) in
-            let oc = open_out_bin target_log in
-            Fun.protect ~finally:(fun () -> close_out_noerr oc)
-              (fun () -> output_string oc data))) in
       let run_schedule () =
         let rec loop idx rev_attempts first_concrete = function
           | [] ->
@@ -486,21 +519,17 @@ let process_file ?(do_sig=false) ?(do_ml=false)
               Defs.clear_solver_flags ();
               Checker.restore_state initial_checker);
             apply_auto_config ~reward_constrn:baseline_reward cfg;
-            (* Stage [-check_log] per attempt and publish only when an attempt
-               succeeds, so failed or exhausted attempts never create or
-               truncate the requested log path. *)
-            let staged_log =
-              if target_log = "" then ""
-              else (
-                let path = Filename.temp_file "invargent_auto_check_" ".smt2" in
-                (try Sys.remove path with Sys_error _ -> ());
-                Checker.log_file := path;
-                path) in
-            let cleanup_staged () =
-              if staged_log <> "" then (
-                Checker.reset_log ();
-                (try Sys.remove staged_log with Sys_error _ -> ());
-                Checker.log_file := target_log) in
+            (* Retain the private 0o600 temp file directly in [Smt.log] so
+               [Checker.start_solver] never opens the target path or recreates
+               a world-readable temp file. *)
+            let staged =
+              if target_log = "" then None
+              else
+                let path, ch =
+                  Filename.open_temp_file ~mode:[Open_binary] ~perms:0o600
+                    "invargent_auto_check_" ".smt2" in
+                Smt.log := Some ch;
+                Some (path, ch) in
             let t0 = Unix.gettimeofday () in
             let outcome, buffered =
               with_buffered_stdout (fun () ->
@@ -520,7 +549,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
             let dt = Unix.gettimeofday () -. t0 in
             match outcome with
             | Ok (annot, reached) ->
-              Fun.protect ~finally:cleanup_staged (fun () -> publish_log staged_log);
+              (* Keep the winning staging channel open in [Smt.log] through
+                 post-inference Horn solver sessions so they append to it. *)
+              winning_log := staged;
               List.iter Strategy.mark reached;
               let attempt = {
                 attempt_index = idx;
@@ -540,7 +571,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                 on_auto_result;
               annot
             | Error (exn, bt, flags_snap, pkg_snap) ->
-              cleanup_staged ();
+              Option.iter discard_staged staged;
               if is_auto_retryable ~timeout_active exn then (
                 let timed_out = timeout_active && is_auto_timeout exn in
                 let attempt = {
@@ -571,16 +602,37 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       let annot =
         Fun.protect
           ~finally:(fun () ->
-              Checker.reset_log ();
-              Checker.log_file := target_log;
+              if !winning_log = None then Smt.log := saved_smt_log;
               apply_auto_config ~reward_constrn:baseline_reward baseline;
               restore_annotations ())
           run_schedule in
       if check = None && !Checker.enabled then print_checker_time ();
       annot) in
-  if !Horn.output_file <> "" then Horn.export ~source:fname annot;
-  if !Horn.model_file <> "" then Horn.check_model annot;
-  if !Horn.answer_check then Horn.check_answer annot;
+  let run_horn () =
+    if !Horn.output_file <> "" then Horn.export ~source:fname annot;
+    if !Horn.model_file <> "" then Horn.check_model annot;
+    if !Horn.answer_check then Horn.check_answer annot in
+  (match !winning_log with
+   | None -> run_horn ()
+   | Some (staged_path, staged_ch) ->
+     let finish_log () =
+       winning_log := None;
+       Fun.protect
+         ~finally:(fun () ->
+             Smt.log := saved_smt_log;
+             close_out_noerr staged_ch;
+             (try Sys.remove staged_path with Sys_error _ -> ()))
+         (fun () -> publish_staged_log ~target:target_log staged_path staged_ch) in
+     (try
+        run_horn ();
+        finish_log ()
+      with exn ->
+        let bt = Printexc.get_raw_backtrace () in
+        (* Publish the winning + Horn-check transcript before propagating a
+           post-inference Horn/checker error, while letting publication errors
+           themselves propagate on the normal path above. *)
+        if !winning_log <> None then (try finish_log () with _ -> ());
+        Printexc.raise_with_backtrace exn bt));
   let write_file path printer = write_file_atomically path printer annot in
   let base = Filename.chop_extension fname in
   let sig_fname = base ^ ".gadti" in

@@ -2392,14 +2392,6 @@ let solver_error ?hint msg =
   let msg = match hint with None -> msg | Some hint -> msg ^ "\n" ^ hint in
   raise (Report_toplevel ("Checker: " ^ msg, None))
 
-let reset_log () =
-  if !log_file <> "" then
-    match !Smt.log with
-    | None -> ()
-    | Some ch ->
-      Smt.log := None;
-      close_out_noerr ch
-
 let start_solver ?(timeout = !timeout_ms) ?hint () =
   if !log_file <> "" && !Smt.log = None then
     Smt.log := Some (open_out !log_file);
