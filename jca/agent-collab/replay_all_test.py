@@ -77,13 +77,33 @@ def test_numeric_driver_selection(replay_all):
             for name, command in default
         ], opted_in
 
+
+def test_executable_options():
+    # A bad path for either executable is a usage error, never a traceback (#973).
     with TemporaryDirectory() as tmp:
-        non_exec = Path(tmp) / "NativeOracle.exe"
+        tmp = Path(tmp)
+        non_exec = tmp / "non_exec"
         non_exec.touch()
-        res = run_replay(["--numeric-driver", str(non_exec), "--only", "^thesis-review-41[.]py$"], {})
-    assert res.returncode == 2, res
-    assert "--numeric-driver is not an executable" in res.stderr, res.stderr
-    assert res.stdout == "", res.stdout
+        executable = tmp / "invargent"
+        executable.touch()
+        executable.chmod(0o755)
+        (tmp / "loop_a").symlink_to("loop_b")
+        (tmp / "loop_b").symlink_to("loop_a")
+        cases = {
+            "missing": (tmp / "absent" / "invargent", "does not exist"),
+            # A lenient resolve would collapse this to the executable beside it.
+            "missing parent of ..": (tmp / "absent" / ".." / "invargent", "does not exist"),
+            "not executable": (non_exec, "is not an executable"),
+            "symlink loop": (tmp / "loop_a", "cannot be resolved"),
+        }
+        for option in ("--compiler", "--numeric-driver"):
+            for label, (path, expected) in cases.items():
+                res = run_replay([option, str(path), "--only", "^thesis-review-41[.]py$"], {})
+                where = (option, label, res.stderr)
+                assert res.returncode == 2, where
+                assert "Traceback" not in res.stderr, where
+                assert f"error: {option} {expected}: " in res.stderr, where
+                assert res.stdout == "", where
 
 
 def stage_runner(stage):
@@ -337,6 +357,7 @@ def main():
     declared = {pkg for _, pkg in replay_all.REQUIRED_MODULES}
     assert pinned == declared, f"requirements.txt {pinned} != REQUIRED_MODULES {declared}"
     test_numeric_driver_selection(replay_all)
+    test_executable_options()
     test_numeric_driver_assertions_under_optimized_launcher()
     test_driver_deadline(outer=True)
     test_driver_deadline(outer=True, exit_on_term=True)
@@ -378,6 +399,7 @@ def main():
                 )
 
     print("Replay checks passed for imports, deadlines, numeric-driver selection, "
+          "executable-option usage errors, "
           "assertions under an optimized launcher, and --only diagnostics "
           "(invalid regex, empty selection and missing --lean).")
 
