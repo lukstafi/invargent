@@ -1097,9 +1097,8 @@ let connected_undirected seed phi =
 (* A hole's value can reach a guard's detached branches along any path the
    observation graph follows (#966). When a guard's branches use a local,
    the item's ordinary holes are refused rather than tracked along each
-   path. Constraint generation applies this to each expression before
-   discovery; [hole_reports] applies it again to the item's body and tests
-   together. *)
+   path. [hole_reports] applies this to the item's body and tests
+   together, since each is generated on its own. *)
 let refuse_beside_detached_guards holes =
   if List.exists (fun h -> match h.hole_guard with
       | Some gh -> gh.gh_uses <> []
@@ -2173,9 +2172,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
    | Some recorded ->
      match slice_holes ~since:before_all recorded with
      | [] -> ()
-     | new_holes ->
-       refuse_beside_detached_guards new_holes;
-       run_obs_graph ?on_hole_obs ~globals:gamma0 new_holes root_oe);
+     | new_holes -> run_obs_graph ?on_hole_obs ~globals:gamma0 new_holes root_oe);
   (* Keep every variable a hole's report will name (#432). *)
   Option.iter (List.iter (fun h ->
       let observed = List.concat_map (fun o ->
