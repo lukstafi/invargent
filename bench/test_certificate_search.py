@@ -760,6 +760,25 @@ class RegenerationCommandTests(unittest.TestCase):
         self.assertEqual(len(steps), 1)
         self.assertEqual(e2.build_arg_parser().parse_args(steps[0][2:]), args)
 
+    def test_recorded_probe_is_the_probe_run(self) -> None:
+        parser = e2.build_arg_parser()
+        omitted = parser.parse_args(["--verify-stubs"])
+        self.assertEqual(e2.resolve_probe_bin(omitted), cs.DEFAULT_PROBE_BIN.resolve())
+        self.assertNotIn("--probe-bin", e2._build_regen_command(omitted, "ShapeProbe.exe"))
+        # An unset shell variable gives an empty value: never the built probe.
+        empty = parser.parse_args(["--verify-stubs", "--probe-bin", ""])
+        run_probe = e2.resolve_probe_bin(empty)
+        self.assertNotEqual(run_probe, cs.DEFAULT_PROBE_BIN.resolve())
+        self.assertFalse(run_probe.is_file())
+        with self.assertRaises(FileNotFoundError):
+            e2.probe_and_verify_stubs(
+                target_records=[], manifest_by_program={}, probe_bin=run_probe,
+                corpus_rev="0" * 40,
+            )
+        steps = _regen_segments(e2._build_regen_command(empty, "ShapeProbe.exe"))
+        recorded = parser.parse_args(steps[-1][2:])
+        self.assertEqual(Path(recorded.probe_bin), run_probe)
+
     def test_regeneration_records_only_inputs_read(self) -> None:
         with tempfile.TemporaryDirectory(prefix="E2 user's inputs ") as td:
             root = Path(td).resolve()

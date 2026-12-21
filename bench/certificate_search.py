@@ -2909,6 +2909,16 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def resolve_probe_bin(args: argparse.Namespace) -> Path:
+    """The probe a run executes: the built one only when `--probe-bin` is absent, as in E1.
+
+    An explicit empty value is kept, so the probe's `is_file` check refuses it.
+    """
+    if args.probe_bin is None:
+        return cs.DEFAULT_PROBE_BIN.resolve()
+    return Path(args.probe_bin).resolve()
+
+
 def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     """Replay from the repository root with the inputs this run read.
 
@@ -2946,7 +2956,7 @@ def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     if lean_override:
         cmd.extend(["--lean-dir", str(lean_dir)])
     if probe_override:
-        cmd.extend(["--probe-bin", str(Path(args.probe_bin).resolve())])
+        cmd.extend(["--probe-bin", str(resolve_probe_bin(args))])
     if args.verify_stubs:
         cmd.append("--verify-stubs")
     if args.lean_replay:
@@ -2964,7 +2974,7 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
     manifest_path = Path(args.manifest).resolve()
     examples_dir = cs.resolve_examples_dir(args)
     lean_dir = Path(args.lean_dir).resolve()
-    probe_bin = Path(args.probe_bin or cs.DEFAULT_PROBE_BIN).resolve()
+    probe_bin = resolve_probe_bin(args)
 
     if args.replay_only:
         res = replay_saved_results(
