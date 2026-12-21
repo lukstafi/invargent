@@ -474,17 +474,20 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     | Infer_default, _ | _, None -> default_source
     | Verify, Some prep ->
       (fun vs ->
-         match on_written_schemes with
-         | Some f -> f vs
-         | None ->
-           let failing = List.filter (fun (v : Contract.verdict) ->
-               not v.flexible && v.outcome <> Contract.Satisfied) vs in
-           let is_imported (v : Contract.verdict) =
-             not v.local && Hashtbl.mem prep.active_imported (v.name, v.loc) in
-           (match failing with
-            | primary :: _ when is_imported primary ->
-              Contract.refuse_with ~origin:(Contract.Interface sig_fname) vs
-            | _ -> Contract.refuse vs))
+         let failing = List.filter (fun (v : Contract.verdict) ->
+             not v.flexible && v.outcome <> Contract.Satisfied) vs in
+         let is_imported (v : Contract.verdict) =
+           not v.local && Hashtbl.mem prep.active_imported (v.name, v.loc) in
+         (match on_written_schemes, failing with
+          | Some f, _ -> f vs
+          | None, primary :: _ when is_imported primary ->
+            Contract.refuse_with ~origin:(Contract.Interface sig_fname) vs
+          | None, _ -> Contract.refuse vs);
+         (* A caller's callback decides about source contracts only; it
+            cannot waive the interface being verified. *)
+         match List.filter is_imported failing with
+         | [] -> ()
+         | imported -> Contract.refuse_with ~origin:(Contract.Interface sig_fname) imported)
     | Update, Some prep ->
       (fun vs ->
          let failing = List.filter (fun (v : Contract.verdict) ->
@@ -499,11 +502,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     | Verify, Some prep ->
       Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
               ~on_verdicts:(fun ~extra_packages vs ->
-                  match on_written_schemes with
-                  | Some f -> f vs
-                  | None ->
-                    Contract.refuse_with ~origin:(Contract.Interface sig_fname)
-                      ~extra_packages vs))
+                  Option.iter (fun f -> f vs) on_written_schemes;
+                  Contract.refuse_with ~origin:(Contract.Interface sig_fname)
+                    ~extra_packages vs))
     | _ -> None in
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();

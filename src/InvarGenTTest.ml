@@ -19978,6 +19978,15 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                   (contains out_bad "-update" && not (contains out_bad "add _"));
                 assert_equal ~msg:"refused verify must leave .gadti bytes unchanged" ~printer:Fun.id
                   weaker_sig (input_file sig_file);
+                let observer_refuses file needle =
+                  Terms.reset_state ();
+                  Infer.reset_state ();
+                  match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
+                          ~interface_mode:InvarGenT.Verify ~on_written_schemes:ignore file with
+                  | _ -> false
+                  | exception Defs.Report_toplevel (msg, _) -> contains msg needle in
+                assert_bool "an observing callback must not waive the interface of bad"
+                  (observer_refuses src_file "1 ≤ n");
                 (* Zero equality refusal: missing n = 0. *)
                 let zero_file = Filename.concat dir "zero.gadt" in
                 let zero_sig = Filename.concat dir "zero.gadti" in
@@ -20028,6 +20037,15 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_bad, out_bad = run_invargent_cli ["-verify"; "-no_ml"; ann_file] in
                 assert_equal ~msg:out_bad ~printer:pr_process_status (Unix.WEXITED 2) st_bad;
                 assert_bool ("expected missing atom 1 ≤ n:\n" ^ out_bad) (contains out_bad "1 ≤ n");
+                let observer_refuses file needle =
+                  Terms.reset_state ();
+                  Infer.reset_state ();
+                  match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
+                          ~interface_mode:InvarGenT.Verify ~on_written_schemes:ignore file with
+                  | _ -> false
+                  | exception Defs.Report_toplevel (msg, _) -> contains msg needle in
+                assert_bool "an observing callback must not waive the interface of annotated f"
+                  (observer_refuses ann_file "1 ≤ n");
                 (* An uninhabited interface precondition is refused on an
                    annotated definition, as it is on an unannotated one. *)
                 List.iter (fun (label, src) ->
