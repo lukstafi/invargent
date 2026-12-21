@@ -19513,7 +19513,25 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_zbad, out_zbad = run_invargent_cli ["-verify"; "-no_ml"; zero_file] in
                 assert_equal ~msg:out_zbad ~printer:pr_process_status (Unix.WEXITED 2) st_zbad;
                 assert_bool ("expected missing atom n = 0:\n" ^ out_zbad) (contains out_zbad "n = 0");
-                assert_equal ~printer:Fun.id weakened_z (input_file zero_sig)));
+                assert_equal ~printer:Fun.id weakened_z (input_file zero_sig);
+                (* Cancelled private variable [0 ≤ k ∧ k + n ≤ k] still requires [n ≤ 0]:
+                   one-sided elimination must not drop it. *)
+                let n = Defs.VNam (Defs.Int_sort, "n")
+                and k = Defs.VNam (Defs.Int_sort, "k") in
+                let tn = Terms.TCons (Terms.integertype, [Terms.TVar n]) in
+                let mk_leq t1 t2 = Terms.A (Terms.Num_atom (NumDefs.Leq (t1, t2, Defs.dummy_loc))) in
+                let written_cancel = [n], [], Terms.Fun (tn, tn) in
+                let published_cancel =
+                  [n; k],
+                  [mk_leq (NumDefs.Cst (0, 1)) (NumDefs.Lin (1, 1, k));
+                   mk_leq (NumDefs.Add [NumDefs.Lin (1, 1, k); NumDefs.Lin (1, 1, n)])
+                     (NumDefs.Lin (1, 1, k))],
+                  Terms.Fun (tn, tn) in
+                (match Aux.fst3 (Contract.lacks ~ambient:[] ~written:written_cancel
+                                   ~published:published_cancel ()) with
+                 | Contract.Satisfied ->
+                   assert_failure "cancelled private variable k + n ≤ k must not be dropped"
+                 | Contract.Strengthened _ | Contract.Undetermined _ -> ())));
 
           "verify checks already-annotated definitions and unannotated pattern bindings" >:: (fun () ->
             with_export_dir ~prefix:"invargent_989_pub_" (fun dir ->
@@ -19726,6 +19744,13 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                     "update+no_sig", ["-update"; "-no_sig"], "-update and -no_sig";
                     "update+show_extypes", ["-update"; "-show_extypes"], "-update and -show_extypes";
                   ];
+                (* -ml_file aliasing the input interface is refused before overwriting it. *)
+                let st_ml_alias, out_ml_alias =
+                  run_invargent_cli ["-verify"; "-overwrite_ml"; "-ml_file"; sig_file; src_file] in
+                assert_equal ~msg:out_ml_alias ~printer:pr_process_status
+                  (Unix.WEXITED 2) st_ml_alias;
+                assert_bool out_ml_alias (contains out_ml_alias "Refusing to write OCaml export");
+                assert_equal ~printer:Fun.id "val id : ∀a. a → a\n" (input_file sig_file);
                 (* -verify -no_sig is accepted as redundant. *)
                 let st_vn, out_vn = run_invargent_cli ["-verify"; "-no_sig"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_vn ~printer:pr_process_status (Unix.WEXITED 0) st_vn;

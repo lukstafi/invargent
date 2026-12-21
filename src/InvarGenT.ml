@@ -412,6 +412,12 @@ let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
                    on_verdicts ~extra_packages:written_packages [verdict]) pairs)
       | _ -> ()) items
 
+let same_existing_path p1 p2 =
+  p1 = p2 ||
+  match Unix.stat p1, Unix.stat p2 with
+  | s1, s2 -> s1.Unix.st_dev = s2.Unix.st_dev && s1.Unix.st_ino = s2.Unix.st_ino
+  | exception Unix.Unix_error _ -> false
+
 let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
@@ -424,6 +430,11 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   current_file_name := fname;
   let base = Filename.remove_extension fname in
   let sig_fname = base ^ ".gadti" in
+  let ml_fname = match ml_fname with None -> base ^ ".ml" | Some f -> f in
+  if interface_mode <> Infer_default && do_ml && same_existing_path ml_fname sig_fname then
+    raise (Report_toplevel
+             ("Refusing to write OCaml export over the input interface " ^ sig_fname,
+              None));
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
   let source = read_text_file ~what:None fname in
@@ -597,10 +608,6 @@ let process_file ?(do_sig=false) ?(do_ml=false)
      | Infer_default | Verify ->
        write_file sig_fname pr_signature);
     Format.printf "InvarGenT: Generated file %s@\n%!" sig_fname);
-  let ml_fname =
-    match ml_fname with
-    | None -> base^".ml"
-    | Some fname -> fname in
   let generate_ml =
     do_ml && (overwrite_ml || not (Sys.file_exists ml_fname)) in
   let write_ml ~funtys ~lettys = write_file ml_fname (OCaml.pr_ml ~funtys ~lettys) in
@@ -637,7 +644,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
         with Sys_error msg ->
           (try Sys.remove ml_fname; `Removed msg
            with Sys_error _ -> `Left msg) in
-      if do_sig then
+      if write_sig then
         Format.printf
           "InvarGenT: Wrote interface %s, but OCaml export %s did not compile."
           sig_fname ml_fname

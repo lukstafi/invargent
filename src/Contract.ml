@@ -806,7 +806,11 @@ let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
                             let s = Num.sign_num k in
                             if !sign = 0 then sign := s
                             else if !sign <> s then ok := false
-                          | None -> ())
+                          | None ->
+                            (* Syntactic occurrence with zero net coefficient
+                               hides a public constraint after cancellation;
+                               decline elimination so it is never dropped. *)
+                            ok := false)
                        | None -> ok := false)
                     | NumDefs.Eq _ | NumDefs.Opti _ | NumDefs.Subopti _ ->
                       ok := false)) atoms;
