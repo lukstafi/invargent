@@ -2913,18 +2913,17 @@ def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     """Replay from the repository root with the inputs this run read.
 
     A path override is recorded, resolved, when it differs from its default and the run
-    read it: the Lean directory only under `--lean-replay`, the probe only when the legacy
-    stub check ran. An explicit `--examples-dir` is always recorded, since its absence
-    selects the pinned fixtures. A supplied probe is never rebuilt; `lake build` runs in
-    the Lean directory the replay reads.
+    read it; the Lean directory is read only under `--lean-replay`. An explicit
+    `--examples-dir` is always recorded, since its absence selects the pinned fixtures.
+    An explicit `--probe-bin` is recorded, even at the default path as in E1, when the
+    legacy stub check ran it, and is then never rebuilt. `lake build` runs in the Lean
+    directory the replay reads.
     """
-    probe_used = stub_source == "ShapeProbe.exe"
-    probe_bin = Path(args.probe_bin).resolve()
-    probe_override = probe_used and probe_bin != cs.DEFAULT_PROBE_BIN.resolve()
+    probe_override = stub_source == "ShapeProbe.exe" and args.probe_bin is not None
     lean_dir = Path(args.lean_dir).resolve()
     lean_override = args.lean_replay and lean_dir != DEFAULT_LEAN_DIR.resolve()
     parts: list[str] = []
-    if probe_used and not probe_override:
+    if stub_source == "ShapeProbe.exe" and not probe_override:
         parts.append("dune build src/ShapeProbe.exe")
     if args.lean_replay:
         lean_cd = shlex.quote(str(lean_dir)) if lean_override else "lean"
@@ -2947,7 +2946,7 @@ def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     if lean_override:
         cmd.extend(["--lean-dir", str(lean_dir)])
     if probe_override:
-        cmd.extend(["--probe-bin", str(probe_bin)])
+        cmd.extend(["--probe-bin", str(Path(args.probe_bin).resolve())])
     if args.verify_stubs:
         cmd.append("--verify-stubs")
     if args.lean_replay:
@@ -2965,7 +2964,7 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
     manifest_path = Path(args.manifest).resolve()
     examples_dir = cs.resolve_examples_dir(args)
     lean_dir = Path(args.lean_dir).resolve()
-    probe_bin = Path(args.probe_bin).resolve()
+    probe_bin = Path(args.probe_bin or cs.DEFAULT_PROBE_BIN).resolve()
 
     if args.replay_only:
         res = replay_saved_results(
@@ -3210,7 +3209,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--manifest", default=str(cs.PINNED_MANIFEST))
     cs.add_examples_dir_argument(p)
     p.add_argument("--lean-dir", default=str(DEFAULT_LEAN_DIR))
-    p.add_argument("--probe-bin", default=str(cs.DEFAULT_PROBE_BIN))
+    p.add_argument("--probe-bin",
+                   help="Use a prebuilt ShapeProbe.exe for --verify-stubs (default: the built one).")
     p.add_argument("--verify-pin", action="store_true")
     p.add_argument("--allow-unpinned", action="store_true")
     p.add_argument("--verify-stubs", action="store_true",

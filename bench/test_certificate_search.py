@@ -753,6 +753,13 @@ class RegenerationCommandTests(unittest.TestCase):
             self.assertEqual(steps[-1][:2], ["python3", "bench/certificate_search.py"])
             self.assertEqual(e2.build_arg_parser().parse_args(steps[-1][2:]), args)
 
+    def test_explicit_default_probe_is_not_rebuilt(self) -> None:
+        probe = str(cs.DEFAULT_PROBE_BIN.resolve())
+        args = e2.build_arg_parser().parse_args(["--verify-stubs", "--probe-bin", probe])
+        steps = _regen_segments(e2._build_regen_command(args, "ShapeProbe.exe"))
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(e2.build_arg_parser().parse_args(steps[0][2:]), args)
+
     def test_regeneration_records_only_inputs_read(self) -> None:
         with tempfile.TemporaryDirectory(prefix="E2 user's inputs ") as td:
             root = Path(td).resolve()
@@ -761,7 +768,7 @@ class RegenerationCommandTests(unittest.TestCase):
             self.assertEqual(len(steps), 1)
             replayed = e2.build_arg_parser().parse_args(steps[0][2:])
             self.assertEqual(replayed.lean_dir, str(e2.DEFAULT_LEAN_DIR))
-            self.assertEqual(replayed.probe_bin, str(cs.DEFAULT_PROBE_BIN))
+            self.assertIsNone(replayed.probe_bin)
             for field in ("e1_dir", "out_dir", "manifest", "examples_dir"):
                 self.assertEqual(getattr(replayed, field), getattr(args, field))
 
