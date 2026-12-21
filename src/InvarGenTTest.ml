@@ -10101,6 +10101,21 @@ let f : Package → Bool = function
     let _ = eat l in
     (match (b, l) with (Mk Refl, _) -> assert false)
 |};
+        (* The specialized pair is printable here, so only checking the
+           visible type first keeps the wildcard untyped. *)
+        bare ~run_suffix:"let () = assert (f Nothing)" "#964 visible type first beside a printable specialization" {|
+datatype Box : type
+datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
+datatype Package
+datacons Nothing : Package
+datacons Hide : Box Int ⟶ Package
+let f : Package → Bool = function
+  | Nothing -> True
+  | Hide b ->
+    let l = MNil in
+    let _ = eat l in
+    (match (b, l) with (Mk Refl, _) -> assert false)
+|};
         check "external payload" {|
 external type Opt : type = "'a option"
 datacons None : Opt (Eq (Int, Bool))
