@@ -11,15 +11,18 @@
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013–2026
 *)
 
-(** Raised when a simplex pivot would exceed the remaining row-operation
+(** Raised when a simplex pivot would exceed the remaining pivot-work
     budget. *)
 exception Budget_exhausted
 
 (** Counters collected across a simplex reducer or standalone query.
-    [pivot_row_ops] counts rows updated across pivots (the pivot row plus each
-    other row with a nonzero entry in the entering column) and is the unit
-    charged against [pivot_budget]. [dense_pivot_work] records [max 1 m] per
-    pivot as a dense upper bound for comparison with {!NumLinear.Linear.cycle_point}. *)
+    [dense_pivot_work] charges [max 1 m] per pivot (every constraint row of
+    the current tableau) and is the unit charged against [pivot_budget],
+    matching {!NumLinear.Linear.cycle_point}'s dense row-count accounting.
+    [pivot_row_ops] records the sparser count of rows actually updated per
+    pivot (the pivot row plus each row with a nonzero entering-column entry).
+    [max_num_bits] and [max_den_bits] track peak numerator and denominator
+    bit lengths across constraints, right-hand sides, and objectives. *)
 type stats = {
   mutable calls : int;
   mutable lp_queries : int;

@@ -99,17 +99,19 @@ let charge_budget budget n =
     else b := !b - n
 
 (* Perform one basis exchange (leaving row [p], entering column [e]).
-   Checks the row-operation budget before mutating the tableau so an exhausted
-   budget never leaves a half-updated dictionary. *)
+   Charges [max 1 m] (dense tableau row count, matching Seidel's row-count
+   accounting) before mutating the tableau so an exhausted budget never
+   leaves a half-updated dictionary. *)
 let pivot_step ~budget ~stats ~phase (mat : num array array) (rhs : num array)
     (basis : int array) (nonbasis : int array)
     (obj_z : num ref) (obj_r : num array) m n p e =
+  let dense = max 1 m in
+  charge_budget budget dense;
   let touched = ref 1 in
   for i = 0 to m - 1 do
     if i <> p && mat.(i).(e) <>/ zero then incr touched
   done;
   let touched = !touched in
-  charge_budget budget touched;
   let row_p = mat.(p) in
   let inv_a = one // row_p.(e) in
   rhs.(p) <- rhs.(p) */ inv_a;
@@ -140,12 +142,17 @@ let pivot_step ~budget ~stats ~phase (mat : num array array) (rhs : num array)
   done;
   let re = obj_r.(e) in
   if re <>/ zero then (
-    if b_p <>/ zero then obj_z := !obj_z +/ re */ b_p;
+    if b_p <>/ zero then (
+      obj_z := !obj_z +/ re */ b_p;
+      Option.iter (fun s -> record_bits s !obj_z) stats);
     obj_r.(e) <- minus_num (re */ inv_a);
+    Option.iter (fun s -> record_bits s obj_r.(e)) stats;
     for k = 0 to n - 1 do
       if k <> e then (
         let pk = row_p.(k) in
-        if pk <>/ zero then obj_r.(k) <- obj_r.(k) -/ re */ pk)
+        if pk <>/ zero then (
+          obj_r.(k) <- obj_r.(k) -/ re */ pk;
+          Option.iter (fun s -> record_bits s obj_r.(k)) stats))
     done);
   let leaving_id = basis.(p) in
   basis.(p) <- nonbasis.(e);
@@ -154,7 +161,7 @@ let pivot_step ~budget ~stats ~phase (mat : num array array) (rhs : num array)
       if phase = 1 then s.phase1_pivots <- s.phase1_pivots + 1
       else s.phase2_pivots <- s.phase2_pivots + 1;
       s.pivot_row_ops <- s.pivot_row_ops + touched;
-      s.dense_pivot_work <- s.dense_pivot_work + max 1 m)
+      s.dense_pivot_work <- s.dense_pivot_work + dense)
     stats
 
 (* Bland's entering rule: among columns with strictly positive reduced cost,
@@ -369,6 +376,10 @@ let entails_counterexample_dict ?budget ?stats (dict : dict)
               obj_r.(k) <- obj_r.(k) -/ ci */ row_i.(k)
           done))
     done;
+    Option.iter (fun s ->
+        record_bits s !obj_z;
+        for k = 0 to n - 1 do record_bits s obj_r.(k) done)
+      stats;
     let rec loop () =
       if !obj_z >/ zero then Some (point_of_dict dict)
       else
