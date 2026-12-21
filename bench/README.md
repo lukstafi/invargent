@@ -435,6 +435,15 @@ helpers. The two outer simplex guards,
 `liquid_simplex_step_6a` `[2862,2873)` and `liquid_simplex_step_6a_3`
 `[2689,2700)`, moved from `failed` to index-only. Against base `d32bfbed` on
 `minix-amd-linux`, index-only sites rose from 45 to 47, and no other row changed.
+[#969](https://github.com/lukstafi/invargent/issues/969) let the shape pass
+specialize an inferred element type inside a structure an earlier call fixed,
+as `array_length` fixes `Array (c, n)`. Eight guards moved from `failed` to
+index-only: `liquid_tower_harder` `[1648,1663)`, `liquid_tower_showposts`
+`[1324,1339)`, and the `putRow` guard of six Gauss programs (`liquid_gauss`,
+`liquid_gauss2`, `liquid_gauss_asserted`, `liquid_gauss_harder_asserted`
+`[2340,2355)`, `liquid_gauss_harder_annotated` `[2738,2753)` and
+`liquid_gauss_harder_annotated_inplace` `[2824,2839)`). Against base `cd36141f`
+on `macbook-pro`, index-only sites rose from 47 to 55, and no other row changed.
 
 ## Constraint shapes (FSCD E1)
 
