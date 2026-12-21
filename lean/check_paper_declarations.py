@@ -5,7 +5,9 @@ Read the file-and-name cells of FSCD's tab:one-mech and tab:des-mech,
 tables under ## Declaration map in lean/JCA/*/README.md, and literal
 \leandecl[Namespace]{Module}{Name} and \leanmod{Module} citations in the ICFP
 appendix and sec-checker.tex. The ICFP paper.tex must define both macros once,
-exactly as LEAN_MACROS spells them, and no other file it inputs may use them.
+exactly as LEAN_MACROS spells them. It and the files it reaches through
+\input{name}, nested ones too, may include sources in no other way, and no
+input but these two may use the macros. Every input is a Lean PR path.
 In the appendix's Machine-checked steps and in sec-checker.tex from its marker
 comment to the next subsection, every \texttt must be one of these citations.
 These are source formats: no TeX expansion, comment stripping, other macro
@@ -91,11 +93,28 @@ def icfp_preamble(source):
         rest = rest.replace(macro, "")
     if LEAN_CITE.search(rest):
         raise ValueError(r"cite Lean names in a section the checker reads, not in paper.tex")
-    for name in re.findall(r"\\input\{([^}]*)\}", source):
-        path = ICFP_PAPER.with_name(f"{name}.tex")
-        if path not in PAPERS and LEAN_CITE.search(path.read_text(encoding="utf-8")):
+    for path, text in icfp_inputs(source):
+        if path not in PAPERS and LEAN_CITE.search(text):
             raise ValueError(f"{path.name} cites Lean names, and the checker does not read it")
     yield from ()
+
+
+def icfp_inputs(source):
+    r"""Yield each file and its text that paper.tex reaches through \input{name}, nested ones too.
+
+    Only a bare name in doc/icfp27 is accepted; any other \input or \include is refused.
+    """
+    seen, pending = set(), [source]
+    while pending:
+        text = pending.pop()
+        if re.search(r"\\input(?!\{[\w.-]+\})|\\include(?![A-Za-z])", text, re.ASCII):
+            raise ValueError(r"include ICFP sources only by \input{name} from doc/icfp27")
+        for name in re.findall(r"\\input\{([\w.-]+)\}", text, re.ASCII):
+            path = ICFP_PAPER.with_name(name if name.endswith(".tex") else f"{name}.tex")
+            if path not in seen:
+                seen.add(path)
+                pending.append(path.read_text(encoding="utf-8"))
+                yield path, pending[-1]
 
 
 def icfp_map(source, start, end, allowed=()):
@@ -256,9 +275,11 @@ def main():
     readmes = sorted(set(LEAN.glob("JCA/*/README.md")) | {TILING_MAP})
     maps = {path: path.read_text(encoding="utf-8") for path in [*PAPERS, *readmes]}
     count, sources = check_declarations(maps)
-    check_paths(WORKFLOW.read_text(encoding="utf-8"), maps, sources)
-    print(f"Checked {count} Lean declaration citations and PR paths for the maps "
-          f"and {len(sources)} Lean sources")
+    # A citation added to any ICFP input must run this check on its own PR.
+    inputs = [path for path, _ in icfp_inputs(maps[ICFP_PAPER])]
+    check_paths(WORKFLOW.read_text(encoding="utf-8"), [*maps, *inputs], sources)
+    print(f"Checked {count} Lean citations and PR paths for the maps, "
+          f"{len(inputs)} ICFP inputs and {len(sources)} Lean sources")
     return 0
 
 

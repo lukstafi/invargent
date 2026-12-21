@@ -34,10 +34,10 @@ of the ICFP checker section. The ICFP preamble defines two macros.
 `InvarGenT.Namespace.Name` and the defining module for the check; the appendix
 omits the namespace and prints names relative to `InvarGenT`.
 `\leanmod{Module}` prints a module name and checks that `InvarGenT.Module`
-exists. The script refuses any other section of the ICFP paper that uses
-these macros. It also compares the Lean
-workflow's pull request paths with these maps, the Lake library roots
-and all the local sources they import. Run `python3 -B test_paper_declarations.py`
+exists. The script refuses any other file of the ICFP paper that uses
+these macros, nested inputs included. It also compares the Lean
+workflow's pull request paths with these maps, every file the ICFP paper
+inputs, the Lake library roots and all the local sources they import. Run `python3 -B test_paper_declarations.py`
 to exercise the missing-name, wrong-module, unread-section and missing-path
 diagnostics.
 

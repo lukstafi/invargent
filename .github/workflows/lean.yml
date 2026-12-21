@@ -17,9 +17,21 @@ on:
       - 'jca/agent-collab/thesis-review-40.lean'
       - 'jca/paper/sections/appendix.tex'
       - 'jca/paper/sections/designated.tex'
+      # check_paper_declarations.py refuses Lean citations in ICFP inputs it does not read.
       - 'doc/icfp27/appendix.tex'
+      - 'doc/icfp27/checker-lines.tex'
+      - 'doc/icfp27/numbers.tex'
       - 'doc/icfp27/paper.tex'
       - 'doc/icfp27/sec-checker.tex'
+      - 'doc/icfp27/sec-conclusion.tex'
+      - 'doc/icfp27/sec-eval.tex'
+      - 'doc/icfp27/sec-horn.tex'
+      - 'doc/icfp27/sec-intro.tex'
+      - 'doc/icfp27/sec-overview.tex'
+      - 'doc/icfp27/sec-related.tex'
+      - 'doc/icfp27/sec-search.tex'
+      - 'doc/icfp27/sec-types.tex'
+      - 'doc/icfp27/tables.tex'
       - '.github/workflows/lean.yml'
   # Every push to master runs Lean, so each tip carries its own Lean verdict.
   # The launch gate's single read cannot settle a positive path filter at a

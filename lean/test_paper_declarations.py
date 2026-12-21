@@ -1,8 +1,11 @@
 """Negative controls for check_paper_declarations.py after lake build."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import check_paper_declarations
 from check_paper_declarations import (
     APPENDIX, DESIGNATED, ICFP, ICFP_CHECKER, ICFP_PAPER, LEAN, LEAN_MACROS, PAPERS,
     TILING_MAP, check_declarations, check_paths,
@@ -67,6 +70,19 @@ The \leanmod{Lattice.Capture} module proves \texttt{reject}.
         ):
             del PAPERS[ICFP_CHECKER]
             check_declarations({ICFP_PAPER: preamble})
+
+    def test_icfp_nested_input(self):
+        preamble = "\n".join(LEAN_MACROS) + "\n" + r"\input{outer}" + "\n"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "outer.tex").write_text(r"\input{inner}" + "\n", encoding="utf-8")
+            (root / "inner.tex").write_text(r"\leanmod{Lattice.Bits}" + "\n", encoding="utf-8")
+            with patch.object(check_paper_declarations, "ICFP_PAPER", root / "paper.tex"):
+                with self.assertRaisesRegex(ValueError, r"inner\.tex cites Lean names"):
+                    check_declarations({ICFP_PAPER: preamble})
+                for other in [r"\include{outer}", r"\input outer", r"\input{../outer}"]:
+                    with self.assertRaisesRegex(ValueError, r"include ICFP sources only by"):
+                        check_declarations({ICFP_PAPER: preamble.replace(r"\input{outer}", other)})
 
     def test_one_missing_name(self):
         table = r"""
