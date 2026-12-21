@@ -138,7 +138,8 @@ def icfp_map(source, start, end, allowed=()):
         raise ValueError(r"use \leandecl and \leanmod for the Lean names after " + start)
     text = source.replace(r"\_", "_")
     for found in LEAN_CITE.finditer(text):
-        if re.search(r"\\[A-Za-z]+\*?\s*\{?\s*\Z", text[:found.start()][-80:], re.ASCII):
+        # The whole text before the citation: a bounded look-back lets padding through.
+        if re.search(r"\\[A-Za-z]+\*?\s*\{?\s*\Z", text[:found.start()], re.ASCII):
             raise ValueError(f"a Lean citation must not follow a command: "
                              f"{text[:found.start()][-40:]}{text[found.start():][:40]}")
         match = CITATION.match(text, found.start())

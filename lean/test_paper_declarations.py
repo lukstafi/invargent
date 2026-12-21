@@ -88,7 +88,9 @@ The \leanmod{Lattice.Capture} module proves \texttt{reject}.
 
     def test_icfp_redefined_macro(self):
         for definition in [r"\def\leanmod{Lattice.Bits}", r"\let \leanmod\relax",
-                           r"\renewcommand*{\leanmod}[1]{\texttt{Bits}}"]:
+                           r"\renewcommand*{\leanmod}[1]{\texttt{Bits}}",
+                           "\\def" + " " * 77 + r"\leanmod{Lattice.Bits}",
+                           "\\def\n" + "\n" * 100 + r"\leanmod{Lattice.Bits}"]:
             section = definition + "\n" + CHECKER_MARKER + r"""
 The \leanmod{Lattice.Bits} module.
 \subsection{Next}
