@@ -23,6 +23,7 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/Holes/index.html}[Holes]} — Typed-hole ([?]) reports and JSON serialization.
 - {{:../invargent_shared@c32d1b4d57ae/Lexer/index.html}[Lexer]} — Ocamllex tokenizer for [.gadt] programs.
 - {{:../invargent_shared@c32d1b4d57ae/Parser/index.html}[Parser]} — Ocamlyacc parser for [.gadt] programs.
+- {{:../invargent_shared@c32d1b4d57ae/Interface/index.html}[Interface]} — Reader and validator for [.gadti] interface files.
 - {{:../invargent_shared@c32d1b4d57ae/OCaml/index.html}[OCaml]} — OCaml [.ml] source exporter.
 - {{:../invargent_shared@c32d1b4d57ae/SmtDecls/index.html}[SmtDecls]} — Fail-closed analyzer of opaque SMT-LIB declarations for solver routing and soundness guards.
 - {{:../invargent_shared@c32d1b4d57ae/Smt/index.html}[Smt]} — SMT-LIB 2 printing and incremental SMT solver process interface.

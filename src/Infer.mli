@@ -268,6 +268,11 @@ val infer_prog :
   program ->
   (string * Terms.typ_scheme) list * Terms.annot_item list
 
+(** Raise [Terms.Contradiction] when the rigid written precondition [phi]
+    is unsatisfiable, or [Terms.NoAnswer] when its numeric part cannot be
+    witnessed; return its sort separation otherwise. *)
+val check_rigid_inhabited : Defs.loc -> Terms.formula -> Terms.sep_formula
+
 (** {2 Normalization} *)
 val normalize_expr : Terms.uexpr -> (int * Defs.loc) list * Terms.uexpr
 val normalize_program :

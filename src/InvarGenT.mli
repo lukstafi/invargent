@@ -88,14 +88,23 @@ exception Incomplete_program of int
     and its error went to standard error after a JSON report. *)
 exception Incomplete_program_failed of int
 
+(** How an existing [.gadti] file beside the source is used (#989). *)
+type interface_mode =
+  | Infer_default
+  | Verify
+  | Update
+
 (** Infers a program that holds holes, with the checker off, and prints a
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
     in a committed definition is unreached. Holes of unfinished definitions,
-    including those skipped because a binding was unavailable, are unsolved. *)
+    including those skipped because a binding was unavailable, are unsolved.
+    A refusal raised by [on_commit] or [on_written_schemes] is raised after
+    the reports, so it does not cut later holes short. *)
 val report_holes :
   json:bool ->
   source:string ->
+  ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   string ->
   Terms.struct_item list ->
@@ -109,6 +118,7 @@ val process_file :
   ?verif_ml:bool ->
   ?full_annot:bool ->
   ?holes_json:bool ->
+  ?interface_mode:interface_mode ->
   ?on_item_event:(Infer.item_event -> unit) ->
   ?on_normalized:(normalized_constraint -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
