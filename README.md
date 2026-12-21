@@ -16,7 +16,7 @@ The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/buil
 
 To test page selection and missing website files locally, run `python3 -B jca/scripts/test_build_html.py` with Pandoc on your path.
 
-After rebuilding, run `npm ci --ignore-scripts` and `npm test` in `jca/scripts` with Node.js 20 or later. CI runs the same check on the committed HTML. It compiles Pandoc math spans with MathJax 3 (base and AMS) and checks local fragment links against the published pages. Open the pages in a browser to check script loading and layout.
+After rebuilding, run `npm ci --ignore-scripts` and `npm test` in `jca/scripts` with Node.js 20 or later. CI runs the same check on the committed HTML. It compiles Pandoc math spans with MathJax 3 (base and AMS) and checks local fragment links against the published pages. The check stops each formula at its first undefined command, while a browser paints every undefined command red and continues. It therefore counts fewer failures than a browser shows markers: before PR #937, the check failed 38 formulas on the Round 50 page, where Chrome showed 90 red markers. Open the pages in a browser to check script loading and layout.
 
 `jca/paper` holds a draft paper on the decidability results, written for FSCD 2027. From that directory, run `latexmk -pdf jca-finite-trees.tex` for the draft and `latexmk -pdf designated-proofs.tex` for the standalone proof section. Both use the LIPIcs class when installed and a stand-in layout otherwise. Open items print in red. Download the draft PDF from the `jca-finite-trees` artifact of a successful [Paper check run](https://github.com/lukstafi/invargent/actions/workflows/paper.yml) for your revision. The artifact uses the stand-in layout. Build with the LIPIcs class installed to check the submission layout. To verify the Lean names and their defining modules in the FSCD tables, run the [paper declaration check](lean/README.md#checking-paper-declarations).
 
@@ -167,7 +167,7 @@ Set `INVARGENT_PROFILE=60` to sample the OCaml call stack every 10 ms of CPU tim
 
 `INVARGENT_PROFILE_DEPTH` sets the number of raw frames to capture, including the sampling handler that the report drops. Values outside 2–4096 or invalid integers fall back to 200. The `at_limit` count tells you how many samples reached the limit and may have lost outer callers. OCaml can expand one raw frame into several inlined calls.
 
-With `INVARGENT_PROFILE_FOLDED=1`, the profiler also counts every distinct stack from outermost caller to leaf, preserving recursive calls. The row limit applies only to the function tables. Deeper samples take more work, and the profiler keeps each distinct folded stack in memory until exit. To extract the stacks and their tick counts for a flame graph, run
+With `INVARGENT_PROFILE_FOLDED=1`, the profiler also counts every distinct stack from outermost caller to leaf, preserving recursive calls. The row limit applies only to the function tables. Deeper samples take more work, and the profiler keeps each distinct folded stack in memory until exit. The report prints one line per distinct stack, each naming every frame, so the folded lines can make up most of a log. To extract the stacks and their tick counts for a flame graph, run
 
 ```sh
 INVARGENT_PROFILE=60 INVARGENT_PROFILE_DEPTH=1024 INVARGENT_PROFILE_FOLDED=1 invargent prog.gadt 2>profile.log

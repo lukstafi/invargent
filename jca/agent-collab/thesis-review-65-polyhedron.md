@@ -274,3 +274,12 @@ Using the JCA Python environment pinned by `jca/agent-collab/requirements.txt` (
 ```
 
 `--dump` emits a deterministic JSON document containing the complete serialized `problem` and `certificate` payloads for every certified public polyhedron (`public_certificates`: flagship, two-field, lineality, `square_99`) and every synthesized lifted cone (`lifted_certificates`: all 9 historical positives plus flagship, lineality, and `split_nonneg_square_tier3b`), together with the 21-case comparison ledger, uncertified positive cases, and every perturbation counterexample (including full parent and child witnesses for lifted counterexamples).
+
+To check a saved dump without synthesizing its certificates again, write it to a file and pass that file to `--verify-dump`:
+
+```sh
+~/.venvs/invargent-jca/bin/python3 jca/agent-collab/thesis-review-65-polyhedron.py --dump >review-65.json
+~/.venvs/invargent-jca/bin/python3 jca/agent-collab/thesis-review-65-polyhedron.py --verify-dump review-65.json
+```
+
+The second command decodes each entry of `public_certificates` and `lifted_certificates` and runs the [exact checkers](#checker) on its problem and certificate. It prints `Verified 4 public and 12 lifted certificates.` and exits 0, or lists every certificate that fails or cannot be decoded and exits 1. A duplicate JSON key is an error. The replay reads only those two sections: it does not check the comparison ledger, the uncertified positives or the perturbations.

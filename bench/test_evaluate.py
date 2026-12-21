@@ -1469,6 +1469,18 @@ exit 2
             self.assertIn(f"error: broader_guard: {diagnostic}", proc.stderr)
             self.assertFalse(out.exists())
 
+    def test_option_errors_cover_missing_and_wrong_arguments(self):
+        # OCaml's Arg prints these three forms, then the usage text, and exits 2.
+        usage = "InvarGenT version 1.2. Usage: invargent[OPTIONS] source.gadt\n"
+        for error in ("invargent: unknown option '-horn'.",
+                      "invargent: option '-check_timeout' needs an argument.",
+                      "invargent: wrong argument 'x'; option '-check_timeout' expects an integer."):
+            with self.subTest(error=error):
+                self.assertEqual(evaluate.cli_option_error("", error + "\n" + usage), error)
+                # Output on stdout means option parsing is over.
+                self.assertIsNone(evaluate.cli_option_error("p.gadt\n", error + "\n"))
+        self.assertIsNone(evaluate.cli_option_error("", usage))
+
     def test_option_lookalike_preserves_inference_rejection(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler = Path(scratch, "supplied compiler")
@@ -1787,21 +1799,30 @@ echo 'val x : Int' > fixed_orbit.gadti
             self.assertNotIn("Traceback", proc.stderr)
             self.assertFalse((out / "reached.csv").exists())
 
-    def test_stalled_strategy_listing_reports_timeout(self):
-        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
-            compiler = Path(scratch, "stalled compiler")
-            compiler.write_text("""#!/bin/sh
+    @staticmethod
+    def write_stalled_lister(scratch):
+        """Write a compiler that prints a partial strategy listing and stalls."""
+        compiler = Path(scratch, "stalled compiler")
+        compiler.write_text("""#!/bin/sh
 [ "$*" = "-list_strategies" ] || exit 2
 echo 'partial incomplete listing'
 exec sleep 2
 """, encoding="utf-8")
-            compiler.chmod(0o755)
+        compiler.chmod(0o755)
+        return compiler
+
+    def test_stalled_required_strategy_lookup_reports_timeout(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = self.write_stalled_lister(scratch)
             with mock.patch.object(evaluate, "STRATEGY_LIST_TIMEOUT_S", 0.1), \
                  self.assertRaises(evaluate.ToolError) as cm:
                 evaluate.strategies(str(compiler))
             self.assertEqual(str(cm.exception),
                              f"{compiler} -list_strategies: timed out after 0.1 s")
 
+    def test_stalled_optional_listing_renders_the_csv_strategies(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = self.write_stalled_lister(scratch)
             Path(scratch, "ablation.csv").write_text(
                 "program,tier,strategy,outcome,time,detail\n"
                 "p,sprint,none,accepts,0.10,reached: partial\n"
@@ -7683,6 +7704,95 @@ class ParityTallyTest(unittest.TestCase):
         self.assertIn("active=1, todo=0, manifest_only=1, unlisted=1", summary)
         self.assertIn("unlisted (1): accepts=1", summary)
 
+    def _exact_parity_fakes(self, scratch):
+        """Write stand-in base and head compilers whose mode files select their output.
+
+        Returns the two mode paths, the two executables, and `run_cmp`, which
+        sets both modes and runs parity_tally.py on the three selected examples.
+        """
+        def make_fake(name, mode_path):
+            path = os.path.join(scratch, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import os, sys\n"
+                    f"mode = open({mode_path!r}, encoding='utf-8').read().strip()\n"
+                    "argv = sys.argv[1:]\n"
+                    "if argv == ['-help']:\n"
+                    "    print('usage: fake')\n"
+                    "    sys.exit(0)\n"
+                    "prog = argv[-1][:-5]\n"
+                    "no_check = '-no_check' in argv\n"
+                    "if mode == 'tool_error':\n"
+                    "    print('Checker: solver crashed', file=sys.stderr)\n"
+                    "    sys.exit(2)\n"
+                    "if prog == 'moving_interval_guard':\n"
+                    "    target = open(os.path.join("
+                    f"{evaluate.EXAMPLES!r}, prog + '.gadti.target'"
+                    "), encoding='utf-8').read()\n"
+                    "    if mode == 'exact_ws_diff':\n"
+                    "        sig = target + '\\n'\n"
+                    "    else:\n"
+                    "        sig = target\n"
+                    "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
+                    "        out.write(sig)\n"
+                    "    sys.exit(0)\n"
+                    "if prog == 'liquid_bsearch_simpler_exact':\n"
+                    "    if not no_check:\n"
+                    "        if mode == 'checked_flip_undecided':\n"
+                    "            print('Checker: [undecided] timeout', file=sys.stderr)\n"
+                    "            sys.exit(2)\n"
+                    "        print('Checker: [refuted] bad obligation', file=sys.stderr)\n"
+                    "        sys.exit(2)\n"
+                    "    target = open(os.path.join("
+                    f"{evaluate.EXAMPLES!r}, prog + '.gadti.target'"
+                    "), encoding='utf-8').read()\n"
+                    "    if mode == 'unchecked_exact_diff':\n"
+                    "        sig = target + '  \\n'\n"
+                    "    elif mode == 'unchecked_token_diff':\n"
+                    "        sig = 'val bsearch : Int -> Int\\n'\n"
+                    "    else:\n"
+                    "        sig = target\n"
+                    "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
+                    "        out.write(sig)\n"
+                    "    sys.exit(0)\n"
+                    "if prog == 'zip':\n"
+                    "    sig = 'val zip : Int -> Int\\n' if mode != 'zip_diff' else 'val zip : Bool -> Bool\\n'\n"
+                    "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
+                    "        out.write(sig)\n"
+                    "    sys.exit(0)\n"
+                    "print('No answer in num: failed', file=sys.stderr)\n"
+                    "sys.exit(2)\n"
+                )
+            os.chmod(path, 0o755)
+            return path
+
+        base_mode = os.path.join(scratch, "base.mode")
+        head_mode = os.path.join(scratch, "head.mode")
+        with open(base_mode, "w", encoding="utf-8") as f:
+            f.write("base")
+        with open(head_mode, "w", encoding="utf-8") as f:
+            f.write("base")
+        base_bin = make_fake("base_invargent", base_mode)
+        head_bin = make_fake("head_invargent", head_mode)
+        selected = ["moving_interval_guard", "liquid_bsearch_simpler_exact", "zip"]
+
+        def run_cmp(head_m, out_dir=None, base_m="base"):
+            with open(base_mode, "w", encoding="utf-8") as f:
+                f.write(base_m)
+            with open(head_mode, "w", encoding="utf-8") as f:
+                f.write(head_m)
+            cmd = [
+                sys.executable, "-B", PARITY_TALLY_PY,
+                "--no-build", "--scope", "examples", "--jobs", "1",
+                "--base-compiler", base_bin, "--compiler", head_bin,
+            ]
+            if out_dir is not None:
+                cmd += ["--out", out_dir]
+            cmd += selected
+            return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=30)
+        return base_mode, head_mode, base_bin, head_bin, run_cmp
+
     def test_exact_and_unchecked_interface_hashes_and_compare_base(self):
         # Exercise exact vs normalized interface hashes, checked rejections and
         # unchecked interfaces, reference target digests, --base-compiler, and
@@ -7690,87 +7800,7 @@ class ParityTallyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-parity-exact-", dir=temp_parent()
         ) as scratch:
-            def make_fake(name, mode_path):
-                path = os.path.join(scratch, name)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(
-                        f"#!{sys.executable}\n"
-                        "import os, sys\n"
-                        f"mode = open({mode_path!r}, encoding='utf-8').read().strip()\n"
-                        "argv = sys.argv[1:]\n"
-                        "if argv == ['-help']:\n"
-                        "    print('usage: fake')\n"
-                        "    sys.exit(0)\n"
-                        "prog = argv[-1][:-5]\n"
-                        "no_check = '-no_check' in argv\n"
-                        "if mode == 'tool_error':\n"
-                        "    print('Checker: solver crashed', file=sys.stderr)\n"
-                        "    sys.exit(2)\n"
-                        "if prog == 'moving_interval_guard':\n"
-                        "    target = open(os.path.join("
-                        f"{evaluate.EXAMPLES!r}, prog + '.gadti.target'"
-                        "), encoding='utf-8').read()\n"
-                        "    if mode == 'exact_ws_diff':\n"
-                        "        sig = target + '\\n'\n"
-                        "    else:\n"
-                        "        sig = target\n"
-                        "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
-                        "        out.write(sig)\n"
-                        "    sys.exit(0)\n"
-                        "if prog == 'liquid_bsearch_simpler_exact':\n"
-                        "    if not no_check:\n"
-                        "        if mode == 'checked_flip_undecided':\n"
-                        "            print('Checker: [undecided] timeout', file=sys.stderr)\n"
-                        "            sys.exit(2)\n"
-                        "        print('Checker: [refuted] bad obligation', file=sys.stderr)\n"
-                        "        sys.exit(2)\n"
-                        "    target = open(os.path.join("
-                        f"{evaluate.EXAMPLES!r}, prog + '.gadti.target'"
-                        "), encoding='utf-8').read()\n"
-                        "    if mode == 'unchecked_exact_diff':\n"
-                        "        sig = target + '  \\n'\n"
-                        "    elif mode == 'unchecked_token_diff':\n"
-                        "        sig = 'val bsearch : Int -> Int\\n'\n"
-                        "    else:\n"
-                        "        sig = target\n"
-                        "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
-                        "        out.write(sig)\n"
-                        "    sys.exit(0)\n"
-                        "if prog == 'zip':\n"
-                        "    sig = 'val zip : Int -> Int\\n' if mode != 'zip_diff' else 'val zip : Bool -> Bool\\n'\n"
-                        "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
-                        "        out.write(sig)\n"
-                        "    sys.exit(0)\n"
-                        "print('No answer in num: failed', file=sys.stderr)\n"
-                        "sys.exit(2)\n"
-                    )
-                os.chmod(path, 0o755)
-                return path
-
-            base_mode = os.path.join(scratch, "base.mode")
-            head_mode = os.path.join(scratch, "head.mode")
-            with open(base_mode, "w", encoding="utf-8") as f:
-                f.write("base")
-            with open(head_mode, "w", encoding="utf-8") as f:
-                f.write("base")
-            base_bin = make_fake("base_invargent", base_mode)
-            head_bin = make_fake("head_invargent", head_mode)
-            selected = ["moving_interval_guard", "liquid_bsearch_simpler_exact", "zip"]
-
-            def run_cmp(head_m, out_dir=None, base_m="base"):
-                with open(base_mode, "w", encoding="utf-8") as f:
-                    f.write(base_m)
-                with open(head_mode, "w", encoding="utf-8") as f:
-                    f.write(head_m)
-                cmd = [
-                    sys.executable, "-B", PARITY_TALLY_PY,
-                    "--no-build", "--scope", "examples", "--jobs", "1",
-                    "--base-compiler", base_bin, "--compiler", head_bin,
-                ]
-                if out_dir is not None:
-                    cmd += ["--out", out_dir]
-                cmd += selected
-                return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=30)
+            base_mode, head_mode, base_bin, head_bin, run_cmp = self._exact_parity_fakes(scratch)
 
             # 1. Identical base & head across accepted, refuted expected rejection, and unlisted example.
             out_same = os.path.join(scratch, "same-out")
@@ -7860,7 +7890,8 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("tool error on base fixture(s):", both_err.stderr)
             self.assertIn("tool error on head fixture(s):", both_err.stderr)
 
-            # 8. CLI validation conflicts and output/build aliasing guards for compare mode.
+            # 8. CLI validation conflicts for compare mode. The path and symlink guards have
+            # their own tests below.
             file_out = os.path.join(scratch, "not-a-dir.csv")
             with open(file_out, "w", encoding="utf-8") as f:
                 f.write("")
@@ -7876,103 +7907,6 @@ class ParityTallyTest(unittest.TestCase):
                     )
                     self.assertNotEqual(bad.returncode, 0)
                     self.assertIn(msg, bad.stderr)
-
-            # Aliased base.csv / head.csv destinations (including case-distinct leaf symlinks
-            # such as head.csv -> BASE.csv and symlinks to another file) are refused without
-            # risking writes to the live checkout if the guard were ever bypassed.
-            disposable_compare = os.path.join(scratch, "compare.py")
-            with open(disposable_compare, "w", encoding="utf-8") as f:
-                f.write("# disposable compare module copy\n")
-            for label, link_name, target in (
-                ("same_case_alias", "head.csv", "base.csv"),
-                ("mixed_case_alias", "head.csv", "BASE.csv"),
-                ("compare_py_alias", "base.csv", disposable_compare),
-            ):
-                with self.subTest(output_alias=label):
-                    alias_dir = os.path.join(scratch, "alias-" + label)
-                    os.makedirs(alias_dir)
-                    os.symlink(target, os.path.join(alias_dir, link_name))
-                    disposable_before = read_text(disposable_compare)
-                    alias_proc = run_cmp("exact_ws_diff", out_dir=alias_dir)
-                    self.assertEqual(alias_proc.returncode, 1)
-                    self.assertIn("refusing symlink destination", alias_proc.stderr)
-                    self.assertEqual(read_text(disposable_compare), disposable_before)
-                    if link_name == "head.csv":
-                        self.assertFalse(os.path.exists(os.path.join(alias_dir, "base.csv")))
-            self.assertIsNotNone(
-                parity_tally.find_out_input_collision(COMPARE_PY, [], (), head_bin)
-            )
-
-            # Compiler paths resolve `..` after following symlinks (filesystem traversal order),
-            # not syntactically before symlink expansion.
-            base_tree = os.path.join(scratch, "trav-base")
-            base_sub = os.path.join(base_tree, "subdir")
-            cur_tree = os.path.join(scratch, "trav-cur")
-            os.makedirs(base_sub)
-            os.makedirs(cur_tree)
-            shutil.copy(base_bin, os.path.join(base_tree, "Main.exe"))
-            shutil.copy(head_bin, os.path.join(cur_tree, "Main.exe"))
-            os.symlink(base_sub, os.path.join(cur_tree, "link"))
-            with open(base_mode, "w", encoding="utf-8") as f:
-                f.write("base")
-            with open(head_mode, "w", encoding="utf-8") as f:
-                f.write("exact_ws_diff")
-            # `trav-cur/link/../Main.exe` denotes `trav-base/Main.exe`, NOT `trav-cur/Main.exe`.
-            trav_proc = subprocess.run(
-                [
-                    sys.executable, "-B", PARITY_TALLY_PY,
-                    "--no-build", "--scope", "examples", "--jobs", "1",
-                    "--base-compiler", os.path.join(cur_tree, "link", "..", "Main.exe"),
-                    "--compiler", os.path.join(cur_tree, "Main.exe"),
-                    "moving_interval_guard",
-                ],
-                cwd=ROOT, capture_output=True, text=True, timeout=30,
-            )
-            self.assertEqual(trav_proc.returncode, 1, trav_proc.stdout + trav_proc.stderr)
-            self.assertIn("field changed: new_exact_signature_sha256", trav_proc.stdout)
-
-            # Non-strict realpath would select the executable in trav-cur despite
-            # the missing directory in the link target.
-            broken = os.path.join(cur_tree, "broken")
-            os.symlink("missing/../Main.exe", broken)
-            for option, other in (("--compiler", []), ("--base-compiler", ["--compiler", head_bin])):
-                with self.subTest(broken_link=option):
-                    bad = subprocess.run(
-                        [sys.executable, "-B", PARITY_TALLY_PY, "--no-build",
-                         option, broken, *other, "moving_interval_guard"],
-                        cwd=ROOT, capture_output=True, text=True, timeout=30,
-                    )
-                    self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
-                    self.assertIn(f"{option}: compiler is not an executable file: {broken}", bad.stderr)
-
-            # --base-compiler pointing to worktree _build / EXE (or a hard link to EXE) without
-            # --no-build is refused before dune build, while a multiply-linked EXE still allows
-            # an independent --base-compiler binary.
-            fake_root = os.path.join(scratch, "build-check-root")
-            fake_exe = os.path.join(fake_root, "_build", "default", "src", "Main.exe")
-            os.makedirs(os.path.dirname(fake_exe))
-            shutil.copy(head_bin, fake_exe)
-            exe_symlink = os.path.join(scratch, "exe-symlink")
-            os.symlink(fake_exe, exe_symlink)
-            exe_hardlink = os.path.join(scratch, "exe-hardlink")
-            os.link(fake_exe, exe_hardlink)
-            with mock.patch.object(evaluate, "ROOT", fake_root), \
-                 mock.patch.object(evaluate, "EXE", fake_exe):
-                for bc_path in (fake_exe, exe_symlink, exe_hardlink):
-                    with self.subTest(base_compiler_build_alias=bc_path):
-                        err_buf = io.StringIO()
-                        with mock.patch.object(
-                            parity_tally.subprocess, "run",
-                            side_effect=AssertionError("must not invoke dune build"),
-                        ), contextlib.redirect_stderr(err_buf):
-                            rc_bc = parity_tally.main(["--base-compiler", bc_path, "broader_guard"])
-                        self.assertEqual(rc_bc, 1)
-                        self.assertIn("worktree build output", err_buf.getvalue())
-                # Even though fake_exe has st_nlink == 2 (because of exe_hardlink), an
-                # independent base_bin is accepted by _check_base_compiler_build_collision.
-                self.assertIsNone(
-                    parity_tally._check_base_compiler_build_collision(os.path.realpath(base_bin))
-                )
 
         # 9. End-to-end --compare-base REV using git archive in an isolated temp git repository.
         initial_repo_files = {
@@ -8155,6 +8089,127 @@ class ParityTallyTest(unittest.TestCase):
             ])
             self.assertEqual(rc_bad, 1)
             self.assertIn("cannot resolve git revision", err_bad)
+
+
+    def test_compare_refuses_symlinked_output_destinations(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-exact-", dir=temp_parent()
+        ) as scratch:
+            _, _, _, head_bin, run_cmp = self._exact_parity_fakes(scratch)
+            # Aliased base.csv / head.csv destinations (including case-distinct leaf symlinks
+            # such as head.csv -> BASE.csv and symlinks to another file) are refused without
+            # risking writes to the live checkout if the guard were ever bypassed.
+            disposable_compare = os.path.join(scratch, "compare.py")
+            with open(disposable_compare, "w", encoding="utf-8") as f:
+                f.write("# disposable compare module copy\n")
+            for label, link_name, target in (
+                ("same_case_alias", "head.csv", "base.csv"),
+                ("mixed_case_alias", "head.csv", "BASE.csv"),
+                ("compare_py_alias", "base.csv", disposable_compare),
+            ):
+                with self.subTest(output_alias=label):
+                    alias_dir = os.path.join(scratch, "alias-" + label)
+                    os.makedirs(alias_dir)
+                    os.symlink(target, os.path.join(alias_dir, link_name))
+                    disposable_before = read_text(disposable_compare)
+                    alias_proc = run_cmp("exact_ws_diff", out_dir=alias_dir)
+                    self.assertEqual(alias_proc.returncode, 1)
+                    self.assertIn("refusing symlink destination", alias_proc.stderr)
+                    self.assertEqual(read_text(disposable_compare), disposable_before)
+                    if link_name == "head.csv":
+                        self.assertFalse(os.path.exists(os.path.join(alias_dir, "base.csv")))
+            self.assertIsNotNone(
+                parity_tally.find_out_input_collision(COMPARE_PY, [], (), head_bin)
+            )
+
+    def test_compiler_paths_resolve_dotdot_after_symlinks(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-exact-", dir=temp_parent()
+        ) as scratch:
+            base_mode, head_mode, base_bin, head_bin, _ = self._exact_parity_fakes(scratch)
+            # Compiler paths resolve `..` after following symlinks (filesystem traversal order),
+            # not syntactically before symlink expansion.
+            base_tree = os.path.join(scratch, "trav-base")
+            base_sub = os.path.join(base_tree, "subdir")
+            cur_tree = os.path.join(scratch, "trav-cur")
+            os.makedirs(base_sub)
+            os.makedirs(cur_tree)
+            shutil.copy(base_bin, os.path.join(base_tree, "Main.exe"))
+            shutil.copy(head_bin, os.path.join(cur_tree, "Main.exe"))
+            os.symlink(base_sub, os.path.join(cur_tree, "link"))
+            with open(base_mode, "w", encoding="utf-8") as f:
+                f.write("base")
+            with open(head_mode, "w", encoding="utf-8") as f:
+                f.write("exact_ws_diff")
+            # `trav-cur/link/../Main.exe` denotes `trav-base/Main.exe`, NOT `trav-cur/Main.exe`.
+            trav_proc = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--scope", "examples", "--jobs", "1",
+                    "--base-compiler", os.path.join(cur_tree, "link", "..", "Main.exe"),
+                    "--compiler", os.path.join(cur_tree, "Main.exe"),
+                    "moving_interval_guard",
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(trav_proc.returncode, 1, trav_proc.stdout + trav_proc.stderr)
+            self.assertIn("field changed: new_exact_signature_sha256", trav_proc.stdout)
+
+    def test_compiler_path_through_broken_symlink_is_refused(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-exact-", dir=temp_parent()
+        ) as scratch:
+            _, _, _, head_bin, _ = self._exact_parity_fakes(scratch)
+            cur_tree = os.path.join(scratch, "trav-cur")
+            os.makedirs(cur_tree)
+            shutil.copy(head_bin, os.path.join(cur_tree, "Main.exe"))
+            # Non-strict realpath would select the executable in trav-cur despite
+            # the missing directory in the link target.
+            broken = os.path.join(cur_tree, "broken")
+            os.symlink("missing/../Main.exe", broken)
+            for option, other in (("--compiler", []), ("--base-compiler", ["--compiler", head_bin])):
+                with self.subTest(broken_link=option):
+                    bad = subprocess.run(
+                        [sys.executable, "-B", PARITY_TALLY_PY, "--no-build",
+                         option, broken, *other, "moving_interval_guard"],
+                        cwd=ROOT, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+                    self.assertIn(f"{option}: compiler is not an executable file: {broken}", bad.stderr)
+
+    def test_base_compiler_build_aliases_are_refused_before_build(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-exact-", dir=temp_parent()
+        ) as scratch:
+            _, _, base_bin, head_bin, _ = self._exact_parity_fakes(scratch)
+            # --base-compiler pointing to worktree _build / EXE (or a hard link to EXE) without
+            # --no-build is refused before dune build, while a multiply-linked EXE still allows
+            # an independent --base-compiler binary.
+            fake_root = os.path.join(scratch, "build-check-root")
+            fake_exe = os.path.join(fake_root, "_build", "default", "src", "Main.exe")
+            os.makedirs(os.path.dirname(fake_exe))
+            shutil.copy(head_bin, fake_exe)
+            exe_symlink = os.path.join(scratch, "exe-symlink")
+            os.symlink(fake_exe, exe_symlink)
+            exe_hardlink = os.path.join(scratch, "exe-hardlink")
+            os.link(fake_exe, exe_hardlink)
+            with mock.patch.object(evaluate, "ROOT", fake_root), \
+                 mock.patch.object(evaluate, "EXE", fake_exe):
+                for bc_path in (fake_exe, exe_symlink, exe_hardlink):
+                    with self.subTest(base_compiler_build_alias=bc_path):
+                        err_buf = io.StringIO()
+                        with mock.patch.object(
+                            parity_tally.subprocess, "run",
+                            side_effect=AssertionError("must not invoke dune build"),
+                        ), contextlib.redirect_stderr(err_buf):
+                            rc_bc = parity_tally.main(["--base-compiler", bc_path, "broader_guard"])
+                        self.assertEqual(rc_bc, 1)
+                        self.assertIn("worktree build output", err_buf.getvalue())
+                # Even though fake_exe has st_nlink == 2 (because of exe_hardlink), an
+                # independent base_bin is accepted by _check_base_compiler_build_collision.
+                self.assertIsNone(
+                    parity_tally._check_base_compiler_build_collision(os.path.realpath(base_bin))
+                )
 
 
 class DoctestTest(unittest.TestCase):

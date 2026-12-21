@@ -165,3 +165,30 @@ SCRATCH=/tmp/invargent-r34-40-replay
 ```
 
 On a shared host, wrap steps 2 and 3 in the host's CPU slot lock and run one review per invocation (`--review 34`, `--review 35`, `--review 39`, `--review 40`) so each batch finishes well within a short-batch slot.
+
+### Failure-injection controls on a historical build
+
+`replay_controls.py` injects a failure into one compile of a driver and prints the driver's report beside the injection. To aim it at a historical compiler, build one control with `build_spec`, stage the drivers beside the pre-migration fixtures with `stage_collab_dir`, and pass the staged driver by path. The driver then reads the fixtures its revision accepted, and `replay_controls.py` runs it from the staging directory.
+
+```sh
+SCRATCH=/tmp/invargent-r39-controls
+~/.venvs/invargent-jca/bin/python3 - "$SCRATCH" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, "jca/agent-collab")
+import replay_instrumented as ri
+scratch = Path(sys.argv[1])
+spec = next(s for s in ri.BUILD_SPECS if s["name"] == "ea0cf2c-control")
+record = ri.build_spec(spec, scratch / "builds")
+if record["status"] not in ("reproduced", "reproduced_with_offset"):
+    sys.exit(f"build failed: {record}")
+ri.stage_collab_dir(scratch / "stage")
+PY
+~/.venvs/invargent-jca/bin/python3 jca/agent-collab/replay_controls.py \
+  --compiler "$SCRATCH/builds/ea0cf2c-control/_build/src/InvarGenT.native" \
+  --mode tamper --tamper-on always --program double \
+  --no-contract-options --driver-arg=--double-hinge --timeout 600 \
+  "$SCRATCH/stage/thesis-review-39.py"
+```
+
+Run it from the repository root. The first command replaces any earlier build of the control and any earlier staging directory. Choose the build in `BUILD_SPECS` whose revision the driver's `replay_support.guard` names. Here the tampered compile of `double` exits 3 when OCaml runs its output. Read the report for that failure: it should name `double` as the one program whose behaviour differs from `ea0cf2c`, with `ocaml exited with 3`. `replay_controls.py` exits 0 once the injection takes effect, whether or not the report names it, so its exit status alone does not show that the driver caught the failure. `--no-contract-options` stops `replay_controls.py` from appending the options the guard lists (`--interior` and `--double-hinge`), so `--driver-arg` passes `--double-hinge` alone.

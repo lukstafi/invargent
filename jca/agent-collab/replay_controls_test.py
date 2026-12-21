@@ -16,7 +16,6 @@ import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
-import time
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent

@@ -2105,7 +2105,8 @@ def duplicate_columns(fieldnames):
 def verify_ablation_inputs(path, by_name):
     """Verify every recorded input of ablation.csv before building, running,
     or writing anything. Returns (csv_header, records, names, sources, hashes,
-    infer_timeout) or exits."""
+    infer_timeout, ablation_full) or exits. ablation_full is true when the
+    header records `ablation_mode: full`."""
     if not os.path.exists(path):
         sys.exit("%s: file not found" % path)
     csv_header, fieldnames, records = read_csv_with_header(path)
@@ -3443,7 +3444,8 @@ def main():
                     "provenance (not accepted by --recheck or --ablation-render)")
     ap.add_argument("--recheck", action="store_true",
                     help="run each timed-out cell of the ablation.csv in --out again, "
-                    "alone, and rewrite the table")
+                    "alone, and rewrite the table; a default run that now finishes "
+                    "also gets first runs of its strategy cells")
     ap.add_argument("--ablation-render", action="store_true",
                     help="rewrite ablation.md from the ablation.csv in --out, "
                     "keeping the header of the run that wrote it")

@@ -182,7 +182,10 @@ def compiler_openings(driver):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--driver", type=Path, help="executable from thesis-review-41-numeric.ml")
+    parser.add_argument("--driver", type=Path,
+                        help="numeric oracle: _build/default/src/NativeOracle.exe, which dune builds"
+                             " from thesis-review-41-numeric-current.ml, or an executable built"
+                             " from thesis-review-41-numeric.ml")
     args = parser.parse_args()
     projection()
     compare_menus()

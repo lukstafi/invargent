@@ -93,11 +93,15 @@ class Execution(unittest.TestCase):
             self.check("let x = 1", "-no_check")
 
     def test_export_error(self):
-        out = "Checker: 1 obligations, 1 solver queries, 0.010s\nNo space left on device"
-        with patch.object(study.ev, "run", return_value=(2, out, 0)):
-            for edit in ("literal", "original"):
-                with self.assertRaisesRegex(ValueError, "compiler error"):
-                    self.check("let x = 1", edit=edit)
+        # The legacy summary and the current one, which counts quantified queries.
+        for summary in ("Checker: 1 obligations, 1 solver queries, 0.010s",
+                        "Checker: 1 obligations, 1 solver queries (0 quantified), 0.010s"):
+            out = summary + "\nNo space left on device"
+            with patch.object(study.ev, "run", return_value=(2, out, 0)):
+                for edit in ("literal", "original"):
+                    with self.subTest(summary=summary, edit=edit), \
+                            self.assertRaisesRegex(ValueError, "compiler error"):
+                        self.check("let x = 1", edit=edit)
 
     def test_mutant_tool_error(self):
         for status, diagnostic in [(2, "Internal error while inferring x (unexpected Not_found)"),
