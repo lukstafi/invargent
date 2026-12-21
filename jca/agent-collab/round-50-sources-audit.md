@@ -54,17 +54,20 @@ In `jca/paper/sections/two.tex` (`thm:three-block-two`) and `appendix.tex` (`app
 
 **Directed counting-algebra proof (matching `lean/JCA/Repeated/Counter.lean` and `Reverse.lean`).**
 Let $\pi \colon \mathcal{T}(\Sigma) \to \mathcal{T}(\Sigma_0)$ preserve every symbol of $\Sigma_0$, map $\mathsf{cons}(u,v)$ to $\pi(v)$, and map $\mathsf{nil}$ and every symbol in $\Sigma \setminus (\Sigma_0 \cup \{\mathsf{cons}\})$ to $c_0$. Then $\pi(u[d]) = u[\pi(d)]$ for every $\Sigma_0$-term $u$. Fix $d$ and set $t_0 := \pi(t(d)) = t(\pi(d)) \in \mathcal{T}(\Sigma_0)$. Define a $\Sigma$-algebra $\mathfrak{D}$ on $\mathcal{T}(\Sigma_0) \times \mathbb{N}$ by:
+
 - $g^{\mathfrak{D}}((u_1,n_1),\ldots,(u_r,n_r)) = (g(u_1,\ldots,u_r), 0)$ for $g \in \Sigma_0$;
 - $\mathsf{cons}^{\mathfrak{D}}((u,m),(v,n)) = (v,\, n + [u \not\to_R^* t_0])$;
 - $\mathsf{nil}^{\mathfrak{D}} = (c_0, 0)$ and $h^{\mathfrak{D}}(\ldots) = (c_0, 0)$ for all $h \in \Sigma \setminus (\Sigma_0 \cup \{\mathsf{cons}\})$.
 
 The first component of $⟦ w ⟧_{\mathfrak{D}}$ is $\pi(w)$ for every $w \in \mathcal{T}(\Sigma)$. Define the preorder $(u,m) \preceq (v,n)$ iff $u \to_R^* v$ and $m \le n$.
+
 - *Monotonicity:* Every $g \in \Sigma_0$ preserves $\preceq$ by congruence of $\to_R^*$ and $0 \le 0$. For $\mathsf{cons}$, if $u_1 \to_R^* u_2$, then $u_2 \to_R^* t_0$ implies $u_1 \to_R^* t_0$, so $[u_1 \not\to_R^* t_0] \le [u_2 \not\to_R^* t_0]$; combined with $v_1 \to_R^* v_2$ and $n_1 \le n_2$, $\mathsf{cons}^{\mathfrak{D}}$ preserves $\preceq$. Both $\mathsf{nil}$ and foreign symbols are constant and preserve $\preceq$.
 - *Argument pairs:* For each rule $l_j \to r_j$, $⟦ l_j ⟧_{\mathfrak{D}} = (l_j,0) \preceq (r_j,0) = ⟦ r_j ⟧_{\mathfrak{D}}$. For $\zeta$, $⟦ \mathsf{cons}(t(d),\mathsf{nil}) ⟧_{\mathfrak{D}} = (c_0, 0 + [t_0 \not\to_R^* t_0]) = (c_0, 0) = ⟦ \mathsf{nil} ⟧_{\mathfrak{D}}$.
 - *Arbitrary body $B$:* Structural induction over any finite $\Sigma$-term $B(\bar{\xi},\zeta)$ (allowing repeated or unused holes, nested $\mathsf{cons}$, and foreign constructors) gives $⟦ B(\bar{l}, \mathsf{cons}(t(d),\mathsf{nil})) ⟧_{\mathfrak{D}} \preceq ⟦ B(\bar{r}, \mathsf{nil}) ⟧_{\mathfrak{D}}$.
 - *Conclusion:* Writing $⟦ B(\bar{r},\mathsf{nil}) ⟧_{\mathfrak{D}} = (v,n)$, equation (1) yields $(v,\, n + [s(\pi(d)) \not\to_R^* t_0]) \preceq (v,n)$, forcing $s(\pi(d)) \to_R^* t(\pi(d))$ with ground substitution $\pi(d) \in \mathcal{T}(\Sigma_0)^r$.
 
 **All-mode binary decoder check and relation to Lean.** In `app:interpolation`, $\mathsf{nil}$ is encoded by $a$, the decoder default is $\mathsf{nil}$ in modes $0$ and $m = k+1$, and $r_j$ in mode $j$ ($1 \le j \le k$). Every slot value is $a$ or a complete macro (state $0$). Checking each slot in every mode $0 \le \mu \le m$:
+
 - $I_j = (l_j^{[j]}, a)$ decodes to $(l_j, r_j)$ in mode $j$ and to the mode-$\mu$ default on both requests when $\mu \neq j$.
 - $O_j = (a, r_j^{[j]})$ decodes to $r_j$ on both requests in mode $j$ and to the mode-$\mu$ default on both requests when $\mu \neq j$.
 - $T = (e(\mathsf{cons}(t(d'),\mathsf{nil})), a)$ decodes to $(\mathsf{cons}(t(d),\mathsf{nil}), \mathsf{nil})$ in mode $0$ and to the mode-$\mu$ default on both requests when $\mu > 0$.
@@ -72,6 +75,7 @@ The first component of $⟦ w ⟧_{\mathfrak{D}}$ is $\pi(w)$ for every $w \in \
 By `lem:parser`, structural induction on any binary body $y$ recovers (1) for $B := D_0^*(y)$ and $D_0(z) = B(\bar{r}, \mathsf{nil})$. Notice that `lean/JCA/Repeated/Reverse.lean` (`Rules.recover`, `Rules.encoded_iff`) evaluates binary bodies directly in `R.counter` without building an intermediate decoded body $B$; both routes use the same directed counting invariant.
 
 **Boundary controls.**
+
 - If $\mathsf{cons} \in \Sigma_0$, $\pi$ fails to fix $R$-terms.
 - Directionality: for the single rule $a \to b$, `lean/JCA/Repeated/Checks.lean` (`forward`, `stationary`, `backward`, `backward_split`) confirms that $a \to b$ and $a \to a$ succeed while $b \to a$ fails (and splitting the repeated blank admits $b \to a$).
 - Regression script `jca/agent-collab/round-17-three-branches.py` re-ran cleanly on 2026-12-14 (5,688 two-constant and 7,360 one-constant decoding identities across all modes and malformed bodies; reversed path accepted without scope guard and rejected with it).

@@ -116,6 +116,7 @@ Every nonempty finite tuple of rational gains $\{r_e\}_{e \in E} \subset \mathbb
 | 6. All non-expanding with a gain $< 1$ | $\min_e r_e < 1$ and $\max_e |r_e| \le 1$ | $y \in L$, any $t \in \mathbb{R}$ | Signed-maxima rows on $L$ (+ zero-slope rows if $\min_e |r_e| < 1$) |
 
 To see that the six conditions are mutually exclusive and exhaustive:
+
 - If $\min_e r_e > 1$, Regime 1 holds.
 - If $\min_e r_e = 1$, then $\max_e r_e \ge 1$, giving Regime 2 ($\max_e r_e = 1$) or Regime 3 ($\max_e r_e > 1$).
 - If $\min_e r_e < 1$, split by $\max_e |r_e|$: if $\max_e |r_e| \le 1$, Regime 6 holds; if $\max_e |r_e| > 1$, split by $\min_e r_e < 0$ (Regime 4) vs. $\min_e r_e \ge 0$ (Regime 5, where $0 \le \min_e r_e < 1$ and $\max_e |r_e| = \max_e r_e > 1$).
@@ -148,6 +149,7 @@ Let us verify the necessity of the subspace and slack constraints in Regimes 2�
 On $L$, the matrices $\{M_e|_L : e \in E\}$ generate a finite subgroup $J_{\mathrm{full}} \le \mathrm{GL}(L)$.
 Every element $g \in J_{\mathrm{full}}$ is realized by a positive word $w_g \in E^*$ ($M_{w_g}|_L = g$).
 Moreover, if some $e_0 \in E$ has $|r_{e_0}| < 1$, then for every $g \in J_{\mathrm{full}}$:
+
 1. if $r_{e_0} = 0$ (reset), there is a positive word $w$ ending in $e_0$ (applied first) with $M_w|_L = g$ and slack product $0$;
 2. if $0 < |r_{e_0}| < 1$ (strict contraction), there are positive words $w_k$ ($k \ge 1$) with $M_{w_k}|_L = g$ and slack product tending to $0$ as $k \to \infty$.
 
@@ -157,6 +159,7 @@ Every $M_e|_L$ is invertible, so its powers in the finite set $S_L$ repeat; thus
 Hence $S_L = J_{\mathrm{full}}$, so every $g \in J_{\mathrm{full}}$ is realized by a positive word $w_g \in E^*$.
 
 Now let $|r_{e_0}| < 1$ and $m_0 = \operatorname{ord}(M_{e_0}|_L) \ge 1$.
+
 1. If $r_{e_0} = 0$: choose a positive word $u$ with $M_u|_L = g (M_{e_0}|_L)^{m_0 - 1}$. Applying $e_0$ first and then $u$ gives measured action $M_u M_{e_0}|_L = g$ and slack product $r_u \cdot 0 = 0$.
 2. If $0 < |r_{e_0}| < 1$: choose a positive word $w_g$ with $M_{w_g}|_L = g$. For every $k \ge 1$, applying $e_0$ a total of $k m_0$ times and then $w_g$ gives measured action $M_{w_g} (M_{e_0}|_L)^{k m_0} = g$ and slack product $r_{w_g} r_{e_0}^{k m_0} \to 0$ as $k \to \infty$. $\square$
 
@@ -165,6 +168,7 @@ In Regimes 2, 4, 5, and 6, the polyhedron defined by the table above is the grea
 
 *Proof.*
 *Necessity:*
+
 - In Regime 2, every $h \in H_{\mathrm{fin}}$ is a positive word by Lemma 3 (applied to $L_H$), forcing $b_i h y \le c_i \lambda + t$.
 - In Regimes 4 and 5, $(y, 0, \lambda) \in K_T$ and every $g \in J_{\mathrm{full}}$ is a positive word $w_g$, so $(g y, 0, \lambda) \in K_T$, forcing $b_i g y \le c_i \lambda$ (plus $t = 0$ in Regime 4 and $t \ge 0$ in Regime 5).
 - In Regime 6, consider the finite directed graph on $J_{\mathrm{full}} \times \{+1, -1\}$ rooted at $(I, +1)$ with edges $(g, s) \xrightarrow{e} (M_e|_L g,\, s \operatorname{sgn}(r_e))$ for every $e$ with $r_e \ne 0$, carrying multiplicative cost $1/|r_e| \ge 1$.
@@ -176,6 +180,7 @@ In Regimes 2, 4, 5, and 6, the polyhedron defined by the table above is the grea
 *Sufficiency (inductiveness and guard satisfaction):*
 In each of Regimes 2, 4, 5, and 6, the finite-orbit subspaces $L$ and $L_H$ are computed by rational defining equations from an odd-prime residue-graph BFS whose completeness rests on Minkowski's torsion-free odd-prime congruence-kernel lemma (`thesis-review-62.md#finite`, lines 66–74).
 The domain $D^*$ is a finite intersection of those rational equations and the finitely many inequalities above on the $M_e$-invariant subspace $L$ (or $L_H$), hence a closed rational polyhedron.
+
 - Written guards hold because $(I, +1)$ is the empty-word root (giving $b_i y \le c_i \lambda + t$ directly in Regimes 2 and 6; in Regimes 4 and 5, $t \ge 0$ and $b_i y \le c_i \lambda$ imply $b_i y \le c_i \lambda + t$).
   In particular, when **all** $r_e = 0$ (all-reset subcase of Regime 6), the nonzero-edge graph has no edges, so its root $(I, +1)$ still retains the empty-word guard $b_i y \le c_i \lambda + t$ alongside the zero-slope rows $b_i g y \le c_i \lambda$—which is essential to reject unsafe negative-slack callers at depth 0.
 - For one-step inductiveness under field $e$: $M_e$ preserves $L$ (and $L_H$).
@@ -210,11 +215,13 @@ Omitting the final neutral suffix $h_m$ misses failures: for `flip` ($r = 1$) an
 **Theorem 2 (Neutral-saturation transfer of greatest-type existence).**
 Let $\mathcal{P}_{\mathrm{orig}}$ be the set of closed rational polyhedral typings of a Regime 3 system on $\mathbb{Q}^k \times \mathbb{Q}$, and let $\mathcal{P}_{\mathrm{red}}$ be the set of closed rational polyhedral typings of the reduced strictly expanding system on $U \times \mathbb{Q}$.
 Then:
+
 1. $\mathcal{P}_{\mathrm{orig}} \subseteq \mathcal{P}_{\mathrm{red}}$.
 2. For every $P \in \mathcal{P}_{\mathrm{red}}$, the neutral saturation $S(P) := \overline{\operatorname{conv}}\big(\bigcup_{h \in H_{\mathrm{fin}}} h \cdot P\big)$ (with $h \cdot (y, t) = (h y, t)$) belongs to $\mathcal{P}_{\mathrm{orig}}$ and satisfies $P \subseteq S(P)$.
 3. $\mathcal{P}_{\mathrm{orig}}$ has a greatest element if and only if $\mathcal{P}_{\mathrm{red}}$ does; when it exists, the greatest elements coincide ($T^*_{\mathrm{orig}} = T^*_{\mathrm{red}} = S(T^*_{\mathrm{red}})$), and by Lemma 1 this holds if and only if the observable quotient of the reduced system on $U$ has a greatest typing.
 
 *Proof.*
+
 1. Take $T \in \mathcal{P}_{\mathrm{orig}}$.
    By Section 2, $T \subseteq U \times \mathbb{Q}$.
    Every $h \in H_{\mathrm{fin}}$ is a positive word in $E_{=1}$ (Lemma 3), so for every $(y, t) \in T$ we have $(h y, t) \in T$, whence $b_i h y \le c_i + t$ and $(M_e h y, r_e t) \in T$ for all $e \in E_{>1}$.
@@ -269,11 +276,13 @@ and let $C = \overline{\operatorname{cone}}\big(\{D_w a_i : i \in I, w \in E^*\}
 (Reversing a word when taking transposes gives the same set of words and products because rational multiplication commutes.)
 
 **Lemma 5 (Homogenization and zero-slack face duality).**
+
 1. In $(p, \lambda, t)$ coordinates, $K_{\mathrm{safe}} = \overline{\operatorname{cone}}\{(p, 1, t) : (p, t) \in S_{\mathrm{safe}}\}$: its $\lambda = 1$ section is $S_{\mathrm{safe}}$ and its $\lambda = 0$ section is $\operatorname{rec}(S_{\mathrm{safe}})$.
 2. Its zero-slack face $K_0 := \{(p, \lambda) : (p, \lambda, 0) \in K_{\mathrm{safe}}\}$ equals the negative dual cone $C^\circ_{\mathrm{cone}} = \{x \in \mathbb{R}^{k+1} : \forall u \in C,\, u \cdot x \le 0\}$.
 3. If $S_{\mathrm{safe}}$ is a polyhedron (even over $\mathbb{R}$), then $C$ is a polyhedral cone.
 
 *Proof.*
+
 1. For $\lambda > 0$, $(p, \lambda, t) \in K_{\mathrm{safe}} \iff (p/\lambda, t/\lambda) \in S_{\mathrm{safe}}$.
    For $\lambda = 0$, if $(p, 0, t) \in K_{\mathrm{safe}}$ then for every $s \ge 0$, $b_i M_w(0 + s p) \le s r_w t \le c_i + r_w(t_0 + s t)$ (using $c_i + r_w t_0 \ge 1$), so $(p, t) \in \operatorname{rec}(S_{\mathrm{safe}})$; conversely, if $(0, t_0) + s(p, t) \in S_{\mathrm{safe}}$ for all $s > 0$, dividing by $s$ and letting $s \to \infty$ gives $b_i M_w p \le r_w t$ and $t \ge 0$.
 2. Setting $t = 0$ in the definition of $K_{\mathrm{safe}}$ yields $K_0 = \{x : d \cdot x \le 0,\ \forall i, w,\, (D_w a_i) \cdot x \le 0\} = C^\circ_{\mathrm{cone}}$ by linearity and continuity of the dot product.
@@ -284,11 +293,13 @@ Let $G = \overline{\{D_w : w \in E^*\}} \le O(\widetilde{Q})$ be the compact clo
 Define the fixed space $F = \bigcap_{e \in E} \ker(D_e - I)$ and the moving space $M = \sum_{e \in E} \operatorname{im}(D_e - I)$.
 
 **Lemma 6 (Metric-free orthogonal decomposition and Haar relative-interior approximation).**
+
 1. $\mathbb{R}^{k+1} = F \oplus_{\widetilde{Q}} M$, so both $F$ and $M$ are rational subspaces and the $\widetilde{Q}$-orthogonal projection $f_a = \operatorname{proj}_F(a)$ is computed by rational linear equations without knowing $\widetilde{Q}$.
 2. For every $a \in \mathcal{A}$, $f_a$ lies in the relative interior of $K_a := \operatorname{conv}(G \cdot a)$.
 3. For every $a \in \mathcal{A}$, there is a finite word set $F_a \subset E^*$ such that $f_a$ is a rational convex combination of $\{D_w a : w \in F_a\}$ and $\operatorname{cone}\{D_w a - f_a : w \in F_a\} = V_a := \operatorname{span}\{D_w a - f_a : w \in E^*\}$.
 
 *Proof.*
+
 1. The $\widetilde{Q}$-adjoint of $D_e \in O(\widetilde{Q})$ is $D_e^* = D_e^{-1}$.
    Thus $u \perp_{\widetilde{Q}} M \iff \forall e, v,\, \langle (D_e^{-1} - I) u, v \rangle_{\widetilde{Q}} = 0 \iff \forall e,\, D_e u = u \iff u \in F$.
    Hence $M = F^\perp$ and $\mathbb{R}^{k+1} = F \oplus_{\widetilde{Q}} M$.
@@ -311,11 +322,13 @@ Define the fixed space $F = \bigcap_{e \in E} \ker(D_e - I)$ and the moving spac
 Form $C_F = \operatorname{cone}\{f_a : a \in \mathcal{A}\}$, its lineality $J_{\mathrm{lin}} = C_F \cap (-C_F)$, and the $G$-invariant rational subspace $W = \operatorname{span}\{D_w a : a \in \mathcal{A},\, f_a \in J_{\mathrm{lin}},\, w \in E^*\}$.
 
 **Lemma 7 (Lineality-face lemma and $W = \operatorname{lin}(C)$).**
+
 1. Whenever $f_a \in J_{\mathrm{lin}}$ and $-f_a = \sum_{b \in \mathcal{A}} \lambda_b f_b$ with $\lambda_b \ge 0$, every $b \in \mathcal{A}$ with $\lambda_b > 0$ also satisfies $f_b \in J_{\mathrm{lin}}$.
 2. There is a finite subset $S_W \subseteq (\{D_w a_i\} \cup \{d\}) \cap W$ such that $\operatorname{cone}(S_W) = W$.
 3. $C \cap (-C) = W$, and the quotient cone $C / W \subseteq \mathbb{R}^{k+1} / W$ is closed and pointed.
 
 *Proof.*
+
 1. For any $b$ with $\lambda_b > 0$, $-f_b = \lambda_b^{-1}(f_a + \sum_{b' \ne b} \lambda_{b'} f_{b'}) \in C_F$, so $f_b \in C_F \cap (-C_F) = J_{\mathrm{lin}}$.
 2. For each $a \in \mathcal{A}$ with $f_a \in J_{\mathrm{lin}}$, express $-f_a = \sum_{b : f_b \in J_{\mathrm{lin}}} \lambda_b f_b$ ($\lambda_b \ge 0$) by part 1.
    Substitute Lemma 6(3) for each $f_b$ (using $f_d = d$ directly if $b = d$); every word image $D_w b$ used belongs to $W$, so $-f_a$ lies in the cone of finitely many elements of $(\{D_w a_i\} \cup \{d\}) \cap W$.
@@ -336,6 +349,7 @@ Form $C_F = \operatorname{cone}\{f_a : a \in \mathcal{A}\}$, its lineality $J_{\
 
 **Theorem 3 (Finite-orbit criterion for greatest-type existence).**
 In Regime 1 (strictly expanding observable system), the following are equivalent:
+
 1. A greatest closed rational polyhedral typing $T^*$ exists.
 2. $S_{\mathrm{safe}}$ is a real polyhedron.
 3. Every initial normal $a \in \mathcal{A}$ has a finite orbit modulo $W$ under $\{D_e : e \in E\}$.
@@ -470,6 +484,7 @@ Four systems on the same $(3/5, 4/5)$ rotation expose the full range of floor be
    At $\tau = 1 \ge 704/14911$, six layers (depths $0 \dots 5$) therefore suffice; conversely, $(2, 34, 1)$ satisfies depths $0 \dots 4$ and violates depth $5$ by $469/625$, proving six layers are exact.
 
 Across all **45 two-guard systems** of `thesis-review-64.py:differential` (all pairs from $(a, b) \in \{(1, 0), (0, -1)\}$ and $(z, c) \in \{(0, 0), (1, -1), (-1, -1), (1, 1), (-1, 1)\}$):
+
 - **With floor $t \ge 1$**: 33 positive, **12 certified negative**—in closed form, exactly the 12 pairs whose $z$-coefficients are nonzero and have the same sign ($z_1 z_2 > 0$).
 - **Without floor ($t \ge 0$)**: 29 positive, **16 certified negative**—in closed form, those 12 same-sign pairs plus the 4 opposite-$z$ pairs with $c_1 + c_2 > 0$ (all 4 have $c_1 = c_2 = 1$ and flip to positive under any floor $t \ge \tau > 0$).
 
@@ -481,6 +496,7 @@ We state one unified negative-obstruction certificate that refutes every closed 
 **Proposition 2 (Zero-slack observable infinite-orbit obstruction certificate).**
 Let `(metric, fields, guards)` be a **strictly expanding** system ($\forall e \in E,\, r_e > 1$, $Q \succ 0$, $E \ne \emptyset$, $I \ne \emptyset$), with observable projection $B$ ($k \ge 1$), induced matrices $M_e$, factored guards $(b_i, c_i)$, and primal/dual metrics $P, P^{-1}$.
 Suppose a rational tuple $(q, v, \delta, \lambda, \ell, w_1, w_2)$ satisfies (writing $q_{\mathrm{obs}} = B q$, $v_{\mathrm{obs}} = B v$, $p^*_{\mathrm{obs}} = q_{\mathrm{obs}} + \delta v_{\mathrm{obs}}$):
+
 1. $\lambda \in \{0, 1\}$, $\delta > 0$, and $M_e q_{\mathrm{obs}} = q_{\mathrm{obs}}$ for every $e \in E$.
 2. For every guard $i \in I$, $\eta_i := c_i \lambda - b_i q_{\mathrm{obs}} \ge 0$; if $\eta_i = 0$ (tight guard), $v_{\mathrm{obs}}$ is orthogonal to the entire cyclic span $\operatorname{span}\{b_i M_w : w \in E^*\}$; if $\eta_i > 0$ (strict guard), $\delta^2 (b_i P^{-1} b_i^T)(v_{\mathrm{obs}}^T P v_{\mathrm{obs}}) \le \eta_i^2$.
 3. $\ell \ge 3$ is an **odd prime** coprime to every denominator of the restricted matrices $M_e|_{V_{p^*}}$ and their inverses on the observable cyclic span $V_{p^*} = \operatorname{span}\{M_w p^*_{\mathrm{obs}}\}$, and the generator words $w_1, w_2 \in E^*$ satisfy $M_{w_1}|_{V_{p^*}} \ne M_{w_2}|_{V_{p^*}}$ while $M_{w_1}|_{V_{p^*}} \equiv M_{w_2}|_{V_{p^*}} \pmod{\ell}$.
@@ -490,6 +506,7 @@ Then **no closed rational polyhedral typing covers all individually typable call
 *Proof.*
 By (1) and (2), for every word $w \in E^*$ and every $i \in I$: if $\eta_i = 0$, then $b_i M_w p^*_{\mathrm{obs}} = b_i q_{\mathrm{obs}} + \delta \cdot 0 = c_i \lambda$; if $\eta_i > 0$, Cauchy–Schwarz in $P$ gives $|b_i M_w v_{\mathrm{obs}}| \le \|b_i\|_{P^{-1}} \|v_{\mathrm{obs}}\|_P \le \eta_i / \delta$, so $b_i M_w p^*_{\mathrm{obs}} \le c_i \lambda - \eta_i + \eta_i = c_i \lambda$.
 Hence $(p^*_{\mathrm{obs}}, \lambda, 0) \in K_{\mathrm{safe}}$ (using $(p, \lambda, t)$ coordinates for $K_{\mathrm{safe}}$, which corresponds to $(p^*_{\mathrm{obs}}, 0, \lambda) \in K_{T^*}$ in the $(y, t, \lambda)$ coordinates of Section 2):
+
 - if $\lambda = 1$, every $(p^*_{\mathrm{obs}}, \varepsilon)$ ($\varepsilon > 0$) is strictly safe with positive slack, hence in $\mathcal{T}_{\mathrm{pt}}$ (Review 62), so $(p^*_{\mathrm{obs}}, 0, 1) \in K_{T^*}$ for any greatest typing $T^*$;
 - if $\lambda = 0$, taking $(0, t_0) \in S_{\mathrm{safe}}$ with $t_0 > 0$ (Lemma 4), every $(s p^*_{\mathrm{obs}}, t_0)$ ($s \ge 0$) is safe with positive slack, hence in $\mathcal{T}_{\mathrm{pt}}$, so the recession direction $(p^*_{\mathrm{obs}}, 0, 0)$ lies in $K_{T^*}$.
 
@@ -499,6 +516,7 @@ By Lemma 2 applied to $K_{T^*}$ on $[0, 0]$ (Review 62's zero-slack necessity th
 
 For a Regime 3 system (mixed neutral + expanding), the same verifier applies after `neutral_reduction` (`verify_mixed_negative_certificate`), transferring the obstruction back to the original system by Theorem 2.
 Notice why both preconditions in `verify_negative_certificate` are mandatory:
+
 - **Observable orbit**: the block rotation with gain $2$ and single guard $z \le 1 + t$ has greatest typing $\{t \ge 0, z \le 1 + t\}$, yet raw $(q, v, \delta, \lambda) = (0, (1, 0, 0), 1/2, 1)$ has an unobservable infinite rotation; computing $B$ inside the verifier rejects it because $V_{p^*}$ is trivial.
 - **Strictly expanding gains**: in Regime 3, safe infinite-orbit callers exist alongside a greatest typing on $U$, so the verifier rejects non-expanding inputs directly.
 
