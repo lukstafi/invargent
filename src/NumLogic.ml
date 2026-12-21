@@ -1226,22 +1226,39 @@ let source_scale_detail ~cmp_v cnj =
       List.fold_left (fun acc (m, _) -> VarSet.union acc (Coord.vars m)) acc vs)
       VarSet.empty (Lazy.force sources)) in
   (* Solving [z = 2 x - 2 y] together with [1/2 = min_int z] replaces [z]
-     with a constant. Retain non-source affine equations whose coefficients
-     fit within [max_int] so candidate coordinates can rebuild the binding
-     at export without admitting flattened [max_int + 1] rows. *)
+     with a constant. Retain non-source affine equations and direct opposite
+     affine inequality pairs whose coefficients fit within [max_int], ordered
+     simplest first so explicit aliases eliminate source coordinates before
+     redundant large-coefficient equations. *)
   let affine_eqs = lazy (
-    List.filter_map (function
+    let eqs, leqs = List.fold_left (fun (eqs, leqs) -> function
         | Eq (a,b,_) as atom when affine a && affine b ->
           (match flatten ~cmp_v atom with
            | Eq_w (vars,_,_ as row) when vars <> [] && row_fits_sides row ->
-             Some row
-           | _ -> None)
-        | _ -> None) cnj) in
+             row :: eqs, leqs
+           | _ -> eqs, leqs)
+        | Leq (a,b,_) as atom when affine a && affine b ->
+          (match flatten ~cmp_v atom with
+           | Leq_w (vars,_,_ as row) when vars <> [] && row_fits_sides row ->
+             eqs, row :: leqs
+           | _ -> eqs, leqs)
+        | _ -> eqs, leqs) ([], []) cnj in
+    let opp_eqs =
+      let seen = List.fold_left (fun acc row ->
+          WSet.add (norm_by_gcd row) acc) WSet.empty leqs in
+      List.filter (fun row ->
+          WSet.mem (norm_by_gcd (mult !/(-1) row)) seen) leqs in
+    let max_abs (vars, cst, _) =
+      List.fold_left (fun acc (_, k) -> max_num acc (abs_num k)) (abs_num cst) vars in
+    let by_size (vars1, _, _ as r1) (vars2, _, _ as r2) =
+      let c = compare_num (max_abs r1) (max_abs r2) in
+      if c <> 0 then c else compare (List.length vars1) (List.length vars2) in
+    List.sort by_size (List.rev_append eqs opp_eqs)) in
   (* Incremental reduced row echelon elimination on affine rows. Ordering
-     source coordinates first and surviving coordinates last expresses
-     source terms in surviving coordinates before consulting solved fallback
-     constants, without modifying [solve]. *)
-  let elim_affine ~cmp_v rows =
+     source coordinates first and surviving coordinates last—and skipping any
+     root-only row—keeps candidate coordinates fixed throughout reconstruction
+     so redundant root constraints cannot overwrite explicit aliases. *)
+  let elim_affine ~cmp_v ~is_root rows =
     let rec loop acc = function
       | [] -> Some acc
       | row :: rest ->
@@ -1249,9 +1266,11 @@ let source_scale_detail ~cmp_v cnj =
         match vars with
         | [] -> if cst =/ !/0 then loop acc rest else None
         | (m, k) :: tail ->
-          let rhs = mult (!/(-1) // k) (tail, cst, loc) in
-          let acc = MonMap.map (subst_one ~cmp_v (m, rhs)) acc in
-          loop (MonMap.add m rhs acc) rest in
+          if is_root m then loop acc rest
+          else
+            let rhs = mult (!/(-1) // k) (tail, cst, loc) in
+            let acc = MonMap.map (subst_one ~cmp_v (m, rhs)) acc in
+            loop (MonMap.add m rhs acc) rest in
     loop MonMap.empty rows in
   fun eqs ~equ candidate ->
     let sources = Lazy.force sources in
@@ -1272,12 +1291,10 @@ let source_scale_detail ~cmp_v cnj =
       let t1 = tier v1 and t2 = tier v2 in
       if t1 <> t2 then compare t1 t2
       else cmp_v v1 v2 in
-    match elim_affine ~cmp_v:cmp_v' (Lazy.force affine_eqs) with
+    match elim_affine ~cmp_v:cmp_v' ~is_root (Lazy.force affine_eqs) with
     | None -> Scale_miss
     | Some raw_sb ->
-      let affine_sb = MonMap.fold (fun m rhs acc ->
-          if is_root m then acc else MonMap.add m (norm_w ~cmp_v rhs) acc)
-          raw_sb MonMap.empty in
+      let affine_sb = MonMap.map (norm_w ~cmp_v) raw_sb in
       (* Keep degree-1 solved bindings not rebuilt by [affine_sb], including
          nonlinear right-hand sides that cancel after substitution. *)
       let eqs_fallback = MonMap.filter (fun m (rhs_vars, _, _) ->
@@ -1311,7 +1328,9 @@ let source_scale_detail ~cmp_v cnj =
         let ratio = coefficient w (Some m) // k in
         if ratio =/ !/0 || not (equal_w ~cmp_v w (mult ratio candidate))
         then None
-        else Some (equation, ratio >/ !/0, row_fits_atom w, w, loc_union src_loc loc) in
+        else
+          let fits = row_fits_atom w || (equ && row_fits_split_eq w) in
+          Some (equation, ratio >/ !/0, fits, w, loc_union src_loc loc) in
       let rec find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc = function
         | [] ->
           (* Leave two-summand integer equations to [expand_signed_sides]. *)

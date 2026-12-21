@@ -281,6 +281,29 @@ let r3_min_int_tests =
               ~guess:false ~initstep:false [[], blocked @ guard; [], blocked @ opp] with
       | Error (exn, _) -> assert_equal expected_exn exn
       | Ok _ -> assert_failure "expected located NoAnswer from disjelim on unpublishable equation");
+
+    "#959: negative-premise simplification ignores blocked fractional overflow in dead cell" >:: (fun () ->
+      let min_s = string_of_int min_int and max_s = string_of_int max_int in
+      let settings = SearchWiring.settings_of_globals () in
+      let bvs = VarSet.empty in
+      let q = { empty_q with uni_v = (fun _ -> false) } in
+      let dead_neg =
+        parse_num_formula
+          ("z = 2 x - 2 y ∧ 1/" ^ max_s ^ " = " ^ min_s ^ " z ∧ 0 ≤ x ∧ x ≤ -1") in
+      let call = {
+        Sort.bvs; rigid_params = VarSet.empty; xbvs = [];
+        orig_ren = Hashtbl.create 4; b_of_v = (fun v -> v);
+        upward_of = (fun _ _ -> false);
+        nonparam_vars = VarSet.empty; allow_fractional = (fun _ -> false);
+        round = 0; trace_site = "test"; recover_caller = false;
+        dissociate = false; neg_before_abd = true; any_negatives = true;
+      } in
+      let brs = [true, [], parse_num_formula "0 ≤ i", parse_num_formula "0 ≤ i"] in
+      let negatives = [Sort.{ cell = dead_neg; premise = dead_neg; loc }] in
+      match N.abd ~settings q call ~discard:[] ~negatives brs with
+      | Ok ((_, ans), _) -> assert_equal [] ans
+      | Error (exn, _) ->
+        assert_failure ("expected dead negative cell to be discarded, got " ^ Printexc.to_string exn));
   ]
 
 let r6_integrality_tests =

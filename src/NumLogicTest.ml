@@ -712,13 +712,12 @@ let tests = "NumLogic" >::: [
           (not (has_var v)))
       [l1; l2]);
   "#739 projection" >::: (
-    let low = string_of_int min_int in
-    let check source expected guard =
-      source >:: (fun () ->
+    let check_projection ?exact_row name source expected guard =
+      name >:: (fun () ->
           let expected = numeric_formula expected in
           let preserve = NumDefs.fvs_formula (expected @ numeric_formula guard) in
           let opposite = match numeric_formula guard with
-            | [Leq (a,b,lc)] -> [Leq (b,a,lc)]
+            | [Leq (a, b, lc)] -> [Leq (b, a, lc)]
             | _ -> assert false in
           let br = numeric_formula source in
           let inputs = [br @ numeric_formula guard; br @ opposite] in
@@ -729,11 +728,17 @@ let tests = "NumLogic" >::: [
               assert_bool "input implies answer" (implies_cnj (satisfiable_exn input) ans))
             inputs;
           let survives phi =
-            assert_bool "eliminated variables absent" (VarSet.subset (NumDefs.fvs_formula phi) preserve);
-            implies_cnj (satisfiable_exn phi) expected in
+            assert_bool "eliminated variables absent"
+              (VarSet.subset (NumDefs.fvs_formula phi) preserve);
+            implies_cnj (satisfiable_exn phi) expected &&
+            (match exact_row with
+             | None -> true
+             | Some pred -> pred expected phi) in
           assert_equal ~msg:"shared comparison in answer and both regions"
             ~printer:(fun flags -> String.concat ", " (List.map string_of_bool flags))
             [true; true; true] (List.map survives (ans :: regions))) in
+    let low = string_of_int min_int in
+    let check source expected guard = check_projection source source expected guard in
     let shared source guard = check source source guard in
     [
       shared ("1/2 x ≤ " ^ low ^ " y") "0 ≤ x";
@@ -757,85 +762,84 @@ let tests = "NumLogic" >::: [
         ("1/2 n + 1/2 = " ^ low ^ " x") "0 ≤ n";
       check ("l = n + 1 ∧ y = 2 x ∧ 1/2 l ≤ " ^ low ^ " y")
         ("1/4 n + 1/4 ≤ " ^ low ^ " x") "0 ≤ n";
-    ]);
-  "#959 projection" >::: (
-    let low = string_of_int min_int in
-    let half_low = string_of_int (min_int / 2) in
-    let eq_row_match expected phi =
-      let exp = match flatten ~cmp_v:compare (List.hd expected) with
-        | Eq_w row -> row
-        | _ -> assert false in
-      List.exists (fun a ->
-          match flatten ~cmp_v:compare a with
-          | Eq_w row ->
-            equal_w ~cmp_v:compare row exp ||
-            equal_w ~cmp_v:compare row (mult !/(-1) exp)
-          | _ -> false) phi in
-    let check name source expected guard =
-      name >:: (fun () ->
-          let expected = numeric_formula expected in
-          let preserve = NumDefs.fvs_formula (expected @ numeric_formula guard) in
-          let opposite = match numeric_formula guard with
-            | [Leq (a, b, lc)] -> [Leq (b, a, lc)]
+      "#959 projection" >::: (
+        let half_low = string_of_int (min_int / 2) in
+        let high = string_of_int max_int in
+        let a1 = string_of_int (max_int - 1) in
+        let eq_row_match expected phi =
+          let exp = match flatten ~cmp_v:compare (List.hd expected) with
+            | Eq_w row -> row
             | _ -> assert false in
-          let br = numeric_formula source in
-          let inputs = [br @ numeric_formula guard; br @ opposite] in
-          let _, _, ans, regions = disjelim empty_q ~target_vs:preserve ~preserve
-              ~bvs:preserve (List.map (fun phi -> [], phi) inputs) in
-          assert_equal 2 (List.length regions);
-          List.iter (fun input ->
-              assert_bool "input implies answer" (implies_cnj (satisfiable_exn input) ans))
-            inputs;
-          let survives phi =
-            assert_bool "eliminated variables absent"
-              (VarSet.subset (NumDefs.fvs_formula phi) preserve);
-            implies_cnj (satisfiable_exn phi) expected && eq_row_match expected phi in
-          assert_equal ~msg:"shared equation and exact scale in answer and both regions"
-            ~printer:(fun flags -> String.concat ", " (List.map string_of_bool flags))
-            [true; true; true] (List.map survives (ans :: regions))) in
-    [
-      check "unit affine equation"
-        ("z = x - y ∧ 1/2 = " ^ low ^ " z")
-        ("1/2 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "unit affine opposite bounds"
-        ("z = x - y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
-        ("1/2 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "doubled affine equation"
-        ("z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z")
-        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "doubled affine opposite bounds"
-        ("z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
-        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "asymmetric affine equation"
-        ("z = x - 2 y ∧ 1/2 = " ^ low ^ " z")
-        ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
-      check "asymmetric affine opposite bounds"
-        ("z = x - 2 y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
-        ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
-      check "reversed binding sides"
-        ("2 x - 2 y = z ∧ 1/2 = " ^ low ^ " z")
-        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "two-sided affine binding"
-        ("z + 2 y = 2 x ∧ 1/2 = " ^ low ^ " z")
-        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "reversed bound order"
-        ("z = 2 x - 2 y ∧ " ^ low ^ " z ≤ 1/2 ∧ 1/2 ≤ " ^ low ^ " z")
-        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "chained affine bindings"
-        ("z = w - y ∧ w = 2 x - y ∧ 1/2 = " ^ low ^ " z")
-        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "non-constant fractional source"
-        ("z = 2 x - 2 y ∧ 1/2 w = " ^ low ^ " z")
-        ("1/4 w + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
-      check "affine binding with implicit zero"
-        ("z = 2 x - 2 y ∧ 0 ≤ x ∧ x ≤ 0 ∧ 1/2 = " ^ low ^ " z")
-        ("1/4 + " ^ low ^ " y = 0") "0 ≤ w";
-      check "surviving mark alongside perturbed mark"
-        ("z = 2 x - 2 y ∧ 1/2 + " ^ low ^ " x = " ^ low ^ " z")
-        ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
-      check "alias survives fitting solved constant"
-        ("y = 4 x ∧ 4/3 = " ^ low ^ " y")
-        ("1/3 = " ^ low ^ " x") "0 ≤ w";
+          List.exists (fun a ->
+              match flatten ~cmp_v:compare a with
+              | Eq_w row ->
+                equal_w ~cmp_v:compare row exp ||
+                equal_w ~cmp_v:compare row (mult !/(-1) exp)
+              | _ -> false) phi in
+        let check name source expected guard =
+          check_projection ~exact_row:eq_row_match name source expected guard in
+        [
+          check "unit affine equation"
+            ("z = x - y ∧ 1/2 = " ^ low ^ " z")
+            ("1/2 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "unit affine opposite bounds"
+            ("z = x - y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
+            ("1/2 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "doubled affine equation"
+            ("z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "doubled affine opposite bounds"
+            ("z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "asymmetric affine equation"
+            ("z = x - 2 y ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
+          check "asymmetric affine opposite bounds"
+            ("z = x - 2 y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
+            ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
+          check "reversed binding sides"
+            ("2 x - 2 y = z ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "two-sided affine binding"
+            ("z + 2 y = 2 x ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "reversed bound order"
+            ("z = 2 x - 2 y ∧ " ^ low ^ " z ≤ 1/2 ∧ 1/2 ≤ " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "chained affine bindings"
+            ("z = w - y ∧ w = 2 x - y ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "non-constant fractional source"
+            ("z = 2 x - 2 y ∧ 1/2 w = " ^ low ^ " z")
+            ("1/4 w + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "affine binding with implicit zero"
+            ("z = 2 x - 2 y ∧ 0 ≤ x ∧ x ≤ 0 ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = 0") "0 ≤ w";
+          check "surviving mark alongside perturbed mark"
+            ("z = 2 x - 2 y ∧ 1/2 + " ^ low ^ " x = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
+          check "alias survives fitting solved constant"
+            ("y = 4 x ∧ 4/3 = " ^ low ^ " y")
+            ("1/3 = " ^ low ^ " x") "0 ≤ w";
+          check "alias survives redundant root equation"
+            ("y = 2 x ∧ 1/2 = " ^ low ^ " y ∧ " ^ a1 ^ " x + y = -1/4")
+            ("1/4 = " ^ low ^ " x") "0 ≤ w";
+          check "alias survives redundant root equation first"
+            (a1 ^ " x + y = -1/4 ∧ y = 2 x ∧ 1/2 = " ^ low ^ " y")
+            ("1/4 = " ^ low ^ " x") "0 ≤ w";
+          check "multi-term binding survives redundant root equation"
+            ("z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z ∧ " ^ a1 ^ " x + z = " ^ a1 ^ " y - 1/4")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "multi-term binding survives redundant root equation first"
+            (a1 ^ " x + z = " ^ a1 ^ " y - 1/4 ∧ z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "opposite affine bounds witness binding"
+            ("z ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "integer-summand equation survives projection"
+            ("z = " ^ low ^ " x1 + 1/2 w + " ^ high ^ " y ∧ w = 2 x3 ∧ y = 2 x2")
+            ("z = " ^ low ^ " x1 + x3 + " ^ high ^ " x2 + " ^ high ^ " x2") "0 ≤ x1";
+        ]);
     ]);
   "#739 widening and simplification retain a fractional bound" >:: (fun () ->
     let phi = numeric_formula ("1/2 ≤ " ^ string_of_int min_int ^ " x") in
@@ -2973,6 +2977,23 @@ let tests = "NumLogic" >::: [
       check_eq "alias survives fitting solved constant"
         ~image:("1/3 = " ^ low ^ " x")
         ["y = 4 x ∧ 4/3 = " ^ low ^ " y"];
+      check_eq "alias survives redundant root equation"
+        ~image:("1/4 = " ^ low ^ " x")
+        ["y = 2 x ∧ 1/2 = " ^ low ^ " y ∧ " ^ string_of_int (max_int - 1) ^ " x + y = -1/4"];
+      check_eq "alias survives redundant root equation first"
+        ~image:("1/4 = " ^ low ^ " x")
+        [string_of_int (max_int - 1) ^ " x + y = -1/4 ∧ y = 2 x ∧ 1/2 = " ^ low ^ " y"];
+      check_eq "multi-term binding survives redundant root equation" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z ∧ " ^
+         string_of_int (max_int - 1) ^ " x + z = " ^ string_of_int (max_int - 1) ^ " y - 1/4"];
+      check_eq "multi-term binding survives redundant root equation first" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        [string_of_int (max_int - 1) ^ " x + z = " ^ string_of_int (max_int - 1) ^ " y - 1/4 ∧ " ^
+         "z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "opposite affine bounds witness binding" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ low ^ " z"];
       "integer-summand equation fallback stays publishable" >:: (fun () ->
           let keep = vars_of_list (List.map v ["x1"; "x2"; "x3"]) in
           let input = numeric_formula

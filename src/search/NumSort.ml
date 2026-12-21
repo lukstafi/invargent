@@ -461,7 +461,9 @@ module Make
                 List.map (NumDefs.nsubst_atom sb) bounds
               with
               | NumLogic.Projection_limit _ | Contradiction _ -> bounds
-              | Failure msg when msg = "int_of_big_int" -> bounds in
+              | Failure msg when msg = "int_of_big_int" -> bounds
+              | NoAnswer (Num_sort, msg, _, _)
+                when msg = NumDefs.source_range_error_msg -> bounds in
           let num_neg_cns = map_some
               (fun (g : formula Sort.negative) ->
                  let elimvs = VarSet.diff (NumDefs.fvs_formula g.cell) neg_keep_vs in
