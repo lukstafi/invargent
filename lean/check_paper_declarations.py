@@ -113,6 +113,7 @@ def icfp_map(source, start, end, allowed=()):
         if not match:
             raise ValueError(f"malformed Lean citation: {text[found.start():][:80]}")
         namespace, module, name, cited = match.groups()
+        # A module citation has no declaration name: check_declarations checks the module.
         if cited:
             yield None, [f"InvarGenT.{cited}"]
         else:
@@ -206,8 +207,8 @@ PAPERS = {
     ICFP_PAPER: icfp_preamble,
     ICFP: partial(icfp_map, start=r"\paragraph{Machine-checked steps}", end=r"\ifdraft",
                   allowed=[r"\texttt{InvarGenT}"]),
-    ICFP_CHECKER: partial(icfp_map, start="% lean/check_paper_declarations.py reads",
-                          end=r"\subsection"),
+    ICFP_CHECKER: partial(icfp_map, end=r"\subsection",
+                          start="% lean/check_paper_declarations.py checks every Lean citation"),
 }
 
 

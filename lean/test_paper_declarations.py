@@ -8,7 +8,7 @@ from check_paper_declarations import (
     TILING_MAP, check_declarations, check_paths,
 )
 
-CHECKER_MARKER = "% lean/check_paper_declarations.py reads the Lean citations.\n"
+CHECKER_MARKER = "% lean/check_paper_declarations.py checks every Lean citation.\n"
 
 
 class DeclarationChecks(unittest.TestCase):

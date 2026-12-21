@@ -113,7 +113,8 @@ When the certificate supplies a scoped term $t$ for a free order or lattice vari
 A witness naming a declared constant such as $e \eqd A$ therefore fixes $e$ in the outer world and passes that bitvector across $\textsf{SatEx}$ without capturing constants inside it.
 By contrast, any residual order or lattice existential outside $\textsf{SatEx}$ is strengthened to a universal quantifier so only a uniform term witness passes, whereas $\textsf{SatEx}$ itself stays unstrengthened.
 
-% lean/check_paper_declarations.py reads the Lean citations from here to the next subsection.
+% lean/check_paper_declarations.py checks every Lean citation in this file, and from here
+% to the next subsection it refuses a Lean name printed without the citation macros.
 In the companion Lean formalization, this mixed reading is stated directly by \leandecl[Symbolic]{InvarGenT.Symbolic.Language}{Form.holds\_satEx} and \leandecl[Symbolic]{InvarGenT.Symbolic.Language}{write\_out} in \leanmod{Symbolic.Language}, together with \leandecl[Symbolic.SortModel]{InvarGenT.Symbolic.Terms}{Term.eval} in \leanmod{Symbolic.Terms}.
 The rule $\textsf{SatEx}_{xs}(p)$ quantifies over a fresh world and values for $xs$, while every variable $e \notin xs$ (vacuously satisfied for $xs = \varnothing$) keeps its outer valuation; variables read from the valuation and constants read from the current world.
 The \leanmod{Lattice.Bits} module instantiates this semantics over a finite reflexive and transitive preorder (\leandecl[Lattice]{InvarGenT.Lattice.Bits}{Order}) whose worlds (\leandecl[Lattice]{InvarGenT.Lattice.Bits}{Order.World}) are upward-closed bitvectors (\leandecl[Lattice]{InvarGenT.Lattice.Bits}{Order.Up}), matching the declared poset and both uses of the up-set axioms.
