@@ -766,6 +766,7 @@ let tests = "NumLogic" >::: [
         let half_low = string_of_int (min_int / 2) in
         let high = string_of_int max_int in
         let a1 = string_of_int (max_int - 1) in
+        let d_const = string_of_int (-(min_int / 4) * 3) in
         let eq_row_match expected phi =
           let exp = match flatten ~cmp_v:compare (List.hd expected) with
             | Eq_w row -> row
@@ -833,12 +834,21 @@ let tests = "NumLogic" >::: [
           check "multi-term binding survives redundant root equation first"
             (a1 ^ " x + z = " ^ a1 ^ " y - 1/4 ∧ z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z")
             ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "alias survives redundant constant binding"
+            ("y = 4 x ∧ 4/3 = " ^ low ^ " y ∧ y = -1/" ^ d_const)
+            ("1/3 = " ^ low ^ " x") "0 ≤ w";
           check "opposite affine bounds witness binding"
             ("z ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "differently scaled opposite affine bounds witness binding"
+            ("z ≤ 2 x - 2 y ∧ x - y ≤ 1/2 z ∧ 1/2 = " ^ low ^ " z")
             ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
           check "integer-summand equation survives projection"
             ("z = " ^ low ^ " x1 + 1/2 w + " ^ high ^ " y ∧ w = 2 x3 ∧ y = 2 x2")
             ("z = " ^ low ^ " x1 + x3 + " ^ high ^ " x2 + " ^ high ^ " x2") "0 ≤ x1";
+          check "split candidate survives oversized source image"
+            ("2 z = " ^ low ^ " x1 + 1/2 w + " ^ high ^ " y ∧ w = 4 x3 ∧ y = 4 x2")
+            ("z = " ^ half_low ^ " x1 + x3 + " ^ high ^ " x2 + " ^ high ^ " x2") "0 ≤ x1";
         ]);
     ]);
   "#739 widening and simplification retain a fractional bound" >:: (fun () ->
@@ -2991,9 +3001,15 @@ let tests = "NumLogic" >::: [
         ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
         [string_of_int (max_int - 1) ^ " x + z = " ^ string_of_int (max_int - 1) ^ " y - 1/4 ∧ " ^
          "z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "alias survives redundant constant binding"
+        ~image:("1/3 = " ^ low ^ " x")
+        ["y = 4 x ∧ 4/3 = " ^ low ^ " y ∧ y = -1/" ^ string_of_int (-(min_int / 4) * 3)];
       check_eq "opposite affine bounds witness binding" ~keep:["x"; "y"]
         ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
         ["z ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "differently scaled opposite affine bounds witness binding" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z ≤ 2 x - 2 y ∧ x - y ≤ 1/2 z ∧ 1/2 = " ^ low ^ " z"];
       "integer-summand equation fallback stays publishable" >:: (fun () ->
           let keep = vars_of_list (List.map v ["x1"; "x2"; "x3"]) in
           let input = numeric_formula
@@ -3003,6 +3019,9 @@ let tests = "NumLogic" >::: [
               let sb, _, rem = separate_subst empty_q ~keep ~apply input in
               equivalent sb rem)
             [false; true]);
+      check_eq "split candidate survives oversized source image" ~keep:["z"; "x1"; "x2"; "x3"]
+        ~image:("z = " ^ half_low ^ " x1 + x3 + " ^ high ^ " x2 + " ^ high ^ " x2")
+        ["2 z = " ^ low ^ " x1 + 1/2 w + " ^ high ^ " y ∧ w = 4 x3 ∧ y = 4 x2"];
       "cancelling nonlinear bindings survive affine recovery" >:: (fun () ->
           let keep = vars_of_list (List.map v ["x"; "y"]) in
           let input = numeric_formula

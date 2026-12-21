@@ -1227,31 +1227,40 @@ let source_scale_detail ~cmp_v cnj =
       VarSet.empty (Lazy.force sources)) in
   (* Solving [z = 2 x - 2 y] together with [1/2 = min_int z] replaces [z]
      with a constant. Retain non-source affine equations and direct opposite
-     affine inequality pairs whose coefficients fit within [max_int], ordered
-     simplest first so explicit aliases eliminate source coordinates before
-     redundant large-coefficient equations. *)
+     affine inequality pairs with at least two variables whose coefficients fit
+     within [max_int], ordered by integer height so explicit aliases eliminate
+     source coordinates before redundant large-coefficient equations. One-variable
+     constants are left to [eqs_fallback] so they cannot shadow bindings. *)
   let affine_eqs = lazy (
+    let has_two = function _ :: _ :: _ -> true | _ -> false in
     let eqs, leqs = List.fold_left (fun (eqs, leqs) -> function
         | Eq (a,b,_) as atom when affine a && affine b ->
           (match flatten ~cmp_v atom with
-           | Eq_w (vars,_,_ as row) when vars <> [] && row_fits_sides row ->
+           | Eq_w (vars,_,_ as row) when has_two vars && row_fits_sides row ->
              row :: eqs, leqs
            | _ -> eqs, leqs)
         | Leq (a,b,_) as atom when affine a && affine b ->
           (match flatten ~cmp_v atom with
-           | Leq_w (vars,_,_ as row) when vars <> [] && row_fits_sides row ->
+           | Leq_w (vars,_,_ as row) when has_two vars && row_fits_sides row ->
              eqs, row :: leqs
            | _ -> eqs, leqs)
         | _ -> eqs, leqs) ([], []) cnj in
     let opp_eqs =
+      let canon row = norm_by_gcd (norm_by_lcd row) in
       let seen = List.fold_left (fun acc row ->
-          WSet.add (norm_by_gcd row) acc) WSet.empty leqs in
+          WSet.add (canon row) acc) WSet.empty leqs in
       List.filter (fun row ->
-          WSet.mem (norm_by_gcd (mult !/(-1) row)) seen) leqs in
-    let max_abs (vars, cst, _) =
-      List.fold_left (fun acc (_, k) -> max_num acc (abs_num k)) (abs_num cst) vars in
+          WSet.mem (canon (mult !/(-1) row)) seen) leqs in
+    let num_height k =
+      let r = ratio_of_num k in
+      Big_int.max_big_int
+        (Big_int.abs_big_int (Ratio.numerator_ratio r))
+        (Big_int.abs_big_int (Ratio.denominator_ratio r)) in
+    let max_height (vars, cst, _) =
+      List.fold_left (fun acc (_, k) ->
+          Big_int.max_big_int acc (num_height k)) (num_height cst) vars in
     let by_size (vars1, _, _ as r1) (vars2, _, _ as r2) =
-      let c = compare_num (max_abs r1) (max_abs r2) in
+      let c = Big_int.compare_big_int (max_height r1) (max_height r2) in
       if c <> 0 then c else compare (List.length vars1) (List.length vars2) in
     List.sort by_size (List.rev_append eqs opp_eqs)) in
   (* Incremental reduced row echelon elimination on affine rows. Ordering
@@ -1333,13 +1342,19 @@ let source_scale_detail ~cmp_v cnj =
           Some (equation, ratio >/ !/0, fits, w, loc_union src_loc loc) in
       let rec find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc = function
         | [] ->
-          (* Leave two-summand integer equations to [expand_signed_sides]. *)
-          if equ && row_fits_split_eq candidate then Scale_miss
-          else
-            (match blocked_eq, pos_loc, neg_loc with
-             | Some lc, _, _ -> Scale_blocked lc
-             | None, Some lc1, Some lc2 -> Scale_blocked (loc_union lc1 lc2)
-             | _ -> Scale_miss)
+          let blocked_loc = match blocked_eq, pos_loc, neg_loc with
+            | Some lc, _, _ -> Some lc
+            | None, Some lc1, Some lc2 -> Some (loc_union lc1 lc2)
+            | _ -> None in
+          (match blocked_loc with
+           | None -> Scale_miss
+           | Some lc ->
+             if equ then
+               let norm_cand = atom_norm_row candidate in
+               if row_fits_split_eq norm_cand then Scale_recovered norm_cand
+               else if row_fits_split_eq candidate then Scale_recovered candidate
+               else Scale_blocked lc
+             else Scale_blocked lc)
         | source :: rest ->
           match image source with
           | Some (true,_,true,w,_) when equ -> Scale_recovered w
