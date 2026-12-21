@@ -136,10 +136,7 @@ let interrupted_report ~signal_before_report ~signal_during_report =
           if n > 0 then (Buffer.add_subbytes acc buf 0 n; go ())
         | exception Unix.Unix_error (Unix.EINTR, _, _) -> go () in
     go () in
-  let contains sub acc =
-    let s = Buffer.contents acc and n = String.length sub in
-    let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
-    at 0 in
+  let contains sub acc = InvarGenTTest.contains (Buffer.contents acc) sub in
   Fun.protect
     ~finally:(fun () ->
         if not (poll_exit ()) then begin
