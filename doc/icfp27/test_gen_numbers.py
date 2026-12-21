@@ -376,6 +376,22 @@ class CheckerLinesTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout, "\\newcommand{\\NCheckerLines}{6}\n")
 
+    def test_committed_count_matches_checker_sources(self):
+        # The paper prints this count. Before this comparison, an edit to the
+        # checker left it stale until the artifact was packaged (#995).
+        if shutil.which("ocaml") is None:
+            self.skipTest("ocaml is not on PATH, so checker-lines.tex is not compared")
+        proc = subprocess.run(
+            ["ocaml", str(DOC_DIR / "count_checker.ml"), str(ROOT)],
+            capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
+        # Bytes, as package_artifact.py compares them: a CRLF copy is stale too.
+        self.assertEqual(
+            proc.stdout, (DOC_DIR / "checker-lines.tex").read_bytes(),
+            "doc/icfp27/checker-lines.tex is stale; regenerate it with "
+            "`ocaml doc/icfp27/count_checker.ml . > doc/icfp27/checker-lines.tex` "
+            "or `dune build @paper`")
+
 
 class GenNumbersCliTest(unittest.TestCase):
     def test_reports_missing_solver_column_without_rows(self):
