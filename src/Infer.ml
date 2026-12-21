@@ -3076,6 +3076,7 @@ type guard_entry = {
   calls : (int * answer) list;
   use_checks : formula;
   identity_uses : typ list;
+  caller_atoms : ((bool * atom) list * VarSet.t) option;
   instance_vars : VarSet.t;
 }
 
@@ -3110,6 +3111,32 @@ and freshen_binders ren vs =
   VarSet.fold (fun v (vs, ren) ->
       let w = freshen_var v in VarSet.add w vs, VarMap.add v w ren)
     vs (VarSet.empty, ren)
+
+(* Every atom of [cn], marked [true] where [cn] asserts it, possibly under a
+   premise, and [false] where it is a premise, one of several alternatives,
+   or a rigid inhabitation check. [lets] collects the binders of ordinary
+   lets. *)
+let rec positioned_atoms ?(concl = true) ~lets acc cn =
+  let recur = positioned_atoms ~lets in
+  let add concl acc phi = List.fold_left (fun acc a -> (concl, a) :: acc) acc phi in
+  match cn with
+  | A phi -> add concl acc phi
+  | And cns -> List.fold_left (recur ~concl) acc cns
+  | Impl (prem, cn) -> recur ~concl (add false acc prem) cn
+  | All (_, cn) | Ex (_, cn) -> recur ~concl acc cn
+  | Or (b0, [bs, (A [NotEx (rhs, _)] as c_cn), ([Eqty (TVar x, t, _)] as link), _], cn)
+    when VarSet.is_empty bs && x = b0 && t = rhs ->
+    (* An ordinary let has one alternative. Its link only names the let's
+       type, so [b0 = rhs ⟹ cn] under a universal [b0] asserts what
+       [b0 = rhs ∧ cn] does under an existential one. *)
+    lets := VarSet.add b0 !lets;
+    recur ~concl (recur ~concl (add concl acc link) c_cn) cn
+  | Or (_, disjs, cn) ->
+    let acc = List.fold_left (fun acc (_, c_cn, entered, _) ->
+        recur ~concl:false (add false acc entered) c_cn) acc disjs in
+    recur ~concl acc cn
+  | ArmCheck _ -> acc
+  | RigidInhab (phi, _) -> add false acc phi
 
 (* The types at which [cn] calls predicate [i], at any depth. *)
 let rec chi_calls i acc = function
@@ -3194,7 +3221,7 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
     VarMap.map (fun (t, lc) ->
         erase_index_args (ref VarSet.empty) (hvsubst_typ rename t), lc) shapes
 
-let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
+let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~item_cn
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   (* Display substitutions run in three stages:
@@ -3564,9 +3591,19 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
      split = None; guard = None},
     raw_scrut, scrut_shown, typ_sb, rename, raw_locals, raw_outer, requires_sep in
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
+  (* The item's constraint holds every atom on a variable it generated, while
+     another hole's observation may carry obligations the constraint lacks. A
+     caller's obligations are recovered only when this guard is the item's
+     one hole. *)
+  let item_atoms = lazy (
+    let lets = ref VarSet.empty in
+    let atoms = positioned_atoms ~lets [] item_cn in
+    atoms, !lets) in
+  let single_hole h =
+    List.for_all (fun o -> o.hole_loc = h.hole_loc) observations in
   let plain_entry = {local_preconds = []; open_result = VarSet.empty;
                      linked = VarSet.empty; calls = chi_sb; use_checks = []; identity_uses = [];
-                     instance_vars = VarSet.empty} in
+                     caller_atoms = None; instance_vars = VarSet.empty} in
   let guard_entry h gh given_sep requires =
     let locals = if gh.gh_kind <> Guard_if || gh.gh_then_holes then [] else
         List.filter_map (fun o -> match Lazy.force o with
@@ -3655,6 +3692,18 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         let cnj_typ = update_sb ~more_sb:(relate shapes) entry.cnj_typ in
         let instance use = subst_typ cnj_typ (subst_typ sb use) in
         let identity_uses = List.map instance uses in
+        (* The item's atoms, except the identity local's own predicate at
+           its uses, whose equations [use_checks] carry. *)
+        let caller_atoms = match identity with
+          | Some i when single_hole h ->
+            let atoms, lets = Lazy.force item_atoms in
+            Some (List.concat_map (fun (concl, a) ->
+                match a with
+                | PredVarU (j, _, _) when j = i -> []
+                | _ -> List.map (fun a -> concl, a)
+                         (subst_formula cnj_typ (subst_formula sb [a])))
+                atoms, lets)
+          | _ -> None in
         let calls = List.map (fun (i, (vs, phi)) ->
             if not (List.mem_assoc i locals) then i, (vs, phi) else
             let extra = ref VarSet.empty in
@@ -3806,7 +3855,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
         {given_sep with cnj_typ},
         {local_preconds = sep_formula entry @ entry.cnj_so; open_result;
          linked = VarSet.union linked rigid; calls; use_checks; identity_uses;
-         instance_vars} in
+         caller_atoms; instance_vars} in
       let alternative = match VarSet.elements result, returning, gh.gh_else with
         | [r], [i, Fun (TVar p, TVar res), uses], Some (_, _, false)
           when res = r && VarMap.mem p shapes ->
@@ -4094,7 +4143,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     match h.hole_guard with
     | Some gh ->
       let {local_preconds; open_result; linked; calls; use_checks; identity_uses;
-           instance_vars} = entry in
+           caller_atoms; instance_vars} = entry in
       let mk_guard outcome ~comparisons ~carriers ~else_status ~edit ~reason =
         { outer_report with
           Holes.guard = Some {
@@ -4178,14 +4227,84 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
            let open_caller_result v =
              var_sort v = Type_sort &&
              (not (q.uni_v v) || (not written && VarSet.mem v nice_names)) in
+           (* A private integer result index can take the argument's index
+              under identity, provided the caller's obligations on it hold
+              there. They are the item's atoms connected to the index through
+              the item's existential variables outside the hole's scope. The
+              item's constraint holds every atom on such a variable, so the
+              connected atoms are complete. A universal or generalized
+              variable they mention stays universal. Each atom is one of the
+              following:
+              - neutral: a reflexive type equation or [NotEx];
+              - recovered: a type equation or numeric atom the item asserts,
+                checked without its premises;
+              - anything else, which keeps the refusal: a premise, a
+                disjunct, another predicate, an order or lattice atom, or an
+                atom on an existential of the hole's scope. *)
+           let private_results = List.fold_left (fun acc use ->
+               match subst_typ typ_sb use with
+               | Fun (_, TVar v) when open_caller_result v -> acc
+               | Fun (_, res) -> VarSet.union acc (VarSet.diff (fvs_typ res) all_enclosing)
+               | _ -> acc) VarSet.empty identity_uses in
+           let lets = match caller_atoms with Some (_, lets) -> lets | None -> VarSet.empty in
+           let fixed v =
+             VarSet.mem v enclosing_vars || VarSet.mem v nice_names
+             || (q.uni_v v && not (VarSet.mem v lets)) in
+           let recovered =
+             if VarSet.is_empty private_results then Some [] else
+             match caller_atoms with
+             | Some (atoms, _)
+               when VarSet.for_all (fun v ->
+                   var_sort v = Int_sort && not (fixed v)) private_results ->
+               let atoms = List.concat_map (fun (concl, a) ->
+                   List.map (fun a -> concl, a, fvs_formula [a])
+                     (subst_formula typ_sb [a])) atoms in
+               let rec connected comp =
+                 let touching = List.filter (fun (_, _, fvs) ->
+                     not (VarSet.disjoint fvs comp)) atoms in
+                 let comp' = List.fold_left (fun acc (_, _, fvs) ->
+                     VarSet.union acc (VarSet.filter (fun v -> not (fixed v)) fvs))
+                     comp touching in
+                 if VarSet.equal comp comp' then touching else connected comp' in
+               List.fold_left (fun acc (concl, a, fvs) ->
+                   Option.bind acc (fun acc ->
+                       if not (VarSet.disjoint fvs ex_enclosing) then None else
+                       match a with
+                       | Eqty (t1, t2, _) when t1 = t2 -> Some acc
+                       | NotEx _ -> Some acc
+                       | (Eqty _ | Terms.A (Num_atom _)) when concl -> Some (a :: acc)
+                       | _ -> None))
+                 (Some []) (connected private_results)
+             | _ -> None in
            let known_use use = match subst_typ typ_sb use with
              | Fun (arg, TVar v) when open_caller_result v -> known arg
-             | Fun (arg, res) -> known arg && known res
+             | Fun (arg, res) -> known arg && (known res || recovered <> None)
              | _ -> false in
            if not (List.for_all known_use identity_uses) then
              mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
                ~else_status:None ~edit:None ~reason:(Some "unresolved caller index")
            else
+           (* The caller's obligations hold or fail at the call, whatever
+              guard the local takes, so they are checked with the identity
+              equations alone: no hole premise and no guard. *)
+           let caller_verdict = match recovered with
+             | None | Some [] -> Guard_checks
+             | Some atoms ->
+               let phi = use_checks @ atoms in
+               let univ = VarSet.union all_enclosing
+                   (VarSet.filter fixed (fvs_formula atoms)) in
+               let ex = VarSet.diff (fvs_formula phi) univ in
+               gs.gs_check_branch {gb_cn = All (univ, Ex (ex, A phi));
+                                   gb_has_unresolved_local_pred = false} in
+           match caller_verdict with
+           | Guard_fails _ ->
+             mk_guard Holes.Guard_failed ~comparisons:[] ~carriers:[]
+               ~else_status:None ~edit:None
+               ~reason:(Some "a caller's assertion fails on the identity result")
+           | Guard_check_undecided msg ->
+             mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
+               ~else_status:None ~edit:None ~reason:(Some msg)
+           | Guard_checks ->
            let guard_vars = VarSet.filter (fun v -> var_sort v = Int_sort) locals_fvs in
            let build_body cn chis =
              let resolved_cn, has_unres = resolve_branch_cn ~chi_sb:calls ~typ_sb ~local_chis:chis cn in
@@ -8363,7 +8482,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let constructors =
                     constructors_of ~committed ~all_decls:declarations in
                   let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
-                  hole_reports ?guard_solver ~solved_packages ~pure_accessors ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
+                  hole_reports ?guard_solver ~solved_packages ~pure_accessors ~item_cn:cn ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
                     ~rigid_top:is_rigid_top ~constructors q sb sb_chi nice_sb !recorded) in
             Solved_letrec {
               packages;
@@ -8736,7 +8855,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     let constructors =
                       constructors_of ~committed ~all_decls:declarations in
                     let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
-                    hole_reports ?guard_solver ~solved_packages ~pure_accessors ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
+                    hole_reports ?guard_solver ~solved_packages ~pure_accessors ~item_cn:cn ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
                       ~written:(defsig <> None) ~rigid_top:is_rigid_top ~constructors
                       q sb_raw sb_chi nice_sb !recorded) in
               let solved =
