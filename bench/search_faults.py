@@ -289,22 +289,68 @@ def run_cli_checked(main_exe, source_bytes, flags, expected_sig, *,
         return "tool_error"
 
 
+def measured_revision(results_path=RESULTS_DIR / "results.csv"):
+    """The revision whose compiler the committed fault counts were measured on."""
+    header, _, _ = ev.read_csv_with_header(str(results_path), strict=True)
+    rev = ev.parse_header_meta(header, keys={"invargent"}).get("invargent")
+    if rev is None or not re.fullmatch(r"[0-9a-f]{40}", rev):
+        raise ValueError(f"{results_path}: expected a 40-hex `# invargent:` revision, got {rev!r}")
+    return rev
+
+
+def git_toplevel():
+    """The enclosing repository's top level, or None outside a git checkout."""
+    # Under dune, ROOT is _build/default, and git reads paths (and archives
+    # by default) relative to the directory it runs in.
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=ROOT, capture_output=True,
+        )
+    except FileNotFoundError:
+        return None
+    # Bytes, and only git's newline removed: the path may end in a blank or
+    # hold bytes the locale cannot decode.
+    return os.fsdecode(proc.stdout.removesuffix(b"\n")) if proc.returncode == 0 else None
+
+
+def revision_available(rev):
+    """Whether this checkout's repository holds commit rev."""
+    top = git_toplevel()
+    return top is not None and subprocess.run(
+        ["git", "cat-file", "-e", rev + "^{commit}"],
+        cwd=top, capture_output=True,
+    ).returncode == 0
+
+
+def extract_revision(rev, dest, paths=()):
+    """Export rev (only `paths`, when given) into dest with `git archive`."""
+    if not revision_available(rev):
+        raise ValueError(
+            f"study commit {rev} is not present in this checkout; "
+            "fetch it (a shallow clone lacks it) or rerun --baseline at HEAD "
+            "to reproduce on this checkout"
+        )
+    tar_data = subprocess.check_output(
+        ["git", "archive", "--format=tar", rev + "^{commit}", "--", *paths],
+        cwd=git_toplevel(),
+    )
+    subprocess.run(["tar", "-xf", "-"], input=tar_data, cwd=dest, check=True)
+
+
+def dry_run_patch(patch_bytes, tree):
+    """Return patch's exit status and output for a dry run of patch_bytes in tree."""
+    proc = subprocess.run(
+        ["patch", "--dry-run", "-p1", "--batch", "--forward"],
+        input=patch_bytes, cwd=tree, capture_output=True,
+    )
+    return proc.returncode, (proc.stdout + proc.stderr).decode("utf-8", "replace")
+
+
 def build_patched_binaries(rev, patch_path, build_root):
     """Extract rev into build_root, apply patch_path, and build FaultProbe + Main."""
     build_root = Path(build_root)
-    check_rev = subprocess.run(
-        ["git", "cat-file", "-e", rev + "^{commit}"],
-        cwd=ROOT, capture_output=True, text=True,
-    )
-    if check_rev.returncode != 0:
-        raise ValueError(
-            f"study commit {rev} is not present in this checkout; "
-            "rerun --baseline at HEAD to reproduce on this checkout"
-        )
-    tar_data = subprocess.check_output(
-        ["git", "archive", "--format=tar", rev + "^{commit}"], cwd=ROOT
-    )
-    subprocess.run(["tar", "-xf", "-"], input=tar_data, cwd=build_root, check=True)
+    extract_revision(rev, build_root)
     if patch_path is not None:
         ap = subprocess.run(
             ["patch", "-p1", "--batch", "--forward"],

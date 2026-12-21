@@ -252,9 +252,7 @@
  (deps ../bench/test_search_faults.py ../bench/search_faults.py ../bench/mutation_study.py
        ../bench/evaluate.py ../bench/programs.tsv ../bench/results/ablation.csv
        (glob_files ../bench/search_faults/*)
-       NumQuery.ml Infer.ml
-       search/SearchChecks.ml search/NumAbdBranches.ml search/NumAbdSimple.ml
-       search/NumDisjElim.ml search/NumPrune.ml
+       ../bench/results/search_faults/results.csv
        ../examples/liquid_bsearch2_harder4_exact.gadt
        ../examples/affine_quarters.gadt
        ../examples/liquid_bsearch2_simpler.gadt

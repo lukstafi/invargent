@@ -3,6 +3,7 @@
 
 import csv
 import io
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,7 +15,17 @@ from unittest.mock import patch
 import search_faults as sf
 
 
-ROOT = Path(sf.ROOT)
+def measured_revision_or_skip(test):
+    """The measured revision, skipping where the checkout lacks it.
+
+    A source archive or a shallow clone cannot read the revision. CI fetches
+    full history, so there a missing revision fails instead of skipping."""
+    rev = sf.measured_revision()
+    if not sf.revision_available(rev):
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            test.fail(f"measured revision {rev} is missing; CI's checkout must fetch it")
+        test.skipTest(f"measured revision {rev} is not in this checkout")
+    return rev
 
 
 class CatalogueAndPurity(unittest.TestCase):
@@ -22,17 +33,54 @@ class CatalogueAndPurity(unittest.TestCase):
         digest, entries = sf.load_manifest()
         self.assertEqual(len(digest), 64)
         self.assertEqual(len(entries), 12)
-        for entry in entries:
-            with self.subTest(fault=entry["fault"]):
-                proc = subprocess.run(
-                    ["patch", "--dry-run", "-p1", "--batch", "--forward"],
-                    input=entry["patch_path"].read_bytes(),
-                    cwd=ROOT, capture_output=True,
-                )
-                self.assertEqual(
-                    proc.returncode, 0,
-                    proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace"),
-                )
+        # The counts describe the compiler at the measured revision, so the
+        # patches must apply there; later edits to the working tree may move
+        # the lines a patch touches without invalidating the study.
+        rev = measured_revision_or_skip(self)
+        with tempfile.TemporaryDirectory() as td:
+            sf.extract_revision(rev, td, [e["file"] for e in entries])
+            for entry in entries:
+                with self.subTest(fault=entry["fault"]):
+                    status, out = sf.dry_run_patch(entry["patch_path"].read_bytes(), td)
+                    self.assertEqual(status, 0, out)
+
+    def test_patch_check_fails_on_a_patch_the_measured_revision_rejects(self):
+        _, entries = sf.load_manifest()
+        entry = next(e for e in entries if e["fault"] == "03_dropped_branch")
+        lines = entry["patch_path"].read_text(encoding="utf-8").splitlines(keepends=True)
+        # A removed line, unlike an edge context line, gets no fuzz.
+        first_removed = next(i for i, l in enumerate(lines)
+                             if l.startswith("-") and not l.startswith("---"))
+        lines[first_removed] = "-  (* absent from the measured revision *)\n"
+        with tempfile.TemporaryDirectory() as td:
+            sf.extract_revision(measured_revision_or_skip(self), td, [entry["file"]])
+            status, out = sf.dry_run_patch("".join(lines).encode("utf-8"), td)
+        self.assertNotEqual(status, 0, out)
+        self.assertIn("failed", out.lower())
+
+    def test_missing_measured_revision_skips_locally_and_fails_in_ci(self):
+        # A SkipTest escaping here would report this test as skipped, not
+        # failed, so each outcome is caught and compared.
+        def outcome(github_actions):
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": github_actions}):
+                try:
+                    measured_revision_or_skip(self)
+                except unittest.SkipTest:
+                    return "skip"
+                except AssertionError as e:
+                    return str(e)
+            return "returned"
+        with patch.object(sf, "revision_available", return_value=False):
+            self.assertEqual(outcome(""), "skip")
+            self.assertIn("CI's checkout must fetch it", outcome("true"))
+
+    def test_git_toplevel_keeps_a_trailing_blank(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve() / "checkout "
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            with patch.object(sf, "ROOT", repo):
+                self.assertEqual(sf.git_toplevel(), str(repo))
 
     def test_patch_purity_rejects_checker_and_outside_src(self):
         for bad, msg in [
