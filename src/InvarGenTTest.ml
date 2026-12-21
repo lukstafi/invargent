@@ -8452,24 +8452,34 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_equal Holes.Guard_not_needed loop.guard_outcome;
       assert_bool "the shared result remains open" r.any_type);
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
-      let check source =
+      let withheld source =
         let r, g = single_guard source in
         assert_bool "the report keeps its open goal" r.Holes.any_type;
         assert_equal ~msg:source Holes.Guard_abduced g.Holes.guard_outcome;
+        assert_bool source (g.else_status <> Some Holes.Else_checks);
+        assert_equal ~msg:source None g.guard_edit;
+        assert_equal ~msg:source None (Holes.guard_replacement ~source r);
+        g in
+      let check source =
+        let g = withheld source in
         assert_equal ~msg:source
           (Some (Holes.Else_fails (Some "the result differs between recursive calls")))
           g.else_status;
         assert_equal ~msg:source
           (Some "recursive calls cannot share a result that depends on their argument")
-          g.guard_reason;
-        assert_equal ~msg:source None g.guard_edit;
-        assert_equal ~msg:source None (Holes.guard_replacement ~source r) in
+          g.guard_reason in
       let countdown = recursive_guard "g (k - 1)" in
       check countdown;
       assert_rejects "the base arm returns its argument" Num_deadcode
         (replace_once ~sub:"?" ~by:"1 <= k" countdown);
-      check (recursive_guard ~base:"k + 0" "g (k - 1)");
       check (recursive_guard ~use:"()" "g (k - 1)");
+      (* A nested existential or an ordinary let can hide the dependence
+         from a single clause. *)
+      ignore (withheld (recursive_guard ~base:"k + 0" "g (k - 1)"));
+      let hidden = recursive_guard ~base:"(let z = 0 in k + 0)" "g (k - 1)" in
+      check hidden;
+      assert_rejects "the let returns its argument" Num_deadcode
+        (replace_once ~sub:"?" ~by:"1 <= k" hidden);
       let swapped = recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "g (k - 1) k" in
       check swapped;
       assert_rejects "the step passes a different bound" Not_converging
@@ -8493,6 +8503,8 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check (bound "g (k - 1) m");
       check (bound "g (k - 1) (m + 0)");
       check (bound "let y = k - 1 in g y m");
+      check (bound "let y = m in g (k - 1) y");
+      check (bound "(if 2 <= k then g (k - 2) m else g (k - 1) m)");
       (* Without a recursive call the result may follow an argument. *)
       check (recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "m"));
   "#773 guard: incompatible calls and results withhold the edit" >:: (fun () ->
