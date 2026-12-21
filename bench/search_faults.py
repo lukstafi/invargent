@@ -305,11 +305,13 @@ def git_toplevel():
     try:
         proc = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
-            cwd=ROOT, capture_output=True, text=True,
+            cwd=ROOT, capture_output=True,
         )
     except FileNotFoundError:
         return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+    # Bytes, and only git's newline removed: the path may end in a blank or
+    # hold bytes the locale cannot decode.
+    return os.fsdecode(proc.stdout.removesuffix(b"\n")) if proc.returncode == 0 else None
 
 
 def revision_available(rev):

@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -72,6 +73,14 @@ class CatalogueAndPurity(unittest.TestCase):
         with patch.object(sf, "revision_available", return_value=False):
             self.assertEqual(outcome(""), "skip")
             self.assertIn("CI's checkout must fetch it", outcome("true"))
+
+    def test_git_toplevel_keeps_a_trailing_blank(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve() / "checkout "
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            with patch.object(sf, "ROOT", repo):
+                self.assertEqual(sf.git_toplevel(), str(repo))
 
     def test_patch_purity_rejects_checker_and_outside_src(self):
         for bad, msg in [
