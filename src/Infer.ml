@@ -4294,6 +4294,16 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
                let univ = VarSet.union all_enclosing
                    (VarSet.filter fixed (fvs_formula atoms)) in
                let ex = VarSet.diff (fvs_formula phi) univ in
+               (* The check puts every witness after every universal. A
+                  caller's witness bound before a universal it meets, as a
+                  let before a local's written binder, must not depend on
+                  it, so recovery declines. *)
+               let used = VarSet.inter univ (fvs_formula phi) in
+               if VarSet.exists (fun e ->
+                   VarSet.exists (fun u -> q.cmp_v e u = Left_of) used)
+                   (VarSet.inter ex (fvs_formula atoms))
+               then Guard_check_undecided "a caller's witness precedes a universal binder"
+               else
                gs.gs_check_branch {gb_cn = All (univ, Ex (ex, A phi));
                                    gb_has_unresolved_local_pred = false} in
            match caller_verdict with

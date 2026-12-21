@@ -8607,6 +8607,9 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_rejects "the caller requires a larger result" Num_deadcode
         (replace_once ~sub:"?" ~by:"1 <= k" source));
   "#961 guard: a caller's assertion on a private result checks under identity" >:: (fun () ->
+      let pick = "external let pick : ∀m. () → Integer m = \"fun () -> 0\"\n" in
+      let pinned_inside = "let rec h : ∀m. Integer m → () = fun y -> let z = pick () in \
+                           assert num y <= z + (g x); assert num z + (g x) <= y; () in ()" in
       let caller = "let f : ∀n. Integer n → () = fun x -> " in
       List.iter (fun use -> check_identity_edit (recursive_guard ~caller ~use "g (k - 1) + 1"))
         ["assert num x <= (g x); ()";
@@ -8614,8 +8617,13 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
          "assert num (g x) <= x; ()";
          "assert num (g x) <= (g x); ()";
          "let y = g x in assert num x <= y; ()"];
-      check_identity_edit (recursive_guard ~use:"assert num x <= (g x); ()" "g (k - 1) + 1"));
+      check_identity_edit (recursive_guard ~use:"assert num x <= (g x); ()" "g (k - 1) + 1");
+      (* A witness bound after a local's written binder may depend on it. *)
+      check_identity_edit (recursive_guard ~caller:(pick ^ caller) ~use:pinned_inside "g (k - 1) + 1"));
   "#961 guard: caller obligations the identity result cannot meet keep the refusal" >:: (fun () ->
+      let pick = "external let pick : ∀m. () → Integer m = \"fun () -> 0\"\n" in
+      let pinned_outside = "let z = pick () in let rec h : ∀m. Integer m → () = fun y -> \
+                            assert num y <= z + (g x); assert num z + (g x) <= y; () in ()" in
       let refused ?(caller = "let f : ∀n. Integer n → () = fun x -> ")
           ?(step = "g (k - 1) + 1") ?(expected = Num_deadcode) msg use =
         let source = recursive_guard ~caller ~use step in
@@ -8644,6 +8652,9 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         "a later parameter can be smaller" "fun y -> assert num (g x) <= y; ()";
       refused ~caller:later ~expected:(Source "the inferred type needs more:\n  n = m")
         "a later parameter can differ" "fun y -> assert num (g x) <= y; assert num y <= (g x); ()";
+      (* A witness bound before the binder cannot depend on it. *)
+      refused ~caller:(pick ^ "let f : ∀n. Integer n → () = fun x -> ")
+        "the witness precedes the binder" pinned_outside;
       (* A caller's assertion cannot repair a step that breaks identity. *)
       refused ~step:"g (k - 1) + 2" "the step adds one too many"
         "assert num x <= (g x); ()");
