@@ -1,5 +1,6 @@
-(** Driver-level replays ([call_inputs], [guardless_callers], and
-    [export_precondition]) over the rewritten search loop (#349).
+(** Driver-level replays ([call_inputs], [guardless_callers],
+    [export_precondition], and the [-keep_assert_false] earlier-guard-schedule
+    retry) over the rewritten search loop (#349, #963).
 
     Lives outside [invargent_search], keeping solver diagnostic flags as data
     until the final exit write.
@@ -9,7 +10,10 @@
 
 (** Native replay solve over {!SearchWiring.Native_sorts} and
     {!SearchWiring.Host}. When [settings] is omitted, snapshots current globals
-    via {!SearchWiring.settings_of_globals}. Wraps the full replay sequence in
+    via {!SearchWiring.settings_of_globals} and enables one fallback retry with
+    {!SearchWiring.earlier_guard_schedule} if a reachable-assertion refusal
+    occurs with active search negatives; an explicit [settings] is authoritative
+    with no fallback schedule. Wraps the full replay sequence in
     {!SearchConfig.with_assertion_settings}, invokes the selected settings'
     begin/end observers once, commits existential packages to
     {!Terms.val-sigma} on success, and syncs {!Defs.solver_flags} and
@@ -87,4 +91,18 @@ module For_tests : sig
     on_replay:(Invargent_search.Problem.failure -> 'a) ->
     on_passthrough:(Search_impl.run_outcome -> 'a) ->
     'a
+
+  val solve_with_earlier_guard :
+    settings:Invargent_search.Settings.t ->
+    earlier_guard_settings:Invargent_search.Settings.t option ->
+    ?check_only:Defs.loc list ->
+    ?arms:Infer.arm_premise list ->
+    ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
+    ?written:(int * Terms.typ * Terms.formula) ->
+    ?rigid_params:Defs.VarSet.t ->
+    ?rigid_inhabs:(Terms.formula * Terms.formula * Terms.formula * Defs.loc) list ->
+    uses_pos_assertions:bool ->
+    Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
+    (Terms.formula * Terms.formula) list ->
+    Defs.quant_ops * Terms.formula * (int * Terms.answer) list
 end

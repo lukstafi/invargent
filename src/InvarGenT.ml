@@ -364,7 +364,7 @@ let cli_options ?on_item_event ?on_normalized () =
     "-full_annot", Arg.Set full_annot,
     " Annotate the `function` and `let..in` nodes in generated OCaml code";
     "-keep_assert_false", Arg.Clear OCaml.drop_assert_false,
-    " Keep `assert false` clauses in exported code and delay negative guards by one search pass. This can change the inferred type or cause inference to fail";
+    " Keep `assert false` clauses in exported code and delay negative guards by one search pass, retrying the earlier schedule if an assertion stays reachable. This can change the inferred type";
     "-allow_dead_code", Arg.Clear Defs.nodeadcode,
     " Allow more programs with dead code";
     "-force_no_dead_code", Arg.Set Defs.force_nodeadcode,

@@ -153,6 +153,18 @@ let trace_joint_stop (stop : JointAbd.stop) =
                    | Inconclusive -> "inconclusive"
                    | Not_run -> "not-run"))
 
+let sort_negatives_after_of_globals () =
+  let n = !SearchConfig.num_neg_since in
+  if !OCaml.drop_assert_false || n = max_int then n else n + 1
+
+let earlier_guard_schedule (settings : Settings.t) : Settings.t option =
+  let base = !SearchConfig.num_neg_since in
+  if not !OCaml.drop_assert_false
+     && base >= 0 && base <> max_int
+     && settings.sort_negatives_after = base + 1
+  then Some { settings with sort_negatives_after = base }
+  else None
+
 let settings_of_globals () : Settings.t = {
   term_abd_steps = !SearchConfig.term_abd_timeout;
   term_abd_fails = !SearchConfig.term_abd_fail;
@@ -177,9 +189,7 @@ let settings_of_globals () : Settings.t = {
   more_existential = !SearchConfig.more_existential;
   (* In issue2 the extra pass lets eval relate input and output lengths
      before excluding (LNil, Var). Otherwise it requires a nonempty result. *)
-  sort_negatives_after =
-    (let n = !SearchConfig.num_neg_since in
-     if !OCaml.drop_assert_false || n = max_int then n else n + 1);
+  sort_negatives_after = sort_negatives_after_of_globals ();
   guessing = SearchConfig.disj_step.(4) - SearchConfig.disj_step.(2);
   before_forcing = SearchConfig.disj_step.(3) - SearchConfig.disj_step.(2);
   widen_on_event = Option.is_none !SearchConfig.convergence_step;

@@ -2064,6 +2064,263 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_equal ~msg:"last_solve_pass must remain round 2 after raising success observer"
             ~printer:string_of_int 2 !SearchConfig.last_solve_pass));
 
+    "#963: SearchWiring.earlier_guard_schedule contracts" >:: (fun () ->
+      let saved_drop = !OCaml.drop_assert_false in
+      let saved_since = !SearchConfig.num_neg_since in
+      Fun.protect ~finally:(fun () ->
+          OCaml.drop_assert_false := saved_drop;
+          SearchConfig.num_neg_since := saved_since) (fun () ->
+          OCaml.drop_assert_false := true;
+          SearchConfig.num_neg_since := 1;
+          let s_drop = SearchWiring.settings_of_globals () in
+          assert_equal ~printer:string_of_int 1 s_drop.sort_negatives_after;
+          assert_equal None (SearchWiring.earlier_guard_schedule s_drop);
+          OCaml.drop_assert_false := false;
+          let s_keep = SearchWiring.settings_of_globals () in
+          assert_equal ~printer:string_of_int 2 s_keep.sort_negatives_after;
+          (match SearchWiring.earlier_guard_schedule s_keep with
+           | None -> assert_failure "expected earlier_guard_schedule under -keep_assert_false"
+           | Some s_retry ->
+             assert_equal ~printer:string_of_int 1 s_retry.sort_negatives_after;
+             assert_equal ~printer:string_of_int s_keep.budget s_retry.budget;
+             assert_equal s_keep.nodeadcode s_retry.nodeadcode;
+             assert_equal s_keep.check_negatives s_retry.check_negatives;
+             assert_bool "on_solve_begin must be preserved"
+               (s_retry.on_solve_begin == s_keep.on_solve_begin);
+             assert_bool "on_solve_end must be preserved"
+               (s_retry.on_solve_end == s_keep.on_solve_end);
+             assert_bool "on_pass must be preserved"
+               (s_retry.on_pass == s_keep.on_pass);
+             assert_equal ~msg:"retry schedule must not re-trigger itself"
+               None (SearchWiring.earlier_guard_schedule s_retry));
+          assert_equal ~msg:"non-matching sort_negatives_after must not trigger"
+            None (SearchWiring.earlier_guard_schedule { s_keep with sort_negatives_after = 5 });
+          SearchConfig.num_neg_since := max_int;
+          let s_max = SearchWiring.settings_of_globals () in
+          assert_equal ~printer:string_of_int max_int s_max.sort_negatives_after;
+          assert_equal None (SearchWiring.earlier_guard_schedule s_max);
+          SearchConfig.num_neg_since := -1;
+          let s_neg = SearchWiring.settings_of_globals () in
+          assert_equal ~msg:"negative num_neg_since must not trigger a no-op retry"
+            None (SearchWiring.earlier_guard_schedule s_neg)));
+
+    "#963: SearchReplays earlier_guard_schedule retry and observer contracts" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let saved_drop = !OCaml.drop_assert_false in
+      let saved_nodead = !Defs.nodeadcode in
+      let saved_flags = Defs.save_solver_flags () in
+      let saved_pass = !SearchConfig.last_solve_pass in
+      Fun.protect ~finally:(fun () ->
+          OCaml.drop_assert_false := saved_drop;
+          Defs.nodeadcode := saved_nodead;
+          Defs.restore_solver_flags saved_flags;
+          SearchConfig.last_solve_pass := saved_pass) (fun () ->
+          (* 1. Explicit ?settings passed to SearchReplays.solve is authoritative
+                even when OCaml.drop_assert_false is false; omitted ?settings
+                retries and recovers guard_kills_sibling_arm. *)
+          let guard_src =
+            input_file (TestFixtures.example_path "guard_kills_sibling_arm" ^ ".gadt") in
+          OCaml.drop_assert_false := false;
+          Defs.nodeadcode := false;
+          let explicit_rejected =
+            try
+              ignore (infer_source_with
+                        ~settings:(SearchWiring.settings_of_globals ())
+                        ~check:false guard_src);
+              false
+            with NoAnswer (_, msg, _, _) -> msg = Problem.reachable_assert_msg in
+          assert_bool "explicit ?settings must not consult global -keep_assert_false for retry"
+            explicit_rejected;
+          let recovered, trace_ok =
+            Trace.capture (fun () ->
+                let sigs, _ = infer_source_with ~check:false guard_src in
+                Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs)) in
+          assert_bool ("expected earlier_guard_schedule retry trace:\n" ^
+                       String.concat "\n" trace_ok)
+            (List.exists (String.starts_with ~prefix:"TRACE solve retry=earlier_guard_schedule") trace_ok);
+          assert_bool ("unexpected recovered signature: " ^ recovered)
+            (Aux.contains recovered "n ≤ 0");
+          (* 2. Observer count (1 begin, 1 end) on search-stage recovery, ordinary
+                retry failure restoration, post-convergence retry, solver-limit
+                surfacing, empty search_negatives, and non-reachable-assert no-retry. *)
+          let mk_observers () =
+            let begins = ref 0 and ends = ref [] in
+            let s = {
+              (SearchWiring.settings_of_globals ()) with
+              on_solve_begin = (fun () -> incr begins);
+              on_solve_end = (fun status r -> ends := (status, r) :: !ends);
+            } in
+            begins, ends, s in
+          (* 2a. Search-stage recovery invokes on_solve_begin/on_solve_end once. *)
+          let begins, ends, base_s = mk_observers () in
+          let retry_s = Option.get (SearchWiring.earlier_guard_schedule base_s) in
+          let custom_check_excluded check_only ?written ?rigid_params ~uses_pos_assertions
+              ~new_ex_types ~preserve cn =
+            let q_ops, _, cn = Infer.prenexize_with_prefix cn in
+            let rigid_inhabs = ref [] in
+            let exty_res_of_chi, pre_brs, arms =
+              Infer.normalize_with_arms ~allow_dead:true ~rigid_inhabs q_ops cn in
+            let brs = Infer.simplify preserve q_ops pre_brs in
+            SearchReplays.For_tests.solve_with_earlier_guard
+              ~settings:base_s ~earlier_guard_settings:(Some retry_s)
+              ~check_only ~arms ?written ?rigid_params ~rigid_inhabs:!rigid_inhabs
+              ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs in
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let prog = InvarGenT.parse (Lexing.from_string guard_src) in
+          ignore (InvarGenT.infer ~check_excluded:custom_check_excluded ~check:false
+                    (Infer.normalize_program prog));
+          assert_equal ~msg:"search-stage recovery must invoke on_solve_begin once"
+            ~printer:string_of_int 1 !begins;
+          assert_equal ~msg:"search-stage recovery must invoke on_solve_end once"
+            [("converged", 2)] !ends;
+          (* 2b. Ordinary retry failure restores original search-stage reachable-assert
+                 failure, stage, round, and solver flags across distinct retry outcomes. *)
+          let ta = VNam (Type_sort, "ta") and tb = VNam (Type_sort, "tb") in
+          let eq_a = Eqty (TVar ta, ty_unit, dummy_loc)
+          and eq_b = Eqty (TVar tb, ty_unit, dummy_loc) in
+          (* 2b-i: Attempt 1 fails in search at round 2 with term_timeout = true;
+             Attempt 2 uses check_negatives = false and generous term_abd_steps so
+             it fails after convergence with Contradiction and empty flags. *)
+          let begins, ends, s_fail = mk_observers () in
+          let s_fail = { s_fail with sort_negatives_after = 2; budget = 6;
+                                     check_negatives = true; term_abd_steps = 1 } in
+          let r_fail = { s_fail with sort_negatives_after = 1;
+                                     check_negatives = false; term_abd_steps = 700 } in
+          Defs.restore_solver_flags { empty_solver_flags with deadcode = true };
+          let raised, trace_fail =
+            Trace.capture (fun () ->
+                try
+                  ignore (SearchReplays.For_tests.solve_with_earlier_guard
+                            ~settings:s_fail ~earlier_guard_settings:(Some r_fail)
+                            ~check_only:[] ~uses_pos_assertions:false
+                            empty_q [] (Hashtbl.create 1)
+                            [[], [eq_a; eq_b]; [], [eq_a]; [], [CFalse dummy_loc]]);
+                  false
+                with NoAnswer (Type_sort, msg, _, _) -> msg = Problem.reachable_assert_msg) in
+          assert_bool "ordinary retry failure must restore original NoAnswer reachable_assert_msg" raised;
+          assert_bool "ordinary retry failure must have attempted retry"
+            (List.exists (String.starts_with ~prefix:"TRACE solve retry=earlier_guard_schedule") trace_fail);
+          assert_equal ~printer:string_of_int 1 !begins;
+          assert_equal [("failed", 2)] !ends;
+          assert_equal ~printer:string_of_int 2 !SearchConfig.last_solve_pass;
+          assert_equal ~msg:"ordinary retry failure must restore original term_timeout flag and clear stale deadcode"
+            { empty_solver_flags with term_timeout = true } (Defs.save_solver_flags ());
+          (* 2b-ii: Attempt 1 fails in search at round 2 with empty flags; Attempt 2
+             fails in search at round 0 with term abduction failure and term_timeout = true. *)
+          let begins, ends, s_fail2 = mk_observers () in
+          let s_fail2 = { s_fail2 with sort_negatives_after = 2; budget = 6;
+                                       check_negatives = true; term_abd_steps = 700 } in
+          let r_fail2 = { s_fail2 with sort_negatives_after = 1; term_abd_steps = 0 } in
+          Defs.restore_solver_flags { empty_solver_flags with deadcode = true };
+          let raised2, trace_fail2 =
+            Trace.capture (fun () ->
+                try
+                  ignore (SearchReplays.For_tests.solve_with_earlier_guard
+                            ~settings:s_fail2 ~earlier_guard_settings:(Some r_fail2)
+                            ~check_only:[] ~uses_pos_assertions:false
+                            empty_q [] (Hashtbl.create 1)
+                            [[], [eq_a]; [], [CFalse dummy_loc]]);
+                  false
+                with NoAnswer (Type_sort, msg, _, _) -> msg = Problem.reachable_assert_msg) in
+          assert_bool "round-0 retry failure must restore round-2 reachable_assert_msg" raised2;
+          assert_bool "round-0 retry failure must have attempted retry"
+            (List.exists (String.starts_with ~prefix:"TRACE solve retry=earlier_guard_schedule") trace_fail2);
+          assert_equal ~printer:string_of_int 1 !begins;
+          assert_equal [("failed", 2)] !ends;
+          assert_equal ~printer:string_of_int 2 !SearchConfig.last_solve_pass;
+          assert_equal ~msg:"round-0 retry failure must restore original empty flags (not retry term_timeout)"
+            empty_solver_flags (Defs.save_solver_flags ());
+          (* 2c. Post-convergence reachable-assert refusal (round 2, empty flags)
+                 retries with opposite check_negatives and fails at round 0 with
+                 term_timeout = true; restores failed-after-convergence, round 2,
+                 Contradiction, and empty flags. *)
+          let begins, ends, s_post = mk_observers () in
+          let s_post = { s_post with sort_negatives_after = 2;
+                                     check_negatives = false; term_abd_steps = 700 } in
+          let r_post = { s_post with sort_negatives_after = 1;
+                                     check_negatives = true; term_abd_steps = 0 } in
+          Defs.restore_solver_flags { empty_solver_flags with term_timeout = true; iter_timeout = true };
+          let raised_post, trace_post =
+            Trace.capture (fun () ->
+                try
+                  ignore (SearchReplays.For_tests.solve_with_earlier_guard
+                            ~settings:s_post ~earlier_guard_settings:(Some r_post)
+                            ~check_only:[] ~uses_pos_assertions:false
+                            empty_q [] (Hashtbl.create 1)
+                            [[], [eq_a]; [], [CFalse dummy_loc]]);
+                  false
+                with Contradiction (Type_sort, msg, _, _) -> msg = Problem.reachable_assert_msg) in
+          assert_bool "post-convergence retry must restore Contradiction reachable_assert_msg" raised_post;
+          assert_bool "post-convergence reachable assert must attempt retry"
+            (List.exists (String.starts_with ~prefix:"TRACE solve retry=earlier_guard_schedule") trace_post);
+          assert_equal ~printer:string_of_int 1 !begins;
+          assert_equal [("failed-after-convergence", 2)] !ends;
+          assert_equal ~printer:string_of_int 2 !SearchConfig.last_solve_pass;
+          assert_equal ~msg:"post-convergence retry must restore original empty flags"
+            empty_solver_flags (Defs.save_solver_flags ());
+          (* 2d. Solver limit on retry surfaces instead of restoring reachable-assert. *)
+          let begins, ends, s_lim = mk_observers () in
+          let s_lim = { s_lim with sort_negatives_after = 2; budget = 6 } in
+          let r_lim = { s_lim with sort_negatives_after = 1; budget = 0 } in
+          let surfaced_limit =
+            try
+              ignore (SearchReplays.For_tests.solve_with_earlier_guard
+                        ~settings:s_lim ~earlier_guard_settings:(Some r_lim)
+                        ~check_only:[] ~uses_pos_assertions:false
+                        empty_q [] (Hashtbl.create 1) [[], [CFalse dummy_loc]]);
+              false
+            with NoAnswer (Type_sort, "Answers do not converge", _, _) -> true in
+          assert_bool "solver limit on retry must surface" surfaced_limit;
+          assert_bool "surfacing timeout must set iter_timeout flag"
+            (Defs.save_solver_flags ()).iter_timeout;
+          assert_equal ~printer:string_of_int 1 !begins;
+          assert_equal [("timeout", 0)] !ends;
+          (* 2e. Empty search_negatives (all CFalse in check_only, including a
+                 merged negative branch whose first CFalse is in check_only) must not retry. *)
+          let pos2 = { Lexing.dummy_pos with Lexing.pos_lnum = 2 } in
+          let loc_b = make_loc pos2 pos2 in
+          let begins, ends, s_co = mk_observers () in
+          let s_co = { s_co with sort_negatives_after = 2 } in
+          let r_co = { s_co with sort_negatives_after = 1 } in
+          let co_raised, trace_co =
+            Trace.capture (fun () ->
+                try
+                  ignore (SearchReplays.For_tests.solve_with_earlier_guard
+                            ~settings:s_co ~earlier_guard_settings:(Some r_co)
+                            ~check_only:[dummy_loc] ~uses_pos_assertions:false
+                            empty_q [] (Hashtbl.create 1)
+                            [[], [CFalse dummy_loc; CFalse loc_b]]);
+                  false
+                with Contradiction (Type_sort, msg, _, _) -> msg = Problem.reachable_assert_msg) in
+          assert_bool "check_only reachable assert must still reject" co_raised;
+          assert_bool "empty search_negatives must not emit earlier_guard_schedule retry"
+            (not (List.exists (String.starts_with ~prefix:"TRACE solve retry=earlier_guard_schedule") trace_co));
+          assert_equal ~printer:string_of_int 1 !begins;
+          assert_equal [("failed-after-convergence", 2)] !ends;
+          (* 2f. Non-reachable-assert failure must not retry even with search_negatives. *)
+          let begins, ends, s_other = mk_observers () in
+          let s_other = { s_other with sort_negatives_after = 2 } in
+          let r_other = { s_other with sort_negatives_after = 1 } in
+          let other_raised, trace_other =
+            Trace.capture (fun () ->
+                try
+                  ignore (SearchReplays.For_tests.solve_with_earlier_guard
+                            ~settings:s_other ~earlier_guard_settings:(Some r_other)
+                            ~check_only:[] ~uses_pos_assertions:false
+                            empty_q [] (Hashtbl.create 1)
+                            [[], [Eqty (ty_unit, ty_string, dummy_loc)];
+                             [], [CFalse dummy_loc]]);
+                  false
+                with NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _) ->
+                  msg <> Problem.reachable_assert_msg) in
+          assert_bool "non-reachable-assert failure must raise its own error" other_raised;
+          assert_bool "non-reachable-assert failure must not retry"
+            (not (List.exists (String.starts_with ~prefix:"TRACE solve retry=earlier_guard_schedule") trace_other));
+          assert_equal ~printer:string_of_int 1 !begins;
+          assert_equal 1 (List.length !ends)));
+
     "#349 PR2: SearchChecks.is_solver_limit and allow_fractional" >:: (fun () ->
       let open Defs in
       let open Terms in

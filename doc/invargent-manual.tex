@@ -944,11 +944,13 @@ numbers (or other sorts to come in the future).
   has index 1, requiring $n \geq 0$ then rules out \tmverbatim{(LNil, Var)}.
   Without the delay, inference requires a nonempty result.
 
-  The delay can also cost a solution. With \tmverbatim{-allow\_dead\_code},
-  \tmverbatim{guard\_kills\_sibling\_arm.gadt} admits inputs $n \leq 0$.
-  Adding \tmverbatim{-keep\_assert\_false} lets inference first equate the
-  results of the two branches, fixing $n = 1$. At that input the
-  \tmverbatim{assert false} arm is reachable, so inference fails.
+  If that extra pass leaves an \tmverbatim{assert false} branch reachable,
+  inference retries once with the earlier negative-guard schedule while still
+  keeping \tmverbatim{assert false} clauses in exported code. With
+  \tmverbatim{-allow\_dead\_code} and \tmverbatim{-keep\_assert\_false},
+  \tmverbatim{guard\_kills\_sibling\_arm.gadt} first equates the two branches
+  at $n = 1$ and sees the \tmverbatim{assert false} arm as reachable; the
+  retry then recovers the checked interface $n \leq 0$.
 
   \item[\tmverbatim{-allow\_dead\_code}] Allow more programs with dead code
   than would otherwise pass.
