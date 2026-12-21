@@ -2197,13 +2197,14 @@ let tower_guard name start =
       assert_guard_bounds 4 control;
       assert_same_comparisons g control;
       (* A written or pattern-bound element is not the definition's to
-         specialize. It stays open, and the guard is refused. *)
+         specialize. It stays open, and the guard is refused. Since the arm
+         binds it, the projection is dropped whole and i stays open too. *)
       let open_left source =
         let r, g = single_guard source in
         assert_quantifier_refusal g;
-        match monomorphic_local r "leftPost" with
-        | Terms.TCons (CNam "Array", [TVar _; _]) -> ()
-        | _ -> assert_failure "expected the left element to stay open" in
+        (match monomorphic_local r "leftPost", monomorphic_local r "i" with
+         | Terms.TCons (CNam "Array", [TVar _; _]), TVar _ -> ()
+         | _ -> assert_failure "expected the left element and i to stay open") in
       let header = "let showposts leftPost middlePost rightPost =" in
       open_left (replace_once ~sub:header
                    ~by:"let showposts : ∀c, n, k, j[0 ≤ n]. Array (c, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked);
@@ -8843,9 +8844,9 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
       let refused ((header, _) as parts) =
         let r, g = single_guard (source parts) in
         assert_quantifier_refusal g;
-        match monomorphic_local r "arr" with
-        | Terms.TCons (CNam "Array", [TVar _; _]) -> ()
-        | _ -> assert_failure ("expected the element to stay open: " ^ header) in
+        match monomorphic_local r "arr", monomorphic_local r "i" with
+        | Terms.TCons (CNam "Array", [TVar _; _]), TVar _ -> ()
+        | _ -> assert_failure ("expected the element and i to stay open: " ^ header) in
       bounds (top "let walk arr =");
       bounds (top "let walk : ∀n[0 ≤ n]. Array (Int, n) → () = fun arr ->");
       refused (top "let walk : ∀n, a[0 ≤ n]. Array (a, n) → () = fun arr ->");
