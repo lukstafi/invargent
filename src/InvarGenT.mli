@@ -143,6 +143,16 @@ val report_holes :
   Terms.struct_item list ->
   unit
 
+(** Infers, checks and exports the program in the named file.
+
+    With [auto], a failed inference is retried over {!auto_schedule}, and
+    [on_auto_result] receives the attempts and the winning settings. Each
+    attempt's [-check_log] transcript goes to a private file that is
+    unlinked as soon as it is created, so no exit leaves one behind. The
+    winner's transcript is copied to [!Checker.log_file] after the Horn
+    sessions. A relative log path resolves at that point, against the
+    working directory then, so an [on_auto_result] callback that changes
+    directory moves where the log lands. *)
 val process_file :
   ?do_sig:bool ->
   ?do_ml:bool ->

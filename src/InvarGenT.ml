@@ -429,43 +429,62 @@ let is_auto_retryable ~timeout_active = function
      writes directly through OS semantics; write/flush/close errors propagate
      as [Sys_error].
    - Directory or other non-writable path: fails with [Sys_error].
-   Each tentative attempt writes to a private (0o600) staging file held open
-   in [Smt.log]; failed, timed-out, exhausted, or solver-less attempts leave
-   the requested destination untouched. On a winning attempt, the staging
-   channel stays open across post-inference Horn solver sessions and is
-   published once after those sessions finish. A solver log already open in
-   [Smt.log] when the run starts receives the transcript in place of the
-   requested path, as a direct run's sessions would append to it. Every path
-   out of the run,
-   publication failures and raising callbacks included, removes the
-   staging file and restores [Smt.log]. *)
-let publish_staged_log ?into ~target staged_path staged_ch =
+   A relative path resolves at publication, against the working directory
+   then. A solver log already open in [Smt.log] when the run starts
+   receives the transcript in place of the path, as a direct run's sessions
+   would append to it.
+   Each attempt writes to a private staging file, unlinked as soon as it is
+   created, held open in [Smt.log]. Failed, timed-out, exhausted and
+   solver-less runs leave the destination untouched. A winning attempt's
+   staging file stays open across post-inference Horn sessions and is copied
+   to the destination once they finish. *)
+
+let sys_error_of_unix f x =
+  try f x with Unix.Unix_error (e, fn, arg) ->
+    raise (Sys_error (Printf.sprintf "%s: %s%s" fn (Unix.error_message e)
+                        (if arg = "" then "" else " (" ^ arg ^ ")")))
+
+(* Unlinking the file at once leaves no path to clean up: closing the
+   descriptor frees it on every exit, whatever the working or temporary
+   directory does later (POSIX semantics, as on macOS and Linux). *)
+let open_staging_log =
+  let rng = lazy (Random.State.make_self_init ()) in
+  fun () ->
+    let rec attempt tries =
+      let path = Filename.concat (Filename.get_temp_dir_name ())
+          (Printf.sprintf "invargent_auto_check_%d_%08x.smt2" (Unix.getpid ())
+             (Random.State.bits (Lazy.force rng))) in
+      match Unix.openfile path [Unix.O_RDWR; Unix.O_CREAT; Unix.O_EXCL;
+                                Unix.O_CLOEXEC] 0o600 with
+      | fd ->
+        (try Unix.unlink path with exn -> Unix.close fd; raise exn);
+        fd
+      | exception Unix.Unix_error (Unix.EEXIST, _, _) when tries < 100 ->
+        attempt (tries + 1) in
+    let fd = sys_error_of_unix attempt 0 in
+    let ch = Unix.out_channel_of_descr fd in
+    set_binary_mode_out ch true;
+    fd, ch
+
+let publish_staged_log ?into ~target staged_fd staged_ch =
   Smt.log := None;
-  let logged =
-    try
-      flush staged_ch;
-      let n = pos_out staged_ch in
-      close_out staged_ch;
-      n > 0
-    with exn ->
-      close_out_noerr staged_ch;
-      raise exn in
-  if logged then (
-    let ic = open_in_bin staged_path in
+  flush staged_ch;
+  if pos_out staged_ch > 0 then (
     let copy oc =
       let buf = Bytes.create 65536 in
-      let rec loop () =
-        let n = input ic buf 0 (Bytes.length buf) in
-        if n > 0 then (output oc buf 0 n; loop ()) in
-      loop ();
+      sys_error_of_unix (fun () ->
+          ignore (Unix.lseek staged_fd 0 Unix.SEEK_SET);
+          let rec loop () =
+            let n = Unix.read staged_fd buf 0 (Bytes.length buf) in
+            if n > 0 then (output oc buf 0 n; loop ()) in
+          loop ()) ();
       flush oc in
-    Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-        match into with
-        | Some oc -> copy oc
-        | None ->
-          let oc = open_out_bin target in
-          try copy oc; close_out oc
-          with exn -> close_out_noerr oc; raise exn))
+    match into with
+    | Some oc -> copy oc
+    | None ->
+      let oc = open_out_bin target in
+      try copy oc; close_out oc
+      with exn -> close_out_noerr oc; raise exn)
 
 let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
@@ -501,28 +520,19 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     let annot = infer_annot attempt_parsed in
     Option.iter (fun check_fn -> check_fn annot) check;
     annot in
-  (* Resolved once against the starting directory, where a direct run's
-     first solver session would open the log, so an [on_auto_result]
-     callback that changes directory cannot redirect publication or the
-     removal of a staging file. *)
-  let absolute path =
-    if path = "" || not (Filename.is_relative path) then path
-    else Filename.concat (Sys.getcwd ()) path in
-  let target_log = absolute !Checker.log_file in
-  let staging_dir = absolute (Filename.get_temp_dir_name ()) in
+  let target_log = !Checker.log_file in
   let saved_smt_log = !Smt.log in
-  (* Under [-auto], the private staging file of the attempt in flight, and
-     after a win the winning one, which post-inference Horn sessions append
-     to. Only the [Fun.protect] around the whole auto run removes it, so
-     reporting, a raising [on_auto_result] callback, Horn and publication
-     all leave through the same cleanup. *)
-  let staged_log : (string * out_channel) option ref = ref None in
+  (* Under [-auto], the staging file of the attempt in flight, and after a
+     win the winning one, which post-inference Horn sessions append to. Only
+     the [Fun.protect] around the whole auto run closes it, so reporting, a
+     raising [on_auto_result] callback, Horn and publication all leave
+     through the same cleanup. *)
+  let staged_log : (Unix.file_descr * out_channel) option ref = ref None in
   let discard_staged () =
-    Option.iter (fun (staged_path, staged_ch) ->
+    Option.iter (fun (_, staged_ch) ->
         staged_log := None;
         Smt.log := None;
-        close_out_noerr staged_ch;
-        (try Sys.remove staged_path with Sys_error _ -> ()))
+        close_out_noerr staged_ch)
       !staged_log in
   let run_horn annot =
     if !Horn.output_file <> "" then Horn.export ~source:fname annot;
@@ -582,14 +592,11 @@ let process_file ?(do_sig=false) ?(do_ml=false)
               Defs.clear_solver_flags ();
               restore_checker_state initial_checker);
             apply_auto_config ~reward_constrn:baseline_reward cfg;
-            (* Holding the private 0o600 file open in [Smt.log] keeps
+            (* Holding the staging file open in [Smt.log] keeps
                [Checker.start_solver] from opening the target path. *)
             if target_log <> "" || saved_smt_log <> None then (
-              let path, ch =
-                Filename.open_temp_file ~mode:[Open_binary] ~perms:0o600
-                  ~temp_dir:staging_dir
-                  "invargent_auto_check_" ".smt2" in
-              staged_log := Some (path, ch);
+              let fd, ch = open_staging_log () in
+              staged_log := Some (fd, ch);
               Smt.log := Some ch);
             let t0 = Unix.gettimeofday () in
             let failed_reached = ref [] in
@@ -674,9 +681,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                 Printexc.raise_with_backtrace exn bt) in
         loop 1 [] None [] schedule in
       let publish () =
-        Option.iter (fun (staged_path, staged_ch) ->
+        Option.iter (fun (staged_fd, staged_ch) ->
             publish_staged_log ?into:saved_smt_log ~target:target_log
-              staged_path staged_ch)
+              staged_fd staged_ch)
           !staged_log in
       Fun.protect
         ~finally:(fun () ->

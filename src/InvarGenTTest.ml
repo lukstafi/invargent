@@ -20366,6 +20366,11 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
 
           "-check_log staging: a raising on_auto_result restores Smt.log and removes the staging file" >:: (fun () ->
             with_export_dir ~prefix:"invargent_auto_cb_" (fun dir ->
+                (* The test changes directory, so a relative TMPDIR must not
+                   leave [dir] relative. *)
+                let dir =
+                  if Filename.is_relative dir then Filename.concat (Sys.getcwd ()) dir
+                  else dir in
                 let src = Filename.concat dir "ok.gadt"
                 and target = Filename.concat dir "auto.smt2"
                 and follow = Filename.concat dir "follow.smt2"
@@ -20380,7 +20385,8 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 and saved_log_file = !Checker.log_file
                 and saved_smt_log = !Smt.log
                 and saved_enabled = !Checker.enabled in
-                let staged_at_win = ref [] and log_open_at_win = ref false in
+                let staged_bytes_at_win = ref 0
+                and listing_at_win = ref ["not reached"] in
                 Fun.protect
                   ~finally:(fun () ->
                       (* The follow-up run below leaves its own log open. *)
@@ -20392,19 +20398,18 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                       Filename.set_temp_dir_name saved_tmp;
                       Sys.chdir saved_cwd)
                   (fun () ->
-                     (* Relative staging and log paths, and callbacks that
-                        change directory: the run must resolve both paths
-                        where it started. *)
                      Sys.chdir dir;
                      Terms.reset_state ();
                      Infer.reset_state ();
                      Checker.enabled := true;
-                     Checker.log_file := "auto.smt2";
+                     Checker.log_file := target;
                      Filename.set_temp_dir_name "staging";
                      let on_auto_result (o : InvarGenT.auto_outcome) =
                        if o.winning_attempt <> None then (
-                         staged_at_win := listing staging_dir;
-                         log_open_at_win := !Smt.log <> None;
+                         (match !Smt.log with
+                          | Some ch -> flush ch; staged_bytes_at_win := pos_out ch
+                          | None -> ());
+                         listing_at_win := listing staging_dir;
                          Sys.chdir elsewhere;
                          raise Exit) in
                      assert_raises Exit (fun () ->
@@ -20412,20 +20417,21 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                            ~verif_ml:false ~auto:true ~auto_timeout:0
                            ~on_auto_result src);
                      Sys.chdir dir;
-                     (* Without a staging file open at the win, the checks
+                     (* Without a transcript staged at the win, the checks
                         below would pass whatever the cleanup did. *)
-                     assert_equal ~msg:"expected one staging file at the win"
-                       ~printer:string_of_int 1 (List.length !staged_at_win);
-                     assert_bool "expected the staging channel in Smt.log at the win"
-                       !log_open_at_win;
+                     assert_bool "expected a staged transcript in Smt.log at the win"
+                       (!staged_bytes_at_win > 0);
+                     assert_equal ~msg:"the staging file had a name at the win"
+                       ~printer:pr_listing [] !listing_at_win;
                      assert_equal ~msg:"staging file left behind" ~printer:pr_listing
                        [] (listing staging_dir);
                      assert_bool "Smt.log not restored after a raising callback"
                        (!Smt.log == saved_smt_log);
                      assert_bool "an unfinished run published -check_log"
                        (not (Sys.file_exists target));
-                     (* A callback that changes directory and returns must
-                        not move the publication either. *)
+                     (* The stated contract: a relative target resolves at
+                        publication, so a callback that changes directory
+                        moves it there. *)
                      Terms.reset_state ();
                      Infer.reset_state ();
                      Checker.log_file := "auto2.smt2";
@@ -20433,12 +20439,12 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                                ~verif_ml:false ~auto:true ~auto_timeout:0
                                ~on_auto_result:(fun _ -> Sys.chdir elsewhere) src);
                      Sys.chdir dir;
-                     let published = Filename.concat dir "auto2.smt2" in
-                     assert_bool "the winner was not published where the run started"
+                     let published = Filename.concat elsewhere "auto2.smt2" in
+                     assert_bool "the winner was not published at publication's directory"
                        (Sys.file_exists published
                         && (Unix.stat published).Unix.st_size > 0);
-                     assert_equal ~msg:"a file landed in the callback's directory"
-                       ~printer:pr_listing [] (listing elsewhere);
+                     assert_bool "the winner was published at the starting directory"
+                       (not (Sys.file_exists (Filename.concat dir "auto2.smt2")));
                      assert_equal ~msg:"staging file left behind after publication"
                        ~printer:pr_listing [] (listing staging_dir);
                      (* A later checker session must open its own destination,
@@ -20451,6 +20457,38 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                      Option.iter flush !Smt.log;
                      assert_bool "follow-up run did not write its own -check_log"
                        (Sys.file_exists follow && (Unix.stat follow).Unix.st_size > 0))));
+
+          "a removed working directory does not affect a plain run on an absolute input" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_auto_nocwd_" (fun dir ->
+                let dir =
+                  if Filename.is_relative dir then Filename.concat (Sys.getcwd ()) dir
+                  else dir in
+                let src = Filename.concat dir "ok.gadt"
+                and gone = Filename.concat dir "gone" in
+                write_text_file src "let id x = x\n";
+                Unix.mkdir gone 0o700;
+                let saved_cwd = Sys.getcwd ()
+                and saved_tmp = Filename.get_temp_dir_name ()
+                and saved_fun = !Infer.annotating_fun
+                and saved_letin = !Infer.annotating_letin in
+                Fun.protect
+                  ~finally:(fun () ->
+                      Infer.annotating_fun := saved_fun;
+                      Infer.annotating_letin := saved_letin;
+                      Filename.set_temp_dir_name saved_tmp;
+                      Sys.chdir saved_cwd)
+                  (fun () ->
+                     Sys.chdir gone;
+                     Unix.rmdir gone;
+                     Filename.set_temp_dir_name ".";
+                     Terms.reset_state ();
+                     Infer.reset_state ();
+                     Infer.annotating_fun := false;
+                     Infer.annotating_letin := false;
+                     ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false
+                               ~verif_ml:false ~full_annot:true src);
+                     assert_bool "-full_annot leaked into later runs"
+                       (not !Infer.annotating_fun && not !Infer.annotating_letin))));
 
           "-check_log publication to /dev/full reports the buffered write failure" >:: (fun () ->
             skip_if (not (Sys.file_exists "/dev/full")) "no /dev/full on this system";
