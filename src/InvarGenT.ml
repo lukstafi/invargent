@@ -386,6 +386,29 @@ let with_buffered_stdout f =
       f in
   res, Buffer.contents buf
 
+(* The checker counters and fresh-name supply an attempt advances; the
+   snapshot lives here so the checker's own source stays the trusted part. *)
+type checker_state = {
+  queries : int;
+  obligations : int;
+  time : float;
+  quantified : int;
+  fresh_id : int;
+}
+
+let save_checker_state () =
+  let s = Checker.stats in
+  { queries = s.queries; obligations = s.obligations; time = s.time;
+    quantified = s.quantified; fresh_id = !Checker.fresh_id }
+
+let restore_checker_state c =
+  let s = Checker.stats in
+  s.queries <- c.queries;
+  s.obligations <- c.obligations;
+  s.time <- c.time;
+  s.quantified <- c.quantified;
+  Checker.fresh_id := c.fresh_id
+
 let is_auto_timeout = function
   | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
   | _ -> false
@@ -511,7 +534,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     else (
       let baseline = snapshot_auto_config () in
       let baseline_reward = !SearchConfig.reward_constrn in
-      let initial_checker = Checker.save_state () in
+      let initial_checker = save_checker_state () in
       let has_pos_assertions = program_has_pos_assertions parsed in
       let schedule =
         auto_schedule ~has_pos_assertions ~richer_answers:!SearchConfig.richer_answers
@@ -549,7 +572,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
               Terms.reset_state ();
               Infer.reset_state ();
               Defs.clear_solver_flags ();
-              Checker.restore_state initial_checker);
+              restore_checker_state initial_checker);
             apply_auto_config ~reward_constrn:baseline_reward cfg;
             (* Holding the private 0o600 file open in [Smt.log] keeps
                [Checker.start_solver] from opening the target path. *)
