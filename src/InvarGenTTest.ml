@@ -10148,6 +10148,37 @@ let f : Package → Bool = fun p ->
   | (Hide b, _) -> (match b with Mk Refl -> assert false)
   | (_, l) -> eat l
 |};
+        (* #964: every arm is impossible. [eat] specializes the list in
+           the annotation, and the box's index has no printable name, but
+           the visible type of the pair is already empty. *)
+        bare ~run_suffix:"let () = assert (f Nothing)" "#964 whole match beside a specialized list" {|
+datatype Box : type
+datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
+datatype Package
+datacons Nothing : Package
+datacons Hide : ∀a. Box a ⟶ Package
+let f : Package → Bool = function
+  | Nothing -> True
+  | Hide b ->
+    let l = MNil in
+    let _ = eat l in
+    (match (b, l) with (Mk Refl, _) -> assert false)
+|};
+        (* The specialized pair is printable here, so only checking the
+           visible type first keeps the wildcard untyped. *)
+        bare ~run_suffix:"let () = assert (f Nothing)" "#964 visible type first beside a printable specialization" {|
+datatype Box : type
+datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
+datatype Package
+datacons Nothing : Package
+datacons Hide : Box Int ⟶ Package
+let f : Package → Bool = function
+  | Nothing -> True
+  | Hide b ->
+    let l = MNil in
+    let _ = eat l in
+    (match (b, l) with (Mk Refl, _) -> assert false)
+|};
         check "external payload" {|
 external type Opt : type = "'a option"
 datacons None : Opt (Eq (Int, Bool))
