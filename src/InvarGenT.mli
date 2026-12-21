@@ -8,6 +8,48 @@ val version : string
 (** Annotate [let-in] nodes in fallback mode of .ml generation. *)
 val let_in_fallback : bool ref
 
+(** Per-attempt OCaml CPU time limit in seconds under [-auto] (0 disables). *)
+val auto_timeout : int ref
+
+(** The eight user-level search parameters varied by [-auto]. *)
+type auto_config = {
+  same_with_assertions : bool;
+  prefer_bound_to_local : bool;
+  only_off_by_1 : bool;
+  prefer_guess : bool;
+  iterations_timeout : int;
+  term_abd_timeout : int;
+  num_abd_rotations : int;
+  abd_timeout_count : int;
+}
+
+type auto_attempt_status =
+  | Auto_ok
+  | Auto_failed
+  | Auto_timeout
+
+type auto_attempt = {
+  attempt_index : int;
+  attempt_flags : string list;
+  attempt_status : auto_attempt_status;
+  attempt_wall_time : float;
+}
+
+type auto_outcome = {
+  winning_flags : string list option;
+  winning_attempt : int option;
+  attempts : auto_attempt list;
+}
+
+val snapshot_auto_config : unit -> auto_config
+val auto_schedule :
+  has_pos_assertions:bool ->
+  ?richer_answers:bool ->
+  ?reward_constrn:int ->
+  auto_config ->
+  (auto_config * string list) list
+val program_has_pos_assertions : Terms.struct_item list -> bool
+
 type normalized_constraint = {
   nc_q_ops : Defs.quant_ops;
   nc_prefix : NumQuery.quant_block list;
@@ -110,6 +152,17 @@ val report_holes :
   Terms.struct_item list ->
   unit
 
+(** Infers, checks and exports the program in the named file.
+
+    With [auto], a failed inference is retried over {!auto_schedule}, and
+    [on_auto_result] receives the attempts and the winning settings. Each
+    attempt's [-check_log] transcript goes to a private file that is
+    unlinked as soon as it is created, so no exit leaves one behind. The
+    winner's transcript is copied to [!Checker.log_file] after the Horn
+    sessions. A relative log path resolves at that point, against the
+    working directory then, so an [on_auto_result] callback that changes
+    directory moves where the log lands. [auto] refuses an [interface_mode]
+    other than [Infer_default]. *)
 val process_file :
   ?do_sig:bool ->
   ?do_ml:bool ->
@@ -119,6 +172,9 @@ val process_file :
   ?full_annot:bool ->
   ?holes_json:bool ->
   ?interface_mode:interface_mode ->
+  ?auto:bool ->
+  ?auto_timeout:int ->
+  ?on_auto_result:(auto_outcome -> unit) ->
   ?on_item_event:(Infer.item_event -> unit) ->
   ?on_normalized:(normalized_constraint -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->

@@ -105,6 +105,7 @@ let at_guard_use call guard =
 
 exception Report_toplevel of string * loc option
 exception Internal_inference_error of string * loc * Printexc.raw_backtrace
+exception Attempt_timeout
 
 let min_pos p1 p2 =
   if p1.pos_cnum <> -1 && p1.pos_cnum < p2.pos_cnum then p1 else p2

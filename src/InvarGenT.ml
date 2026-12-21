@@ -10,6 +10,9 @@ let version = "1.2"
 (** Annotate [let-in] nodes in fallback mode of .ml generation. *)
 let let_in_fallback = ref false
 
+(** Per-attempt OCaml CPU time limit in seconds under [-auto] (0 disables). *)
+let auto_timeout = ref 60
+
 open Defs
 open Terms
 open Aux
@@ -214,6 +217,287 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = Contract.refuse
   | Some c_exn, Some i_exn ->
     Format.printf "%a@\n%!" pr_exception c_exn;
     raise i_exn
+
+type auto_config = {
+  same_with_assertions : bool;
+  prefer_bound_to_local : bool;
+  only_off_by_1 : bool;
+  prefer_guess : bool;
+  iterations_timeout : int;
+  term_abd_timeout : int;
+  num_abd_rotations : int;
+  abd_timeout_count : int;
+}
+
+type auto_attempt_status =
+  | Auto_ok
+  | Auto_failed
+  | Auto_timeout
+
+type auto_attempt = {
+  attempt_index : int;
+  attempt_flags : string list;
+  attempt_status : auto_attempt_status;
+  attempt_wall_time : float;
+}
+
+type auto_outcome = {
+  winning_flags : string list option;
+  winning_attempt : int option;
+  attempts : auto_attempt list;
+}
+
+let rec expr_has_pos_assertions = function
+  | AssertLeq _ | AssertEqty _ -> true
+  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> false
+  | NumCoef (_, e, _) | RuntimeFailure (e, _) -> expr_has_pos_assertions e
+  | NumAdd (a, b, _) | App (a, b, _)
+  | Letrec (_, _, _, a, b, _) | Letin (_, _, a, b, _) ->
+    expr_has_pos_assertions a || expr_has_pos_assertions b
+  | Cons (_, es, _) -> List.exists expr_has_pos_assertions es
+  | Lam (_, cls, _) | ExLam (_, cls, _) ->
+    List.exists (fun (_, guards, body) ->
+        List.exists (fun (a, b) ->
+            expr_has_pos_assertions a || expr_has_pos_assertions b) guards
+        || expr_has_pos_assertions body) cls
+
+let program_has_pos_assertions items =
+  List.exists (function
+      | LetRecVal (_, _, e, _, tests, _) ->
+        expr_has_pos_assertions e || List.exists expr_has_pos_assertions tests
+      | LetVal (_, _, e, _, _) -> expr_has_pos_assertions e
+      | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _
+      | ValConstr _ | PrimVal _ -> false) items
+
+let snapshot_auto_config () = {
+  same_with_assertions = !SearchConfig.same_with_assertions;
+  prefer_bound_to_local = !SearchConfig.prefer_bound_to_local;
+  only_off_by_1 = !SearchConfig.only_off_by_1;
+  prefer_guess = !SearchConfig.prefer_guess;
+  iterations_timeout = !SearchConfig.iterations_timeout;
+  term_abd_timeout = !SearchConfig.term_abd_timeout;
+  num_abd_rotations = !SearchConfig.num_abd_rotations;
+  abd_timeout_count = !GuardBudget.abd_timeout_count;
+}
+
+let apply_auto_config ~reward_constrn cfg =
+  SearchConfig.same_with_assertions := cfg.same_with_assertions;
+  SearchConfig.prefer_bound_to_local := cfg.prefer_bound_to_local;
+  SearchConfig.only_off_by_1 := cfg.only_off_by_1;
+  SearchConfig.prefer_guess := cfg.prefer_guess;
+  SearchConfig.iterations_timeout := cfg.iterations_timeout;
+  SearchConfig.term_abd_timeout := cfg.term_abd_timeout;
+  SearchConfig.num_abd_rotations := cfg.num_abd_rotations;
+  GuardBudget.abd_timeout_count := cfg.abd_timeout_count;
+  (* [SearchConfig.with_assertion_settings] mutates [reward_constrn] before
+     entering [Fun.protect]; restoring it here closes that async-timeout gap. *)
+  SearchConfig.reward_constrn := reward_constrn
+
+let diff_auto_flags ~baseline cfg =
+  let add_bool flag b0 b1 acc =
+    if b1 && not b0 then flag :: acc else acc in
+  let add_int flag n0 n1 acc =
+    if n1 <> n0 then flag :: string_of_int n1 :: acc else acc in
+  []
+  |> add_int "-num_abduction_timeout" baseline.abd_timeout_count cfg.abd_timeout_count
+  |> add_int "-num_abduction_rotations" baseline.num_abd_rotations cfg.num_abd_rotations
+  |> add_int "-term_abduction_timeout" baseline.term_abd_timeout cfg.term_abd_timeout
+  |> add_int "-iterations_timeout" baseline.iterations_timeout cfg.iterations_timeout
+  |> add_bool "-prefer_guess" baseline.prefer_guess cfg.prefer_guess
+  |> add_bool "-only_off_by_1" baseline.only_off_by_1 cfg.only_off_by_1
+  |> add_bool "-prefer_bound_to_local" baseline.prefer_bound_to_local cfg.prefer_bound_to_local
+  |> add_bool "-same_with_assertions" baseline.same_with_assertions cfg.same_with_assertions
+
+let auto_schedule ~has_pos_assertions ?(richer_answers = false)
+    ?(reward_constrn = !SearchConfig.reward_constrn) baseline =
+  (* Without [-same_with_assertions], [SearchConfig.with_assertion_settings]
+     searches an assertion program under [-prefer_bound_to_local
+     -reward_constrn -1]; a baseline that already has both makes the
+     assertion step repeat attempt 1. *)
+  let assertion_step_differs =
+    not (baseline.prefer_bound_to_local && reward_constrn = -1) in
+  let candidates =
+    (if has_pos_assertions && assertion_step_differs then
+       [{ baseline with same_with_assertions = true }]
+     else [])
+    @ [
+      { baseline with prefer_bound_to_local = true; only_off_by_1 = true };
+      { baseline with prefer_bound_to_local = true };
+    ]
+    (* [-richer_answers] already enables parameter-equality guessing in
+       [TermAbd], so [-prefer_guess] would repeat the baseline search. *)
+    @ (if richer_answers then [] else [{ baseline with prefer_guess = true }])
+    @ [
+      { baseline with iterations_timeout = max baseline.iterations_timeout 24 };
+      { baseline with
+        term_abd_timeout = max baseline.term_abd_timeout 3000;
+        num_abd_rotations = max baseline.num_abd_rotations 4 };
+      { baseline with abd_timeout_count = min baseline.abd_timeout_count 40 };
+    ] in
+  let rec dedup seen acc = function
+    | [] -> List.rev acc
+    | cfg :: rest ->
+      if List.mem cfg seen then dedup seen acc rest
+      else dedup (cfg :: seen) ((cfg, diff_auto_flags ~baseline cfg) :: acc) rest in
+  dedup [baseline] [baseline, []] candidates
+
+let format_auto_flags = function
+  | [] -> "initial"
+  | flags -> String.concat " " flags
+
+let auto_status_str = function
+  | Auto_ok -> "ok"
+  | Auto_failed -> "failed"
+  | Auto_timeout -> "timeout"
+
+let print_auto_attempts attempts =
+  if !Infer.time_toplevel then
+    List.iter (fun a ->
+        Format.printf "InvarGenT: Auto attempt %d (%s): %s (%.3fs)@\n%!"
+          a.attempt_index (format_auto_flags a.attempt_flags)
+          (auto_status_str a.attempt_status) a.attempt_wall_time)
+      attempts
+
+let with_attempt_timeout seconds f =
+  if seconds <= 0 then f ()
+  else
+    let prev_handler =
+      Sys.signal Sys.sigvtalrm
+        (Sys.Signal_handle (fun _ -> raise Defs.Attempt_timeout)) in
+    let prev_timer =
+      try
+        Unix.setitimer Unix.ITIMER_VIRTUAL
+          Unix.{ it_interval = 0.; it_value = float_of_int seconds }
+      with exn ->
+        Sys.set_signal Sys.sigvtalrm prev_handler;
+        raise exn in
+    let restore () =
+      (* Ignore a late tick during teardown so it cannot raise inside [finally]. *)
+      Sys.set_signal Sys.sigvtalrm Sys.Signal_ignore;
+      ignore (Unix.setitimer Unix.ITIMER_VIRTUAL prev_timer);
+      Sys.set_signal Sys.sigvtalrm prev_handler in
+    Fun.protect ~finally:restore f
+
+let with_buffered_stdout f =
+  Format.pp_print_flush Format.std_formatter ();
+  let saved_funs = Format.pp_get_formatter_out_functions Format.std_formatter () in
+  let buf = Buffer.create 256 in
+  let buf_funs = {
+    saved_funs with
+    Format.out_string = (fun s ofs len -> Buffer.add_substring buf s ofs len);
+    out_flush = ignore;
+    out_newline = (fun () -> Buffer.add_char buf '\n');
+    out_spaces = (fun n -> Buffer.add_string buf (String.make n ' '));
+    out_indent = (fun n -> Buffer.add_string buf (String.make n ' '));
+  } in
+  Format.pp_set_formatter_out_functions Format.std_formatter buf_funs;
+  let res =
+    Fun.protect
+      ~finally:(fun () ->
+          Format.pp_print_flush Format.std_formatter ();
+          Format.pp_set_formatter_out_functions Format.std_formatter saved_funs)
+      f in
+  res, Buffer.contents buf
+
+(* The checker counters and fresh-name supply an attempt advances; the
+   snapshot lives here so the checker's own source stays the trusted part. *)
+type checker_state = {
+  queries : int;
+  obligations : int;
+  time : float;
+  quantified : int;
+  fresh_id : int;
+}
+
+let save_checker_state () =
+  let s = Checker.stats in
+  { queries = s.queries; obligations = s.obligations; time = s.time;
+    quantified = s.quantified; fresh_id = !Checker.fresh_id }
+
+let restore_checker_state c =
+  let s = Checker.stats in
+  s.queries <- c.queries;
+  s.obligations <- c.obligations;
+  s.time <- c.time;
+  s.quantified <- c.quantified;
+  Checker.fresh_id := c.fresh_id
+
+let is_auto_timeout = function
+  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
+  | _ -> false
+
+let is_auto_retryable ~timeout_active = function
+  | NoAnswer _ | Contradiction _
+  | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
+  | Checker.Rejected { refuted = true; _ } -> true
+  | Failure msg when msg = "int_of_big_int" -> true
+  | exn when timeout_active && is_auto_timeout exn -> true
+  | _ -> false
+
+(* Closed destination-kind boundary for staged [-check_log] publication:
+   - Absent path: creates a regular file (mode 0o666 masked by umask).
+   - Regular file: truncates and overwrites in place.
+   - Symlink: follows the symlink to its target.
+   - FIFO, device (e.g. /dev/null, /dev/full), or descriptor path: opens and
+     writes directly through OS semantics; write/flush/close errors propagate
+     as [Sys_error].
+   - Directory or other non-writable path: fails with [Sys_error].
+   A relative path resolves at publication, against the working directory
+   then. A solver log already open in [Smt.log] when the run starts
+   receives the transcript in place of the path, as a direct run's sessions
+   would append to it.
+   Each attempt writes to a private staging file, unlinked as soon as it is
+   created, held open in [Smt.log]. Failed, timed-out, exhausted and
+   solver-less runs leave the destination untouched. A winning attempt's
+   staging file stays open across post-inference Horn sessions and is copied
+   to the destination once they finish. *)
+
+let sys_error_of_unix f x =
+  try f x with Unix.Unix_error (e, fn, arg) ->
+    raise (Sys_error (Printf.sprintf "%s: %s%s" fn (Unix.error_message e)
+                        (if arg = "" then "" else " (" ^ arg ^ ")")))
+
+(* Unlinking the file at once leaves no path to clean up: closing the
+   descriptor frees it on every exit, whatever the working or temporary
+   directory does later (POSIX semantics, as on macOS and Linux). *)
+let open_staging_log =
+  let rng = lazy (Random.State.make_self_init ()) in
+  fun () ->
+    let rec attempt tries =
+      let path = Filename.concat (Filename.get_temp_dir_name ())
+          (Printf.sprintf "invargent_auto_check_%d_%08x.smt2" (Unix.getpid ())
+             (Random.State.bits (Lazy.force rng))) in
+      match Unix.openfile path [Unix.O_RDWR; Unix.O_CREAT; Unix.O_EXCL;
+                                Unix.O_CLOEXEC] 0o600 with
+      | fd ->
+        (try Unix.unlink path with exn -> Unix.close fd; raise exn);
+        fd
+      | exception Unix.Unix_error (Unix.EEXIST, _, _) when tries < 100 ->
+        attempt (tries + 1) in
+    let fd = sys_error_of_unix attempt 0 in
+    let ch = Unix.out_channel_of_descr fd in
+    set_binary_mode_out ch true;
+    fd, ch
+
+let publish_staged_log ?into ~target staged_fd staged_ch =
+  Smt.log := None;
+  flush staged_ch;
+  if pos_out staged_ch > 0 then (
+    let copy oc =
+      let buf = Bytes.create 65536 in
+      sys_error_of_unix (fun () ->
+          ignore (Unix.lseek staged_fd 0 Unix.SEEK_SET);
+          let rec loop () =
+            let n = Unix.read staged_fd buf 0 (Bytes.length buf) in
+            if n > 0 then (output oc buf 0 n; loop ()) in
+          loop ()) ();
+      flush oc in
+    match into with
+    | Some oc -> copy oc
+    | None ->
+      let oc = open_out_bin target in
+      try copy oc; close_out oc
+      with exn -> close_out_noerr oc; raise exn)
 
 let read_text_file ~what path =
   let file = try open_in_bin path
@@ -430,11 +714,18 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
     ?(interface_mode=Infer_default)
+    ?(auto=false) ?(auto_timeout = !auto_timeout) ?on_auto_result
     ?on_item_event ?on_normalized
     ?on_written_schemes ?check fname =
   if interface_mode = Update && !Terms.show_extypes then
     raise (Report_toplevel
              ("Options -update and -show_extypes cannot be used together", None));
+  (* The interface modes retry with imported schemes disabled; nesting that
+     loop inside the settings schedule would leave no single replayable
+     setting to report. *)
+  if auto && interface_mode <> Infer_default then
+    raise (Report_toplevel
+             ("Option -auto cannot be used with -verify or -update", None));
   current_file_name := fname;
   let base = Filename.remove_extension fname in
   let sig_fname = base ^ ".gadti" in
@@ -604,45 +895,224 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     | _ -> None
     | exception ((Report_toplevel _ | Contradiction _ | NoAnswer _ | Failure _) as exn) ->
       Some (String.trim (Format.asprintf "%a" pr_exception exn)) in
+  let infer_annot attempt_parsed = snd (run_passes [] attempt_parsed None) in
+  let run_once attempt_parsed =
+    let annot = infer_annot attempt_parsed in
+    Option.iter (fun check_fn -> check_fn annot) check;
+    annot in
+  let target_log = !Checker.log_file in
+  let saved_smt_log = !Smt.log in
+  (* Under [-auto], the staging file of the attempt in flight, and after a
+     win the winning one, which post-inference Horn sessions append to. Only
+     the [Fun.protect] around the whole auto run closes it, so reporting, a
+     raising [on_auto_result] callback, Horn and publication all leave
+     through the same cleanup. *)
+  let staged_log : (Unix.file_descr * out_channel) option ref = ref None in
+  let discard_staged () =
+    Option.iter (fun (_, staged_ch) ->
+        staged_log := None;
+        Smt.log := None;
+        close_out_noerr staged_ch)
+      !staged_log in
+  let run_horn annot =
+    if !Horn.output_file <> "" then Horn.export ~source:fname annot;
+    if !Horn.model_file <> "" then Horn.check_model annot;
+    if !Horn.answer_check then Horn.check_answer annot in
   let annot, update_body =
-    try
-      let _, annot = run_passes [] parsed prep_opt in
-      match interface_mode with
-      | Update when do_sig ->
-        let body = sig_body annot in
-        (match read_back_failure body with
-         | None -> annot, Some body
-         | Some reason ->
-           (* A kept contract printed before a declaration it needs makes
-              the file unreadable; the flagless inference prints in source
-              order with no imported scheme. *)
-           Format.printf
-             "InvarGenT: The regenerated %s does not read back, inferring \
-              without it:@\n%s@\n%!" sig_fname reason;
-           reset_for_replay ();
-           let all_named = List.filter_map (function
-               | LetRecVal (_, x, _, _, _, loc) | LetVal (_, PVar (x, _), _, _, loc) ->
-                 Some (x, loc)
-               | _ -> None) parsed in
-           let fb_parsed, fb_prep = parse_pass all_named in
-           let _, annot = run_passes all_named fb_parsed fb_prep in
-           let body = sig_body annot in
-           match read_back_failure body with
-           | None -> annot, Some body
-           | Some reason ->
-             raise (Report_toplevel
-                      (Printf.sprintf
-                         "Refusing to write %s: even the interface inferred without it \
-                          does not read back:\n%s" sig_fname reason, None)))
-      | _ -> annot, None
-    with exn -> restore_annotations (); raise exn in
-  restore_annotations ();
-  (match check with
-   | Some check_fn -> check_fn annot
-   | None -> if !Checker.enabled then print_checker_time ());
-  if !Horn.output_file <> "" then Horn.export ~source:fname annot;
-  if !Horn.model_file <> "" then Horn.check_model annot;
-  if !Horn.answer_check then Horn.check_answer annot;
+    if not auto then (
+      let annot, update_body =
+        try
+          let _, annot = run_passes [] parsed prep_opt in
+          match interface_mode with
+          | Update when do_sig ->
+            let body = sig_body annot in
+            (match read_back_failure body with
+             | None -> annot, Some body
+             | Some reason ->
+               (* A kept contract printed before a declaration it needs makes
+                  the file unreadable; the flagless inference prints in source
+                  order with no imported scheme. *)
+               Format.printf
+                 "InvarGenT: The regenerated %s does not read back, inferring \
+                  without it:@\n%s@\n%!" sig_fname reason;
+               reset_for_replay ();
+               let all_named = List.filter_map (function
+                   | LetRecVal (_, x, _, _, _, loc) | LetVal (_, PVar (x, _), _, _, loc) ->
+                     Some (x, loc)
+                   | _ -> None) parsed in
+               let fb_parsed, fb_prep = parse_pass all_named in
+               let _, annot = run_passes all_named fb_parsed fb_prep in
+               let body = sig_body annot in
+               match read_back_failure body with
+               | None -> annot, Some body
+               | Some reason ->
+                 raise (Report_toplevel
+                          (Printf.sprintf
+                             "Refusing to write %s: even the interface inferred without it \
+                              does not read back:\n%s" sig_fname reason, None)))
+          | _ -> annot, None
+        with exn -> restore_annotations (); raise exn in
+      restore_annotations ();
+      (match check with
+       | Some check_fn -> check_fn annot
+       | None -> if !Checker.enabled then print_checker_time ());
+      run_horn annot;
+      annot, update_body)
+    else (
+      let baseline = snapshot_auto_config () in
+      let baseline_reward = !SearchConfig.reward_constrn in
+      let initial_checker = save_checker_state () in
+      let has_pos_assertions = program_has_pos_assertions parsed in
+      let schedule =
+        auto_schedule ~has_pos_assertions ~richer_answers:!SearchConfig.richer_answers
+          ~reward_constrn:baseline_reward baseline in
+      let timeout_active = auto_timeout > 0 in
+      let flush_buffered s =
+        if s <> "" then (output_string stdout s; flush stdout) in
+      let run_schedule () =
+        (* [-reached] reports the strategies of the attempt whose outcome
+           the run reports, or of every attempt when all of them timed out. *)
+        let rec loop idx rev_attempts first_concrete timed_out_reached = function
+          | [] ->
+            let attempts = List.rev rev_attempts in
+            print_auto_attempts attempts;
+            Option.iter (fun cb ->
+                cb { winning_flags = None; winning_attempt = None; attempts })
+              on_auto_result;
+            (match first_concrete with
+             | Some (exn, flags, pkg_snap, reached) ->
+               List.iter Strategy.mark reached;
+               Proposer.restore pkg_snap;
+               Defs.restore_solver_flags flags;
+               raise exn
+             | None ->
+               List.iter Strategy.mark timed_out_reached;
+               Defs.clear_solver_flags ();
+               raise (Report_toplevel
+                        (Printf.sprintf
+                           "Auto mode: every scheduled attempt exceeded the \
+                            -auto_timeout limit (%d s CPU)"
+                           auto_timeout,
+                         None)))
+          | (cfg, flags) :: rest ->
+            if idx > 1 then (
+              reset_for_replay ();
+              restore_checker_state initial_checker);
+            apply_auto_config ~reward_constrn:baseline_reward cfg;
+            (* Holding the staging file open in [Smt.log] keeps
+               [Checker.start_solver] from opening the target path. *)
+            if target_log <> "" || saved_smt_log <> None then (
+              let fd, ch = open_staging_log () in
+              staged_log := Some (fd, ch);
+              Smt.log := Some ch);
+            let t0 = Unix.gettimeofday () in
+            let failed_reached = ref [] in
+            let outcome, buffered =
+              with_buffered_stdout (fun () ->
+                  try
+                    let annot, reached =
+                      Strategy.preserving_reached (fun () ->
+                          (* Entered outside the timer, so a tick that lands
+                             while a search installs its guard budget cannot
+                             leave that budget to the next attempt. *)
+                          GuardBudget.without_guard_search_budget (fun () ->
+                              try
+                                with_attempt_timeout auto_timeout (fun () ->
+                                    let attempt_parsed =
+                                      if idx = 1 then parsed
+                                      else fst (parse_pass []) in
+                                    run_once attempt_parsed)
+                              with exn ->
+                                let bt = Printexc.get_raw_backtrace () in
+                                failed_reached := Strategy.reached ();
+                                Printexc.raise_with_backtrace exn bt)) in
+                    Ok (annot, reached)
+                  with exn ->
+                    let bt = Printexc.get_raw_backtrace () in
+                    Error (exn, bt, Defs.save_solver_flags (),
+                           Proposer.save ~include_constructors:true (),
+                           !failed_reached)) in
+            let dt = Unix.gettimeofday () -. t0 in
+            match outcome with
+            | Ok (annot, reached) ->
+              List.iter Strategy.mark reached;
+              let attempt = {
+                attempt_index = idx;
+                attempt_flags = flags;
+                attempt_status = Auto_ok;
+                attempt_wall_time = dt;
+              } in
+              let attempts = List.rev (attempt :: rev_attempts) in
+              print_auto_attempts attempts;
+              flush_buffered buffered;
+              Format.printf "InvarGenT: Auto settings: %s (attempt %d)@\n%!"
+                (format_auto_flags flags) idx;
+              Option.iter (fun cb ->
+                  cb { winning_flags = Some flags;
+                       winning_attempt = Some idx;
+                       attempts })
+                on_auto_result;
+              annot
+            | Error (exn, bt, flags_snap, pkg_snap, reached) ->
+              discard_staged ();
+              if is_auto_retryable ~timeout_active exn then (
+                let timed_out = timeout_active && is_auto_timeout exn in
+                let attempt = {
+                  attempt_index = idx;
+                  attempt_flags = flags;
+                  attempt_status = if timed_out then Auto_timeout else Auto_failed;
+                  attempt_wall_time = dt;
+                } in
+                let first_concrete =
+                  if timed_out || first_concrete <> None then first_concrete
+                  else Some (exn, flags_snap, pkg_snap, reached) in
+                let timed_out_reached =
+                  if timed_out then reached @ timed_out_reached
+                  else timed_out_reached in
+                loop (idx + 1) (attempt :: rev_attempts) first_concrete
+                  timed_out_reached rest)
+              else (
+                let attempt = {
+                  attempt_index = idx;
+                  attempt_flags = flags;
+                  attempt_status = Auto_failed;
+                  attempt_wall_time = dt;
+                } in
+                let attempts = List.rev (attempt :: rev_attempts) in
+                print_auto_attempts attempts;
+                flush_buffered buffered;
+                Option.iter (fun cb ->
+                    cb { winning_flags = None; winning_attempt = None; attempts })
+                  on_auto_result;
+                List.iter Strategy.mark reached;
+                Printexc.raise_with_backtrace exn bt) in
+        loop 1 [] None [] schedule in
+      let publish () =
+        Option.iter (fun (staged_fd, staged_ch) ->
+            publish_staged_log ?into:saved_smt_log ~target:target_log
+              staged_fd staged_ch)
+          !staged_log in
+      Fun.protect
+        ~finally:(fun () ->
+            discard_staged ();
+            Smt.log := saved_smt_log)
+        (fun () ->
+           let annot =
+             Fun.protect
+               ~finally:(fun () ->
+                   apply_auto_config ~reward_constrn:baseline_reward baseline;
+                   restore_annotations ())
+               run_schedule in
+           if check = None && !Checker.enabled then print_checker_time ();
+           (try run_horn annot
+            with exn ->
+              let bt = Printexc.get_raw_backtrace () in
+              (* The transcript that led to a Horn or checker error is still
+                 published; a publication error yields to the original one. *)
+              (try publish () with Sys_error _ -> ());
+              Printexc.raise_with_backtrace exn bt);
+           publish ();
+           annot), None) in
   let write_file path printer = write_file_atomically path printer annot in
   let write_sig = match interface_mode with
     | Verify -> false
@@ -740,6 +1210,7 @@ let cli_options ?on_item_event ?on_normalized ?check () =
   and verif_ml = ref true
   and full_annot = ref false
   and holes_json = ref false
+  and auto = ref false
   and verify_mode = ref false
   and update_mode = ref false in
   let set_convergence_step i =
@@ -775,6 +1246,9 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     "-holes_json", Arg.Set holes_json,
     " Report the holes (?) of an incomplete program as one JSON document on \
      standard output";
+    "-auto", Arg.Set auto,
+    " Retry a failed inference over a fixed schedule of search settings and \
+     report the settings that succeeded";
     "-full_annot", Arg.Set full_annot,
     " Annotate the `function` and `let..in` nodes in generated OCaml code";
     "-keep_assert_false", Arg.Clear OCaml.drop_assert_false,
@@ -831,6 +1305,12 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     (Printf.sprintf
        "<rows> Limit on rows per abduction projection, extremum split, disjunction arm projection or cyclic replay implication (default %d)"
        !GuardBudget.search_max_rows);
+    nonnegative_int "-auto_timeout" auto_timeout
+    "Expected a nonnegative auto timeout in seconds"
+    (Printf.sprintf
+       "<seconds> Per-attempt OCaml CPU time limit in seconds under -auto \
+        (default %d, 0 disables; does not cap external SMT solver time)"
+       !auto_timeout);
   ] @ List.map with_integer_ref [
     "-num_abduction_fail", Arg.Set_int SearchConfig.num_abd_fail_timeout_count,
     (Printf.sprintf
@@ -1004,7 +1484,7 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
     process_file fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
-      ~full_annot:!full_annot ~holes_json:!holes_json ~interface_mode
+      ~full_annot:!full_annot ~holes_json:!holes_json ~interface_mode ~auto:!auto
       ?on_item_event ?on_normalized ?check in
   cli, run
 
