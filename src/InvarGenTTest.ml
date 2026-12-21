@@ -2123,20 +2123,25 @@ let assert_guard_bounds count g =
   assert_equal (Some reason) g.guard_reason;
   assert_equal None g.guard_edit
 
+let assert_integer_locals r names =
+  List.iter (fun name ->
+      match monomorphic_local r name with
+      | Terms.TCons (CNam "Integer", [_]) -> ()
+      | _ -> assert_failure ("expected an integer local: " ^ name))
+    names
+
 let simplex_outer name start =
   guard_mask_case name start "i' + 1 <= m" (fun masked ->
       let r, g = single_guard masked in
-      assert_quantifier_refusal g;
       (* The nested comparison gives both rows integer types. Only the
-         conditional call to row_op_aux2 needs an integer column. *)
-      (match monomorphic_local r "i", monomorphic_local r "i'", monomorphic_local r "j" with
-       | Terms.TCons (CNam "Integer", [_]), TCons (CNam "Integer", [_]), TVar _ -> ()
-       | _ -> assert_failure "expected two integer rows and an open column");
+         conditional call to row_op_aux2 needs an integer column (#967). *)
+      assert_integer_locals r ["i"; "i'"; "j"];
+      assert_guard_bounds 4 g;
       let _, control = single_guard (replace_once ~sub:"if i' <= i"
           ~by:"let _ = j + 0 in if i' <= i" masked) in
       assert_guard_bounds 4 control)
 
-let simplex_inner name start norm check_guard =
+let simplex_inner name start norm check_report =
   guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
       (* The outer choice returns the guard's result from one branch of
          row_op_aux3, at the unused tail of [norm ...; row_op_aux3 ...].
@@ -2145,7 +2150,7 @@ let simplex_inner name start norm check_guard =
         let r, g = single_guard source in
         assert_equal Holes.Goal r.status;
         assert_equal (Some (Terms.TCons (Terms.tuple, []))) r.goal;
-        check_guard g;
+        check_report r g;
         Format.asprintf "%a" (Holes.pr_report ?source:None) r in
       let seq = report masked in
       let plain = report (replace_once ~sub:(norm ^ ";")
@@ -8636,12 +8641,62 @@ external put : ∀n, k, a[0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Integer k →
       assert_equal (Some "no satisfiable comparison guard suffices") written_result.guard_reason;
       let g = guard "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> let rec g k = if ? then need_pos x else () in g x; ()" in
       assert_equal Holes.Guard_not_needed g.guard_outcome);
+  "#967 guard: input shapes cross comparisons and local helper contracts" >:: (fun () ->
+      let header = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
+external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j → () =
+  "fun i j -> assert (i > 0 && j > 0)"
+|hole} in
+      (* An external and a local helper force the same integer column under
+         a nested comparison. Neither the comparison nor the helper's bound
+         becomes an assumption. *)
+      List.iter (fun (body, edit) ->
+          let source = header ^ body ^ "\n" in
+          let r, g = single_guard source in
+          assert_integer_locals r ["k"; "j"];
+          assert_equal ~msg:body [] r.given;
+          assert_equal ~msg:body Holes.Guard_abduced g.Holes.guard_outcome;
+          assert_equal ~msg:body (Some Holes.Else_checks) g.else_status;
+          assert_equal ~msg:body ~printer:(Option.value ~default:"none") (Some edit) g.guard_edit;
+          let _, annot = infer_source (apply_guard source ^ "let run = f 2\n") in
+          check_and_run annot)
+        ["let f x = let rec g k j = if ? then (if 0 <= k then need_pos j else ()) else () in g 1 x; ()",
+         "1 <= j";
+         "let f x = let rec h y = need_pos y in let rec g k j = if ? then (if 0 <= k then h j else ()) else () in g 1 x; ()",
+         "1 <= j";
+         "let f x = let rec g k j = if ? then (if 1 <= j then need_both j k else ()) else () in g x 1; ()",
+         "1 <= k"];
+      (* A conditional or contract equation cannot bind a written binder. *)
+      List.iter (fun body ->
+          let _, g = single_guard (header ^ body ^ "\n") in
+          assert_quantifier_refusal g)
+        ["let f : ∀a. a → () = fun x -> let rec g k = if ? then (if 0 <= 1 then need_pos x else ()) else () in g x; ()";
+         "let f : ∀a. a → () = fun x -> let rec h y = need_pos y in let rec g k = if ? then h x else () in g x; ()";
+         "let f : ∀a. a → () = fun x -> let rec h y = need_pos y in let rec g k = if ? then (if 0 <= 1 then h x else ()) else () in g x; ()";
+         "let f : ∀a[_]. a → () = fun x -> let rec h y = need_pos y in let rec g k = if ? then (if 0 <= 1 then h k else ()) else () in g x; ()";
+         "let f x = let rec h : ∀a[_]. a → () = fun y -> let rec g k = if ? then (if 0 <= 1 then need_pos y else ()) else () in g y; () in h x; ()"];
+      (* The written binder rejects the extended projection. The shape that
+         the unconditional use forces survives. *)
+      let r, g = single_guard (header ^ "let f : ∀a. a → () = fun x -> let rec g k = if ? then (need_pos k; if 0 <= k then need_pos x else ()) else () in g 1; ()\n") in
+      assert_integer_locals r ["k"];
+      (match monomorphic_local r "x" with
+       | Terms.TVar _ -> ()
+       | _ -> assert_failure "expected the written binder");
+      assert_quantifier_refusal g);
   simplex_outer "liquid_simplex_step_6a" 2862;
   simplex_outer "liquid_simplex_step_6a_3" 2689;
-  (* Only the external row_op_aux2 exposes its argument types before
-     the shape pass. The local predicate expands during branch checking. *)
-  simplex_inner "liquid_simplex_step_6a" 2888 "norm i j" assert_quantifier_refusal;
-  simplex_inner "liquid_simplex_step_6a_3" 2715 "norm a i j" (assert_guard_bounds 5);
+  (* The external row_op_aux2 exposes all its argument types to the shape
+     pass. The local one exposes only its contract, which forces the
+     column and the second row: its first row reaches an integer only
+     through row_op_aux1, whose own contract the summary does not include.
+     The branch check then needs to bind that row. *)
+  simplex_inner "liquid_simplex_step_6a" 2888 "norm i j" (fun r g ->
+      assert_integer_locals r ["i'"; "j"];
+      (match monomorphic_local r "i" with
+       | Terms.TVar _ -> ()
+       | _ -> assert_failure "expected an open first row");
+      assert_quantifier_refusal g);
+  simplex_inner "liquid_simplex_step_6a_3" 2715 "norm a i j" (fun _ g ->
+      assert_guard_bounds 5 g);
   tower_guard "liquid_tower_harder" 1648;
   tower_guard "liquid_tower_showposts" 1324;
 ]
