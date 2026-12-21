@@ -20261,6 +20261,83 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 assert_bool "expected Terms.extype_id >= 1 after ExLam retry"
                   (!Terms.extype_id >= 1)));
 
+          "-check_log staging: a raising on_auto_result restores Smt.log and removes the staging file" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_auto_cb_" (fun dir ->
+                let src = Filename.concat dir "ok.gadt"
+                and target = Filename.concat dir "auto.smt2"
+                and follow = Filename.concat dir "follow.smt2"
+                and staging_dir = Filename.concat dir "staging" in
+                Unix.mkdir staging_dir 0o700;
+                write_text_file src
+                  "let ok_checked = fun n -> if n <= 0 then True else False\n";
+                let saved_tmp = Filename.get_temp_dir_name ()
+                and saved_log_file = !Checker.log_file
+                and saved_smt_log = !Smt.log
+                and saved_enabled = !Checker.enabled in
+                let staged_at_win = ref [] and log_open_at_win = ref false in
+                Fun.protect
+                  ~finally:(fun () ->
+                      (* The follow-up run below leaves its own log open. *)
+                      if !Smt.log != saved_smt_log then
+                        Option.iter close_out_noerr !Smt.log;
+                      Smt.log := saved_smt_log;
+                      Checker.log_file := saved_log_file;
+                      Checker.enabled := saved_enabled;
+                      Filename.set_temp_dir_name saved_tmp)
+                  (fun () ->
+                     Terms.reset_state ();
+                     Infer.reset_state ();
+                     Checker.enabled := true;
+                     Checker.log_file := target;
+                     Filename.set_temp_dir_name staging_dir;
+                     let on_auto_result (o : InvarGenT.auto_outcome) =
+                       if o.winning_attempt <> None then (
+                         staged_at_win := listing staging_dir;
+                         log_open_at_win := !Smt.log <> None;
+                         raise Exit) in
+                     assert_raises Exit (fun () ->
+                         InvarGenT.process_file ~do_sig:false ~do_ml:false
+                           ~verif_ml:false ~auto:true ~auto_timeout:0
+                           ~on_auto_result src);
+                     (* Without a staging file open at the win, the checks
+                        below would pass whatever the cleanup did. *)
+                     assert_equal ~msg:"expected one staging file at the win"
+                       ~printer:string_of_int 1 (List.length !staged_at_win);
+                     assert_bool "expected the staging channel in Smt.log at the win"
+                       !log_open_at_win;
+                     assert_equal ~msg:"staging file left behind" ~printer:pr_listing
+                       [] (listing staging_dir);
+                     assert_bool "Smt.log not restored after a raising callback"
+                       (!Smt.log == saved_smt_log);
+                     assert_bool "an unfinished run published -check_log"
+                       (not (Sys.file_exists target));
+                     (* A later checker session must open its own destination,
+                        not append to the abandoned staging channel. *)
+                     Terms.reset_state ();
+                     Infer.reset_state ();
+                     Checker.log_file := follow;
+                     ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false
+                               ~verif_ml:false src);
+                     Option.iter flush !Smt.log;
+                     assert_bool "follow-up run did not write its own -check_log"
+                       (Sys.file_exists follow && (Unix.stat follow).Unix.st_size > 0))));
+
+          "-check_log publication to /dev/full reports the buffered write failure" >:: (fun () ->
+            skip_if (not (Sys.file_exists "/dev/full")) "no /dev/full on this system";
+            (* [/dev/full] accepts the open and fails on flush, so this case,
+               unlike a directory destination, catches a dropped flush or
+               close error. *)
+            with_export_dir ~prefix:"invargent_auto_full_" (fun dir ->
+                let src = Filename.concat dir "ok.gadt" in
+                write_text_file src
+                  "let ok_checked = fun n -> if n <= 0 then True else False\n";
+                let st, out, _ =
+                  run_cli ~streams:Split
+                    ["-auto"; "-check_log"; "/dev/full"; "-no_verif"; "-no_ml"; src] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+                assert_bool ("expected the publication failure:\n" ^ out)
+                  (contains out (Unix.error_message Unix.ENOSPC))));
+
           "hard stops do not retry (syntax, value restriction, holes, missing solver, undecided, ocamlc)" >:: (fun () ->
             (* Syntax error *)
             let st_syn, out_syn, _ =

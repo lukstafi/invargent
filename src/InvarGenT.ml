@@ -403,7 +403,9 @@ let is_auto_retryable ~timeout_active = function
    in [Smt.log]; failed, timed-out, exhausted, or solver-less attempts leave
    the requested destination untouched. On a winning attempt, the staging
    channel stays open across post-inference Horn solver sessions and is
-   published once after those sessions finish. *)
+   published once after those sessions finish. Every path out of the run,
+   publication failures and raising callbacks included, removes the
+   staging file and restores [Smt.log]. *)
 let publish_staged_log ~target staged_path staged_ch =
   Smt.log := None;
   let logged =
@@ -464,11 +466,23 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     annot in
   let target_log = !Checker.log_file in
   let saved_smt_log = !Smt.log in
-  let winning_log : (string * out_channel) option ref = ref None in
-  let discard_staged (staged_path, staged_ch) =
-    Smt.log := None;
-    close_out_noerr staged_ch;
-    (try Sys.remove staged_path with Sys_error _ -> ()) in
+  (* Under [-auto], the private staging file of the attempt in flight, and
+     after a win the winning one, which post-inference Horn sessions append
+     to. Only the [Fun.protect] around the whole auto run removes it, so
+     reporting, a raising [on_auto_result] callback, Horn and publication
+     all leave through the same cleanup. *)
+  let staged_log : (string * out_channel) option ref = ref None in
+  let discard_staged () =
+    Option.iter (fun (staged_path, staged_ch) ->
+        staged_log := None;
+        Smt.log := None;
+        close_out_noerr staged_ch;
+        (try Sys.remove staged_path with Sys_error _ -> ()))
+      !staged_log in
+  let run_horn annot =
+    if !Horn.output_file <> "" then Horn.export ~source:fname annot;
+    if !Horn.model_file <> "" then Horn.check_model annot;
+    if !Horn.answer_check then Horn.check_answer annot in
   let annot =
     if not auto then (
       let _, annot =
@@ -479,6 +493,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       (match check with
        | Some check_fn -> check_fn annot
        | None -> if !Checker.enabled then print_checker_time ());
+      run_horn annot;
       annot)
     else (
       let baseline = snapshot_auto_config () in
@@ -519,17 +534,14 @@ let process_file ?(do_sig=false) ?(do_ml=false)
               Defs.clear_solver_flags ();
               Checker.restore_state initial_checker);
             apply_auto_config ~reward_constrn:baseline_reward cfg;
-            (* Retain the private 0o600 temp file directly in [Smt.log] so
-               [Checker.start_solver] never opens the target path or recreates
-               a world-readable temp file. *)
-            let staged =
-              if target_log = "" then None
-              else
-                let path, ch =
-                  Filename.open_temp_file ~mode:[Open_binary] ~perms:0o600
-                    "invargent_auto_check_" ".smt2" in
-                Smt.log := Some ch;
-                Some (path, ch) in
+            (* Holding the private 0o600 file open in [Smt.log] keeps
+               [Checker.start_solver] from opening the target path. *)
+            if target_log <> "" then (
+              let path, ch =
+                Filename.open_temp_file ~mode:[Open_binary] ~perms:0o600
+                  "invargent_auto_check_" ".smt2" in
+              staged_log := Some (path, ch);
+              Smt.log := Some ch);
             let t0 = Unix.gettimeofday () in
             let outcome, buffered =
               with_buffered_stdout (fun () ->
@@ -549,9 +561,6 @@ let process_file ?(do_sig=false) ?(do_ml=false)
             let dt = Unix.gettimeofday () -. t0 in
             match outcome with
             | Ok (annot, reached) ->
-              (* Keep the winning staging channel open in [Smt.log] through
-                 post-inference Horn solver sessions so they append to it. *)
-              winning_log := staged;
               List.iter Strategy.mark reached;
               let attempt = {
                 attempt_index = idx;
@@ -571,7 +580,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                 on_auto_result;
               annot
             | Error (exn, bt, flags_snap, pkg_snap) ->
-              Option.iter discard_staged staged;
+              discard_staged ();
               if is_auto_retryable ~timeout_active exn then (
                 let timed_out = timeout_active && is_auto_timeout exn in
                 let attempt = {
@@ -599,40 +608,31 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                   on_auto_result;
                 Printexc.raise_with_backtrace exn bt) in
         loop 1 [] None schedule in
-      let annot =
-        Fun.protect
-          ~finally:(fun () ->
-              if !winning_log = None then Smt.log := saved_smt_log;
-              apply_auto_config ~reward_constrn:baseline_reward baseline;
-              restore_annotations ())
-          run_schedule in
-      if check = None && !Checker.enabled then print_checker_time ();
-      annot) in
-  let run_horn () =
-    if !Horn.output_file <> "" then Horn.export ~source:fname annot;
-    if !Horn.model_file <> "" then Horn.check_model annot;
-    if !Horn.answer_check then Horn.check_answer annot in
-  (match !winning_log with
-   | None -> run_horn ()
-   | Some (staged_path, staged_ch) ->
-     let finish_log () =
-       winning_log := None;
-       Fun.protect
-         ~finally:(fun () ->
-             Smt.log := saved_smt_log;
-             close_out_noerr staged_ch;
-             (try Sys.remove staged_path with Sys_error _ -> ()))
-         (fun () -> publish_staged_log ~target:target_log staged_path staged_ch) in
-     (try
-        run_horn ();
-        finish_log ()
-      with exn ->
-        let bt = Printexc.get_raw_backtrace () in
-        (* Publish the winning + Horn-check transcript before propagating a
-           post-inference Horn/checker error, while letting publication errors
-           themselves propagate on the normal path above. *)
-        if !winning_log <> None then (try finish_log () with _ -> ());
-        Printexc.raise_with_backtrace exn bt));
+      let publish () =
+        Option.iter (fun (staged_path, staged_ch) ->
+            publish_staged_log ~target:target_log staged_path staged_ch)
+          !staged_log in
+      Fun.protect
+        ~finally:(fun () ->
+            discard_staged ();
+            Smt.log := saved_smt_log)
+        (fun () ->
+           let annot =
+             Fun.protect
+               ~finally:(fun () ->
+                   apply_auto_config ~reward_constrn:baseline_reward baseline;
+                   restore_annotations ())
+               run_schedule in
+           if check = None && !Checker.enabled then print_checker_time ();
+           (try run_horn annot
+            with exn ->
+              let bt = Printexc.get_raw_backtrace () in
+              (* The transcript that led to a Horn or checker error is still
+                 published; a publication error yields to the original one. *)
+              (try publish () with Sys_error _ -> ());
+              Printexc.raise_with_backtrace exn bt);
+           publish ();
+           annot)) in
   let write_file path printer = write_file_atomically path printer annot in
   let base = Filename.chop_extension fname in
   let sig_fname = base ^ ".gadti" in
