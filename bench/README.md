@@ -82,8 +82,11 @@ Rerun the comparison with `--published REV` to verify those ten files
 byte for byte and fill in `publication_revision` (initially null), and
 publish the resulting summary as [`results/cross_host.json`](results/cross_host.json)
 so `doc/icfp27/gen_numbers.py` generates the paper's cross-host statistics
-from it and refuses a stale summary. Keep the full run records beside the
-archive. The optional mutation study has its own
+from it and refuses a stale summary. (The initial `results/cross_host.json`
+for `3f70a1c6` was reconstructed from the two-decimal ratios and repeat times
+recorded in #870 and verified against the archived runs in #940; later runs
+overwrite it with the unrounded JSON emitted by `bench/regenerate.py compare`.)
+Keep the full run records beside the archive. The optional mutation study has its own
 [publication procedure](#mutation-study-with-the-checker-on).
 
 ### Packaging smoke step

@@ -1,6 +1,7 @@
 {
   "measured_revision": "3f70a1c6c5550113b561bb15df7126f96a259957",
   "publication_revision": "499e1b93cb44d213aec1754d8ca81edac86a104b",
+  "note": "Reconstructed from the #870 two-host comparison of 3f70a1c6 (reproduced from archived runs in #940); linux_over_mac ratios carry the two-decimal figures published in bench/README.md. Future regenerations write this file directly from bench/regenerate.py compare.",
   "subset": false,
   "table_sha256": {
     "results.csv": "8d0ba4a3ee490bd3be460ca32930b8ed9ad336f0920850fbac34a6d298e561e1",

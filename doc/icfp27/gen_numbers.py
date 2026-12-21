@@ -141,8 +141,9 @@ and ``paired_rows`` matching those four tables' row counts, and
 ``count`` matches completed runs taking at least 1 s on the Mac (null
 statistics when ``count`` is 0; finite nonnegative ordered statistics when
 ``count`` is positive, equal when ``count`` is 1). ``repeats_seconds``,
-``publication_revision``, and ``baseline_*`` fields are deliberately not read.
-A stale digest or malformed summary fails closed before writing either TeX file.
+``publication_revision``, ``baseline_*``, and ``note`` fields are deliberately
+not read. A stale digest or malformed summary fails closed before writing
+either TeX file.
 """
 import argparse
 from collections import Counter
