@@ -1,0 +1,155 @@
+--- a/src/Infer.ml
++++ b/src/Infer.ml
+@@ -934,11 +934,11 @@
+   | _ -> None
+ 
+ type source_arm = (written_scheme option, unit) clause
+-type arm_check = Check_with_postconditions of int option | No_assertion_goal
++type arm_check = Already_excluded | Check_with_postconditions of int option | No_assertion_goal
+ type assertion_goals =
+   | No_assertion_goals
+   | Collect_assertion_goals of (source_arm * (unit -> arm_check)) list ref * guard_bounds
+-  | Check_assertion_goals of source_arm list * (source_arm * int) list
++  | Check_assertion_goals of source_arm list * source_arm list * (source_arm * int) list
+ 
+ type numeric_band = NumDefs.term guard_band
+ (* A call policy types each recursive call at one instance of its scheme,
+@@ -2021,12 +2021,17 @@
+     let returned = ref (And [], []) in
+     let body_scope = if not observing || guards = [] then pattern_scope else
+         lazy (let evaluation, tests = !returned in Evaluated (And [evaluation; A tests])) :: pattern_scope in
+-    (* An arm of real code is never erased: it must type-check (#6, #12).
+-       A path ending in [assert false] keeps its negative obligation, and
+-       a guarded one can use comparison goals to discharge it. *)
+     let asserted_guard = match e with
+       | AssertFalse _ -> guards <> []
+       | _ -> false in
++    let eligible =
++      not is_neg && not !force_nodeadcode &&
++      assertion_goals <> No_assertion_goals && guards <> [] in
++    let proved, require_false = match assertion_goals with
++      | Check_assertion_goals (proved, checked, _) ->
++        List.memq arm proved, List.memq arm checked
++      | _ -> false, false in
++    let erase = eligible && not asserted_guard && (proved || require_false) in
+     let cases, split_outer = match p, guards, e with
+       | One _, [], Hole (Cases whole, _) -> Some (t1, Holes.Whole whole), None
+       | _, _, Hole (Field_split (binder, var_loc, arm, when_loc), _) ->
+@@ -2042,7 +2047,11 @@
+       holes <> None && is_arm && guards = [] &&
+       not (List.exists (fun (x, _) -> expr_uses_var x e) env) in
+     let (concl, e), body_oe =
+-      aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?split_outer ?call gamma' t2 e in
++      if not erase then
++        aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?split_outer ?call gamma' t2 e
++      else
++        let obligation = if require_false then [CFalse (expr_loc e)] else [] in
++        (A obligation, AssertFalse (expr_loc e)), oe_empty in
+     let neg_prem =
+       if is_neg && not guarded_neg
+       then [Eqty (t1, t3, dummy_loc)]
+@@ -2072,17 +2081,24 @@
+         (VarSet.empty, And [], [], None, []) guards in
+     returned := g_concl, g_cond;
+     (match assertion_goals with
+-     | Collect_assertion_goals (pending, bounds) when asserted_guard ->
++     | Collect_assertion_goals (pending, bounds) when (eligible && not erase) || asserted_guard ->
+        let check () =
+          let observations = Evaluated g_concl :: List.map Lazy.force pattern_scope in
+          let context = lazy (guard_context contracts observations) in
+-         if List.exists (function Entered_let (_, _, _, _ :: _) -> true | _ -> false) observations
++         if not asserted_guard && guards <> [] && (match Lazy.force context with
++             | Some (state, _) -> excludes_comparisons state (sep_formulas g_cond).cnj_num
++             | None -> false)
++         then Already_excluded
++         else if List.exists (function Entered_let (_, _, _, _ :: _) -> true | _ -> false) observations
+          then (match bounds with
+-           | Observe_comparisons seen | Prove_complements (seen,_) ->
++           | Observe_comparisons seen | Prove_complements (seen,_) when asserted_guard ->
+              (* Leave source assertions in the ordinary searches. A later
+                 replay may use a check-only negative at their original site. *)
+              seen := true; No_assertion_goal
+-           | Probe_boundaries _ ->
++           | Observe_comparisons seen ->
++             if g_cond <> [] then seen := true;
++             Check_with_postconditions None
++           | Prove_complements _ | Probe_boundaries _ ->
+              Check_with_postconditions (remaining_comparison bounds (Lazy.force context) g_cond))
+          else No_assertion_goal in
+        pending := (arm, check) :: !pending
+@@ -2093,7 +2109,7 @@
+       else concl in
+     let checked = impl (neg_prem @ g_cond) arm_concl in
+     let checked = match assertion_goals with
+-      | Check_assertion_goals (_, bounds) when List.mem_assq arm bounds ->
++      | Check_assertion_goals (_, _, bounds) when List.mem_assq arm bounds ->
+         (* Make the failed comparison a conclusion at this opening. All uses
+            share its call instance. The original negative remains checked. *)
+         (match integer_complement (List.nth g_cond (List.assq arm bounds)) with
+@@ -5892,38 +5908,42 @@
+                         let observed_before = match p.bounds with
+                           | Observe_comparisons seen | Prove_complements (seen, _) -> !seen
+                           | Probe_boundaries _ -> false in
+-                        let proposals = List.fold_right (fun (arm, check) rest ->
++                        let proved, proposals = List.fold_right (fun (arm, check) (proved, rest) ->
+                             match check () with
+-                            | Check_with_postconditions i -> (arm, i) :: rest
+-                            | No_assertion_goal -> rest) !pending [] in
++                            | Already_excluded -> arm :: proved, rest
++                            | Check_with_postconditions i -> proved, (arm, i) :: rest
++                            | No_assertion_goal -> proved, rest) !pending ([], []) in
+                         let observed_after = match p.bounds with
+                           | Observe_comparisons seen | Prove_complements (seen, _) -> !seen
+                           | Probe_boundaries _ -> false in
+-                        if (not observed_before && observed_after) || proposals <> [] then
++                        if (not observed_before && observed_after) || proved <> [] || proposals <> [] then
+                           ignore (p.ctx.enabled Strategy.guard_erasure);
+                         let unresolved = List.map fst proposals in
+                         (match p.bounds with
+                          | Prove_complements (_, bands) | Probe_boundaries bands ->
+                            bands := unique_sorted (map_some guard_band unresolved @ !bands)
+                          | _ -> ());
+-                        let choices = match unresolved with
+-                          | [] -> []
+-                          | [_] -> [unresolved]
+-                          | _ -> unresolved :: List.map (fun guard -> [guard]) unresolved in
++                        let choices = (if proved = [] then [] else [[]]) @
++                          (match unresolved with
++                           | [] -> []
++                           | [_] -> [unresolved]
++                           | _ -> unresolved :: List.map (fun guard -> [guard]) unresolved) in
+                         let rec retry = function
+                           | [] -> Fail original
+                           | checked :: rest ->
+                             let comparisons = map_some (fun arm -> match List.assq arm proposals with
+                                 | Some i -> Some (arm, i) | None -> None) checked in
+-                            let repeated = match p.bounds with
+-                              | Observe_comparisons _ -> false
+-                              | Prove_complements _ -> comparisons = []
+-                              | Probe_boundaries _ ->
+-                                comparisons = [] &&
+-                                not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked) in
++                            let repeated =
++                              checked <> [] &&
++                              (match p.bounds with
++                               | Observe_comparisons _ -> false
++                               | Prove_complements _ -> comparisons = []
++                               | Probe_boundaries _ ->
++                                 comparisons = [] &&
++                                 not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked)) in
+                             if repeated then retry rest
+                             else
+-                              Problem ({ p with assertion_goals = Check_assertion_goals (checked, comparisons) }, function
++                              Problem ({ p with assertion_goals = Check_assertion_goals (proved, checked, comparisons) }, function
+                                   | Ok ans -> Keep ans
+                                   | Error { exn = (NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc)); _ } ->
+                                     let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
+@@ -7637,7 +7657,7 @@
+     let run_solver ~driver ~guard_budget ~mode ~packages ~written ?rigid_params ~preserve cn =
+       let packages = live_packages packages in
+       let solver = match mode, check_excluded with
+-        | Check_assertion_goals ((_ :: _ as checked), _), Some check ->
++        | Check_assertion_goals (_, (_ :: _ as checked), _), Some check ->
+           check (List.map (fun (_, _, body) -> expr_loc body) checked)
+         | _ -> solver in
+       let solve () = solver ?written ?rigid_params ~uses_pos_assertions:!uses_pos_assertions

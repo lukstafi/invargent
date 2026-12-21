@@ -46,6 +46,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PAPER = "doc/icfp27"
 RESULTS = "bench/results/results.csv"
 RETRIES = "bench/results/invariant_retries.csv"
+ABLATION = "bench/results/ablation.csv"
+SF_BASELINE = "bench/results/search_faults/baseline.csv"
+SF_ABLATION = "bench/results/search_faults/ablation_other_type.csv"
+SF_RESULTS = "bench/results/search_faults/results.csv"
+SF_ANNOTATED = "bench/results/search_faults/annotated.csv"
 CROSS_HOST = "bench/results/cross_host.json"
 CROSS_HOST_TABLES = ("results.csv", "entry_any.csv", "floor_division.csv", "ablation.csv")
 MEASURED = (
@@ -56,11 +61,13 @@ PUBLISHED = (
     "bench/dsolve.tsv", "bench/liquidhaskell.tsv", "bench/liquid",
     "bench/setup.sh", "bench/evaluate.py", "bench/checker_solvers.py",
     "tools/diff_check_logs.py", "bench/floor_division.py", "bench/mutation_study.py",
+    "bench/search_faults.py", "bench/search_faults/manifest.tsv", "bench/search_faults/*.patch",
     "bench/pre_witness.py", "bench/invariant_replay.py",
     RESULTS, RETRIES, "bench/results/toolchain.txt",
     "bench/results/entry_any.csv", "bench/results/ablation.csv",
     "bench/results/checker_solvers.csv", "bench/results/floor_division.csv",
     "bench/results/pre_witness.csv", CROSS_HOST, "bench/results/mutation/*.csv",
+    "bench/results/search_faults/*.csv",
     f"{PAPER}/gen_numbers.py", f"{PAPER}/numbers.tex", f"{PAPER}/tables.tex",
     f"{PAPER}/count_checker.ml", f"{PAPER}/checker-lines.tex", f"{PAPER}/artifact.md",
     f"{PAPER}/artifact-lakefile.toml", "lean/lean-toolchain",
@@ -133,8 +140,11 @@ def redact(path, data):
                             b"Translated to InvarGenT: Anonymous       ,").replace(
                                 b"(* lukstafi:", b"(* reviewer:")
     if path.startswith("bench/results/"):
-        return data.replace(b"box: Lukaszs-MacBook-Pro", b"box: macbook-pro").replace(
-            b"(box Lukaszs-MacBook-Pro)", b"(box macbook-pro)")
+        return (
+            data.replace(b"box: Lukaszs-MacBook-Pro", b"box: macbook-pro")
+            .replace(b"(box Lukaszs-MacBook-Pro)", b"(box macbook-pro)")
+            .replace(b"box: LukaszsacStudio.fritz.box", b"box: mac-studio")
+        )
     return data
 
 
@@ -183,11 +193,32 @@ def add_compiler(root, files):
     print(f"compiler {revision}, {len(rows)} programs")
 
 
+def _rebind_digest(files, target_path, source_path, field, orig_digest):
+    """Preserve a `# <field>: <sha256>` link across redaction when it already matched."""
+    if target_path not in files or source_path not in files:
+        return
+    updated = hashlib.sha256(files[source_path]).hexdigest()
+    prefix = f"# {field}:".encode()
+    link = f"# {field}: {orig_digest}".encode()
+    header = takewhile(lambda line: line.startswith(b"#"), files[target_path].splitlines())
+    links = [line for line in header if line.startswith(prefix)]
+    if links != [link]:
+        message = f"{target_path} does not identify {source_path}"
+        if len(links) == 1 and re.fullmatch(rb"# [a-z0-9_]+: [0-9a-f]{64}", links[0]):
+            recorded = links[0].split()[2].decode("ascii")
+            message += f" ({field} recorded {recorded}, actual {orig_digest})"
+        raise ValueError(message)
+    files[target_path] = files[target_path].replace(link, f"# {field}: {updated}".encode(), 1)
+
+
 def anonymize(files):
     # gen_numbers omits retry counts on a stale digest and refuses a stale
     # cross-host summary. Preserve both links only when the published files
     # already identified these exact results.
     original = hashlib.sha256(files[RESULTS]).hexdigest()
+    ab_orig = hashlib.sha256(files[ABLATION]).hexdigest() if ABLATION in files else None
+    sf_base_orig = hashlib.sha256(files[SF_BASELINE]).hexdigest() if SF_BASELINE in files else None
+    sf_res_orig = hashlib.sha256(files[SF_RESULTS]).hexdigest() if SF_RESULTS in files else None
     original_tables = {
         name: hashlib.sha256(files[f"bench/results/{name}"]).hexdigest()
         for name in CROSS_HOST_TABLES
@@ -208,6 +239,12 @@ def anonymize(files):
             message += f" (results.csv SHA-256 recorded {recorded}, actual {original})"
         raise ValueError(message)
     files[RETRIES] = files[RETRIES].replace(link, f"# results_sha256: {updated}".encode(), 1)
+    if ab_orig is not None:
+        _rebind_digest(files, SF_ABLATION, ABLATION, "ablation_sha256", ab_orig)
+    if sf_base_orig is not None:
+        _rebind_digest(files, SF_RESULTS, SF_BASELINE, "baseline_sha256", sf_base_orig)
+    if sf_res_orig is not None:
+        _rebind_digest(files, SF_ANNOTATED, SF_RESULTS, "results_sha256", sf_res_orig)
     summary = gen_numbers.parse_strict_json(files[CROSS_HOST].decode("utf-8"), CROSS_HOST)
     if not isinstance(summary, dict) or summary.get("table_sha256") != original_tables:
         raise ValueError("cross_host.json does not identify the published tables")

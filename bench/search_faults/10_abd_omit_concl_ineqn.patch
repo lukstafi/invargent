@@ -1,0 +1,12 @@
+--- a/src/search/NumAbdBranches.ml
++++ b/src/search/NumAbdBranches.ml
+@@ -309,7 +309,8 @@
+                ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
+                ~eqn:d_eqn ~ineqn:d_ineqn ~optis:d_optis ~suboptis:d_suboptis in
+            let eqn, ineqn, optis, suboptis = split_flatten ~cmp_v concl in
+-           let concl = List.map (subst_w ~cmp_v d_eqs) eqn, ineqn, optis, suboptis in
++           let _ = ineqn in
++           let concl = List.map (subst_w ~cmp_v d_eqs) eqn, [], optis, suboptis in
+            let contr_exc = ref None in
+            let res = map_some
+                (fun opti_subopti ->

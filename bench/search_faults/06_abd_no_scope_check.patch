@@ -1,0 +1,22 @@
+--- a/src/search/NumAbdSimple.ml
++++ b/src/search/NumAbdSimple.ml
+@@ -246,8 +246,7 @@
+           let try_trans_a ?(source_ext = false) a' =
+             spend_candidate ();
+             try
+-              if not (no_scope_viol_atom ~cmp_v:qcmp_v ~upward_of ~bvs a')
+-              then raise Omit_trans;
++              ignore (no_scope_viol_atom, a');
+               let validation =
+                 if verif_incremental
+                 then validate_incr ctx ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation a'
+@@ -268,8 +267,7 @@
+           let try_trans_ineq (acc', w') =
+             spend_candidate ();
+             try
+-              if not (no_scope_viol ~cmp_v:qcmp_v ~upward_of ~bvs w')
+-              then raise Omit_trans;
++              ignore (no_scope_viol, w');
+               let validation =
+                 if verif_incremental
+                 then validate_incr ctx ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation (Leq_w w')

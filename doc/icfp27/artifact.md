@@ -63,8 +63,11 @@ describe the original runs, before redaction of author credits in comments.
 The retry table identifies the copy of the results with the host name removed.
 The historical drivers `pre_witness.py` and `invariant_replay.py` require Git
 history, which this archive omits. The mutation study checks its original
-input hashes, so it also needs the unredacted fixtures. Use the recorded CSVs
-for those stages.
+input hashes, so it also needs the unredacted fixtures. The search-fault
+patches (`bench/search_faults/*.patch`) and recorded study CSVs
+(`bench/results/search_faults/*.csv`) come from the publication snapshot and
+likewise replay from the recorded CSVs without Git history. Use the recorded
+CSVs for those stages.
 The repository test suite also uses material outside the archive.
 
 ## Proofs

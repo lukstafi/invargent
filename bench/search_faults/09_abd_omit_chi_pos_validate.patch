@@ -1,0 +1,11 @@
+--- a/src/search/NumAbdBranches.ml
++++ b/src/search/NumAbdBranches.ml
+@@ -673,7 +673,7 @@
+                 match br_components with
+                 | None -> false
+                 | Some premise -> joint_components_touch premise candidate seeds br_vs)) in
+-          if chi_pos <> [] || touches_concl then (
++          if touches_concl then (
+             let prem_state =
+               try
+                 let charge = NumEnv.validate_row_charge venv "abd_branches.validate" in

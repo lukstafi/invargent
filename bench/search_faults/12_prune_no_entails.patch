@@ -1,0 +1,14 @@
+--- a/src/search/NumPrune.ml
++++ b/src/search/NumPrune.ml
+@@ -327,9 +327,8 @@
+     with
+     | Terms.Contradiction _ -> true
+     | Projection_limit _ -> false in
+-  if not (has_extremum guard || has_extremum formula) ||
+-     (allow_weakening || entails candidate formula) && entails formula candidate
+-  then candidate else formula
++  ignore (has_extremum, allow_weakening, entails);
++  candidate
+ 
+ let prune_redundant env q ?(allow_weakening = false) ?localvs ?(guard = [])
+     ~initstep cnj =

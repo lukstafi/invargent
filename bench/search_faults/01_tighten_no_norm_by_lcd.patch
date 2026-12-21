@@ -1,0 +1,11 @@
+--- a/src/NumQuery.ml
++++ b/src/NumQuery.ml
+@@ -159,7 +159,7 @@
+     if w_has_nonlinear w then raise Nonlinear_elimination;
+     let strict = try List.assoc (Coord.of_var slack) vs >/ !/0 with Not_found -> false in
+     let row = List.remove_assoc (Coord.of_var slack) vs,c,lc in
+-    let vs,c,_ = if strict then norm_by_lcd row else row in
++    let vs,c,_ = row in
+     let a = try List.assoc (Coord.of_var result) vs with Not_found -> !/0 in
+     (* After clearing denominators a*r+c is integral. *)
+     let upper = if strict then minus_num c -/ !/1 else minus_num c in

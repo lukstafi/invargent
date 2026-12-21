@@ -59,12 +59,16 @@ def run_gen_numbers_on_results(
     results_dir = fake_root / "bench" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
     create_floor_placeholders(fake_root)
-    for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv"):
+    for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv", "bench/search_faults/manifest.tsv"):
         dst = fake_root / rel
         if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, dst)
     if not (results_dir / "mutation").exists():
         shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
+    if not (results_dir / "search_faults").exists():
+        shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults",
+                        copy_function=shutil.copyfile)
     # Omit the committed cross-host summary when a test mutates one of the four
     # paired tables without supplying its own summary, so single-table tests do
     # not trip on the stale-summary refusal.
@@ -91,8 +95,23 @@ def run_gen_numbers_on_results(
         "cross_host.json": cross_host_bytes,
         "toolchain.txt": toolchain_bytes,
     }
+    ablation_mutated = (
+        ablation_bytes is not None
+        and ablation_bytes != (ROOT / "bench" / "results" / "ablation.csv").read_bytes()
+    )
+    if ablation_mutated:
+        # Keep the committed search_faults/ paired with the committed ablation.csv
+        # under fake_root and pass the mutated results via --results-dir without
+        # search_faults/, matching gen_numbers.py's historical fallback.
+        shutil.copyfile(ROOT / "bench" / "results" / "ablation.csv", results_dir / "ablation.csv")
+        target_dir = Path(tmp) / f"{root_name}_results"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if not (target_dir / "mutation").exists():
+            shutil.copytree(ROOT / "bench/results/mutation", target_dir / "mutation")
+    else:
+        target_dir = results_dir
     for name, raw in sources.items():
-        dst = results_dir / name
+        dst = target_dir / name
         if name in effective_drop:
             if dst.exists() or dst.is_symlink():
                 dst.unlink()
@@ -102,10 +121,10 @@ def run_gen_numbers_on_results(
             shutil.copy(ROOT / "bench" / "results" / name, dst)
     out_dir = Path(tmp) / out_name
     out_dir.mkdir(parents=True, exist_ok=True)
-    proc = run_gen_numbers(
-        ["--root", str(fake_root), "--out", str(out_dir)],
-        script=script, cwd=cwd, env=env,
-    )
+    cli_args = ["--root", str(fake_root), "--out", str(out_dir)]
+    if ablation_mutated:
+        cli_args.extend(["--results-dir", str(target_dir)])
+    proc = run_gen_numbers(cli_args, script=script, cwd=cwd, env=env)
     return proc, out_dir
 
 

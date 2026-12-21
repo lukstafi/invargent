@@ -96,6 +96,56 @@ class Artifact(unittest.TestCase):
         self.assertIn(f"recorded {recorded}", str(error.exception))
         self.assertIn(f"actual {actual}", str(error.exception))
 
+    def test_search_faults_redaction_and_digest_rebind(self):
+        ab_src = self.files[package.ABLATION]
+        sf_base = b"# box: LukaszsacStudio.fritz.box\nprogram\np\n"
+        sf_ab = (
+            "# box: LukaszsacStudio.fritz.box\n"
+            f"# ablation_sha256: {digest(ab_src)}\n"
+            "program,strategy\n"
+        ).encode()
+        sf_res = (
+            "# box: LukaszsacStudio.fritz.box\n"
+            f"# baseline_sha256: {digest(sf_base)}\n"
+            "fault,program\n"
+        ).encode()
+        sf_ann = (
+            "# box: LukaszsacStudio.fritz.box\n"
+            f"# results_sha256: {digest(sf_res)}\n"
+            "fault,program\n"
+        ).encode()
+        files = {
+            **self.files,
+            package.SF_BASELINE: sf_base,
+            package.SF_ABLATION: sf_ab,
+            package.SF_RESULTS: sf_res,
+            package.SF_ANNOTATED: sf_ann,
+        }
+        anon = package.anonymize(files)
+        for path in (package.SF_BASELINE, package.SF_ABLATION, package.SF_RESULTS, package.SF_ANNOTATED):
+            self.assertNotIn(b"Lukasz", anon[path])
+            self.assertIn(b"box: mac-studio", anon[path])
+        self.assertIn(
+            f"# ablation_sha256: {digest(anon[package.ABLATION])}".encode(),
+            anon[package.SF_ABLATION],
+        )
+        self.assertIn(
+            f"# baseline_sha256: {digest(anon[package.SF_BASELINE])}".encode(),
+            anon[package.SF_RESULTS],
+        )
+        self.assertIn(
+            f"# results_sha256: {digest(anon[package.SF_RESULTS])}".encode(),
+            anon[package.SF_ANNOTATED],
+        )
+        stale_base = dict(files)
+        stale_base[package.SF_BASELINE] = sf_base + b"q\n"
+        with self.assertRaisesRegex(ValueError, "results.csv does not identify"):
+            package.anonymize(stale_base)
+        stale_ab = dict(files)
+        stale_ab[package.ABLATION] = ab_src + b"q,s,same\n"
+        with self.assertRaisesRegex(ValueError, "ablation_other_type.csv does not identify"):
+            package.anonymize(stale_ab)
+
     def test_measured_sources(self):
         revision = "a" * 40
         self.files["bench/results/toolchain.txt"] = f"invargent: {revision}\n".encode()

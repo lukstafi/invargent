@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Controls for the search-fault catalogue, FaultProbe, and study runner."""
+
+import csv
+import io
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import search_faults as sf
+
+
+ROOT = Path(sf.ROOT)
+
+
+class CatalogueAndPurity(unittest.TestCase):
+    def test_manifest_and_patches_valid(self):
+        digest, entries = sf.load_manifest()
+        self.assertEqual(len(digest), 64)
+        self.assertEqual(len(entries), 12)
+        for entry in entries:
+            with self.subTest(fault=entry["fault"]):
+                proc = subprocess.run(
+                    ["patch", "--dry-run", "-p1", "--batch", "--forward"],
+                    input=entry["patch_path"].read_bytes(),
+                    cwd=ROOT, capture_output=True,
+                )
+                self.assertEqual(
+                    proc.returncode, 0,
+                    proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace"),
+                )
+
+    def test_patch_purity_rejects_checker_and_outside_src(self):
+        for bad, msg in [
+            ("--- a/src/Checker.ml\n+++ b/src/Checker.ml\n", "forbidden checker file"),
+            ("--- a/src/Smt.ml\n+++ b/src/Smt.ml\n", "forbidden checker file"),
+            ("--- a/src/SmtDecls.ml\n+++ b/src/SmtDecls.ml\n", "forbidden checker file"),
+            ("--- a/src/./Checker.ml\n+++ b/src/./Checker.ml\n", "non-canonical patch target"),
+            ("--- a/src/../src/Checker.ml\n+++ b/src/../src/Checker.ml\n", "non-canonical patch target"),
+            ("--- a/bench/evaluate.py\n+++ b/bench/evaluate.py\n", "unsupported path"),
+            ("--- a/src/dune\n+++ b/src/dune\n", "unsupported path"),
+            ("", "modifies no files"),
+        ]:
+            with self.subTest(msg=msg), self.assertRaisesRegex(ValueError, msg):
+                sf.parse_patch_targets(bad, "synthetic")
+
+    def test_merge_rejects_incompatible_batch_provenance(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rev = "a" * 40
+            base = td / "baseline.csv"
+            base.write_text(
+                f"# invargent: {rev}\n# compiler_sha256: {'b' * 64}\n# main_sha256: {'c' * 64}\n"
+                + ",".join(sf.BASELINE_FIELDS) + "\n",
+                encoding="utf-8",
+            )
+            base_sha = sf.bytes_digest(base.read_bytes())
+            man_sha, _ = sf.load_manifest()
+            hdr = (
+                f"# date: 2026-12-21T00:00:00\n# invargent: {rev}\n"
+                f"# baseline_sha256: {base_sha}\n# manifest_sha256: {man_sha}\n"
+                "# ocaml: 5.5.1\n# box: mac-studio\n# machine: m4\n# limits: L1\n"
+            )
+            b1 = td / "b1.csv"
+            b2 = td / "b2.csv"
+            b1.write_text(hdr + "# z3: Z3 version 5.4.1\n" + ",".join(sf.RESULT_FIELDS) + "\n", encoding="utf-8")
+            b2.write_text(hdr + "# z3: Z3 version 4.13.0\n" + ",".join(sf.RESULT_FIELDS) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "provenance z3 mismatch"):
+                sf.merge_batches([b1, b2], base)
+
+    def test_retry_exports_checks_fixture_and_signature(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rev = "a" * 40
+            base = td / "baseline.csv"
+            base.write_text(
+                f"# invargent: {rev}\n# compiler_sha256: {'b' * 64}\n# main_sha256: {'c' * 64}\n"
+                + ",".join(sf.BASELINE_FIELDS) + "\n"
+                f"p,sprint,,{'1' * 64},accepted,{'2' * 64},{'3' * 64},accepted,\n",
+                encoding="utf-8",
+            )
+            base_sha = sf.bytes_digest(base.read_bytes())
+            man_sha, entries = sf.load_manifest()
+            fid = entries[0]["fault"]
+            res = td / "results.csv"
+            res.write_text(
+                f"# invargent: {rev}\n# baseline_sha256: {base_sha}\n# manifest_sha256: {man_sha}\n"
+                + ",".join(sf.RESULT_FIELDS) + "\n"
+                f"{fid},p,accepted,{'4' * 64},{'5' * 64},sig_changed,yes,accepted,accepted_same,failed,,,\n",
+                encoding="utf-8",
+            )
+            fake_progs = [("p", "sprint", "", "", "")]
+            with (
+                patch.object(sf.ev, "load_programs", return_value=fake_progs),
+                patch.object(sf, "build_patched_binaries", return_value=(Path("probe"), Path("main"), "0", "0")),
+                patch.object(sf.ev, "read_fixture", return_value=(b"let x = 1", "9" * 64)),
+            ):
+                with self.assertRaisesRegex(ValueError, "fixture or flags changed"):
+                    sf.retry_exports(res, base, revision=rev)
+            with (
+                patch.object(sf.ev, "load_programs", return_value=fake_progs),
+                patch.object(sf, "build_patched_binaries", return_value=(Path("probe"), Path("main"), "0", "0")),
+                patch.object(sf.ev, "read_fixture", return_value=(b"let x = 1", "1" * 64)),
+                patch.object(sf, "run_probe_on_source", return_value={
+                    "off_verdict": "accepted", "off_sig_sha256": "8" * 64, "off_ml_sha256": "5" * 64,
+                    "on_verdict": "accepted", "compile": "ok", "link": "ok", "runtime": "ok", "detail": "",
+                }),
+            ):
+                with self.assertRaisesRegex(ValueError, "proposal signature changed"):
+                    sf.retry_exports(res, base, revision=rev)
+
+    def test_manifest_rejects_tampered_sha(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            p = td / "01_fake.patch"
+            p.write_text("--- a/src/NumQuery.ml\n+++ b/src/NumQuery.ml\n", encoding="utf-8")
+            m = td / "manifest.tsv"
+            m.write_text(
+                "fault\tcategory\tfile\tpatch_sha256\tsummary\n"
+                f"01_fake\treview41\tsrc/NumQuery.ml\t{'0' * 64}\tdesc\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                sf.load_manifest(m, td)
+
+    def test_select_ablation_other_type_preserves_five_cells(self):
+        digest, cells = sf.select_ablation_other_type()
+        self.assertEqual(len(digest), 64)
+        self.assertEqual(
+            [(p, t, s, f) for p, t, s, f, _, _ in cells],
+            [
+                ("affine_quarters", "sprint", "branch_packages", ""),
+                ("liquid_bsearch2_simpler", "dsolve", "hidden_witness_bounds", ""),
+                ("liquid_bsearch2_simpler", "dsolve", "all", ""),
+                ("translated_coordinate", "sprint", "affine_retry", ""),
+                ("weighted_prefix_cycle", "sprint", "alias_reuse", "-full_annot"),
+            ],
+        )
+
+    def test_write_output_refuses_existing_and_symlink(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            target = td / "out.csv"
+            sf.write_output("ok\n", target)
+            self.assertEqual(target.read_text(encoding="utf-8"), "ok\n")
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                sf.write_output("overwrite\n", target)
+            link = td / "dangling.csv"
+            link.symlink_to(td / "missing.csv")
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                sf.write_output("link\n", link)
+
+
+class DiffClassification(unittest.TestCase):
+    def test_diff_kinds(self):
+        self.assertEqual(
+            sf.classify_diff("accepted", "s1", "m1", "accepted", "s1", "m1"),
+            ("unchanged", "no"),
+        )
+        self.assertEqual(
+            sf.classify_diff("accepted", "s1", "m1", "accepted", "s2", "m1"),
+            ("sig_changed", "yes"),
+        )
+        # Same interface, different exported OCaml (e.g., erased arm).
+        self.assertEqual(
+            sf.classify_diff("accepted", "s1", "m1", "accepted", "s1", "m2"),
+            ("ml_only", "yes"),
+        )
+        self.assertEqual(
+            sf.classify_diff("search_failure", "", "", "accepted", "s2", "m2"),
+            ("new_accept", "yes"),
+        )
+        self.assertEqual(
+            sf.classify_diff("accepted", "s1", "m1", "search_failure", "", ""),
+            ("lost", "no"),
+        )
+        self.assertEqual(
+            sf.classify_diff("search_failure", "", "", "search_failure", "", ""),
+            ("unchanged", "no"),
+        )
+        self.assertEqual(
+            sf.classify_diff("search_failure", "", "", "timeout", "", ""),
+            ("both_failed", "no"),
+        )
+
+
+@unittest.skipUnless(shutil.which("timeout"), "probe controls need GNU timeout")
+class ProbeExecution(unittest.TestCase):
+    def test_probe_accepted_and_repeatable(self):
+        src = b"let rec f x = x\ntest (f True)\n"
+        # The predicate overrides the boolean in both directions, so neither
+        # input alone can decide whether run_fault_batch exports a change.
+        r1 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_predicate=lambda s, m: True)
+        r2 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_if_accepted=True,
+                                    export_predicate=lambda s, m: False)
+        self.assertEqual(r1["off_verdict"], "accepted")
+        self.assertEqual(r1["on_verdict"], "accepted")
+        self.assertEqual((r1["compile"], r1["link"], r1["runtime"]), ("ok", "ok", "ok"))
+        self.assertEqual((r2["compile"], r2["link"], r2["runtime"]), ("", "", ""))
+        self.assertEqual(r1["off_sig_sha256"], r2["off_sig_sha256"])
+        self.assertEqual(r1["off_ml_sha256"], r2["off_ml_sha256"])
+
+    def test_probe_keeps_assert_false_executable_post_inference(self):
+        # Unguarded assert false arm is retained after inference without
+        # passing -keep_assert_false during inference.
+        src = (
+            "datatype Tag : int\n"
+            "datacons A : Tag 0\n"
+            "datacons B : Tag 1\n"
+            'external let bad : Tag 1 = "A"\n'
+            "let rec f : Tag 1 → Bool = function A -> assert false | _ -> True\n"
+            "test (f bad)\n"
+        ).encode("utf-8")
+        res = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_if_accepted=True)
+        self.assertEqual(res["on_verdict"], "accepted")
+        self.assertEqual((res["compile"], res["link"], res["runtime"]), ("ok", "ok", "assertion"))
+
+    def test_probe_direct_refusal_records_unchecked_proposal(self):
+        src, _ = sf.ev.read_fixture("liquid_bsearch2_harder4_exact")
+        res = sf.run_probe_on_source(sf.PROBE_EXE, src, [])
+        self.assertEqual(res["off_verdict"], "accepted")
+        self.assertTrue(len(res["off_sig_sha256"]) == 64)
+        self.assertTrue(len(res["off_ml_sha256"]) == 64)
+        self.assertEqual(res["on_verdict"], "refuted")
+        self.assertEqual((res["compile"], res["link"], res["runtime"]), ("", "", ""))
+
+    def test_probe_search_failure_has_blank_checker_verdict(self):
+        res = sf.run_probe_on_source(sf.PROBE_EXE, b"let bad = (1 + True)\n", [])
+        self.assertEqual(res["off_verdict"], "search_failure")
+        self.assertEqual(res["on_verdict"], "")
+        self.assertEqual(res["off_sig_sha256"], "")
+
+    def test_cli_checked_distinguishes_same_vs_other_signature(self):
+        src = b"let x = 1\n"
+        res = sf.run_probe_on_source(sf.PROBE_EXE, src, [])
+        self.assertEqual(
+            sf.run_cli_checked(sf.MAIN_EXE, src, [], res["off_sig_sha256"]),
+            "accepted_same",
+        )
+        self.assertEqual(
+            sf.run_cli_checked(sf.MAIN_EXE, src, [], "0" * 64),
+            "accepted_other",
+        )
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1].endswith(".exe") and sys.argv[2].endswith(".exe"):
+        sf.PROBE_EXE = Path(sys.argv.pop(1)).resolve()
+        sf.MAIN_EXE = Path(sys.argv.pop(1)).resolve()
+    unittest.main()

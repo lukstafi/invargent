@@ -13,11 +13,12 @@ integer seconds. The Horn answer and model check budget is unused.
     dune build @paper                        # the same, then the PDF
 
 Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
-toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, cross_host.json
-and the three CSVs in mutation/. --results-dir relocates these files. For a fresh evaluation
-without pre_witness.csv, checker_solvers.csv or the mutation directory, the corresponding
-historical data still come from <root>/bench/results. The manifests stay
-in bench/{dsolve,liquidhaskell}.tsv.
+toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, cross_host.json,
+the three CSVs in mutation/, and the four CSVs in search_faults/. --results-dir relocates these
+files. For a fresh evaluation without pre_witness.csv, checker_solvers.csv, cross_host.json,
+mutation/, or search_faults/, the corresponding historical data still come from
+<root>/bench/results. The manifests stay in bench/{dsolve,liquidhaskell}.tsv and
+bench/search_faults/manifest.tsv.
 
 The floor-division rerun reads the invargent revision, program, variant and
 outcome from floor_division.csv. For this corpus, examples/*_exact.gadt names
@@ -64,6 +65,26 @@ read 'Fatal error: exception Match_failure("case.ml", L, C)' with decimal
 coordinates. The generator ignores detail elsewhere and rejects mutant
 signals and runtime timeouts. The coordinates locate the match in each
 export. The call argument still needs a source check.
+
+Search-fault counts (``bench/search_faults/manifest.tsv`` and
+``bench/results/search_faults/{baseline,ablation_other_type,results,annotated}.csv``):
+reads leading provenance headers (``invargent``, ``compiler_sha256``, ``main_sha256``,
+``baseline_sha256``, ``manifest_sha256``, ``ablation_sha256``, ``results_sha256``,
+``fault_<id>``) and structured columns only; free-text ``detail`` cells are
+deliberately not scanned. Closed allowlists require ``off_verdict`` in
+``SEARCH_FAULT_OFF_VERDICTS``, ``on_verdict`` in ``SEARCH_FAULT_ON_VERDICTS``
+whenever ``off_verdict == "accepted"`` (blank otherwise), ``diff_kind`` in
+``SEARCH_FAULT_DIFF_KINDS``, ``answer_differs`` in ``{"yes", "no"}`` matching
+the recomputed comparison against ``baseline.csv``, ``cli_verdict`` in
+``SEARCH_FAULT_CLI_VERDICTS`` iff ``answer_differs == "yes"`` (blank otherwise),
+and ``compile``/``link``/``runtime`` stages populated iff
+``answer_differs == "yes"`` and ``on_verdict == "accepted"`` (rejecting
+unreported ``signal``, ``timeout``, or ``other`` runtime outcomes). Every
+``fault`` in ``manifest.tsv`` must cover every program in ``baseline.csv``
+exactly once, and ``annotated.csv`` must cover every ``compile == "failed"``
+row of ``results.csv`` exactly once. Missing or duplicate headers or rows,
+mismatched digests, or out-of-set values fail closed before writing either
+TeX output.
 
 Rejection classification boundary: only rows with ``invargent`` in
 ``TABLE_VERDICTS`` (``accepts``, ``checker rejects``, ``rejects``, ``timeout``)
@@ -204,6 +225,32 @@ CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?=, |$)")
 ABLATION_LIMIT_RE = re.compile(r"^InvarGenT ([0-9]+) s per run(?:, |$)")
 ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
 PRESERVING_RECHECK = "recheck (`--recheck`): [preserves first_outcome] "
+SEARCH_FAULT_OFF_VERDICTS = frozenset({
+    "accepted", "search_failure", "value_restriction", "parse_error",
+    "timeout", "tool_error",
+})
+SEARCH_FAULT_ON_VERDICTS = frozenset({"accepted", "refuted", "undecided"})
+SEARCH_FAULT_DIFF_KINDS = frozenset({
+    "unchanged", "lost", "new_accept", "sig_changed", "ml_only", "both_failed",
+})
+SEARCH_FAULT_CLI_VERDICTS = frozenset({
+    "accepted_same", "accepted_other", "refuted", "undecided",
+    "search_failure", "value_restriction", "parse_error", "timeout", "tool_error",
+})
+SEARCH_FAULT_LABELS = {
+    "01_tighten_no_norm_by_lcd": "Omit denominator clearing before rounding",
+    "02_dropped_residue": "Drop hidden min/max residual check",
+    "03_dropped_branch": "Drop discarded-branch check",
+    "04_erased_reachable_arm": "Erase guarded real-code arms",
+    "05_toplevel_hidden_poly": "Export hidden pattern type",
+    "06_abd_no_scope_check": "Omit abduction scope guard",
+    "07_abd_ignore_quant_viol": "Ignore quantifier violations",
+    "08_abd_omit_validate_opti_vars": "Omit extremum vars from validation",
+    "09_abd_omit_chi_pos_validate": "Omit recursive-call branch validation",
+    "10_abd_omit_concl_ineqn": "Omit conclusion inequalities",
+    "11_disjelim_no_validate": "Omit cross-branch arm check in disjelim",
+    "12_prune_no_entails": "Omit equivalence check in pruning",
+}
 ABDUCTION_STRATEGIES = (
     "unsplit_retry",
     "fixed_for_retry",
@@ -1065,6 +1112,368 @@ def mutation_counts(directory):
     }
 
 
+def _valid_export_stages(compile_s, link_s, runtime_s):
+    return (
+        compile_s == "ok" and link_s == "ok"
+        and runtime_s in {"ok", "assertion", "other", "signal", "timeout"}
+        or compile_s == "ok" and link_s in {"failed", "timeout"} and not runtime_s
+        or compile_s in {"failed", "timeout"} and not link_s and not runtime_s
+    )
+
+
+def _expected_search_diff(base_row, row):
+    b_off, b_sig, b_ml = (
+        base_row["off_verdict"], base_row["off_sig_sha256"], base_row["off_ml_sha256"]
+    )
+    f_off, f_sig, f_ml = (
+        row["off_verdict"], row["off_sig_sha256"], row["off_ml_sha256"]
+    )
+    if b_off == "accepted" and f_off == "accepted":
+        if f_sig != b_sig:
+            return "sig_changed", "yes"
+        if f_ml != b_ml:
+            return "ml_only", "yes"
+        return "unchanged", "no"
+    if b_off != "accepted" and f_off == "accepted":
+        return "new_accept", "yes"
+    if b_off == "accepted" and f_off != "accepted":
+        return "lost", "no"
+    if f_off == b_off:
+        return "unchanged", "no"
+    return "both_failed", "no"
+
+
+def search_fault_counts(directory, manifest_path, ablation_path):
+    """Validate and summarize bench/results/search_faults/ and manifest.tsv."""
+    manifest_raw = Path(manifest_path).read_bytes()
+    manifest_digest = hashlib.sha256(manifest_raw).hexdigest()
+    mreader = csv.DictReader(
+        manifest_raw.decode("utf-8").splitlines(), delimiter="\t"
+    )
+    mcols = ["fault", "category", "file", "patch_sha256", "summary"]
+    if mreader.fieldnames != mcols:
+        raise ValueError("search_faults: malformed manifest.tsv columns")
+    faults = []
+    seen_faults = set()
+    for row in mreader:
+        if None in row or any(row.get(c) is None or not row[c].strip() for c in mcols):
+            raise ValueError("search_faults: malformed manifest.tsv row")
+        fid = row["fault"]
+        if fid in seen_faults or not re.fullmatch("[a-f0-9]{64}", row["patch_sha256"]):
+            raise ValueError(f"search_faults: invalid or duplicate fault {fid!r}")
+        seen_faults.add(fid)
+        faults.append(row)
+    if not faults:
+        raise ValueError("search_faults: empty manifest.tsv")
+
+    base_path = os.path.join(directory, "baseline.csv")
+    base_digest = hashlib.sha256(Path(base_path).read_bytes()).hexdigest()
+    base_header, base_cols, base_rows = read_csv_table(base_path, "search_faults/baseline.csv")
+    base_req = [
+        "program", "tier", "flags", "fixture_sha256",
+        "off_verdict", "off_sig_sha256", "off_ml_sha256", "on_verdict",
+    ]
+    if any(c not in base_cols for c in base_req):
+        raise ValueError("search_faults: baseline.csv missing required columns")
+    base_meta = parse_header_meta(
+        base_header, {"invargent", "compiler_sha256", "main_sha256"}, "search_faults/baseline.csv"
+    )
+    rev = base_meta.get("invargent", "")
+    if (not re.fullmatch("[a-f0-9]{40}", rev)
+            or not re.fullmatch("[a-f0-9]{64}", base_meta.get("compiler_sha256", ""))
+            or not re.fullmatch("[a-f0-9]{64}", base_meta.get("main_sha256", ""))):
+        raise ValueError("search_faults: missing provenance in baseline.csv")
+    baseline = index_programs(base_rows, "search_faults/baseline.csv")
+    if not baseline:
+        raise ValueError("search_faults: empty baseline.csv")
+    for prog, r in baseline.items():
+        if any(r.get(c) is None for c in base_req):
+            raise ValueError(f"search_faults: missing cell in baseline.csv for {prog}")
+        if r["tier"] not in TIERS or not re.fullmatch("[a-f0-9]{64}", r["fixture_sha256"]):
+            raise ValueError(f"search_faults: invalid baseline metadata for {prog}")
+        if r["off_verdict"] not in SEARCH_FAULT_OFF_VERDICTS:
+            raise ValueError(f"search_faults: invalid baseline off_verdict for {prog}")
+        if r["off_verdict"] == "accepted":
+            if (not re.fullmatch("[a-f0-9]{64}", r["off_sig_sha256"])
+                    or not re.fullmatch("[a-f0-9]{64}", r["off_ml_sha256"])
+                    or r["on_verdict"] not in SEARCH_FAULT_ON_VERDICTS):
+                raise ValueError(f"search_faults: invalid accepted baseline row {prog}")
+        else:
+            if r["off_sig_sha256"] or r["off_ml_sha256"] or r["on_verdict"]:
+                raise ValueError(f"search_faults: unexpected digest/verdict on failed baseline {prog}")
+
+    # Separate first row: `other type` cells from ablation.csv rerun with checker on.
+    ab_src_raw = Path(ablation_path).read_bytes()
+    ab_src_digest = hashlib.sha256(ab_src_raw).hexdigest()
+    _, _, ab_src_rows = read_csv_table(ablation_path, "ablation.csv")
+    expected_ab_cells = {
+        (r["program"], r["strategy"]): (r["tier"], r["flags"], r["fixture_sha256"])
+        for r in ab_src_rows
+        if r.get("outcome") == "other type"
+    }
+    if not expected_ab_cells:
+        raise ValueError("search_faults: source ablation.csv has no 'other type' rows")
+
+    ab_path = os.path.join(directory, "ablation_other_type.csv")
+    ab_header, ab_cols, ab_rows = read_csv_table(ab_path, "search_faults/ablation_other_type.csv")
+    ab_req = [
+        "program", "tier", "strategy", "flags", "fixture_sha256",
+        "default_sig_sha256", "off_verdict", "off_sig_sha256", "off_ml_sha256",
+        "sig_differs", "on_verdict", "cli_verdict", "compile", "link", "runtime",
+    ]
+    if any(c not in ab_cols for c in ab_req):
+        raise ValueError("search_faults: ablation_other_type.csv missing required columns")
+    ab_meta = parse_header_meta(
+        ab_header,
+        {"invargent", "compiler_sha256", "main_sha256", "ablation_sha256"},
+        "search_faults/ablation_other_type.csv",
+    )
+    if (ab_meta.get("invargent") != rev
+            or ab_meta.get("compiler_sha256") != base_meta["compiler_sha256"]
+            or ab_meta.get("main_sha256") != base_meta["main_sha256"]
+            or ab_meta.get("ablation_sha256") != ab_src_digest):
+        raise ValueError("search_faults: wrong provenance in ablation_other_type.csv")
+    seen_ab = set()
+    ab_refused = ab_accepted = ab_run = ab_unlinked = ab_assertions = 0
+    for r in ab_rows:
+        if any(r.get(c) is None for c in ab_req):
+            raise ValueError("search_faults: missing cell in ablation_other_type.csv")
+        key = (r["program"], r["strategy"])
+        if key in seen_ab or key not in expected_ab_cells or r["program"] not in baseline:
+            raise ValueError(f"search_faults: invalid or duplicate ablation cell {key}")
+        seen_ab.add(key)
+        exp_tier, exp_flags, exp_fhash = expected_ab_cells[key]
+        if (r["tier"] != exp_tier
+                or r["flags"].split() != exp_flags.split()
+                or r["fixture_sha256"] != exp_fhash):
+            raise ValueError(f"search_faults: ablation cell metadata mismatch for {key}")
+        base_row = baseline[r["program"]]
+        if (base_row["off_verdict"] != "accepted"
+                or r["default_sig_sha256"] != base_row["off_sig_sha256"]):
+            raise ValueError(f"search_faults: ablation default_sig_sha256 disagrees with baseline for {key}")
+        if (not re.fullmatch("[a-f0-9]{64}", r["default_sig_sha256"])
+                or not re.fullmatch("[a-f0-9]{64}", r["off_sig_sha256"])
+                or not re.fullmatch("[a-f0-9]{64}", r["off_ml_sha256"])):
+            raise ValueError(f"search_faults: invalid ablation digest for {key}")
+        recomputed_diff = "yes" if (r["off_verdict"] == "accepted" and r["off_sig_sha256"] != r["default_sig_sha256"]) else "no"
+        if (r["off_verdict"] != "accepted" or r["sig_differs"] != recomputed_diff
+                or recomputed_diff != "yes"
+                or r["on_verdict"] not in SEARCH_FAULT_ON_VERDICTS
+                or r["cli_verdict"] not in SEARCH_FAULT_CLI_VERDICTS):
+            raise ValueError(f"search_faults: invalid ablation recheck row {key}")
+        c, link, run = r["compile"], r["link"], r["runtime"]
+        if r["on_verdict"] == "accepted":
+            if not _valid_export_stages(c, link, run):
+                raise ValueError(f"search_faults: inconsistent ablation stages for {key}")
+            if c == "ok" and link == "ok" and run in {"ok", "assertion"}:
+                ab_run += 1
+                if run == "assertion":
+                    ab_assertions += 1
+            elif c == "ok" and link == "failed" and not run:
+                ab_unlinked += 1
+            else:
+                raise ValueError(
+                    f"search_faults: unreported ablation terminal stage {(c, link, run)} for {key}"
+                )
+            ab_accepted += 1
+        else:
+            if c or link or run:
+                raise ValueError(f"search_faults: unexpected export stage on refused ablation {key}")
+            ab_refused += 1
+    if seen_ab != expected_ab_cells.keys():
+        raise ValueError("search_faults: ablation_other_type.csv does not cover all 'other type' rows")
+
+    # Seeded-fault matrix (results.csv + annotated.csv).
+    res_path = os.path.join(directory, "results.csv")
+    res_digest = hashlib.sha256(Path(res_path).read_bytes()).hexdigest()
+    res_header, res_cols, res_rows = read_csv_table(res_path, "search_faults/results.csv")
+    res_req = [
+        "fault", "program", "off_verdict", "off_sig_sha256", "off_ml_sha256",
+        "diff_kind", "answer_differs", "on_verdict", "cli_verdict",
+        "compile", "link", "runtime",
+    ]
+    if any(c not in res_cols for c in res_req):
+        raise ValueError("search_faults: results.csv missing required columns")
+    fault_meta_keys = {f"fault_{f['fault']}" for f in faults}
+    res_meta = parse_header_meta(
+        res_header,
+        {"invargent", "baseline_sha256", "manifest_sha256"} | fault_meta_keys,
+        "search_faults/results.csv",
+    )
+    if (res_meta.get("invargent") != rev
+            or res_meta.get("baseline_sha256") != base_digest
+            or res_meta.get("manifest_sha256") != manifest_digest):
+        raise ValueError("search_faults: wrong provenance in results.csv")
+    for f in faults:
+        fline = res_meta.get(f"fault_{f['fault']}", "")
+        if not re.fullmatch(
+            rf"patch_sha256={f['patch_sha256']}, probe_sha256=[a-f0-9]{{64}}, main_sha256=[a-f0-9]{{64}}",
+            fline,
+        ):
+            raise ValueError(f"search_faults: missing or mismatched provenance for {f['fault']}")
+
+    primary = {}
+    for r in res_rows:
+        if any(r.get(c) is None for c in res_req):
+            raise ValueError("search_faults: missing cell in results.csv")
+        key = (r["fault"], r["program"])
+        if key in primary:
+            raise ValueError(f"search_faults: duplicate row {key}")
+        primary[key] = r
+    expected_keys = {(f["fault"], p) for f in faults for p in baseline}
+    if primary.keys() != expected_keys:
+        raise ValueError("search_faults: incomplete or unexpected rows in results.csv")
+
+    for key, r in primary.items():
+        base_row = baseline[key[1]]
+        off_v = r["off_verdict"]
+        if off_v not in SEARCH_FAULT_OFF_VERDICTS:
+            raise ValueError(f"search_faults: invalid off_verdict {off_v!r} for {key}")
+        if off_v == "accepted":
+            if (not re.fullmatch("[a-f0-9]{64}", r["off_sig_sha256"])
+                    or not re.fullmatch("[a-f0-9]{64}", r["off_ml_sha256"])
+                    or r["on_verdict"] not in SEARCH_FAULT_ON_VERDICTS):
+                raise ValueError(f"search_faults: invalid accepted row {key}")
+        else:
+            if r["off_sig_sha256"] or r["off_ml_sha256"] or r["on_verdict"]:
+                raise ValueError(f"search_faults: unexpected digest/verdict on failed row {key}")
+        exp_kind, exp_diff = _expected_search_diff(base_row, r)
+        if r["diff_kind"] != exp_kind or r["answer_differs"] != exp_diff:
+            raise ValueError(
+                f"search_faults: diff classification mismatch for {key} "
+                f"(got {(r['diff_kind'], r['answer_differs'])}, expected {(exp_kind, exp_diff)})"
+            )
+        c, link, run = r["compile"], r["link"], r["runtime"]
+        if exp_diff == "yes":
+            if r["cli_verdict"] not in SEARCH_FAULT_CLI_VERDICTS:
+                raise ValueError(f"search_faults: invalid cli_verdict for {key}")
+            if r["on_verdict"] == "accepted":
+                if not _valid_export_stages(c, link, run):
+                    raise ValueError(f"search_faults: inconsistent stages for {key}")
+            elif c or link or run:
+                raise ValueError(f"search_faults: unexpected export stage on refused row {key}")
+        else:
+            if r["cli_verdict"] or c or link or run:
+                raise ValueError(f"search_faults: unexpected export/cli field on unchanged row {key}")
+
+    ann_path = os.path.join(directory, "annotated.csv")
+    ann_header, ann_cols, ann_rows = read_csv_table(ann_path, "search_faults/annotated.csv")
+    ann_req = ["fault", "program", "on_verdict", "compile", "link", "runtime"]
+    if any(c not in ann_cols for c in ann_req):
+        raise ValueError("search_faults: annotated.csv missing required columns")
+    ann_meta = parse_header_meta(
+        ann_header, {"invargent", "results_sha256", "manifest_sha256"}, "search_faults/annotated.csv"
+    )
+    if (ann_meta.get("invargent") != rev
+            or ann_meta.get("results_sha256") != res_digest
+            or ann_meta.get("manifest_sha256") != manifest_digest):
+        raise ValueError("search_faults: wrong provenance in annotated.csv")
+    retry = {}
+    for r in ann_rows:
+        if any(r.get(c) is None for c in ann_req):
+            raise ValueError("search_faults: missing cell in annotated.csv")
+        key = (r["fault"], r["program"])
+        if key in retry:
+            raise ValueError(f"search_faults: duplicate retry row {key}")
+        if r["on_verdict"] != "accepted" or not _valid_export_stages(r["compile"], r["link"], r["runtime"]):
+            raise ValueError(f"search_faults: invalid retry row {key}")
+        retry[key] = r
+    expected_retry = {k for k, r in primary.items() if r["compile"] == "failed"}
+    if retry.keys() != expected_retry:
+        raise ValueError("search_faults: annotated.csv does not match compile failures in results.csv")
+
+    effective = {k: retry.get(k, r) for k, r in primary.items()}
+    changed_keys = [k for k, r in primary.items() if r["answer_differs"] == "yes"]
+    lost_keys = [k for k, r in primary.items() if r["diff_kind"] == "lost"]
+    lost_timeouts = sum(primary[k]["off_verdict"] == "timeout" for k in lost_keys)
+    lost_search_fail = sum(primary[k]["off_verdict"] == "search_failure" for k in lost_keys)
+    if lost_timeouts + lost_search_fail != len(lost_keys):
+        bad = [
+            (k, primary[k]["off_verdict"]) for k in lost_keys
+            if primary[k]["off_verdict"] not in {"search_failure", "timeout"}
+        ]
+        raise ValueError(f"search_faults: unreported lost off_verdict(s): {bad[:5]}")
+    refuted = sum(primary[k]["on_verdict"] == "refuted" for k in changed_keys)
+    undecided = sum(primary[k]["on_verdict"] == "undecided" for k in changed_keys)
+    refused = refuted + undecided
+    accepted_keys = [k for k in changed_keys if primary[k]["on_verdict"] == "accepted"]
+    if refused + len(accepted_keys) != len(changed_keys):
+        raise ValueError("search_faults: refused + accepted != changed")
+
+    ran = {}
+    unlinked = 0
+    for k in accepted_keys:
+        eff = effective[k]
+        c, link, run = eff["compile"], eff["link"], eff["runtime"]
+        if c == "ok" and link == "ok" and run in {"ok", "assertion"}:
+            ran[k] = eff
+        elif c == "ok" and link == "failed" and not run:
+            unlinked += 1
+        else:
+            raise ValueError(
+                f"search_faults: unreported terminal stage {(c, link, run)} for {k}"
+            )
+
+    per_fault = []
+    for f in faults:
+        fid = f["fault"]
+        fchanged = [k for k in changed_keys if k[0] == fid]
+        flost = [k for k in lost_keys if k[0] == fid]
+        frefused = sum(primary[k]["on_verdict"] in {"refuted", "undecided"} for k in fchanged)
+        faccepted = [k for k in fchanged if primary[k]["on_verdict"] == "accepted"]
+        frun = [k for k in faccepted if k in ran]
+        fasrt = sum(ran[k]["runtime"] == "assertion" for k in frun)
+        per_fault.append({
+            "fault": fid,
+            "label": SEARCH_FAULT_LABELS.get(fid, fid),
+            "site": os.path.basename(f["file"]),
+            "changed": len(fchanged),
+            "lost": len(flost),
+            "refused": frefused,
+            "accepted": len(faccepted),
+            "run": len(frun),
+            "assertions": fasrt,
+        })
+
+    ablation_summary = {
+        "Cells": len(ab_rows),
+        "Programs": len({r["program"] for r in ab_rows}),
+        "Refused": ab_refused,
+        "Accepted": ab_accepted,
+        "Run": ab_run,
+        "Unlinked": ab_unlinked,
+        "Assertions": ab_assertions,
+    }
+    fault_summary = {
+        "Revision": rev[:8],
+        "Programs": len(baseline),
+        "Count": len(faults),
+        "Changed": len(changed_keys),
+        "ChangedPrograms": len({k[1] for k in changed_keys}),
+        "AffectedPrograms": len({k[1] for k in changed_keys} | {k[1] for k in lost_keys}),
+        "Lost": len(lost_keys),
+        "LostSearchFail": lost_search_fail,
+        "LostTimeout": lost_timeouts,
+        "ChangedSig": sum(primary[k]["diff_kind"] == "sig_changed" for k in changed_keys),
+        "ChangedNew": sum(primary[k]["diff_kind"] == "new_accept" for k in changed_keys),
+        "ChangedMlOnly": sum(primary[k]["diff_kind"] == "ml_only" for k in changed_keys),
+        "Refused": refused,
+        "Refuted": refuted,
+        "Undecided": undecided,
+        "CliRecovered": sum(
+            primary[k]["on_verdict"] in {"refuted", "undecided"}
+            and primary[k]["cli_verdict"] in {"accepted_same", "accepted_other"}
+            for k in changed_keys
+        ),
+        "Accepted": len(accepted_keys),
+        "Run": len(ran),
+        "Retried": len(ran.keys() & retry.keys()),
+        "Unlinked": unlinked,
+        "Assertions": sum(r["runtime"] == "assertion" for r in ran.values()),
+    }
+    return ablation_summary, fault_summary, per_fault
+
+
 def index_programs(rows, label):
     indexed = {}
     for row in rows:
@@ -1273,6 +1682,14 @@ def main():
         ablation_strats, ablation_base, ablation_cells, ablation_timeout_sec, ablation_recheck_passes = load_ablation(
             os.path.join(results_dir, "ablation.csv")
         )
+        faults_dir = os.path.join(results_dir, "search_faults")
+        sf_ablation = os.path.join(results_dir, "ablation.csv")
+        if args.results_dir and not os.path.lexists(faults_dir):
+            faults_dir = path("bench", "results", "search_faults")
+            sf_ablation = path("bench", "results", "ablation.csv")
+        ablation_other, search_faults, search_fault_rows = search_fault_counts(
+            faults_dir, path("bench", "search_faults", "manifest.tsv"), sf_ablation
+        )
     except (OSError, ValueError) as e:
         sys.exit("gen_numbers.py: %s" % e)
 
@@ -1426,6 +1843,10 @@ def main():
     define("ResultsCommit", toolchain.get("invargent", "?")[:7])
     for name, count in mutation.items():
         define("Mutation" + name, count)
+    for name, count in ablation_other.items():
+        define("AblationOther" + name, count)
+    for name, count in search_faults.items():
+        define("SearchFault" + name, count)
     define("ResultsDate", toolchain.get("date", "?")[:10])
     define("ResultsMachine", toolchain.get("machine", "?").split(",", 1)[-1].strip())
     z3_version = re.sub(r"^Z3 version (\S+).*", r"\1", toolchain.get("spacer", "?"))
@@ -1900,6 +2321,45 @@ def main():
         f.write("\\midrule\n")
         for name, verdict, changes in comparison:
             f.write(table_row([r"\texttt{%s}" % tex(name), verdict, changes or "none"]))
+        f.write("\\bottomrule\n\\end{tabular}}\n\n")
+
+        f.write("\\newcommand{\\SearchFaultsTable}{%\n")
+        f.write("\\begin{tabular}{llrrrrrr}\n\\toprule\n")
+        f.write(table_row(["Fault / configuration", "Site", "Prop.", "Ref.", "Acc.", "Run", "Asrt.", "Lost"]))
+        f.write("\\midrule\n")
+        f.write(table_row([
+            "Ablation \\texttt{other type} (%d cells)" % ablation_other["Cells"],
+            "--",
+            ablation_other["Cells"],
+            ablation_other["Refused"],
+            ablation_other["Accepted"],
+            ablation_other["Run"],
+            ablation_other["Assertions"],
+            "--",
+        ]))
+        f.write("\\midrule\n")
+        for fr in search_fault_rows:
+            f.write(table_row([
+                fr["label"],
+                r"\texttt{%s}" % tex(fr["site"]),
+                fr["changed"],
+                fr["refused"],
+                fr["accepted"],
+                fr["run"],
+                fr["assertions"],
+                fr["lost"],
+            ]))
+        f.write("\\midrule\n")
+        f.write(table_row([
+            "Seeded faults total (%d)" % search_faults["Count"],
+            "",
+            search_faults["Changed"],
+            search_faults["Refused"],
+            search_faults["Accepted"],
+            search_faults["Run"],
+            search_faults["Assertions"],
+            search_faults["Lost"],
+        ]))
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
 
         f.write("\\newcommand{\\SummaryTable}{%\n")

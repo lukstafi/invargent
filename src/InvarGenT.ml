@@ -325,7 +325,7 @@ let format_help_float x =
 let set_lin_thres_scaling v =
   SearchConfig.complexity_scale := `LinThres (2.0, v)
 
-let cli_options ?on_item_event ?on_normalized () =
+let cli_options ?on_item_event ?on_normalized ?check () =
   let do_ml = ref true
   and overwrite_ml = ref false
   and ml_fname = ref ""
@@ -581,7 +581,7 @@ let cli_options ?on_item_event ?on_normalized () =
     process_file fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
       ~full_annot:!full_annot ~holes_json:!holes_json
-      ?on_item_event ?on_normalized in
+      ?on_item_event ?on_normalized ?check in
   cli, run
 
 let run_cli (cli, run) =
