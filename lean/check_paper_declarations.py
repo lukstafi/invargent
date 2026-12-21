@@ -2,9 +2,15 @@
 r"""Check paper declaration maps and Lean PR paths after lake build (Python 3.11+).
 
 Read the file-and-name cells of FSCD's tab:one-mech and tab:des-mech,
-literal two-argument \leandecl citations in the ICFP appendix and tables
-under ## Declaration map in lean/JCA/*/README.md. These are source formats:
-no TeX expansion, prose references, statement comparison or Markdown rendering.
+tables under ## Declaration map in lean/JCA/*/README.md, and literal
+\leandecl[Namespace]{Module}{Name} and \leanmod{Module} citations in the ICFP
+appendix and sec-checker.tex. The ICFP paper.tex must define both macros once,
+exactly as LEAN_MACROS spells them, and no other file it inputs may use them.
+In the appendix's Machine-checked steps and in sec-checker.tex from its marker
+comment to the next subsection, every \texttt must be one of these citations.
+These are source formats: no TeX expansion, comment stripping, other macro
+spellings, raw \texttt names elsewhere in the paper, the prose's pairing of a
+name with a module, statement comparison or Markdown rendering.
 
 Use the local lean_lib roots and srcDir entries of lakefile.toml (no
 package dependencies) and Lean's transitive imports. Accept the workflow's
@@ -25,6 +31,8 @@ LEAN = Path(__file__).resolve().parent
 APPENDIX = LEAN.parent / "jca/paper/sections/appendix.tex"
 DESIGNATED = APPENDIX.with_name("designated.tex")
 ICFP = LEAN.parent / "doc/icfp27/appendix.tex"
+ICFP_PAPER = ICFP.with_name("paper.tex")
+ICFP_CHECKER = ICFP.with_name("sec-checker.tex")
 WORKFLOW = LEAN.parent / ".github/workflows/lean.yml"
 TILING_MAP = LEAN / "JCA/Tiling/README.md"
 NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
@@ -67,19 +75,48 @@ def paper_map(source, label, base=None):
             yield from citations(names, [root / file], namespace)
 
 
-def icfp_map(source):
-    definition = r"\newcommand{\leandecl}[2]{\texttt{#2}}"
-    _, body = source.split(definition)
-    _, steps = body.split(r"\paragraph{Machine-checked steps}")
-    steps = steps.split(r"\ifdraft")[0]
-    if r"\leandecl" not in steps or r"\texttt" in steps.replace(r"\texttt{InvarGenT}", ""):
-        raise ValueError(r"use \leandecl for the machine-checked steps")
-    for entry in body.split(r"\leandecl")[1:]:
-        match = re.match(rf"\{{({NAME})\}}\{{({NAME})\}}", entry.replace(r"\_", "_"), re.ASCII)
+LEAN_MACROS = (r"\newcommand{\leandecl}[3][]{\texttt{#3}}",
+               r"\newcommand{\leanmod}[1]{\texttt{#1}}")
+LEAN_CITE = re.compile(r"\\lean(?:decl|mod)(?![A-Za-z])")
+CITATION = re.compile(rf"\\leandecl(?:\[({NAME})\])?\{{({NAME})\}}\{{({NAME})\}}"
+                      rf"|\\leanmod\{{({NAME})\}}", re.ASCII)
+
+
+def icfp_preamble(source):
+    """Check the macros that print ICFP citations; paper.tex itself cites nothing."""
+    rest = source
+    for macro in LEAN_MACROS:
+        if rest.count(macro) != 1:
+            raise ValueError(f"expected one {macro}")
+        rest = rest.replace(macro, "")
+    if LEAN_CITE.search(rest):
+        raise ValueError(r"cite Lean names in a section the checker reads, not in paper.tex")
+    for name in re.findall(r"\\input\{([^}]*)\}", source):
+        path = ICFP_PAPER.with_name(f"{name}.tex")
+        if path not in PAPERS and LEAN_CITE.search(path.read_text(encoding="utf-8")):
+            raise ValueError(f"{path.name} cites Lean names, and the checker does not read it")
+    yield from ()
+
+
+def icfp_map(source, start, end, allowed=()):
+    """Yield ICFP citations after checking that [start, end) cites only through them."""
+    if source.count(start) != 1:
+        raise ValueError(f"expected one {start}")
+    region = source.split(start)[1].split(end)[0]
+    for text in allowed:
+        region = region.replace(text, "")
+    if not LEAN_CITE.search(region) or r"\texttt" in region:
+        raise ValueError(r"use \leandecl and \leanmod for the Lean names after " + start)
+    text = source.replace(r"\_", "_")
+    for found in LEAN_CITE.finditer(text):
+        match = CITATION.match(text, found.start())
         if not match:
-            raise ValueError(f"malformed Lean citation: {entry[:80]}")
-        module, name = match.groups()
-        yield f"InvarGenT.{name}", [module]
+            raise ValueError(f"malformed Lean citation: {text[found.start():][:80]}")
+        namespace, module, name, cited = match.groups()
+        if cited:
+            yield None, [f"InvarGenT.{cited}"]
+        else:
+            yield ".".join(filter(None, ("InvarGenT", namespace, name))), [module]
 
 
 def readme_map(source, path):
@@ -166,7 +203,11 @@ def check_paths(workflow, maps, sources):
 PAPERS = {
     APPENDIX: partial(paper_map, label="tab:one-mech"),
     DESIGNATED: partial(paper_map, label="tab:des-mech", base=Path("Designated")),
-    ICFP: icfp_map,
+    ICFP_PAPER: icfp_preamble,
+    ICFP: partial(icfp_map, start=r"\paragraph{Machine-checked steps}", end=r"\ifdraft",
+                  allowed=[r"\texttt{InvarGenT}"]),
+    ICFP_CHECKER: partial(icfp_map, start="% lean/check_paper_declarations.py reads",
+                          end=r"\subsection"),
 }
 
 
@@ -181,6 +222,11 @@ private def checkDeclaration (source : String) (name : Name) (modules : List Nam
   let actual := env.header.moduleNames[i.toNat]!
   unless modules.contains actual do
     throwError "{source}: {name} is defined in {actual}, cited in {modules}"
+
+open Lean Elab Command in
+private def checkModule (source : String) (module : Name) : CommandElabM Unit := do
+  unless (← getEnv).header.moduleNames.contains module do
+    throwError "{source}: unknown module {module}"
 """)
     count = 0
     for path, text in maps.items():
@@ -189,7 +235,10 @@ private def checkDeclaration (source : String) (name : Name) (modules : List Nam
             reader = PAPERS.get(path, partial(readme_map, path=path))
             for name, modules in reader(text):
                 candidates = ", ".join(f"`{module}" for module in modules)
-                source.append(f"run_cmd checkDeclaration {json.dumps(location)} `{name} [{candidates}]")
+                if name is None:
+                    source.append(f"run_cmd checkModule {json.dumps(location)} {candidates}")
+                else:
+                    source.append(f"run_cmd checkDeclaration {json.dumps(location)} `{name} [{candidates}]")
                 count += 1
         except (OSError, ValueError) as exc:
             raise ValueError(f"{location}: {exc}") from exc

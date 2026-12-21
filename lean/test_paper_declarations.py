@@ -1,10 +1,14 @@
 """Negative controls for check_paper_declarations.py after lake build."""
 
 import unittest
+from unittest.mock import patch
 
 from check_paper_declarations import (
-    APPENDIX, DESIGNATED, ICFP, LEAN, TILING_MAP, check_declarations, check_paths,
+    APPENDIX, DESIGNATED, ICFP, ICFP_CHECKER, ICFP_PAPER, LEAN, LEAN_MACROS, PAPERS,
+    TILING_MAP, check_declarations, check_paths,
 )
+
+CHECKER_MARKER = "% lean/check_paper_declarations.py reads the Lean citations.\n"
 
 
 class DeclarationChecks(unittest.TestCase):
@@ -22,12 +26,47 @@ Rules \& games & \code{Games.lean}: \code{MissingGame}. \\
 
     def test_icfp_missing_name(self):
         appendix = r"""
-\newcommand{\leandecl}[2]{\texttt{#2}}
 \paragraph{Machine-checked steps}
 \leandecl{InvarGenT.Obligation}{Formula.missing\_step}
 """
         with self.assertRaisesRegex(ValueError, r"unknown declaration InvarGenT\.Formula\.missing_step"):
             check_declarations({ICFP: appendix})
+
+    def test_icfp_checker_missing_name(self):
+        section = CHECKER_MARKER + r"""
+The \leanmod{Lattice.Capture} module proves
+\leandecl[Lattice.Capture]{InvarGenT.Lattice.Capture}{rejekt}.
+\subsection{Next}
+"""
+        with self.assertRaisesRegex(ValueError, r"unknown declaration InvarGenT\.Lattice\.Capture\.rejekt"):
+            check_declarations({ICFP_CHECKER: section})
+
+    def test_icfp_checker_missing_module(self):
+        section = CHECKER_MARKER + r"""
+The \leanmod{Lattice.Captur} module.
+\subsection{Next}
+"""
+        with self.assertRaisesRegex(ValueError, r"unknown module InvarGenT\.Lattice\.Captur"):
+            check_declarations({ICFP_CHECKER: section})
+
+    def test_icfp_checker_plain_name(self):
+        section = CHECKER_MARKER + r"""
+The \leanmod{Lattice.Capture} module proves \texttt{reject}.
+\subsection{Next}
+"""
+        with self.assertRaisesRegex(ValueError, r"use \\leandecl and \\leanmod"):
+            check_declarations({ICFP_CHECKER: section})
+
+    def test_icfp_preamble(self):
+        preamble = "\n".join(LEAN_MACROS) + "\n" + r"\input{sec-checker}" + "\n"
+        old = preamble.replace(LEAN_MACROS[0], r"\newcommand{\leandecl}[2]{\texttt{#2}}")
+        with self.assertRaisesRegex(ValueError, r"expected one .*leandecl"):
+            check_declarations({ICFP_PAPER: old})
+        with patch.dict(PAPERS), self.assertRaisesRegex(
+            ValueError, r"sec-checker\.tex cites Lean names, and the checker does not read it"
+        ):
+            del PAPERS[ICFP_CHECKER]
+            check_declarations({ICFP_PAPER: preamble})
 
     def test_one_missing_name(self):
         table = r"""
@@ -77,8 +116,8 @@ Signature & \code{Presentation.lean}: \code{Alphabet}. \\
 """
         note = LEAN.parent / "jca/agent-collab/local.lean"
         with self.assertRaises(ValueError) as error:
-            check_paths(workflow, [DESIGNATED, ICFP], [note])
-        for path in [DESIGNATED, ICFP, note]:
+            check_paths(workflow, [DESIGNATED, ICFP, ICFP_PAPER, ICFP_CHECKER], [note])
+        for path in [DESIGNATED, ICFP, ICFP_PAPER, ICFP_CHECKER, note]:
             self.assertIn(path.relative_to(LEAN.parent).as_posix(), str(error.exception))
 
 

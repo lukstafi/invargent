@@ -28,12 +28,18 @@ It also imports the shared-opening and guard-cut results of thesis reviews 33, 3
 After `lake build`, run `python3 -B check_paper_declarations.py` from
 `lean/` with Python 3.11 or later. Lean checks each name and its defining
 module in the FSCD tables `tab:one-mech` and `tab:des-mech`, the JCA README
-tables under `## Declaration map` and the ICFP appendix. In the appendix,
-`\leandecl{Module}{Name}` prints `Name` relative to `InvarGenT` and records
-the full module name for the check. The script also compares the Lean
+tables under `## Declaration map`, the ICFP appendix and the Lean paragraphs
+of the ICFP checker section. The ICFP preamble defines two macros.
+`\leandecl[Namespace]{Module}{Name}` prints `Name` and records the full name
+`InvarGenT.Namespace.Name` and the defining module for the check; the appendix
+omits the namespace and prints names relative to `InvarGenT`.
+`\leanmod{Module}` prints a module name and checks that `InvarGenT.Module`
+exists. The script refuses any other section of the ICFP paper that uses
+these macros. It also compares the Lean
 workflow's pull request paths with these maps, the Lake library roots
 and all the local sources they import. Run `python3 -B test_paper_declarations.py`
-to exercise the missing-name, wrong-module and missing-path diagnostics.
+to exercise the missing-name, wrong-module, unread-section and missing-path
+diagnostics.
 
 ## Where to start
 
