@@ -19448,6 +19448,326 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             let _, annot_ex = infer_source exlam_src in
             check_and_run annot_ex);
         ];
+      "#989: verify and update modes" >:::
+        [
+          "flagless invocation ignores malformed sibling .gadti" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_989_flagless_" (fun dir ->
+                let src_file = Filename.concat dir "prog.gadt" in
+                let sig_file = Filename.concat dir "prog.gadti" in
+                write_text_file src_file "let f x = if 1 <= x then x else assert false\n";
+                write_text_file sig_file "val f : %%% NOT VALID SYNTAX\n";
+                let status, out = run_invargent_cli ["-no_ml"; src_file] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                assert_bool ("expected generated .gadti, got:\n" ^ out)
+                  (contains out "Generated file");
+                let sig_text = input_file sig_file in
+                assert_bool ("expected regenerated val f:\n" ^ sig_text)
+                  (contains sig_text "val f :")));
+
+          "verify accepts generated interface and refuses weakened preconditions naming missing atoms" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_989_verify_" (fun dir ->
+                let bad_src =
+                  "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> assert (x >= 1); x\"\n\
+                   let bad x = pos x\n" in
+                let src_file = Filename.concat dir "bad.gadt" in
+                let sig_file = Filename.concat dir "bad.gadti" in
+                write_text_file src_file bad_src;
+                let st_gen, out_gen = run_invargent_cli ["-no_ml"; src_file] in
+                assert_equal ~msg:out_gen ~printer:pr_process_status (Unix.WEXITED 0) st_gen;
+                let gen_sig = input_file sig_file in
+                let st_ok, out_ok = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_ok ~printer:pr_process_status (Unix.WEXITED 0) st_ok;
+                assert_bool ("verify must not print Generated file:\n" ^ out_ok)
+                  (not (contains out_ok "Generated file"));
+                assert_equal ~msg:"verify must leave .gadti bytes unchanged" ~printer:Fun.id
+                  gen_sig (input_file sig_file);
+                (* Stronger valid precondition is accepted (direction of generality). *)
+                let stronger_sig = replace_all gen_sig ~sub:"1 ≤ n" ~by:"2 ≤ n" in
+                write_text_file sig_file stronger_sig;
+                let st_str, out_str = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_str ~printer:pr_process_status (Unix.WEXITED 0) st_str;
+                assert_equal ~printer:Fun.id stronger_sig (input_file sig_file);
+                (* Weakening 1 ≤ n to 0 ≤ n is refused naming bad and 1 ≤ n, without suggesting _. *)
+                let weaker_sig = replace_all gen_sig ~sub:"1 ≤ n" ~by:"0 ≤ n" in
+                write_text_file sig_file weaker_sig;
+                let st_bad, out_bad = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_bad ~printer:pr_process_status (Unix.WEXITED 2) st_bad;
+                assert_bool ("expected binding name bad:\n" ^ out_bad) (contains out_bad "bad");
+                assert_bool ("expected missing atom 1 ≤ n:\n" ^ out_bad) (contains out_bad "1 ≤ n");
+                assert_bool ("expected interface advice without _:\n" ^ out_bad)
+                  (contains out_bad "-update" && not (contains out_bad "add _"));
+                assert_equal ~msg:"refused verify must leave .gadti bytes unchanged" ~printer:Fun.id
+                  weaker_sig (input_file sig_file);
+                (* Zero equality refusal: missing n = 0. *)
+                let zero_file = Filename.concat dir "zero.gadt" in
+                let zero_sig = Filename.concat dir "zero.gadti" in
+                write_text_file zero_file
+                  "external let only_zero : ∀n[n = 0]. Integer n → Integer n = \"fun x -> x\"\n\
+                   let z x = only_zero x\n";
+                let st_zgen, out_zgen = run_invargent_cli ["-no_ml"; zero_file] in
+                assert_equal ~msg:out_zgen ~printer:pr_process_status (Unix.WEXITED 0) st_zgen;
+                let weakened_z =
+                  "external val only_zero : ∀n[n = 0]. Integer n → Integer n\n\n\
+                   val z : ∀n. Integer n → Integer n\n" in
+                write_text_file zero_sig weakened_z;
+                let st_zbad, out_zbad = run_invargent_cli ["-verify"; "-no_ml"; zero_file] in
+                assert_equal ~msg:out_zbad ~printer:pr_process_status (Unix.WEXITED 2) st_zbad;
+                assert_bool ("expected missing atom n = 0:\n" ^ out_zbad) (contains out_zbad "n = 0");
+                assert_equal ~printer:Fun.id weakened_z (input_file zero_sig)));
+
+          "verify checks already-annotated definitions and unannotated pattern bindings" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_989_pub_" (fun dir ->
+                (* Already-annotated rigid definition: weakened .gadti refused via on_commit. *)
+                let ann_file = Filename.concat dir "ann.gadt" in
+                let ann_sig = Filename.concat dir "ann.gadti" in
+                write_text_file ann_file
+                  "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> x\n";
+                let st_g, out_g = run_invargent_cli ["-no_ml"; ann_file] in
+                assert_equal ~msg:out_g ~printer:pr_process_status (Unix.WEXITED 0) st_g;
+                let st_ok, out_ok = run_invargent_cli ["-verify"; "-no_ml"; ann_file] in
+                assert_equal ~msg:out_ok ~printer:pr_process_status (Unix.WEXITED 0) st_ok;
+                write_text_file ann_sig "val f : ∀n[0 ≤ n]. Integer n → Integer n\n";
+                let st_bad, out_bad = run_invargent_cli ["-verify"; "-no_ml"; ann_file] in
+                assert_equal ~msg:out_bad ~printer:pr_process_status (Unix.WEXITED 2) st_bad;
+                assert_bool ("expected missing atom 1 ≤ n:\n" ^ out_bad) (contains out_bad "1 ≤ n");
+                (* Unannotated pattern binding: weakened .gadti refused via on_commit. *)
+                let pat_file = Filename.concat dir "pat.gadt" in
+                let pat_sig = Filename.concat dir "pat.gadti" in
+                write_text_file pat_file
+                  "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+                   let (a, b) = (fun x -> pos x), 7\n";
+                let st_pg, out_pg = run_invargent_cli ["-no_ml"; pat_file] in
+                assert_equal ~msg:out_pg ~printer:pr_process_status (Unix.WEXITED 0) st_pg;
+                let st_pok, out_pok = run_invargent_cli ["-verify"; "-no_ml"; pat_file] in
+                assert_equal ~msg:out_pok ~printer:pr_process_status (Unix.WEXITED 0) st_pok;
+                let pat_orig = input_file pat_sig in
+                let pat_weak = replace_all pat_orig ~sub:"1 ≤ n" ~by:"0 ≤ n" in
+                write_text_file pat_sig pat_weak;
+                let st_pbad, out_pbad = run_invargent_cli ["-verify"; "-no_ml"; pat_file] in
+                assert_equal ~msg:out_pbad ~printer:pr_process_status (Unix.WEXITED 2) st_pbad;
+                assert_bool ("expected missing atom 1 ≤ n on pattern var a:\n" ^ out_pbad)
+                  (contains out_pbad "1 ≤ n" && contains out_pbad "for a");
+                (* Unannotated existential pattern binding (toplevel_pattern_hidden): passes and refuses strengthened existential promise. *)
+                let hid_file = Filename.concat dir "toplevel_pattern_hidden.gadt" in
+                let hid_sig = Filename.concat dir "toplevel_pattern_hidden.gadti" in
+                write_text_file hid_file (input_file (example_path "toplevel_pattern_hidden" ^ ".gadt"));
+                let st_hg, out_hg = run_invargent_cli ["-no_ml"; hid_file] in
+                assert_equal ~msg:out_hg ~printer:pr_process_status (Unix.WEXITED 0) st_hg;
+                let st_hok, out_hok = run_invargent_cli ["-verify"; "-no_ml"; hid_file] in
+                assert_equal ~msg:out_hok ~printer:pr_process_status (Unix.WEXITED 0) st_hok;
+                let hid_orig = input_file hid_sig in
+                let hid_bad = replace_all hid_orig
+                    ~sub:"val lo : ∃k, n[n ≤ k].Integer n"
+                    ~by:"val lo : ∃k, n[0 ≤ n ∧ n ≤ k].Integer n" in
+                write_text_file hid_sig hid_bad;
+                let st_hbad, out_hbad = run_invargent_cli ["-verify"; "-no_ml"; hid_file] in
+                assert_equal ~msg:out_hbad ~printer:pr_process_status (Unix.WEXITED 2) st_hbad;
+                assert_bool ("expected refusal on lo naming 0 ≤ n:\n" ^ out_hbad)
+                  (contains out_hbad "for lo" && contains out_hbad "0 ≤")));
+
+          "verify refuses unmatched val, missing/malformed .gadti, and incompatible datatype arity" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_989_err_" (fun dir ->
+                let src_file = Filename.concat dir "m.gadt" in
+                let sig_file = Filename.concat dir "m.gadti" in
+                write_text_file src_file
+                  "datatype Box : int\n\
+                   datacons Mk : ∀n. Integer n ⟶ Box n\n\
+                   let helper x = x\n\
+                   let _ = helper 1\n\
+                   let keep x = Mk x\n";
+                (* Missing .gadti fails in both -verify and -update. *)
+                let st_mv, out_mv = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_mv ~printer:pr_process_status (Unix.WEXITED 2) st_mv;
+                assert_bool out_mv (contains out_mv "Cannot read interface");
+                let st_mu, out_mu = run_invargent_cli ["-update"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_mu ~printer:pr_process_status (Unix.WEXITED 2) st_mu;
+                assert_bool out_mu (contains out_mu "Cannot read interface");
+                (* Malformed .gadti fails naming .gadti and leaves bytes unchanged. *)
+                let broken = "val keep : : broken\n" in
+                write_text_file sig_file broken;
+                let st_bv, out_bv = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_bv ~printer:pr_process_status (Unix.WEXITED 2) st_bv;
+                assert_bool ("expected .gadti filename in parse error:\n" ^ out_bv)
+                  (contains out_bv "m.gadti");
+                let st_bu, out_bu = run_invargent_cli ["-update"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_bu ~printer:pr_process_status (Unix.WEXITED 2) st_bu;
+                assert_equal ~printer:Fun.id broken (input_file sig_file);
+                (* Partial interface omitting helper and let _ succeeds in -verify. *)
+                write_text_file sig_file
+                  "datatype Box : int\nval keep : ∀n. Integer n → Box n\n";
+                let st_part, out_part = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_part ~printer:pr_process_status (Unix.WEXITED 0) st_part;
+                (* Unmatched val fails in -verify. *)
+                write_text_file sig_file
+                  "datatype Box : int\nval keep : ∀n. Integer n → Box n\nval ghost : Bool\n";
+                let st_unm, out_unm = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_unm ~printer:pr_process_status (Unix.WEXITED 2) st_unm;
+                assert_bool ("expected ghost refusal:\n" ^ out_unm)
+                  (contains out_unm "val ghost" && contains out_unm "m.gadti");
+                (* Stale datatype arity fails in -verify and recovers in -update. *)
+                write_text_file sig_file
+                  "datatype Box\nval keep : ∀n. Integer n → Box\n";
+                let st_inc, out_inc = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_inc ~printer:pr_process_status (Unix.WEXITED 2) st_inc;
+                assert_bool ("expected arity mismatch refusal:\n" ^ out_inc)
+                  (contains out_inc "Type arity mismatch" && contains out_inc "m.gadti");
+                let st_upd, out_upd = run_invargent_cli ["-update"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_upd ~printer:pr_process_status (Unix.WEXITED 0) st_upd;
+                assert_bool (input_file sig_file) (contains (input_file sig_file) "Box n");
+                (* Shadowing: k = n, 0 < k < n, and k > n; external val ignored for val matching. *)
+                let sh_file = Filename.concat dir "sh.gadt" in
+                let sh_sig = Filename.concat dir "sh.gadti" in
+                write_text_file sh_file
+                  "external let ext_v : Integer 0 → Integer 0 = \"fun x -> x\"\n\
+                   let x = 1\n\
+                   let x = 2\n";
+                write_text_file sh_sig
+                  "external val ext_v : Integer 0 → Integer 0\n\
+                   val x : Integer 2\n";
+                let st_s1, out_s1 = run_invargent_cli ["-verify"; "-no_ml"; sh_file] in
+                assert_equal ~msg:out_s1 ~printer:pr_process_status (Unix.WEXITED 0) st_s1;
+                write_text_file sh_sig
+                  "val x : Integer 1\nval x : Integer 2\n";
+                let st_s2, out_s2 = run_invargent_cli ["-verify"; "-no_ml"; sh_file] in
+                assert_equal ~msg:out_s2 ~printer:pr_process_status (Unix.WEXITED 0) st_s2;
+                write_text_file sh_sig
+                  "val x : Integer 1\nval x : Integer 2\nval x : Integer 3\n";
+                let st_s3, out_s3 = run_invargent_cli ["-verify"; "-no_ml"; sh_file] in
+                assert_equal ~msg:out_s3 ~printer:pr_process_status (Unix.WEXITED 2) st_s3;
+                assert_bool out_s3 (contains out_s3 "3 val entries for x")));
+
+          "update retries stale definitions, preserves valid restrictive contracts, and matches flagless oracle" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_989_upd_" (fun dir ->
+                (* Two stale definitions + one valid restrictive contract: both stale recover,
+                   valid restrictive contract survives (rules out whole-file unannotated fallback). *)
+                let src_file = Filename.concat dir "multi.gadt" in
+                let sig_file = Filename.concat dir "multi.gadti" in
+                write_text_file src_file
+                  "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+                   let stale1 x = pos x\n\
+                   let keep x = x\n\
+                   let stale2 x = eif 0 <= x then pos (x + 1) else pos 1\n";
+                write_text_file sig_file
+                  "external val pos : ∀n[1 ≤ n]. Integer n → Integer n\n\n\
+                   val stale1 : ∀n[0 ≤ n]. Integer n → Integer n\n\n\
+                   val keep : ∀n[5 ≤ n]. Integer n → Integer n\n\n\
+                   val stale2 : ∀n. Integer n → ∃k[10 ≤ k]. Integer k\n";
+                let st_u, out_u = run_invargent_cli ["-update"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_u ~printer:pr_process_status (Unix.WEXITED 0) st_u;
+                let updated = input_file sig_file in
+                assert_bool ("stale1 must recover 1 ≤ n:\n" ^ updated)
+                  (contains updated "val stale1 : ∀n[1 ≤ n]. Integer n → Integer n");
+                assert_bool ("valid restrictive contract on keep must survive:\n" ^ updated)
+                  (contains updated "val keep : ∀n[5 ≤ n]. Integer n → Integer n");
+                assert_bool ("stale2 must recover existential result:\n" ^ updated)
+                  (contains updated "val stale2 :" && contains updated "∃");
+                let st_v, out_v = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_v ~printer:pr_process_status (Unix.WEXITED 0) st_v;
+                (* Full-fallback oracle with nested non-target efunction: must match flagless output byte for byte. *)
+                let ora_src =
+                  "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+                   let f x = let pack = efunction y -> y in let _ = pack x in pos x\n\
+                   let g x = pos x\n" in
+                let f1 = Filename.concat dir "flagless.gadt" in
+                let s1 = Filename.concat dir "flagless.gadti" in
+                let f2 = Filename.concat dir "fallback.gadt" in
+                let s2 = Filename.concat dir "fallback.gadti" in
+                write_text_file f1 ora_src;
+                write_text_file f2 ora_src;
+                let st_fl, out_fl = run_invargent_cli ["-no_ml"; f1] in
+                assert_equal ~msg:out_fl ~printer:pr_process_status (Unix.WEXITED 0) st_fl;
+                write_text_file s2
+                  "external val pos : ∀n[1 ≤ n]. Integer n → Integer n\n\n\
+                   val f : ∀n[0 ≤ n]. Integer n → Integer n\n\n\
+                   val g : ∀n[0 ≤ n]. Integer n → Integer n\n";
+                let st_fb, out_fb = run_invargent_cli ["-update"; "-no_ml"; f2] in
+                assert_equal ~msg:out_fb ~printer:pr_process_status (Unix.WEXITED 0) st_fb;
+                assert_equal ~msg:"full-fallback -update must match flagless .gadti byte-for-byte"
+                  ~printer:Fun.id (input_file s1) (input_file s2);
+                (* Invalid source after fallback fails and keeps original .gadti intact. *)
+                let inv_file = Filename.concat dir "invalid.gadt" in
+                let inv_sig = Filename.concat dir "invalid.gadti" in
+                write_text_file inv_file "let bad x = x + True\n";
+                let orig_inv = "val bad : Bool → Bool\n" in
+                write_text_file inv_sig orig_inv;
+                let st_inv, out_inv = run_invargent_cli ["-update"; "-no_ml"; inv_file] in
+                assert_equal ~msg:out_inv ~printer:pr_process_status (Unix.WEXITED 2) st_inv;
+                assert_equal ~printer:Fun.id orig_inv (input_file inv_sig);
+                (* Explicit rigid source annotation that fails must NOT be dropped in -update. *)
+                let src_rig_file = Filename.concat dir "src_rigid.gadt" in
+                let src_rig_sig = Filename.concat dir "src_rigid.gadti" in
+                write_text_file src_rig_file
+                  "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+                   let f : ∀n[0 ≤ n]. Integer n → Integer n = fun x -> pos x\n";
+                let orig_rig =
+                  "external val pos : ∀n[1 ≤ n]. Integer n → Integer n\n\
+                   val f : ∀n[0 ≤ n]. Integer n → Integer n\n" in
+                write_text_file src_rig_sig orig_rig;
+                let st_sr, out_sr = run_invargent_cli ["-update"; "-no_ml"; src_rig_file] in
+                assert_equal ~msg:out_sr ~printer:pr_process_status (Unix.WEXITED 2) st_sr;
+                assert_bool ("expected source contract refusal:\n" ^ out_sr)
+                  (contains out_sr "The written type of f is a contract" && contains out_sr "1 ≤ n");
+                assert_equal ~printer:Fun.id orig_rig (input_file src_rig_sig)));
+
+          "option conflicts, holed programs, fixtures, order/lattice, and repeated in-process calls" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_989_misc_" (fun dir ->
+                let src_file = Filename.concat dir "p.gadt" in
+                let sig_file = Filename.concat dir "p.gadti" in
+                write_text_file src_file "let id x = x\n";
+                write_text_file sig_file "val id : ∀a. a → a\n";
+                (* Conflicting option combinations refused. *)
+                List.iter (fun (label, flags, needle) ->
+                    let st, out = run_invargent_cli (flags @ ["-no_ml"; src_file]) in
+                    assert_equal ~msg:(label ^ ": " ^ out) ~printer:pr_process_status
+                      (Unix.WEXITED 2) st;
+                    assert_bool (label ^ ": " ^ out) (contains out needle))
+                  [
+                    "verify+update", ["-verify"; "-update"], "-verify and -update";
+                    "update+no_sig", ["-update"; "-no_sig"], "-update and -no_sig";
+                    "update+show_extypes", ["-update"; "-show_extypes"], "-update and -show_extypes";
+                  ];
+                (* -verify -no_sig is accepted as redundant. *)
+                let st_vn, out_vn = run_invargent_cli ["-verify"; "-no_sig"; "-no_ml"; src_file] in
+                assert_equal ~msg:out_vn ~printer:pr_process_status (Unix.WEXITED 0) st_vn;
+                (* Holed program leaves .gadti untouched in both -verify and -update. *)
+                let h_file = Filename.concat dir "holed.gadt" in
+                let h_sig = Filename.concat dir "holed.gadti" in
+                let h_orig = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n" in
+                write_text_file h_file "let f x = ?\n";
+                write_text_file h_sig h_orig;
+                let st_hv, out_hv = run_invargent_cli ["-verify"; "-no_ml"; h_file] in
+                assert_equal ~msg:out_hv ~printer:pr_process_status (Unix.WEXITED 1) st_hv;
+                assert_equal ~printer:Fun.id h_orig (input_file h_sig);
+                let st_hu, out_hu = run_invargent_cli ["-update"; "-no_ml"; h_file] in
+                assert_equal ~msg:out_hu ~printer:pr_process_status (Unix.WEXITED 1) st_hu;
+                assert_equal ~printer:Fun.id h_orig (input_file h_sig);
+                (* Representative fixtures (including order, lattice, and already-annotated local let rec). *)
+                List.iter (fun name ->
+                    let f = Filename.concat dir (name ^ ".gadt") in
+                    write_text_file f (input_file (example_path name ^ ".gadt"));
+                    let st1, out1 = run_invargent_cli ["-no_ml"; f] in
+                    assert_equal ~msg:(name ^ " gen: " ^ out1) ~printer:pr_process_status
+                      (Unix.WEXITED 0) st1;
+                    let st2, out2 = run_invargent_cli ["-verify"; "-no_ml"; f] in
+                    assert_equal ~msg:(name ^ " verify: " ^ out2) ~printer:pr_process_status
+                      (Unix.WEXITED 0) st2)
+                  ["equal_triple"; "constructor_value_view"; "pattern_written_precondition";
+                   "liquid_gauss_harder_annotated_inplace"; "order_security"; "lattice_security"];
+                (* Repeated in-process library calls must not leak state. *)
+                let r_file = Filename.concat dir "rep.gadt" in
+                write_text_file r_file "let f x = if 1 <= x then x else assert false\n";
+                Terms.reset_state ();
+                Infer.reset_state ();
+                ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false ~verif_ml:false r_file);
+                Terms.reset_state ();
+                Infer.reset_state ();
+                ignore (InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false
+                          ~interface_mode:InvarGenT.Verify r_file);
+                Terms.reset_state ();
+                Infer.reset_state ();
+                ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false ~verif_ml:false
+                          ~interface_mode:InvarGenT.Update r_file)));
+        ];
     ] in
   if Hashtbl.length available_fixtures <> 0 then
     failwith ("fixture cases absent from suite: " ^

@@ -2000,5 +2000,100 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
                         delimited));
       reset_state ());
 
+  "#989: Interface reader classifies val kinds, isolates registries, and validates schemes" >::
+    (fun () ->
+      reset_state ();
+      let src_prog =
+        "order Low <= High\n\
+         lattice Read <= Write\n\
+         datatype Box : type * int\n\
+         datacons MkBox : ∀a, n[0 ≤ n]. a * Integer n ⟶ Box (a, n)\n\
+         external mk_src : ∀n. Integer n → ∃k[0 ≤ k]. Integer k\n\
+         let id x = x\n" in
+      Defs.current_file_name := "source.gadt";
+      let prog_items = Parser.program Lexer.token (Lexing.from_string src_prog) in
+      let all_ex_before = !Terms.all_ex_types in
+      let sigma_count_before = Hashtbl.length Terms.sigma in
+      let extype_id_before = !Terms.extype_id in
+      let order_before = OrderDefs.current_order () in
+      let lattice_before = LatticeDefs.current_lattice () in
+      let iface_text =
+        "order Low <= High\n\
+         lattice Read <= Write\n\
+         datatype Box : type * int\n\
+         external ext_f : ∀n. Integer n → ∃k[0 ≤ k]. Integer k\n\
+         external val ext_v : ∀n. Integer n → ∃k[1 ≤ k]. Integer k\n\
+         val keep : ∀a, n[0 ≤ n]. Box (a, n) → ∃k[0 ≤ k]. Integer k\n\
+         val nested_ex : ∀n. Integer n → ∃k[0 ≤ k]. ∃j[k ≤ j]. Integer j\n" in
+      let stale_iface_text =
+        "order Low <= UnknownOrd\n\
+         lattice Read <= UnknownLat\n\
+         datatype Box : type\n\
+         datatype Ghost\n\
+         val bad_arity : Box Bool → Bool\n\
+         val bad_type : Ghost → Bool\n\
+         val bad_order : ∀o[o ≤ UnknownOrd]. Integer 0 → Bool\n\
+         val bad_lattice : ∀e[UnknownLat ≤ e]. Integer 0 → Bool\n" in
+      let iface = Interface.parse_string ~file:"source.gadti" iface_text in
+      let stale_iface = Interface.parse_string ~file:"stale.gadti" stale_iface_text in
+      (* Parsing the interface must not mutate global registries or posets,
+         while advancing [extype_id] so package IDs stay disjoint. *)
+      assert_equal ~msg:"current_file_name restored" ~printer:Fun.id
+        "source.gadt" !Defs.current_file_name;
+      assert_equal ~msg:"all_ex_types unchanged by Interface.parse_string"
+        all_ex_before !Terms.all_ex_types;
+      assert_equal ~msg:"sigma size unchanged by Interface.parse_string"
+        ~printer:string_of_int sigma_count_before (Hashtbl.length Terms.sigma);
+      assert_bool "extype_id must advance past source IDs"
+        (!Terms.extype_id > extype_id_before);
+      assert_equal ~msg:"order poset restored"
+        (OrderDefs.poset_elements order_before)
+        (OrderDefs.poset_elements (OrderDefs.current_order ()));
+      assert_equal ~msg:"lattice poset restored"
+        (LatticeDefs.poset_elements lattice_before)
+        (LatticeDefs.poset_elements (LatticeDefs.current_lattice ()));
+      let find_entry iface name =
+        List.find (fun (e : Interface.val_entry) -> e.ve_name = name) iface.Interface.values in
+      assert_equal ~msg:"external classified as Sig_external"
+        Sig_external (find_entry iface "ext_f").ve_kind;
+      assert_equal ~msg:"external val classified as Sig_external_val"
+        Sig_external_val (find_entry iface "ext_v").ve_kind;
+      assert_equal ~msg:"val classified as Sig_val"
+        Sig_val (find_entry iface "keep").ve_kind;
+      let nested_entry = find_entry iface "nested_ex" in
+      assert_equal ~msg:"nested_ex carries two existential package pairs (4 items)"
+        ~printer:string_of_int 4 (List.length nested_entry.ve_extypes);
+      (* Compatibility validation against source declarations. *)
+      let lookup = Terms.index_sorts (List.filter_map (function
+          | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+            Some (name, sorts)
+          | _ -> None) prog_items) in
+      let order = Terms.order_of_struct_items prog_items in
+      let lattice = Terms.lattice_of_struct_items prog_items in
+      let check iface name =
+        Interface.validate_scheme_in_program ~lookup ~order ~lattice (find_entry iface name) in
+      assert_equal ~msg:"keep validates" (Ok ()) (check iface "keep");
+      assert_equal ~msg:"nested_ex validates" (Ok ()) (check iface "nested_ex");
+      (match check stale_iface "bad_arity" with
+       | Error msg -> assert_bool msg (Aux.contains msg "Type arity mismatch")
+       | Ok () -> assert_failure "expected arity mismatch refusal");
+      (match check stale_iface "bad_type" with
+       | Error msg -> assert_bool msg (Aux.contains msg "Undeclared type constructor Ghost")
+       | Ok () -> assert_failure "expected unknown type refusal");
+      (match check stale_iface "bad_order" with
+       | Error msg -> assert_bool msg (Aux.contains msg "Undeclared order element")
+       | Ok () -> assert_failure "expected unknown order element refusal");
+      (match check stale_iface "bad_lattice" with
+       | Error msg -> assert_bool msg (Aux.contains msg "Undeclared lattice constant")
+       | Ok () -> assert_failure "expected unknown lattice constant refusal");
+      (* Activating [nested_ex] registers only its two packages. *)
+      let spliced = Interface.activate_entry nested_entry in
+      assert_equal ~printer:string_of_int 4 (List.length spliced);
+      assert_equal ~printer:string_of_int
+        (List.length all_ex_before + 2) (List.length !Terms.all_ex_types);
+      assert_equal ~printer:string_of_int
+        (sigma_count_before + 2) (Hashtbl.length Terms.sigma);
+      reset_state ());
+
 ]
 
