@@ -193,10 +193,11 @@ class ProbeExecution(unittest.TestCase):
     def test_probe_accepted_and_repeatable(self):
         src = b"let rec f x = x\ntest (f True)\n"
         r1 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_if_accepted=True)
-        r2 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_if_accepted=True)
+        r2 = sf.run_probe_on_source(sf.PROBE_EXE, src, [], export_predicate=lambda s, m: False)
         self.assertEqual(r1["off_verdict"], "accepted")
         self.assertEqual(r1["on_verdict"], "accepted")
         self.assertEqual((r1["compile"], r1["link"], r1["runtime"]), ("ok", "ok", "ok"))
+        self.assertEqual((r2["compile"], r2["link"], r2["runtime"]), ("", "", ""))
         self.assertEqual(r1["off_sig_sha256"], r2["off_sig_sha256"])
         self.assertEqual(r1["off_ml_sha256"], r2["off_ml_sha256"])
 

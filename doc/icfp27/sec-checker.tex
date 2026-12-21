@@ -258,16 +258,17 @@ The catalogue includes removing denominator clearing before rounding a strict in
 Because the ordinary driver lets the proposal loop backtrack past a checker refutation, a benchmark probe runs inference with checking disabled, records the unchecked interface and OCaml export (preserving $\kw{assert\ false}$ arms after inference without disturbing the search schedule), and hands that exact in-memory annotation to the checker.
 Even on the intact search, one manifest program (\texttt{affine\_quarters}) emits an unchecked proposal that the checker refutes before backtracking recovers the accepted answer; rows unchanged from the intact baseline do not count as fault-induced changes.
 
-Across the \NSearchFaultCount{} faults, the unchecked answer changes in \NSearchFaultChanged{} runs across \NSearchFaultChangedPrograms{} distinct manifest programs (\NSearchFaultChangedSig{} changed interfaces, \NSearchFaultChangedNew{} newly accepted program, and \NSearchFaultChangedMlOnly{} export-only certificate changes whose interface stayed the same).
-The checker refuses \NSearchFaultRefused{} of those \NSearchFaultChanged{} changed answers, refuting all \NSearchFaultRefuted{} with a counterexample and leaving \NSearchFaultUndecided{} undecided; on \NSearchFaultCliRecovered{} refuted proposal, the ordinary checked driver recovered another valid answer by backtracking.
-The checker accepts the remaining \NSearchFaultAccepted{} changed answers.
+Across the \NSearchFaultCount{} faults, the outcome changes on \NSearchFaultAffectedPrograms{} distinct manifest programs.
+The unchecked search produces a different proposal in \NSearchFaultChanged{} runs across \NSearchFaultChangedPrograms{} distinct programs (\NSearchFaultChangedSig{} changed interfaces, \NSearchFaultChangedNew{} newly accepted program, and \NSearchFaultChangedMlOnly{} export-only certificate changes whose interface stayed the same), and loses a previously accepted answer in \NSearchFaultLost{} runs (\NSearchFaultLostSearchFail{} search failures and \NSearchFaultLostTimeout{} timeout).
+The checker refuses \NSearchFaultRefused{} of those \NSearchFaultChanged{} changed proposals, refuting all \NSearchFaultRefuted{} with a counterexample and leaving \NSearchFaultUndecided{} undecided; on \NSearchFaultCliRecovered{} refuted proposal, the ordinary checked driver recovered another valid answer by backtracking.
+The checker accepts the remaining \NSearchFaultAccepted{} changed proposals.
 Of those \NSearchFaultAccepted{} exports, \NSearchFaultRun{} compile, link and run with \NSearchFaultAssertions{} assertion failures, and \NSearchFaultUnlinked{} lack external implementations at link time.
 Removing denominator clearing changes zero manifest answers despite breaking its unit-level integer-observation test.
 
 \begin{table}
-\caption{Recheck of the ablation's \texttt{other type} cells (first row) and \NSearchFaultCount{} single-site faults seeded into the search over the \NSearchFaultPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}.}
+\caption{Recheck of the ablation's \texttt{other type} cells (first row) and \NSearchFaultCount{} single-site faults seeded into the search over the \NSearchFaultPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}. ``Prop.'' counts changed unchecked proposals (checked into ``Ref.'' refused and ``Acc.'' accepted, with ``Run'' executed exports and ``Asrt.'' assertion failures); ``Lost'' counts intact acceptances lost to search failure or timeout.}
 \label{tab:search-faults}
-\small\setlength{\tabcolsep}{4pt}
+\small\setlength{\tabcolsep}{3.5pt}
 \SearchFaultsTable
 \end{table}
 

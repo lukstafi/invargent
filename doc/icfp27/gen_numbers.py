@@ -1007,9 +1007,13 @@ def search_fault_counts(directory, manifest_path, ablation_path):
     if any(c not in ab_cols for c in ab_req):
         raise ValueError("search_faults: ablation_other_type.csv missing required columns")
     ab_meta = parse_header_meta(
-        ab_header, {"invargent", "ablation_sha256"}, "search_faults/ablation_other_type.csv"
+        ab_header,
+        {"invargent", "compiler_sha256", "main_sha256", "ablation_sha256"},
+        "search_faults/ablation_other_type.csv",
     )
     if (ab_meta.get("invargent") != rev
+            or ab_meta.get("compiler_sha256") != base_meta["compiler_sha256"]
+            or ab_meta.get("main_sha256") != base_meta["main_sha256"]
             or ab_meta.get("ablation_sha256") != ab_src_digest):
         raise ValueError("search_faults: wrong provenance in ablation_other_type.csv")
     seen_ab = set()
@@ -1026,6 +1030,10 @@ def search_fault_counts(directory, manifest_path, ablation_path):
                 or r["flags"].split() != exp_flags.split()
                 or r["fixture_sha256"] != exp_fhash):
             raise ValueError(f"search_faults: ablation cell metadata mismatch for {key}")
+        base_row = baseline[r["program"]]
+        if (base_row["off_verdict"] != "accepted"
+                or r["default_sig_sha256"] != base_row["off_sig_sha256"]):
+            raise ValueError(f"search_faults: ablation default_sig_sha256 disagrees with baseline for {key}")
         if (not re.fullmatch("[a-f0-9]{64}", r["default_sig_sha256"])
                 or not re.fullmatch("[a-f0-9]{64}", r["off_sig_sha256"])
                 or not re.fullmatch("[a-f0-9]{64}", r["off_ml_sha256"])):
@@ -1159,6 +1167,15 @@ def search_fault_counts(directory, manifest_path, ablation_path):
 
     effective = {k: retry.get(k, r) for k, r in primary.items()}
     changed_keys = [k for k, r in primary.items() if r["answer_differs"] == "yes"]
+    lost_keys = [k for k, r in primary.items() if r["diff_kind"] == "lost"]
+    lost_timeouts = sum(primary[k]["off_verdict"] == "timeout" for k in lost_keys)
+    lost_search_fail = sum(primary[k]["off_verdict"] == "search_failure" for k in lost_keys)
+    if lost_timeouts + lost_search_fail != len(lost_keys):
+        bad = [
+            (k, primary[k]["off_verdict"]) for k in lost_keys
+            if primary[k]["off_verdict"] not in {"search_failure", "timeout"}
+        ]
+        raise ValueError(f"search_faults: unreported lost off_verdict(s): {bad[:5]}")
     refuted = sum(primary[k]["on_verdict"] == "refuted" for k in changed_keys)
     undecided = sum(primary[k]["on_verdict"] == "undecided" for k in changed_keys)
     refused = refuted + undecided
@@ -1184,6 +1201,7 @@ def search_fault_counts(directory, manifest_path, ablation_path):
     for f in faults:
         fid = f["fault"]
         fchanged = [k for k in changed_keys if k[0] == fid]
+        flost = [k for k in lost_keys if k[0] == fid]
         frefused = sum(primary[k]["on_verdict"] in {"refuted", "undecided"} for k in fchanged)
         faccepted = [k for k in fchanged if primary[k]["on_verdict"] == "accepted"]
         frun = [k for k in faccepted if k in ran]
@@ -1193,6 +1211,7 @@ def search_fault_counts(directory, manifest_path, ablation_path):
             "label": SEARCH_FAULT_LABELS.get(fid, fid),
             "site": os.path.basename(f["file"]),
             "changed": len(fchanged),
+            "lost": len(flost),
             "refused": frefused,
             "accepted": len(faccepted),
             "run": len(frun),
@@ -1214,6 +1233,10 @@ def search_fault_counts(directory, manifest_path, ablation_path):
         "Count": len(faults),
         "Changed": len(changed_keys),
         "ChangedPrograms": len({k[1] for k in changed_keys}),
+        "AffectedPrograms": len({k[1] for k in changed_keys} | {k[1] for k in lost_keys}),
+        "Lost": len(lost_keys),
+        "LostSearchFail": lost_search_fail,
+        "LostTimeout": lost_timeouts,
         "ChangedSig": sum(primary[k]["diff_kind"] == "sig_changed" for k in changed_keys),
         "ChangedNew": sum(primary[k]["diff_kind"] == "new_accept" for k in changed_keys),
         "ChangedMlOnly": sum(primary[k]["diff_kind"] == "ml_only" for k in changed_keys),
@@ -2069,8 +2092,8 @@ def main():
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
 
         f.write("\\newcommand{\\SearchFaultsTable}{%\n")
-        f.write("\\begin{tabular}{llrrrrr}\n\\toprule\n")
-        f.write(table_row(["Fault / configuration", "Site", "Changed", "Refused", "Accepted", "Run", "Assert."]))
+        f.write("\\begin{tabular}{llrrrrrr}\n\\toprule\n")
+        f.write(table_row(["Fault / configuration", "Site", "Prop.", "Ref.", "Acc.", "Run", "Asrt.", "Lost"]))
         f.write("\\midrule\n")
         f.write(table_row([
             "Ablation \\texttt{other type} (%d cells)" % ablation_other["Cells"],
@@ -2080,6 +2103,7 @@ def main():
             ablation_other["Accepted"],
             ablation_other["Run"],
             ablation_other["Assertions"],
+            "--",
         ]))
         f.write("\\midrule\n")
         for fr in search_fault_rows:
@@ -2091,6 +2115,7 @@ def main():
                 fr["accepted"],
                 fr["run"],
                 fr["assertions"],
+                fr["lost"],
             ]))
         f.write("\\midrule\n")
         f.write(table_row([
@@ -2101,6 +2126,7 @@ def main():
             search_faults["Accepted"],
             search_faults["Run"],
             search_faults["Assertions"],
+            search_faults["Lost"],
         ]))
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
 

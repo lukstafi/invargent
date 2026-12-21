@@ -307,7 +307,7 @@ dune build src/FaultProbe.exe src/Main.exe
 python3 -B bench/search_faults.py --ablation-other-type --out "$scratch/ablation_other_type.csv"
 python3 -B bench/search_faults.py --baseline --jobs 4 --out "$scratch/baseline.csv"
 python3 -B bench/search_faults.py --faults all --baseline-csv "$scratch/baseline.csv" --jobs 4 --out "$scratch/results.csv"
-python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/results.csv" --out "$scratch/annotated.csv"
+python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/results.csv" --baseline-csv "$scratch/baseline.csv" --out "$scratch/annotated.csv"
 ```
 
 The committed CSVs under `bench/results/search_faults/` were recorded at

@@ -643,6 +643,7 @@ class GenNumbersCliTest(unittest.TestCase):
         _, _, rows = _read_csv_with_header(root / "results.csv")
         _, _, retry = _read_csv_with_header(root / "annotated.csv")
         changed = [r for r in rows if r["answer_differs"] == "yes"]
+        lost = [r for r in rows if r["diff_kind"] == "lost"]
         retry_by_key = {(r["fault"], r["program"]): r for r in retry}
         accepted = [r for r in changed if r["on_verdict"] == "accepted"]
         eff = [retry_by_key.get((r["fault"], r["program"]), r) for r in accepted]
@@ -663,6 +664,10 @@ class GenNumbersCliTest(unittest.TestCase):
             "Count": len(faults),
             "Changed": len(changed),
             "ChangedPrograms": len({r["program"] for r in changed}),
+            "AffectedPrograms": len({r["program"] for r in changed} | {r["program"] for r in lost}),
+            "Lost": len(lost),
+            "LostSearchFail": sum(r["off_verdict"] == "search_failure" for r in lost),
+            "LostTimeout": sum(r["off_verdict"] == "timeout" for r in lost),
             "ChangedSig": sum(r["diff_kind"] == "sig_changed" for r in changed),
             "ChangedNew": sum(r["diff_kind"] == "new_accept" for r in changed),
             "ChangedMlOnly": sum(r["diff_kind"] == "ml_only" for r in changed),
@@ -684,6 +689,9 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(int(macros["SearchFault" + name]), count, name)
         self.assertEqual(expected_sf["Changed"], expected_sf["Refused"] + expected_sf["Accepted"])
         self.assertEqual(expected_sf["Accepted"], expected_sf["Run"] + expected_sf["Unlinked"])
+        self.assertEqual(expected_sf["Lost"], expected_sf["LostSearchFail"] + expected_sf["LostTimeout"])
+        self.assertGreater(expected_sf["Lost"], 0)
+        self.assertGreater(expected_sf["AffectedPrograms"], expected_sf["ChangedPrograms"])
         self.assertLess(expected_sf["ChangedPrograms"], expected_sf["Changed"])
         prose = (DOC_DIR / "sec-checker.tex").read_text(encoding="utf-8")
         self.assertNotIn(r"\pending{", prose)
@@ -691,7 +699,8 @@ class GenNumbersCliTest(unittest.TestCase):
             "AblationOtherCells", "AblationOtherRefused", "AblationOtherAccepted",
             "AblationOtherRun", "AblationOtherAssertions",
             "SearchFaultPrograms", "SearchFaultCount", "SearchFaultChanged",
-            "SearchFaultChangedPrograms",
+            "SearchFaultChangedPrograms", "SearchFaultAffectedPrograms",
+            "SearchFaultLost", "SearchFaultLostSearchFail", "SearchFaultLostTimeout",
             "SearchFaultRefused", "SearchFaultAccepted", "SearchFaultRun",
             "SearchFaultAssertions",
         ):
@@ -768,7 +777,9 @@ class GenNumbersCliTest(unittest.TestCase):
             restore()
 
             # Positive sensitivity control: an assertion failure increments SearchFaultAssertions by 1.
-            old = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+            proc = _run_gen_numbers(args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            old = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text(encoding="utf-8"))
             rewrite_results([dict(r, runtime="assertion") if r is target else r for r in res_rows])
             proc = _run_gen_numbers(args)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -776,16 +787,42 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(int(updated["SearchFaultAssertions"]), int(old["SearchFaultAssertions"]) + 1)
             restore()
 
+            # Lost-row classification and sensitivity controls.
+            lost_sf = next(r for r in res_rows if r["diff_kind"] == "lost" and r["off_verdict"] == "search_failure")
+            rewrite_results([dict(r, off_verdict="tool_error") if r is lost_sf else r for r in res_rows])
+            refuses("unreported lost off_verdict")
+            rewrite_results([dict(r, off_verdict="timeout") if r is lost_sf else r for r in res_rows])
+            proc = _run_gen_numbers(args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            updated = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(int(updated["SearchFaultLostSearchFail"]), int(old["SearchFaultLostSearchFail"]) - 1)
+            self.assertEqual(int(updated["SearchFaultLostTimeout"]), int(old["SearchFaultLostTimeout"]) + 1)
+            restore()
+
             # Ablation first-row provenance, coverage, signature, terminal-stage, and sensitivity controls.
             ab_ok = next(r for r in ab_rows if r["runtime"] == "ok")
-            bad_ab_h = [
-                f"ablation_sha256: {'0' * 64}" if h.startswith("ablation_sha256:") else h
-                for h in ab_header
-            ]
-            ab_path.write_bytes(_serialize_csv(bad_ab_h, ab_cols, ab_rows))
+            for bad_key in ("ablation_sha256", "compiler_sha256", "main_sha256"):
+                bad_ab_h = [
+                    f"{bad_key}: {'0' * 64}" if h.startswith(f"{bad_key}:") else h
+                    for h in ab_header
+                ]
+                ab_path.write_bytes(_serialize_csv(bad_ab_h, ab_cols, ab_rows))
+                refuses("wrong provenance in ablation_other_type.csv")
+            missing_comp_h = [h for h in ab_header if not h.startswith("compiler_sha256:")]
+            ab_path.write_bytes(_serialize_csv(missing_comp_h, ab_cols, ab_rows))
             refuses("wrong provenance in ablation_other_type.csv")
+            dup_comp_h = ab_header + [next(h for h in ab_header if h.startswith("compiler_sha256:"))]
+            ab_path.write_bytes(_serialize_csv(dup_comp_h, ab_cols, ab_rows))
+            proc = _run_gen_numbers(args)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("duplicate provenance header key 'compiler_sha256'", proc.stderr)
             ab_path.write_bytes(_serialize_csv(ab_header, ab_cols, ab_rows[:-1]))
             refuses("ablation_other_type.csv does not cover all 'other type' rows")
+            ab_path.write_bytes(_serialize_csv(
+                ab_header, ab_cols,
+                [dict(r, default_sig_sha256="0" * 64) if r is ab_ok else r for r in ab_rows],
+            ))
+            refuses("ablation default_sig_sha256 disagrees with baseline")
             ab_path.write_bytes(_serialize_csv(
                 ab_header, ab_cols,
                 [dict(r, off_sig_sha256=r["default_sig_sha256"]) if r is ab_ok else r for r in ab_rows],

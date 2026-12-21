@@ -187,6 +187,7 @@ def classify_diff(base_off_verdict, base_sig, base_ml, off_verdict, off_sig, off
 
 
 def run_probe_on_source(probe_exe, source_bytes, flags, *, export_if_accepted=False,
+                        export_predicate=None,
                         infer_timeout=180, outer_timeout=600, check_timeout_ms=60000):
     """Run FaultProbe.exe on one program in a fresh directory."""
     with tempfile.TemporaryDirectory(prefix="invargent-fault-probe-") as temp:
@@ -231,7 +232,11 @@ def run_probe_on_source(probe_exe, source_bytes, flags, *, export_if_accepted=Fa
                 raise ValueError(f"FaultProbe exited 0 without checker summary:\n{out[-400:]}")
             if not (work / "case.gadti").is_file() or not (work / "case.ml").is_file():
                 raise ValueError("FaultProbe exited 0 without writing case.gadti and case.ml")
-            exp = ms.run_export(work) if export_if_accepted else ["", "", "", ""]
+            should_export = (
+                export_predicate(off_sig, off_ml) if export_predicate is not None
+                else export_if_accepted
+            )
+            exp = ms.run_export(work) if should_export else ["", "", "", ""]
             return {
                 "off_verdict": "accepted", "off_sig_sha256": off_sig, "off_ml_sha256": off_ml,
                 "on_verdict": "accepted",
@@ -479,69 +484,30 @@ def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None):
                 name, _, flags, _, _ = row
                 base = base_rows[name]
                 flag_list = flags.split()
-                # First run FaultProbe; only export/run OCaml if accepted AND answer differs.
-                # To avoid running twice, run_probe_on_source runs export only when accepted;
-                # we check diff_kind inside a tailored helper so unchanged acceptances skip ocamlc.
-                with tempfile.TemporaryDirectory(prefix="invargent-fault-job-") as temp:
-                    work = Path(temp)
-                    (work / "case.gadt").write_bytes(sources[name])
-                    prop_sig = work / "proposal.gadti"
-                    prop_ml = work / "proposal.ml"
-                    cmd = [
-                        "timeout", "-k", "5", "600",
-                        "timeout", "-k", "5", "180",
-                        str(probe_exe), "-time", "-no_verif",
-                        "-check_timeout", "60000",
-                        "-proposal_sig", str(prop_sig),
-                        "-proposal_ml", str(prop_ml),
-                        *flag_list, "case.gadt",
-                    ]
-                    status, out, _ = ev.run(cmd, 610, cwd=work)
-                    has_prop = prop_sig.is_file() and prop_ml.is_file()
-                    checked = any(ev.CHECKER_TIMING.fullmatch(line) for line in out.splitlines())
-                    if not has_prop:
-                        if status in (124, 137):
-                            off_v, detail = "timeout", ""
-                        elif status == 2 and "Fatal error:" not in out and "Internal error while inferring" not in out:
-                            off_v, detail = ev.classify_rejection(out), ev.rejection_detail(out)
-                        else:
-                            off_v, detail = "tool_error", f"compiler error ({status}): {out[-400:]}"
-                        diff_kind, differs = classify_diff(
-                            base["off_verdict"], base["off_sig_sha256"], base["off_ml_sha256"],
-                            off_v, "", "",
-                        )
-                        return [fid, name, off_v, "", "", diff_kind, differs, "", "", "", "", "", detail]
-                    off_sig = normalize_sig_digest(prop_sig.read_text(encoding="utf-8"))
-                    off_ml = bytes_digest(prop_ml.read_bytes())
-                    diff_kind, differs = classify_diff(
+
+                def should_export(off_sig, off_ml):
+                    _, differs = classify_diff(
                         base["off_verdict"], base["off_sig_sha256"], base["off_ml_sha256"],
                         "accepted", off_sig, off_ml,
                     )
-                    if status == 0:
-                        if not checked or not (work / "case.ml").is_file():
-                            raise ValueError(f"{fid}/{name}: FaultProbe exited 0 without checker summary or export")
-                        on_v = "accepted"
-                        if differs == "yes":
-                            exp = ms.run_export(work)
-                        else:
-                            exp = ["", "", "", ""]
-                    elif status in (124, 137):
-                        on_v, exp = "timeout", ["", "", "", ""]
-                    else:
-                        headline, verdict = ev.checker_failure(out)
-                        if verdict in ("refuted", "undecided"):
-                            on_v, exp = verdict, ["", "", "", headline or ""]
-                        else:
-                            on_v, exp = "tool_error", ["", "", "", f"checker error ({status}): {out[-400:]}"]
-                    cli = (
-                        run_cli_checked(main_exe, sources[name], flag_list, off_sig)
-                        if differs == "yes" else ""
-                    )
-                    return [
-                        fid, name, "accepted", off_sig, off_ml,
-                        diff_kind, differs, on_v, cli,
-                        exp[0], exp[1], exp[2], exp[3],
-                    ]
+                    return differs == "yes"
+
+                res = run_probe_on_source(
+                    probe_exe, sources[name], flag_list, export_predicate=should_export
+                )
+                diff_kind, differs = classify_diff(
+                    base["off_verdict"], base["off_sig_sha256"], base["off_ml_sha256"],
+                    res["off_verdict"], res["off_sig_sha256"], res["off_ml_sha256"],
+                )
+                cli = (
+                    run_cli_checked(main_exe, sources[name], flag_list, res["off_sig_sha256"])
+                    if differs == "yes" else ""
+                )
+                return [
+                    fid, name, res["off_verdict"], res["off_sig_sha256"], res["off_ml_sha256"],
+                    diff_kind, differs, res["on_verdict"], cli,
+                    res["compile"], res["link"], res["runtime"], res["detail"],
+                ]
 
             with ThreadPoolExecutor(max_workers=jobs) as pool:
                 futs = [pool.submit(one, row) for row in programs]
