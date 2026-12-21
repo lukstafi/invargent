@@ -392,8 +392,8 @@ four were undecided.
 read type equations beneath nested comparisons and in the contracts of local
 helpers. The two outer simplex guards,
 `liquid_simplex_step_6a` `[2862,2873)` and `liquid_simplex_step_6a_3`
-`[2689,2700)`, moved from `failed` to index-only, for 46 index-only sites. No
-other row changed on `minix-amd-linux`.
+`[2689,2700)`, moved from `failed` to index-only. Against base `d32bfbed` on
+`minix-amd-linux`, index-only sites rose from 45 to 47, and no other row changed.
 
 ## Constraint shapes (FSCD E1)
 
