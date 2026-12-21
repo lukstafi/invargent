@@ -45,6 +45,7 @@ def run_gen_numbers_on_results(
     invariant_bytes=None,
     entry_any_bytes=None,
     ablation_bytes=None,
+    toolchain_bytes=None,
     drop_files=(),
     root_name="root",
     out_name="out",
@@ -70,7 +71,7 @@ def run_gen_numbers_on_results(
         "checker_solvers.csv": None,
         "entry_any.csv": entry_any_bytes,
         "ablation.csv": ablation_bytes,
-        "toolchain.txt": None,
+        "toolchain.txt": toolchain_bytes,
     }
     for name, raw in sources.items():
         dst = results_dir / name

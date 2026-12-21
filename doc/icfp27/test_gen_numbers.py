@@ -120,6 +120,7 @@ def _run_gen_numbers_on_results(
     results_bytes=None,
     entry_any_bytes=None,
     ablation_bytes=None,
+    toolchain_bytes=None,
     drop_files=(),
 ):
     return run_gen_numbers_on_results(
@@ -127,6 +128,7 @@ def _run_gen_numbers_on_results(
         results_bytes=results_bytes,
         entry_any_bytes=entry_any_bytes,
         ablation_bytes=ablation_bytes,
+        toolchain_bytes=toolchain_bytes,
         drop_files=drop_files,
         root_name=f"{label}-root",
         out_name=f"{label}-out",
@@ -882,6 +884,26 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             macros = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual(macros.get("HornSolverNames"), "Spacer, Eldarica, and Golem")
+            self.assertEqual(
+                macros.get("ToolchainSolverVersions"),
+                "Z3 %s, Eldarica %s, and Golem %s"
+                % (macros["ZthreeVersion"], macros["EldaricaVersion"], macros["GolemVersion"]),
+            )
+            self.assertEqual(
+                macros.get("HornIntSolversSetup"),
+                r"Eldarica~\cite{hojjat2018eldarica} and Golem~\cite{blicha2023golem}"
+                " use the integer reading",
+            )
+            self.assertEqual(
+                macros.get("HornIntSolversSolved"),
+                f"Eldarica solves {macros['AllEldarica']} and Golem solves {macros['AllGolem']}",
+            )
+        sec_eval = (DOC_DIR / "sec-eval.tex").read_text(encoding="utf-8")
+        self.assertIn(r"\NToolchainSolverVersions{}", sec_eval)
+        self.assertIn(r"\NHornIntSolversSetup{}.", sec_eval)
+        self.assertIn(r"On the integer reading, \NHornIntSolversSolved{}.", sec_eval)
+        self.assertNotIn("Golem", sec_eval)
+        self.assertNotIn("blicha2023golem", sec_eval)
 
     def test_accepts_archived_schema_without_golem(self):
         header, columns, rows = _read_csv_with_header(
@@ -892,20 +914,86 @@ class GenNumbersCliTest(unittest.TestCase):
         # solver schema. The provenance test above compares the current TeX.
         archived_columns = [c for c in columns if c != "golem" and not c.startswith("golem_")]
         archived_header = [line for line in header if not line.startswith("golem:")]
+        archived_results = _serialize_csv(archived_header, archived_columns, rows)
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-no-golem-", dir=_temp_parent()
         ) as tmp:
-            proc, out_dir = _run_gen_numbers_on_rows(
-                tmp, archived_header, archived_columns, rows
-            )
+            # Leave Golem in entry_any.csv and toolchain.txt to catch clauses
+            # drawn from the wrong input instead of results.csv.
+            proc, out_dir = _run_gen_numbers_on_raw(tmp, archived_results)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
             tables = (out_dir / "tables.tex").read_text(encoding="utf-8")
             self.assertEqual(macros.get("HornSolverNames"), "Spacer and Eldarica")
+            self.assertEqual(
+                macros.get("ToolchainSolverVersions"),
+                "Z3 %s and Eldarica %s" % (macros["ZthreeVersion"], macros["EldaricaVersion"]),
+            )
+            self.assertEqual(
+                macros.get("HornIntSolversSetup"),
+                r"Eldarica~\cite{hojjat2018eldarica} uses the integer reading",
+            )
+            self.assertEqual(
+                macros.get("HornIntSolversSolved"),
+                f"Eldarica solves {macros['AllEldarica']}",
+            )
+            for name in ("ToolchainSolverVersions", "HornIntSolversSetup", "HornIntSolversSolved"):
+                self.assertNotIn("Golem", macros[name], name)
+                self.assertNotIn("blicha2023golem", macros[name], name)
+                self.assertNotIn(r"\tbd{}", macros[name], name)
             self.assertEqual(macros["AllGolem"], r"\tbd{}")
             self.assertNotIn("MainGolem", macros)
             self.assertIn(" & Spacer & Spacer (Int) & Eldarica & Any & None ", tables)
             self.assertNotIn(" & Golem", tables)
+
+            # A full archived run omits Golem from results.csv, entry_any.csv,
+            # and toolchain.txt alike: every macro expanded in sec-eval.tex must
+            # stay defined and omit Golem and \tbd{}.
+            ea_header, ea_cols, ea_rows = _read_csv_with_header(
+                ROOT / "bench" / "results" / "entry_any.csv"
+            )
+            ea_no_golem_header = [
+                line for line in ea_header if not line.startswith("golem:")
+            ]
+            ea_no_golem = _serialize_csv(
+                ea_no_golem_header, [c for c in ea_cols if "golem" not in c], ea_rows
+            )
+            tc_lines = (ROOT / "bench" / "results" / "toolchain.txt").read_text(
+                encoding="utf-8"
+            ).splitlines(keepends=True)
+            tc_no_golem = "".join(
+                line for line in tc_lines if not line.startswith("golem:")
+            ).encode("utf-8")
+            proc_full, out_full = _run_gen_numbers_on_results(
+                tmp,
+                label="full-archived-no-golem",
+                results_bytes=archived_results,
+                entry_any_bytes=ea_no_golem,
+                toolchain_bytes=tc_no_golem,
+            )
+            self.assertEqual(proc_full.returncode, 0, proc_full.stderr)
+            full_macros = _parse_tex_macros(
+                (out_full / "numbers.tex").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                full_macros["ToolchainSolverVersions"],
+                "Z3 %s and Eldarica %s"
+                % (full_macros["ZthreeVersion"], full_macros["EldaricaVersion"]),
+            )
+            self.assertEqual(
+                full_macros["HornIntSolversSetup"],
+                r"Eldarica~\cite{hojjat2018eldarica} uses the integer reading",
+            )
+            self.assertEqual(
+                full_macros["HornIntSolversSolved"],
+                f"Eldarica solves {full_macros['AllEldarica']}",
+            )
+            sec_eval = (DOC_DIR / "sec-eval.tex").read_text(encoding="utf-8")
+            for used in sorted(set(re.findall(r"\\N([A-Z][A-Za-z]*)", sec_eval))):
+                self.assertIn(used, full_macros, f"Undefined macro in sec-eval.tex: {used}")
+                self.assertNotIn("Golem", full_macros[used], used)
+                self.assertNotIn("blicha2023golem", full_macros[used], used)
+                self.assertNotIn(r"\tbd{}", full_macros[used], used)
 
     def test_separates_missing_references_from_signature_mismatches(self):
         header, cols, rows = _read_csv_with_header(
