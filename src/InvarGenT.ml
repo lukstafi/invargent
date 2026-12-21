@@ -131,7 +131,12 @@ exception Incomplete_program of int
 
 exception Incomplete_program_failed of int
 
-let report_holes ~json ~source ?(on_written_schemes = Contract.refuse)
+type interface_mode =
+  | Infer_default
+  | Verify
+  | Update
+
+let report_holes ~json ~source ?on_commit ?(on_written_schemes = Contract.refuse)
     fname parsed =
   (* Normalization preserves the item's location, even when names repeat. *)
   let holed = List.filter_map (fun item ->
@@ -152,7 +157,7 @@ let report_holes ~json ~source ?(on_written_schemes = Contract.refuse)
     Fun.protect ~finally:(fun () ->
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
-          ignore (infer ~check:false
+          ignore (infer ~check:false ?on_commit
                     ~on_holes:(fun rs -> reports := rs @ !reports)
                     ~on_hole_commit:(fun loc -> Hashtbl.replace committed loc ())
                     ~on_written_schemes:deferred_written
@@ -202,35 +207,377 @@ let report_holes ~json ~source ?(on_written_schemes = Contract.refuse)
     Format.printf "%a@\n%!" pr_exception c_exn;
     raise i_exn
 
-let process_file ?(do_sig=false) ?(do_ml=false)
-    ?(overwrite_ml=true) ?ml_fname
-    ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
-    ?on_item_event ?on_normalized
-    ?(on_written_schemes = Contract.refuse) ?check fname =
-  current_file_name := fname;
-  let infer_annot_fun = !Infer.annotating_fun in
-  let infer_annot_letin = !Infer.annotating_letin in
-  let file = try open_in_bin fname
-    with Sys_error msg -> raise (Report_toplevel (msg, None)) in
-  let source =
+let read_text_file ~what path =
+  let file = try open_in_bin path
+    with Sys_error msg ->
+      let full = match what with
+        | None -> msg
+        | Some label -> label ^ " " ^ path ^ ": " ^ msg in
+      raise (Report_toplevel (full, None)) in
+  let text =
     try In_channel.input_all file
     with exn -> close_in_noerr file; raise exn in
   close_in file;
-  let parsed = parse (Lexing.from_string source) in
+  text
+
+type binding_site =
+  | Named_site of int * string * bool * Defs.loc
+  | Pat_site of int * string * Defs.loc
+
+type prepared_interface = {
+  annotated : Terms.struct_item list;
+  active_imported : ((string * Defs.loc), Interface.val_entry) Hashtbl.t;
+  published_checks : (Defs.loc, (string * Interface.val_entry) list) Hashtbl.t;
+}
+
+let drop_n n xs =
+  let rec go n xs =
+    if n <= 0 then xs
+    else match xs with [] -> [] | _ :: rest -> go (n - 1) rest in
+  go n xs
+
+let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
+  let sites_by_name = Hashtbl.create 32 in
+  let add_site name site =
+    let prev = Option.value (Hashtbl.find_opt sites_by_name name) ~default:[] in
+    Hashtbl.replace sites_by_name name (site :: prev) in
+  List.iteri (fun idx item ->
+      match item with
+      | LetRecVal (_, x, _, w_opt, _, loc) ->
+        add_site x (Named_site (idx, x, w_opt <> None, loc))
+      | LetVal (_, PVar (x, _), _, w_opt, loc) ->
+        add_site x (Named_site (idx, x, w_opt <> None, loc))
+      | LetVal (_, p, _, _, loc) ->
+        List.iter (fun x -> add_site x (Pat_site (idx, x, loc)))
+          (List.rev (pat_vars [] p))
+      | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _
+      | ValConstr _ | PrimVal _ -> ()) parsed;
+  let entries_by_name = Hashtbl.create 32 in
+  let name_order = ref [] in
+  List.iter (fun (entry : Interface.val_entry) ->
+      if entry.ve_kind = Sig_val then (
+        if not (Hashtbl.mem entries_by_name entry.ve_name) then
+          name_order := entry.ve_name :: !name_order;
+        let prev = Option.value (Hashtbl.find_opt entries_by_name entry.ve_name) ~default:[] in
+        Hashtbl.replace entries_by_name entry.ve_name (entry :: prev)))
+    iface.Interface.values;
+  let named_matches : (int, Interface.val_entry) Hashtbl.t = Hashtbl.create 32 in
+  let pat_matches : (int, (string * Interface.val_entry) list) Hashtbl.t = Hashtbl.create 16 in
+  List.iter (fun name ->
+      let entries = List.rev (Hashtbl.find entries_by_name name) in
+      let sites = List.rev (Option.value (Hashtbl.find_opt sites_by_name name) ~default:[]) in
+      let k = List.length entries and n = List.length sites in
+      let paired =
+        if k > n then
+          match mode with
+          | Verify ->
+            let first = List.hd entries in
+            let msg =
+              if n = 0 then
+                Printf.sprintf "Interface %s declares val %s, which is not defined in %s"
+                  sig_fname name fname
+              else
+                Printf.sprintf
+                  "Interface %s declares %d val entries for %s, but %s defines it %d time%s"
+                  sig_fname k name fname n (if n = 1 then "" else "s") in
+            raise (Report_toplevel (msg, Some first.Interface.ve_loc))
+          | Update | Infer_default ->
+            List.combine (drop_n (k - n) entries) sites
+        else
+          List.combine entries (drop_n (n - k) sites) in
+      List.iter (fun (entry, site) ->
+          match site with
+          | Named_site (idx, _, _, _) ->
+            Hashtbl.replace named_matches idx entry
+          | Pat_site (idx, x, _) ->
+            let prev = Option.value (Hashtbl.find_opt pat_matches idx) ~default:[] in
+            Hashtbl.replace pat_matches idx (prev @ [x, entry])) paired)
+    (List.rev !name_order);
+  let lookup = index_sorts (List.filter_map (function
+      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+        Some (name, sorts)
+      | _ -> None) parsed) in
+  let order = order_of_struct_items parsed in
+  let cur_lattice = ref LatticeDefs.empty_poset in
+  let active_imported = Hashtbl.create 32 in
+  let published_checks = Hashtbl.create 16 in
+  let add_published_check loc pair =
+    let prev = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
+    Hashtbl.replace published_checks loc (prev @ [pair]) in
+  let validate_or_fail x (entry : Interface.val_entry) =
+    match Interface.validate_scheme_in_program ~lookup ~order ~lattice:!cur_lattice entry with
+    | Ok () -> true
+    | Error msg ->
+      match mode with
+      | Verify ->
+        raise (Report_toplevel
+                 (Printf.sprintf "Interface %s is incompatible with %s for %s: %s"
+                    sig_fname fname x msg,
+                  Some entry.ve_loc))
+      | Update | Infer_default -> false in
+  let annotated =
+    List.concat (List.mapi (fun idx item ->
+        match item with
+        | LatticeDecl (_, chains, lc) ->
+          (match LatticeDefs.extend_poset !cur_lattice chains with
+           | Ok p -> cur_lattice := p
+           | Error msg -> raise (Report_toplevel (msg, Some lc)));
+          [item]
+        | LetRecVal (doc, x, e, None, tests, loc) ->
+          (match Hashtbl.find_opt named_matches idx with
+           | Some entry when not (List.mem (x, loc) disabled) ->
+             if validate_or_fail x entry then (
+               let ex_items = Interface.activate_entry entry in
+               Hashtbl.replace active_imported (x, loc) entry;
+               ex_items @ [LetRecVal (doc, x, e,
+                                      Some { scheme = entry.ve_scheme; flexible = false },
+                                      tests, loc)])
+             else [item]
+           | _ -> [item])
+        | LetVal (doc, (PVar (x, _) as p), e, None, loc) ->
+          (match Hashtbl.find_opt named_matches idx with
+           | Some entry when not (List.mem (x, loc) disabled) ->
+             if validate_or_fail x entry then (
+               let ex_items = Interface.activate_entry entry in
+               Hashtbl.replace active_imported (x, loc) entry;
+               ex_items @ [LetVal (doc, p, e,
+                                   Some { scheme = entry.ve_scheme; flexible = false },
+                                   loc)])
+             else [item]
+           | _ -> [item])
+        | LetRecVal (_, x, _, Some _, _, loc)
+        | LetVal (_, PVar (x, _), _, Some _, loc) ->
+          (if mode = Verify then
+             match Hashtbl.find_opt named_matches idx with
+             | Some entry ->
+               if validate_or_fail x entry then
+                 add_published_check loc (x, entry)
+             | None -> ());
+          [item]
+        | LetVal (_, _, _, _, loc) ->
+          (if mode = Verify then
+             match Hashtbl.find_opt pat_matches idx with
+             | Some pairs ->
+               List.iter (fun (x, entry) ->
+                   if validate_or_fail x entry then
+                     add_published_check loc (x, entry)) pairs
+             | None -> ());
+          [item]
+        | OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
+          [item]) parsed) in
+  { annotated; active_imported; published_checks }
+
+let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
+  List.iter (function
+      | ILetRecVal (_, x, _, sch, _, choices, _, loc) ->
+        (match Hashtbl.find_opt published_checks loc with
+         | None -> ()
+         | Some pairs ->
+           List.iter (fun (name, (entry : Interface.val_entry)) ->
+               if name = x then
+                 let views = Option.value (List.assoc_opt x choices.views) ~default:[] in
+                 let written_packages = Interface.packages_of_entry entry in
+                 let outcome =
+                   Contract.check_interface_scheme ~views ~written_packages
+                     ~written:entry.ve_scheme ~published:sch () in
+                 if outcome <> Contract.Satisfied then
+                   let verdict = Contract.{
+                       name = x; loc; local = false;
+                       written = entry.ve_scheme; published = sch;
+                       flexible = false; outcome;
+                     } in
+                   on_verdicts ~extra_packages:written_packages [verdict]) pairs)
+      | ILetVal (_, _, _, _, typ_schs, choices, _, loc) ->
+        (match Hashtbl.find_opt published_checks loc with
+         | None -> ()
+         | Some pairs ->
+           List.iter (fun (name, (entry : Interface.val_entry)) ->
+               match List.assoc_opt name typ_schs with
+               | None ->
+                 raise (Report_toplevel
+                          (Printf.sprintf "Interface %s declares val %s, which produced no binding"
+                             sig_fname name, Some entry.ve_loc))
+               | Some pub_sch ->
+                 let views = Option.value (List.assoc_opt name choices.views) ~default:[] in
+                 let written_packages = Interface.packages_of_entry entry in
+                 let outcome =
+                   Contract.check_interface_scheme ~views ~written_packages
+                     ~written:entry.ve_scheme ~published:pub_sch () in
+                 if outcome <> Contract.Satisfied then
+                   let verdict = Contract.{
+                       name; loc; local = false;
+                       written = entry.ve_scheme; published = pub_sch;
+                       flexible = false; outcome;
+                     } in
+                   on_verdicts ~extra_packages:written_packages [verdict]) pairs)
+      | _ -> ()) items
+
+let process_file ?(do_sig=false) ?(do_ml=false)
+    ?(overwrite_ml=true) ?ml_fname
+    ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
+    ?(interface_mode=Infer_default)
+    ?on_item_event ?on_normalized
+    ?on_written_schemes ?check fname =
+  if interface_mode = Update && !Terms.show_extypes then
+    raise (Report_toplevel
+             ("Options -update and -show_extypes cannot be used together", None));
+  current_file_name := fname;
+  let base = Filename.remove_extension fname in
+  let sig_fname = base ^ ".gadti" in
+  let infer_annot_fun = !Infer.annotating_fun in
+  let infer_annot_letin = !Infer.annotating_letin in
+  let source = read_text_file ~what:None fname in
+  let sig_source = match interface_mode with
+    | Infer_default -> None
+    | Verify | Update -> Some (read_text_file ~what:(Some "Cannot read interface") sig_fname) in
+  let parse_pass disabled =
+    current_file_name := fname;
+    let parsed = parse (Lexing.from_string source) in
+    match sig_source with
+    | None -> parsed, None
+    | Some s_src ->
+      let iface = Interface.parse_string ~file:sig_fname s_src in
+      let prep = prepare_with_interface ~mode:interface_mode ~fname ~sig_fname
+          ~disabled parsed iface in
+      prep.annotated, Some prep in
+  let parsed, prep_opt = parse_pass [] in
   let restore_annotations () =
     Infer.annotating_fun := infer_annot_fun;
     Infer.annotating_letin := infer_annot_letin in
   Infer.annotating_fun := infer_annot_fun || full_annot;
   Infer.annotating_letin := infer_annot_letin || full_annot;
+  let make_written_handler ~mode prep_opt source_refused =
+    let default_source vs =
+      match on_written_schemes with
+      | Some f -> f vs
+      | None -> Contract.refuse vs in
+    match mode, prep_opt with
+    | Infer_default, _ | _, None -> default_source
+    | Verify, Some prep ->
+      (fun vs ->
+         match on_written_schemes with
+         | Some f -> f vs
+         | None ->
+           let failing = List.filter (fun (v : Contract.verdict) ->
+               not v.flexible && v.outcome <> Contract.Satisfied) vs in
+           let is_imported (v : Contract.verdict) =
+             not v.local && Hashtbl.mem prep.active_imported (v.name, v.loc) in
+           (match failing with
+            | primary :: _ when is_imported primary ->
+              Contract.refuse_with ~origin:(Contract.Interface sig_fname) vs
+            | _ -> Contract.refuse vs))
+    | Update, Some prep ->
+      (fun vs ->
+         let failing = List.filter (fun (v : Contract.verdict) ->
+             not v.flexible && v.outcome <> Contract.Satisfied) vs in
+         let non_imported = List.filter (fun (v : Contract.verdict) ->
+             v.local || not (Hashtbl.mem prep.active_imported (v.name, v.loc))) failing in
+         if non_imported <> [] then (
+           source_refused := true;
+           default_source non_imported)) in
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();
-    report_holes ~json:holes_json ~source ~on_written_schemes fname parsed);
+    let source_refused = ref false in
+    let hole_written = make_written_handler ~mode:interface_mode prep_opt source_refused in
+    let hole_commit = match interface_mode, prep_opt with
+      | Verify, Some prep ->
+        Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
+                ~on_verdicts:(fun ~extra_packages vs ->
+                    match on_written_schemes with
+                    | Some f -> f vs
+                    | None ->
+                      Contract.refuse_with ~origin:(Contract.Interface sig_fname)
+                        ~extra_packages vs))
+      | _ -> None in
+    report_holes ~json:holes_json ~source ?on_commit:hole_commit
+      ~on_written_schemes:hole_written fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in
+  let initial_solver_flags = Defs.save_solver_flags () in
+  let initial_deadcode = !Defs.deadcode_flag in
+  let is_retryable_exn ~source_refused = function
+    | _ when source_refused -> false
+    | NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
+    | NumDefs.Guard_search_limit _ -> true
+    | Checker.Rejected { refuted = true; _ } -> true
+    | Checker.Rejected { refuted = false; _ } -> false
+    | Report_toplevel (msg, _) ->
+      not (String.starts_with ~prefix:"Checker: " msg)
+    | _ -> false in
+  let find_failed_by_loc prep = function
+    | Report_toplevel (_, Some lc)
+    | Contradiction (_, _, _, lc)
+    | NoAnswer (_, _, _, lc)
+    | Checker.Rejected { loc = lc; _ } ->
+      Hashtbl.fold (fun (x, item_loc) (entry : Interface.val_entry) acc ->
+          match acc with
+          | Some _ -> acc
+          | None when item_loc = lc || entry.ve_loc = lc -> Some (x, item_loc)
+          | None -> None) prep.active_imported None
+    | _ -> None in
+  let run_single_pass ~disabled pass_parsed pass_prep_opt =
+    let source_refused = ref false in
+    let eff_written = make_written_handler ~mode:interface_mode pass_prep_opt source_refused in
+    let eff_commit = match interface_mode, pass_prep_opt with
+      | Verify, Some prep ->
+        Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
+                ~on_verdicts:(fun ~extra_packages vs ->
+                    match on_written_schemes with
+                    | Some f -> f vs
+                    | None ->
+                      Contract.refuse_with ~origin:(Contract.Interface sig_fname)
+                        ~extra_packages vs))
+      | _ -> None in
+    let current_item = ref None in
+    let failed_item = ref None in
+    let eff_item_event = match interface_mode, on_item_event with
+      | Update, _ ->
+        Some (fun ev ->
+            (match ev with
+             | Infer.Item_enter { name; loc; diagnostic_retry = false; _ } ->
+               current_item := Some (name, loc);
+               failed_item := None
+             | Infer.Item_done { name; diagnostic_retry = false; committed = true; _ } ->
+               (match !current_item with
+                | Some (n, _) when n = name -> current_item := None; failed_item := None
+                | _ -> ())
+             | Infer.Item_done { name; diagnostic_retry = false; committed = false; _ } ->
+               (match !current_item with
+                | Some (n, loc) when n = name -> failed_item := Some (n, loc)
+                | _ -> ())
+             | _ -> ());
+            Option.iter (fun f -> f ev) on_item_event)
+      | (Infer_default | Verify), cb -> cb in
+    try
+      Ok (infer ~check:check_in_driver ?on_commit:eff_commit
+            ?on_item_event:eff_item_event ?on_normalized
+            ~on_written_schemes:eff_written
+            (Infer.normalize_program pass_parsed))
+    with exn ->
+      match interface_mode, pass_prep_opt with
+      | Update, Some prep when is_retryable_exn ~source_refused:!source_refused exn ->
+        let target = match !failed_item with
+          | Some key when Hashtbl.mem prep.active_imported key -> Some key
+          | _ -> find_failed_by_loc prep exn in
+        (match target with
+         | Some key when not (List.mem key disabled) -> Error key
+         | _ -> raise exn)
+      | _ -> raise exn in
+  let rec run_passes disabled pass_parsed pass_prep_opt =
+    match run_single_pass ~disabled pass_parsed pass_prep_opt with
+    | Ok res -> res
+    | Error failed_key ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      Defs.restore_solver_flags initial_solver_flags;
+      Defs.deadcode_flag := initial_deadcode;
+      Infer.uses_pos_assertions := false;
+      let disabled = failed_key :: disabled in
+      let next_parsed, next_prep_opt = parse_pass disabled in
+      run_passes disabled next_parsed next_prep_opt in
   let _, annot =
-    try infer ~check:check_in_driver ?on_item_event ?on_normalized ~on_written_schemes
-          (Infer.normalize_program parsed)
+    try run_passes [] parsed prep_opt
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
   (match check with
@@ -240,10 +587,15 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   if !Horn.model_file <> "" then Horn.check_model annot;
   if !Horn.answer_check then Horn.check_answer annot;
   let write_file path printer = write_file_atomically path printer annot in
-  let base = Filename.chop_extension fname in
-  let sig_fname = base ^ ".gadti" in
-  if do_sig then (
-    write_file sig_fname pr_signature;
+  let write_sig = match interface_mode with
+    | Verify -> false
+    | Infer_default | Update -> do_sig in
+  if write_sig then (
+    (match interface_mode with
+     | Update ->
+       write_file_atomically ~allow_in_place_regular:false sig_fname pr_signature annot
+     | Infer_default | Verify ->
+       write_file sig_fname pr_signature);
     Format.printf "InvarGenT: Generated file %s@\n%!" sig_fname);
   let ml_fname =
     match ml_fname with
@@ -332,7 +684,9 @@ let cli_options ?on_item_event ?on_normalized () =
   and do_sig = ref true
   and verif_ml = ref true
   and full_annot = ref false
-  and holes_json = ref false in
+  and holes_json = ref false
+  and verify_mode = ref false
+  and update_mode = ref false in
   let set_convergence_step i =
     SearchConfig.convergence_step := Some i in
   let with_integer_ref ((_, spec, _) as option) =
@@ -350,6 +704,11 @@ let cli_options ?on_item_event ?on_normalized () =
       solver queries and how many queries have quantified goals";
     "-no_sig", Arg.Clear do_sig,
     " Do not generate the `.gadti` file";
+    "-verify", Arg.Set verify_mode,
+    " Verify toplevel definitions against the existing `.gadti` file without rewriting it";
+    "-update", Arg.Set update_mode,
+    " Infer toplevel definitions using the existing `.gadti` file, retrying failing \
+      definitions without their interface annotations, and regenerate `.gadti`";
     "-no_ml", Arg.Clear do_ml,
     " Do not generate the `.ml` file";
     "-overwrite_ml", Arg.Set overwrite_ml,
@@ -577,10 +936,20 @@ let cli_options ?on_item_event ?on_normalized () =
     " Print each search pass's proposed predicate answers, to stderr";
   ] in
   let run fname =
+    if !verify_mode && !update_mode then
+      raise (Report_toplevel ("Options -verify and -update cannot be used together", None));
+    if !update_mode && not !do_sig then
+      raise (Report_toplevel ("Options -update and -no_sig cannot be used together", None));
+    if !update_mode && !Terms.show_extypes then
+      raise (Report_toplevel ("Options -update and -show_extypes cannot be used together", None));
+    let interface_mode =
+      if !verify_mode then Verify
+      else if !update_mode then Update
+      else Infer_default in
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
     process_file fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
-      ~full_annot:!full_annot ~holes_json:!holes_json
+      ~full_annot:!full_annot ~holes_json:!holes_json ~interface_mode
       ?on_item_event ?on_normalized in
   cli, run
 
