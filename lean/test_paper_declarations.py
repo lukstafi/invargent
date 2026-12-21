@@ -80,9 +80,21 @@ The \leanmod{Lattice.Capture} module proves \texttt{reject}.
             with patch.object(check_paper_declarations, "ICFP_PAPER", root / "paper.tex"):
                 with self.assertRaisesRegex(ValueError, r"inner\.tex cites Lean names"):
                     check_declarations({ICFP_PAPER: preamble})
-                for other in [r"\include{outer}", r"\input outer", r"\input{../outer}"]:
+                for other in [r"\include{outer}", r"\input outer", r"\input{../outer}",
+                              r"\InputIfFileExists{outer}{}{}", r"\import{}{outer}",
+                              r"\subfile{outer}", r"\@input{outer}"]:
                     with self.assertRaisesRegex(ValueError, r"include ICFP sources only by"):
                         check_declarations({ICFP_PAPER: preamble.replace(r"\input{outer}", other)})
+
+    def test_icfp_redefined_macro(self):
+        for definition in [r"\def\leanmod{Lattice.Bits}", r"\let \leanmod\relax",
+                           r"\renewcommand*{\leanmod}[1]{\texttt{Bits}}"]:
+            section = definition + "\n" + CHECKER_MARKER + r"""
+The \leanmod{Lattice.Bits} module.
+\subsection{Next}
+"""
+            with self.assertRaisesRegex(ValueError, r"a Lean citation must not follow a command"):
+                check_declarations({ICFP_CHECKER: section})
 
     def test_one_missing_name(self):
         table = r"""
