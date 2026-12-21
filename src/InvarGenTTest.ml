@@ -13386,10 +13386,11 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;
               List.iter refutes cases;
-              let extra_arg = lower no_test
+              let add_extra source = source
                 |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
                 |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
                 |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
+              let extra_arg = add_extra (lower no_test) in
               (* Stop at the first attempt. A missing constructor witness
                  should leave the obligation to ordinary inference. *)
               let needs_search source =
@@ -13406,13 +13407,16 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                   |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"));
               needs_search (empty ^ replace_all ~sub:"→ Nat → Nat →" ~by:"→ Void → Nat →" extra_arg);
               refutes ("extra inhabited argument",extra_arg,zero);
-              let calls a b = extra_arg ^
+              (* The call passing [z] by name witnesses no constructor tree and
+                 must not hide the call passing [Z], in either order. Every
+                 input fails, so only the test's call names i = 1. *)
+              let calls a b = add_extra all_fail ^
                 "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
                 "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
-              refutes ("concrete call first",calls "Z" "z",zero);
-              refutes ("concrete call last",calls "z" "Z",zero);
-              refutes ~line:18 ("concrete call in a later arm",later_arm,
-                                "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2");
+              let at_one = "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2" in
+              refutes ("concrete call first",calls "Z" "z",at_one);
+              refutes ("concrete call last",calls "z" "Z",at_one);
+              refutes ~line:18 ("concrete call in a later arm",later_arm,at_one);
               SearchConfig.iterations_timeout := saved_iter;
               GuardBudget.abd_timeout_count := saved_abd;
               List.iter refutes cases;
