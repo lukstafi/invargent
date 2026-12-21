@@ -383,10 +383,11 @@ class CheckerLinesTest(unittest.TestCase):
             self.skipTest("ocaml is not on PATH, so checker-lines.tex is not compared")
         proc = subprocess.run(
             ["ocaml", str(DOC_DIR / "count_checker.ml"), str(ROOT)],
-            capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+            capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
+        # Bytes, as package_artifact.py compares them: a CRLF copy is stale too.
         self.assertEqual(
-            proc.stdout, (DOC_DIR / "checker-lines.tex").read_text(encoding="utf-8"),
+            proc.stdout, (DOC_DIR / "checker-lines.tex").read_bytes(),
             "doc/icfp27/checker-lines.tex is stale; regenerate it with "
             "`ocaml doc/icfp27/count_checker.ml . > doc/icfp27/checker-lines.tex` "
             "or `dune build @paper`")
