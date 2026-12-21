@@ -758,6 +758,82 @@ let tests = "NumLogic" >::: [
       check ("l = n + 1 ∧ y = 2 x ∧ 1/2 l ≤ " ^ low ^ " y")
         ("1/4 n + 1/4 ≤ " ^ low ^ " x") "0 ≤ n";
     ]);
+  "#959 projection" >::: (
+    let low = string_of_int min_int in
+    let half_low = string_of_int (min_int / 2) in
+    let eq_row_match expected phi =
+      let exp = match flatten ~cmp_v:compare (List.hd expected) with
+        | Eq_w row -> row
+        | _ -> assert false in
+      List.exists (fun a ->
+          match flatten ~cmp_v:compare a with
+          | Eq_w row ->
+            equal_w ~cmp_v:compare row exp ||
+            equal_w ~cmp_v:compare row (mult !/(-1) exp)
+          | _ -> false) phi in
+    let check name source expected guard =
+      name >:: (fun () ->
+          let expected = numeric_formula expected in
+          let preserve = NumDefs.fvs_formula (expected @ numeric_formula guard) in
+          let opposite = match numeric_formula guard with
+            | [Leq (a, b, lc)] -> [Leq (b, a, lc)]
+            | _ -> assert false in
+          let br = numeric_formula source in
+          let inputs = [br @ numeric_formula guard; br @ opposite] in
+          let _, _, ans, regions = disjelim empty_q ~target_vs:preserve ~preserve
+              ~bvs:preserve (List.map (fun phi -> [], phi) inputs) in
+          assert_equal 2 (List.length regions);
+          List.iter (fun input ->
+              assert_bool "input implies answer" (implies_cnj (satisfiable_exn input) ans))
+            inputs;
+          let survives phi =
+            assert_bool "eliminated variables absent"
+              (VarSet.subset (NumDefs.fvs_formula phi) preserve);
+            implies_cnj (satisfiable_exn phi) expected && eq_row_match expected phi in
+          assert_equal ~msg:"shared equation and exact scale in answer and both regions"
+            ~printer:(fun flags -> String.concat ", " (List.map string_of_bool flags))
+            [true; true; true] (List.map survives (ans :: regions))) in
+    [
+      check "unit affine equation"
+        ("z = x - y ∧ 1/2 = " ^ low ^ " z")
+        ("1/2 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "unit affine opposite bounds"
+        ("z = x - y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
+        ("1/2 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "doubled affine equation"
+        ("z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "doubled affine opposite bounds"
+        ("z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
+        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "asymmetric affine equation"
+        ("z = x - 2 y ∧ 1/2 = " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
+      check "asymmetric affine opposite bounds"
+        ("z = x - 2 y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2")
+        ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
+      check "reversed binding sides"
+        ("2 x - 2 y = z ∧ 1/2 = " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "two-sided affine binding"
+        ("z + 2 y = 2 x ∧ 1/2 = " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "reversed bound order"
+        ("z = 2 x - 2 y ∧ " ^ low ^ " z ≤ 1/2 ∧ 1/2 ≤ " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "chained affine bindings"
+        ("z = w - y ∧ w = 2 x - y ∧ 1/2 = " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "non-constant fractional source"
+        ("z = 2 x - 2 y ∧ 1/2 w = " ^ low ^ " z")
+        ("1/4 w + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+      check "affine binding with implicit zero"
+        ("z = 2 x - 2 y ∧ 0 ≤ x ∧ x ≤ 0 ∧ 1/2 = " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y = 0") "0 ≤ w";
+      check "surviving mark alongside perturbed mark"
+        ("z = 2 x - 2 y ∧ 1/2 + " ^ low ^ " x = " ^ low ^ " z")
+        ("1/4 + " ^ low ^ " y = " ^ half_low ^ " x") "0 ≤ y";
+    ]);
   "#739 widening and simplification retain a fractional bound" >:: (fun () ->
     let phi = numeric_formula ("1/2 ≤ " ^ string_of_int min_int ^ " x") in
     let preserve = NumDefs.fvs_formula phi in
@@ -833,6 +909,14 @@ let tests = "NumLogic" >::: [
       (* Dividing by two would fit, but neither contribution survived intact. *)
       stop "perturbed affine mark" ["z = 2 x - 2 y ∧ 1/2 - 2 x + 2 y ≤ " ^ low ^ " z"];
       stop "one bound cannot witness an equation" ["1/2 ≤ " ^ low ^ " x"; a ^ " x = -x - 1/2"];
+      stop "#959 perturbed affine mark equation"
+        ["z = 2 x - 2 y ∧ 1/2 - 2 x + 2 y = " ^ low ^ " z"];
+      stop "#959 cancelled affine marks equation"
+        ["z = 2 x - 2 y ∧ w = 2 y - 2 x ∧ " ^ a ^ " i = -i + 1/2 + " ^ low ^ " z + " ^ low ^ " w"];
+      stop "#959 single bound with flattened M equation"
+        ["z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z"; a ^ " x - " ^ a ^ " y = -x + y - 1/4"];
+      stop "#959 disconnected marked comparison with affine binding"
+        ["z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " w"; a ^ " x - " ^ a ^ " y = -x + y - 1/4"];
     ]);
   "#250: disjelim handles projected faces and guards past max_int" >::: (
     let ms = string_of_int max_int in
@@ -2794,6 +2878,103 @@ let tests = "NumLogic" >::: [
         ["z = 2 x - 2 y ∧ 1/2 + " ^ low ^ " x ≤ " ^ low ^ " z"];
       check ~image:("1/4 x ≤ " ^ low) ["y = 2 ∧ 1/2 x ≤ " ^ low ^ " y"];
       check ["y = 0 ∧ 1/2 x + " ^ low ^ " y ≤ " ^ low ^ " z"];
+    ]);
+  "#959 residual" >::: (
+    let low = string_of_int min_int in
+    let half_low = string_of_int (min_int / 2) in
+    let high = string_of_int max_int in
+    let v s =
+      let sort = if String.contains (var_letters Num_sort) s.[0] then Num_sort else Int_sort in
+      VNam (sort, s) in
+    let check_eq name ?(keep = []) ~image parts =
+      name >:: (fun () ->
+          let keep = vars_of_list (List.map v keep) in
+          let input = List.concat_map numeric_formula parts in
+          let equivalent = TestFixtures.assert_subst_equiv name input in
+          let expected = List.hd (numeric_formula image) in
+          let same a b = match flatten ~cmp_v:compare a, flatten ~cmp_v:compare b with
+            | Eq_w x, Eq_w y ->
+              equal_w ~cmp_v:compare x y || equal_w ~cmp_v:compare x (mult !/(-1) y)
+            | Leq_w x, Leq_w y -> equal_w ~cmp_v:compare x y
+            | _ -> false in
+          List.iter (fun apply ->
+              let sb, nsb, rem = separate_subst empty_q ~keep ~apply input in
+              assert_bool "no kept variable published"
+                (VarSet.for_all (fun u -> not (VarMap.mem u sb)) keep);
+              assert_equal (VarMap.cardinal sb) (VarMap.cardinal nsb);
+              equivalent sb rem;
+              assert_bool "exact source scale" (List.exists (same expected) rem);
+              let sb', _, rem', kinds = separate_subst_classified empty_q ~keep ~apply input in
+              assert_equal rem rem';
+              assert_equal (List.filter (function Eq _ -> true | _ -> false) rem)
+                (List.map snd kinds);
+              equivalent sb' rem';
+              let again, _, residual = separate_subst_charged ~charge:ignore empty_q ~keep ~apply
+                  (sort_of_subst sb @ rem) in
+              equivalent again residual)
+            [false; true]) in
+    let check_refused name ?(keep = []) parts =
+      name >:: (fun () ->
+          let keep = vars_of_list (List.map v keep) in
+          let loc = { dummy_loc with
+                      beg_pos = { Lexing.dummy_pos with pos_lnum = 19; pos_cnum = 3 };
+                      end_pos = { Lexing.dummy_pos with pos_lnum = 19; pos_cnum = 27 } } in
+          let input = NumDefs.replace_loc loc (List.concat_map numeric_formula parts) in
+          let expected_exn =
+            Terms.NoAnswer (Num_sort, "Numeric inference exceeded the source coefficient range",
+                            None, loc) in
+          List.iter (fun apply ->
+              assert_raises expected_exn
+                (fun () -> ignore (separate_subst empty_q ~keep ~apply input)))
+            [false; true]) in
+    [
+      check_eq "unit affine equation"
+        ~image:("1/2 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = x - y ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "unit affine equation keep x y" ~keep:["x"; "y"]
+        ~image:("1/2 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = x - y ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "unit affine opposite bounds"
+        ~image:("1/2 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = x - y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2"];
+      check_eq "unit affine opposite bounds keep x y" ~keep:["x"; "y"]
+        ~image:("1/2 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = x - y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2"];
+      check_eq "doubled affine equation"
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "doubled affine equation keep x y" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = 2 x - 2 y ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "doubled affine opposite bounds"
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2"];
+      check_eq "doubled affine opposite bounds keep x y" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = 2 x - 2 y ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2"];
+      check_eq "asymmetric affine equation" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ half_low ^ " x")
+        ["z = x - 2 y ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "two-sided affine binding" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z + 2 y = 2 x ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "reversed bound order" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = 2 x - 2 y ∧ " ^ low ^ " z ≤ 1/2 ∧ 1/2 ≤ " ^ low ^ " z"];
+      check_eq "chained affine bindings" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = w - y ∧ w = 2 x - y ∧ 1/2 = " ^ low ^ " z"];
+      check_eq "non-constant fractional source" ~keep:["w"; "x"; "y"]
+        ~image:("1/4 w + " ^ low ^ " y = " ^ low ^ " x")
+        ["z = 2 x - 2 y ∧ 1/2 w = " ^ low ^ " z"];
+      check_refused "unpublishable doubled denominator equation"
+        ["z = 2 x - 2 y ∧ 1/" ^ high ^ " = " ^ low ^ " z"];
+      check_refused "unpublishable doubled denominator equation keep x y" ~keep:["x"; "y"]
+        ["z = 2 x - 2 y ∧ 1/" ^ high ^ " = " ^ low ^ " z"];
+      check_refused "unpublishable doubled denominator opposite bounds" ~keep:["x"; "y"]
+        ["z = 2 x - 2 y ∧ 1/" ^ high ^ " ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/" ^ high];
+      check_refused "unpublishable affine constant offset" ~keep:["x"; "y"]
+        ["z = 2 x - 2 y + 1 ∧ 1/2 = " ^ low ^ " z"];
     ]);
   "separate_subst retains an equation when its solved RHS exceeds max_int" >:: (fun () ->
     let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in

@@ -245,6 +245,42 @@ let r3_min_int_tests =
         | exception Failure msg when msg = "int_of_big_int" -> () in
       assert_sep_overflow "unrelated oversized integer l = 3 k ∧ k = max_int * i"
         ("l = 3 k ∧ k = " ^ max_s ^ " i"));
+
+    "#959: native separate_subst, solved_form, and disjelim handle fractional min_int equations" >:: (fun () ->
+      let min_s = string_of_int min_int and max_s = string_of_int max_int in
+      let x = rv "x" and y = rv "y" in
+      let xy = vars_of_list [x; y] in
+      let check_sep source =
+        let inp = parse_num_formula source in
+        let check (sb, rem) = TestFixtures.assert_subst_equiv source inp sb rem in
+        check (N.solved_form empty_q ~keep:VarSet.empty ~bvs:(fvs_formula inp) inp);
+        List.iter (fun apply ->
+            check (N.separate_subst empty_q ~keep:VarSet.empty ~apply inp);
+            check (N.separate_subst empty_q ~keep:xy ~apply inp))
+          [false; true] in
+      List.iter check_sep
+        ["z = x - y ∧ 1/2 = " ^ min_s ^ " z";
+         "z = x - y ∧ 1/2 ≤ " ^ min_s ^ " z ∧ " ^ min_s ^ " z ≤ 1/2";
+         "z = 2 x - 2 y ∧ 1/2 = " ^ min_s ^ " z";
+         "z = 2 x - 2 y ∧ 1/2 ≤ " ^ min_s ^ " z ∧ " ^ min_s ^ " z ≤ 1/2"];
+      (* An unpublishable fractional reconstruction raises a located numeric
+         NoAnswer in both separation modes and in disjelim. *)
+      let loc7 = at 7 in
+      let expected_exn =
+        Terms.NoAnswer (Num_sort, "Numeric inference exceeded the source coefficient range",
+                        None, loc7) in
+      let blocked =
+        replace_loc loc7 (parse_num_formula ("z = 2 x - 2 y ∧ 1/" ^ max_s ^ " = " ^ min_s ^ " z")) in
+      List.iter (fun apply ->
+          assert_raises expected_exn
+            (fun () -> ignore (N.separate_subst empty_q ~keep:xy ~apply blocked)))
+        [false; true];
+      let guard = replace_loc loc7 (parse_num_formula "0 ≤ y") in
+      let opp = replace_loc loc7 (parse_num_formula "y ≤ 0") in
+      match N.disjelim empty_q ~previous:[] ~target_vs:xy ~preserve:xy ~bvs:xy ~param_bvs:xy
+              ~guess:false ~initstep:false [[], blocked @ guard; [], blocked @ opp] with
+      | Error (exn, _) -> assert_equal expected_exn exn
+      | Ok _ -> assert_failure "expected located NoAnswer from disjelim on unpublishable equation");
   ]
 
 let r6_integrality_tests =
