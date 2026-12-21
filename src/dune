@@ -236,7 +236,8 @@
 (rule
  (alias mutation-check)
  (deps ../bench/test_mutation_study.py ../bench/mutation_study.py ../bench/evaluate.py
-       ../bench/results/mutation/plan.csv ../examples/liquid_bsearch2_harder4_exact.gadt)
+       ../bench/results/mutation/plan.csv ../bench/results/mutation/results.csv
+       ../bench/results/mutation/annotated.csv ../examples/liquid_bsearch2_harder4_exact.gadt)
  (action (run python3 -B ../bench/test_mutation_study.py %{exe:GuardProbe.exe} %{exe:Main.exe})))
 
 (test
