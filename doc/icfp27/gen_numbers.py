@@ -56,13 +56,15 @@ where opening them can block or fail.
 Mutation counts use the plan digest, compiler hash and revision, plan keys
 and explicit test counts, and the verdict and three stage columns. Only
 failed compilations enter the annotation replay. Each sampled mutant
-contributes at most one execution. The original only_guarded_arm and at
-least one of its mutants must have runtime "other". Every mutant with
-that outcome must belong to the same program. For these rows the entire
-detail cell must read 'Fatal error: exception Match_failure("case.ml", L, C)'
-with decimal coordinates. The generator ignores detail elsewhere and
-rejects mutant signals and runtime timeouts. The coordinates locate the
-match in each export. The call argument still needs a source check.
+contributes at most one execution. Every accepted mutant must either run
+in one of the two tables or fail the primary link, so Accepted equals Run
+plus Unlinked. The original only_guarded_arm and at least one of its
+mutants must have runtime "other". Every mutant with that outcome must
+belong to the same program. For these rows the entire detail cell must
+read 'Fatal error: exception Match_failure("case.ml", L, C)' with decimal
+coordinates. The generator ignores detail elsewhere and rejects mutant
+signals and runtime timeouts. The coordinates locate the match in each
+export. The call argument still needs a source check.
 
 Rejection classification boundary: only rows with ``invargent`` in
 ``TABLE_VERDICTS`` (``accepts``, ``checker rejects``, ``rejects``, ``timeout``)
@@ -805,6 +807,10 @@ def mutation_counts(directory):
     accepted = {k for k in edits if primary[k]["verdict"] == "accepted"}
     effective = {**primary, **retry}
     ran = {k: effective[k] for k in accepted if effective[k]["runtime"]}
+    unlinked = {k for k in accepted if primary[k]["link"] == "failed"}
+    unaccounted = sorted(accepted - ran.keys() - unlinked)
+    if unaccounted:
+        raise ValueError(f"mutation: unaccounted accepted mutant {unaccounted[0]}")
 
     def match_failure(row):
         return row["runtime"] == "other" and re.fullmatch(
@@ -835,7 +841,7 @@ def mutation_counts(directory):
         "Errors": sum(primary[k]["verdict"] == "tool_error" for k in edits),
         "FirstRun": sum(bool(primary[k]["runtime"]) for k in accepted),
         "Retried": len(ran.keys() & retry.keys()),
-        "Unlinked": sum(primary[k]["link"] == "failed" for k in accepted),
+        "Unlinked": len(unlinked),
         "Run": len(ran),
         "Tested": sum(int(originals[k[0]]["tests"]) > 0 for k in ran),
         "Assertions": sum(r["runtime"] == "assertion" for r in ran.values()),

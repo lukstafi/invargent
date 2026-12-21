@@ -541,12 +541,16 @@ class GenNumbersCliTest(unittest.TestCase):
                 path = results / "mutation" / name
                 header, cols, rows = _read_csv_with_header(path)
 
-                def refuses(bad, message):
-                    with self.subTest(name=name, message=message):
+                def refuses(bad, message, case=None):
+                    with self.subTest(name=name, case=case or message):
+                        for fn in ("numbers.tex", "tables.tex"):
+                            (Path(tmp) / fn).unlink(missing_ok=True)
                         path.write_bytes(_serialize_csv(header, cols, bad))
                         proc = _run_gen_numbers(args)
                         self.assertNotEqual(proc.returncode, 0)
                         self.assertIn("mutation: " + message, proc.stderr)
+                        self.assertFalse((Path(tmp) / "numbers.tex").exists())
+                        self.assertFalse((Path(tmp) / "tables.tex").exists())
 
                 def changed(target, **fields):
                     return [dict(r, **fields) if r is target else r for r in rows]
@@ -558,6 +562,19 @@ class GenNumbersCliTest(unittest.TestCase):
                               and r["program"] != "only_guarded_arm")
                 for outcome in ("signal", "timeout"):
                     refuses(changed(target, runtime=outcome), "unreported runtime " + outcome)
+                unaccounted = f"unaccounted accepted mutant ({target['program']!r},"
+                refuses(changed(target, compile="timeout", link="", runtime=""),
+                        unaccounted, case="compile timeout")
+                refuses(changed(target, compile="ok", link="timeout", runtime=""),
+                        unaccounted, case="link timeout")
+                if name == "annotated.csv":
+                    refuses(changed(target, compile="failed", link="", runtime=""),
+                            unaccounted, case="retry compile failed")
+                    refuses(changed(target, compile="ok", link="failed", runtime=""),
+                            unaccounted, case="retry link failed")
+                    refuses(changed(target, verdict="search_failure",
+                                    compile="", link="", runtime=""),
+                            unaccounted, case="retry search failure")
                 match = 'Fatal error: exception Match_failure("case.ml", 6, 4)'
                 refuses(changed(target, runtime="other", detail=match),
                         "expected Match_failure in only_guarded_arm")
@@ -575,13 +592,31 @@ class GenNumbersCliTest(unittest.TestCase):
                     refuses([dict(r, runtime="ok", detail="") if r in failures and r != original
                              else r for r in rows], "no mutant reproduced")
 
+                old = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+                if name == "results.csv":
+                    # A failed primary link moves a mutant from Run to Unlinked.
+                    path.write_bytes(_serialize_csv(
+                        header, cols, changed(target, link="failed", runtime="")))
+                    proc = _run_gen_numbers(args)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    updated = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text())
+                    self.assertEqual(int(updated["MutationAccepted"]),
+                                     int(old["MutationAccepted"]))
+                    self.assertEqual(int(updated["MutationFirstRun"]),
+                                     int(old["MutationFirstRun"]) - 1)
+                    self.assertEqual(int(updated["MutationRetried"]),
+                                     int(old["MutationRetried"]))
+                    self.assertEqual(int(updated["MutationRun"]),
+                                     int(old["MutationRun"]) - 1)
+                    self.assertEqual(int(updated["MutationUnlinked"]),
+                                     int(old["MutationUnlinked"]) + 1)
+
                 # A failed assertion in either run must change the paper's count.
                 target["runtime"] = "assertion"
                 path.write_bytes(_serialize_csv(header, cols, rows))
                 proc = _run_gen_numbers(args)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 updated = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text())
-                old = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
                 self.assertEqual(int(updated["MutationAssertions"]),
                                  int(old["MutationAssertions"]) + 1)
                 shutil.copy(ROOT / "bench/results/mutation" / name, path)
