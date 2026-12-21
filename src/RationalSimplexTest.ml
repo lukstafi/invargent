@@ -444,8 +444,13 @@ let tests = "RationalSimplex" >::: [
         let big_den = Big_int.add_int_big_int 1 (Big_int.power_int_positive_int 2 60) in
         let big_coef =
           Num.num_of_ratio (Ratio.create_ratio big_num big_den) in
-        let big_obj = [VNam (Num_sort, "x1"), big_coef], !/0, dummy_loc in
-        ignore (RationalSimplex.entails_counterexample_dict ~stats:bit_stats simple_dict big_obj);
+        (* Objective violated at the initial vertex (x1 = 0) exits in zero
+           pivots, exercising objective initialization bit tracking directly. *)
+        let big_obj = [VNam (Num_sort, "x1"), big_coef], big_coef, dummy_loc in
+        assert_bool "positive big objective violated at x1 = 0"
+          (Option.is_some
+             (RationalSimplex.entails_counterexample_dict ~stats:bit_stats simple_dict big_obj));
+        assert_equal ~printer:string_of_int 0 bit_stats.phase2_pivots;
         assert_bool "objective numerator bits recorded" (bit_stats.max_num_bits >= 81);
         assert_bool "objective denominator bits recorded" (bit_stats.max_den_bits >= 61));
 
