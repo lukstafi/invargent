@@ -108,12 +108,9 @@ let project_visible ~vars (eqs, bounds, _, _) =
   expand_eqineqs (MonMap.filter visible eqs) (MonMap.filter visible bounds)
 
 (* Independent SMT verification of [(exists private_vars. dependent) <=> proj]
-   over Real arithmetic using the checker's solver (z3 qsat/qe portfolio). *)
+   over Real arithmetic using the checker's solver and SMT constructors. *)
 let assert_smt_projection_equiv name ~private_vars ~dependent ~proj =
-  let smt_conj = function
-    | [] -> "true"
-    | [a] -> Smt.num_atom a
-    | atoms -> "(and " ^ String.concat " " (List.map Smt.num_atom atoms) ^ ")" in
+  let smt_num_conj atoms = Smt.conj (List.map Smt.num_atom atoms) in
   let all_vars = VarSet.union (fvs_formula dependent) (fvs_formula proj) in
   let pub_vars = VarSet.elements (VarSet.diff all_vars private_vars) in
   let priv_vars = VarSet.elements private_vars in
@@ -121,24 +118,13 @@ let assert_smt_projection_equiv name ~private_vars ~dependent ~proj =
     Smt.start !Checker.solver_command ~rlimit:!Checker.rlimit
       ~timeout_ms:!Checker.timeout_ms in
   Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
-      List.iter (fun v ->
-          Smt.declare solver
-            (Printf.sprintf "(declare-const %s %s)" (Smt.var_sym v) (Smt.smt_sort (var_sort v))))
-        pub_vars;
-      let exists_dep =
-        if priv_vars = [] then smt_conj dependent
-        else
-          let binders =
-            String.concat " "
-              (List.map (fun v ->
-                   Printf.sprintf "(%s %s)" (Smt.var_sym v) (Smt.smt_sort (var_sort v)))
-                 priv_vars) in
-          Printf.sprintf "(exists (%s) %s)" binders (smt_conj dependent) in
-      let proj_smt = smt_conj proj in
+      List.iter (Smt.declare_const solver) pub_vars;
+      let exists_dep = Smt.exists priv_vars (smt_num_conj dependent) in
+      let proj_smt = smt_num_conj proj in
       let check_unsat label a b =
         Smt.push solver;
-        Smt.declare solver ("(assert " ^ a ^ ")");
-        Smt.declare solver ("(assert (not " ^ b ^ "))");
+        Smt.assert_ solver a;
+        Smt.assert_ solver ("(not " ^ b ^ ")");
         let ans = Smt.check ~quantified:true solver in
         Smt.pop solver;
         match ans with
@@ -172,8 +158,7 @@ let capture_first_separator_stop fixture_name =
          let abd ~settings q call ~discard ~negatives brs =
            if negatives <> [] then (
              let env = SearchWiring.num_env () in
-             let verif_brs_num =
-               List.filter (fun (_, chi_pos, _, _) -> chi_pos = []) brs in
+             let verif_brs_num = brs in
              let concluded_under ?(strict = false) prem =
                Aux.concat_map
                  (fun (_, _, prem2, concl2) ->
@@ -641,11 +626,60 @@ let tests = "RationalSimplex" >::: [
         assert_equal before after);
 
     "#953: separator projection comparison on unused_result_key and both controls" >:: (fun () ->
+        let assert_seidel_replay label ~mode ~pivot_budget ~vars dependent expected =
+          let st = NumLinear.make_lp_reduce_stats () in
+          let red =
+            NumLinear.make_pending_reducer ~mode ~pivot_budget ~min_batch:4 ~stats:st () in
+          match count_solve ~reduce_pending:red ~limit:1000 ~vars dependent, expected with
+          | `Ok (u, _), `Ok (exp_u, exp_pivots, exp_exhaust) ->
+            assert_equal ~msg:(label ^ " rows") ~printer:string_of_int exp_u u;
+            assert_equal ~msg:(label ^ " pivots") ~printer:string_of_int exp_pivots st.pivots;
+            assert_equal ~msg:(label ^ " exhaust") ~printer:string_of_int
+              exp_exhaust st.budget_exhausted
+          | `Limit (u, r), `Limit (exp_u, exp_r, exp_pivots, exp_exhaust) ->
+            assert_equal ~msg:(label ^ " rows") ~printer:string_of_int exp_u u;
+            assert_equal ~msg:(label ^ " refused") ~printer:string_of_int exp_r r;
+            assert_equal ~msg:(label ^ " pivots") ~printer:string_of_int exp_pivots st.pivots;
+            assert_equal ~msg:(label ^ " exhaust") ~printer:string_of_int
+              exp_exhaust st.budget_exhausted
+          | `Ok (u, _), `Limit _ ->
+            assert_failure (Printf.sprintf "%s unexpectedly succeeded in %d rows" label u)
+          | `Limit (u, r), `Ok _ ->
+            assert_failure (Printf.sprintf "%s unexpectedly hit limit %d+%d" label u r) in
+        let run_simplex_replay label ~mode ~pivot_budget ~vars dependent expected =
+          let st = RationalSimplex.make_stats () in
+          let red =
+            RationalSimplex.make_pending_reducer ~mode ~pivot_budget ~min_batch:4 ~stats:st () in
+          match count_solve ~reduce_pending:red ~limit:1000 ~vars dependent, expected with
+          | `Ok (u, sol), `Ok (exp_u, exp_pivots, exp_dense, exp_ops, exp_exhaust) ->
+            assert_equal ~msg:(label ^ " rows") ~printer:string_of_int exp_u u;
+            assert_equal ~msg:(label ^ " exhaust") ~printer:string_of_int
+              exp_exhaust st.budget_exhausted;
+            assert_equal ~msg:(label ^ " pivots") ~printer:string_of_int
+              exp_pivots (st.phase1_pivots + st.phase2_pivots);
+            assert_equal ~msg:(label ^ " dense_pivot_work") ~printer:string_of_int
+              exp_dense st.dense_pivot_work;
+            assert_equal ~msg:(label ^ " pivot_row_ops") ~printer:string_of_int
+              exp_ops st.pivot_row_ops;
+            Some (sol, st)
+          | `Limit (u, r), `Limit (exp_u, exp_r, exp_dense, exp_ops, exp_exhaust) ->
+            assert_equal ~msg:(label ^ " rows") ~printer:string_of_int exp_u u;
+            assert_equal ~msg:(label ^ " refused") ~printer:string_of_int exp_r r;
+            assert_equal ~msg:(label ^ " exhaust") ~printer:string_of_int
+              exp_exhaust st.budget_exhausted;
+            assert_equal ~msg:(label ^ " dense_pivot_work") ~printer:string_of_int
+              exp_dense st.dense_pivot_work;
+            assert_equal ~msg:(label ^ " pivot_row_ops") ~printer:string_of_int
+              exp_ops st.pivot_row_ops;
+            None
+          | `Ok (u, _), `Limit _ ->
+            assert_failure (Printf.sprintf "%s unexpectedly succeeded in %d rows" label u)
+          | `Limit (u, r), `Ok _ ->
+            assert_failure (Printf.sprintf "%s unexpectedly hit limit %d+%d" label u r) in
         let check_control name ~exp_proj_idx ~exp_base_1000 ~exp_base_refused
             ~exp_base_8192 ~exp_seidel_p_rows ~exp_seidel_p_pivots
-            ~exp_seidel_s_rows ~exp_seidel_s_pivots ~exp_seidel_s_exhaust
-            ~exp_simp_rows ~exp_simp_p_dense ~exp_simp_p_ops
-            ~exp_simp_s_dense ~exp_simp_s_ops =
+            ~exp_seidel_s_200k ~exp_seidel_s_equal_pivots
+            ~exp_simp_rows ~exp_simp_p ~exp_simp_s =
           let cap = capture_first_separator_stop name in
           assert_equal ~msg:(name ^ " proj_index") ~printer:string_of_int
             exp_proj_idx cap.proj_index;
@@ -663,83 +697,55 @@ let tests = "RationalSimplex" >::: [
               project_visible ~vars:cap.private_vars sol
             | `Limit (u, r) ->
               assert_failure (Printf.sprintf "%s expected ok@8192, got %d+%d" name u r) in
-          (* Seidel reference in both modes at 200k. *)
-          let sp_stats = NumLinear.make_lp_reduce_stats () in
-          let sp_red =
-            NumLinear.make_pending_reducer ~mode:NumLinear.Lp_pending
-              ~pivot_budget:200_000 ~min_batch:4 ~stats:sp_stats () in
-          (match count_solve ~reduce_pending:sp_red ~limit:1000
-                   ~vars:cap.private_vars cap.dependent with
-           | `Ok (u, _) ->
-             assert_equal ~msg:(name ^ " Seidel Pending rows") ~printer:string_of_int
-               exp_seidel_p_rows u;
-             assert_equal ~msg:(name ^ " Seidel Pending pivots") ~printer:string_of_int
-               exp_seidel_p_pivots sp_stats.pivots;
-             assert_equal ~msg:(name ^ " Seidel Pending exhaust") ~printer:string_of_int
-               0 sp_stats.budget_exhausted
-           | `Limit _ -> assert_failure (name ^ " Seidel Pending should finish@200k"));
-          let ss_stats = NumLinear.make_lp_reduce_stats () in
-          let ss_red =
-            NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs
-              ~pivot_budget:200_000 ~min_batch:4 ~stats:ss_stats () in
-          (match count_solve ~reduce_pending:ss_red ~limit:1000
-                   ~vars:cap.private_vars cap.dependent with
-           | `Ok (u, _) ->
-             assert_equal ~msg:(name ^ " Seidel Stored rows") ~printer:string_of_int
-               exp_seidel_s_rows u;
-             assert_equal ~msg:(name ^ " Seidel Stored pivots") ~printer:string_of_int
-               exp_seidel_s_pivots ss_stats.pivots;
-             assert_equal ~msg:(name ^ " Seidel Stored exhaust@200k") ~printer:string_of_int
-               exp_seidel_s_exhaust ss_stats.budget_exhausted
-           | `Limit (u, r) ->
-             assert_failure
-               (Printf.sprintf "%s Seidel Stored@200k unexpectedly hit limit %d+%d" name u r));
+          (* Seidel reference in both modes at 200k, plus equal-row Stored run when 200k exhausts. *)
+          assert_seidel_replay (name ^ " Seidel Pending@200k")
+            ~mode:NumLinear.Lp_pending ~pivot_budget:200_000
+            ~vars:cap.private_vars cap.dependent
+            (`Ok (exp_seidel_p_rows, exp_seidel_p_pivots, 0));
+          assert_seidel_replay (name ^ " Seidel Stored@200k")
+            ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:200_000
+            ~vars:cap.private_vars cap.dependent exp_seidel_s_200k;
+          (match exp_seidel_s_200k with
+           | `Ok (_, _, 0) -> ()
+           | _ ->
+             assert_seidel_replay (name ^ " Seidel Stored@1M (equal-row)")
+               ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:1_000_000
+               ~vars:cap.private_vars cap.dependent
+               (`Ok (exp_simp_rows, exp_seidel_s_equal_pivots, 0)));
           (* Rational simplex in both modes at 200k dense pivot-work budget. *)
-          List.iter (fun (mode_name, mode, exp_dense, exp_ops, seidel_pivots) ->
-              let stats = RationalSimplex.make_stats () in
-              let red =
-                RationalSimplex.make_pending_reducer ~mode ~pivot_budget:200_000
-                  ~min_batch:4 ~stats () in
-              match count_solve ~reduce_pending:red ~limit:1000
-                      ~vars:cap.private_vars cap.dependent with
-              | `Limit (u, r) ->
-                assert_failure
-                  (Printf.sprintf "%s Simplex %s@200k hit limit %d+%d" name mode_name u r)
-              | `Ok (u, sol) ->
-                assert_equal ~msg:(name ^ " Simplex " ^ mode_name ^ " rows")
-                  ~printer:string_of_int exp_simp_rows u;
-                assert_equal ~msg:(name ^ " Simplex " ^ mode_name ^ " exhaust")
-                  ~printer:string_of_int 0 stats.budget_exhausted;
-                assert_equal ~msg:(name ^ " Simplex " ^ mode_name ^ " dense_pivot_work")
-                  ~printer:string_of_int exp_dense stats.dense_pivot_work;
-                assert_equal ~msg:(name ^ " Simplex " ^ mode_name ^ " pivot_row_ops")
-                  ~printer:string_of_int exp_ops stats.pivot_row_ops;
-                (* Equal-accounting comparison: dense simplex work vs dense Seidel work. *)
-                assert_bool (name ^ " Simplex " ^ mode_name ^ " beats Seidel on dense pivot work")
-                  (stats.dense_pivot_work < seidel_pivots);
+          List.iter (fun (mode_name, mode, (exp_piv, exp_dense, exp_ops), seidel_equal_pivots) ->
+              match run_simplex_replay (name ^ " Simplex " ^ mode_name ^ "@200k")
+                      ~mode ~pivot_budget:200_000 ~vars:cap.private_vars cap.dependent
+                      (`Ok (exp_simp_rows, exp_piv, exp_dense, exp_ops, 0)) with
+              | None -> assert_failure "unreachable"
+              | Some (sol, stats) ->
+                (* Equal-accounting, equal-row comparison: dense simplex vs dense Seidel. *)
+                assert_bool
+                  (name ^ " Simplex " ^ mode_name ^ " beats equal-row Seidel on dense pivot work")
+                  (stats.dense_pivot_work < seidel_equal_pivots);
                 let proj = project_visible ~vars:cap.private_vars sol in
                 assert_bool (name ^ " unreduced => simplex " ^ mode_name)
                   (implies_cnj (satisfiable_exn ref_proj) proj);
                 assert_bool (name ^ " simplex " ^ mode_name ^ " => unreduced")
                   (implies_cnj (satisfiable_exn proj) ref_proj))
-            ["Pending", NumLinear.Lp_pending, exp_simp_p_dense, exp_simp_p_ops,
-             exp_seidel_p_pivots;
-             "Stored", NumLinear.Lp_with_ineqs, exp_simp_s_dense, exp_simp_s_ops,
-             exp_seidel_s_pivots] in
+            ["Pending", NumLinear.Lp_pending, exp_simp_p, exp_seidel_p_pivots;
+             "Stored", NumLinear.Lp_with_ineqs, exp_simp_s, exp_seidel_s_equal_pivots] in
         (* Control 1: narrowed_result_band *)
         check_control "narrowed_result_band"
           ~exp_proj_idx:1 ~exp_base_1000:1000 ~exp_base_refused:1 ~exp_base_8192:1081
           ~exp_seidel_p_rows:95 ~exp_seidel_p_pivots:144_587
-          ~exp_seidel_s_rows:149 ~exp_seidel_s_pivots:200_000 ~exp_seidel_s_exhaust:1
-          ~exp_simp_rows:95 ~exp_simp_p_dense:49_498 ~exp_simp_p_ops:37_777
-          ~exp_simp_s_dense:59_080 ~exp_simp_s_ops:45_531;
+          ~exp_seidel_s_200k:(`Ok (149, 200_000, 1))
+          ~exp_seidel_s_equal_pivots:232_251
+          ~exp_simp_rows:95 ~exp_simp_p:(3_639, 49_498, 37_777)
+          ~exp_simp_s:(4_040, 59_080, 45_531);
         (* Control 2: separated_result_keys *)
         check_control "separated_result_keys"
           ~exp_proj_idx:3 ~exp_base_1000:665 ~exp_base_refused:386 ~exp_base_8192:2755
           ~exp_seidel_p_rows:74 ~exp_seidel_p_pivots:77_361
-          ~exp_seidel_s_rows:74 ~exp_seidel_s_pivots:91_347 ~exp_seidel_s_exhaust:0
-          ~exp_simp_rows:74 ~exp_simp_p_dense:25_752 ~exp_simp_p_ops:18_965
-          ~exp_simp_s_dense:28_559 ~exp_simp_s_ops:21_344;
+          ~exp_seidel_s_200k:(`Ok (74, 91_347, 0))
+          ~exp_seidel_s_equal_pivots:91_347
+          ~exp_simp_rows:74 ~exp_simp_p:(1_807, 25_752, 18_965)
+          ~exp_simp_s:(1_909, 28_559, 21_344);
         (* Target: unused_result_key *)
         let cap = capture_first_separator_stop "unused_result_key" in
         assert_equal ~msg:"unused_result_key proj_index" ~printer:string_of_int
@@ -749,74 +755,40 @@ let tests = "RationalSimplex" >::: [
            assert_equal ~printer:string_of_int 975 u;
            assert_equal ~printer:string_of_int 59 r
          | `Ok _ -> assert_failure "unused_result_key must exceed 1000 rows unreduced");
-        (* Negative controls: both Seidel modes exhaust 200k and hit the 1000-row cap. *)
-        List.iter (fun (mode_name, mode) ->
-            let s_stats = NumLinear.make_lp_reduce_stats () in
-            let s_red =
-              NumLinear.make_pending_reducer ~mode ~pivot_budget:200_000
-                ~min_batch:4 ~stats:s_stats () in
-            match count_solve ~reduce_pending:s_red ~limit:1000
-                    ~vars:cap.private_vars cap.dependent with
-            | `Limit (u, r) ->
-              assert_equal ~msg:("unused_result_key Seidel " ^ mode_name ^ "@200k rows")
-                ~printer:string_of_int 987 u;
-              assert_equal ~msg:("unused_result_key Seidel " ^ mode_name ^ "@200k refused")
-                ~printer:string_of_int 50 r;
-              assert_equal ~msg:("unused_result_key Seidel " ^ mode_name ^ "@200k pivots")
-                ~printer:string_of_int 200_000 s_stats.pivots;
-              assert_equal ~msg:("unused_result_key Seidel " ^ mode_name ^ "@200k exhaust")
-                ~printer:string_of_int 1 s_stats.budget_exhausted
-            | `Ok _ ->
-              assert_failure ("Seidel " ^ mode_name ^ "@200k must fail unused_result_key"))
-          ["Pending", NumLinear.Lp_pending; "Stored", NumLinear.Lp_with_ineqs];
-        (* Rational Simplex completes unused_result_key well inside the 1M dense
-           budget (where both Seidel modes exhaust 1M and still fail at 833+268). *)
-        let simp_p_stats = RationalSimplex.make_stats () in
-        let simp_p_red =
-          RationalSimplex.make_pending_reducer ~mode:NumLinear.Lp_pending
-            ~pivot_budget:1_000_000 ~min_batch:4 ~stats:simp_p_stats () in
+        (* Negative controls: both Seidel modes exhaust 200k and 1M and still hit 1000 rows. *)
+        List.iter (fun (mode_name, mode, exp_1m_pivots) ->
+            assert_seidel_replay ("unused_result_key Seidel " ^ mode_name ^ "@200k")
+              ~mode ~pivot_budget:200_000 ~vars:cap.private_vars cap.dependent
+              (`Limit (987, 50, 200_000, 1));
+            assert_seidel_replay ("unused_result_key Seidel " ^ mode_name ^ "@1M")
+              ~mode ~pivot_budget:1_000_000 ~vars:cap.private_vars cap.dependent
+              (`Limit (833, 268, exp_1m_pivots, 1)))
+          ["Pending", NumLinear.Lp_pending, 1_000_000;
+           "Stored", NumLinear.Lp_with_ineqs, 1_000_004];
+        (* Matched 200k dense budget: both Simplex modes exhaust 200k on unused_result_key. *)
+        ignore (run_simplex_replay "unused_result_key Simplex Pending@200k"
+                  ~mode:NumLinear.Lp_pending ~pivot_budget:200_000
+                  ~vars:cap.private_vars cap.dependent
+                  (`Limit (880, 132, 199_999, 168_224, 1)));
+        ignore (run_simplex_replay "unused_result_key Simplex Stored@200k"
+                  ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:200_000
+                  ~vars:cap.private_vars cap.dependent
+                  (`Limit (948, 89, 199_974, 167_567, 1)));
+        (* Matched 1M dense budget: both Simplex modes complete in 197 rows with 0 exhaustions. *)
         let sol_p, proj_p =
-          match count_solve ~reduce_pending:simp_p_red ~limit:1000
-                  ~vars:cap.private_vars cap.dependent with
-          | `Ok (u, sol) ->
-            assert_equal ~msg:"unused_result_key Simplex Pending@1M rows"
-              ~printer:string_of_int 197 u;
-            assert_equal ~msg:"unused_result_key Simplex Pending@1M exhaust"
-              ~printer:string_of_int 0 simp_p_stats.budget_exhausted;
-            assert_equal ~msg:"unused_result_key Simplex Pending@1M pivots"
-              ~printer:string_of_int 9_062
-              (simp_p_stats.phase1_pivots + simp_p_stats.phase2_pivots);
-            assert_equal ~msg:"unused_result_key Simplex Pending@1M dense_pivot_work"
-              ~printer:string_of_int 227_688 simp_p_stats.dense_pivot_work;
-            assert_equal ~msg:"unused_result_key Simplex Pending@1M pivot_row_ops"
-              ~printer:string_of_int 191_206 simp_p_stats.pivot_row_ops;
-            sol, project_visible ~vars:cap.private_vars sol
-          | `Limit (u, r) ->
-            assert_failure
-              (Printf.sprintf "Simplex Pending@1M hit limit %d+%d" u r) in
-        let simp_s_stats = RationalSimplex.make_stats () in
-        let simp_s_red =
-          RationalSimplex.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs
-            ~pivot_budget:1_000_000 ~min_batch:4 ~stats:simp_s_stats () in
+          match run_simplex_replay "unused_result_key Simplex Pending@1M"
+                  ~mode:NumLinear.Lp_pending ~pivot_budget:1_000_000
+                  ~vars:cap.private_vars cap.dependent
+                  (`Ok (197, 9_062, 227_688, 191_206, 0)) with
+          | Some (sol, _) -> sol, project_visible ~vars:cap.private_vars sol
+          | None -> assert_failure "unreachable" in
         let sol_s, proj_s =
-          match count_solve ~reduce_pending:simp_s_red ~limit:1000
-                  ~vars:cap.private_vars cap.dependent with
-          | `Ok (u, sol) ->
-            assert_equal ~msg:"unused_result_key Simplex Stored@1M rows"
-              ~printer:string_of_int 197 u;
-            assert_equal ~msg:"unused_result_key Simplex Stored@1M exhaust"
-              ~printer:string_of_int 0 simp_s_stats.budget_exhausted;
-            assert_equal ~msg:"unused_result_key Simplex Stored@1M pivots"
-              ~printer:string_of_int 9_965
-              (simp_s_stats.phase1_pivots + simp_s_stats.phase2_pivots);
-            assert_equal ~msg:"unused_result_key Simplex Stored@1M dense_pivot_work"
-              ~printer:string_of_int 277_198 simp_s_stats.dense_pivot_work;
-            assert_equal ~msg:"unused_result_key Simplex Stored@1M pivot_row_ops"
-              ~printer:string_of_int 232_790 simp_s_stats.pivot_row_ops;
-            sol, project_visible ~vars:cap.private_vars sol
-          | `Limit (u, r) ->
-            assert_failure
-              (Printf.sprintf "Simplex Stored@1M hit limit %d+%d" u r) in
+          match run_simplex_replay "unused_result_key Simplex Stored@1M"
+                  ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:1_000_000
+                  ~vars:cap.private_vars cap.dependent
+                  (`Ok (197, 9_965, 277_198, 232_790, 0)) with
+          | Some (sol, _) -> sol, project_visible ~vars:cap.private_vars sol
+          | None -> assert_failure "unreachable" in
         assert_equal ~msg:"projected cone has 4 atoms" ~printer:string_of_int
           4 (List.length proj_p);
         assert_bool "Simplex Pending => Stored on unused_result_key"
