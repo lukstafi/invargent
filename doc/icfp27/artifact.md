@@ -31,6 +31,26 @@ and tables. They do not rerun inference or measure timings.
 The separate checker comparison records its cvc5 version in
 `bench/results/checker_solvers.csv`. See `bench/liquid/README.md` for the
 pinned LiquidHaskell build and the annotation checks in `bench/liquid/check.py`.
+
+`bench/liquid/check_upstream.py` checks the upstream LiquidHaskell signature
+counts and source ranges in `bench/liquid/README.md` and `bench/dsolve.tsv`.
+The archive omits those two external repositories. Fetch only their pinned
+commits into fresh bare repositories without history and pass both paths to
+the script (existing local clones that contain those commits also work):
+
+```sh
+git init --bare replay/upstream/liquidhaskell
+git -C replay/upstream/liquidhaskell fetch --depth=1 \
+    https://github.com/ucsd-progsys/liquidhaskell.git \
+    d82390c815d53461a85aa5eaf0eed660f337f5cf
+git init --bare replay/upstream/liquidhaskell-tutorial
+git -C replay/upstream/liquidhaskell-tutorial fetch --depth=1 \
+    https://github.com/ucsd-progsys/liquidhaskell-tutorial.git \
+    077437f37e77d13a28ffabbf9be0330f88055ba6
+python3 bench/liquid/check_upstream.py \
+    replay/upstream/liquidhaskell replay/upstream/liquidhaskell-tutorial
+```
+
 For a fresh evaluation of one example with Git and the solvers on PATH, run
 
 ```sh
