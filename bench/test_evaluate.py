@@ -8408,7 +8408,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
                     f"#!{sys.executable}\n"
                     "import os, sys\n"
                     "if sys.argv[1] == 'rev-parse':\n"
-                    "    sys.stdout.buffer.write(b'\\ndeadbeef\\n')\n"
+                    "    sys.stdout.buffer.write(b'true\\n\\ndeadbeef\\n')\n"
                     "elif sys.argv[1] == 'status' and os.environ.get('FAKE_GIT_DIRTY') == '1':\n"
                     "    sys.stdout.buffer.write(b' M src/bad\\xff.ml\\n')\n"
                 )
@@ -9020,6 +9020,14 @@ class InvargentRevScopeTest(unittest.TestCase):
                 with self.subTest(case="committed in an unrelated repository"):
                     self.assertEqual(recorded(), "unknown")
 
+            bare = os.path.join(plain, "bare.git")
+            git("clone", "--bare", repo, bare)
+            in_bare = os.path.join(bare, "artifact")
+            os.mkdir(in_bare)
+            with self.subTest(case="inside a bare repository"), \
+                 mock.patch.object(evaluate, "ROOT", in_bare):
+                self.assertEqual(recorded(), "unknown")
+
             with self.subTest(case="git not installed"), \
                  mock.patch.dict(os.environ, {"PATH": plain}):
                 self.assertEqual(evaluate.invargent_rev(), "unknown")
@@ -9040,7 +9048,7 @@ class InvargentRevScopeTest(unittest.TestCase):
                     f"#!{sys.executable}\n"
                     "import sys\n"
                     "if sys.argv[1] == 'rev-parse':\n"
-                    "    sys.stdout.buffer.write(b'\\ndeadbeef\\n')\n"
+                    "    sys.stdout.buffer.write(b'true\\n\\ndeadbeef\\n')\n"
                     "elif sys.argv[1] == 'status':\n"
                     "    sys.exit(128)\n"
                 )

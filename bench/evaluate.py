@@ -2575,14 +2575,16 @@ def invargent_rev(exclude_paths=()):
     git = lambda *a: subprocess.run(["git", *a], cwd=ROOT,
                                     capture_output=True)
     # An unpacked artifact may sit inside an unrelated repository, whose HEAD
-    # says nothing about this tree. The prefix is empty only at the top level.
+    # says nothing about this tree. The prefix is empty at the top level of a
+    # work tree, but also anywhere outside one, as inside a bare repository.
     try:
-        head = git("rev-parse", "--show-prefix", "HEAD")
+        head = git("rev-parse", "--is-inside-work-tree", "--show-prefix", "HEAD")
     except FileNotFoundError:
         return UNKNOWN_REV
-    prefix, _, commit = head.stdout.rstrip(b"\n").rpartition(b"\n")
-    if head.returncode != 0 or prefix:
+    top_level = b"true\n\n"
+    if head.returncode != 0 or not head.stdout.startswith(top_level):
         return UNKNOWN_REV
+    commit = head.stdout[len(top_level):].strip()
     # Only whether status printed anything matters, so filenames stay raw bytes.
     status = git("status", "--porcelain", "--untracked-files=normal", "--",
                  *pathspecs)
