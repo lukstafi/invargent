@@ -186,9 +186,9 @@ ri.stage_collab_dir(scratch / "stage")
 PY
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/replay_controls.py \
   --compiler "$SCRATCH/builds/ea0cf2c-control/_build/src/InvarGenT.native" \
-  --mode tamper --tamper-on always --program double \
+  --mode tamper --tamper-on always --program double --expect-differs \
   --no-contract-options --driver-arg=--double-hinge --timeout 600 \
   "$SCRATCH/stage/thesis-review-39.py"
 ```
 
-Run it from the repository root. The first command replaces any earlier build of the control and any earlier staging directory. Choose the build in `BUILD_SPECS` whose revision the driver's `replay_support.guard` names. Here the tampered compile of `double` exits 3 when OCaml runs its output. Read the report for that failure: it should name `double` as the one program whose behaviour differs from `ea0cf2c`, with `ocaml exited with 3`. `replay_controls.py` exits 0 once the injection takes effect, whether or not the report names it, so its exit status alone does not show that the driver caught the failure. `--no-contract-options` stops `replay_controls.py` from appending the options the guard lists (`--interior` and `--double-hinge`), so `--driver-arg` passes `--double-hinge` alone.
+Run it from the repository root. The first command replaces any earlier build of the control and any earlier staging directory. Choose the build in `BUILD_SPECS` whose revision the driver's `replay_support.guard` names. Here the tampered compile of `double` exits 3 when OCaml runs its output. `--expect-differs` makes `replay_controls.py` exit 1 unless the report lists that compile among the programs whose behaviour differs; without it, the exit status says only that the injection took effect. The option does not read the reason, so check it in the report: `double` should be the one program that differs from `ea0cf2c`, with `ocaml exited with 3`. `--no-contract-options` stops `replay_controls.py` from appending the options the guard lists (`--interior` and `--double-hinge`), so `--driver-arg` passes `--double-hinge` alone.
