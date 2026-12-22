@@ -186,9 +186,10 @@ end) = struct
      only returns it, still counts as a use. So does unpacking a tuple bound to
      a name, and a second argument to a global function that took the result. A
      captured hole is refused after arithmetic too, although its type is not
-     generalized. When the used result is itself a function, every hole written
-     in it or reached through its captures is refused, even one it does not
-     return.
+     generalized. When the used value is a function, be it a recursive call's
+     result or the recursive function itself, every hole written in it or
+     reached through its captures is refused, even one it does not return. The
+     same goes for a function whose application gives the used value.
      Two cases stay outside: the recursive calls of a toplevel definition,
      whose name the graph does not bind, and the type [()] a sequence or a unit
      pattern gives a discarded result.
@@ -1935,9 +1936,18 @@ end) = struct
     Hashtbl.iter (fun _ -> set_hole_unavailable obs_later_use_msg) later_uses;
     (* [args] counts the arguments a value still takes before the result in
        question. A used result refuses the holes it carries. An applied one
-       must be a function, so it refuses them unless it is a known lambda. A
-       recursive binding shows nothing by itself, and neither does a lambda
-       whose body was not walked, when the result in question is that body's. *)
+       must be a function, so it refuses them unless it is a known lambda.
+       What a pending application returns can depend on the closure and on the
+       arguments, so no recorded walk shows it. Only a body that ends in
+       lambdas does. *)
+    let rec returns_lambda n oe =
+      match oe.oe_kind with
+      | Oe_lam (_, arms, shadowed) -> n = 1 || arms_return_lambda (n - 1) arms shadowed
+      | Oe_let (_, _, _, body, _, _) | Oe_letrec (_, _, body, _)
+      | Oe_seq (_, Some body) | Oe_attach (_, _, _, body) -> returns_lambda n body
+      | _ -> false
+    and arms_return_lambda n arms shadowed =
+      List.for_all (fun arm -> returns_lambda n arm.oa_body) (arms @ shadowed) in
     let resolved = Hashtbl.create 8 in
     let rec resolve ~used args v =
       let key = used, args, obs_val_id v in
@@ -1947,9 +1957,8 @@ end) = struct
         | Ov_recur r -> resolve_recur ~used args r
         | Ov_rec_def (rd, _) -> resolve ~used args rd.rd_val
         | Ov_cns_rec (_, _, _, _, cur) -> resolve ~used args cur
-        | Ov_lam (_, oe_id, _, _, _, _, _) when args > 0 && Hashtbl.mem walk_results oe_id ->
-          List.iter (resolve ~used (args - 1)) (Hashtbl.find walk_results oe_id)
-        | Ov_lam _ when args = 0 && not used -> ()
+        | Ov_lam (_, _, arms, shadowed, _, _, _)
+            when not used && (args = 0 || arms_return_lambda args arms shadowed) -> ()
         | _ ->
           iter_vals_holes ~on_recur:(resolve_recur ~used:true 0) all
             (set_hole_unavailable obs_recursive_use_msg) [escape v]
@@ -1971,7 +1980,7 @@ end) = struct
         Hashtbl.add used_returned (obs_val_id v) ();
         match v with
         | Ov_recur r -> use_recur r
-        | Ov_rec_def (rd, true) -> if not rd.rd_written then resolve ~used:true 1 v
+        | Ov_rec_def (rd, true) -> if not rd.rd_written then resolve ~used:true 0 v
         | Ov_rec_def (rd, false) -> use_returned rd.rd_val
         | Ov_cns_rec (_, _, _, _, cur) -> use_returned cur
         | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) -> List.iter use_returned vs

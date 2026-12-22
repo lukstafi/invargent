@@ -4218,9 +4218,28 @@ external let id : ∀a. a → a = "fun x -> x"
      "application of a closure that was not read",
      "let rec h = ? in let rec g = fun k -> let _ = g 0 0 0 in fun b -> h in let _ = g 1 in 0",
      [refused];
+     (* The first hole is not returned, so a report [Integer n] with [0 ≤ n] would
+        be right. *)
      "result of a partial application",
      "let rec g = fun a -> let _ = positive (g 0 0) in fun b -> let _ = positive ? in ? in g 1 2",
-     [`Kept ("Integer n", ["0 ≤ n"]); refused];
+     [refused; refused];
+     (* Another walk of the same function shows a result without the hole. *)
+     "application of a closure with other captures",
+     "let rec h = ? in let rec keep = fun x y -> x in let _ = keep 0 0 in \
+        let rec g = fun k -> let _ = g 0 0 0 in keep h in let _ = g 1 in 0",
+     [refused];
+     "application when one arm returns no lambda",
+     "let rec h = ? in let rec g = fun a -> let _ = g 0 True 0 in \
+        function True -> (fun c -> 0) | False -> h in g",
+     [refused];
+     "application to another argument",
+     "let rec h = ? in let rec g = fun k -> let _ = positive (g 0 (fun x -> x)) in fun b -> b h in \
+        let _ = g 1 (fun x -> 0) in 0",
+     [refused];
+     "recursive function used at another argument",
+     "let rec h = ? in let rec g = fun b -> let _ = Two (g, (fun q -> q 1)) in b h in \
+        let _ = g (fun x -> 0) in 0",
+     [refused];
      "forwarded result at a sequence tail",
      "let rec g = fun k -> let (a, b) = ((); g 0) in ? in g 1",
      [refused];
@@ -4346,6 +4365,9 @@ external let id : ∀a. a → a = "fun x -> x"
      "discarded in a returned function",
      "let rec g = fun a -> let _ = Two (g, (fun x y -> y)) in fun b -> let _ = positive ? in b in g 1 2",
      [refused];
+     "discarded in a used function",
+     "let rec g = fun a -> let _ = Two (g, (fun x -> x)) in let _ = positive ? in a in g 1",
+     [refused];
      "discarded beside a returned function",
      "let rec g = fun a -> let _ = positive ? in fun b -> \
         let m = function True -> g | False -> fun x y -> y in b in g 1 2",
@@ -4437,6 +4459,18 @@ external let id : ∀a. a → a = "fun x -> x"
      "captured hole beside the function's own result",
      "let p = ? in let rec g = function True -> p | False -> g True in g",
      [any];
+     "loop of three arguments",
+     "let rec loop = fun a b -> function True -> ? | False -> loop a b True in loop",
+     [any];
+     "discarded application to three arguments",
+     "let rec g = fun a -> let _ = g 0 0 0 in fun b c -> ? in g 1 2 3",
+     [any];
+     "discarded application to three arguments, bindings between them",
+     "let rec g = fun a -> let _ = g 0 0 0 in let z = 0 in fun b -> let z = 0 in fun c -> ? in g 1 2 3",
+     [any];
+     "returned application to three arguments",
+     "let rec g = fun a -> let r = g 0 0 0 in fun b c -> let _ = positive ? in r in g 1 2 3",
+     [`Kept ("Integer n", ["0 ≤ n"])];
      "discarded result of ten arguments",
      "let rec g = fun a b c d e f h i j l -> let _ = g 0 0 0 0 0 0 0 0 0 0 in ? in g 1 2 3 4 5 6 7 8 9 10",
      [any];
