@@ -726,9 +726,10 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   if interface_mode = Update && !Terms.show_extypes then
     raise (Report_toplevel
              ("Options -update and -show_extypes cannot be used together", None));
-  (* The interface modes retry with imported schemes disabled; nesting that
-     loop inside the settings schedule would leave no single replayable
-     setting to report. *)
+  (* Update mode retries with imported schemes disabled. Nesting that loop
+     inside the settings schedule would leave no single replayable setting
+     to report. Verify mode only passes its refusal on, but -auto is kept to
+     plain inference. *)
   if auto && interface_mode <> Infer_default then
     raise (Report_toplevel
              ("Option -auto cannot be used with -verify or -update", None));

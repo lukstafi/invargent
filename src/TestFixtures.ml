@@ -105,6 +105,22 @@ let make_prod_source p1 p2 n =
   String.concat ", " (vs1 @ vs2),
   Printf.sprintf "(%s) * (%s)" (String.concat " + " vs1) (String.concat " + " vs2)
 
+(** An identity function whose written guard equates a 65 × 65 product of
+    sums with zero (#873). *)
+module Oversized_guard = struct
+  (** The first factor's variables, the binders and the product. *)
+  let ns, vars, prod =
+    let ns, _, vars, prod = make_prod_source "n" "m" 65 in
+    ns, vars, prod
+
+  let guard = "[0 = " ^ prod ^ "]"
+
+  (** The source with precondition [pre] and result [Integer result]. *)
+  let identity pre result = Printf.sprintf
+      "let rec large_guard : ∀%s%s. Integer (%s) → Integer %d = fun v -> v"
+      vars pre prod result
+end
+
 (** Build an integer product AST
     [(p1_0 + ... + p1_{n-1}) * (p2_0 + ... + p2_{n-1})], returning
     [(vs1, vs2, term)]. *)

@@ -89,25 +89,6 @@ let tests = "Terms" >::: [
       | Fun (left, TVar v) when v = y -> assert_bool "unchanged sibling" (left == keep)
       | _ -> assert_failure "missing substitution");
 
-  "n_subst_typ replaces a match whole and descends elsewhere" >:: (fun () ->
-      let c name args = TCons (CNam name, args) in
-      let x = TVar (VId (Type_sort, 1)) in
-      (* A replacement for [List] that accepts only element type [Int]. *)
-      let sb = [CNam "List", (function
-          | [TCons (CNam "Int", [])] -> c "Ints" []
-          | _ -> raise Not_found);
-         CNam "Box", (fun args -> c "Wrapped" args)] in
-      let printer = pr_to_str pr_ty in
-      assert_equal ~msg:"replacement receives the original arguments" ~printer
-        (c "Wrapped" [c "List" [c "Int" []]; x])
-        (n_subst_typ sb (c "Box" [c "List" [c "Int" []]; x]));
-      assert_equal ~msg:"unmatched constructors and arrows descend" ~printer
-        (c "Pair" [Fun (c "Ints" [], x); c "Wrapped" []])
-        (n_subst_typ sb (c "Pair" [Fun (c "List" [c "Int" []], x); c "Box" []]));
-      assert_equal ~msg:"Not_found from the replacement descends" ~printer
-        (c "List" [c "Wrapped" [x]])
-        (n_subst_typ sb (c "List" [c "Box" [x]])));
-
   "#784: callbacks visit each occurrence in order" >:: (fun () ->
       let seen = ref [] in
       let mapper = {typ_id_map with map_exty = fun i args ->

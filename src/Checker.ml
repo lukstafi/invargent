@@ -852,8 +852,8 @@ module Lin = struct
   let add = NumDefs.add_poly
   let of_term = NumDefs.poly_of_term
 
-  (* Elimination and hoisting can both leave the equation for SMT when
-     the printer can state it without expanding the product. *)
+  (* Elimination, hoisting and [Horn.decompose] can each leave the equation
+     whole when the printer can state it without expanding the product. *)
   let diff a b =
     try Some (add (of_term a) (scale (num_of_int (-1)) (of_term b)))
     with NumDefs.Projection_limit NumDefs.Expansion
