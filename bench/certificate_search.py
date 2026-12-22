@@ -2761,7 +2761,15 @@ def replay_saved_results(
     }
 
 
-def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
+def render_readme(
+    summary: dict,
+    provenance: dict,
+    controls: list[dict],
+    out_dir: Path = DEFAULT_OUT_DIR,
+) -> str:
+    """Render the README of `out_dir`, whose links are relative to that directory."""
+    # Provenance records the export relative to the repository root.
+    e1_link = Path(os.path.relpath(ROOT / provenance["e1_jsonl_path"], out_dir)).as_posix()
     vc = summary["verdicts"]
     e1c = summary["e1_eligibility_counts"]
     e2c = summary["e2_qualification_counts"]
@@ -2847,14 +2855,14 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
         "# Certificate search over the E1 one-implication export (FSCD E2)",
         "",
         "This directory holds the committed results, controls, and provenance for FSCD E2 (#689), "
-        f"run over E1's 189 exported records in `{provenance['e1_jsonl_path']}` "
+        f"run over E1's 189 exported records in [`{e1_link}`]({e1_link}) "
         f"at corpus revision `{provenance['corpus_rev']}`.",
         "",
         "## Regeneration and provenance",
         "",
         "```sh",
         provenance["regeneration_command"],
-        "python3 -B bench/test_certificate_search.py",
+        "python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe",
         "```",
         "",
         f"- **Corpus revision**: `{provenance['corpus_rev']}`",
@@ -3207,7 +3215,7 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     (out_dir / "README.md").write_text(
-        render_readme(summary, provenance, controls), encoding="utf-8"
+        render_readme(summary, provenance, controls, out_dir), encoding="utf-8"
     )
     return summary
 

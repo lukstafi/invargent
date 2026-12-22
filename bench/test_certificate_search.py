@@ -7,6 +7,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -192,6 +193,32 @@ class ArtifactReconciliationTests(unittest.TestCase):
             spath.write_text(json.dumps(bad_sum), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "summary.json verdicts"):
                 e2.replay_saved_results(out_dir=out_copy, use_lean=False)
+
+    def test_committed_readme_is_what_the_generator_writes(self) -> None:
+        out_dir = e2.DEFAULT_OUT_DIR
+        summary, provenance, controls = (
+            json.loads((out_dir / name).read_text(encoding="utf-8"))
+            for name in ("summary.json", "provenance.json", "controls.json")
+        )
+        # Decode the bytes directly: read_text would hide a changed line ending.
+        committed = (out_dir / "README.md").read_bytes().decode("utf-8")
+        self.assertMultiLineEqual(
+            e2.render_readme(summary, provenance, controls), committed
+        )
+
+    def test_readme_links_to_the_export_from_another_out_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test_e2_readme_link_") as td:
+            out_dir = Path(td).resolve() / "out"
+            e2.run_all(e2.build_arg_parser().parse_args(["--out-dir", str(out_dir)]))
+            md = (out_dir / "README.md").read_text(encoding="utf-8")
+            links = re.findall(r"\]\(([^)]*e2_one_implication\.jsonl)\)", md)
+            self.assertEqual(len(links), 1)
+            self.assertFalse(Path(links[0]).is_absolute())
+            self.assertTrue(
+                (out_dir / links[0]).samefile(
+                    e2.DEFAULT_E1_DIR / "e2_one_implication.jsonl"
+                )
+            )
 
     def test_render_readme_respects_budget_stops(self) -> None:
         out_dir = e2.DEFAULT_OUT_DIR
