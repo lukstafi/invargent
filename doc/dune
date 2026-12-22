@@ -46,13 +46,16 @@
 
 ; No targets, so @all still works without TeX. Rebuild on request so a
 ; deleted manual reappears. The frozen design PDF stays as checked in.
+; The fixed date (2026-12-01 UTC) makes repeated builds of the manual identical.
 (rule
  (alias pdf)
  (deps (universe) (sandbox always) invargent-manual.tex invargent.tex)
  (action
-  (progn
-   (run latexmk -pdf -interaction=nonstopmode -halt-on-error
-    -outdir=. -auxdir=. invargent.tex)
-   (run latexmk -lualatex -interaction=nonstopmode -halt-on-error
-    -outdir=. -auxdir=. invargent-manual.tex)
-   (run sh %{dep:copy-to-source.sh} %{workspace_root} invargent-manual.pdf))))
+  (setenv SOURCE_DATE_EPOCH 1796083200
+   (setenv FORCE_SOURCE_DATE 1
+    (progn
+     (run latexmk -pdf -interaction=nonstopmode -halt-on-error
+      -outdir=. -auxdir=. invargent.tex)
+     (run latexmk -lualatex -interaction=nonstopmode -halt-on-error
+      -outdir=. -auxdir=. invargent-manual.tex)
+     (run sh %{dep:copy-to-source.sh} %{workspace_root} invargent-manual.pdf))))))

@@ -216,6 +216,36 @@ class BuildPaperTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 23, proc.stderr)
             self.assertEqual(macro.read_bytes(), previous)
 
+    def test_invargent_ocaml_names_the_toplevel(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as td:
+            work = Path(td) / "work"
+            _prepare_workdir(work)
+            toplevel = Path(td) / "toplevel"
+            toplevel.write_text("#!/bin/sh\nexit 23\n", encoding="utf-8")
+            toplevel.chmod(0o755)
+            env = dict(os.environ, INVARGENT_OCAML=str(toplevel))
+            proc = subprocess.run(
+                ["sh", "build-paper.sh", str(ROOT)], cwd=work, env=env,
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 23, proc.stdout + proc.stderr)
+
+    def test_pdf_bytes_ignore_directory_and_inherited_date(self):
+        # paper.pdf is committed, so an unchanged paper must rebuild to the
+        # same bytes. The inherited dates stand in for two build times and
+        # differ in the month, which acmart prints.
+        pdfs = []
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as td:
+            for name, epoch in (("a", "1700000000"), ("nested/b", "1800000000")):
+                work = Path(td) / name
+                _prepare_workdir(work)
+                env = dict(os.environ, SOURCE_DATE_EPOCH=epoch, FORCE_SOURCE_DATE="1")
+                proc = subprocess.run(
+                    ["sh", "build-paper.sh", str(ROOT)], cwd=work, env=env,
+                    capture_output=True, text=True, timeout=120)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                pdfs.append((work / "paper.pdf").read_bytes())
+        self.assertTrue(pdfs[0] == pdfs[1], "two builds of one paper differ")
+
     def test_acmart_font_fallback_rejected_despite_latexmkrc_outdir(self):
         # Without libertine, acmart falls back to Computer Modern and exits 0.
         # build-paper.sh must still read paper.log in '.' (overriding any
