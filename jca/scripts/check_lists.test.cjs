@@ -46,7 +46,7 @@ test('a fence-like line inside a display is math, and a delimiter inside a fence
       assert.deepEqual(flagged([open, 'x', line, '- z', close, '', 'text', '- c']), at(8));
     }
     // The delimiter in the code must not pair with the one after it.
-    assert.deepEqual(flagged(['```', open, '```', 'text', '- a ' + close]), at(5));
+    assert.deepEqual(flagged(['~~~', open, '~~~', 'text', '- a ' + close]), at(5));
     assert.deepEqual(flagged(['text ' + open, 'x' + close, '```', open, '- a', '```',
       'text', '- b ' + close]), at(8));
   }
