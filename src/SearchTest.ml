@@ -2720,6 +2720,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
                             Impl (high, A [is r (integer j)])]));
         "distinct results keep distinct types" >:: (fun () ->
             checks (scoped [first (c 0); second ~result:s (c 1)]));
+        "types assumed by the premises are not a conflict" >:: (fun () ->
+            let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
+            let boxed v = is r (TCons (CNam "Num", [TVar v])) in
+            checks (Ex (VarSet.singleton r, All (VarSet.singleton n,
+              Ex (vars_of_list [x; y], And [
+                  Impl (boxed x :: low, A [le (c 1) (lin x)]);
+                  Impl (boxed y :: high, A [le (lin y) (c 0)])])))));
         "a guard that kills one clause removes the conflict" >:: (fun () ->
             checks ~extra_guard:[leq (lin n) (c 0)] (scoped [first (c 0); second (c 1)]));
         "bounds without a definition share one index" >:: (fun () ->
