@@ -284,6 +284,9 @@ def run_cli_checked(main_exe, source_bytes, flags, expected_sig, *,
         headline, verdict = ev.checker_failure(out)
         if verdict in ("refuted", "undecided"):
             return verdict
+        # A checker headline with no verdict reports a failed solver, not a refusal.
+        if headline is not None:
+            return "tool_error"
         if status == 2 and "Fatal error:" not in out and "Internal error while inferring" not in out:
             return ev.classify_rejection(out)
         return "tool_error"
@@ -345,6 +348,17 @@ def dry_run_patch(patch_bytes, tree):
         input=patch_bytes, cwd=tree, capture_output=True,
     )
     return proc.returncode, (proc.stdout + proc.stderr).decode("utf-8", "replace")
+
+
+def check_patches(rev):
+    """Refuse a revision that some catalogued patch does not apply to."""
+    _, entries = load_manifest()
+    with tempfile.TemporaryDirectory(prefix="invargent-patches-") as temp:
+        extract_revision(rev, temp, sorted({e["file"] for e in entries}))
+        failed = [e["fault"] for e in entries
+                  if dry_run_patch(e["patch_path"].read_bytes(), temp)[0] != 0]
+    if failed:
+        raise ValueError(f"fault patches do not apply at {rev}: {', '.join(failed)}")
 
 
 def build_patched_binaries(rev, patch_path, build_root):
@@ -420,7 +434,9 @@ def run_ablation_other_type(probe_exe=PROBE_EXE, main_exe=MAIN_EXE,
         base_flags = flags.split()
         if prog not in default_cache:
             base_res = run_probe_on_source(probe_exe, src_bytes, base_flags)
-            if base_res["off_verdict"] != "accepted":
+            # No CSV cell holds the default run's checker verdict, so a crash
+            # there must stop the recheck here.
+            if base_res["off_verdict"] != "accepted" or base_res["on_verdict"] == "tool_error":
                 raise ValueError(f"ablation default run failed on {prog}: {base_res}")
             default_cache[prog] = base_res["off_sig_sha256"]
         default_sig = default_cache[prog]
@@ -440,9 +456,9 @@ def run_ablation_other_type(probe_exe=PROBE_EXE, main_exe=MAIN_EXE,
     return buf.getvalue()
 
 
-def run_baseline(probe_exe=PROBE_EXE, main_exe=MAIN_EXE, jobs=2, revision=None):
+def run_baseline(probe_exe=PROBE_EXE, main_exe=MAIN_EXE, jobs=2, revision=None, selection=()):
     rev = revision or ev.invargent_rev()
-    programs = ev.load_programs()
+    programs = ev.select_programs(ev.load_programs(), selection)
     sources, hashes = ev.snapshot_fixtures(programs)
     buf = io.StringIO()
     for line in ev.toolchain(compiler=str(probe_exe), revision=rev):
@@ -486,7 +502,7 @@ def load_baseline(baseline_path):
     return digest, meta, by_prog
 
 
-def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None):
+def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None, selection=()):
     manifest_digest, entries = load_manifest()
     by_id = {e["fault"]: e for e in entries}
     if fault_ids == ["all"]:
@@ -504,10 +520,10 @@ def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None):
         raise ValueError(
             f"baseline.csv revision {base_meta.get('invargent')!r} != study revision {rev!r}"
         )
-    programs = ev.load_programs()
+    programs = ev.select_programs(ev.load_programs(), selection)
     sources, hashes = ev.snapshot_fixtures(programs)
     if set(base_rows) != {r[0] for r in programs}:
-        raise ValueError("baseline.csv programs differ from bench/programs.tsv")
+        raise ValueError("baseline.csv programs differ from the selected manifest rows")
     for name, _, flags, _, _ in programs:
         b = base_rows[name]
         if b["fixture_sha256"] != hashes[name] or ev.normalize_flags(b["flags"]) != ev.normalize_flags(flags):
