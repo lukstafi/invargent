@@ -44,6 +44,23 @@ Once before submission, add `--mutation` to the Mac run to generate the plan,
 primary study and annotation replay in `mutation/` from the same cohort.
 The study compiles and executes generated code from trusted fixtures.
 
+Add `--search-faults` to the same Mac run whenever you will publish its
+tables. The [search-fault study](#faults-in-the-search) records the SHA-256
+of the ablation table it rechecks, so `gen_numbers.py` refuses a new
+`ablation.csv` beside the CSVs of an earlier study. The step takes about
+70 minutes on `mac-studio`. It runs the baseline, the ablation recheck, the
+twelve faults and the export retry right after the serial ablation recheck,
+and writes four CSVs to `search_faults/`. The run fails if a step fails, if
+the intact compiler crashes on a program, or if `gen_numbers.py` would
+refuse the CSVs. With `--subset` it takes one program through all twelve
+faults, and measures a small ablation of its own to recheck.
+
+Before measuring anything, the run checks that every fault patch applies at
+HEAD. If one does not, port the patch and update its `patch_sha256` in
+[the catalogue](search_faults/manifest.tsv) on the branch you will measure.
+The paper's checks then fail on that branch until you publish the new CSVs,
+because the committed ones name the old catalogue.
+
 Only a successful run writes `run.json` with the measured SHA and file
 digests. After a failure, keep the partial directory for diagnosis and
 start with a new one. Copy the Linux directory to the Mac under
@@ -78,7 +95,8 @@ null statistics. The paired total covers the four tables alone.
 The command leaves publication to the author. After reviewing the full
 comparison, publish the Mac CSV and Markdown files for the four tables,
 `toolchain.txt` and `invariant_retries.csv` together under `bench/results/`.
-Rerun the comparison with `--published REV` to verify those ten files
+Publish the four CSVs of `search_faults/` with them when the run made them.
+Rerun the comparison with `--published REV` to verify all these files
 byte for byte and fill in `publication_revision` (initially null), and
 publish the resulting summary as [`results/cross_host.json`](results/cross_host.json)
 so `doc/icfp27/gen_numbers.py` generates the paper's cross-host statistics
@@ -372,6 +390,9 @@ python3 -B bench/search_faults.py --baseline --jobs 4 --out "$scratch/baseline.c
 python3 -B bench/search_faults.py --faults all --baseline-csv "$scratch/baseline.csv" --jobs 4 --out "$scratch/results.csv"
 python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/results.csv" --baseline-csv "$scratch/baseline.csv" --out "$scratch/annotated.csv"
 ```
+
+For the paper's tables, [`bench/regenerate.py run --search-faults`](#regenerating-the-evaluation-on-two-hosts)
+runs these steps against the ablation table of the same run.
 
 The committed CSVs under `bench/results/search_faults/` were recorded at study
 commit `f5916c7c` (`f5916c7c1e7c156bf583432ee983526441601a23`). On the five

@@ -148,11 +148,154 @@ class Regeneration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed since run"):
             regen.summarize(self.mac, self.linux)
 
+    def record_faults(self, directory):
+        (directory / "search_faults").mkdir()
+        receipt = json.loads((directory / "run.json").read_text(encoding="utf-8"))
+        for path in regen.FAULT_FILES:
+            (directory / path).write_text(path, encoding="utf-8")
+            receipt["sha256"][path] = regen.ev.file_sha256(directory / path)
+        (directory / "run.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+    def test_fault_files_are_verified_and_published(self):
+        sample(self.linux, "linux")
+        self.record_faults(self.mac)
+
+        def snapshot(cmd, *args):
+            if cmd == "rev-parse":
+                return b"b" * 40
+            path = args[0].split("bench/results/")[1]
+            return (self.mac / path).read_bytes() + (b"\n" if path == changed else b"")
+
+        for changed in (None, *regen.FAULT_FILES):
+            with self.subTest(changed=changed), patch.object(regen, "git", snapshot):
+                with redirect_stderr(io.StringIO()):
+                    if changed is None:
+                        regen.summarize(self.mac, self.linux, published="new")
+                    else:
+                        with self.assertRaisesRegex(
+                                ValueError, f"{changed} differs from publication"):
+                            regen.summarize(self.mac, self.linux, published="new")
+        for path in regen.FAULT_FILES:
+            with self.subTest(path=path):
+                original = (self.mac / path).read_bytes()
+                (self.mac / path).write_bytes(b"edited")
+                with self.assertRaisesRegex(ValueError, f"{path}: changed since run"):
+                    regen.load_run(self.mac, "darwin")
+                (self.mac / path).write_bytes(original)
+
     def test_missing_timeout(self):
         with patch("shutil.which", return_value=None), patch.object(regen.ev, "toolchain") as tc:
             with self.assertRaisesRegex(ValueError, "timeout"):
                 regen.check_versions()
             tc.assert_not_called()
+
+
+class FaultStudy(unittest.TestCase):
+    """The step's order and refusals, with doubles for the measurements."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.steps = []
+
+    def double(self, name, text="", fail=None):
+        def step(*args, **kwargs):
+            self.steps.append(name)
+            if fail == name:
+                raise ValueError(f"{name} failed")
+            return text
+        return step
+
+    def study(self, *, fail=None, baseline="accepted", cli="accepted_same"):
+        out = Path(tempfile.mkdtemp(dir=self.root))
+        (out / "search_faults").mkdir()
+        self.steps.clear()
+        fields = "program,off_verdict,on_verdict"
+        texts = {"run_baseline": f"{fields}\np,{baseline},\n",
+                 "run_ablation_other_type": f"{fields},cli_verdict\np,accepted,accepted,{cli}\n",
+                 "run_fault_batch": "faults\n", "retry_exports": "retry\n"}
+        with patch.multiple(regen.search_faults, **{
+                name: self.double(name, text, fail) for name, text in texts.items()}), \
+             patch.object(regen.gen_numbers, "search_fault_counts",
+                          self.double("search_fault_counts", fail=fail)):
+            regen.run_fault_study(out, "a" * 40, out / "ablation.csv", ())
+        self.assertEqual([(out / path).read_text(encoding="utf-8") for path in regen.FAULT_FILES],
+                         list(texts.values()))
+
+    ORDER = ["run_baseline", "run_ablation_other_type", "run_fault_batch",
+             "retry_exports", "search_fault_counts"]
+
+    def test_order_and_failed_steps(self):
+        self.study()
+        self.assertEqual(self.steps, self.ORDER)
+        for i, name in enumerate(self.ORDER):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, f"{name} failed"):
+                    self.study(fail=name)
+                self.assertEqual(self.steps, self.ORDER[:i + 1])
+
+    def test_intact_tool_errors_stop_before_the_faults(self):
+        for i, broken in enumerate((dict(baseline="tool_error"), dict(cli="tool_error"))):
+            with self.subTest(broken=broken):
+                with self.assertRaisesRegex(ValueError, "intact compiler failed on p"):
+                    self.study(**broken)
+                self.assertEqual(self.steps, self.ORDER[:i + 1])
+
+    def host(self, faults, *, subset=False, fail=None):
+        """Run one half with every command recorded and none executed."""
+        out = Path(tempfile.mkdtemp(dir=self.root)) / "half"
+        commands = []
+        self.steps.clear()
+
+        def execute(cmd, **kwargs):
+            commands.append([str(word).replace(str(out), "OUT") for word in cmd])
+
+        with patch.multiple(regen, commit=lambda ref: "a" * 40,
+                            check_checkout=lambda revision: None, check_versions=lambda: None,
+                            read_tables=lambda *args: None,
+                            run_fault_study=self.double("study", fail=fail)), \
+             patch.object(regen.subprocess, "run", execute), \
+             patch.object(regen.invariant_replay, "replay_results", lambda *args: None), \
+             patch.object(regen.ev, "file_sha256", lambda path: "0" * 64), \
+             patch.object(regen.search_faults, "check_patches",
+                          self.double("check_patches", fail=fail)), \
+             redirect_stderr(io.StringIO()):
+            try:
+                regen.run(out, subset, False, faults)
+            except ValueError as exc:
+                return out, commands, str(exc)
+        return out, commands, json.loads((out / "run.json").read_text(encoding="utf-8"))
+
+    def test_default_run_is_unchanged(self):
+        _, plain, receipt = self.host(False)
+        self.assertEqual(self.steps, [])
+        self.assertEqual(plain[0], ["dune", "build", "src/Main.exe"])
+        self.assertEqual(set(receipt["sha256"]), set(regen.files_for_comparison(False)))
+        _, studied, receipt = self.host(True)
+        self.assertEqual(self.steps, ["check_patches", "study"])
+        self.assertEqual(studied[0], [*plain[0], "src/FaultProbe.exe"])
+        self.assertEqual(studied[1:], plain[1:])
+        self.assertEqual(set(receipt["sha256"]),
+                         {*regen.files_for_comparison(False), *regen.FAULT_FILES})
+
+    def test_failed_study_leaves_no_receipt(self):
+        out, commands, error = self.host(True, fail="study")
+        self.assertEqual(error, "study failed")
+        self.assertFalse((out / "run.json").exists())
+        self.assertEqual(commands[-1][-1], "--recheck")
+        out, commands, error = self.host(True, fail="check_patches")
+        self.assertEqual(error, "check_patches failed")
+        self.assertFalse(out.exists())
+        self.assertEqual(commands, [])
+
+    def test_subset_measures_its_own_ablation_sample(self):
+        _, plain, _ = self.host(False, subset=True)
+        _, studied, _ = self.host(True, subset=True)
+        extra = [cmd for cmd in studied[1:] if cmd not in plain]
+        self.assertEqual(len(extra), 1)
+        self.assertIn("OUT/search_faults/sample", extra[0])
+        self.assertEqual(extra[0][-1], *regen.FAULT_SAMPLE)
 
 
 if __name__ == "__main__":
