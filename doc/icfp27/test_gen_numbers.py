@@ -559,12 +559,7 @@ class GenNumbersCliTest(unittest.TestCase):
 
     def test_mutation_coverage(self):
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
-            results = Path(tmp) / "results"
-            shutil.copytree(ROOT / "bench/results/mutation", results / "mutation",
-                            copy_function=shutil.copyfile)
-            for table in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
-                          "floor_division.csv"):
-                shutil.copy(ROOT / "bench/results" / table, results)
+            results = self._mutation_archive(tmp).parent
             args = ["--root", str(ROOT), "--results-dir", str(results), "--out", tmp]
             for name in ("results.csv", "annotated.csv"):
                 path = results / "mutation" / name
