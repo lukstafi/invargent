@@ -1184,6 +1184,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | ret -> Some ([], is_trusted_scalar ret) in
   let contracts = Hashtbl.create 2 in
   let local_uses = Hashtbl.create 2 in
+  let asserted_indices = ref VarSet.empty in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
     | App (f, _, _) -> max 0 (known_arrows gamma f - 1)
@@ -1621,6 +1622,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_ex_link = ex_link_info;
             gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
             gh_uses = branch_uses locals [e1; e2];
+            gh_asserted = asserted_indices;
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -1767,6 +1769,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | AssertLeq (e1, e2, e3, loc) ->
       uses_pos_assertions := true;
       let a1 = fresh_var Int_sort in
+      asserted_indices := VarSet.add a1 !asserted_indices;
       let t1 = TVar a1 in
       let a2 = fresh_var Int_sort in
       let t2 = TVar a2 in
@@ -2083,6 +2086,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_ex_link = None;
             gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
             gh_uses = branch_uses locals [e];
+            gh_asserted = asserted_indices;
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -3170,6 +3174,20 @@ let safe_projection_accessors ~constructors committed =
     Strings.empty committed
 
 let recursive_result_msg = "the result differs between recursive calls"
+let caller_assertion_msg = "a caller's assertion fails on the shared result"
+
+(* Where a constraint holds an atom: asserted under the given premises,
+   itself a premise, or one of several alternatives. *)
+type position = Asserted of formula | Premise | Alternative
+
+(* The uses of the locals whose result all uses share, each as the local's
+   type and the use's, and the item's atoms without the inequalities that no
+   [assert num] generated. [lets] holds the binders of ordinary lets. *)
+type shared_uses = {
+  uses : (typ * typ) list;
+  atoms : (position * atom) list;
+  lets : VarSet.t;
+}
 
 (* The one local loop whose shared result a guard hole returns. [arrow] is
    its type over the hole's own arguments, [params] the variables a call
@@ -3188,7 +3206,8 @@ type guard_entry = {
   calls : (int * answer) list;
   use_checks : formula;
   identity_uses : typ list;
-  caller_atoms : ((bool * atom) list * VarSet.t) option;
+  shared_uses : shared_uses Lazy.t;
+  caller_atoms : ((position * atom) list * VarSet.t) option;
   instance_vars : VarSet.t;
   loop : guard_loop option;
   unowned : VarSet.t;
@@ -3235,31 +3254,48 @@ and freshen_binders ren vs =
       let w = freshen_var v in VarSet.add w vs, VarMap.add v w ren)
     vs (VarSet.empty, ren)
 
-(* Every atom of [cn], marked [true] where [cn] asserts it, possibly under a
-   premise, and [false] where it is a premise, one of several alternatives,
-   or a rigid inhabitation check. [lets] collects the binders of ordinary
-   lets. *)
-let rec positioned_atoms ?(concl = true) ~lets acc cn =
-  let recur = positioned_atoms ~lets in
-  let add concl acc phi = List.fold_left (fun acc a -> (concl, a) :: acc) acc phi in
-  match cn with
-  | A phi -> add concl acc phi
-  | And cns -> List.fold_left (recur ~concl) acc cns
-  | Impl (prem, cn) -> recur ~concl (add false acc prem) cn
-  | All (_, cn) | Ex (_, cn) -> recur ~concl acc cn
+(* An ordinary let has one alternative. Its link only names the let's type,
+   so [b0 = rhs ⟹ cn] under a universal [b0] asserts what [b0 = rhs ∧ cn]
+   does under an existential one. *)
+let ordinary_let = function
   | Or (b0, [bs, (A [NotEx (rhs, _)] as c_cn), ([Eqty (TVar x, t, _)] as link), _], cn)
-    when VarSet.is_empty bs && x = b0 && t = rhs ->
-    (* An ordinary let has one alternative. Its link only names the let's
-       type, so [b0 = rhs ⟹ cn] under a universal [b0] asserts what
-       [b0 = rhs ∧ cn] does under an existential one. *)
+    when VarSet.is_empty bs && x = b0 && t = rhs -> Some (b0, c_cn, link, cn)
+  | _ -> None
+
+(* [cn] with ordinary lets read that way, so that a let's continuation stays
+   in the clause around it. The check that a let's type opens no package is
+   dropped. *)
+let rec conjoin_lets cn = match ordinary_let cn, cn with
+  | Some (b0, _, link, cn), _ ->
+    Ex (VarSet.singleton b0, cn_and (A link) (conjoin_lets cn))
+  | None, And cns -> And (List.map conjoin_lets cns)
+  | None, Impl (prem, cn) -> Impl (prem, conjoin_lets cn)
+  | None, All (vs, cn) -> All (vs, conjoin_lets cn)
+  | None, Ex (vs, cn) -> Ex (vs, conjoin_lets cn)
+  | None, (A _ | Or _ | ArmCheck _ | RigidInhab _) -> cn
+
+(* Every atom of [cn] with its position. A rigid inhabitation check counts as
+   an alternative. [lets] collects the binders of ordinary lets. *)
+let rec positioned_atoms ?(pos = Asserted []) ~lets acc cn =
+  let recur = positioned_atoms ~lets in
+  let add pos acc phi = List.fold_left (fun acc a -> (pos, a) :: acc) acc phi in
+  let beneath prem = match pos with
+    | Asserted under -> Asserted (List.rev_append prem under)
+    | Premise | Alternative -> pos in
+  match ordinary_let cn, cn with
+  | Some (b0, c_cn, link, cn), _ ->
     lets := VarSet.add b0 !lets;
-    recur ~concl (recur ~concl (add concl acc link) c_cn) cn
-  | Or (_, disjs, cn) ->
+    recur ~pos (recur ~pos (add pos acc link) c_cn) cn
+  | None, A phi -> add pos acc phi
+  | None, And cns -> List.fold_left (recur ~pos) acc cns
+  | None, Impl (prem, cn) -> recur ~pos:(beneath prem) (add Premise acc prem) cn
+  | None, (All (_, cn) | Ex (_, cn)) -> recur ~pos acc cn
+  | None, Or (_, disjs, cn) ->
     let acc = List.fold_left (fun acc (_, c_cn, entered, _) ->
-        recur ~concl:false (add false acc entered) c_cn) acc disjs in
-    recur ~concl acc cn
-  | ArmCheck _ -> acc
-  | RigidInhab (phi, _) -> add false acc phi
+        recur ~pos:Alternative (add Alternative acc entered) c_cn) acc disjs in
+    recur ~pos acc cn
+  | None, ArmCheck _ -> acc
+  | None, RigidInhab (phi, _) -> add Alternative acc phi
 
 (* The types at which [cn] calls predicate [i], at any depth. *)
 let rec chi_calls i acc = function
@@ -3754,9 +3790,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     raw_scrut, scrut_shown, typ_sb, rename, raw_locals, raw_outer, requires_sep in
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
   (* The item's constraint holds every atom on a variable it generated, while
-     another hole's observation may carry obligations the constraint lacks. A
-     caller's obligations are recovered only when this guard is the item's
-     one hole. *)
+     another hole's observation may carry obligations the constraint lacks.
+     Identity accepts a caller it would otherwise refuse, so it recovers a
+     caller's obligations only when this guard is the item's one hole. *)
   let item_atoms = lazy (
     let lets = ref VarSet.empty in
     let atoms = positioned_atoms ~lets [] item_cn in
@@ -3765,6 +3801,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     List.for_all (fun o -> o.hole_loc = h.hole_loc) observations in
   let plain_entry = {local_preconds = []; open_result = VarSet.empty;
                      linked = VarSet.empty; calls = chi_sb; use_checks = []; identity_uses = [];
+                     shared_uses = lazy {uses = []; atoms = []; lets = VarSet.empty};
                      caller_atoms = None; instance_vars = VarSet.empty; loop = None;
                      unowned = VarSet.empty} in
   let guard_entry h gh given_sep requires =
@@ -3869,6 +3906,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let cnj_typ = update_sb ~more_sb:(relate shapes) entry.cnj_typ in
         let instance use = subst_typ cnj_typ (subst_typ sb use) in
         let identity_uses = List.map instance uses in
+        let solved a = subst_atom cnj_typ (subst_atom sb a) in
         (* The item's atoms, except the predicate of the local whose result
            may follow its arguments, whose uses are equated separately. *)
         let relating = match identity, result with
@@ -3878,12 +3916,28 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let caller_atoms = match relating with
           | Some i when single_hole h ->
             let atoms, lets = Lazy.force item_atoms in
-            Some (List.filter_map (fun (concl, a) ->
+            Some (List.filter_map (fun (pos, a) ->
                 match a with
                 | PredVarU (j, _, _) when j = i -> None
-                | _ -> Some (concl, subst_atom cnj_typ (subst_atom sb a)))
+                | _ -> Some (pos, solved a))
                 atoms, lets)
           | _ -> None in
+        let shared_uses = lazy (
+          let uses = if identity <> None || VarSet.is_empty result then [] else
+              List.concat_map (fun (_, arrow, uses) ->
+                  List.map (fun use -> subst_typ cnj_typ arrow, instance use) uses)
+                returning in
+          let atoms, lets = Lazy.force item_atoms in
+          let atoms = List.filter_map (fun (pos, a) ->
+              match a with
+              | Terms.A (Num_atom (NumDefs.Leq (Lin (1, 1, v), _, _)))
+                when VarSet.mem v !(gh.gh_asserted) -> Some (pos, a)
+              | Terms.A (Num_atom NumDefs.(Leq _ | Subopti _)) -> None
+              | _ -> Some (pos, a)) atoms in
+          {uses; lets; atoms = List.map (fun (pos, a) ->
+               (match pos with
+                | Asserted under -> Asserted (List.map solved under)
+                | Premise | Alternative -> pos), solved a) atoms}) in
         let calls = List.map (fun (i, (vs, phi)) ->
             if not (List.mem_assoc i locals) then i, (vs, phi) else
             let extra = ref VarSet.empty in
@@ -4044,7 +4098,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         {given_sep with cnj_typ},
         {local_preconds = sep_formula entry @ entry.cnj_so; open_result;
          linked = VarSet.union linked rigid; calls; use_checks; identity_uses;
-         caller_atoms; instance_vars; loop; unowned} in
+         shared_uses; caller_atoms; instance_vars; loop; unowned} in
       let alternative = match VarSet.elements result, returning, gh.gh_else with
         | [r], [i, Fun (TVar p, TVar res), uses], Some (_, _, false)
           when res = r && VarMap.mem p shapes ->
@@ -4332,7 +4386,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     match h.hole_guard with
     | Some gh ->
       let {local_preconds; open_result; linked; calls; use_checks; identity_uses;
-           caller_atoms; instance_vars; loop; unowned} = entry in
+           shared_uses; caller_atoms; instance_vars; loop; unowned} = entry in
       let mk_guard outcome ~comparisons ~carriers ~else_status ~edit ~reason =
         { outer_report with
           Holes.guard = Some {
@@ -4436,25 +4490,27 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                | Fun (_, TVar v) when open_caller_result v -> acc
                | Fun (_, res) -> VarSet.union acc (VarSet.diff (fvs_typ res) all_enclosing)
                | _ -> acc) VarSet.empty identity_uses in
-           let lets = match caller_atoms with Some (_, lets) -> lets | None -> VarSet.empty in
-           let fixed v =
+           let fixed_beside lets v =
              VarSet.mem v enclosing_vars || VarSet.mem v nice_names
              || (q.uni_v v && not (VarSet.mem v lets)) in
+           let fixed = fixed_beside (match caller_atoms with
+               | Some (_, lets) -> lets
+               | None -> VarSet.empty) in
            let recover private_vars =
              if VarSet.is_empty private_vars then Some [] else
              match caller_atoms with
              | Some (atoms, _)
                when VarSet.for_all (fun v ->
                    var_sort v = Int_sort && not (fixed v)) private_vars ->
-               let atoms = List.map (fun (concl, a) -> concl, subst_atom typ_sb a) atoms in
+               let atoms = List.map (fun (pos, a) -> pos, subst_atom typ_sb a) atoms in
                let open_vars (_, a) = VarSet.filter (fun v -> not (fixed v)) (fvs_atom a) in
-               List.fold_left (fun acc (concl, a) ->
+               List.fold_left (fun acc (pos, a) ->
                    Option.bind acc (fun acc ->
                        if not (VarSet.disjoint (fvs_atom a) ex_enclosing) then None else
-                       match a with
-                       | Eqty (t1, t2, _) when t1 = t2 -> Some acc
-                       | NotEx _ -> Some acc
-                       | (Eqty _ | Terms.A (Num_atom _)) when concl -> Some (a :: acc)
+                       match pos, a with
+                       | _, Eqty (t1, t2, _) when t1 = t2 -> Some acc
+                       | _, NotEx _ -> Some acc
+                       | Asserted _, (Eqty _ | Terms.A (Num_atom _)) -> Some (a :: acc)
                        | _ -> None))
                  (Some []) (connected_by open_vars private_vars atoms)
              | _ -> None in
@@ -4579,6 +4635,129 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                | Guard_checks -> Guard_checks, false
                | Guard_fails _ -> Guard_fails (Some recursive_result_msg), true
                | undecided -> undecided, false in
+           (* What the caller asserts of the shared result must hold on the
+              result the arms give (#1036). [arms] pairs each arm with its side
+              of the guard. The local's arguments are quantified outside the
+              result, so checking one arm at a time is exact, where the solver
+              would not split on the guard itself. The connected atoms are
+              found as for identity, except that each keeps its premises: a
+              report offers these edits already, and a correct one should
+              survive. Every inequality among them comes from [assert num]. *)
+           let check_caller comps_raw arms unres =
+             let resolve = subst_typ typ_sb in
+             let is_leq = function Terms.A (Num_atom (NumDefs.Leq _)) -> true | _ -> false in
+             (* The scheme's own premises stand in for the item's predicate. *)
+             let premises = List.filter (function
+                 | Eqty (t1, t2, _) -> t1 <> t2
+                 | Terms.A _ -> true
+                 | _ -> false) in
+             let {uses; atoms; lets} = Lazy.force shared_uses in
+             let fixed = fixed_beside lets in
+             let atoms = List.map (fun (pos, a) ->
+                 (match pos with
+                  | Asserted under -> Asserted (premises (subst_formula typ_sb under))
+                  | Premise | Alternative -> pos), subst_atom typ_sb a) atoms in
+             let open_vars (_, a) = VarSet.filter (fun v -> not (fixed v)) (fvs_atom a) in
+             let indices = VarSet.filter (fun v -> var_sort v = Int_sort && not (fixed v)) in
+             (* A universal bound after the local. *)
+             let later v =
+               var_sort v = Int_sort && fixed v && not (VarSet.mem v enclosing_vars)
+               && not (VarSet.mem v nice_names) in
+             (* The equations of the arguments that every recursive call
+                passes on unchanged, and of the result. *)
+             let rec tie args formal use = match formal, use with
+               | Fun (f, formal), Fun (a, use) ->
+                 tie (if VarSet.disjoint (fvs_typ f) instance_vars
+                      then Eqty (f, a, h.hole_loc) :: args else args) formal use
+               | _ -> args, Eqty (formal, use, h.hole_loc) in
+             (* Uses that one assertion relates are checked together. A result
+                whose type mentions a later universal is left alone, since the
+                call's own premises may bound that universal. *)
+             let groups = List.fold_left (fun groups (formal, use) ->
+                 let formal = resolve formal and use = resolve use in
+                 let index = fvs_typ (return_type use) in
+                 let connected = connected_by open_vars (indices index) atoms
+                                 |> List.filter (function
+                                     | _, Eqty (t1, t2, _) -> t1 <> t2
+                                     | _, Terms.A (Num_atom _) -> true
+                                     | _ -> false) in
+                 if VarSet.exists later index
+                 || not (List.exists (fun (pos, a) -> pos <> Premise && is_leq a) connected)
+                 then groups else
+                 let args, link = tie [] formal use in
+                 match List.partition (fun (c, _, _) -> c = connected) groups with
+                 | (_, args', links) :: _, rest ->
+                   (connected, args :: args', link :: links) :: rest
+                 | [], _ -> (connected, [args], [link]) :: groups) [] uses in
+             let check_group (connected, args, links) =
+               let settled under = VarSet.for_all fixed (fvs_formula under) in
+               if List.exists (function
+                   | Asserted under, a -> is_leq a && not (settled under)
+                   | Alternative, a -> is_leq a
+                   | Premise, _ -> false) connected
+               then Guard_check_undecided "it depends on a premise or an alternative"
+               else if List.compare_length_with args 1 > 0
+                    && List.exists (fun eqs -> eqs <> []) args
+               then Guard_check_undecided "it relates several calls" else
+               let args = List.concat args in
+               let outer = fvs_formula (args @ sch_prem_raw) in
+               (* The arms and the call against [atoms], each under its
+                  premises. *)
+               let settle atoms =
+                 let vs = List.fold_left (fun acc (under, a) ->
+                     VarSet.union acc (fvs_formula (a :: under)))
+                     (VarSet.union outer (fvs_formula links)) atoms in
+                 let univ, ex = VarSet.partition fixed (VarSet.diff vs ex_enclosing) in
+                 (* The result is chosen before a universal the caller binds
+                    later, as a local's written binder, unless an argument
+                    passes it to the call. A witness may be bound here after
+                    more universals than in the item, which can only make the
+                    check pass. *)
+                 let inner_univ = VarSet.diff (VarSet.diff univ all_enclosing) outer in
+                 let inner_ex = VarSet.filter (fun e ->
+                     not (VarSet.mem e outer)
+                     && VarSet.exists (fun u -> q.cmp_v u e = Left_of) inner_univ) ex in
+                 let univ = VarSet.union all_enclosing (VarSet.diff univ inner_univ) in
+                 let check univ prem body =
+                   gs.gs_check_branch {
+                     gb_has_unresolved_local_pred = unres;
+                     gb_cn = All (univ, Impl (prem @ sch_prem_raw @ entry_prem_raw,
+                                              Ex (VarSet.union ex_enclosing
+                                                    (VarSet.diff ex inner_ex), And body)))} in
+                 let caller = All (inner_univ, Ex (inner_ex, And (
+                     A links :: List.map (fun (under, a) ->
+                         if under = [] then A [a] else Impl (under, A [a])) atoms))) in
+                 (* An arm that checks at every value of the result index, as
+                    a bare recursive call does, leaves the assertion to the
+                    other arm. *)
+                 let leaves_free (side, arm) =
+                   let any, ren = freshen_binders VarMap.empty (indices (fvs_formula links)) in
+                   check (VarSet.union any univ) side
+                     [A (hvsubst_formula ren links); arm] = Guard_checks in
+                 let free, giving = List.partition leaves_free arms in
+                 (* When the guard is the same at every call, the arm that
+                    gives the result must do so without its side of it: the
+                    calls behind the free arm return that result too. *)
+                 let per_call = List.exists (fun c ->
+                     not (VarSet.disjoint (NumDefs.fvs_atom c) instance_vars)) comps_raw in
+                 List.fold_left (fun acc (side, arm) ->
+                     if acc <> Guard_checks then acc else
+                     let side = if free = [] || per_call then side else [] in
+                     check univ (args @ side) [arm; caller]) Guard_checks giving in
+               (* Atoms this leaves out can only make the check pass. *)
+               let atoms = List.filter_map (function
+                   | Asserted under, a when settled under -> Some (under, a)
+                   | _ -> None) connected in
+               match settle atoms with
+               | Guard_checks -> Guard_checks
+               (* The assertion is to blame only if the rest settles. *)
+               | verdict ->
+                 match settle (List.filter (fun (_, a) -> not (is_leq a)) atoms) with
+                 | Guard_checks -> verdict
+                 | _ -> Guard_checks in
+             List.fold_left (fun acc group ->
+                 if acc <> Guard_checks then acc else check_group group)
+               Guard_checks groups in
            let check_joint_if_result comps_raw =
              match gh.gh_kind, gh.gh_ex_link, else_body_opt with
              | Guard_if, None, Some (else_cn, else_unres)
@@ -4593,7 +4772,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    ([], false) comps_raw in
                let neg_cs = List.rev neg_cs in
                if neg_cs = [] then
-                 Guard_check_undecided "comparison has no integer complement", false
+                 Guard_check_undecided "comparison has no integer complement", None
                else
                  (* Arm reachability for [then] and disjunctive arm reachability
                     for [else] have already been verified. Strip [ArmCheck] so
@@ -4610,12 +4789,24 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    And (Impl (comps_terms, then_no_arms) :: else_disjuncts) in
                  let unres = then_unres || else_unres in
                  let v, disagree = check_shared_result (joint_body, unres) in
+                 let v, cause =
+                   if disagree then
+                     v, Some "recursive calls cannot share a result that depends on their argument"
+                   else if v <> Guard_checks then v, None else
+                   match check_caller comps_raw ((comps_terms, conjoin_lets then_no_arms) ::
+                       List.map (fun c -> [Terms.A (Num_atom c)], conjoin_lets else_no_arms)
+                         neg_cs) unres with
+                   | Guard_checks -> Guard_checks, None
+                   | Guard_fails _ -> Guard_fails (Some caller_assertion_msg), Some caller_assertion_msg
+                   | Guard_check_undecided msg ->
+                     let msg = "a caller's assertion on the shared result is undecided: " ^ msg in
+                     Guard_check_undecided msg, Some msg in
                  if has_missing then
                    (match v with
-                    | Guard_fails _ as f -> f, disagree
-                    | _ -> Guard_check_undecided "comparison has no integer complement", false)
-                 else v, disagree
-             | _ -> Guard_checks, false in
+                    | Guard_fails _ as f -> f, cause
+                    | _ -> Guard_check_undecided "comparison has no integer complement", None)
+                 else v, cause
+             | _ -> Guard_checks, None in
            (* The [then] arm checks without a guard, but the arms' calls may
               share one result only under some guard. Type equations alone
               decide this. Dropping the bounds an arm asserts, and what
@@ -4728,13 +4919,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     let fixed = VarSet.diff all_enclosing instance_vars in
                     let lets = ref VarSet.empty in
                     let atoms = List.fold_left (positioned_atoms ~lets)
-                        (List.map (fun a -> false, a) (entry_prem_raw @ base_requires_raw))
+                        (List.map (fun a -> Premise, a) (entry_prem_raw @ base_requires_raw))
                         [then_cn; else_cn] in
-                    List.for_all (fun (concl, a) ->
-                        match a with
-                        | NotEx _ -> true
-                        | Eqty _ when concl -> true
-                        | a -> VarSet.subset (fvs_atom a) fixed) atoms in
+                    List.for_all (fun (pos, a) ->
+                        match pos, a with
+                        | _, NotEx _ | Asserted _, Eqty _ -> true
+                        | _ -> VarSet.subset (fvs_atom a) fixed) atoms in
                   let needs_guard =
                     Result_undecided (recursive_result_msg ^ " unless a guard fixes it") in
                   let unknown = match paired with
@@ -4796,22 +4986,22 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     ~else_status:None ~edit:None
                     ~reason:(Some msg))
            | Guard_abduced comps_raw ->
-             let else_status, disagree = match gh.gh_else, else_input_opt with
-               | None, _ -> None, false
+             let else_status, cause = match gh.gh_else, else_input_opt with
+               | None, _ -> None, None
                | Some _, None when else_has_holes ->
-                 Some (Holes.Else_undecided "else branch contains an unresolved hole"), false
+                 Some (Holes.Else_undecided "else branch contains an unresolved hole"), None
                | Some _, Some ei ->
                  let v_else = gs.gs_check_else_negation ~comparisons:comps_raw ei in
-                 let v_final, disagree = match v_else with
+                 let v_final, cause = match v_else with
                    | Guard_checks when unwritten_eif_unconstrained ->
-                     Guard_check_undecided "unwritten eif has no written existential result type", false
+                     Guard_check_undecided "unwritten eif has no written existential result type", None
                    | Guard_checks -> check_joint_if_result comps_raw
-                   | v -> v, false in
+                   | v -> v, None in
                  (match v_final with
                   | Guard_checks -> Some Holes.Else_checks
                   | Guard_fails msg -> Some (Holes.Else_fails msg)
-                  | Guard_check_undecided msg -> Some (Holes.Else_undecided msg)), disagree
-               | Some _, None -> None, false in
+                  | Guard_check_undecided msg -> Some (Holes.Else_undecided msg)), cause
+               | Some _, None -> None, None in
              let display_index v = norm_num_typ (hvsubst_typ rename (name_typ (TVar v))) in
              let comps_shown = List.map (fun comp ->
                  let named = NumDefs.hvsubst_atom nice_sb comp in
@@ -4837,8 +5027,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              let edit, reason = match comps_raw with
                | [single_raw] ->
                  (match else_status with
-                  | Some (Holes.Else_fails _) when disagree ->
-                    None, Some "recursive calls cannot share a result that depends on their argument"
+                  | Some (Holes.Else_fails _ | Holes.Else_undecided _) when cause <> None ->
+                    None, cause
                   | Some (Holes.Else_fails _) ->
                     None, Some "else branch does not check under the negation"
                   | Some (Holes.Else_undecided msg) ->

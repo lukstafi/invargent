@@ -91,6 +91,9 @@ end) = struct
         constraints never reach the observation graph. Inference refuses
         the definition's ordinary holes when any guard has a use, and
         discovery reads another guard's result among them. *)
+    gh_asserted : VarSet.t ref;
+    (** The left index of each inequality that an [assert num] of the
+        definition generated. *)
   }
 
   (* What constraint generation saw at a hole (#432): its expected type, the
