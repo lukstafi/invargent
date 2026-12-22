@@ -4331,6 +4331,20 @@ external let id : ∀a. a → a = "fun x -> x"
      "own result in another component",
      "let rec g = function True -> (?, 0) | False -> let (a, b) = g True in (b, a) in g",
      [refused];
+     (* Here [g] returns only [b], so a report [Integer n] with [0 ≤ n] would be
+        right. A used function refuses all the holes in it. *)
+     "discarded in a returned function",
+     "let rec g = fun a -> let _ = Two (g, (fun x y -> y)) in fun b -> let _ = positive ? in b in g 1 2",
+     [refused];
+     "discarded beside a returned function",
+     "let rec g = fun a -> let _ = positive ? in fun b -> \
+        let m = function True -> g | False -> fun x y -> y in b in g 1 2",
+     [refused];
+     (* [m] is read first, and that walk of [g]'s inner function skips its hole. *)
+     "function first read from a closure",
+     "let rec g = fun a -> let m = function True -> positive (g 0 True) | False -> True in \
+        fun b -> match b with True -> ? | False -> g a b in g",
+     [`Refused "unresolved branch"];
      "used result of ten arguments",
      "let rec g = fun a -> let _ = positive (g 0 0 0 0 0 0 0 0 0 0) in fun b c d e f h i j l -> ? in g 1 2 3 4 5 6 7 8 9 10",
      [refused];

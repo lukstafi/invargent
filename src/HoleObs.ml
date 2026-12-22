@@ -174,8 +174,8 @@ end) = struct
      Each such call has a fresh instance of the function's scheme, so an
      arithmetic operand and a pattern that inspects the result count as uses
      too. A result that is discarded, never used, forwarded, or returned again
-     is not a use, and a hole the function does not return keeps its report. A
-     complete written scheme fixes the instance, so its calls refuse nothing.
+     is not a use. A complete written scheme fixes the instance, so its calls
+     refuse nothing.
      Passing the result to a call is a use, whatever the callee does with it.
      Only a global function whose scheme leaves the argument free passes it on.
      A function that carries the result counts like the result itself. A
@@ -186,7 +186,9 @@ end) = struct
      only returns it, still counts as a use. So does unpacking a tuple bound to
      a name, and a second argument to a global function that took the result. A
      captured hole is refused after arithmetic too, although its type is not
-     generalized.
+     generalized. When the used result is itself a function, every hole written
+     in it or reached through its captures is refused, even one it does not
+     return.
      Two cases stay outside: the recursive calls of a toplevel definition,
      whose name the graph does not bind, and the type [()] a sequence or a unit
      pattern gives a discarded result.
@@ -1183,22 +1185,23 @@ end) = struct
       | _ when not (obs_val_has_holes v) -> v
       | Ov_lam _ | Ov_rec_def _ | Ov_cns_rec _ -> recur_of ~written (Rs_value v)
       | _ -> if written then Ov_unknown else recur_of (Rs_value v) in
-    (* What each lambda's body and each cached expression returned. *)
-    let walk_results = Hashtbl.create 8 in
-    let record_result oe_id res =
-      let known = Option.value ~default:[] (Hashtbl.find_opt walk_results oe_id) in
-      let res = escape res in
-      if known = [] || not (List.exists (fun v -> obs_val_id v = obs_val_id res) known) then
-        Hashtbl.replace walk_results oe_id (res :: known) in
-    (* What the arms of a function with several return. They share a type. *)
-    let joined_results = Hashtbl.create 8 in
-    let record_joined lam_oe_id res =
-      let known = Option.value ~default:[] (Hashtbl.find_opt joined_results lam_oe_id) in
+    let record results oe_id res =
+      let known = Option.value ~default:[] (Hashtbl.find_opt results oe_id) in
       let res = escape res in
       if not (List.exists (fun v -> obs_val_id v = obs_val_id res) known) then
-        Hashtbl.replace joined_results lam_oe_id (res :: known) in
+        Hashtbl.replace results oe_id (res :: known) in
+    (* What each lambda's body and each cached expression returned. *)
+    let walk_results = Hashtbl.create 8 in
+    (* What the arms of a function with several return. They share a type. *)
+    let joined_results = Hashtbl.create 8 in
     let discover_cache = Hashtbl.create 32 in
     let visited_arms = Hashtbl.create 32 in
+    (* A walk that looks for only some of an arm's holes does not stand for
+       the arm: it leaves the closures inside unread. *)
+    let visit_arm (lo, hi) lam_oe_id idx arm =
+      if List.for_all (fun oe -> oe.oe_lo > oe.oe_hi || lo <= oe.oe_lo && oe.oe_hi <= hi)
+          (arm_oes arm) then
+        Hashtbl.replace visited_arms (lam_oe_id, idx) () in
     let deferred_lams = ref [] in
     let d_steps = ref 0 in
     let has_seq_eligible =
@@ -1308,7 +1311,7 @@ end) = struct
           let res, br =
             Fun.protect ~finally:(fun () -> hole_collectors := saved_collectors) (fun () ->
                 f ~rel_pos:body_rel_pos eff_allowed) in
-          record_result oe.oe_id res;
+          record walk_results oe.oe_id res;
           Hashtbl.replace tainted_walk_cache key (res, br, summary_opt);
           (match summary_opt, !hole_collectors with
            | Some s, top :: _ -> top.rs_children <- (s, rel_pos) :: top.rs_children
@@ -1817,8 +1820,8 @@ end) = struct
             let res, br =
               Fun.protect ~finally:(fun () -> hole_collectors := saved_collectors) (fun () ->
                   if is_straight_line_lam arms shadowed_arms then begin
-                    Hashtbl.replace visited_arms (lam_oe_id, 0) ();
                     let arm = List.hd arms in
+                    visit_arm eff_allowed lam_oe_id 0 arm;
                     walk ~eff_unused ~rel_pos:body_rel_pos eff_allowed (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
                   end else begin
                     (* Cutoff for outer holes at a branch choice: mark any outer
@@ -1839,12 +1842,12 @@ end) = struct
                                 has_holes eff_allowed oe || captures_recur env' oe)
                                 (arm_oes arm)
                             then begin
-                              Hashtbl.replace visited_arms (lam_oe_id, idx) ();
+                              visit_arm eff_allowed lam_oe_id idx arm;
                               let carries env oe = captures_result env oe || captures_recur env oe in
                               walk_choice_arm ~carries ~eff_unused ~rel_pos:body_rel_pos eff_allowed env' idx arm
                             end else Ov_none)
                           arms in
-                      List.iter (record_joined lam_oe_id) arm_results;
+                      List.iter (record joined_results lam_oe_id) arm_results;
                       (* An arm that reaches a recursive result was walked, and
                          its own result says whether it returns one. *)
                       let unread = List.filter (fun v -> not (reaches_recur v))
@@ -1854,7 +1857,7 @@ end) = struct
                       intern_ambiguous (v2 :: List.map snd cap_env), true
                   end) in
             let res = if v1_caller_dep then mark_caller_dep res else res in
-            record_result lam_oe_id res;
+            record walk_results lam_oe_id res;
             Hashtbl.replace discover_cache key (res, br, summary_opt);
             (match summary_opt, !hole_collectors with
              | Some s, top :: _ -> top.rs_children <- (s, rel_pos) :: top.rs_children
@@ -1907,8 +1910,8 @@ end) = struct
           walk_sub ~carries ~eff_unused ~rel_pos:arm_pos allowed env' arm.oa_body
         end else
           walk_choice_arm ~carries ~eff_unused ~rel_pos:arm_pos allowed env' idx arm in
-      record_result lam_oe_id res;
-      if joined then record_joined lam_oe_id res;
+      record walk_results lam_oe_id res;
+      if joined then record joined_results lam_oe_id res;
       if eff_unused then defer_returned allowed res in
     let all = 1, max_int in
     defer_returned all (fst (walk ~eff_unused:true ~rel_pos:Pos_tail all [] root));
