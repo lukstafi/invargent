@@ -519,7 +519,9 @@ type binding_site =
 type prepared_interface = {
   annotated : Terms.struct_item list;
   active_imported : ((string * Defs.loc), Interface.val_entry) Hashtbl.t;
-  published_checks : (Defs.loc, (string * Interface.val_entry) list) Hashtbl.t;
+  published_checks : (Defs.loc, (string * Interface.val_entry * bool) list) Hashtbl.t;
+  (** Interface entries to compare with the committed schemes of a definition.
+      The flag says that a rigid source annotation fixes the scheme. *)
 }
 
 let drop_n n xs =
@@ -588,9 +590,12 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   let cur_lattice = ref LatticeDefs.empty_poset in
   let active_imported = Hashtbl.create 32 in
   let published_checks = Hashtbl.create 16 in
-  let add_published_check loc pair =
+  let add_published_check loc annot (x, entry) =
+    let annotated = match annot with
+      | Some { flexible; _ } -> not flexible
+      | None -> false in
     let prev = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
-    Hashtbl.replace published_checks loc (prev @ [pair]) in
+    Hashtbl.replace published_checks loc (prev @ [x, entry, annotated]) in
   (* Every scheme is checked against the whole program's declarations:
      a built-in such as [Array] passes the site check before its own
      declaration, so only the whole program fixes its arity and sorts.
@@ -648,22 +653,22 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
                                    loc)])
              else [item]
            | _ -> [item])
-        | LetRecVal (_, x, _, Some _, _, loc)
-        | LetVal (_, PVar (x, _), _, Some _, loc) ->
+        | LetRecVal (_, x, _, (Some _ as annot), _, loc)
+        | LetVal (_, PVar (x, _), _, (Some _ as annot), loc) ->
           (if mode = Verify then
              match Hashtbl.find_opt named_matches idx with
              | Some entry ->
                if validate_or_fail idx x entry then
-                 add_published_check loc (x, entry)
+                 add_published_check loc annot (x, entry)
              | None -> ());
           [item]
-        | LetVal (_, _, _, _, loc) ->
+        | LetVal (_, _, _, annot, loc) ->
           (if mode = Verify then
              match Hashtbl.find_opt pat_matches idx with
              | Some pairs ->
                List.iter (fun (x, entry) ->
                    if validate_or_fail idx x entry then
-                     add_published_check loc (x, entry)) pairs
+                     add_published_check loc annot (x, entry)) pairs
              | None -> ());
           [item]
         | OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
@@ -677,7 +682,7 @@ let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
   let check_inhabited (entry : Interface.val_entry) =
     let _, phi, _ = entry.ve_scheme in
     ignore (Infer.check_rigid_inhabited entry.ve_loc phi) in
-  let check_binding ~loc ~choices name (entry : Interface.val_entry) published =
+  let check_binding ~loc ~annotated ~choices name (entry : Interface.val_entry) published =
     check_inhabited entry;
     let views = Option.value (List.assoc_opt name choices.views) ~default:[] in
     let written_packages = Interface.packages_of_entry entry in
@@ -685,23 +690,24 @@ let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
       Contract.check_interface_scheme ~views ~written_packages
         ~written:entry.ve_scheme ~published () in
     if outcome <> Contract.Satisfied then
-      on_verdicts ~extra_packages:written_packages
+      on_verdicts ~annotated ~extra_packages:written_packages
         [Contract.{ name; loc; local = false; written = entry.ve_scheme;
                     published; flexible = false; outcome }] in
-  let pairs_at loc = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
+  let checks_at loc = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
   List.iter (function
       | ILetRecVal (_, x, _, sch, _, choices, _, loc) ->
-        List.iter (fun (name, entry) ->
-            if name = x then check_binding ~loc ~choices x entry sch) (pairs_at loc)
+        List.iter (fun (name, entry, annotated) ->
+            if name = x then check_binding ~loc ~annotated ~choices x entry sch)
+          (checks_at loc)
       | ILetVal (_, _, _, _, typ_schs, choices, _, loc) ->
-        List.iter (fun (name, (entry : Interface.val_entry)) ->
+        List.iter (fun (name, (entry : Interface.val_entry), annotated) ->
             match List.assoc_opt name typ_schs with
             | None ->
               raise (Report_toplevel
                        (Printf.sprintf "Interface %s declares val %s, which produced no binding"
                           sig_fname name, Some entry.ve_loc))
-            | Some pub_sch -> check_binding ~loc ~choices name entry pub_sch)
-          (pairs_at loc)
+            | Some pub_sch -> check_binding ~loc ~annotated ~choices name entry pub_sch)
+          (checks_at loc)
       | _ -> ()) items
 
 let same_existing_path p1 p2 =
@@ -763,6 +769,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     Infer.annotating_letin := infer_annot_letin in
   Infer.annotating_fun := infer_annot_fun || full_annot;
   Infer.annotating_letin := infer_annot_letin || full_annot;
+  (* An imported scheme annotates a definition that the source leaves
+     unannotated, so the refusal reports what the search inferred. *)
+  let imported_origin = Contract.Interface { file = sig_fname; annotated = false } in
   let make_written_handler ~mode prep_opt source_refused =
     let default_source vs =
       match on_written_schemes with
@@ -779,13 +788,13 @@ let process_file ?(do_sig=false) ?(do_ml=false)
          (match on_written_schemes, failing with
           | Some f, _ -> f vs
           | None, primary :: _ when is_imported primary ->
-            Contract.refuse_with ~origin:(Contract.Interface sig_fname) vs
+            Contract.refuse_with ~origin:imported_origin vs
           | None, _ -> Contract.refuse vs);
          (* A caller's callback decides about source contracts only; it
             cannot waive the interface being verified. *)
          match List.filter is_imported failing with
          | [] -> ()
-         | imported -> Contract.refuse_with ~origin:(Contract.Interface sig_fname) imported)
+         | imported -> Contract.refuse_with ~origin:imported_origin imported)
     | Update, Some prep ->
       (fun vs ->
          let failing = List.filter (fun (v : Contract.verdict) ->
@@ -799,9 +808,10 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     match interface_mode, prep_opt with
     | Verify, Some prep ->
       Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
-              ~on_verdicts:(fun ~extra_packages vs ->
+              ~on_verdicts:(fun ~annotated ~extra_packages vs ->
                   Option.iter (fun f -> f vs) on_written_schemes;
-                  Contract.refuse_with ~origin:(Contract.Interface sig_fname)
+                  Contract.refuse_with
+                    ~origin:(Contract.Interface { file = sig_fname; annotated })
                     ~extra_packages vs))
     | _ -> None in
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (

@@ -1370,7 +1370,7 @@ let format_strengthened witnesses atoms =
 
 type refusal_origin =
   | Source
-  | Interface of string
+  | Interface of { file : string; annotated : bool }
 
 let with_extra_packages extra_packages f =
   if extra_packages = [] then f ()
@@ -1406,23 +1406,25 @@ let format_one ~origin v =
       v.name reason
       (one_line pr_typscheme v.written)
       (one_line pr_typscheme v.published)
-  | Interface iface, Strengthened (witnesses, atoms) ->
+  | Interface { file; annotated }, Strengthened (witnesses, atoms) ->
+    let kind = if annotated then "annotated" else "inferred" in
     Printf.sprintf
-      "The interface %s requires a more general type for %s, and the inferred type needs more:\n\
+      "The interface %s requires a more general type for %s, and the %s type needs more:\n\
       \  %s\n\
       \  interface: %s\n\
-      \  inferred: %s"
-      iface v.name
+      \  %s: %s"
+      file v.name kind
       (format_strengthened witnesses atoms)
       (one_line pr_typscheme v.written)
-      (one_line pr_typscheme v.published)
-  | Interface iface, Undetermined reason ->
+      kind (one_line pr_typscheme v.published)
+  | Interface { file; annotated }, Undetermined reason ->
     Printf.sprintf
       "The interface %s could not be verified for %s (%s):\n\
       \  interface: %s\n\
-      \  inferred: %s"
-      iface v.name reason
+      \  %s: %s"
+      file v.name reason
       (one_line pr_typscheme v.written)
+      (if annotated then "annotated" else "inferred")
       (one_line pr_typscheme v.published)
 
 let failing_rigid verdicts =
@@ -1442,11 +1444,16 @@ let format_refusal_with ~origin ?(extra_packages = []) verdicts =
       | Source ->
         "\nThe search chose this answer; it does not prove that the written type fails.\n\
          Write the atoms in the precondition, or add _ to let inference add them."
-      | Interface iface ->
+      | Interface { file; annotated = true } ->
+        Printf.sprintf
+          "\nThe source annotation fixes the type of %s; the search did not choose it.\n\
+           Change the annotation, update the interface %s, or run with -update to regenerate the interface."
+          primary.name file
+      | Interface { file; annotated = false } ->
         Printf.sprintf
           "\nThe search chose this answer; it does not prove that the interface type fails.\n\
            Update the interface %s, or run with -update to regenerate it."
-          iface in
+          file in
     String.concat "\n" parts ^ footer
 
 let format_refusal verdicts =
