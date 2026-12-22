@@ -3018,6 +3018,10 @@ let tests = "NumLogic" >::: [
          k60 ^ "/3 ≤ " ^ low ^ " y1") third;
       misses "opposite direction of a bound"
         (cycle ^ " ∧ 1/2 ≤ " ^ low ^ " z") (low ^ " x ≤ 1/4 + " ^ low ^ " y");
+      misses "mark lost when the source's own terms combine"
+        ("z = 2 x ∧ w + z = 0 ∧ 1/2 - z = " ^ low ^ " z + w") ("1/4 = " ^ low ^ " x");
+      misses "source out of range before replacement"
+        ("z = 2 x ∧ w = 0 ∧ 1/2 - 2 w = " ^ low ^ " z + " ^ high ^ " w") ("1/4 = " ^ low ^ " x");
       misses "perturbed mark through a cycle"
         (cycle ^ " ∧ 1/2 - 2 x + 2 y = " ^ low ^ " z")
         ("1/2 - 2 x + 2 y = " ^ low ^ " x + " ^ low ^ " x - " ^ low ^ " y - " ^ low ^ " y");
@@ -3040,6 +3044,18 @@ let tests = "NumLogic" >::: [
             (match outcome "z = 2 x - 2 y" with Scale_recovered _ -> true | _ -> false);
           assert_bool "a cycle does not"
             (outcome cycle = Scale_miss));
+      "the row limit falls in one place for every order of the bounds" >:: (fun () ->
+          let v s = Lin (1, 1, VNam (Num_sort, s)) in
+          let q = v "a" in
+          let lower = List.init 100 (fun n -> Leq (v (Printf.sprintf "l%d" n), q, dummy_loc)) in
+          (* The tightest of these bounds makes the others redundant. *)
+          let upper = List.init 100 (fun n -> Leq (q, Add [v "r"; Cst (n, 1)], dummy_loc)) in
+          let cnj = numeric_formula (cycle ^ " ∧ " ^ half) in
+          List.iter (fun bounds ->
+              assert_bool "the cycle still binds"
+                (match detail ~solved:false (cnj @ bounds) quarter with
+                 | Scale_recovered _ -> true | _ -> false))
+            [lower @ upper; lower @ List.rev upper; List.rev upper @ lower; upper @ lower]);
     ]);
   "#959 residual" >::: (
     let low = string_of_int min_int in

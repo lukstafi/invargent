@@ -359,13 +359,17 @@ type source_scale_result =
     site, keeping candidate coordinates fixed.
 
     A source is an affine comparison of the conjunction with a literal
-    [min_int] and a fractional entry. It witnesses the candidate when
-    replacing its other coordinates by expressions over the candidate's
-    turns it into a nonzero multiple of the candidate, positive for an
-    inequality. An equation needs a source equation or two source bounds in
-    opposite directions. The literal must reach some entry of the candidate
-    with no other term contributing there. That entry becomes [min_int] in
-    the published row, which fixes the scale.
+    [min_int] and a fractional entry. It must qualify before any replacement:
+    once the comparison's own terms are combined, the literal's entry is still
+    [min_int], some entry is a fraction, and the row fits [row_fits_atom].
+    Terms that would cancel only after a replacement do not count.
+
+    A source witnesses the candidate when replacing its other coordinates by
+    expressions over the candidate's turns it into a nonzero multiple of the
+    candidate, positive for an inequality. An equation needs a source equation
+    or two source bounds in opposite directions. The literal must reach some
+    entry of the candidate with no other term contributing there. A scaled
+    image puts [min_int] at that entry, which fixes its scale.
 
     Closed binding boundary: the replacements come from the affine atoms of
     the conjunction whose coefficients and constant fit within [max_int]. An
@@ -388,10 +392,11 @@ type source_scale_result =
     it raises [Failure "int_of_big_int"], which [Search] and [Infer] turn into
     a located numeric [Terms.NoAnswer].
 
-    For a witnessed equation with no scaled image that fits [row_fits_atom],
-    publishes a two-summand integer split spelling when an image or the
-    normalized or original candidate satisfies [row_fits_split_eq]; otherwise
-    returns [Scale_blocked]. Partial application shares the source and affine
+    Publishes a scaled image that fits [row_fits_atom]. For a witnessed
+    equation without one, publishes a two-summand integer split spelling of
+    the first of these that satisfies [row_fits_split_eq]: a scaled image, the
+    normalized candidate, the original candidate. The last two keep their own
+    scale and need not contain [min_int]. Otherwise returns [Scale_blocked]. Partial application shares the source and affine
     rows. *)
 val source_scale_detail :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->

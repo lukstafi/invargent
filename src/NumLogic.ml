@@ -2965,6 +2965,11 @@ let source_scale_detail ~cmp_v cnj =
            | _ -> None)
         | _ -> None) cnj) in
     if ineqn = [] then eqn else
+    (* [solve] orders rows by pivot alone, and a bound costs less once a
+       tighter one precedes it. A full order, tightest first, makes the row
+       limit fall in the same place for every order of the conjunction. *)
+    let tightest_first = List.sort (fun a b -> compare_w ~cmp_v b a) in
+    let eqn = tightest_first eqn and ineqn = tightest_first ineqn in
     match solve_rows ~charge:(row_charge (Some tight_row_limit)) ~ineqn ~cmp_v eqn with
     | eqs -> eqn @ List.filter (fun row -> zero_p (subst_w ~cmp_v eqs row)) ineqn
     | exception Projection_limit _ -> eqn) in
