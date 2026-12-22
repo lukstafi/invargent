@@ -9504,12 +9504,11 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
   simplex_outer "liquid_simplex_step_6a" 2862;
   simplex_outer "liquid_simplex_step_6a_3" 2689;
   "#1037 guard: a local helper's contract composes those of the helpers it calls" >:: (fun () ->
-      let header = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
+      let header = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0); print_string \"used \""
 external let any : ∀a. a → () = "fun _ -> ()"
-external let need_bool : Bool → () = "fun _ -> ()"
 |hole} in
       let guard call =
-        "let rec g k j = if ? then (if 0 <= k then " ^ call ^ " else ()) else () in g 1 x; ()" in
+        "let rec g k j = if ? then (if 0 <= k then " ^ call ^ " else ()) else () in g 0 x; ()" in
       let assert_open r name = match monomorphic_local r name with
         | Terms.TVar _ -> ()
         | _ -> assert_failure ("expected an open local: " ^ name) in
@@ -9520,8 +9519,10 @@ external let need_bool : Bool → () = "fun _ -> ()"
         assert_equal ~msg:body [] r.Holes.given;
         assert_equal ~msg:body (Some Holes.Else_checks) g.Holes.else_status;
         assert_equal ~msg:body ~printer:(Option.value ~default:"none") (Some "1 <= j") g.guard_edit;
-        let _, annot = infer_source (apply_guard source) in
-        check_and_run annot in
+        (* The guard admits the first call alone, which then reaches
+           [need_pos] through the helpers. *)
+        let _, annot = infer_source (apply_guard source ^ "let positive = f 2\nlet zero = f 0\n") in
+        check_and_run ~expect_output:"used " annot in
       List.iter offers
         ["let f x = let rec h1 y = need_pos y in let rec h2 y = h1 y in " ^ guard "h2 j";
          "let f x = let rec h1 y = need_pos y in let rec h2 y = h1 y in let rec h3 y = h2 y in " ^ guard "h3 j";
@@ -9538,11 +9539,15 @@ external let need_bool : Bool → () = "fun _ -> ()"
       (* [h1] forces the type of [z], which it captures, and [h2] passes that on. *)
       let r, _ = single_guard (header ^ "let f x z = let rec g k j = (let rec h1 y = (if y <= 0 then need_pos z else ()) in let rec h2 y = h1 y in if ? then (h2 k; need_pos j) else ()) in g 1 x; ()\n") in
       assert_integer_locals r ["k"; "j"; "z"];
-      (* Each call has its own instance of the composed contract. *)
-      let r, g = single_guard (header ^ "let f x b = let rec h1 y = any y in let rec h2 y = h1 y in let rec g k j c = if ? then (h2 c; h2 j; need_pos j; need_bool c) else () in g 1 x b; ()\n") in
-      assert_integer_locals r ["j"];
-      assert_equal (Terms.TCons (CNam "Bool", [])) (monomorphic_local r "c");
-      assert_equal (Some "1 <= j") g.Holes.guard_edit;
+      (* Each call has its own instance of a contract, within [h2]'s contract
+         and in the arm. Were [a] shared between two calls, the types would
+         clash and [j], which only these calls type, would stay open. *)
+      List.iter (fun (inner, arm) ->
+          let r, g = single_guard (header ^ "let f x = let rec h1 a y = need_pos y in let rec h2 a y = "
+                                   ^ inner ^ " in let rec g k j = if ? then " ^ arm ^ " else () in g 1 x; ()\n") in
+          assert_integer_locals r ["j"];
+          assert_equal ~msg:inner (Some "1 <= j") g.Holes.guard_edit)
+        ["(h1 True y; h1 0 y)", "h2 k j"; "h1 a y", "(h2 True j; h2 0 j)"];
       (* No contract is composed for a definition outside [f], for [f] or for
          the unfinished [g], so [j] stays open. Each control has a definition
          that would type [j] if the pass looked it up by name or read its
