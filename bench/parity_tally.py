@@ -120,6 +120,26 @@ worktree compiler on the worktree's corpus instead. Both modes exit non-zero
 naming each changed or unpaired row when any verdict, interface, input, row
 set, schema, or compared metadata differs, or when either side hits a tool
 error.
+
+`--add-flag FLAG` and `--drop-flag NAME` (both repeatable) change the flags of
+every selected fixture, on both sides of a comparison. FLAG is one compiler
+option, with its value after a space when it takes one. NAME is an option name
+alone, and dropping it drops its value too. Drops apply before adds. Dropping
+an option a fixture lacks leaves that fixture alone, as does adding one it has
+with the same value. The header records the overrides as `drop_flags` and
+`add_flags`, and each row's `flags` cell holds the flags that ran.
+`must_decide` fixtures keep `-check_timeout 0`. The tally refuses, before
+running any fixture:
+- text other than one option name and at most one value, or a repeated option;
+- a valueless option both dropped and added;
+- dropping an option that no selected fixture has;
+- adding an option that a fixture has with another value (drop it as well);
+- adding an option in `RESERVED_FLAGS`;
+- adding an option that a compiler under test rejects, or giving it a value
+  it does not take, or omitting one it needs;
+- overrides with suite pass counts, which come from runs without them.
+Fixture flags are read in the same form, and any other form is refused when an
+override is given.
 """
 import argparse
 import collections
@@ -170,6 +190,23 @@ TRACE_PASS = re.compile(
     r"TRACE pass [0-9]+(?: restart)?(?: retry)?(?: supplier)?"
     r" pass_count=([1-9][0-9]*) t=[0-9]+\.[0-9]{3}s"
 )
+FLAG_NAME = re.compile(r"-[A-Za-z][A-Za-z0-9_]*")
+# Options `--add-flag` refuses: those the tally passes itself, and those that
+# replace the inference run or change the output the tally classifies.
+RESERVED_FLAGS = {
+    "-check_timeout": "use --check-timeout",
+    "-trace": "use --cli-pass-counts",
+    # Its value is an executable that `--out` could overwrite unnoticed.
+    "-check_solver": "the tally runs z3, whose version the header records",
+    **dict.fromkeys(("-no_verif", "-no_ml", "-no_check"), "the tally sets it"),
+    **dict.fromkeys(
+        ("-help", "-list_strategies", "-verify", "-update", "-no_sig", "-overwrite_ml",
+         "-ml_file", "-holes_json", "-check_log", "-horn", "-horn_entry", "-horn_int",
+         "-horn_check_answer", "-horn_model", "-show_extypes", "-inform", "-time",
+         "-check_verbose", "-reached", "-trace_answers"),
+        "it changes what the compiler reads or reports, not how it infers or checks",
+    ),
+}
 PASS_COLUMNS = ("new_max_pass_count", "new_pass_count_source")
 OUNIT_COORDINATOR = re.compile(r"\d{4}-\d{2}-\d{2}T\S+ \S+#00 ([IEW]): (.*)")
 OUNIT_RESULTS = (
@@ -546,6 +583,145 @@ def select_fixtures(fixtures, *, scope="all", programs=None, examples_dir=None):
     if not scoped:
         raise ValueError(f"no fixtures selected for scope {scope!r}")
     return scoped
+
+
+def parse_flags(text):
+    """Map each option in a flag string to its value, or None for a bare option.
+
+    >>> parse_flags("-full_annot -affine_penalty -1")
+    {'-full_annot': None, '-affine_penalty': '-1'}
+    """
+    flags = {}
+    name = None
+    for token in text.split():
+        if FLAG_NAME.fullmatch(token):
+            if token in flags:
+                raise ValueError(f"repeated option {token} in {text!r}")
+            name = token
+            flags[name] = None
+        elif name is None or flags[name] is not None:
+            raise ValueError(f"expected an option name, got {token!r} in {text!r}")
+        else:
+            flags[name] = token
+    return flags
+
+
+def format_flags(flags):
+    return " ".join(name if value is None else f"{name} {value}"
+                    for name, value in flags.items())
+
+
+def parse_flag_overrides(add_flags, drop_flags):
+    """Validate the override options without consulting a compiler or listing."""
+    def collect(option, values):
+        collected = {}
+        for text in values:
+            try:
+                flags = parse_flags(text)
+            except ValueError as e:
+                raise ValueError(f"{option}: {e}") from None
+            if len(flags) != 1:
+                raise ValueError(f"{option}: expected one compiler option, got {text!r}")
+            if flags.keys() & collected.keys():
+                raise ValueError(f"{option}: {next(iter(flags))} given twice")
+            collected.update(flags)
+        return collected
+
+    add = collect("--add-flag", add_flags)
+    drop = collect("--drop-flag", drop_flags)
+    for name, value in drop.items():
+        if value is not None:
+            raise ValueError(f"--drop-flag: give {name} without a value; its value is dropped too")
+        if name in add and add[name] is None:
+            raise ValueError(f"{name} is both dropped and added")
+    for name in add:
+        if name in RESERVED_FLAGS:
+            raise ValueError(f"--add-flag: {name} is reserved: {RESERVED_FLAGS[name]}")
+    return SimpleNamespace(add=add, drop=drop)
+
+
+def flag_overrides_header(overrides):
+    return [f"{key}: {format_flags(flags)}"
+            for key, flags in (("drop_flags", overrides.drop), ("add_flags", overrides.add))
+            if flags]
+
+
+def apply_flag_overrides(overrides, *selections):
+    """Return copies of the fixture selections with the overrides in their flags.
+
+    A dropped option must occur in at least one selection, so that a comparison
+    can drop an option that only one side's listing still has.
+    """
+    if not overrides.add and not overrides.drop:
+        return selections
+    dropped = set()
+    conflicts = {}
+    changed = []
+    for selection in selections:
+        rows = []
+        for fixture in selection:
+            try:
+                flags = parse_flags(fixture["flags"])
+            except ValueError as e:
+                raise ValueError(f"{fixture['program']}: {e}") from None
+            dropped |= flags.keys() & overrides.drop.keys()
+            flags = {name: value for name, value in flags.items() if name not in overrides.drop}
+            for name, value in overrides.add.items():
+                if flags.setdefault(name, value) != value:
+                    conflicts.setdefault(name, {})[fixture["program"]] = flags[name]
+            rows.append(dict(fixture, flags=format_flags(flags)))
+        changed.append(rows)
+    absent = [name for name in overrides.drop if name not in dropped]
+    if absent:
+        raise ValueError(f"--drop-flag: no selected fixture has {', '.join(absent)}")
+    if conflicts:
+        raise ValueError("; ".join(
+            f"--add-flag: {name} has another value in "
+            + ", ".join(f"{program} ({value})" for program, value in found.items())
+            + f"; add --drop-flag={name} to replace it"
+            for name, found in conflicts.items()
+        ))
+    return tuple(changed)
+
+
+def check_added_flags(compiler, overrides):
+    """Refuse an added option unless `compiler` accepts it as written.
+
+    `-help` ends OCaml's option parsing with exit 0. After a bare option it is
+    reached. After an option that takes a value it is consumed as that value.
+    """
+    def probe(*argv):
+        with tempfile.TemporaryDirectory(prefix="invargent-parity-probe-") as work:
+            status, out, err, _ = ev.run_split([compiler, *argv, "-help"], 10, cwd=work)
+        if status is None:
+            raise RuntimeError(f"compiler timed out on {' '.join(argv)} -help: {compiler}")
+        lines = ev.join_output(out, err).strip().splitlines()
+        return status, lines[0][:160] if lines else f"exit {status}"
+
+    for name, value in overrides.add.items():
+        status, detail = probe(name)
+        if value is None:
+            if status != 0:
+                raise RuntimeError(
+                    f"--add-flag: {compiler} does not accept {name} without a value: {detail}")
+            continue
+        if status == 0:
+            raise RuntimeError(f"--add-flag: {name} takes no value in {compiler}")
+        status, detail = probe(name, value)
+        if status != 0:
+            raise RuntimeError(f"--add-flag: {compiler} does not accept {name} {value}: {detail}")
+
+
+def join_override_values(argv):
+    """Write `--add-flag -x` as `--add-flag=-x`, since argparse reads `-x` as an option."""
+    joined = []
+    for arg in argv:
+        if (joined and joined[-1] in ("--add-flag", "--drop-flag")
+                and arg.startswith("-") and not arg.startswith("--")):
+            joined[-1] += "=" + arg
+        else:
+            joined.append(arg)
+    return joined
 
 
 def classify_run(status, out, signature, flags, target_text, err="", *,
@@ -1060,7 +1236,7 @@ def _check_compare_output_pair(out_dir, selected, head_compiler, *, extra_inputs
     return None
 
 
-def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
+def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header, overrides):
     """Run baseline and head tallies, write `base.csv` and `head.csv`, and compare."""
     base_compiler_arg = args.base_compiler
     if base_compiler_arg is not None:
@@ -1070,6 +1246,7 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
             return 1
         try:
             check_single_search_compiler(base_compiler_arg)
+            check_added_flags(base_compiler_arg, overrides)
         except (OSError, RuntimeError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
@@ -1107,6 +1284,7 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
                 if not os.path.exists(base_compiler):
                     raise RuntimeError(f"base compiler executable not found: {base_compiler}")
                 check_single_search_compiler(base_compiler)
+                check_added_flags(base_compiler, overrides)
                 base_examples = os.path.join(base_src, "examples")
                 base_registry = FIXTURE_REGISTRY_PATH
                 if not os.path.exists(os.path.join(base_src, base_registry)):
@@ -1152,6 +1330,8 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
             base_listing_header = head_listing_header
 
         try:
+            base_selected, head_selected = apply_flag_overrides(
+                overrides, base_selected, head_selected)
             base_counts = load_suite_pass_counts(
                 args.base_suite_pass_counts, base_compiler, args.check_timeout, revision=base_sha,
             )
@@ -1162,15 +1342,20 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
             print(f"error: {e}", file=sys.stderr)
             return 1
 
-        limits = limits_header(args.infer_timeout, args.check_timeout)
+        run_header = [
+            f"scope: {args.scope}",
+            *flag_overrides_header(overrides),
+            "search: new",
+            limits_header(args.infer_timeout, args.check_timeout),
+        ]
         base_tc = ev.toolchain(None, compiler=base_compiler, revision=base_revision,
                                exclude_paths=exclude_paths)
-        base_header = base_tc + base_listing_header + [f"scope: {args.scope}", "search: new", limits]
+        base_header = base_tc + base_listing_header + run_header
 
         head_revision = "unknown (external --compiler)" if args.compiler else None
         head_tc = ev.toolchain(None, compiler=head_compiler, revision=head_revision,
                                exclude_paths=exclude_paths)
-        head_header = head_tc + head_listing_header + [f"scope: {args.scope}", "search: new", limits]
+        head_header = head_tc + head_listing_header + run_header
 
         try:
             base_rows = run_tally(
@@ -1317,7 +1502,25 @@ def main(argv=None):
         help=f"default -check_timeout in ms for non-must_decide fixtures "
              f"(default: {ev.DEFAULT_CHECK_TIMEOUT_MS}; 0 uses rlimit alone)",
     )
-    args = ap.parse_args(argv)
+    ap.add_argument(
+        "--add-flag", action="append", default=[], metavar="FLAG",
+        help="add one compiler option to every selected fixture's flags, quoted with "
+             "its value if it takes one, as in '-iterations_timeout 24' (repeatable)",
+    )
+    ap.add_argument(
+        "--drop-flag", action="append", default=[], metavar="NAME",
+        help="drop the named compiler option and its value from every selected "
+             "fixture's flags, before any --add-flag (repeatable)",
+    )
+    args = ap.parse_args(join_override_values(argv))
+    try:
+        overrides = parse_flag_overrides(args.add_flag, args.drop_flag)
+    except ValueError as e:
+        ap.error(str(e))
+    if (overrides.add or overrides.drop) and (
+            args.suite_pass_counts or args.base_suite_pass_counts):
+        ap.error("--add-flag and --drop-flag cannot be combined with suite pass counts, "
+                 "which come from runs without the overrides; use --cli-pass-counts alone")
     if args.jobs < 1:
         ap.error("--jobs must be at least 1")
     if args.infer_timeout < 1:
@@ -1391,8 +1594,16 @@ def main(argv=None):
             print(f"error: {e}", file=sys.stderr)
             return 1
 
+    try:
+        check_added_flags(compiler, overrides)
+        if not compare_mode:
+            selected, = apply_flag_overrides(overrides, selected)
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
     if compare_mode:
-        return _run_compare_mode(args, compiler, selected, listing_header)
+        return _run_compare_mode(args, compiler, selected, listing_header, overrides)
 
     if args.out:
         collision = find_out_input_collision(
@@ -1417,6 +1628,7 @@ def main(argv=None):
                       exclude_paths=exclude_paths)
     header_lines = tc + listing_header + [
         f"scope: {args.scope}",
+        *flag_overrides_header(overrides),
         "search: new",
         limits_header(args.infer_timeout, args.check_timeout),
     ]

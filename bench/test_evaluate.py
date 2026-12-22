@@ -6901,7 +6901,7 @@ class ParityTallyTest(unittest.TestCase):
         self.assertEqual(solver_lookalike["outcome"], "checker_refuted")
 
     @staticmethod
-    def write_fake_compiler(scratch, *, fixed_signature=None):
+    def write_fake_compiler(scratch, *, fixed_signature=None, bare_flags=("-auto", "-prefer_guess")):
         """Write a fake `invargent` whose behaviour `mode.txt` selects.
 
         It logs each argv to `calls.jsonl`. It rejects retired search flags
@@ -6911,6 +6911,9 @@ class ParityTallyTest(unittest.TestCase):
         or in mode `rerun_missing_gadti` exits 0 without writing it. When
         `fixed_signature` is set, accepting runs write that string instead of
         reading `<examples>/<name>.gadti.target`.
+
+        `OPTION [VALUE] -help` answers as OCaml's `Arg` does for `bare_flags`
+        and for two options that take an integer.
         """
         calls_log = os.path.join(scratch, "calls.jsonl")
         mode_file = os.path.join(scratch, "mode.txt")
@@ -6936,6 +6939,18 @@ class ParityTallyTest(unittest.TestCase):
                             sys.exit(2)
                         print("Usage: fake_invargent [OPTIONS] source.gadt")
                         sys.exit(0)
+                    if argv[-1] == "-help":
+                        valued = ("-iterations_timeout", "-num_abduction_timeout")
+                        if argv[0] in valued and argv[1].isdigit():
+                            sys.exit(0)
+                        if argv[0] in valued:
+                            print(f"fake_invargent: wrong argument '{{argv[1]}}'; option "
+                                  f"'{{argv[0]}}' expects an integer.", file=sys.stderr)
+                            sys.exit(2)
+                        if argv[0] in {bare_flags!r}:
+                            sys.exit(0)
+                        print(f"fake_invargent: unknown option '{{argv[0]}}'.", file=sys.stderr)
+                        sys.exit(2)
                     with open({calls_log!r}, "a", encoding="utf-8") as log:
                         log.write(json.dumps(argv) + "\\n")
                     for retired in ("-old_search", "-new_search"):
@@ -6993,6 +7008,215 @@ class ParityTallyTest(unittest.TestCase):
                 """))
         os.chmod(compiler, 0o755)
         return compiler, calls_log, mode_file
+
+    def _run_override_tally(self, scratch, compiler, calls_log, *args):
+        """Run the CLI on four fixtures; return the process and the logged argvs by fixture.
+
+        Without overrides, `broader_guard` has no flags, `issue2` has two bare
+        ones, `moving_native_menu` has `-num_abduction_timeout 40` and is in
+        `must_decide`, and `liquid_bsearch_simpler_exact` is an expected
+        rejection that gets an unchecked rerun.
+        """
+        if os.path.exists(calls_log):
+            os.remove(calls_log)
+        proc = subprocess.run(
+            [sys.executable, "-B", PARITY_TALLY_PY, "--no-build", "--compiler", compiler,
+             "--jobs", "1", "--check-timeout", "45000", *args,
+             "broader_guard", "issue2", "moving_native_menu", "liquid_bsearch_simpler_exact"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        calls = collections.defaultdict(list)
+        if os.path.exists(calls_log):
+            for line in read_text(calls_log).splitlines():
+                argv = json.loads(line)
+                self.assertEqual(argv[:2], ["-no_verif", "-no_ml"])
+                calls[argv[-1][:-len(".gadt")]].append(" ".join(argv[2:-1]))
+        return proc, dict(calls)
+
+    def test_flag_overrides_in_single_run_and_base_compiler_modes(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-flags-", dir=temp_parent()
+        ) as scratch:
+            compiler, calls_log, mode_file = self.write_fake_compiler(scratch)
+            Path(mode_file).write_text("after", encoding="utf-8")
+            plain_calls = {
+                "broader_guard": ["-check_timeout 45000"],
+                "issue2": ["-full_annot -keep_assert_false -check_timeout 45000"],
+                "moving_native_menu": ["-num_abduction_timeout 40 -check_timeout 0"],
+                "liquid_bsearch_simpler_exact": [
+                    "-check_timeout 45000", "-check_timeout 45000 -no_check"],
+            }
+            # `-full_annot` is dropped from the one row that has it, the valued
+            # option is replaced, and `must_decide` keeps `-check_timeout 0`.
+            overrides = [
+                "--drop-flag", "-full_annot", "--drop-flag=-num_abduction_timeout",
+                "--add-flag", "-auto", "--add-flag", "-num_abduction_timeout  60",
+            ]
+            added = "-auto -num_abduction_timeout 60"
+            changed_flags = {
+                "broader_guard": added,
+                "issue2": "-keep_assert_false " + added,
+                "moving_native_menu": added,
+                "liquid_bsearch_simpler_exact": added,
+            }
+            changed_calls = {
+                "broader_guard": [added + " -check_timeout 45000"],
+                "issue2": [f"-keep_assert_false {added} -check_timeout 45000"],
+                "moving_native_menu": [added + " -check_timeout 0"],
+                "liquid_bsearch_simpler_exact": [
+                    added + " -check_timeout 45000", added + " -check_timeout 45000 -no_check"],
+            }
+            headers = ["# drop_flags: -full_annot -num_abduction_timeout",
+                       "# add_flags: " + added]
+
+            def header(path):
+                return [line for line in read_text(path).splitlines()
+                        if line.startswith("# ") and not line.startswith("# date: ")]
+
+            single = os.path.join(scratch, "single.csv")
+            plain = os.path.join(scratch, "plain.csv")
+            proc, calls = self._run_override_tally(
+                scratch, compiler, calls_log, "--out", plain)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(calls, plain_calls)
+            proc, calls = self._run_override_tally(
+                scratch, compiler, calls_log, "--out", single, *overrides)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(calls, changed_calls)
+            self.assertEqual({r["program"]: r["flags"] for r in read_csv_rows(single)},
+                             changed_flags)
+            # The overrides are the only header lines the options add.
+            self.assertEqual([line for line in header(single) if line not in headers],
+                             header(plain))
+            self.assertEqual([line for line in header(single) if line in headers], headers)
+            diff = run_compare(plain, single)
+            self.assertIn("input changed: flags ('' -> '-auto -num_abduction_timeout 60')",
+                          diff.stdout)
+
+            out_dir = os.path.join(scratch, "compare")
+            proc, calls = self._run_override_tally(
+                scratch, compiler, calls_log, "--base-compiler", compiler,
+                "--out", out_dir, *overrides)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("No row differences.", proc.stdout)
+            self.assertEqual(calls, {name: runs * 2 for name, runs in changed_calls.items()})
+            for side in ("base.csv", "head.csv"):
+                path = os.path.join(out_dir, side)
+                self.assertEqual({r["program"]: r["flags"] for r in read_csv_rows(path)},
+                                 changed_flags)
+                self.assertEqual([line for line in header(path) if "_flags:" in line], headers)
+
+            # A row that already has the added option and value runs as before.
+            proc, calls = self._run_override_tally(
+                scratch, compiler, calls_log, "--add-flag=-num_abduction_timeout 40")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(calls["moving_native_menu"], plain_calls["moving_native_menu"])
+            self.assertEqual(calls["broader_guard"],
+                             ["-num_abduction_timeout 40 -check_timeout 45000"])
+
+    def test_flag_overrides_refuse_before_any_fixture_runs(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-flags-", dir=temp_parent()
+        ) as scratch:
+            compiler, calls_log, mode_file = self.write_fake_compiler(scratch)
+            Path(mode_file).write_text("after", encoding="utf-8")
+            counts = os.path.join(scratch, "suite.tsv")
+            usage = (
+                (["--add-flag", "auto"], "expected an option name, got 'auto'"),
+                (["--add-flag="], "expected one compiler option"),
+                (["--add-flag", "-auto -prefer_guess"], "expected one compiler option"),
+                (["--add-flag", "-iterations_timeout 1 2"], "expected an option name, got '2'"),
+                (["--add-flag", "-iterations_timeout=5"], "expected an option name"),
+                (["--add-flag", "-auto", "--add-flag", "-auto"], "-auto given twice"),
+                (["--drop-flag", "-auto", "--drop-flag", "-auto"], "-auto given twice"),
+                (["--drop-flag", "-auto", "--add-flag", "-auto"], "both dropped and added"),
+                (["--drop-flag", "-num_abduction_timeout 40"], "without a value"),
+                (["--add-flag", "-check_timeout 5"], "reserved: use --check-timeout"),
+                (["--add-flag", "-trace"], "reserved: use --cli-pass-counts"),
+                (["--add-flag", "-no_check"], "reserved: the tally sets it"),
+                (["--add-flag", "-check_log log"], "reserved: it changes"),
+                (["--add-flag", "-horn_check_answer"], "reserved: it changes"),
+                (["--add-flag", "-check_solver cvc5"], "reserved: the tally runs z3"),
+                (["--add-flag", "-show_extypes"], "reserved: it changes"),
+                (["--add-flag", "--no-build"], "expected one argument"),
+                (["--add-flag", "-auto", "--suite-pass-counts", counts],
+                 "cannot be combined with suite pass counts"),
+            )
+            compiler_or_rows = (
+                (["--add-flag", "-bogus"], "does not accept -bogus without a value"),
+                (["--add-flag", "-bogus 3"], "does not accept -bogus 3"),
+                (["--add-flag", "-iterations_timeout"],
+                 "does not accept -iterations_timeout without a value"),
+                (["--add-flag", "-iterations_timeout x"], "wrong argument 'x'"),
+                (["--add-flag", "-auto 5"], "-auto takes no value"),
+                (["--drop-flag", "-prefer_guess"], "no selected fixture has -prefer_guess"),
+                (["--add-flag", "-num_abduction_timeout 60"],
+                 "-num_abduction_timeout has another value in moving_native_menu (40); "
+                 "add --drop-flag=-num_abduction_timeout to replace it"),
+            )
+            out = os.path.join(scratch, "out")
+            for status, cases in ((2, usage), (1, compiler_or_rows)):
+                for args, message in cases:
+                    for mode in ([], ["--base-compiler", compiler]):
+                        with self.subTest(args=args, mode=mode):
+                            proc, calls = self._run_override_tally(
+                                scratch, compiler, calls_log, *mode, "--out", out, *args)
+                            self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
+                            self.assertIn(message, proc.stderr)
+                            self.assertEqual(calls, {})
+                            self.assertFalse(os.path.exists(out))
+
+            # The output path names the solver: the refusal leaves its bytes alone.
+            solver = Path(scratch, "base.csv")
+            solver.write_text("solver", encoding="utf-8")
+            for args in (["--out", str(solver)],
+                         ["--base-compiler", compiler, "--out", scratch]):
+                with self.subTest(args=args):
+                    proc, calls = self._run_override_tally(
+                        scratch, compiler, calls_log, *args,
+                        "--add-flag", f"-check_solver {solver}")
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertEqual(calls, {})
+                    self.assertEqual(solver.read_text(encoding="utf-8"), "solver")
+
+            # The head accepts this option, so only the baseline's own probe refuses it.
+            base_dir = os.path.join(scratch, "base")
+            os.mkdir(base_dir)
+            base, base_log, base_mode = self.write_fake_compiler(base_dir, bare_flags=())
+            Path(base_mode).write_text("after", encoding="utf-8")
+            proc, calls = self._run_override_tally(
+                scratch, compiler, calls_log, "--base-compiler", base, "--add-flag", "-auto")
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn(f"{base} does not accept -auto", proc.stderr)
+            self.assertEqual(calls, {})
+            self.assertFalse(os.path.exists(base_log))
+
+    def test_flag_overrides_on_unequal_selections(self):
+        def fixture(program, flags):
+            return {"program": program, "flags": flags, "must_decide": "1"}
+
+        base = [fixture("a", "-full_annot -affine_penalty -1"), fixture("b", "")]
+        head = [fixture("a", "")]
+        overrides = parity_tally.parse_flag_overrides([], ["-affine_penalty"])
+        # One side having the option is enough, and the inputs stay as they were.
+        new_base, new_head = parity_tally.apply_flag_overrides(overrides, base, head)
+        self.assertEqual(new_base, [fixture("a", "-full_annot"), fixture("b", "")])
+        self.assertEqual(new_head, head)
+        self.assertEqual(base[0]["flags"], "-full_annot -affine_penalty -1")
+        for flags in ("stray", "-x 1 2", "-x -x"):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "^odd: "):
+                parity_tally.apply_flag_overrides(overrides, base, [fixture("odd", flags)])
+
+    def test_added_flag_probe_reads_the_built_compiler(self):
+        for add in ("-auto", "-iterations_timeout 24", "-affine_penalty -1", "-disable cycles"):
+            with self.subTest(accepted=add):
+                parity_tally.check_added_flags(
+                    evaluate.EXE, parity_tally.parse_flag_overrides([add], []))
+        for add in ("-bogus", "-auto 5", "-iterations_timeout", "-iterations_timeout x",
+                    "-disable", "-disable bogus"):
+            with self.subTest(refused=add), self.assertRaisesRegex(RuntimeError, "^--add-flag: "):
+                parity_tally.check_added_flags(
+                    evaluate.EXE, parity_tally.parse_flag_overrides([add], []))
 
     def test_cli_pass_counts_evidence(self):
         refusal = ("The right-hand side of let rec x is not a value: "
@@ -7967,13 +8191,14 @@ class ParityTallyTest(unittest.TestCase):
                     "    out.write(\n"
                     f"        '#!{sys.executable}\\n'\n"
                     "        'import sys\\n'\n"
-                    "        'if sys.argv[1:] == [\"-help\"]: print(\"ok\"); sys.exit(0)\\n'\n"
-                    "        'prog = sys.argv[-1][:-5]\\n'\n"
                     "        'ver = ' + repr(ver) + '\\n'\n"
+                    "        'if sys.argv[-1] == \"-help\": sys.exit(2 * (ver == \"v1\" and \"-v2_only\" in sys.argv))\\n'\n"
+                    "        'prog = sys.argv[-1][:-5]\\n'\n"
                     "        'if prog == \"alpha\":\\n'\n"
                     "        '    sig = \"val a : Integer 1\\\\n\" if ver == \"v1\" else \"val a : Integer 2\\\\n\"\\n'\n"
                     "        'else:\\n'\n"
                     "        '    sig = f\"val {prog} : Integer 2\\\\n\"\\n'\n"
+                    "        'if \"-prefer_guess\" in sys.argv: sig = f\"val {prog} : Integer 3\\\\n\"\\n'\n"
                     "        'with open(prog + \".gadti\", \"w\", encoding=\"utf-8\", newline=\"\") as f:\\n'\n"
                     "        '    f.write(sig)\\n'\n"
                     "    )\n"
@@ -8034,6 +8259,25 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("field changed: new_exact_signature_sha256", out_diff)
             self.assertIn("Rerun only: brand_new", out_diff)
             self.assertIn("Baseline only: extra_unlisted", out_diff)
+
+            # An added flag reaches both sides: under it the two versions agree on alpha.
+            flag_args = ["--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                         "--out", cmp_out, "alpha"]
+            rc, out, err = run_in_repo(["--add-flag", "-prefer_guess"] + flag_args)
+            self.assertEqual(rc, 0, out + err)
+            for side in ("base.csv", "head.csv"):
+                self.assertIn("# add_flags: -prefer_guess",
+                              read_text(os.path.join(cmp_out, side)).splitlines())
+                self.assertEqual(
+                    [row["flags"] for row in read_csv_rows(os.path.join(cmp_out, side))],
+                    ["-prefer_guess"])
+            rc, out, err = run_in_repo(["--add-flag", "-v2_only"] + flag_args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("base-src", err)
+            self.assertIn("does not accept -v2_only", err)
+            rc, out, err = run_in_repo(["--drop-flag", "-prefer_guess"] + flag_args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("no selected fixture has -prefer_guess", err)
 
             _git("add", "src", "examples")
             _git("commit", "-m", "change head compiler and fixtures")
@@ -8215,6 +8459,11 @@ class ParityTallyTest(unittest.TestCase):
 class DoctestTest(unittest.TestCase):
     def test_evaluate_doctests(self):
         result = doctest.testmod(evaluate, verbose=False)
+        self.assertGreater(result.attempted, 0)
+        self.assertEqual(result.failed, 0)
+
+    def test_parity_tally_doctests(self):
+        result = doctest.testmod(parity_tally, verbose=False)
         self.assertGreater(result.attempted, 0)
         self.assertEqual(result.failed, 0)
 

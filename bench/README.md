@@ -640,6 +640,27 @@ python3 -B bench/parity_tally.py --compare-base "$(git merge-base HEAD origin/ma
 
 `--compare-base REV` extracts `REV` with `git archive` into a temporary directory, builds its `src/Main.exe` and `src/CheckProgramFlags.exe` there without touching the worktree's `_build/`, runs the selected scope on both `REV` and the worktree, writes `base.csv` and `head.csv` into `--out` (or a temporary directory when `--out` is omitted), and runs `bench/compare.py --fail-on-diff`. It exits non-zero, naming each changed or unpaired row, when any verdict, normalized or exact interface, unchecked interface, recorded input, row set, or compared metadata differs, or when either side hits a tool error. For revisions before the registry extraction, the archived exporter reads `src/InvarGenTTest.ml` and the base header records that path. To compare a prebuilt baseline binary against the worktree compiler on the worktree's corpus without extracting a git revision, pass `--base-compiler /path/to/invargent` in place of `--compare-base`.
 
+To try one compiler option across the corpus, run the tally with and without it and compare the two CSVs:
+
+```bash
+python3 -B bench/parity_tally.py --scope manifest --out /path/to/scratch/plain.csv
+python3 -B bench/parity_tally.py --scope manifest --add-flag -keep_assert_false \
+  --out /path/to/scratch/keep.csv
+python3 -B bench/compare.py /path/to/scratch/plain.csv /path/to/scratch/keep.csv
+```
+
+`compare.py` reports the changed `flags` cell of every row the option reached, along with any verdict or interface that moved.
+
+`--add-flag FLAG` adds an option to every selected fixture's flags. Quote an option together with its value: `--add-flag '-iterations_timeout 24'`. `--drop-flag NAME` removes an option and its value, whatever the value is. Both are repeatable. Drops apply before adds, so giving both replaces a value: `--drop-flag -num_abduction_timeout --add-flag '-num_abduction_timeout 60'`. With `--compare-base` or `--base-compiler`, the overrides apply to both sides. Fixtures in `must_decide` keep `-check_timeout 0`. The CSV header records the overrides as `drop_flags` and `add_flags`, and each row's `flags` cell holds the flags that ran.
+
+Dropping an option leaves the fixtures without it alone, and adding one leaves alone the fixtures that already have it with the same value. In the cases below, the tally refuses before it runs a fixture.
+
+- `--drop-flag` names an option that no selected fixture has.
+- `--add-flag` gives an option that some fixture has with another value. The message names the fixtures.
+- A compiler under test rejects the added option or its value. An option that only the new compiler knows cannot be added to a comparison with the old one. Compare two single runs instead.
+- The added option is one the tally sets itself, such as `-check_timeout` or `-no_check`, one that replaces the solver the header records (`-check_solver`), or one that changes what the compiler reads or reports, such as `-verify` or `-horn`.
+- Suite pass counts are given too. The suite ran without the overrides, so use `--cli-pass-counts` alone.
+
 The CSV keeps the historical parity schema with `# search: new` and empty `old_*` columns so `bench/compare.py` can pair new tallies against both current runs and the archived `bench/results/parity.csv`. When `compare.py` reads two tables with different recorded search modes (`both`, `old`, `new`), it reports the mode change once and compares fixture inputs, mode-independent columns, and any search both runs performed, skipping `outcome` and unselected search columns.
 
 Passing `--out PATH` writes one row per fixture keyed by `program` with `flags`, `fixture_sha256`, `# search:`, and `# limits:` provenance so two runs can be diffed directly with `bench/compare.py`. Build, listing, input, CLI option, solver infrastructure, or missing-`.gadti` errors exit non-zero.
