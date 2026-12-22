@@ -8901,6 +8901,34 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check (bound "(if 2 <= k then g (k - 2) m else g (k - 1) m)");
       (* Without a recursive call the result may follow an argument. *)
       check (recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "m"));
+  "#1035 guard: arms that give a shared result different types withhold the edit" >:: (fun () ->
+      let arms ?(base = "0") a b =
+        recursive_guard ~caller:"let f = fun b x -> " ~base
+          ("(match b with True -> " ^ a ^ " | False -> " ^ b ^ ")") in
+      let withheld ?base expected a b =
+        let source = arms ?base a b in
+        let r, g = single_guard source in
+        assert_equal ~msg:source None g.Holes.guard_edit;
+        assert_equal ~msg:source None (Holes.guard_replacement ~source r);
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+          (Some "no satisfiable comparison guard suffices") g.guard_reason;
+        assert_rejects source expected (replace_once ~sub:"?" ~by:"1 <= k" source) in
+      let kept ?base a b =
+        let source = arms ?base a b in
+        let _, g = single_guard source in
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+          (Some "1 <= k") g.Holes.guard_edit;
+        let _, annot = infer_source
+            (apply_guard source ^ "let positive = f True 2\nlet zero = f False 0\n") in
+        check_and_run annot in
+      (* The arms' types reach the shared result through an alias. *)
+      withheld Num_abduction "0" "1";
+      kept "0" "0";
+      kept "(let y = 0 in y)" "(let z = 0 in z)";
+      (* The index is bound inside the arm. *)
+      let base = "(let w = k in w + 1)" in
+      withheld ~base Num_budget "(let y = k in y + 1)" "(let u = k in u + 2)";
+      kept ~base "(let y = k in y + 1)" "(let u = k in u + 1)");
   "#773 guard: incompatible calls and results withhold the edit" >:: (fun () ->
       let guard body =
         let _, g = single_guard ({hole|external need_pos : ∀k[1 ≤ k]. Integer k → ()

@@ -2669,6 +2669,112 @@ let check_half : ∀x. Num x → Bool = fun x ->
             | _ -> assert_failure "expected two arms under one opening");
       ]));
 
+  ("#1035 guard witness" >::: (
+      let open Defs in
+      let open Terms in
+      let open Infer in
+      let module GA = GuardAbd.Make (SearchWiring.Native_sorts) in
+      let env = SearchWiring.num_env () in
+      let int s = VNam (Int_sort, s) and typ s = VNam (Type_sort, s) in
+      let r = typ "r" and s = typ "s" and n = int "n" and m = int "m" in
+      let i = int "i" and j = int "j" in
+      let lin v = NumDefs.Lin (1, 1, v) and c n = NumDefs.Cst (n, 1) in
+      let succ t = NumDefs.Add [t; c 1] in
+      let leq x y = NumDefs.Leq (x, y, dummy_loc) in
+      let le x y = Terms.A (Num_atom (leq x y)) in
+      let eq x y = Terms.A (Num_atom (NumDefs.Eq (x, y, dummy_loc))) in
+      let integer v = TCons (CNam "Integer", [TVar v]) in
+      let is v t = Eqty (TVar v, t, dummy_loc) in
+      let low = [le (lin n) (c 0)] and high = [le (c 1) (lin n)] in
+      let problem cn =
+        let q, prefix, cn = prenexize_with_prefix cn in
+        let branches, arms = normalize_guard_cnstrnt q cn in
+        { GuardAbd.q; prefix; branches; arms; nodeadcode = true;
+          has_unresolved_local_pred = false; notex_violation = None } in
+      let check ?(extra_guard = []) cn = GA.check_branches ~env ~extra_guard (problem cn) in
+      let checks ?extra_guard cn = assert_equal GuardAbd.Checks (check ?extra_guard cn) in
+      let fails cn = match check cn with
+        | GuardAbd.Fails _ -> ()
+        | GuardAbd.Checks -> assert_failure "certified two types for one existential"
+        | GuardAbd.Undecided msg -> assert_failure ("expected a definite failure: " ^ msg) in
+      (* The result precedes [n], and the indices follow it. *)
+      let scoped clauses =
+        Ex (vars_of_list [r; s],
+            All (VarSet.singleton n, Ex (vars_of_list [i; j], And clauses))) in
+      let first k = Impl (low, A [is r (integer i); eq (lin i) k]) in
+      let second ?(result = r) ?(prem = high) k =
+        Impl (prem, A [is result (integer j); eq (lin j) k]) in
+      [
+        "disjoint clauses need one type" >:: (fun () ->
+            let p = problem (scoped [first (c 0); second (c 1)]) in
+            assert_equal 2 (List.length (List.filter (fun (_, concl) -> concl <> []) p.branches));
+            List.iter (fun v -> assert_equal Right_of (p.q.cmp_v v r)) [i; j];
+            checks (scoped [first (c 0)]);
+            checks (scoped [second (c 1)]);
+            fails (scoped [first (c 0); second (c 1)]);
+            fails (scoped [second (c 1); first (c 0)]));
+        "clauses that agree on the type check" >:: (fun () ->
+            checks (scoped [first (c 0); second (c 0)]);
+            (* No equation fixes either index, so any shared value serves. *)
+            checks (scoped [Impl (low, A [is r (integer i)]);
+                            Impl (high, A [is r (integer j)])]));
+        "distinct results keep distinct types" >:: (fun () ->
+            checks (scoped [first (c 0); second ~result:s (c 1)]));
+        "a guard that kills one clause removes the conflict" >:: (fun () ->
+            checks ~extra_guard:[leq (lin n) (c 0)] (scoped [first (c 0); second (c 1)]));
+        "bounds without a definition share one index" >:: (fun () ->
+            let bounded hi = scoped [
+                Impl (low, A [is r (integer i); le (c 1) (lin i)]);
+                Impl (high, A [is r (integer j); le (lin j) (c hi)])] in
+            fails (bounded 0);
+            (* An index the numeric check cannot pin stays undecided. *)
+            assert_bool "one index satisfies both bounds"
+              (match check (bounded 1) with GuardAbd.Fails _ -> false | _ -> true));
+        "a type cannot follow an inner universal" >:: (fun () ->
+            fails (scoped [first (lin n)]));
+        "one index cannot take two values" >:: (fun () ->
+            fails (scoped [first (c 0); Impl (high, A [is r (integer i); eq (lin i) (c 1)])]));
+        "overlapping clauses need one type" >:: (fun () ->
+            let per_instance k =
+              All (VarSet.singleton n, Ex (VarSet.singleton r,
+                All (VarSet.singleton m, Ex (vars_of_list [i; j],
+                  And [first (lin n); second ~prem:low k])))) in
+            fails (per_instance (succ (lin n)));
+            checks (per_instance (lin n)));
+        "an alias does not hide the earlier type" >:: (fun () ->
+            (* The alias is lifted before the clauses that fix the types. *)
+            let aliased k =
+              Ex (vars_of_list [r; s], All (VarSet.singleton n, And [
+                  A [is s (TVar r)];
+                  Impl (low, A [is r (TCons (CNam "Integer", [num (c 0)]))]);
+                  Impl (high, A [is s (TCons (CNam "Integer", [num k]))])])) in
+            fails (aliased (c 1));
+            checks (aliased (c 0)));
+        "an order index is shared too" >:: (fun () ->
+            let o = VNam (Order_sort, "o") and p = VNam (Order_sort, "p") in
+            let indexed v bound = A [
+                is r (TCons (CNam "Ranked", [TVar v]));
+                Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, bound, dummy_loc)))] in
+            (* The order check refuses a witness shared this way without
+               certifying that none exists. *)
+            assert_bool "one order index cannot be both ⊥ and ⊤"
+              (check (Ex (VarSet.singleton r, All (VarSet.singleton n,
+                 Ex (vars_of_list [o; p], And [
+                     Impl (low, indexed o OrderDefs.Bot);
+                     Impl (high, indexed p OrderDefs.Top)])))) <> GuardAbd.Checks));
+        "a guard is still found beside an agreed type" >:: (fun () ->
+            let p = problem (All (VarSet.singleton m,
+                And [A [le (c 1) (lin m)]; scoped [first (c 0); second (c 0)]])) in
+            match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] p with
+            | GuardAbd.Abduced [g] ->
+              assert_equal GuardAbd.Checks (GA.check_branches ~env ~extra_guard:[g] p);
+              let admits k = GA.check_feasible ~max_rows:1000
+                  [g; NumDefs.Eq (lin m, c k, dummy_loc)] in
+              assert_equal GuardAbd.Feas_sat (admits 1);
+              assert_equal GuardAbd.Feas_unsat (admits 0)
+            | _ -> assert_failure "expected the guard 1 <= m");
+      ]));
+
   "#432 guard: GuardAbd proof boundaries, shared witnesses, and integer soundness" >:: (fun () ->
       let open Defs in
       let open Terms in
