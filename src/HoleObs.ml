@@ -287,6 +287,7 @@ end) = struct
     | Rs_applied of recur
     (** The result of applying a pending result. *)
 
+  (* A pending result applied to more arguments than this counts as used. *)
   let recur_depth_limit = 8
   let obs_step_budget = 4096
   let obs_exhausted_msg = "hole requirement replay exceeded step budget"
@@ -1913,7 +1914,10 @@ end) = struct
           List.iter (resolve ~used args)
             (Option.value ~default:[] (Hashtbl.find_opt walk_results oe_id))
         | Rs_value v -> resolve ~used args v
-        | Rs_applied r' -> resolve_recur ~used (args + 1) r' in
+        | Rs_applied r' ->
+          (* A function that returns its own applied result would raise the
+             count forever. Past the limit, look at the function itself. *)
+          resolve_recur ~used (if args < recur_depth_limit then args + 1 else 0) r' in
     Hashtbl.iter (fun _ r ->
         if r.rr_used then resolve_recur ~used:true 0 r;
         match r.rr_source with

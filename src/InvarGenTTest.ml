@@ -4230,6 +4230,9 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "used by a function written at the call",
      "let rec g = fun k -> let _ = (fun x -> let y = x in positive y) (g 0) in ? in g 1",
      [refused];
+     "used result of ten arguments",
+     "let rec g = fun a -> let _ = positive (g 0 0 0 0 0 0 0 0 0 0) in fun b c d e f h i j l -> ? in g 1 2 3 4 5 6 7 8 9 10",
+     [refused];
      "used as a second argument",
      "let rec h = fun x y -> y + 1 in let rec g = fun k -> let _ = h 0 (g 0) in ? in g 1",
      [refused];
@@ -4288,6 +4291,15 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "second argument of a recursive function",
      "let rec h = fun x y -> y in let rec g = fun k -> let _ = h 0 (g 0) in ? in g 1",
      [any];
+     "discarded result of ten arguments",
+     "let rec g = fun a b c d e f h i j l -> let _ = g 0 0 0 0 0 0 0 0 0 0 in ? in g 1 2 3 4 5 6 7 8 9 10",
+     [any];
+     "function that returns its own applied result",
+     "let rec g = fun k -> let _ = ? in g 0 0 in g 1",
+     [any];
+     "requirement in a function that returns its own applied result",
+     "let rec g = fun k -> let _ = positive ? in g 0 0 in g 1",
+     [`Kept ("Integer n", ["0 ≤ n"])];
      "argument a recursive function ignores",
      "let rec h = fun _ -> 0 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
      [any];
