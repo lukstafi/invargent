@@ -1103,7 +1103,7 @@ let tests = "Infer" >::: [
       assert_bool "expected non-empty prefix"
         (nc.InvarGenT.nc_prefix <> []));
 
-  "HoleObs.Make direct graph tests: repeated emission, unresolved choices, partial coverage and sequence tails" >:: (fun () ->
+  "HoleObs.Make direct graph tests: repeated emission, unresolved choices, partial coverage and sequence frames" >:: (fun () ->
       let module HO = HoleObs.Make (struct
         type cnstrnt = Terms.formula
         let shallow_atoms acc f = List.rev_append f acc
@@ -1202,28 +1202,34 @@ let tests = "Infer" >::: [
             (if h == middle then [] else [atom2])
             (List.filter ((=) atom2) !(h.hole_requires)))
         holes;
-      (* 4. A guard reached in one arm at an unused sequence tail keeps its
-         report and takes no requirement from the other arm (#968). An
-         attachment targeting it from that arm is the leak this would see. *)
-      let tail_case sibling =
+      (* 4. A guard reached in one arm at an unused sequence tail (#968) or in
+         a discarded operand (#1038) keeps its report and takes no requirement
+         from the other arm. An attachment targeting it from that arm is the
+         leak this would see. *)
+      let frame_case scope_kind sibling =
         let h = { (mk_hole 1) with HO.hole_seq_eligible = ref true } in
         let guard = mk_oe ~lo:1 ~hi:1 (HO.Oe_hole h) in
         let choice = mk_oe ~lo:1 ~hi:1
             (HO.Oe_lam ([], [mk_arm guard; mk_arm (sibling h)], [])) in
         let unit = mk_oe ~lo:max_int ~hi:0 (HO.Oe_cns []) in
         let call = mk_oe ~lo:1 ~hi:1 (HO.Oe_app (choice, unit)) in
-        let tail = mk_oe ~lo:1 ~hi:1 (HO.Oe_arg_scope ([], HO.Seq_tail_scope, call)) in
-        HO.run_obs_graph [h] (mk_oe ~lo:1 ~hi:1 (HO.Oe_seq ([unit], Some tail)));
+        let frame = mk_oe ~lo:1 ~hi:1 (HO.Oe_arg_scope ([], scope_kind, call)) in
+        let operands, tail =
+          if scope_kind = HO.Seq_discard_scope then [frame], unit else [unit], frame in
+        HO.run_obs_graph [h] (mk_oe ~lo:1 ~hi:1 (HO.Oe_seq (operands, Some tail)));
         h in
       let callback = mk_oe ~lo:max_int ~hi:0 (HO.Oe_cns [[atom1]]) in
-      let h = tail_case (fun _ -> callback) in
-      assert_equal ~msg:"a guard at an unused tail stays available"
-        None !(h.hole_obs_unavailable);
-      assert_equal ~msg:"the other arm charges the guard nothing" [] !(h.hole_requires);
-      let leaked = tail_case (fun h ->
-          mk_oe ~lo:1 ~hi:1 (HO.Oe_attach ([h], [], [], callback))) in
-      assert_equal ~msg:"an attachment in the other arm would charge the guard"
-        [atom1] !(leaked.hole_requires));
+      List.iter (fun (label, scope_kind) ->
+          let h = frame_case scope_kind (fun _ -> callback) in
+          assert_equal ~msg:("a guard stays available: " ^ label)
+            None !(h.hole_obs_unavailable);
+          assert_equal ~msg:("the other arm charges the guard nothing: " ^ label)
+            [] !(h.hole_requires);
+          let leaked = frame_case scope_kind (fun h ->
+              mk_oe ~lo:1 ~hi:1 (HO.Oe_attach ([h], [], [], callback))) in
+          assert_equal ~msg:("an attachment in the other arm would charge the guard: " ^ label)
+            [atom1] !(leaked.hole_requires))
+        ["unused tail", HO.Seq_tail_scope; "discarded operand", HO.Seq_discard_scope]);
 
   (* FIXME: write some very simple test -- verifiable by reading. *)
 (*

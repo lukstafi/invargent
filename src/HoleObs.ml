@@ -126,10 +126,10 @@ end) = struct
        position ([result_unused]: discarded by [;], wildcard/unit [let], or
        returned directly by the top-level definition) through local closures
        invoked under non-operator saturated unshadowed sequencing ([e1; e2],
-       whose [Oe_arg_scope] frame carries [seq_scope = true] because
-       [builtin_progseq] carries no precondition). Such a guard keeps its
-       report when a branch returns its result from an unused sequence tail
-       (#968). An unshadowed built-in
+       which puts [e1] in a [Seq_discard_scope] frame and [e2] in a
+       [Seq_tail_scope] one, as [builtin_progseq] has no precondition). Such a guard
+       keeps its report when a branch returns its result from an unused sequence
+       tail (#968) or from a discarded operand (#1038). An unshadowed built-in
        [Integer] or [Bool] parameter can receive an [Ov_unknown] or [Ov_hole]
        argument. So can a global with no precondition whose first parameter
        is universally quantified, including through a single [let k = g]
@@ -1033,10 +1033,10 @@ end) = struct
     let d_steps = ref 0 in
     let has_seq_eligible =
       List.exists (fun h -> !(h.hole_seq_eligible)) recorded in
-    (* Each frame holds its known targets, whether it sequences, the
-       summaries it checked, and, at a sequence tail, the guards it exempted. *)
+    (* Each frame holds its known targets, the summaries it checked, and,
+       if it sequences, the guards it exempted. *)
     let active_arg_frames :
-      (int list * bool * (int * bool, unit) Hashtbl.t * (int, unit) Hashtbl.t option) list ref =
+      (int list * (int * bool, unit) Hashtbl.t * (int, unit) Hashtbl.t option) list ref =
       ref [] in
     let hole_collectors : reached_summary list ref = ref [] in
     let seq_exempted : (int, hole_observation) Hashtbl.t = Hashtbl.create 8 in
@@ -1046,15 +1046,13 @@ end) = struct
       | Pos_discarded -> true
       | Pos_tail -> outer_unused
       | Pos_consumed -> false in
-    let check_hole_frame h ~result_unused (known, is_seq_scope, _, exempt) =
-      if not (List.mem h.hole_id known) then begin
-        if is_seq_scope && result_unused && !(h.hole_seq_eligible) then begin
+    let check_hole_frame h ~result_unused (known, _, exempt) =
+      if not (List.mem h.hole_id known) then
+        match exempt with
+        | Some ids when result_unused && !(h.hole_seq_eligible) ->
           Hashtbl.replace seq_exempted h.hole_id h;
-          Option.iter (fun ids -> Hashtbl.replace ids h.hole_id ()) exempt
-        end
-        else
-          set_hole_unavailable obs_indirect_target_msg h
-      end in
+          Hashtbl.replace ids h.hole_id ()
+        | _ -> set_hole_unavailable obs_indirect_target_msg h in
     let check_hole_against_frames ~result_unused h =
       if not result_unused && !(h.hole_seq_eligible) then
         Hashtbl.replace consumed_reach h.hole_id ();
@@ -1084,7 +1082,7 @@ end) = struct
         visit_consumed eff_unused summary
       end;
       if !active_arg_frames <> [] then
-        List.iter (fun ((_, _, checked, _) as frame) ->
+        List.iter (fun ((_, checked, _) as frame) ->
             let rec visit cur_unused s =
               let key = (s.rs_id, cur_unused) in
               if not (Hashtbl.mem checked key) then begin
@@ -1394,33 +1392,33 @@ end) = struct
                 let v, br = walk ~eff_unused ~rel_pos allowed env inner in
                 escape v, br))
       | Oe_arg_scope (known_ids, scope_kind, inner) ->
-        let is_seq_scope = scope_kind <> Ordinary_scope in
         let inner_unused, inner_pos =
           match scope_kind with
           | Seq_discard_scope -> true, Pos_discarded
           | Ordinary_scope | Seq_tail_scope -> eff_unused, rel_pos in
         let saved = !active_arg_frames in
-        let exempt = if scope_kind = Seq_tail_scope then Some (Hashtbl.create 8) else None in
-        active_arg_frames := (known_ids, is_seq_scope, Hashtbl.create 8, exempt) :: saved;
+        let exempt = match scope_kind with
+          | Ordinary_scope -> None
+          | Seq_discard_scope | Seq_tail_scope -> Some (Hashtbl.create 8) in
+        active_arg_frames := (known_ids, Hashtbl.create 8, exempt) :: saved;
         let res, br =
           Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
               walk ~eff_unused:inner_unused ~rel_pos:inner_pos allowed env inner) in
-        if is_seq_scope then begin
+        begin match exempt with
+        | None -> within_argument known_ids res, br
+        | Some ids ->
           (* The frame drops an unused value. A guard whose own result a
              branch returned keeps its report when this frame exempted it. A
              result computed before the sequence never passed this frame's
              check, and a closure built in a branch holds holes that have not
              run (#968). *)
           let exempted = function
-            | Ov_result (h, _) ->
-              (match exempt with
-               | Some ids -> Hashtbl.mem ids h.hole_id
-               | None -> false)
+            | Ov_result (h, _) -> Hashtbl.mem ids h.hole_id
             | _ -> false in
           (match res with
            | Ov_result _ -> ()  (* A direct result already passed through check_hole_frame. *)
            | Ov_ambiguous (_, vs)
-             when inner_unused && Option.is_some exempt && List.exists exempted vs ->
+             when inner_unused && List.exists exempted vs ->
              iter_vals_holes allowed (set_hole_unavailable obs_ambiguous_msg)
                (List.filter (fun v -> not (exempted v)) vs)
            | _ -> mark_val_holes_unavailable obs_ambiguous_msg allowed res);
@@ -1431,7 +1429,7 @@ end) = struct
             | _ when has_seq_eligible && inner_unused -> Ov_unknown
             | _ -> intern_bag [Ov_unknown; res] in
           seq_res, br
-        end else within_argument known_ids res, br
+        end
       | Oe_app (e1, e2) ->
         let v1, b1 = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env e1 in
         let env2 = if b1 then taint_caller_dep env else env in
