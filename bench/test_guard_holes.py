@@ -3,7 +3,9 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -148,6 +150,186 @@ class GuardReportComparison(unittest.TestCase):
                 self.assertEqual(proc.stdout, "")
 
 
+class CommittedBaseline(unittest.TestCase):
+    """The baseline modes, on a two-program manifest in a scratch directory."""
+
+    ANSWERS = {
+        "alpha": ("accepted", [((1, 4, "if"), "accepted", "b <= a", None),
+                               ((5, 8, "when"), "unavailable", None, "unknown | cause")]),
+        "beta": ("accepted", [((2, 9, "eif"), "failed", None, None)]),
+    }
+    REVISION = "0123456789abcdef" * 2 + "01234567"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.answers = dict(self.ANSWERS)
+        self.revision = self.REVISION
+        for target, name, value in (
+                (gh, "BASELINE", self.root / "guard_holes.tsv"),
+                (gh, "README", self.root / "README.md"),
+                (gh, "evaluate_fixture", lambda row: self.answers[row[0]]),
+                (gh.subprocess, "run", lambda *args, **kwargs: None),
+                (gh.ev, "load_programs",
+                 lambda: [[name, "sprint", "", "", ""] for name in self.answers]),
+                (gh.ev, "invargent_rev", lambda: self.revision),
+                (gh.ev, "first_line", lambda command: "Z3 version 0")):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        gh.README.write_text("before\n" + gh.TOTALS_BEGIN + gh.TOTALS_END + "after\n",
+                             encoding="utf-8")
+
+    def main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                status = gh.main(list(args))
+            except SystemExit as exc:
+                status = exc.code
+        return status, out.getvalue(), err.getvalue()
+
+    def record(self, *programs):
+        _, report, _ = self.main(*programs)
+        path = self.root / "run.tsv"
+        path.write_text(report, encoding="utf-8")
+        return self.main("--record", str(path))
+
+    def capture(self):
+        status, _, err = self.record()
+        self.assertEqual(status, 0, err)
+
+    def test_moved_outcome_edit_and_explanation(self):
+        self.capture()
+        status, out, _ = self.main("--baseline")
+        self.assertEqual(status, 0)
+        self.assertIn("# No baseline, edit, outcome or explanation differences.", out)
+        for site, moved, line in (
+                (1, ((5, 8, "when"), "failed", None, None),
+                 "# alpha [5,8): outcome changed ('unavailable' -> 'failed')"),
+                (1, ((5, 8, "when"), "unavailable", None, "another"),
+                 "# alpha [5,8): explanation changed"),
+                (0, ((1, 4, "if"), "accepted", "b < a", None),
+                 "# alpha [1,4): edit changed ('b <= a' -> 'b < a')"),
+                (0, ((1, 4, "eif"), "accepted", "b <= a", None),
+                 "# alpha [1,4): kind changed ('if' -> 'eif')"),
+                (0, ((0, 4, "if"), "accepted", "b <= a", None), "# Base only: alpha [1,4)")):
+            with self.subTest(line=line):
+                verdict, sites = self.ANSWERS["alpha"]
+                self.answers["alpha"] = (verdict, [*sites[:site], moved, *sites[site + 1:]])
+                status, out, _ = self.main("--baseline")
+                self.assertEqual(status, 1)
+                self.assertIn(line, out)
+                self.assertEqual(self.main("--baseline", "beta")[0], 0)
+
+    def test_whole_run_reports_manifest_changes(self):
+        self.capture()
+        self.answers["gamma"] = "inference_failed", []
+        del self.answers["beta"]
+        status, out, _ = self.main("--baseline")
+        self.assertEqual(status, 1)
+        self.assertIn("# Head only: gamma baseline", out)
+        self.assertIn("# Base only: beta [2,9)", out)
+
+    def test_failed_run_is_not_a_difference(self):
+        self.capture()
+        with patch.object(gh, "evaluate_fixture", side_effect=RuntimeError("solver died")):
+            status, _, err = self.main("--baseline")
+        self.assertEqual(status, 2)
+        self.assertIn("solver died", err)
+
+    def test_record_changes_only_the_moved_rows(self):
+        self.capture()
+        before = gh.BASELINE.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(before[0], "# invargent: " + self.REVISION)
+        self.answers["beta"] = "accepted", [((2, 9, "eif"), "index_only", None, None)]
+        self.revision = "f" * 40
+        moved = self.main("--baseline", "beta")[1]
+        path = self.root / "moved.tsv"
+        path.write_text(moved, encoding="utf-8")
+        self.assertEqual(self.main("--record", str(path))[0], 0)
+        after = gh.BASELINE.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(before), len(after))
+        self.assertEqual([(a, b) for a, b in zip(before, after) if a != b],
+                         [("beta\t2\t9\teif\tfailed\t\t", "beta\t2\t9\teif\tindex_only\t\t")])
+        self.assertEqual(self.main("--baseline")[0], 0)
+        readme = gh.README.read_text(encoding="utf-8")
+        self.assertTrue(readme.startswith("before\n") and readme.endswith("after\n"))
+        for line in ("Original programs: 2, of which 2 `accepted`.",
+                     "| Eligible | 1 | 1 | 1 | 3 |", "| Edits offered | 1 | 0 | 0 | 1 |",
+                     "| `index_only` | 0 | 1 | 0 | 1 |", "| `unknown \\| cause` | 0 | 0 | 1 | 1 |"):
+            self.assertIn(line + "\n", readme)
+
+    def test_record_drops_programs_that_left_the_manifest(self):
+        self.capture()
+        del self.answers["beta"]
+        self.assertEqual(self.record("alpha")[0], 0)
+        self.assertNotIn("beta", gh.BASELINE.read_text(encoding="utf-8"))
+
+    def test_readme_follows_a_merged_baseline(self):
+        self.capture()
+        text = gh.BASELINE.read_text(encoding="utf-8")
+        gh.BASELINE.write_text(text.replace("\tfailed\t", "\tindex_only\t"), encoding="utf-8")
+        self.assertEqual(self.main("--readme")[0], 0)
+        self.assertIn("| `index_only` | 0 | 1 | 0 | 1 |", gh.README.read_text(encoding="utf-8"))
+
+    def test_timeout_keeps_its_own_row(self):
+        self.answers["beta"] = "accepted", [((2, 9, "eif"), "timeout", None, None)]
+        self.assertIn("undecided=1\n", self.main()[1])
+        self.capture()
+        readme = gh.README.read_text(encoding="utf-8")
+        self.assertIn("| `timeout` | 0 | 1 | 0 | 1 |\n", readme)
+        self.assertNotIn("`undecided`", readme)
+
+    def test_refusals_write_nothing(self):
+        self.assertEqual(self.record("alpha")[0], 2)
+        self.revision += " (uncommitted changes)"
+        self.assertIn("committed revision", self.record()[2])
+        self.assertFalse(gh.BASELINE.exists())
+        self.revision = self.REVISION
+        self.capture()
+        before = gh.BASELINE.read_bytes(), gh.README.read_bytes()
+        excerpt = self.root / "excerpt.tsv"
+        excerpt.write_text(HEADER + BASELINE.replace("example", "alpha"), encoding="utf-8")
+        self.assertIn("missing complete", self.main("--record", str(excerpt))[2])
+        excerpt.write_text(HEADER + BASELINE + SITE + SUMMARY, encoding="utf-8")
+        self.assertIn("no manifest row for example", self.main("--record", str(excerpt))[2])
+        self.assertEqual((gh.BASELINE.read_bytes(), gh.README.read_bytes()), before)
+        text = before[0]
+        gh.BASELINE.unlink()
+        os.mkfifo(gh.BASELINE)
+        excerpt.write_text(HEADER + BASELINE.replace("example", "alpha") + SUMMARY,
+                           encoding="utf-8")
+        # Opening the FIFO would block. The alarm turns that into a failure.
+        def blocked(signum, frame):
+            raise AssertionError("opened the FIFO")
+        previous = signal.signal(signal.SIGALRM, blocked)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        self.addCleanup(signal.alarm, 0)
+        for mode in (["--readme"], ["--record", str(excerpt)]):
+            signal.alarm(10)
+            self.assertIn("not a regular file", self.main(*mode)[2])
+        signal.alarm(0)
+        gh.BASELINE.unlink()
+        gh.BASELINE.write_bytes(text)
+        real = gh.README.rename(self.root / "real.md")
+        gh.README.symlink_to(real)
+        self.assertIn("not a regular file", self.main("--readme")[2])
+        self.assertEqual(real.read_bytes(), before[1])
+
+
+class CommittedTotals(unittest.TestCase):
+    def test_readme_totals_agree_with_the_baseline(self):
+        text = gh.BASELINE.read_text(encoding="utf-8")
+        rows = gh.read_report(gh.BASELINE)
+        self.assertEqual(gh.render_baseline(gh.provenance_lines(gh.BASELINE), rows), text,
+                         "the baseline is not as --record writes it")
+        readme = gh.README.read_text(encoding="utf-8")
+        self.assertEqual(gh.update_readme(readme, text, rows), readme,
+                         "run python3 -B bench/guard_holes.py --readme")
+
+
 class GuardHoles(unittest.TestCase):
     def test_source_ranges(self):
         source = """(* if x <= y then ... *)
@@ -253,7 +435,7 @@ let f : ∀n. Integer n → Integer 0 = function
         with patch.object(gh, "probe", side_effect=[steps, *reports]), contextlib.redirect_stdout(output):
             with patch.object(Path, "read_bytes", return_value=b"abcd"):
                 gh.run([ROW], jobs=1)
-        *rows, _, _, tally, _ = output.getvalue().splitlines()
+        *rows, _, _, tally, _ = output.getvalue().splitlines()[len(gh.PROVENANCE):]
         header, baseline, *sites = [row.split("\t") for row in rows]
         self.assertEqual(len(header), 7)
         self.assertEqual(header[-1], "unavailable_reason")
@@ -303,7 +485,7 @@ let at_zero = only (Pick 0)
         report = output.getvalue()
         proc = compare(report, report, "--strict")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        *rows, _, _, tally, summary = report.splitlines()
+        *rows, _, _, tally, summary = report.splitlines()[len(gh.PROVENANCE):]
         header, baseline, site = [row.split("\t") for row in rows]
         self.assertEqual(header[-1], "unavailable_reason")
         self.assertEqual(len(site), len(header))

@@ -44,6 +44,23 @@ Once before submission, add `--mutation` to the Mac run to generate the plan,
 primary study and annotation replay in `mutation/` from the same cohort.
 The study compiles and executes generated code from trusted fixtures.
 
+Add `--search-faults` to the same Mac run whenever you will publish its
+tables. The [search-fault study](#faults-in-the-search) records the SHA-256
+of the ablation table it rechecks, so `gen_numbers.py` refuses a new
+`ablation.csv` beside the CSVs of an earlier study. The step takes about
+70 minutes on `mac-studio`. It runs the baseline, the ablation recheck, the
+twelve faults and the export retry right after the serial ablation recheck,
+and writes four CSVs to `search_faults/`. The run fails if a step fails, if
+the intact compiler crashes on a program, or if `gen_numbers.py` would
+refuse the CSVs. With `--subset` it takes one program through all twelve
+faults, and measures a small ablation of its own to recheck.
+
+Before measuring anything, the run checks that every fault patch applies at
+HEAD. If one does not, port the patch and update its `patch_sha256` in
+[the catalogue](search_faults/manifest.tsv) on the branch you will measure.
+The paper's checks then fail on that branch until you publish the new CSVs,
+because the committed ones name the old catalogue.
+
 Only a successful run writes `run.json` with the measured SHA and file
 digests. After a failure, keep the partial directory for diagnosis and
 start with a new one. Copy the Linux directory to the Mac under
@@ -78,7 +95,8 @@ null statistics. The paired total covers the four tables alone.
 The command leaves publication to the author. After reviewing the full
 comparison, publish the Mac CSV and Markdown files for the four tables,
 `toolchain.txt` and `invariant_retries.csv` together under `bench/results/`.
-Rerun the comparison with `--published REV` to verify those ten files
+Publish the four CSVs of `search_faults/` with them when the run made them.
+Rerun the comparison with `--published REV` to verify all these files
 byte for byte and fill in `publication_revision` (initially null), and
 publish the resulting summary as [`results/cross_host.json`](results/cross_host.json)
 so `doc/icfp27/gen_numbers.py` generates the paper's cross-host statistics
@@ -373,6 +391,9 @@ python3 -B bench/search_faults.py --faults all --baseline-csv "$scratch/baseline
 python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/results.csv" --baseline-csv "$scratch/baseline.csv" --out "$scratch/annotated.csv"
 ```
 
+For the paper's tables, [`bench/regenerate.py run --search-faults`](#regenerating-the-evaluation-on-two-hosts)
+runs these steps against the ablation table of the same run.
+
 The committed CSVs under `bench/results/search_faults/` were recorded at study
 commit `f5916c7c` (`f5916c7c1e7c156bf583432ee983526441601a23`). On the five
 `other type` cells from `bench/results/ablation.csv`, the checker refuted one
@@ -406,53 +427,68 @@ Save two runs as TSV and pass them to `python3 -B bench/guard_holes.py --compare
 
 For fresh captures, add `--strict`. If either report lacks the driver's final `# eligible=…` line with all five counts and a terminating newline, the comparison exits 2. The line shows that the driver reached the end of its selection. The comparison does not verify the selection or recount the rows. Omit `--strict` to compare archived excerpts. Both modes reject a recorded nonzero exit.
 
-On `minix-amd-linux`, after #675 allowed unattached guard holes in unused-result position through non-operator saturated unshadowed `;` sequencing frames (on base `00fcde94`), 237 of 250 originals passed. Inference failed on 12 and one was untranslated. Of the 237, 114 had a numeric guard. Relative to #668's recount at `ed198cef` (`8a4d241a`), `liquid_bsearch2_harder4` moved from `inference_failed` to `accepted` (already at base `00fcde94`), adding one `eif` site (`failed`). On the 287 shared sites, #675 changed 55, all from the 58-site invoked-local-closure group: 48 to `failed`, 4 to `no_guard_needed`, 1 to `undecided`, and 2 to `unresolved branch`.
+### The committed baseline
 
-| Guard | Eligible sites | Edits offered | Edits accepted | Index only | Undecided |
-|---|---:|---:|---:|---:|---:|
-| `if` | 170 | 1 | 1 | 0 | 2 |
-| `eif` | 57 | 0 | 0 | 7 | 0 |
-| `when` | 61 | 6 | 6 | 3 | 0 |
-| Total | 288 | 7 | 7 | 10 | 2 |
+`results/guard_holes.tsv` holds the expected row of every original program and guard. Compare this checkout with it, from the repository root:
 
-Of the other 269 sites, 62 had no report available, 38 lay in definitions inference could no longer solve, and 163 yielded no guard. Five needed no guard and one failed the `else` check. In `avl_tree_merge3_annotated`, the checker accepted `ht1 <= ht2' + 2` in place of `ht1 <= ht2'+2 && ht2' <= ht1+2`.
+```bash
+python3 -B bench/guard_holes.py --baseline > /path/to/scratch/run.tsv
+```
 
-The 62 unavailable reports gave four explanations.
+The command builds `GuardProbe`, runs the whole manifest and lists the differences after the totals. Exit 0 means that every row agrees, exit 1 that some row moved, and exit 2 that the run or its input failed. Unlike `--compare`, it also reports a changed `unavailable_reason`. Fixture names restrict both sides to those programs.
 
-| Explanation | `if` | `eif` | `when` | Total |
+When the moves are intended, record them from the saved run, without running the compiler again:
+
+```bash
+python3 -B bench/guard_holes.py --record /path/to/scratch/run.tsv
+```
+
+The command replaces the rows of the programs the run covered, drops programs that have left the manifest and regenerates the totals below. A change that adds a fixture to `programs.tsv` or edits one's source records it the same way, from a run on that fixture's name.
+
+The lines at the head of the baseline name the revision, z3 version and machine that first captured the whole corpus. `--record` leaves them alone; `git blame` gives the commit that recorded a later row. To start afresh, delete the file and record a run of the whole manifest on a committed revision.
+
+Branches that record different programs usually merge line by line in the baseline. Their totals conflict on purpose, since two counts merged as text can both be wrong. Resolve the baseline first, keep either side of the README's totals, and regenerate them:
+
+```bash
+python3 -B bench/guard_holes.py --readme
+```
+
+`bench/test_guard_holes.py`, which `dune test` runs, fails when the totals and the baseline disagree. It does not check that the baseline covers the manifest; a whole run does.
+
+### Totals
+
+The tables count raw outcomes. A `timeout` therefore has a row of its own here, while the driver's `# eligible` line adds it to `undecided`.
+
+<!-- guard-hole totals: generated by guard_holes.py --readme -->
+
+These totals count the rows of [the baseline](results/guard_holes.tsv) (SHA-256 `6cd1f6dae27bd668…`).
+
+Original programs: 251, of which 238 `accepted`, 12 `inference_failed`, 1 `untranslated`.
+
+| Sites | `if` | `eif` | `when` | Total |
 |---|---:|---:|---:|---:|
-| Hole requirement depends on an unresolved branch | 41 | 0 | 1 | 42 |
-| Type arity mismatch | 5 | 5 | 0 | 10 |
-| Type sort mismatch | 0 | 0 | 7 | 7 |
-| Hole requirement depends on an invoked local closure | 3 | 0 | 0 | 3 |
+| Eligible | 170 | 57 | 67 | 294 |
+| Edits offered | 1 | 0 | 7 | 8 |
+| `accepted` | 1 | 0 | 7 | 8 |
+| `else_failed` | 2 | 1 | 0 | 3 |
+| `failed` | 30 | 8 | 45 | 83 |
+| `index_only` | 47 | 5 | 3 | 55 |
+| `no_guard_needed` | 36 | 0 | 0 | 36 |
+| `unavailable` | 50 | 7 | 8 | 65 |
+| `undecided` | 4 | 0 | 0 | 4 |
+| `unsolved` | 0 | 36 | 4 | 40 |
 
-The [#845 rerun](https://github.com/lukstafi/invargent/pull/845#issuecomment-7824827592)
-(`run-12` on `minix-amd-linux` at `9b9ea55d`) covered 294 sites.
-All eight edits passed. Another 44 sites gave index-only answers and
-four were undecided.
-[#967](https://github.com/lukstafi/invargent/issues/967) let the shape pass
-read type equations beneath nested comparisons and in the contracts of local
-helpers. The two outer simplex guards,
-`liquid_simplex_step_6a` `[2862,2873)` and `liquid_simplex_step_6a_3`
-`[2689,2700)`, moved from `failed` to index-only. Against base `d32bfbed` on
-`minix-amd-linux`, index-only sites rose from 45 to 47, and no other row changed.
-[#969](https://github.com/lukstafi/invargent/issues/969) let the shape pass
-specialize an inferred element type inside a structure an earlier call fixed,
-as `array_length` fixes `Array (c, n)`. Eight guards moved from `failed` to
-index-only: `liquid_tower_harder` `[1648,1663)`, `liquid_tower_showposts`
-`[1324,1339)`, and the `putRow` guard of six Gauss programs (`liquid_gauss`,
-`liquid_gauss2`, `liquid_gauss_asserted`, `liquid_gauss_harder_asserted`
-`[2340,2355)`, `liquid_gauss_harder_annotated` `[2738,2753)` and
-`liquid_gauss_harder_annotated_inplace` `[2824,2839)`). Against base `cd36141f`
-on `macbook-pro`, index-only sites rose from 47 to 55, and no other row changed.
-[#1038](https://github.com/lukstafi/invargent/issues/1038) kept the report of a
-guard that a branch returns through a discarded `e1;` operand. The swap guard
-`j <= i`, reached through `loop2 1 1;`, moved from `unavailable` to
-`no_guard_needed` in `liquid_fft` `[5249,5255)`, `liquid_fft_full`
-`[5323,5329)`, `liquid_fft_full_asserted` `[5401,5407)` and
-`liquid_fft_simpler` `[5327,5333)`. Its then branch is `()`, which checks
-without a guard. Against base `8a45d99a` on `mac-studio`, unavailable sites fell
-from 69 to 65 of 294, and no other row changed.
+| Explanation of an `unavailable` site | `if` | `eif` | `when` | Total |
+|---|---:|---:|---:|---:|
+| `Terms.Contradiction(2, "Type arity mismatch", _, _)` | 5 | 5 | 0 | 10 |
+| `Terms.Contradiction(2, "Type sort mismatch", _, _)` | 0 | 0 | 7 | 7 |
+| `hole requirement depends on a later use of its result` | 0 | 2 | 0 | 2 |
+| `hole requirement depends on an invoked local closure` | 3 | 0 | 0 | 3 |
+| `hole requirement depends on an unresolved branch` | 42 | 0 | 1 | 43 |
+
+<!-- end of guard-hole totals -->
+
+An accepted edit need not restore the original guard. In `avl_tree_merge3_annotated`, the checker accepted `ht1 <= ht2' + 2` in place of `ht1 <= ht2'+2 && ht2' <= ht1+2`.
 
 ## Constraint shapes (FSCD E1)
 

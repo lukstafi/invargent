@@ -39,7 +39,8 @@
   appendix.tex)
  (action
   (progn
-   (run sh build-paper.sh %{project_root})
+   (setenv INVARGENT_OCAML %{ocaml}
+    (run sh build-paper.sh %{project_root}))
    (run
     sh
     %{dep:../copy-to-source.sh}
@@ -79,7 +80,9 @@
   refs.bib
   (glob_files sec-*.tex)
   appendix.tex)
- (action (run sh build-paper.sh %{project_root})))
+ (action
+  (setenv INVARGENT_OCAML %{ocaml}
+   (run sh build-paper.sh %{project_root}))))
 
 (rule
  (alias runtest)
@@ -128,6 +131,13 @@
   package_artifact.py
   gen_numbers.py
   artifact.md
+  artifact-lakefile.toml
+  appendix.tex
+  (glob_files sec-*.tex)
+  %{project_root}/lean/check_paper_declarations.py
+  %{project_root}/lean/lean-toolchain
+  %{project_root}/lean/DatatypeInvariants.lean
+  (glob_files_rec %{project_root}/lean/InvarGenT/*.lean)
   %{project_root}/bench/liquid/check_upstream.py
   %{project_root}/bench/liquid/README.md)
  (action (run python3 -B test_package_artifact.py)))

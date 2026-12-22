@@ -2,6 +2,9 @@
 \usepackage[margin=22mm]{geometry}
 \usepackage{amsmath,amssymb}
 \usepackage{fontspec,fancyvrb,newunicodechar}
+% LuaTeX hashes the build directory into /ID, even under SOURCE_DATE_EPOCH.
+% Omit that optional entry, so that builds in two directories are identical.
+\pdfvariable suppressoptionalinfo 512
 
 % Latin Modern Mono lacks the symbols that appear in InvarGenT listings.
 \newfontface\codesymbol{latinmodern-math.otf}

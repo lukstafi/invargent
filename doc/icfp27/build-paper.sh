@@ -12,9 +12,17 @@ if ! command -v latexmk >/dev/null 2>&1; then
 fi
 
 python3 gen_numbers.py --root "$1" --out .
+# The dune rules pass the toplevel of the compiler they build with, which
+# need not be the first `ocaml` on PATH. A manual build uses PATH.
 # A failed count must leave the previous macro intact in a manual build.
-checker_lines=$(ocaml count_checker.ml "$1")
+checker_lines=$("${INVARGENT_OCAML:-ocaml}" count_checker.ml "$1")
 printf '%s\n' "$checker_lines" > checker-lines.tex
+# paper.pdf is committed, so the same sources and TeX installation must give the
+# same bytes. pdfTeX derives the PDF dates and /ID from SOURCE_DATE_EPOCH.
+# FORCE_SOURCE_DATE extends it to \month, which acmart prints in the footer as
+# the publication month. This is 2026-12-01 UTC. An inherited value would
+# change the file, so it is overridden.
+export SOURCE_DATE_EPOCH=1796083200 FORCE_SOURCE_DATE=1
 # -outdir and -auxdir override any .latexmkrc, so paper.log and paper.pdf
 # land here, where the font check and the @paper copy look for them.
 if latexmk -pdf -interaction=nonstopmode -halt-on-error -outdir=. -auxdir=. \

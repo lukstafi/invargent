@@ -52,7 +52,9 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
   (** Check whether [prob] holds with [extra_guard] conjoined to every branch
       premise, checking clauses that share an outer witness jointly via
       {!NumQuery.quantified_clauses_valid} and requiring sort-correct integer
-      witnesses in scope before returning {!Checks}. *)
+      witnesses in scope before returning {!Checks}. Live clauses that bind
+      the same existential to a type must agree on one type whose variables
+      are in scope at that existential. *)
   val check_branches :
     env:NumEnv.t ->
     extra_guard:NumDefs.formula ->

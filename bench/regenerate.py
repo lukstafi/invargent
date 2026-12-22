@@ -9,6 +9,8 @@ refuses existing files, directories, links, FIFOs, devices, descriptor paths
 and all other existing nodes. Use a stable parent without descriptor aliases
 or concurrent writers. Inside the new directory the evaluator alone rewrites
 its own regular ablation files for the serial recheck. Dune manages _build.
+The opt-in search-fault study creates four absent CSVs in a new subdirectory.
+The paper's generator must accept them, or the half fails.
 
 A failed half has no usable receipt. Start again in a fresh directory.
 Compare only intact copies from successful runs. Only exit zero gives a
@@ -32,14 +34,22 @@ import evaluate as ev
 import invariant_replay
 import mutation_study
 from pre_witness import git
+import search_faults
 
 
 ROOT = Path(ev.ROOT)
+sys.path.insert(0, str(ROOT / "doc/icfp27"))
+import gen_numbers  # noqa: E402
+
 TABLES = ("results", "entry_any", "floor_division", "ablation")
 PUBLICATION = ("toolchain.txt", "invariant_retries.csv",
                *(table + ext for table in TABLES for ext in (".csv", ".md")))
 REPEATS = ("binary_plus_harder", "interior_result_key", "switched_result_band")
 SAMPLE = ("liquid_bsearch",)
+# The recheck needs an `other type` ablation cell, which SAMPLE lacks.
+FAULT_SAMPLE = ("liquid_bsearch2_simpler",)
+FAULT_FILES = tuple(f"search_faults/{name}.csv" for name in
+                    ("baseline", "ablation_other_type", "results", "annotated"))
 SOLVERS = "spacer,spacer_int,eldarica,golem"
 
 
@@ -88,6 +98,31 @@ def run_study(out):
                 mutation_study.run_study(plan_text, retry, plan)
 
 
+def refuse_tool_errors(path):
+    _, _, rows = ev.read_csv_with_header(path, strict=True)
+    failed = [row["program"] for row in rows if "tool_error" in
+              (row["off_verdict"], row["on_verdict"], row.get("cli_verdict"))]
+    if failed:
+        raise ValueError(f"{path}: the intact compiler failed on {', '.join(failed)}")
+
+
+def run_fault_study(out, revision, ablation, selection):
+    baseline, recheck, results, annotated = (out / path for path in FAULT_FILES)
+    # A seeded fault may crash its compiler. The intact one may not, and
+    # stopping here saves the twelve builds and their runs.
+    search_faults.write_output(search_faults.run_baseline(
+        jobs=4, revision=revision, selection=selection), baseline)
+    refuse_tool_errors(baseline)
+    search_faults.write_output(search_faults.run_ablation_other_type(
+        ablation_path=ablation, revision=revision), recheck)
+    refuse_tool_errors(recheck)
+    search_faults.write_output(search_faults.run_fault_batch(
+        ["all"], baseline, jobs=4, revision=revision, selection=selection), results)
+    search_faults.write_output(search_faults.retry_exports(
+        results, baseline, revision=revision), annotated)
+    gen_numbers.search_fault_counts(baseline.parent, search_faults.MANIFEST, ablation)
+
+
 def create_output(out):
     # The checkout can have several spellings on a case-insensitive volume.
     parent = out.parent.resolve(strict=True)
@@ -96,14 +131,18 @@ def create_output(out):
     out.mkdir(mode=0o700)
 
 
-def run(out, subset, mutation):
+def run(out, subset, mutation, faults):
     revision = commit("HEAD")
     check_checkout(revision)
     check_versions()
+    if faults:
+        search_faults.check_patches(revision)
     create_output(out)
     targets = ["src/Main.exe"]
     if mutation:
         targets.append("src/GuardProbe.exe")
+    if faults:
+        targets.append("src/FaultProbe.exe")
     subprocess.run(["dune", "build", *targets], cwd=ROOT, check=True)
 
     def evaluate(*args, script="evaluate.py", dest=out, jobs=4):
@@ -118,6 +157,15 @@ def run(out, subset, mutation):
     evaluate(*checked, *selected)
     evaluate("--ablation", "--infer-timeout", "180", *selected)
     evaluate("--recheck", jobs=1)
+    if faults:
+        # The earliest point with a final ablation.csv: a refusal costs least here.
+        ablation = out / "ablation.csv"
+        (out / "search_faults").mkdir()
+        if subset:
+            sample = out / "search_faults/sample"
+            evaluate("--ablation", "--infer-timeout", "180", *FAULT_SAMPLE, dest=sample)
+            ablation = sample / "ablation.csv"
+        run_fault_study(out, revision, ablation, FAULT_SAMPLE if subset else ())
     evaluate("--entry", "any", *checked, *selected)
     evaluate(*limits, *selected, script="floor_division.py")
     for name, path in repeats(subset):
@@ -130,7 +178,7 @@ def run(out, subset, mutation):
     if mutation:
         run_study(out)
     check_checkout(revision)
-    files = files_for_comparison(subset)
+    files = (*files_for_comparison(subset), *(FAULT_FILES if faults else ()))
     receipt = dict(measured_revision=revision, platform=sys.platform, subset=subset,
                    sha256={path: ev.file_sha256(out / path) for path in files})
     read_tables(out, receipt)
@@ -187,7 +235,8 @@ def load_run(directory, platform):
     receipt = json.loads((directory / "run.json").read_text(encoding="utf-8"))
     if receipt["platform"] != platform:
         raise ValueError(f"{directory}: expected {platform}")
-    for path in files_for_comparison(receipt["subset"]):
+    recorded = [path for path in FAULT_FILES if path in receipt["sha256"]]
+    for path in (*files_for_comparison(receipt["subset"]), *recorded):
         if ev.file_sha256(directory / path) != receipt["sha256"][path]:
             raise ValueError(f"{directory / path}: changed since run")
     return receipt, *read_tables(directory, receipt)
@@ -232,7 +281,7 @@ def summarize(mac, linux, baseline=None, published=None):
                    repeats_seconds=dict(mac=mac_times, linux=linux_times))
     if published:
         publication = commit(published)
-        for path in PUBLICATION:
+        for path in (*PUBLICATION, *(p for p in FAULT_FILES if p in first["sha256"])):
             if git("show", f"{publication}:bench/results/{path}") != (mac / path).read_bytes():
                 raise ValueError(f"{path} differs from publication {publication}")
         summary["publication_revision"] = publication
@@ -277,6 +326,8 @@ def main():
     host.add_argument("out", type=Path)
     host.add_argument("--subset", action="store_true", help="exercise each step on liquid_bsearch")
     host.add_argument("--mutation", action="store_true", help="also run the mutation study")
+    host.add_argument("--search-faults", action="store_true",
+                      help="also run the search-fault study")
     pair = commands.add_parser("compare", help="check two runs and print JSON")
     pair.add_argument("mac", type=Path)
     pair.add_argument("linux", type=Path)
@@ -285,7 +336,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "run":
-            run(args.out.absolute(), args.subset, args.mutation)
+            run(args.out.absolute(), args.subset, args.mutation, args.search_faults)
         else:
             print(json.dumps(summarize(args.mac, args.linux, args.baseline, args.published),
                              indent=2, allow_nan=False))

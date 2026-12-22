@@ -58,6 +58,38 @@ class CatalogueAndPurity(unittest.TestCase):
         self.assertNotEqual(status, 0, out)
         self.assertIn("failed", out.lower())
 
+    def test_check_patches_names_the_patch_that_does_not_apply(self):
+        rev = measured_revision_or_skip(self)
+        sf.check_patches(rev)
+        with patch.object(sf, "dry_run_patch", side_effect=[(0, ""), (1, "")] + [(0, "")] * 10):
+            with self.assertRaisesRegex(ValueError, f"do not apply at {rev}: 02_dropped_residue$"):
+                sf.check_patches(rev)
+
+    def test_selection_restricts_the_baseline_and_the_faults(self):
+        programs = [("p", "sprint", "", "", ""), ("q", "sprint", "", "", "")]
+        probe = {"off_verdict": "search_failure", "off_sig_sha256": "", "off_ml_sha256": "",
+                 "on_verdict": "", "compile": "", "link": "", "runtime": "", "detail": ""}
+        rev = "a" * 40
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.object(sf.ev, "load_programs", return_value=programs),
+            patch.object(sf.ev, "snapshot_fixtures", side_effect=lambda rows: (
+                {r[0]: b"" for r in rows}, {r[0]: "1" * 64 for r in rows})),
+            patch.object(sf, "run_probe_on_source", return_value=probe),
+            patch.object(sf, "build_patched_binaries", return_value=("probe", "main", "0", "0")),
+        ):
+            base = Path(td) / "baseline.csv"
+            exe = Path(td) / "compiler"
+            exe.write_bytes(b"")
+            base.write_text(sf.run_baseline(exe, exe, revision=rev, selection=("q",)),
+                            encoding="utf-8")
+            self.assertEqual(set(sf.load_baseline(base)[2]), {"q"})
+            text = sf.run_fault_batch(["01_tighten_no_norm_by_lcd"], base,
+                                      revision=rev, selection=("q",))
+            self.assertTrue(text.splitlines()[-1].startswith("01_tighten_no_norm_by_lcd,q,"))
+            with self.assertRaisesRegex(ValueError, "differ from the selected manifest rows"):
+                sf.run_fault_batch(["01_tighten_no_norm_by_lcd"], base, revision=rev)
+
     def test_missing_measured_revision_skips_locally_and_fails_in_ci(self):
         # A SkipTest escaping here would report this test as skipped, not
         # failed, so each outcome is caught and compared.
