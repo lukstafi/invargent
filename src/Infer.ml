@@ -312,12 +312,15 @@ let normalize_with_target ?target ?recursive e =
     | _, _, ((AssertFalse _ | Hole _) as e) -> e
     | _, _, RuntimeFailure (e, lc) -> RuntimeFailure (aux ~locals None e, lc)
     | _, _, AssertLeq (e1, e2, range, lc) ->
-      AssertLeq (e1, e2, aux ?target ~locals k' range, lc)
+      AssertLeq (aux ~locals None e1, aux ~locals None e2,
+                 aux ?target ~locals k' range, lc)
     | _, _, AssertEqty (e1, e2, range, lc) ->
-      AssertEqty (e1, e2, aux ?target ~locals k' range, lc)
+      AssertEqty (aux ~locals None e1, aux ~locals None e2,
+                  aux ?target ~locals k' range, lc)
   and aux_cl ?target ~locals k' (p, guards, e) =
+    let locals = bind p locals in
     p, List.map (fun (e1,e2) -> aux ~locals None e1, aux ~locals None e2) guards,
-    aux ?target ~locals:(bind p locals) k' e in
+    aux ?target ~locals k' e in
   let locals = match recursive with
     | Some x -> within target x []
     | None -> [] in

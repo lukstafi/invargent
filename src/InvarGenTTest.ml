@@ -21625,7 +21625,11 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                  let ml = Filename.concat dir "p.ml" in
                  let text = input_file ml in
                  assert_bool ("expected one opening and one packing in f:\n" ^ text)
-                   (contains (Aux.one_line text) "(fun x -> let Ex1 xcase = g x in Ex");
+                   (let text = Aux.one_line text in
+                    List.exists (fun id ->
+                        contains text
+                          (Printf.sprintf "(fun x -> let Ex1 xcase = g x in Ex%d xcase)" id))
+                      (List.init 40 Fun.id));
                  let ch = open_out_gen [Open_append] 0 ml in
                  output_string ch
                    "let shown : 'a -> int = fun p -> Obj.obj (Obj.field (Obj.repr p) 0)\n\
@@ -21687,6 +21691,15 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                  low in
              accepted "local" (infer (local "n"));
              refused "local" abduction (infer (local "n + 1"));
+             List.iter (fun (before, after) ->
+                 let operand low =
+                   before ^
+                   "(let rec l : ∀n[1 ≤ n]. Integer n → ∃k[" ^ low ^ " ≤ k]. Integer k = fun x -> g x in 0)"
+                   ^ after in
+                 accepted before (infer (operand "n"));
+                 refused before abduction (infer (operand "n + 1")))
+               ["let w = assert num ", " <= 0; 0\n"; "let w = assert num 0 <= ", "; 0\n";
+                "let w = assert type ", " = 0; 0\n"; "let w = assert type 0 = ", "; 0\n"];
              (* Packing opens nothing here, and the bound still has to be proved. *)
              refused "plain call" abduction
                (infer "let p : ∀n. Integer n → ∃k[k + 1 ≤ n]. Integer k = fun x -> plain x\n"));
@@ -21730,6 +21743,11 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 "fun x -> let (p as q) = g x in q"; "fun x -> 3";
                 "fun a -> let rec q = a in q";
                 "fun a -> let y = (let rec z : ∃k[1 ≤ k]. Integer k = a in z) in g a"];
+             List.iter (fun guard ->
+                 refused guard "Type mismatch"
+                   (infer ("let f : Integer 1 → Integer 0 = function x when " ^ guard ^ " -> 0\n")))
+               ["(let rec z : ∃k[1 ≤ k]. Integer k = x in 0) <= 0";
+                "0 <= (let rec z : ∃k[1 ≤ k]. Integer k = x in 0)"];
              refused "efunction over function" "Type mismatch"
                (infer "let a = g 3\nlet f : ∀n[1 ≤ n]. Integer n → Bool → Bool → ∃k[1 ≤ k]. Integer k = fun a -> efunction b -> function c -> a\n"));
 
