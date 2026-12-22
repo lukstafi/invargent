@@ -2922,10 +2922,11 @@ let tests = "NumLogic" >::: [
       | _ -> assert_failure ("expected one comparison: " ^ s) in
     (* Asserting the result itself shows which check refused, where the
        overflow raised later by separation would not. *)
-    let detail cnj candidate =
+    let detail ?(solved = true) cnj candidate =
       let equ, (vars, _, _ as row) = flat candidate in
-      let eqs, _, _, _ = solve ~cnj ~cmp_v:compare ~cmp_w:(order_rows compare)
-          (fun _ -> false) in
+      let eqs, _, _, _ =
+        if solved then solve ~cnj ~cmp_v:compare ~cmp_w:(order_rows compare) (fun _ -> false)
+        else empty_state in
       source_scale_detail ~cmp_v:compare cnj eqs ~equ
         (mult Num.(!/1 // abs_num (snd (List.hd vars))) row) in
     let rec orders = function
@@ -2934,15 +2935,18 @@ let tests = "NumLogic" >::: [
         List.concat_map (fun a ->
             List.map (fun rest -> a :: rest) (orders (List.filter (fun b -> b != a) cnj)))
           cnj in
+    (* Pruning and abduction consult the conjunction with no solved state. *)
+    let outcomes source image =
+      List.concat_map (fun cnj -> [detail cnj image; detail ~solved:false cnj image])
+        (orders (numeric_formula source)) in
     let recovers name source image =
       name >:: (fun () ->
           let equ, expected = flat image in
           let same = equal_w ~cmp_v:compare in
-          let rows = List.map (fun cnj ->
-              match detail cnj image with
+          let rows = List.map (function
               | Scale_recovered w -> w
               | Scale_miss -> assert_failure "missed"
-              | Scale_blocked _ -> assert_failure "blocked") (orders (numeric_formula source)) in
+              | Scale_blocked _ -> assert_failure "blocked") (outcomes source image) in
           let first = List.hd rows in
           assert_bool "the source's scale"
             (same expected first || equ && same expected (mult !/(-1) first));
@@ -2950,11 +2954,10 @@ let tests = "NumLogic" >::: [
             (List.for_all (same first) rows)) in
     let misses name source image =
       name >:: (fun () ->
-          List.iter (fun cnj ->
-              match detail cnj image with
+          List.iter (function
               | Scale_miss -> ()
               | Scale_recovered _ -> assert_failure "recovered"
-              | Scale_blocked _ -> assert_failure "blocked") (orders (numeric_formula source))) in
+              | Scale_blocked _ -> assert_failure "blocked") (outcomes source image)) in
     let half = "1/2 = " ^ low ^ " z" in
     let quarter = "1/4 + " ^ low ^ " y = " ^ low ^ " x" in
     let cycle = "z ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z" in
@@ -2979,6 +2982,16 @@ let tests = "NumLogic" >::: [
       recovers "opposite bounds on pinned coordinates"
         ("y = 2 y1 ∧ " ^ assembled ^ " ∧ " ^ k61 ^ "/3 ≤ " ^ low ^ " y ∧ " ^
          low ^ " y1 ≤ " ^ k60 ^ "/3") third;
+      recovers "surviving mark beside cancelled marks"
+        ("z = 2 x - 2 y ∧ w = 2 y - 2 x ∧ z1 = 2 x1 ∧ 1/2 = " ^
+         low ^ " z + " ^ low ^ " w + " ^ low ^ " z1") ("1/4 = " ^ low ^ " x1");
+      recovers "source equations in opposite orientations"
+        ("z = 2 x - 2 y ∧ z = 2 w ∧ " ^ half ^ " ∧ " ^ low ^ " w = 1/4") quarter;
+      (* The rows fix both [x] and [y], so [min_int] could stand at either.
+         Only at [x] does the other coefficient split into two integers. *)
+      recovers "smaller entry fits where the larger does not"
+        ("z = 1/2 ∧ w = 1/2 ∧ w = 2 y ∧ z + w = x + 2 y ∧ 1/2 + " ^ low ^ " z + " ^ high ^ " w = 0")
+        ("1/2 + " ^ low ^ " x + " ^ high ^ " y + " ^ high ^ " y = 0");
       misses "open chain" ("z ≤ w ∧ w ≤ 2 x - 2 y ∧ " ^ half) quarter;
       misses "cycle with slack"
         ("z ≤ w ∧ w ≤ 2 x - 2 y + 1 ∧ 2 x - 2 y ≤ z ∧ " ^ half) quarter;

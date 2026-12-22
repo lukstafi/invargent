@@ -3005,7 +3005,9 @@ let source_scale_detail ~cmp_v cnj =
     let relations =
       List.map (fun (m, rhs) -> Coord.vars m, equation_of_binding m rhs)
         (MonMap.bindings related) in
-    let sources = Lazy.force sources in
+    (* Substitution merges rows sorted by the order it is given. *)
+    let sources = List.map (fun (equation, row, marked) ->
+        equation, norm_w ~cmp_v row, marked) (Lazy.force sources) in
     let unknown =
       let count = ref 0 in
       fun () -> incr count; Coord.of_var (VId (Num_sort, !count)) in
