@@ -6964,10 +6964,6 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       VarSet.diff (VarSet.union (fvs_formula prem) (fvs_wf f)) (vars_of_list bs)
     | WScope_frame (_, f) -> fvs_wf f in
 
-  let is_int_overflow = function
-    | NumDefs.Coefficient_overflow -> true
-    | _ -> false in
-
   let drop_num_bindings sb =
     VarMap.fold (fun v (t, loc) (sb', eqs) ->
         if is_numeric_sort (var_sort v) then
@@ -6979,7 +6975,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
 
   let apply_sb_safe sb sites children rem_atoms =
     try sb, List.map (subst_site sb) sites, List.map (subst_wf sb) children, rem_atoms
-    with e when is_int_overflow e ->
+    with NumDefs.Coefficient_overflow ->
       let sb', restored = drop_num_bindings sb in
       sb', List.map (subst_site sb') sites, List.map (subst_wf sb') children, restored @ rem_atoms in
 
@@ -6989,11 +6985,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     else
       let outer', inner' =
         try VarMap.map (fun (u, l) -> subst_typ inner u, l) outer, inner
-        with e when is_int_overflow e ->
+        with NumDefs.Coefficient_overflow ->
           let inner' = fst (drop_num_bindings inner) in
           let outer' =
             try VarMap.map (fun (u, l) -> subst_typ inner' u, l) outer
-            with e2 when is_int_overflow e2 -> fst (drop_num_bindings outer) in
+            with NumDefs.Coefficient_overflow -> fst (drop_num_bindings outer) in
           outer', inner' in
       VarMap.union (fun _ b _ -> Some b) inner' outer' in
 
@@ -7020,7 +7016,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       match
         try Some (VarMap.add v (t, loc)
                     (VarMap.map (fun (u, l) -> subst_typ one u, l) !sb))
-        with e when is_int_overflow e -> None
+        with NumDefs.Coefficient_overflow -> None
       with
       | Some sb' ->
         sb := sb';
@@ -7031,7 +7027,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         false in
     let subst_typ_safe t =
       try subst_typ !sb t
-      with e when is_int_overflow e ->
+      with NumDefs.Coefficient_overflow ->
         back_out_nums ();
         subst_typ !sb t in
     let rec eq loc t1 t2 =
@@ -7091,7 +7087,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           | _ -> ()) ls;
       let next =
         try List.rev_map (subst_atom !sb) !residual
-        with e when is_int_overflow e ->
+        with NumDefs.Coefficient_overflow ->
           back_out_nums ();
           List.rev_map (subst_atom !sb) !residual in
       if VarSet.cardinal !flex < before then pass next else next in

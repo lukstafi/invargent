@@ -913,10 +913,6 @@ let rec flatten sat (vs, ls, rest) = function
   | Atoms l -> vs, ls @ l, rest
   | f -> vs, ls, rest @ [f]
 
-let is_int_overflow = function
-  | NumDefs.Coefficient_overflow -> true
-  | _ -> false
-
 (* Variables in [sb] whose numeric substitution overflows an OCaml int when
    applied to a linear coefficient in the target. *)
 let overflowing_in_num_term sb acc t =
@@ -929,7 +925,7 @@ let overflowing_in_num_term sb acc t =
          (match num_term_of rhs with
           | Some n ->
             (try ignore (NumDefs.scale_term j k n); acc
-             with e when is_int_overflow e -> VarSet.add v acc)
+             with NumDefs.Coefficient_overflow -> VarSet.add v acc)
           | None -> acc)
        | None -> acc)
     | NumDefs.Add ts | NumDefs.Mul ts -> List.fold_left go acc ts in
@@ -987,7 +983,7 @@ let prune_bindings sb bad =
    and retry with the pruned substitution. *)
 let with_pruning ~get_sb ~overflowing ~on_prune apply x =
   try apply (get_sb ()) x
-  with e when is_int_overflow e ->
+  with NumDefs.Coefficient_overflow ->
     let sb = get_sb () in
     let bad = overflowing sb VarSet.empty x in
     assert (not (VarSet.is_empty bad));
@@ -1099,7 +1095,7 @@ let subst_f_pruning sb f =
 
 let bind_opt v t loc sb =
   try Some (update_one_sb v (t, loc) sb)
-  with e when is_int_overflow e -> None
+  with NumDefs.Coefficient_overflow -> None
 
 (* Unify the equations among [ls], binding only variables in [flex] that are
    not in [blocked]. A binding whose substitution would overflow an OCaml int
@@ -1394,7 +1390,7 @@ and alias_satex_under sb cap_vars bound = function
                    A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v_c, LatticeDefs.Const c, dummy_loc))))
                    used in
                all (List.map snd used) (imp pin_atoms t)
-         with e when is_int_overflow e -> sf')
+         with NumDefs.Coefficient_overflow -> sf')
     | other -> other
 
 (* Give each group of existentials only the conjuncts that mention it:

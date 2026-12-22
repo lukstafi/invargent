@@ -2669,6 +2669,29 @@ let check_half : ∀x. Num x → Bool = fun x ->
             | _ -> assert_failure "expected two arms under one opening");
       ]));
 
+  "#1033: guard search goes on when a candidate's revalidation leaves the source range" >:: (fun () ->
+      (* ∀x, b. ∃z. 1 ≤ -x ∧ z = 1/(max_int - 1) + min_int b ∧ x = 3 + b.
+         Without a guard, [x] is solved for and [min_int b] stays as written.
+         The candidate [x ≤ -1] keeps [x], so [b] is replaced in it. *)
+      let open Defs in
+      let module GA = GuardAbd.Make (SearchWiring.Native_sorts) in
+      let x = VNam (Int_sort, "x") and b = VNam (Int_sort, "b") and z = VNam (Int_sort, "z") in
+      let open NumDefs in
+      let atom a = Terms.A (Terms.Num_atom a) in
+      let cn = Infer.(All (vars_of_list [x; b], Ex (VarSet.singleton z, A [
+          atom (Leq (Cst (1, 1), Lin (-1, 1, x), dummy_loc));
+          atom (Eq (Lin (1, 1, z), Add [Cst (1, max_int - 1); Lin (min_int, 1, b)], dummy_loc));
+          atom (Eq (Lin (1, 1, x), Add [Cst (3, 1); Lin (1, 1, b)], dummy_loc))]))) in
+      let q, prefix, cn = Infer.prenexize_with_prefix cn in
+      let branches, arms = Infer.normalize_guard_cnstrnt q cn in
+      let prob = { GuardAbd.q; prefix; branches; arms; nodeadcode = true;
+                   has_unresolved_local_pred = false; notex_violation = None } in
+      assert_equal
+        (GuardAbd.Undecided_abd
+           "branch has existential numeric constraints outside guard proposal")
+        (GA.abduce ~env:(SearchWiring.num_env ()) ~guard_vars:(VarSet.singleton x)
+           ~entry_prem:[] prob));
+
   "#432 guard: GuardAbd proof boundaries, shared witnesses, and integer soundness" >:: (fun () ->
       let open Defs in
       let open Terms in

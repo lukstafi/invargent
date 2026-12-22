@@ -1367,7 +1367,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                           with
                           | NumLogic.Projection_limit _ -> None
                           | NumLogic.Nonlinear_elimination -> None
-                          | NumDefs.Coefficient_overflow -> None in
+                          | NumDefs.Coefficient_overflow -> None
+                          (* The candidate's own variables can make its
+                             revalidation solve an equation in another order,
+                             to one that no source coefficients state. *)
+                          | NoAnswer (Num_sort, msg, _, _)
+                            when msg = NumDefs.source_range_error_msg -> None in
                     let fast_else_ok = match fast_candidate, else_prob with
                       | Some [single], None -> Some single
                       | Some [single], Some ep ->
