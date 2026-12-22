@@ -1619,6 +1619,18 @@ with TemporaryDirectory() as tmp:
     assert comp0.get("launch_error"), comp0
     assert any("failed to launch compiler" in e for e in data_bad_comp["errors"]), data_bad_comp["errors"]
 
+    # A launch error that quotes a path containing `injection ` exits 2, with no new option.
+    marked_elf = work / "injection compiler"
+    shutil.copy2(bad_elf, marked_elf)
+    marked_driver = work / "marked_launch_driver.py"
+    marked_driver.write_text(
+        launch_driver.read_text(encoding="utf-8").replace("probe.gadt", "injection case.gadt"),
+        encoding="utf-8",
+    )
+    for bad_compiler, driver in ((marked_elf, launch_driver), (bad_elf, marked_driver)):
+        res = run_cli(["--compiler", str(bad_compiler), "--mode", "none", "--json", str(driver)])
+        assert res.returncode == 2, (bad_compiler, driver, res.returncode, res.stdout, res.stderr)
+
     # Launch failure on ocaml shim (truncated ELF ocaml binary).
     bad_ocaml_dir = work / "bad_ocaml_bin"
     bad_ocaml_dir.mkdir()

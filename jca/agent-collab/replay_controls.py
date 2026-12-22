@@ -85,6 +85,7 @@ from replay_instrumented import validate_executable_file
 MODES = ("none", "reject", "export", "tamper", "stall", "drop")
 TAMPER_ON = ("stdin", "always")
 
+_UNNAMED_PREFIX = "--expect-differs: "
 _PROGRAM_ROW_RE = re.compile(r"^  (same|differs)\s+([0-9]+(?:\.[0-9]+)?) s  (.*)$")
 _UNFINISHED_PREFIX = "            then left unfinished: "
 _DETAIL_PREFIX = "            "
@@ -1434,10 +1435,10 @@ def run_control(
                     )
     if expect_differs and not errors:
         if report is None:
-            errors.append("--expect-differs: the driver printed no report")
+            errors.append(f"{_UNNAMED_PREFIX}the driver printed no report")
         else:
             for missing in _missing_differs(injected, report):
-                errors.append(f"--expect-differs: no `differs` row in the report names {missing}")
+                errors.append(f"{_UNNAMED_PREFIX}no `differs` row in the report names {missing}")
 
     return ControlResult(
         label=label,
@@ -1839,8 +1840,10 @@ def main(argv=None):
         print("\n\n".join(format_result(r, show_output=args.show_output) for r in results))
 
     if any(r.errors for r in results):
+        # A missed report exits 1 even when the program it names contains the marker.
         has_injection_error = any(
-            any(err.startswith("injection ") for err in r.errors) for r in results
+            "injection " in err and not err.startswith(_UNNAMED_PREFIX)
+            for r in results for err in r.errors
         )
         sys.exit(2 if has_injection_error else 1)
     sys.exit(0)
