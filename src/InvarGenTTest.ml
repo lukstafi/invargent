@@ -2177,6 +2177,10 @@ let simplex_outer name start =
       assert_guard_bounds 4 control;
       assert_same_comparisons g control)
 
+(* The same program with the discarded operand [call; ] bound by a plain let. *)
+let operand_as_let call source =
+  replace_once ~sub:(call ^ ";") ~by:("let _ = " ^ call ^ " in") source
+
 let simplex_inner name start norm check_report =
   guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
       (* The outer choice returns the guard's result from one branch of
@@ -2189,8 +2193,7 @@ let simplex_inner name start norm check_report =
         check_report r g;
         Format.asprintf "%a" (Holes.pr_report ?source:None) r in
       let seq = report masked in
-      let plain = report (replace_once ~sub:(norm ^ ";")
-                            ~by:("let _ = " ^ norm ^ " in") masked) in
+      let plain = report (operand_as_let norm masked) in
       assert_equal ~msg:name ~printer:Fun.id plain seq)
 
 (* An inferred element type stays open inside the structure that
@@ -2249,7 +2252,7 @@ let seq_branch_guard body =
 (* The same program with its first [in (); ] written as a plain let. *)
 let as_let source = replace_once ~sub:"in (); " ~by:"in let _ = () in " source
 
-let same_report_as_let source =
+let same_report_as_let ?(as_let=as_let) source =
   let show r = Format.asprintf "%a" (Holes.pr_report ?source:None) r in
   (* Run the reference first: a later run resets the types [r] shows. *)
   let plain = show (fst (single_guard (as_let source))) in
@@ -8698,6 +8701,45 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
         "unresolved branch";
         sig_ ^ "let run = fun k -> if b then k () else () in (); run (fun () -> if ? then need_pos x else ())",
         "unresolved branch";
+      ]);
+  "#1038 guard: a branch in a discarded operand keeps its lexical report" >:: (fun () ->
+      let by_let = operand_as_let "g x" in
+      let one = seq_guard_header ^ "let f x = let rec g k = if k + 1 <= 5 then \
+        (if ? then need_pos k else ()) else () in g x; ()\n" in
+      let r, g = same_report_as_let ~as_let:by_let one in
+      assert_equal Holes.Goal r.Holes.status;
+      assert_equal [] r.requires;
+      assert_equal ~printer:string_of_int 1 (List.length r.given);
+      assert_equal (Some "1 <= k") g.Holes.guard_edit;
+      let _, annot = infer_source (apply_guard one ^ "let run_pos = f 2\nlet run_zero = f 0\n") in
+      check_and_run annot;
+      let guard = "let g = fun () -> if b then (if ? then need_pos x else ()) else () in " in
+      List.iter (fun use ->
+          let _, g = same_report_as_let ~as_let:(operand_as_let "g ()") (seq_branch_guard (guard ^ use)) in
+          assert_equal ~msg:use (Some "1 <= x") g.Holes.guard_edit)
+        [ "g (); ()";
+          (* The second operand replays the cached call. *)
+          "g (); g (); ()";
+          (* The sequence's own value may be used: the operand's is not. *)
+          "let p = (g (); x) in if 1 <= p then need_pos p else ()" ]);
+  "#1038 refusal: a branch guard whose result is used beside a discarded operand" >:: (fun () ->
+      let guard = "let f : ∀n. Integer n → Bool → () = fun x b -> \
+        let g = fun () -> if b then (if ? then need_pos x else ()) else () in " in
+      assert_seq_refusals [
+        guard ^ "g (); let p = g () in p", "invoked local closure";
+        guard ^ "let p = g () in g (); p", "unresolved branch";
+        guard ^ "need_pos (g (); 1)", "invoked local closure";
+        (* The operand names a result computed outside its own frame. *)
+        guard ^ "let p = g () in p; ()", "unresolved branch";
+      ]);
+  "#1038 refusal: a guard's closure captured by a branch, with or without a sequence" >:: (fun () ->
+      (* This is what still masks liquid_simplex_step_6a at 2584: entering
+         the branch refuses the captured guard before any operand runs. *)
+      let guard = "let f : ∀n. Integer n → Bool → () = fun x b -> \
+        let g = fun () -> if ? then need_pos x else () in " in
+      assert_seq_refusals [
+        guard ^ "if b then (g (); ()) else ()", "unresolved branch";
+        guard ^ "if b then (let _ = g () in ()) else ()", "unresolved branch";
       ]);
   "#773 guard: inferred countdown checks every input and recursive call" >:: (fun () ->
       let check name operand body =
