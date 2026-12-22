@@ -1935,7 +1935,9 @@ end) = struct
     Hashtbl.iter (fun _ -> set_hole_unavailable obs_later_use_msg) later_uses;
     (* [args] counts the arguments a value still takes before the result in
        question. A used result refuses the holes it carries. An applied one
-       must be a function, so it refuses them only when it is not. *)
+       must be a function, so it refuses them unless it is a known lambda. A
+       recursive binding shows nothing by itself, and neither does a lambda
+       whose body was not walked, when the result in question is that body's. *)
     let resolved = Hashtbl.create 8 in
     let rec resolve ~used args v =
       let key = used, args, obs_val_id v in
@@ -1943,11 +1945,11 @@ end) = struct
         Hashtbl.add resolved key ();
         match v with
         | Ov_recur r -> resolve_recur ~used args r
-        | Ov_rec_def (rd, _) when args > 0 -> resolve ~used args rd.rd_val
-        | Ov_cns_rec (_, _, _, _, cur) when args > 0 -> resolve ~used args cur
+        | Ov_rec_def (rd, _) -> resolve ~used args rd.rd_val
+        | Ov_cns_rec (_, _, _, _, cur) -> resolve ~used args cur
         | Ov_lam (_, oe_id, _, _, _, _, _) when args > 0 && Hashtbl.mem walk_results oe_id ->
           List.iter (resolve ~used (args - 1)) (Hashtbl.find walk_results oe_id)
-        | (Ov_rec_def _ | Ov_cns_rec _ | Ov_lam _) when not used -> ()
+        | Ov_lam _ when args = 0 && not used -> ()
         | _ ->
           iter_vals_holes ~on_recur:(resolve_recur ~used:true 0) all
             (set_hole_unavailable obs_recursive_use_msg) [escape v]

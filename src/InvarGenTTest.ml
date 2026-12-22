@@ -4208,6 +4208,16 @@ external let id : ∀a. a → a = "fun x -> x"
      [refused];
      "partial application of a hole", "let p = ? in let rec g = fun k -> let _ = g 0 0 in p in g 1",
      [refused];
+     "partial application of a recursively bound hole",
+     "let rec h = ? in let rec g = fun k -> let _ = g 0 0 in h in g 1",
+     [refused];
+     "partial application of a renamed hole",
+     "let rec h = ? in let rec h2 = h in let rec g = fun k -> let _ = g 0 0 in h2 in g 1",
+     [refused];
+     (* Nothing walks [fun b -> h], so its result is not known. *)
+     "application of a closure that was not read",
+     "let rec h = ? in let rec g = fun k -> let _ = g 0 0 0 in fun b -> h in let _ = g 1 in 0",
+     [refused];
      "result of a partial application",
      "let rec g = fun a -> let _ = positive (g 0 0) in fun b -> let _ = positive ? in ? in g 1 2",
      [`Kept ("Integer n", ["0 ≤ n"]); refused];
