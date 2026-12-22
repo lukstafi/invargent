@@ -1119,6 +1119,7 @@ let tests = "Infer" >::: [
           hole_goal = TVar (Defs.VNam (Defs.Type_sort, "a"));
           hole_scope = [];
           hole_requires = ref [];
+          hole_arm_requires = ref [];
           hole_obs_unavailable = ref None;
           hole_gamma = [];
           hole_outer = [];
@@ -1140,6 +1141,7 @@ let tests = "Infer" >::: [
           oa_body;
           oa_is_neg = false;
           oa_has_prem = has_prem;
+          oa_premise = if has_prem then None else Some [];
         } in
       let atom1 =
         Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Cst (1, 1), Defs.dummy_loc))) in
