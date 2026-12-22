@@ -40,6 +40,9 @@ merge; git blame dates each row recorded since. Rows are sorted by program and
 byte offset. The totals quote the baseline's digest: two branches that both
 change the baseline then conflict in the README, where equal-looking counts
 could otherwise merge into a wrong sum.
+
+GuardProbe runs one search and ignores -auto, so a row with -auto runs with
+its settings in bench/auto_settings.tsv.
 """
 
 import argparse

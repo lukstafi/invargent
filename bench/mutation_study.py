@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Plan and run single edits of the paper's accepted benchmarks.
 
-Read only the trusted manifest, its .gadt sources, the paper's results.csv
+Read only the trusted manifest, the settings that replace -auto in it
+(bench/auto_settings.tsv), its .gadt sources, the paper's results.csv
 and the committed plan. Regeneration supplies its own results and plan
 from the same run. --retry-exports reads the plan digest, row keys and
 compile status in the primary run. Diagnostics are opaque. GuardProbe locates source tokens in parsed definitions

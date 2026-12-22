@@ -4,7 +4,9 @@
 The examples declare halving as exact: `div2 : ∀n. Integer (2 n) → Integer n`, which
 is true only of even arguments. This script rewrites each such declaration to
 a floor-division type and runs InvarGenT on the result, with the flags the
-example has in bench/programs.tsv and the checker on.
+example has in bench/programs.tsv and the checker on. The settings in
+bench/auto_settings.tsv replace -auto, under which a refuted exact control
+would be tried again.
 
 The source scan is for the checked-in DSolve fixtures. For a migrated row
 whose exact-division control `<name>_exact.gadt` exists beside `<name>.gadt`,

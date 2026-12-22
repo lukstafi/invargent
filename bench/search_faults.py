@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Seed faults into the search, check every proposal, and run accepted exports.
 
-Read only the trusted manifest (`bench/programs.tsv`), its `.gadt` fixtures,
+Read only the trusted manifest (`bench/programs.tsv`), the settings that
+replace `-auto` in it (`bench/auto_settings.tsv`), its `.gadt` fixtures,
 `bench/results/ablation.csv`, `bench/search_faults/manifest.tsv`, the unified
 patches it names, and previously written CSVs of this study. Patch purity
 reads only unified-diff `--- ` and `+++ ` headers; every patch must target

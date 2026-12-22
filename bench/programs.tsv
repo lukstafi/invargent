@@ -2,10 +2,10 @@
 # The benchmark set of #17: the selected examples, each with its tier, its
 # compiler flags, its tags, and a note. The test suite runs a row with the same
 # flags, except that a row with -auto runs with the settings auto_settings.tsv
-# gives it. Sixteen rows have no .gadti.target of their own, as described below. Tiers: dsolve
-# (translated DSolve benchmarks), gadt (other examples written before the
-# November 2026 sprint), sprint (added during the sprint or alongside a later
-# compiler change).
+# gives it. Sixteen rows have no .gadti.target of their own, as described below.
+# Tiers: dsolve (translated DSolve benchmarks), gadt (other examples written
+# before the November 2026 sprint), sprint (added during the sprint or alongside
+# a later compiler change).
 # No dsolve or gadt program carries a type annotation on a definition. A program
 # with a written definition type belongs in sprint, and bench/test_evaluate.py
 # enforces the rule.
