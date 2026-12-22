@@ -4598,12 +4598,17 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              | _ -> Guard_checks, false in
            (* The [then] arm checks without a guard, but the arms' calls may
               share one result only under some guard. Type equations alone
-              decide this: the bounds an arm asserts are dropped. *)
+              decide this. Dropping the bounds an arm asserts, and what
+              depends on the unsolved predicate of a definition local to it,
+              weakens the check, so a disagreement that remains is real. *)
            let check_unguarded_result () =
+             let unsolved = function PredVarU _ | PredVarB _ -> true | _ -> false in
              let rec equations_only = function
                | A phi -> A (List.filter (function
-                   | Terms.A (Num_atom _) -> false | _ -> true) phi)
+                   | Terms.A (Num_atom _) -> false
+                   | a -> not (unsolved a)) phi)
                | And cs -> And (List.map equations_only cs)
+               | Impl (f, _) when List.exists unsolved f -> And []
                | Impl (f, c) -> Impl (f, equations_only c)
                | Or (v, brs, c) ->
                  Or (v, List.map (fun (vs, c1, f, cb) -> vs, equations_only c1, f, cb) brs,

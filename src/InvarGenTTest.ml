@@ -9059,7 +9059,9 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       not_needed (curried "if ? then (let _ = g (k - 1) m in k + 1) else k + 1");
       not_needed (curried "if ? then g (k + 1) m else m");
       not_needed (loop "if ? then g (k + 1) else 0");
-      not_needed (loop "if ? then g (k + 1) else x"));
+      not_needed (loop "if ? then g (k + 1) else x");
+      (* The other arm's own loop leaves its result unknown, not different. *)
+      not_needed (loop "if ? then () else (let rec h j = if j <= 0 then g (k + 1) else h (j - 1) in h k)"));
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
       let withheld source =
         let r, g = single_guard source in
