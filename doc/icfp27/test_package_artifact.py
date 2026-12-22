@@ -58,7 +58,7 @@ class Artifact(unittest.TestCase):
     def test_cited_proofs(self):
         """The paper's own citations select proofs that can be packaged, a new one included."""
         papers = {path: (package.ROOT / path).read_bytes() for path in package.CITING}
-        self.assertEqual(set(papers), {"doc/icfp27/appendix.tex", "doc/icfp27/sec-checker.tex"})
+        self.assertLessEqual({"doc/icfp27/appendix.tex", "doc/icfp27/sec-checker.tex"}, set(papers))
         lean = package.ROOT / "lean"
         sources = {path.relative_to(package.ROOT).as_posix(): path.read_bytes()
                    for path in [lean / "lean-toolchain", lean / "DatatypeInvariants.lean",

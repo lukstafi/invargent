@@ -128,7 +128,7 @@
   artifact.md
   artifact-lakefile.toml
   appendix.tex
-  sec-checker.tex
+  (glob_files sec-*.tex)
   %{project_root}/lean/check_paper_declarations.py
   %{project_root}/lean/lean-toolchain
   %{project_root}/lean/DatatypeInvariants.lean
