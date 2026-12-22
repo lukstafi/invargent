@@ -2928,6 +2928,11 @@ def resolve_probe_bin(args: argparse.Namespace) -> Path:
     return Path(args.probe_bin).resolve()
 
 
+def _seconds(value: float) -> str:
+    """The shortest text that parses back to exactly this limit."""
+    return repr(value).removesuffix(".0")
+
+
 def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     """Replay from the repository root with the inputs this run read.
 
@@ -2970,9 +2975,9 @@ def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
         cmd.append("--verify-stubs")
     if args.lean_replay:
         cmd.append("--lean-replay")
-    cmd.extend(["--instance-timeout", f"{args.instance_timeout:g}"])
+    cmd.extend(["--instance-timeout", _seconds(args.instance_timeout)])
     if args.budget_control_timeout != 1.0:
-        cmd.extend(["--budget-control-timeout", f"{args.budget_control_timeout:g}"])
+        cmd.extend(["--budget-control-timeout", _seconds(args.budget_control_timeout)])
     parts.append(shlex.join(cmd))
     return " && ".join(parts)
 

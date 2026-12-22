@@ -23,6 +23,7 @@ if str(BENCH_DIR) not in sys.path:
 
 import certificate_search as e2  # noqa: E402
 import constraint_shapes as cs  # noqa: E402
+import recorded_flags  # noqa: E402
 
 PROBE_BIN = Path(os.environ.get("SHAPE_PROBE_BIN", str(cs.DEFAULT_PROBE_BIN)))
 RUN_LEAN_REPLAY = os.environ.get("E2_LEAN_REPLAY", "0") == "1"
@@ -799,6 +800,25 @@ class RegenerationCommandTests(unittest.TestCase):
                                            "&&", "lake", "build", ")"]])
             self.assertEqual(steps[-1][:2], ["python3", "bench/certificate_search.py"])
             self.assertEqual(e2.build_arg_parser().parse_args(steps[-1][2:]), args)
+
+    def test_regeneration_records_every_flag(self) -> None:
+        def command(args) -> str:
+            # As for the legacy E1 pin, the one export whose stub check runs the probe.
+            return e2._build_regen_command(
+                args, "ShapeProbe.exe" if args.verify_stubs else "unchecked"
+            )
+
+        recorded_flags.check_flags_recorded(
+            self, e2.build_arg_parser(), command, "bench/certificate_search.py",
+            read_only_with={
+                "--lean-dir": ["--lean-replay"],
+                "--probe-bin": ["--verify-stubs"],
+            },
+            not_replayed={
+                "--help",  # exits before a run
+                "--replay-only",  # rechecks saved results and records no command
+            },
+        )
 
     def test_explicit_default_probe_is_not_rebuilt(self) -> None:
         probe = str(cs.DEFAULT_PROBE_BIN.resolve())
