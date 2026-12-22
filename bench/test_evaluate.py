@@ -1765,6 +1765,11 @@ class RoundTripTest(unittest.TestCase):
             (self.outcome((0, ""), (0, ""), flags="-auto"), "-auto settings"),
         ):
             self.assertIn(message, row["tool_error"])
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch, \
+             mock.patch.object(evaluate.tempfile, "tempdir", scratch):
+            row = evaluate.round_trip(("no_such_program", "sprint", "", "", ""), None)
+            self.assertIn("no_such_program.gadt", row["tool_error"])
+            self.assertEqual(os.listdir(scratch), [])
 
     def test_auto_row_verifies_under_the_winning_settings(self):
         args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000)

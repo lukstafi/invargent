@@ -1737,12 +1737,11 @@ def round_trip(row, args):
     name, tier, flags, _tags, _note = row
     flags = flags.split()
     work = tempfile.mkdtemp(prefix="invargent-round-trip-")
-    raw, fhash = read_fixture(name)
     gadt = name + ".gadt"
     interface = os.path.join(work, name + ".gadti")
-    res = {"program": name, "tier": tier, "flags": " ".join(flags),
-           "fixture_sha256": fhash}
+    res = {"program": name, "tier": tier, "flags": " ".join(flags)}
     try:
+        raw, res["fixture_sha256"] = read_fixture(name)
         with open(os.path.join(work, gadt), "wb") as f:
             f.write(raw)
 
