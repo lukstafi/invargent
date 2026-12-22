@@ -671,6 +671,7 @@ let witness_at_inputs ~max_rows ~integer value inputs phi loc =
 let constant_witness ~max_rows ~integer value phi loc =
   Option.map fst (witness_at_inputs ~max_rows ~integer value [] phi loc)
 
+(* Inputs to sample for a single successor inequality. *)
 let package_input_samples = 8
 
 let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~required ~successor loc =
