@@ -104,6 +104,10 @@ end) = struct
     hole_goal : typ;
     hole_scope : guard_observation Lazy.t list;
     hole_requires : formula ref;
+    hole_arm_requires : (formula option * formula) list ref;
+    (** Requirements collected in the arms of a choice, each with the facts
+        that select its arm; [None] when the graph cannot state them. The
+        report decides whether they bind the hole (#1032). *)
     hole_obs_unavailable : string option ref;
     hole_gamma : (string * typ_scheme) list;
     hole_outer : (string * typ_scheme) list;
@@ -117,7 +121,9 @@ end) = struct
   (* Lightweight evaluation graph built alongside constraint generation when
      holes are present (#470, #543, #675).
      - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
-       tail-position unconditional first guards, lexical (non-caller-dependent)
+       every arm of a tail-position choice whose first arm has an
+       irrefutable pattern and a guard, keeping each arm's premise beside
+       what it requires (#1032), lexical (non-caller-dependent)
        closures (including captured known scalars), per-arm replay into
        non-shadowed match arm bodies and refutable [let] bodies for lexical
        holes inside those bodies (one arm at a time, keyed by structural branch
@@ -193,6 +199,9 @@ end) = struct
     oa_body : obs_expr;
     oa_is_neg : bool;
     oa_has_prem : bool;
+    oa_premise : cnstrnt option;
+    (** What the arm's guards establish for its body, or [None] when a
+        refutable pattern or a guard hole also decides its selection. *)
   }
   and obs_kind =
     | Oe_cns of cnstrnt list
@@ -376,6 +385,14 @@ end) = struct
     | Pos_discarded
     | Pos_tail
     | Pos_consumed
+
+  (* The arms entered on the way to a collected constraint. [ac_premise] is
+     as in [hole_arm_requires]. *)
+  type arm_context = {
+    ac_id : int;
+    ac_premise : formula option;
+    mutable ac_atoms : formula;
+  }
 
   type reached_summary = {
     rs_id : int;
@@ -757,7 +774,10 @@ end) = struct
       | None -> false in
     let collect_for_hole ~path ~single_target env oe =
       let emitted = Hashtbl.create 32 in
-      let atoms = ref [] in
+      let every_path = {ac_id = 0; ac_premise = Some []; ac_atoms = []} in
+      let arm_contexts = Hashtbl.create 8 in
+      let context = ref every_path in
+      let collected = Hashtbl.create 32 in
       let visited_attaches = ref [] in
       (* Each frame carries its 1-based stack depth and [used_outer] flag.
          Two stacks in the same collection share their common ancestor as a
@@ -769,10 +789,37 @@ end) = struct
       let unavailable = ref None in
       let set_unavail msg = if !unavailable = None then unavailable := Some msg in
       let emit id cns =
-        if not (Hashtbl.mem emitted id) then begin
+        if not (Hashtbl.mem emitted id) then
           Hashtbl.add emitted id !open_attaches;
-          atoms := List.fold_left shallow_atoms !atoms cns
+        (* A constraint first met under a guard can recur on every path. *)
+        let ctx = !context in
+        if not (Hashtbl.mem collected (id, every_path.ac_id)
+                || Hashtbl.mem collected (id, ctx.ac_id)) then begin
+          Hashtbl.add collected (id, ctx.ac_id) ();
+          ctx.ac_atoms <- List.fold_left shallow_atoms ctx.ac_atoms cns
         end in
+      let in_context ctx f =
+        let saved = !context in
+        context := ctx;
+        Fun.protect ~finally:(fun () -> context := saved) f in
+      (* [stage] separates an arm's guards, which run once its pattern
+         matches, from its body. *)
+      let arm_context stage lam_oe_id idx premise =
+        let parent = !context in
+        let enter ac_premise =
+          let key = (parent.ac_id, stage, lam_oe_id, idx) in
+          match Hashtbl.find_opt arm_contexts key with
+          | Some ctx -> ctx
+          | None ->
+            let ctx = {ac_id = Hashtbl.length arm_contexts + 1; ac_premise; ac_atoms = []} in
+            Hashtbl.add arm_contexts key ctx;
+            ctx in
+        match parent.ac_premise, premise with
+        | None, _ -> parent
+        | Some _, None -> enter None
+        | Some facts, Some cn ->
+          let facts' = shallow_atoms facts cn in
+          if facts' == facts then parent else enter (Some facts') in
       let mark_outer_scopes cur emit_scopes =
         let rec drop_to d = function
           | (fd, _) :: rest when fd > d -> drop_to d rest
@@ -974,7 +1021,7 @@ end) = struct
           v, true
         | Ov_lam (v1_id, lam_oe_id, arms, shadowed_arms, cap_env, _, v1_caller_dep) ->
           let v2 = if immediate_choice then v2 else mark_caller_dep v2 in
-          let key = (v1_id, obs_val_id v2, tail) in
+          let key = (v1_id, obs_val_id v2, tail, !context.ac_id) in
           match Hashtbl.find_opt active_cache key with
           | Some (res, br, unavail_opt, used_cns) ->
             Option.iter set_unavail unavail_opt;
@@ -1008,8 +1055,10 @@ end) = struct
                       | None ->
                         (match arms with
                          | arm0 :: _ when tail && not arm0.oa_has_prem && arm0.oa_guarded ->
-                           let env' = bind_obs_env cap_env arm0.oa_whole arm0.oa_other v2 in
-                           Option.iter (fun g -> ignore (eval ~tail:false env' g)) arm0.oa_first_guard
+                           List.iteri (fun idx arm ->
+                               eval_choice_arm lam_oe_id idx
+                                 (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm)
+                             (arms @ shadowed_arms)
                          | _ ->
                            set_unavail obs_ambiguous_msg);
                         intern_ambiguous (v2 :: List.map snd cap_env), true) in
@@ -1024,9 +1073,27 @@ end) = struct
               let added_unavail = if before_unavail = None then !unavailable else None in
               Hashtbl.replace active_cache key (res, br, added_unavail, used_cns);
               res, br
-            end in
+            end
+      (* The targets lie outside the arms, so a callback of the caller keeps
+         its value here. The arm's premise records that it may not run. *)
+      and eval_choice_arm lam_oe_id idx env arm =
+        let guards = Option.to_list arm.oa_first_guard @ arm.oa_later_guards in
+        (* Typing assumes no comparison while it checks the guards. *)
+        if guards <> [] then
+          in_context
+            (if arm.oa_has_prem then arm_context `Guards lam_oe_id idx None else !context)
+            (fun () -> List.iter (fun g -> ignore (eval ~tail:false env g)) guards);
+        (* An arm that is [assert false] has no use of the hole. *)
+        if not arm.oa_is_neg then
+          in_context (arm_context `Body lam_oe_id idx arm.oa_premise)
+            (fun () -> ignore (eval ~tail:true env arm.oa_body)) in
       ignore (eval ~tail:true env oe);
-      List.rev !atoms, !unavailable, !visited_attaches in
+      let arm_requires =
+        Hashtbl.fold (fun _ ctx acc -> ctx :: acc) arm_contexts []
+        |> List.filter (fun ctx -> ctx.ac_atoms <> [])
+        |> List.sort (fun a b -> compare a.ac_id b.ac_id)
+        |> List.map (fun ctx -> ctx.ac_premise, List.rev ctx.ac_atoms) in
+      List.rev every_path.ac_atoms, arm_requires, !unavailable, !visited_attaches in
     let discover_cache = Hashtbl.create 32 in
     let visited_arms = Hashtbl.create 32 in
     let deferred_lams = ref [] in
@@ -1353,7 +1420,7 @@ end) = struct
                   let env_key = List.map (fun (x, id, _) -> x, id) entries in
                   let single_target = match targets with [h] -> Some h.hole_id | _ -> None in
                   let akey = (oe.oe_id, path, single_target, env_key) in
-                  let atoms, unavail, visited_attaches =
+                  let atoms, arm_requires, unavail, visited_attaches =
                     match Hashtbl.find_opt attached_done akey with
                     | Some res -> res
                     | None ->
@@ -1378,7 +1445,9 @@ end) = struct
                   List.iter (fun h ->
                       match unavail with
                       | Some msg -> set_hole_unavailable msg h
-                      | None -> h.hole_requires := atoms @ !(h.hole_requires))
+                      | None ->
+                        h.hole_requires := atoms @ !(h.hole_requires);
+                        h.hole_arm_requires := arm_requires @ !(h.hole_arm_requires))
                     targets
                 end in
             Fun.protect

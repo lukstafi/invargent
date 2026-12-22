@@ -4269,6 +4269,92 @@ let h = fun u -> ?
       assert_hole_unavail "hole in the body" "detached branches of a guard hole" (List.nth rs 2);
       guard "guard in the test" (List.nth rs 3);
       assert_hole_goal_req "separate definition" (Some "any type") [] (List.nth rs 4));
+  ("#1032: the arms of a guarded choice require what they use" >:::
+   (* [Some reqs] is the report of an integer hole; [None] refuses it, because
+      its arm may not run and nothing there proves the requirement. *)
+   let case (label, body, reqs) =
+     label >:: (fun () ->
+         let rs, _ = run_hole_obs_test ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let small : ∀n[n ≤ 5]. Integer n → Bool = "fun _ -> true"
+external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
+external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _ _ -> true"
+let f = fun u v -> (fun x -> |hole} ^ body ^ ") ?\n") in
+         assert_equal ~printer:string_of_int 1 (List.length rs);
+         let r = List.hd rs in
+         match reqs with
+         | None -> assert_hole_unavail label "unresolved branch" r
+         | Some reqs ->
+           assert_hole_goal_req label None reqs r;
+           assert_bool (label ^ ": the goal is an integer")
+             (match r.Holes.goal with
+              | Some (TCons (n, _)) -> n = Terms.integertype
+              | _ -> false)) in
+   List.map case [
+     "closure called in the first arm",
+     "(fun g -> match u with y when 0 <= 1 -> positive (g 0) | _ -> True) (fun z -> x)",
+     Some ["0 ≤ n"];
+     "second guarded arm",
+     "match u with y when 0 <= 1 -> True | y when 1 <= 2 -> positive x | _ -> True",
+     Some ["0 ≤ n"];
+     "unguarded sibling",
+     "match u with y when 0 <= 1 -> True | _ -> positive x",
+     Some ["0 ≤ n"];
+     "both arms",
+     "match u with y when 0 <= 1 -> positive x | _ -> small x",
+     Some ["n ≤ 5"; "0 ≤ n"];
+     "nested choice",
+     "match u with y when 0 <= 1 -> (match u with z when 0 <= 1 -> positive x | _ -> True) | _ -> True",
+     Some ["0 ≤ n"];
+     "arm after a catch-all",
+     "match u with y when 0 <= 1 -> True | _ -> True | _ -> positive x",
+     Some ["0 ≤ n"];
+     "later comparison of the first guard",
+     "match u with y when 0 <= 1 && nonneg x <= 3 -> True | _ -> True",
+     Some ["0 ≤ n"];
+     "guard of the second arm",
+     "match u with y when 0 <= 1 -> True | y when nonneg x <= 3 -> True | _ -> True",
+     Some ["0 ≤ n"];
+     "guard does not prove its own requirement",
+     "match u with y when 0 <= nonneg x -> True | _ -> True",
+     Some ["0 ≤ n"];
+     "assert false in a sibling arm",
+     "match u with y when 0 <= 1 -> positive x | y when 1 <= 0 -> assert false | _ -> True",
+     Some ["0 ≤ n"];
+     "same use under a guard and beside it",
+     "let g = fun z -> positive x in match u with y when u <= 10 -> g 0 | _ -> g 0",
+     Some ["0 ≤ k"];
+     "no use in any arm",
+     "match u with y when 0 <= x -> True | _ -> True",
+     Some [];
+     "guard proves the requirement",
+     "match u with y when 0 <= x -> positive x | _ -> True",
+     Some [];
+     "enclosing guard proves the requirement",
+     "match u with y when 0 <= x -> (match u with z when 0 <= 1 -> positive x | _ -> True) | _ -> True",
+     Some [];
+     "guard proves a requirement on another parameter",
+     "match u with y when x <= v -> below x v | _ -> True",
+     Some [];
+     "guard on the hole does not prove the requirement",
+     "match u with y when x <= 5 -> positive x | _ -> True",
+     None;
+     "guard on another value",
+     "match u with y when u <= 10 -> positive x | _ -> True",
+     None;
+     "requirement on the hole and another parameter",
+     "match u with y when u <= 10 -> below x v | _ -> True",
+     None;
+     "refutable second arm",
+     "match u with y when 0 <= 1 -> True | True -> positive x | False -> True",
+     None;
+   ]);
+  "#1032: a hole under a guard that may fail need not meet the arm's requirement" >:: (fun () ->
+      let program fill = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun n -> assert (n >= 0); true"
+let f = fun u -> (fun x -> match u with y when u <= 10 -> positive x | _ -> True) (|hole} ^ fill ^ {hole|)
+let r = (f 20, f 3)
+|hole} in
+      let _, annot = infer_source ~check:true (program "10 + -1 * u") in
+      check_and_run annot);
   "#774: a scalar call discharges both arithmetic operands" >:: (fun () ->
       let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let f = fun u -> let b = positive (? + ?) in (fun x -> x) b
