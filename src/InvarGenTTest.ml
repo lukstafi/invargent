@@ -1526,34 +1526,29 @@ let assert_guard_cli ?args ?(msg = "") ?(stderr = "") source =
   assert_equal ~msg ~printer:Fun.id stderr err;
   out, produced
 
-let guard_reports source =
+let guard_reports_from infer source =
   Terms.reset_state ();
   Infer.reset_state ();
   let reports = ref [] in
-  ignore (infer_program ~check:false
-            ~on_holes:(fun rs -> reports := rs @ !reports)
-            (InvarGenT.parse (Lexing.from_string source)));
+  infer ~on_holes:(fun rs -> reports := rs @ !reports)
+    (InvarGenT.parse (Lexing.from_string source));
   List.filter_map (fun r -> Option.map (fun g -> r, g) r.Holes.guard) !reports
 
-let single_guard source =
-  match guard_reports source with
+let guard_reports = guard_reports_from (fun ~on_holes program ->
+    ignore (infer_program ~check:false ~on_holes program))
+
+let single_guard ?(reports = guard_reports) source =
+  match reports source with
   | [pair] -> pair
   | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d in %s" (List.length rs) source)
 
 (* The report when the shape pass may refine every type variable, so that
    only the branch check stands between a written binder and a shape (#1039). *)
-let single_guard_open_inputs source =
-  Terms.reset_state ();
-  Infer.reset_state ();
-  let reports = ref [] in
-  ignore (Infer.infer_prog ~check:false
-            ~on_holes:(fun rs -> reports := rs @ !reports)
-            ~guard_solver:SearchReplays.guard_solver ~open_guard_inputs:true
-            (selected_solve [])
-            (Infer.normalize_program (InvarGenT.parse (Lexing.from_string source))));
-  match List.filter_map (fun r -> Option.map (fun g -> r, g) r.Holes.guard) !reports with
-  | [pair] -> pair
-  | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d in %s" (List.length rs) source)
+let single_guard_open_inputs =
+  single_guard ~reports:(guard_reports_from (fun ~on_holes program ->
+      ignore (Infer.infer_prog ~check:false ~on_holes
+                ~guard_solver:SearchReplays.guard_solver ~open_guard_inputs:true
+                (selected_solve []) (Infer.normalize_program program))))
 
 let apply_guard source =
   let r, _ = single_guard source in
@@ -2164,10 +2159,11 @@ let assert_integer_locals r names =
     names
 
 (* The branch check alone must refuse a shape for a variable the definition
-   does not own. That [i] takes its shape shows that the pass ran in full. *)
-let assert_check_refuses_shape source =
+   does not own. That [local] takes its shape shows that the pass ran in
+   full. *)
+let assert_check_refuses_shape ?(local="i") source =
   let r, g = single_guard_open_inputs source in
-  assert_integer_locals r ["i"];
+  assert_integer_locals r [local];
   assert_quantifier_refusal g
 
 (* Name each index by the bindings that carry it, so that two reports'
@@ -2236,7 +2232,9 @@ let tower_guard name start =
           ~by:"∀n [0≤n]. Array (Int, n) → Integer n" masked) in
       assert_guard_bounds 4 control;
       assert_same_comparisons g control;
-      assert_guard_bounds 4 (snd (single_guard_open_inputs masked));
+      let _, unfiltered = single_guard_open_inputs masked in
+      assert_guard_bounds 4 unfiltered;
+      assert_same_comparisons g unfiltered;
       (* A written or pattern-bound element is not the definition's to
          specialize. It stays open, and the guard is refused. Since the arm
          binds it, the projection is dropped whole and i stays open too. *)
@@ -9100,6 +9098,20 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
           let r, g = single_guard_open_inputs (source " x =") in
           assert_integer_locals r ["x"; "i"];
           assert_equal (Some "1 <= i") g.Holes.guard_edit));
+  "#1039 guard: shadowing a pattern witness does not free its type" >:: (fun () ->
+      (* The call passes [i], whose type is the witness. An inner [i] hides
+         the only binding that shows it. *)
+      let source bind local = "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\n" ^
+        seq_guard_header ^ bind ^ " let rec g " ^ local ^
+        " = if ? then need_pos " ^ local ^ " else () in g i; ()\n" in
+      List.iter (fun local ->
+          let inferred = source "let f i =" local in
+          let source = source "let f b = match b with Hid i ->" local in
+          assert_quantifier_refusal (snd (single_guard source));
+          assert_check_refuses_shape ~local source;
+          let _, g = single_guard inferred in
+          assert_equal (Some ("1 <= " ^ local)) g.Holes.guard_edit)
+        ["i"; "k"]);
 ]
 
 (** {2 The -allow_dead_code hint (#389)}

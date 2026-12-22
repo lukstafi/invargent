@@ -3113,6 +3113,7 @@ type guard_entry = {
   identity_uses : typ list;
   caller_atoms : ((bool * atom) list * VarSet.t) option;
   instance_vars : VarSet.t;
+  unowned : VarSet.t;
 }
 
 (* A copy of [cn] with the free variables in [ren] renamed and every binder
@@ -3639,7 +3640,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     List.for_all (fun o -> o.hole_loc = h.hole_loc) observations in
   let plain_entry = {local_preconds = []; open_result = VarSet.empty;
                      linked = VarSet.empty; calls = chi_sb; use_checks = []; identity_uses = [];
-                     caller_atoms = None; instance_vars = VarSet.empty} in
+                     caller_atoms = None; instance_vars = VarSet.empty;
+                     unowned = VarSet.empty} in
   let guard_entry h gh given_sep requires =
     let locals = if gh.gh_kind <> Guard_if || gh.gh_then_holes then [] else
         List.filter_map (fun o -> match Lazy.force o with
@@ -3723,9 +3725,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
          binder or a pattern witness, is an equation the check must prove
          with that variable universal (#1039). [inputs] admits no such
          variable; this test does not rely on that. *)
-      let shapes, foreign = VarMap.partition (fun v _ ->
-          VarSet.mem v inferred && not (VarSet.mem v rigid_here)) shapes in
+      let owned v = VarSet.mem v inferred && not (VarSet.mem v rigid_here) in
+      let shapes, foreign = VarMap.partition (fun v _ -> owned v) shapes in
       let foreign_eqs = to_formula foreign in
+      (* The report lists no shadowed local, but a shape or a call can still
+         mention that local's type. *)
+      let unowned = VarSet.filter (fun v ->
+          var_sort v = Type_sort && not (owned v)) visible in
       (* The shared result remains the first choice. For the identity
          alternative, tie the result to the formal after index erasure so
          each call shares its own argument index with its result. *)
@@ -3901,7 +3907,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         {given_sep with cnj_typ},
         {local_preconds = sep_formula entry @ entry.cnj_so; open_result;
          linked = VarSet.union linked rigid; calls; use_checks; identity_uses;
-         caller_atoms; instance_vars} in
+         caller_atoms; instance_vars; unowned} in
       let alternative = match VarSet.elements result, returning, gh.gh_else with
         | [r], [i, Fun (TVar p, TVar res), uses], Some (_, _, false)
           when res = r && VarMap.mem p shapes ->
@@ -4189,7 +4195,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     match h.hole_guard with
     | Some gh ->
       let {local_preconds; open_result; linked; calls; use_checks; identity_uses;
-           caller_atoms; instance_vars} = entry in
+           caller_atoms; instance_vars; unowned} = entry in
       let mk_guard outcome ~comparisons ~carriers ~else_status ~edit ~reason =
         { outer_report with
           Holes.guard = Some {
@@ -4245,7 +4251,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            let caller_fixed = if written then caller_fixed else
                VarSet.diff caller_fixed nice_names in
            let enclosing_vars =
-             VarSet.union (VarSet.union caller_fixed locals_fvs)
+             VarSet.union (VarSet.union (VarSet.union caller_fixed unowned) locals_fvs)
                (VarSet.union (fvs_typ raw_goal)
                   (VarSet.union (fvs_formula entry_prem_raw) (fvs_formula base_requires_raw))) in
            let rigid_raw = List.fold_left (fun acc o -> match Lazy.force o with
@@ -4258,6 +4264,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            let all_enclosing =
              VarSet.filter (fun v ->
                  VarSet.mem v locals_fvs
+                 || VarSet.mem v unowned
                  || VarSet.mem v (fvs_formula entry_prem_raw)
                  || VarSet.mem v rigid_raw
                  || ((q.uni_v v || VarSet.mem v linked) && not (VarSet.mem v open_result)))
