@@ -4548,10 +4548,22 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               to the argument, as in [k + 0]. The flag says that the
               instances alone make the check fail. *)
            let check_shared_result ?use_checks (joint_body, unres) =
+             (* A premise variable equated with an argument, which no type in
+                scope carries, belongs to the instance. Shared, it would
+                equate the two instances' arguments. *)
+             let aliases =
+               let equations = List.filter (function
+                   | Terms.A (Num_atom (NumDefs.Eq _)) -> true
+                   | _ -> false) entry_prem_raw in
+               VarSet.diff
+                 (fvs_formula (connected_undirected instance_vars equations))
+                 (VarSet.union (VarSet.union locals_fvs unowned)
+                    (VarSet.union rigid_raw (fvs_typ raw_goal))) in
              let single = gs.gs_check_branch (wrap_body ?use_checks (joint_body, unres)) in
              if single <> Guard_checks || VarSet.is_empty instance_vars then single, false
              else
-               let copy_vs, ren = freshen_binders VarMap.empty instance_vars in
+               let copy_vs, ren =
+                 freshen_binders VarMap.empty (VarSet.union aliases instance_vars) in
                let fresh = ref copy_vs in
                let copy = Impl (hvsubst_formula ren entry_prem_raw,
                                 freshen_cnstrnt ~fresh ren joint_body) in
@@ -4651,8 +4663,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                                    if VarSet.mem v inner then 1 else 0)} in
                       separate_subst ~bvs:inner ~apply:true q phi
                     with
-                    | exception (Contradiction _ | NoAnswer _ | NumDefs.Projection_limit _) -> None
-                    | exception Failure msg when msg = "int_of_big_int" -> None
+                    | exception (Contradiction _ | NoAnswer _ | NumDefs.Projection_limit _
+                                | NumDefs.Coefficient_overflow) -> None
                     | arm_sb, _ ->
                       let t = subst_typ arm_sb (TVar r) in
                       if VarSet.subset (fvs_typ t) all_enclosing

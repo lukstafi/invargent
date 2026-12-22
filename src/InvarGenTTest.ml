@@ -9053,6 +9053,9 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       (* A conjunction in the arm that returns the argument pins it. *)
       undecided (loop "if ? then k else g (k + 1)") "5 <= k && k <= 5";
       undecided (loop "if ? then g (k + k) else k") "0 <= k && k <= 0";
+      (* A bound on a local tied to the argument lets one comparison pin it. *)
+      undecided ("external absx : ∀k. Integer k → ∃i[k ≤ i ∧ 0 ≤ i + k]. Integer i\n"
+                 ^ loop "(let y = absx k in if ? then g (k - 1) else k)") "1 <= y";
       (* The result follows the arguments, or no call decides it. *)
       not_needed (curried "if ? then g (k + 1) (m - 1) else k + m");
       not_needed (curried "if ? then k + m else g (k + 1) (m - 1)");
@@ -9060,6 +9063,13 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       not_needed (curried "if ? then g (k + 1) m else m");
       not_needed (loop "if ? then g (k + 1) else 0");
       not_needed (loop "if ? then g (k + 1) else x");
+      (* A constant guard types the loop once an arm may be dead. *)
+      let dead = !Defs.nodeadcode in
+      Defs.nodeadcode := false;
+      Fun.protect ~finally:(fun () -> Defs.nodeadcode := dead) (fun () ->
+          let source = loop "if ? then g (k + 1) else k" in
+          assert_equal ~msg:source ~printer (Holes.Guard_not_needed, None) (report source);
+          ignore (infer_source (splice source "0 <= 1")));
       (* The other arm's own loop leaves its result unknown, not different. *)
       not_needed (loop "if ? then () else (let rec h j = if j <= 0 then g (k + 1) else h (j - 1) in h k)"));
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
@@ -9091,6 +9101,12 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check hidden;
       assert_rejects "the let returns its argument" Num_deadcode
         (replace_once ~sub:"?" ~by:"1 <= k" hidden);
+      (* An assertion adds a premise variable equal to the argument. *)
+      let asserted = recursive_guard ~local:"g k m = assert num k <= m; " ~use:"g x x"
+          "g (k - 1) m" in
+      check asserted;
+      assert_rejects "the bounded base arm returns its argument" Num_budget
+        (replace_once ~sub:"?" ~by:"1 <= k" asserted);
       let swapped = recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "g (k - 1) k" in
       check swapped;
       assert_rejects "the step passes a different bound" Not_converging
