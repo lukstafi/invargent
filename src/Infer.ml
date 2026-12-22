@@ -3405,22 +3405,32 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
   (* Decide what the arms of a choice require of the hole (#1032). An arm
      whose premise already holds binds the hole as straight-line code does.
      Elsewhere the hole must satisfy an implication, which a report cannot
-     state: [None] refuses the hole unless the premise proves the conclusion.
+     state: [None] refuses the hole unless the premise proves the conclusion
+     or the implication does not depend on the hole.
      Under [when u <= 10 -> positive x], for instance, [x] may be [10 - u]. *)
   let settle_arm_requires ?max_rows h given_sep requires groups =
     let extend typ_sb phi =
       let sep = unify ~use_quants:false empty_q (subst_formula typ_sb phi) in
       update_sb ~more_sb:sep.cnj_typ typ_sb, sep_formula sep @ others phi in
-    (* What [phi] adds to the facts, and the variables of the goal. An atom
-       on a variable the facts do not name counts as added. *)
+    (* What [phi] adds to the facts, and whether an implication from
+       [premise] to it depends on the hole. An atom on a variable the facts
+       do not name counts as added. *)
     let added requires premise phi =
       let typ_sb, required = extend given_sep.cnj_typ requires in
       let typ_sb, assumed = extend typ_sb premise in
       let typ_sb, phi = extend typ_sb phi in
       let facts = subst_formula typ_sb (sep_formula given_sep @ required @ assumed) in
       let phi = drop_reflexive (subst_formula typ_sb phi) in
-      (try unimplied ?max_rows facts phi with Contradiction _ -> []),
-      fvs_typ (subst_typ typ_sb (subst_typ sb h.hole_goal)) in
+      let rest = try unimplied ?max_rows facts phi with Contradiction _ -> [] in
+      let goal_vs = fvs_typ (subst_typ typ_sb (subst_typ sb h.hole_goal)) in
+      (* The hole can meet an implication by falsifying its premise, so the
+         conclusion alone does not tell. Only an index that was in scope at
+         the hole is sure not to follow from its value. *)
+      let settled = VarSet.diff (fvs_typs (List.filter_map (function
+          | _, ([], _, ty) -> Some (subst_typ typ_sb (subst_typ sb ty))
+          | _ -> None) h.hole_gamma)) goal_vs in
+      let sides = fvs_formula (drop_reflexive (subst_formula typ_sb assumed) @ rest) in
+      rest, not (VarSet.subset sides settled) in
     let rec bind requires pending =
       let held, pending' = List.partition (function
           | Some premise, _ -> fst (added requires [] premise) = []
@@ -3428,8 +3438,9 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
       if held = [] then requires, pending
       else bind (List.concat_map snd held @ requires) pending' in
     let discharged requires (premise, atoms) =
-      let rest, goal_vs = added requires (Option.value ~default:[] premise) atoms in
-      snd (connected (VarSet.elements goal_vs) ([], rest)) = [] in
+      let rest, on_hole = added requires (Option.value ~default:[] premise) atoms in
+      (* With no premise to read, the arm's selection may depend on the hole. *)
+      rest = [] || (premise <> None && not on_hole) in
     try
       let requires, pending = bind requires groups in
       if List.for_all (discharged requires) pending then Some requires else None

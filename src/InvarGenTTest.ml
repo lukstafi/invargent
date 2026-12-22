@@ -4270,71 +4270,71 @@ let h = fun u -> ?
       guard "guard in the test" (List.nth rs 3);
       assert_hole_goal_req "separate definition" (Some "any type") [] (List.nth rs 4));
   ("#1032: the arms of a guarded choice require what they use" >:::
-   (* [Some reqs] is the report of an integer hole; [None] refuses it, because
+   (* [Some (index, reqs)] is the report of an integer hole; [None] refuses it, because
       its arm may not run and nothing there proves the requirement. *)
    let case (label, body, reqs) =
      label >:: (fun () ->
          let rs, _ = run_hole_obs_test ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let small : ∀n[n ≤ 5]. Integer n → Bool = "fun _ -> true"
 external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
+external let lower : ∀n[0 ≤ n]. Integer n → ∃k[k ≤ n]. Integer k = "fun x -> x"
+datatype W : int
+datacons Wrap : ∀n. Integer n ⟶ W n
+datacons Other : ∀n. W n
 external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _ _ -> true"
 let f = fun u v -> (fun x -> |hole} ^ body ^ ") ?\n") in
          assert_equal ~printer:string_of_int 1 (List.length rs);
          let r = List.hd rs in
          match reqs with
          | None -> assert_hole_unavail label "unresolved branch" r
-         | Some reqs ->
-           assert_hole_goal_req label None reqs r;
-           assert_bool (label ^ ": the goal is an integer")
-             (match r.Holes.goal with
-              | Some (TCons (n, _)) -> n = Terms.integertype
-              | _ -> false)) in
+         | Some (index, reqs) ->
+           assert_hole_goal_req label (Some ("Integer " ^ index)) reqs r) in
    List.map case [
      "closure called in the first arm",
      "(fun g -> match u with y when 0 <= 1 -> positive (g 0) | _ -> True) (fun z -> x)",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "second guarded arm",
      "match u with y when 0 <= 1 -> True | y when 1 <= 2 -> positive x | _ -> True",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "unguarded sibling",
      "match u with y when 0 <= 1 -> True | _ -> positive x",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "both arms",
      "match u with y when 0 <= 1 -> positive x | _ -> small x",
-     Some ["n ≤ 5"; "0 ≤ n"];
+     Some ("n", ["n ≤ 5"; "0 ≤ n"]);
      "nested choice",
      "match u with y when 0 <= 1 -> (match u with z when 0 <= 1 -> positive x | _ -> True) | _ -> True",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "arm after a catch-all",
      "match u with y when 0 <= 1 -> True | _ -> True | _ -> positive x",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "later comparison of the first guard",
      "match u with y when 0 <= 1 && nonneg x <= 3 -> True | _ -> True",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "guard of the second arm",
      "match u with y when 0 <= 1 -> True | y when nonneg x <= 3 -> True | _ -> True",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "guard does not prove its own requirement",
      "match u with y when 0 <= nonneg x -> True | _ -> True",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "assert false in a sibling arm",
      "match u with y when 0 <= 1 -> positive x | y when 1 <= 0 -> assert false | _ -> True",
-     Some ["0 ≤ n"];
+     Some ("n", ["0 ≤ n"]);
      "same use under a guard and beside it",
      "let g = fun z -> positive x in match u with y when u <= 10 -> g 0 | _ -> g 0",
-     Some ["0 ≤ k"];
+     Some ("k", ["0 ≤ k"]);
      "no use in any arm",
      "match u with y when 0 <= x -> True | _ -> True",
-     Some [];
+     Some ("n", []);
      "guard proves the requirement",
      "match u with y when 0 <= x -> positive x | _ -> True",
-     Some [];
+     Some ("n", []);
      "enclosing guard proves the requirement",
      "match u with y when 0 <= x -> (match u with z when 0 <= 1 -> positive x | _ -> True) | _ -> True",
-     Some [];
+     Some ("n", []);
      "guard proves a requirement on another parameter",
      "match u with y when x <= v -> below x v | _ -> True",
-     Some [];
+     Some ("k", []);
      "guard on the hole does not prove the requirement",
      "match u with y when x <= 5 -> positive x | _ -> True",
      None;
@@ -4344,8 +4344,23 @@ let f = fun u v -> (fun x -> |hole} ^ body ^ ") ?\n") in
      "requirement on the hole and another parameter",
      "match u with y when u <= 10 -> below x v | _ -> True",
      None;
+     "guard on the hole and another parameter",
+     "match u with y when x <= v -> positive v | _ -> True",
+     None;
+     "guard on the hole, requirement on another parameter",
+     "match u with y when x <= 0 -> positive v | _ -> True",
+     None;
+     "guard on a result bounded by the hole",
+     "let w = lower x in match u with y when w <= 0 -> positive v | _ -> True",
+     None;
+     "guard and requirement on another parameter",
+     "let _ = positive x in match u with y when u <= 10 -> positive v | _ -> True",
+     Some ("i", ["0 ≤ i"]);
      "refutable second arm",
      "match u with y when 0 <= 1 -> True | True -> positive x | False -> True",
+     None;
+     "refutable second arm selected by the hole",
+     "match Wrap x with y when 0 <= 1 -> True | Wrap z -> positive v | Other -> True",
      None;
    ]);
   "#1032: a hole under a guard that may fail need not meet the arm's requirement" >:: (fun () ->
