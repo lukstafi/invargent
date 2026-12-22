@@ -40,6 +40,18 @@ test('display math is ignored, and the check resumes after it', () => {
   }
 });
 
+test('a fence-like line inside a display is math, and a delimiter inside a fence is code', () => {
+  for (const [open, close] of [['$$', '$$'], ['\\[', '\\]']]) {
+    for (const line of ['- ~~~y', '~~~', '```']) {
+      assert.deepEqual(flagged([open, 'x', line, '- z', close, '', 'text', '- c']), at(8));
+    }
+    // The delimiter in the code must not pair with the one after it.
+    assert.deepEqual(flagged(['```', open, '```', 'text', '- a ' + close]), at(5));
+    assert.deepEqual(flagged(['text ' + open, 'x' + close, '```', open, '- a', '```',
+      'text', '- b ' + close]), at(8));
+  }
+});
+
 test('a delimiter that opens no display hides nothing, even with a closer below', () => {
   for (const [closer, ...text] of [
     ['\\]', '$\\begin{pmatrix}a\\\\[2pt]b\\end{pmatrix}$'],

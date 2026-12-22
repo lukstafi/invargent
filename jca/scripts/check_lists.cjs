@@ -32,42 +32,47 @@ const tokens = new RegExp([
   /\$(?!\s)(?:[^$\\]|\\[^])+(?<!\s)\$(?!\d)/,
 ].map(token => token.source).join('|'), 'g');
 
-// The indices of the lines that begin inside a display.
-function displayLines(lines) {
-  const inside = new Set();
-  for (let start = 0, end; start < lines.length; start = end + 1) {
-    for (end = start; lines[end]?.trim();) end++;
-    const text = lines.slice(start, end).join('\n');
-    for (const {0: token, index, groups} of text.matchAll(tokens)) {
-      if (!groups.display) continue;
-      const first = start + text.slice(0, index).split('\n').length;
-      for (let i = 1; i < token.split('\n').length; i++) inside.add(first + i - 1);
-    }
+// Scan the paragraph that starts at a line. Set math to the lines that
+// begin inside one of its displays, and return the line after its last.
+function scanParagraph(lines, start, math) {
+  let end = start;
+  while (lines[end]?.trim()) math.delete(end++);
+  const text = lines.slice(start, end).join('\n');
+  for (const {0: token, index, groups} of text.matchAll(tokens)) {
+    if (!groups.display) continue;
+    const first = start + text.slice(0, index).split('\n').length;
+    for (let i = 1; i < token.split('\n').length; i++) math.add(first + i - 1);
   }
-  return inside;
+  return end;
 }
 
 function check(file, markdown) {
   const errors = [];
   const where = i => file + ':' + (i + 1);
-  let fence;
   const lines = markdown.split(/\r?\n/);
-  lines.forEach((line, i) => {
-    if (fence) {
-      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-      if (close?.[1].startsWith(fence.run)) fence = undefined;
-      lines[i] = '';
-      return;
-    }
-    const marker = item.exec(line)?.[0] ?? '';
-    const open = /^\s*(`{3,}(?=[^`]*$)|~{3,})/.exec(line.slice(marker.length));
+  const math = new Set();
+  // Blank out fenced code. A display that opens before a fence-like line
+  // contains it, and a fence that opens first contains the delimiters. So
+  // the text after a fence is scanned afresh.
+  for (let i = 0, end = 0; i < lines.length; i++) {
+    if (i >= end) end = scanParagraph(lines, i, math);
+    if (math.has(i)) continue;
+    const marker = item.exec(lines[i])?.[0] ?? '';
+    const open = /^\s*(`{3,}(?=[^`]*$)|~{3,})/.exec(lines[i].slice(marker.length));
     // Pandoc reads tildes directly under a paragraph as text.
-    if (open && (open[1][0] === '`' || marker || !lines[i - 1]?.trim())) {
-      fence = {run: open[1], i};
-      lines[i] = marker;
+    if (!open || !(open[1][0] === '`' || marker || !lines[i - 1]?.trim())) continue;
+    lines[i] = marker;
+    const opener = i;
+    for (let closed = false; !closed;) {
+      if (++i === lines.length) {
+        errors.push(where(opener) + ': unclosed code fence');
+        break;
+      }
+      closed = /^\s*(`{3,}|~{3,})\s*$/.exec(lines[i])?.[1].startsWith(open[1]);
+      lines[i] = '';
     }
-  });
-  const math = displayLines(lines);
+    end = i + 1;
+  }
   // A line of math can open with a minus sign and is no list item.
   const isItem = i => !math.has(i) && item.test(lines[i]);
   lines.forEach((_, i) => {
@@ -75,7 +80,6 @@ function check(file, markdown) {
       errors.push(where(i) + ': list marker without a blank line above it');
     }
   });
-  if (fence) errors.push(where(fence.i) + ': unclosed code fence');
   return errors;
 }
 
