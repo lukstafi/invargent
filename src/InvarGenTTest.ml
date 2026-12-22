@@ -21267,6 +21267,65 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                    assert_failure "cancelled private variable k + n ≤ k must not be dropped"
                  | Contract.Strengthened _ | Contract.Undetermined _ -> ())));
 
+          "verify credits the search or the source annotation with the refused type (#1057)" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_1057_" (fun dir ->
+                let src_file = Filename.concat dir "w.gadt" in
+                let sig_file = Filename.concat dir "w.gadti" in
+                let searched =
+                  "The search chose this answer; it does not prove that the interface type fails.\n\
+                   Update the interface " ^ sig_file ^ ", or run with -update to regenerate it." in
+                let annotated x =
+                  "The source annotation fixes the type of " ^ x
+                  ^ "; the search did not choose it.\n\
+                     Change the annotation, update the interface " ^ sig_file
+                  ^ ", or run with -update to regenerate the interface." in
+                let pos =
+                  "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n" in
+                let scheme guard = "∀n[" ^ guard ^ "]. Integer n → Integer n" in
+                List.iter (fun (label, src, x, kind, guard, footer) ->
+                    write_text_file src_file src;
+                    write_text_file sig_file ("val " ^ x ^ " : " ^ scheme "0 ≤ n" ^ "\n");
+                    let status, out = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                    assert_equal ~msg:(label ^ ": " ^ out) ~printer:pr_process_status
+                      (Unix.WEXITED 2) status;
+                    let expected =
+                      "The interface " ^ sig_file ^ " requires a more general type for " ^ x
+                      ^ ", and the " ^ kind ^ " type needs more:\n  1 ≤ n\n  interface: "
+                      ^ scheme "0 ≤ n" ^ "\n  " ^ kind ^ ": " ^ scheme guard ^ "\n" ^ footer in
+                    assert_bool (Printf.sprintf "%s: expected\n%s\nin:\n%s" label expected out)
+                      (contains out expected))
+                  [(* The search starts from the interface's own guard and adds to it. *)
+                   "unannotated", pos ^ "let f x = pos x\n",
+                   "f", "inferred", "1 ≤ n ∧ 0 ≤ n", searched;
+                   "unannotated pattern", pos ^ "let (a, b) = (fun x -> pos x), 7\n",
+                   "a", "inferred", "1 ≤ n", searched;
+                   (* The search adds the precondition that [_] leaves open. *)
+                   "flexible annotation",
+                   pos ^ "let f : " ^ scheme "_" ^ " = fun x -> pos x\n",
+                   "f", "inferred", "1 ≤ n", searched;
+                   "annotated let", "let f : " ^ scheme "1 ≤ n" ^ " = fun x -> x\n",
+                   "f", "annotated", "1 ≤ n", annotated "f";
+                   "annotated let rec", "let rec f : " ^ scheme "1 ≤ n" ^ " = fun x -> x\n",
+                   "f", "annotated", "1 ≤ n", annotated "f";
+                   "annotated pattern",
+                   "let (a, b) : ∀n[1 ≤ n]. (Integer n → Integer n), Integer 7 = (fun x -> x), 7\n",
+                   "a", "annotated", "1 ≤ n", annotated "a"];
+                (* A solver limit yields no missing atoms, only the two schemes. *)
+                let n = Defs.VNam (Defs.Int_sort, "n") in
+                let tn = Terms.TCons (Terms.integertype, [Terms.TVar n]) in
+                let sch = [n], [], Terms.Fun (tn, tn) in
+                List.iter (fun (is_annotated, kind, footer) ->
+                    let msg = Contract.format_refusal_with
+                        ~origin:(Contract.Interface { file = sig_file; annotated = is_annotated })
+                        [Contract.{ name = "f"; loc = Defs.dummy_loc; local = false;
+                                    written = sch; published = sch; flexible = false;
+                                    outcome = Undetermined "limit" }] in
+                    assert_equal ~printer:Fun.id
+                      ("The interface " ^ sig_file ^ " could not be verified for f (limit):\n\
+                       \  interface: ∀n. Integer n → Integer n\n\
+                       \  " ^ kind ^ ": ∀n. Integer n → Integer n\n" ^ footer) msg)
+                  [false, "inferred", searched; true, "annotated", annotated "f"]));
+
           "verify checks already-annotated definitions and unannotated pattern bindings" >:: (fun () ->
             with_export_dir ~prefix:"invargent_989_pub_" (fun dir ->
                 (* Already-annotated rigid definition: weakened .gadti refused via on_commit. *)

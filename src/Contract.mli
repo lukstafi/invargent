@@ -124,10 +124,12 @@ val check_item :
   Terms.struct_item -> Terms.annot_item list -> verdict list
 
 (** Whether a contract refusal comes from a source annotation or a [.gadti]
-    interface file (#989). *)
+    interface file (#989). An interface refusal is [annotated] when a rigid
+    source annotation fixes the published scheme. Otherwise the search chose
+    that scheme, also under an annotation with [_] (#1057). *)
 type refusal_origin =
   | Source
-  | Interface of string
+  | Interface of { file : string; annotated : bool }
 
 (** Render a failing refusal message for non-satisfied rigid verdicts
     (innermost first). *)
