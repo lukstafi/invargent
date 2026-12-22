@@ -39,3 +39,17 @@ test('display math is ignored, and the check resumes after it', () => {
     assert.deepEqual(flagged(['the ``echo ' + open + '`` command', '- c']), at(2));
   }
 });
+
+test('a delimiter that opens no display hides nothing, even with a closer below', () => {
+  for (const [closer, ...text] of [
+    ['\\]', '$\\begin{pmatrix}a\\\\[2pt]b\\end{pmatrix}$'],
+    ['$$', 'Run `echo $$', 'here` to inspect the process.'],
+    ['\\]', 'Run ``echo ` \\[', 'here`` once.'],
+    ['$x$$y$', '$x$$y$ or'],
+    ['\\]', 'an escaped \\\\[ bracket'],
+  ]) {
+    assert.deepEqual(flagged([...text, '- first']), at(text.length + 1), text[0]);
+    assert.deepEqual(flagged([...text, '- first ' + closer]), at(text.length + 1), text[0]);
+  }
+  assert.deepEqual(flagged(['a stray $$ or \\[', '- first']), at(2));
+});
