@@ -68,10 +68,17 @@ val constant_witness :
   max_rows:int -> integer:bool -> NumDefs.term -> NumDefs.formula -> Defs.loc ->
   NumDefs.term option
 
+(** The inputs {!refuted_package_bound} samples for a single successor
+    inequality. *)
+val package_input_samples : int
+
 (** Sample integer [inputs] and a payload reaching the live arm, meeting
     its call requirements and violating a successor inequality at some
     admitted outer key. At those inputs every admitted key must allow the
-    payload. Pass [[]] when [admission] already fixes the inputs. Each band
+    payload. When some key excludes it, sample the remaining inputs, breadth
+    first, with one payload each. All inequalities share
+    [package_input_samples] samples, plus one for each inequality after the
+    first. Pass [[]] when [admission] already fixes the inputs. Each band
     must be a single integer comparison. Return the sampled input equalities,
     payload and instantiated inequality, or [None] on a miss or limit. *)
 val refuted_package_bound :
