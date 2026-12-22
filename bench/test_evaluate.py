@@ -1724,7 +1724,8 @@ class RoundTripTest(unittest.TestCase):
                 Path(cwd, "broader_guard.gadti").write_text(str(len(self.commands)))
             return (*(second if "-verify" in cmd else first), 1.0)
 
-        args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000)
+        args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000,
+                                     keep=False)
         with mock.patch.object(evaluate, "run", side_effect=fake_run):
             return evaluate.round_trip(("broader_guard", "sprint", flags, "", ""), args)
 
@@ -1767,12 +1768,26 @@ class RoundTripTest(unittest.TestCase):
             self.assertIn(message, row["tool_error"])
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch, \
              mock.patch.object(evaluate.tempfile, "tempdir", scratch):
-            row = evaluate.round_trip(("no_such_program", "sprint", "", "", ""), None)
+            row = evaluate.round_trip(("no_such_program", "sprint", "", "", ""),
+                                      types.SimpleNamespace(keep=False))
             self.assertIn("no_such_program.gadt", row["tool_error"])
             self.assertEqual(os.listdir(scratch), [])
 
+    def test_keep_leaves_the_interface_and_the_source(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            for keep in ((), ("--keep",)):
+                work = Path(scratch, "work" + "".join(keep))
+                work.mkdir()
+                proc = run_evaluate(["--round-trip", *keep, "--out", str(Path(scratch, "out")),
+                                     "liquid_gauss_rowMax_2"], dict(os.environ, TMPDIR=str(work)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(
+                    sorted(path.name for path in work.glob("invargent-round-trip-*/*")),
+                    ["liquid_gauss_rowMax_2.gadt", "liquid_gauss_rowMax_2.gadti"] if keep else [])
+
     def test_auto_row_verifies_under_the_winning_settings(self):
-        args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000)
+        args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000,
+                                     keep=False)
         row = evaluate.round_trip(("non_pointwise_leq", "gadt", "-auto", "", ""), args)
         self.assertEqual((row.get("tool_error"), row["flags"], row["round_trip"]),
                          (None, "-auto", "verified"))

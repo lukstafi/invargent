@@ -41,8 +41,9 @@ accepted program. The replay's results_sha256 covers every byte of results.csv,
 including metadata. An absent or stale replay leaves the count open.
 
 The ``-verify`` round trip reads the invargent revision, limits and programs
-headers of round_trip.csv and its program, tier, invargent and round_trip
-columns. The programs header must equal the number of rows, so a selection or
+headers of round_trip.csv and its program, tier, invargent, round_trip and
+fixture_sha256 columns. A row must have every cell and a whole digest in the
+last column, so a table cut inside its last row is refused. The programs header must equal the number of rows, so a selection or
 a truncated table is refused. Accepted rows, and no others, must have
 round_trip ``verified`` or a key of ROUND_TRIP_CLASSES. The paper has no words
 for ``killed`` and ``other``, and none for a table without failures. All three
@@ -1599,8 +1600,8 @@ def round_trip_counts(csv_path):
     """Count the accepted programs that verify against their own interfaces."""
     label = "round_trip.csv"
     header, columns, rows = read_csv_table(csv_path, label)
-    read = ("program", "tier", "invargent", "round_trip")
-    if not set(read) <= set(columns):
+    read = {"program", "tier", "invargent", "round_trip", "fixture_sha256"}
+    if not read <= set(columns):
         raise ValueError(f"{label}: missing columns")
     meta = parse_header_meta(header, {"programs", "invargent"}, label)
     if not re.fullmatch("[0-9a-f]{40}", meta.get("invargent", "")):
@@ -1609,6 +1610,8 @@ def round_trip_counts(csv_path):
         raise ValueError(f"{label}: incomplete manifest")
     outcomes = Counter()
     for row in rows:
+        if None in row.values() or not re.fullmatch("[0-9a-f]{64}", row["fixture_sha256"]):
+            raise ValueError(f"{label}: incomplete row for {row['program']}")
         verdict, outcome = row["invargent"], row["round_trip"]
         if row["tier"] not in TIERS or verdict not in TABLE_VERDICTS:
             raise ValueError(f"{label}: invalid tier or verdict for {row['program']}")

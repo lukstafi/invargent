@@ -569,9 +569,22 @@ class GenNumbersCliTest(unittest.TestCase):
             refuse("no failures", rows=[
                 dict(r, round_trip="verified") if r in accepted else r for r in rows])
 
+            table = _serialize_csv(header, fields, rows)
+            last = table.rstrip().rsplit(b"\n", 1)[1]
+            outcome = last.index(b"verified") + len(b"verified")
+            for end in (outcome, len(last) - 1):
+                with self.subTest(end=end):
+                    path.write_bytes(table[:table.rindex(last) + end])
+                    proc = _run_gen_numbers(args)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("round_trip.csv: incomplete row for " + rows[-1]["program"],
+                                  proc.stderr)
+
             outcomes = ["verified", "timeout", "refuted", "timeout"]
             sample = [dict(r, round_trip=o) for r, o in zip(accepted, outcomes)]
-            path.write_bytes(_serialize_csv(with_header("programs", len(sample)), fields, sample))
+            limited = [f"programs: {len(sample)}" if line.startswith("programs: ") else
+                       re.sub("-verify [0-9]+ s", "-verify 123 s", line) for line in header]
+            path.write_bytes(_serialize_csv(limited, fields, sample))
             proc = _run_gen_numbers(args)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             macros = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text(encoding="utf-8"))
@@ -580,7 +593,7 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(macros["RoundTripFailed"], "3")
             self.assertEqual(
                 macros["RoundTripClasses"],
-                r"the time limit of 360\,s (2) and an answer that the checker refutes (1)")
+                r"the time limit of 123\,s (2) and an answer that the checker refutes (1)")
 
     def test_mutation_counts(self):
         root = ROOT / "bench/results/mutation"

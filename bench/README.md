@@ -187,7 +187,9 @@ python3 -B bench/evaluate.py --round-trip --jobs 4
 For each program of the manifest, the script infers the interface in a fresh
 directory with the row's flags and the checker on. If the program is accepted,
 a second process runs `-verify` with the same flags. The first run gets the
-180 s of the main table, so that both accept the same programs. The second gets
+180 s of the main table. A run near that limit can still end differently in the
+two tables, and `bench/regenerate.py` reports each program that only one of them
+accepts. The second run gets
 360 s (`--verify-timeout`), because the search under a contract can take much
 longer than the inference did. When the limit was chosen, the slowest program
 to verify was `avl_tree`, within 240 s, and the next run to end took over 570 s.

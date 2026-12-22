@@ -14,7 +14,7 @@ import regenerate as regen
 
 def sample(directory, platform, *, revision="a" * 40, floor=None, verdict="yes",
            replay_hash=None, seconds=1, retries="liquid_bsearch,0\n",
-           trip=("liquid_bsearch", "verified"), trip_compiler=None):
+           trip=("liquid_bsearch", "verified"), trip_compiler=None, trip_verdict="accepts"):
     directory.mkdir()
     meta = f"invargent: {revision}\ncompiler_sha256: {platform}\n"
     (directory / "toolchain.txt").write_text(meta, encoding="utf-8")
@@ -38,7 +38,7 @@ def sample(directory, platform, *, revision="a" * 40, floor=None, verdict="yes",
         header.replace(f"compiler_sha256: {platform}",
                        f"compiler_sha256: {trip_compiler or platform}")
         + "program,flags,fixture_sha256,invargent,round_trip,time\n"
-        + f"{trip[0]},,abc,accepts,{trip[1]},{seconds}\n", encoding="utf-8")
+        + f"{trip[0]},,abc,{trip_verdict},{trip[1]},{seconds}\n", encoding="utf-8")
     digest = replay_hash or regen.ev.file_sha256(results)
     (directory / "invariant_retries.csv").write_text(
         header + f"# results_sha256: {digest}\nprogram,invariant_retries\n" + retries,
@@ -144,6 +144,17 @@ class Regeneration(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cross-host differences in round_trip"):
                 regen.summarize(self.mac, self.linux)
         self.assertIn("round_trip ('verified' -> 'timeout')", diagnostics.getvalue())
+
+    def test_acceptance_in_one_table_only_is_reported(self):
+        for i, (verdict, reported) in enumerate((("accepts", False), ("timeout", True))):
+            with self.subTest(verdict=verdict):
+                directory = self.linux.with_name(f"linux-{i}")
+                sample(directory, "linux", trip_verdict=verdict)
+                diagnostics = io.StringIO()
+                with redirect_stderr(diagnostics):
+                    regen.load_run(directory, "linux")
+                self.assertEqual("liquid_bsearch is accepted in only one of" in
+                                 diagnostics.getvalue(), reported)
 
     def test_round_trip_rows(self):
         for i, (change, message) in enumerate((

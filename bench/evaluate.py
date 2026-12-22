@@ -1513,6 +1513,14 @@ def expected_for(res, solver):
     return res.get("any_expected" + reading_suffix(solver), "")
 
 
+def release_workdir(work, res, args):
+    """Remove a program's work directory, or record it in the row under --keep."""
+    if not args.keep:
+        shutil.rmtree(work, ignore_errors=True)
+    else:
+        res["workdir"] = work
+
+
 def evaluate(row, args, solvers):
     name, tier, flags, _tags, note = row
     flags = flags.split()
@@ -1655,10 +1663,7 @@ def evaluate(row, args, solvers):
         res["tool_error"] = str(e)
         return res
     finally:
-        if not args.keep:
-            shutil.rmtree(work, ignore_errors=True)
-        else:
-            res["workdir"] = work
+        release_workdir(work, res, args)
 
 
 # The search under a contract can take far longer than the inference that
@@ -1767,7 +1772,7 @@ def round_trip(row, args):
     except (OSError, ToolError) as e:
         res["tool_error"] = str(e)
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        release_workdir(work, res, args)
     return res
 
 

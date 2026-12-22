@@ -216,6 +216,11 @@ def read_round_trip(directory, revision, compiler, results):
         raise ValueError(f"round_trip.csv: expected rows measured at {revision}")
     if table[1].keys() != results.keys():
         raise ValueError("round_trip.csv: expected the programs of results.csv")
+    # A run near the time limit can end either way, so this does not fail the half.
+    for (name, _), row in sorted(table[1].items()):
+        if (row["invargent"] == "accepts") != (results[name, ""]["invargent"] == "accepts"):
+            print(f"{directory}: {name} is accepted in only one of results.csv "
+                  "and round_trip.csv", file=sys.stderr)
     return table
 
 
