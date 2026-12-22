@@ -3120,6 +3120,7 @@ type guard_entry = {
   identity_uses : typ list;
   caller_atoms : ((bool * atom) list * VarSet.t) option;
   instance_vars : VarSet.t;
+  unowned : VarSet.t;
 }
 
 (* A copy of [cn] with the free variables in [ren] renamed and every binder
@@ -3263,7 +3264,7 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
     VarMap.map (fun (t, lc) ->
         erase_index_args (ref VarSet.empty) (hvsubst_typ rename t), lc) shapes
 
-let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~item_cn
+let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = []) ?(recursive = false) ~item_cn
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   refuse_beside_detached_guards observations;
@@ -3691,7 +3692,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
     List.for_all (fun o -> o.hole_loc = h.hole_loc) observations in
   let plain_entry = {local_preconds = []; open_result = VarSet.empty;
                      linked = VarSet.empty; calls = chi_sb; use_checks = []; identity_uses = [];
-                     caller_atoms = None; instance_vars = VarSet.empty} in
+                     caller_atoms = None; instance_vars = VarSet.empty;
+                     unowned = VarSet.empty} in
   let guard_entry h gh given_sep requires =
     let locals = if gh.gh_kind <> Guard_if || gh.gh_then_holes then [] else
         List.filter_map (fun o -> match Lazy.force o with
@@ -3715,8 +3717,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
         VarSet.union acc (fvs_typ (subst_typ sub (subst_typ sb (TVar v)))))
         vs VarSet.empty in
     let rigid = images given_sep.cnj_typ rigid in
-    let candidates = VarSet.diff
-        (if written then binders else VarSet.union binders nice_names) rigid in
+    let inferred = if written then binders else VarSet.union binders nice_names in
+    let candidates = VarSet.diff inferred rigid in
     let rank v =
       if VarSet.mem v !fresh then 2
       else if VarSet.mem v candidates then 1 else 0 in
@@ -3746,11 +3748,12 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
       (* An inferred variable stays open wherever it occurs in a local's
          type, also as the element of a structure an earlier call fixed,
          as [c] in [leftPost : Array (c, n)] (#969). A written binder or a
-         pattern witness stays fixed: the branch check trusts these shapes
-         and would not catch one that specializes it. *)
+         pattern witness stays fixed, so that a projection that would bind
+         one is dropped whole. *)
       let inputs = VarSet.filter (fun v ->
-          VarSet.mem v candidates && var_sort v = Type_sort
-          && not (VarSet.mem v rigid_here)) in_locals in
+          var_sort v = Type_sort
+          && (open_guard_inputs
+              || VarSet.mem v candidates && not (VarSet.mem v rigid_here))) in_locals in
       let fixed = VarSet.diff (VarSet.union visible (fvs_typ goal)) inputs in
       (* A call can force the same structure on an open outer argument.
          Erasure below still gives the two inputs independent indices. *)
@@ -3768,6 +3771,19 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
         if VarSet.is_empty inputs then VarMap.empty
         else guard_input_shapes ~inputs ~fixed ~result ~aliases
             ~solve:(fun phi -> subst_formula context (subst_formula sb phi)) gh in
+      (* Only a variable that an inferred definition generalizes can take
+         its shape by substitution, which leaves the branch check nothing
+         to verify. A shape for any other variable, such as a written
+         binder or a pattern witness, is an equation the check must prove
+         with that variable universal (#1039). [inputs] admits no such
+         variable; this test does not rely on that. *)
+      let owned v = VarSet.mem v inferred && not (VarSet.mem v rigid_here) in
+      let shapes, foreign = VarMap.partition (fun v _ -> owned v) shapes in
+      let foreign_eqs = to_formula foreign in
+      (* The report lists no shadowed local, but a shape or a call can still
+         mention that local's type. *)
+      let unowned = VarSet.filter (fun v ->
+          var_sort v = Type_sort && not (owned v)) visible in
       (* The shared result remains the first choice. For the identity
          alternative, tie the result to the formal after index erasure so
          each call shares its own argument index with its result. *)
@@ -3817,6 +3833,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
                       | Eqty (a, b, lc) when typ_is_type a && typ_is_type b ->
                         Some (Eqty (erase a, erase b, lc))
                       | _ -> None)) uses) locals in
+        let use_checks = foreign_eqs @ use_checks in
         (* Every recursive call in an arm returns the one shared result,
            so that result cannot depend on what a call instantiates afresh:
            the local's generalized variables other than the result, which
@@ -3942,7 +3959,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
         {given_sep with cnj_typ},
         {local_preconds = sep_formula entry @ entry.cnj_so; open_result;
          linked = VarSet.union linked rigid; calls; use_checks; identity_uses;
-         caller_atoms; instance_vars} in
+         caller_atoms; instance_vars; unowned} in
       let alternative = match VarSet.elements result, returning, gh.gh_else with
         | [r], [i, Fun (TVar p, TVar res), uses], Some (_, _, false)
           when res = r && VarMap.mem p shapes ->
@@ -4230,7 +4247,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
     match h.hole_guard with
     | Some gh ->
       let {local_preconds; open_result; linked; calls; use_checks; identity_uses;
-           caller_atoms; instance_vars} = entry in
+           caller_atoms; instance_vars; unowned} = entry in
       let mk_guard outcome ~comparisons ~carriers ~else_status ~edit ~reason =
         { outer_report with
           Holes.guard = Some {
@@ -4286,7 +4303,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
            let caller_fixed = if written then caller_fixed else
                VarSet.diff caller_fixed nice_names in
            let enclosing_vars =
-             VarSet.union (VarSet.union caller_fixed locals_fvs)
+             VarSet.union (VarSet.union (VarSet.union caller_fixed unowned) locals_fvs)
                (VarSet.union (fvs_typ raw_goal)
                   (VarSet.union (fvs_formula entry_prem_raw) (fvs_formula base_requires_raw))) in
            let rigid_raw = List.fold_left (fun acc o -> match Lazy.force o with
@@ -4299,6 +4316,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
            let all_enclosing =
              VarSet.filter (fun v ->
                  VarSet.mem v locals_fvs
+                 || VarSet.mem v unowned
                  || VarSet.mem v (fvs_formula entry_prem_raw)
                  || VarSet.mem v rigid_raw
                  || ((q.uni_v v || VarSet.mem v linked) && not (VarSet.mem v open_result)))
@@ -8008,7 +8026,7 @@ let package_view ((_, premise, _) as scheme) args decl =
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
     ?on_item_event
-    ?guard_solver
+    ?guard_solver ?open_guard_inputs
     ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) solver prog =
   (* The thesis gives [let rec x = e] a meaning only for a value [e], as
@@ -8578,7 +8596,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let constructors =
                     constructors_of ~committed ~all_decls:declarations in
                   let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
-                  hole_reports ?guard_solver ~solved_packages ~pure_accessors ~item_cn:cn ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
+                  hole_reports ?guard_solver ?open_guard_inputs ~solved_packages ~pure_accessors ~item_cn:cn ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
                     ~rigid_top:is_rigid_top ~constructors q sb sb_chi nice_sb !recorded) in
             Solved_letrec {
               packages;
@@ -8951,7 +8969,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     let constructors =
                       constructors_of ~committed ~all_decls:declarations in
                     let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
-                    hole_reports ?guard_solver ~solved_packages ~pure_accessors ~item_cn:cn ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
+                    hole_reports ?guard_solver ?open_guard_inputs ~solved_packages ~pure_accessors ~item_cn:cn ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
                       ~written:(defsig <> None) ~rigid_top:is_rigid_top ~constructors
                       q sb_raw sb_chi nice_sb !recorded) in
               let solved =
