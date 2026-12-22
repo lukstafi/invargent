@@ -3200,7 +3200,8 @@ type unguarded_result =
   | Result_shared
   | Result_undecided of string
   | Result_differs
-  (** It differs between calls under every guard, unless it is existential. *)
+  (** It differs between calls under every comparison of the indices in
+      scope, unless it is existential. *)
 
 (* A copy of [cn] with the free variables in [ren] renamed and every binder
    fresh, so that the copy and the original can share one prefix. [fresh]
@@ -3868,9 +3869,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let cnj_typ = update_sb ~more_sb:(relate shapes) entry.cnj_typ in
         let instance use = subst_typ cnj_typ (subst_typ sb use) in
         let identity_uses = List.map instance uses in
-        (* The item's atoms, except the identity local's own predicate at
-           its uses, whose equations [use_checks] carry. *)
-        let caller_atoms = match identity with
+        (* The item's atoms, except the predicate of the local whose result
+           may follow its arguments, whose uses are equated separately. *)
+        let relating = match identity, result with
+          | Some _, _ -> identity
+          | None, r when VarSet.is_empty r -> None
+          | None, _ -> (match returning with [i, _, _] -> Some i | _ -> None) in
+        let caller_atoms = match relating with
           | Some i when single_hole h ->
             let atoms, lets = Lazy.force item_atoms in
             Some (List.filter_map (fun (concl, a) ->
@@ -4435,12 +4440,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            let fixed v =
              VarSet.mem v enclosing_vars || VarSet.mem v nice_names
              || (q.uni_v v && not (VarSet.mem v lets)) in
-           let recovered =
-             if VarSet.is_empty private_results then Some [] else
+           let recover private_vars =
+             if VarSet.is_empty private_vars then Some [] else
              match caller_atoms with
              | Some (atoms, _)
                when VarSet.for_all (fun v ->
-                   var_sort v = Int_sort && not (fixed v)) private_results ->
+                   var_sort v = Int_sort && not (fixed v)) private_vars ->
                let atoms = List.map (fun (concl, a) -> concl, subst_atom typ_sb a) atoms in
                let open_vars (_, a) = VarSet.filter (fun v -> not (fixed v)) (fvs_atom a) in
                List.fold_left (fun acc (concl, a) ->
@@ -4451,8 +4456,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                        | NotEx _ -> Some acc
                        | (Eqty _ | Terms.A (Num_atom _)) when concl -> Some (a :: acc)
                        | _ -> None))
-                 (Some []) (connected_by open_vars private_results atoms)
+                 (Some []) (connected_by open_vars private_vars atoms)
              | _ -> None in
+           let recovered = recover private_results in
            let known_use use = match subst_typ typ_sb use with
              | Fun (arg, TVar v) when open_caller_result v -> known arg
              | Fun (arg, res) -> known arg && (known res || recovered <> None)
@@ -4464,11 +4470,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            (* The caller's obligations hold or fail at the call, whatever
               guard the local takes, so they are checked with the identity
               equations alone: no hole premise and no guard. *)
-           let caller_verdict = match recovered with
-             | None | Some [] -> Guard_checks
-             | Some atoms ->
-               let phi = use_checks @ atoms in
-               let univ = VarSet.union all_enclosing
+           let check_callers ?(universal = VarSet.empty) equations atoms =
+               let phi = equations @ atoms in
+               let univ = VarSet.union (VarSet.union all_enclosing universal)
                    (VarSet.filter fixed (fvs_formula atoms)) in
                let ex = VarSet.diff (fvs_formula phi) univ in
                (* The check puts every witness after every universal. A
@@ -4483,6 +4487,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                else
                gs.gs_check_branch {gb_cn = All (univ, Ex (ex, A phi));
                                    gb_has_unresolved_local_pred = false} in
+           let caller_verdict = match recovered with
+             | None | Some [] -> Guard_checks
+             | Some atoms -> check_callers use_checks atoms in
            match caller_verdict with
            | Guard_fails _ ->
              mk_guard Holes.Guard_failed ~comparisons:[] ~carriers:[]
@@ -4680,19 +4687,38 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     let arm cn chis =
                       let cn, unres = build_body ~calls cn chis in
                       And [A [Eqty (TVar r, t, dummy_loc)]; relax cn], unres in
-                    let caller use =
-                      let vs, ren = freshening params in
-                      let use = subst_typ typ_sb use in
-                      let private_vs = VarSet.diff (fvs_typ use) all_enclosing in
-                      Ex (add_vars vs private_vs,
-                          A [Eqty (use, hvsubst_typ ren contract, dummy_loc)]) in
+                    (* As for the identity, a caller's own obligations on the
+                       indices it leaves private must hold there. A private
+                       argument index is recovered like a result's. *)
+                    let callers =
+                      let equate use =
+                        let _, ren = freshening params in
+                        let rec go acc = function
+                          | Fun (a, c), Fun (a', c') -> go (Eqty (a, a', dummy_loc) :: acc) (c, c')
+                          | TVar v, _ when open_caller_result v -> acc
+                          | c, c' -> Eqty (c, c', dummy_loc) :: acc in
+                        let eqs = go [] (subst_typ typ_sb use, hvsubst_typ ren contract) in
+                        eqs, List.fold_left (fun acc -> function
+                            | Eqty (t, _, _) -> VarSet.union acc (fvs_typ t)
+                            | _ -> acc) VarSet.empty eqs in
+                      let equations, used = List.split (List.map equate l.callers) in
+                      let used = List.fold_left VarSet.union VarSet.empty used in
+                      let universal, private_vars =
+                        VarSet.partition fixed (VarSet.diff used all_enclosing) in
+                      match recover private_vars with
+                      | None -> Guard_check_undecided "unresolved caller index"
+                      | Some atoms ->
+                        check_callers ~universal (List.concat equations) atoms in
                     let then_cn, u1 = arm gh.gh_then_cn gh.gh_then_chis in
                     let else_cn, u2 = arm raw_else else_chis in
                     let wrap = wrap_body ~use_checks:[] in
                     wrap (then_cn, u1),
-                    wrap (And (then_cn :: else_cn :: List.map caller l.callers), u1 || u2) in
-                  (* A guard on indices that nothing bounds leaves the [else]
-                     arm a half-space of arguments. A result varying linearly
+                    wrap (And [then_cn; else_cn], u1 || u2),
+                    callers in
+                  (* A comparison of indices that nothing bounds leaves the
+                     [else] arm a half-space of arguments. The claim stops at
+                     such comparisons: an operand can bring a bound of its
+                     own, as [(assert num k <= 0; k + 1) <= 0] does. A result varying linearly
                      with them still varies there, so no other linear result
                      types the loop. A relation such as [m = max (k, 1)] could,
                      but inference finds one for the existential result of an
@@ -4721,9 +4747,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                       | Some _ -> from_else
                       | None -> forced_result r then_cn in
                     (match Option.map (follow l r) forced with
-                     | Some (_, joint) when gs.gs_check_branch joint = Guard_checks ->
-                       Result_shared
-                     | Some (then_input, _)
+                     | Some (_, joint, callers)
+                       when gs.gs_check_branch joint = Guard_checks ->
+                       (match callers with
+                        | Guard_checks -> Result_shared
+                        | Guard_fails _ -> Result_undecided
+                                             "a caller's assertion fails on the result the arms force"
+                        | Guard_check_undecided msg -> Result_undecided msg)
+                     | Some (then_input, _, _)
                        when from_else <> None && unbounded () ->
                        (match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw then_input with
                         | Guard_abduce_failed _ -> Result_differs
@@ -4756,7 +4787,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 | Result_differs ->
                   mk_guard Holes.Guard_failed ~comparisons:[] ~carriers:[]
                     ~else_status:None ~edit:None
-                    ~reason:(Some ("no guard lets inference type the loop: " ^ recursive_result_msg))
+                    ~reason:(Some ("no comparison of the indices in scope lets inference type the loop: " ^ recursive_result_msg))
                 | Result_undecided msg ->
                   mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
                     ~else_status:None ~edit:None

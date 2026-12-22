@@ -9011,25 +9011,25 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let r, loop = single_guard "let f x = let rec g k = if ? then g (k + 1) else k in g x" in
       assert_equal Holes.Guard_failed loop.guard_outcome;
       assert_equal ~printer:(Option.value ~default:"none")
-        (Some "no guard lets inference type the loop: the result differs between recursive calls")
+        (Some "no comparison of the indices in scope lets inference type the loop: the result differs between recursive calls")
         loop.guard_reason;
       assert_bool "the shared result remains open" r.any_type);
-  "#1034 guard: a loop is reported untypable only when every guard fails" >:: (fun () ->
+  "#1034 guard: a loop is reported untypable only when every comparison fails" >:: (fun () ->
       let report source =
         let _, g = single_guard source in
         assert_equal ~msg:source None g.Holes.guard_edit;
         g.Holes.guard_outcome, g.guard_reason in
       let printer (_, reason) = Option.value ~default:"none" reason in
       let splice source guard = replace_once ~sub:"?" ~by:guard source in
-      let untypable ?(guards = ["1 <= k"; "k <= 4"; "0 <= k && k <= 0"]) source =
+      let untypable ?(pinned = Num_abduction) source =
         assert_equal ~msg:source ~printer
           (Holes.Guard_failed,
-           Some "no guard lets inference type the loop: the result differs between recursive calls")
+           Some "no comparison of the indices in scope lets inference type the loop: \
+                 the result differs between recursive calls")
           (report source);
-        List.iter (fun guard ->
-            match infer_source (splice source guard) with
-            | exception (Terms.NoAnswer _ | Terms.Contradiction _ | Defs.Report_toplevel _) -> ()
-            | _ -> assert_failure (guard ^ " types " ^ source)) guards in
+        List.iter (fun (guard, expected) ->
+            assert_rejects (guard ^ " in " ^ source) expected (splice source guard))
+          ["1 <= k", Num_abduction; "k <= 4", Num_abduction; "0 <= k && k <= 0", pinned] in
       let undecided source guard =
         assert_equal ~msg:source ~printer
           (Holes.Guard_undecided,
@@ -9044,12 +9044,20 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         caller ^ "let rec g k = " ^ arms ^ " in g x" in
       let curried arms = "let f x y = let rec g k m = " ^ arms ^ " in g x y" in
       untypable (loop "if ? then g (k + 1) else k");
-      untypable (loop "if ? then g (k - 1) else (let z = 0 in k + z)");
+      untypable ~pinned:Num_budget (loop "if ? then g (k - 1) else (let z = 0 in k + z)");
       untypable (loop "if ? then g (k - 1) else (let _ = g (k + 1) in k)");
       untypable (curried "if ? then g (k + 1) m else k");
       (* The caller fixes a result, but the calls disagree before it does. *)
       untypable (loop ~caller:"let f : ∀n. Integer n → Integer n = fun x -> "
                    "if ? then g (k - 1) else k");
+      (* An operand can bring a bound that pins the result. The claim is
+         about comparisons of the indices in scope only. *)
+      ignore (infer_source (splice (loop "if ? then g (k + 1) else k")
+                              "(assert num k <= 0; k + 1) <= 0"));
+      let magnitude = "external absx : ∀n, i[n ≤ i ∧ 0 ≤ i + n]. Integer n → Integer i\n"
+                      ^ loop "if ? then g (k - 1) else k" in
+      untypable magnitude;
+      ignore (infer_source (splice magnitude "1 <= absx k"));
       (* A conjunction in the arm that returns the argument pins it. *)
       undecided (loop "if ? then k else g (k + 1)") "5 <= k && k <= 5";
       undecided (loop "if ? then g (k + k) else k") "0 <= k && k <= 0";
@@ -9059,6 +9067,23 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       (* The result follows the arguments, or no call decides it. *)
       not_needed (curried "if ? then g (k + 1) (m - 1) else k + m");
       not_needed (curried "if ? then k + m else g (k + 1) (m - 1)");
+      (* A caller's own obligations must hold on that result. *)
+      let sum ?(header = "") ?(result = "()") use =
+        header ^ "let f : ∀n. Integer n → " ^ result
+        ^ " = fun x -> let rec g k m = if ? then g (k + 1) (m - 1) else k + m in " ^ use in
+      let refused source =
+        assert_equal ~msg:source ~printer
+          (Holes.Guard_undecided,
+           Some "a caller's assertion fails on the result the arms force")
+          (report source);
+        assert_rejects source Num_abduction (splice source "1 <= m") in
+      not_needed (sum "assert num x <= (g x 0); ()");
+      refused (sum "assert num (x + 1) <= (g x 0); ()");
+      not_needed (sum "assert num (x + 1) <= (g (x + 1) 0); ()");
+      refused (sum "assert num (x + 2) <= (g (x + 1) 0); ()");
+      refused
+        (sum ~header:"external plus : ∀n, m[n + 1 ≤ m]. Integer n → Integer m\n"
+           ~result:"Integer n" "g (plus x) 0");
       not_needed (curried "if ? then (let _ = g (k - 1) m in k + 1) else k + 1");
       not_needed (curried "if ? then g (k + 1) m else m");
       not_needed (loop "if ? then g (k + 1) else 0");
