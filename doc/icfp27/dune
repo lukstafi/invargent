@@ -98,6 +98,8 @@
   appendix.tex
   %{project_root}/README.md
   %{project_root}/.github/workflows/paper.yml
+  %{project_root}/bench/mutation_study.py
+  %{project_root}/bench/evaluate.py
   %{project_root}/bench/results/results.csv
   %{project_root}/bench/results/floor_division.csv
   (glob_files %{project_root}/examples/*_exact.gadt)

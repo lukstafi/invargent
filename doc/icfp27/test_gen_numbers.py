@@ -542,7 +542,8 @@ class GenNumbersCliTest(unittest.TestCase):
             "Errors": sum(r["verdict"] == "tool_error" for r in primary),
             "FirstRun": sum(bool(r["runtime"]) for r in primary),
             "Retried": sum(r["edit"] not in baseline and bool(r["runtime"]) for r in retry),
-            "Unlinked": sum(r["link"] == "failed" for r in primary),
+            "Unlinked": sum(r["edit"] not in baseline and r["link"] == "failed"
+                            for r in rows + retry),
             "Run": len(executed),
             "Tested": sum(r["program"] in tested for r in executed),
             "Assertions": sum(r["runtime"] == "assertion" for r in executed),
@@ -551,18 +552,14 @@ class GenNumbersCliTest(unittest.TestCase):
         for name, count in counts.items():
             self.assertEqual(int(macros["Mutation" + name]), count, name)
         self.assertEqual(counts["Accepted"], counts["Run"] + counts["Unlinked"])
-        self.assertTrue(all(r["program"] not in tested for r in primary if r["link"] == "failed"))
+        self.assertTrue(all(r["program"] not in tested for r in rows + retry
+                            if r["edit"] not in baseline and r["link"] == "failed"))
         self.assertEqual({r["program"] for r in executed if r["runtime"] == "other"},
                          {"only_guarded_arm"})
 
     def test_mutation_coverage(self):
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
-            results = Path(tmp) / "results"
-            shutil.copytree(ROOT / "bench/results/mutation", results / "mutation",
-                            copy_function=shutil.copyfile)
-            for table in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
-                          "floor_division.csv"):
-                shutil.copy(ROOT / "bench/results" / table, results)
+            results = self._mutation_archive(tmp).parent
             args = ["--root", str(ROOT), "--results-dir", str(results), "--out", tmp]
             for name in ("results.csv", "annotated.csv"):
                 path = results / "mutation" / name
@@ -597,8 +594,6 @@ class GenNumbersCliTest(unittest.TestCase):
                 if name == "annotated.csv":
                     refuses(changed(target, compile="failed", link="", runtime=""),
                             unaccounted, case="retry compile failed")
-                    refuses(changed(target, compile="ok", link="failed", runtime=""),
-                            unaccounted, case="retry link failed")
                     refuses(changed(target, verdict="search_failure",
                                     compile="", link="", runtime=""),
                             unaccounted, case="retry search failure")
@@ -647,6 +642,146 @@ class GenNumbersCliTest(unittest.TestCase):
                 self.assertEqual(int(updated["MutationAssertions"]),
                                  int(old["MutationAssertions"]) + 1)
                 shutil.copy(ROOT / "bench/results/mutation" / name, path)
+
+    def _mutation_archive(self, tmp):
+        """Copy the archived study under tmp for the generator and --report."""
+        results = Path(tmp) / "results"
+        shutil.copytree(ROOT / "bench/results/mutation", results / "mutation",
+                        copy_function=shutil.copyfile)
+        for table in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
+                      "floor_division.csv"):
+            shutil.copyfile(ROOT / "bench/results" / table, results / table)
+        # --report joins the study to the evaluation it sampled, which only Git
+        # history keeps. The plan holds every cell the join compares.
+        _, _, plan = _read_csv_with_header(results / "mutation/plan.csv")
+        (Path(tmp) / "evaluation.csv").write_bytes(_serialize_csv(
+            ["invargent: " + "a" * 40, "compiler_sha256: " + "a" * 64],
+            ["program", "tier", "invargent", "flags", "fixture_sha256"],
+            [dict(r, tier="sprint",
+                  invargent="accepts" if r["edit"] == "original" else "rejects")
+             for r in plan if r["edit"] in ("original", "excluded")]))
+        return results / "mutation"
+
+    def _run_mutation_tools(self, tmp):
+        """Run the generator and --report on the copy _mutation_archive made."""
+        for fn in ("numbers.tex", "tables.tex"):
+            (Path(tmp) / fn).unlink(missing_ok=True)
+        results = Path(tmp) / "results"
+        gen = _run_gen_numbers(
+            ["--root", str(ROOT), "--results-dir", str(results), "--out", tmp])
+        report = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "bench/mutation_study.py"), "--report",
+             "--evaluation", str(Path(tmp) / "evaluation.csv"),
+             "--mutation-dir", str(results / "mutation")],
+            capture_output=True, text=True, timeout=60)
+        return gen, report
+
+    def _mutation_counts_agree(self, tmp):
+        """Return the generator's macros after comparing them with --report."""
+        gen, report = self._run_mutation_tools(tmp)
+        self.assertEqual(gen.returncode, 0, gen.stderr)
+        self.assertEqual(report.returncode, 0, report.stderr)
+        macros = {k: v for k, v in _parse_tex_macros(
+            (Path(tmp) / "numbers.tex").read_text(encoding="utf-8")).items()
+            if k.startswith("Mutation")}
+        total = next(line for line in report.stdout.splitlines()
+                     if line.startswith("| Total |"))
+        originals, _, sample, accepted, unlinked = map(int, total.strip("| ").split(" | ")[1:])
+        self.assertEqual(
+            [originals, sample, accepted, unlinked],
+            [int(macros["Mutation" + name])
+             for name in ("Originals", "Sample", "Accepted", "Unlinked")])
+        self.assertEqual(int(macros["MutationAccepted"]),
+                         int(macros["MutationRun"]) + int(macros["MutationUnlinked"]))
+        return macros
+
+    def test_mutation_baseline_tool_error(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            path = self._mutation_archive(tmp) / "results.csv"
+            old = self._mutation_counts_agree(tmp)
+            header, cols, rows = _read_csv_with_header(path)
+
+            def fail_with_tool_error(target):
+                path.write_bytes(_serialize_csv(header, cols, [
+                    dict(r, verdict="tool_error", compile="", link="", runtime="")
+                    if r is target else r for r in rows]))
+
+            for edit in ("original", "excluded"):
+                with self.subTest(edit=edit):
+                    target = next(r for r in rows if r["edit"] == edit
+                                  and r["compile"] != "failed"
+                                  and r["program"] != "only_guarded_arm")
+                    fail_with_tool_error(target)
+                    for proc in self._run_mutation_tools(tmp):
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn(
+                            f"inconsistent stages for ({target['program']!r}, {edit!r}",
+                            proc.stderr)
+            with self.subTest(edit="mutant"):
+                fail_with_tool_error(next(
+                    r for r in rows if r["edit"] == "guard"
+                    and r["verdict"] == "search_failure"))
+                new = self._mutation_counts_agree(tmp)
+                self.assertEqual(new, dict(
+                    old, MutationErrors=str(int(old["MutationErrors"]) + 1)))
+
+    def test_mutation_link_failure_after_retry(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            path = self._mutation_archive(tmp) / "annotated.csv"
+            old = self._mutation_counts_agree(tmp)
+            header, cols, rows = _read_csv_with_header(path)
+            target = next(r for r in rows if r["edit"] == "literal")
+            target.update(link="failed", runtime="")
+            path.write_bytes(_serialize_csv(header, cols, rows))
+            new = self._mutation_counts_agree(tmp)
+            moved = {name: int(new[name]) - int(old[name])
+                     for name in ("MutationAccepted", "MutationFirstRun", "MutationRetried",
+                                  "MutationRun", "MutationUnlinked")}
+            self.assertEqual(moved, {
+                "MutationAccepted": 0, "MutationFirstRun": 0, "MutationRetried": -1,
+                "MutationRun": -1, "MutationUnlinked": 1})
+
+    def test_mutation_empty_retry(self):
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            mutation = self._mutation_archive(tmp)
+            old = self._mutation_counts_agree(tmp)
+            tables = {name: _read_csv_with_header(mutation / name)
+                      for name in ("plan.csv", "results.csv", "annotated.csv")}
+
+            def empty(name):
+                header, cols, _ = tables[name]
+                (mutation / name).write_bytes(_serialize_csv(header, cols, []))
+
+            def refuses(message):
+                gen, report = self._run_mutation_tools(tmp)
+                self.assertNotEqual(gen.returncode, 0)
+                self.assertIn("mutation: " + message, gen.stderr)
+                self.assertFalse((Path(tmp) / "numbers.tex").exists())
+                self.assertNotEqual(report.returncode, 0)
+
+            with self.subTest("the primary run has failed compilations"):
+                empty("annotated.csv")
+                refuses("incomplete or unexpected rows in annotated.csv")
+            with self.subTest("every export compiled"):
+                header, cols, rows = tables["results.csv"]
+                (mutation / "results.csv").write_bytes(_serialize_csv(header, cols, [
+                    dict(r, compile="ok", link="ok", runtime="ok", detail="")
+                    if r["compile"] == "failed" else r for r in rows]))
+                self.assertEqual(self._mutation_counts_agree(tmp), dict(
+                    old, MutationRetried="0", MutationFirstRun=old["MutationRun"]))
+            with self.subTest("annotated.csv ends before its columns"):
+                path = mutation / "annotated.csv"
+                path.write_bytes(b"".join(
+                    line for line in path.read_bytes().splitlines(keepends=True)
+                    if line.startswith(b"#")))
+                refuses("missing columns in annotated.csv")
+            with self.subTest("results.csv"):
+                empty("annotated.csv")
+                empty("results.csv")
+                refuses("incomplete or unexpected rows in results.csv")
+            with self.subTest("plan.csv"):
+                empty("plan.csv")
+                refuses("invalid plan")
 
     def test_search_fault_counts(self):
         root = ROOT / "bench/results/search_faults"
@@ -1213,6 +1348,22 @@ class GenNumbersCliTest(unittest.TestCase):
         self.assertIn(r"On the integer reading, \NHornIntSolversSolved{}.", sec_eval)
         self.assertNotIn("Golem", sec_eval)
         self.assertNotIn("blicha2023golem", sec_eval)
+
+    def test_refuses_incomplete_golem_columns(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        golem = ("golem", "golem_time", "golem_model")
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            for dropped in [(c,) for c in golem] + [golem[:2], golem[1:], golem[::2]]:
+                with self.subTest(dropped=dropped):
+                    proc, out_dir = _run_gen_numbers_on_rows(
+                        tmp, header, [c for c in cols if c not in dropped], rows,
+                        out_name="-".join(dropped))
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(
+                        "gen_numbers.py: results.csv has incomplete golem columns "
+                        "(missing: %s)" % ", ".join(dropped), proc.stderr)
+                    self.assertFalse((out_dir / "numbers.tex").exists())
+                    self.assertFalse((out_dir / "tables.tex").exists())
 
     def test_accepts_archived_schema_without_golem(self):
         header, columns, rows = _read_csv_with_header(
