@@ -14116,78 +14116,62 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
       "review 43 guarded non-inductive packages fail before search (#698, #788, #879, #1040)" >::: (
-        let refuted = [
-          "notest_B"; "B_ge0"; "B_ge_neg1"; "B_stage1"; "notest_B_stage1"; "U_shift";
-          "min_full_B"; "min_tri_B"; "min_single_B"; "missed arm"; "sound call";
-          "concrete call names the input"] in
-        let labels =
-          List.map (fun name -> name ^ " at reduced limits") ([
-              "no test runs"; "a missed arm runs"; "min_full_C runs"; "a constant step runs";
-              "a captured bound runs"; "min_tri_C runs"; "min_single_C runs";
-              "a numeric arm in place of the assertion runs"; "an opening at key 1 runs";
-              "an opening at key 1 for two inputs runs"; "a reachable guard is refused";
-              "an uninhabited constructor argument needs search";
-              "an uninhabited function argument needs search";
-              "extra inhabited argument"; "concrete call first"; "concrete call last";
-              "concrete call in a later arm"] @ refuted)
-          @ List.map (fun name -> name ^ " at default limits") ("no test runs" :: refuted)
-          @ ["a hole report still names the refuted step";
-             "the refutation precedes the guarded search budget"] in
-        (* The programs are built when a case runs, so that a stale fixture
-           fails these cases and not the whole suite. *)
-        let programs = lazy (
-        let base = input_file (example_path "limit_result_keys" ^ ".gadt") in
-        let no_test = before_first ~sub:"test (" base in
+        (* The programs are lazy: a stale fixture fails the cases that use
+           it and not the whole suite. *)
+        let (!!) = Lazy.force in
+        let base = lazy (input_file (example_path "limit_result_keys" ^ ".gadt")) in
+        let no_test = lazy (before_first ~sub:"test (" !!base) in
         let one_test = "test (let p = run 1 2 (S Z) in observe p)\n" in
-        let min_full_c = no_test ^ one_test in
+        let min_full_c = lazy (!!no_test ^ one_test) in
         let open TestFixtures.Review43 in
-        let {b; b_const_succ; b_captured; neg1; stage1; shifted;
-             min_tri_c; min_tri_b; min_single_c; min_single_b} =
-          variants ~minimal:min_full_c base in
+        let full = lazy (variants ~minimal:!!min_full_c !!base)
+        and untested = lazy (variants ~minimal:!!min_full_c !!no_test) in
+        let min_tri_b = lazy !!full.min_tri_b in
         (* At i=1, key 0 admits the bad payload 0. Opening at key 1
            forces the payload to 1 and proves the step at every outer key. *)
-        let choice = min_full_c
+        let choice = lazy (!!min_full_c
           |> replace_all ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
                ~by:"i=1 ∧ 0≤x ∧ x≤1"
-          |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1" in
+          |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1") in
         (* The same key proves the step at both inputs, though key 0 admits
            the bad payload at each (#1040). *)
-        let wide_choice = choice
+        let wide_choice = lazy (!!choice
           |> replace_all ~sub:"i=1 ∧" ~by:"1≤i ∧ i≤2 ∧"
           |> replace_all ~sub:"[0≤i ∧ i≤1]" ~by:"[1≤i ∧ i≤2]"
           |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -1)"
           |> replace_all ~sub:"2*r-x\"" ~by:"2*r-1\""
-          |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1" in
-        let neighbor_assert =
-          (no_test
+          |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1") in
+        let neighbor_assert = lazy (
+          (!!no_test
            |> replace_all ~sub:"r -> next x r" ~by:"_ -> 1"
            |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1"
            |> replace_all ~sub:"x+l + -1" ~by:"x+l + -2"
            |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[l=1")
-          ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
-        let neighbor_num = replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" neighbor_assert in
+          ^ "test (let p = run 0 1 (S Z) in observe p)\n") in
+        let neighbor_num = lazy (
+          replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" !!neighbor_assert) in
         (* Neither test refutes the step: one misses the recursive arm, the
            other reaches it at i = 0, where the step holds (#962). *)
-        let missed = no_test ^ "test (let p = run 1 2 Z in observe p)\n"
-        and sound_call = no_test ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
+        let missed = lazy (!!no_test ^ "test (let p = run 1 2 Z in observe p)\n")
+        and sound_call = lazy (!!no_test ^ "test (let p = run 0 1 (S Z) in observe p)\n") in
         (* Every admitted input fails the step, and alone the sampler picks
            i = 0. The test's own call at i = 1 must name the diagnostic. *)
-        let all_fail = lower no_test
+        let all_fail = lazy (lower !!no_test
           |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + -1)"
-          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-x-1\"" in
-        let concrete_first = all_fail ^ "test (let p = run 1 2 (S Z) in observe p)\n" in
+          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-x-1\"") in
+        let concrete_first = lazy (!!all_fail ^ "test (let p = run 1 2 (S Z) in observe p)\n") in
         (* The sampled S arm comes first, but the test reaches only T. *)
-        let later_arm =
+        let later_arm = lazy (
           let arm = "  | S d -> let prior = run x lo d in\n" ^
                     "           (match prior with r when lo <= r -> assert false | r -> next x r)\n" in
-          (all_fail
+          (!!all_fail
            |> replace_all ~sub:"datacons S : Nat ⟶ Nat\n" ~by:"datacons S : Nat ⟶ Nat\ndatacons T : Nat ⟶ Nat\n"
            |> replace_all ~sub:arm ~by:(arm ^ replace_all ~sub:"| S d" ~by:"| T d" arm))
-          ^ "test (let p = run 1 2 (T Z) in observe p)\n" in
+          ^ "test (let p = run 1 2 (T Z) in observe p)\n") in
         let refutes ?(line=15) (name,source,bound) =
           let reached,lines = Trace.capture (fun () ->
               Strategy.without [] (fun () ->
-                  (match infer_source source with
+                  (match infer_source !!source with
                    | exception Terms.Contradiction (Defs.Num_sort,msg,_,loc) ->
                      let msg = String.split_on_char '\n' msg |> List.map String.trim |> String.concat " " in
                      assert_bool (name ^ ": " ^ msg)
@@ -14206,16 +14190,18 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               contains line "diagnostic_retry" || starts_with "TRACE pass" line) lines)) in
         let zero = "0 ≤ -i for recursive result 0" and minus_one = "-1 ≤ -2 + -i for recursive result -1" in
         let cases = [
-          "notest_B",lower no_test,zero ^ " at i = 1 ∧ i + 1 = 2";
-          "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
+          "notest_B",lazy (lower !!no_test),zero ^ " at i = 1 ∧ i + 1 = 2";
+          "B_ge0",lazy !!full.b,zero; "B_ge_neg1",lazy !!full.neg1,minus_one;
+          "B_stage1",lazy !!full.stage1,minus_one;
           (* At i = 0 the key 1/2 excludes the payload -1, so the first
              sampled input proves nothing (#1040). *)
-          "notest_B_stage1",(variants ~minimal:min_full_c no_test).stage1,
+          "notest_B_stage1",lazy !!untested.stage1,
           minus_one ^ " at i = 1 ∧ i + 1 = 2";
-          "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
-          "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero;
-          "missed arm",lower missed,zero ^ " at i = 1 ∧ i + 1 = 2";
-          "sound call",lower sound_call,zero ^ " at i = 1 ∧ i + 1 = 2";
+          "U_shift",lazy !!full.shifted,"≤ 1 for recursive result 1";
+          "min_full_B",lazy (lower !!min_full_c),zero;
+          "min_tri_B",min_tri_b,zero; "min_single_B",lazy !!full.min_single_b,zero;
+          "missed arm",lazy (lower !!missed),zero ^ " at i = 1 ∧ i + 1 = 2";
+          "sound call",lazy (lower !!sound_call),zero ^ " at i = 1 ∧ i + 1 = 2";
           "concrete call names the input",concrete_first,
           "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2"] in
         let at_reduced_limits f () =
@@ -14230,19 +14216,19 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 GuardBudget.abd_timeout_count := 40;
                 f ()) in
         let runs source () =
-          let _, annot = infer_source source in
+          let _, annot = infer_source !!source in
           check_and_run annot in
         let add_extra source = source
           |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
           |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
           |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
-        let extra_arg = add_extra (lower no_test) in
+        let extra_arg = lazy (add_extra (lower !!no_test)) in
         (* Stop at the first attempt. A missing constructor witness
            should leave the obligation to ordinary inference. *)
         let needs_search source () =
           Terms.reset_state ();
           Infer.reset_state ();
-          let prog = InvarGenT.parse (Lexing.from_string source) in
+          let prog = InvarGenT.parse (Lexing.from_string !!source) in
           let exception Search in
           assert_raises Search (fun () ->
               ignore (InvarGenT.infer ~on_normalized:(fun _ -> raise Search)
@@ -14251,33 +14237,35 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (* The call passing [z] by name witnesses no constructor tree and
            must not hide the call passing [Z], in either order. Every
            input fails, so only the test's call names i = 1. *)
-        let calls a b = add_extra all_fail ^
+        let calls a b = lazy (add_extra !!all_fail ^
           "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
-          "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
+          "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n") in
         let at_one = "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2" in
         let refusals = List.map (fun (name,_,_ as case) -> name, (fun () -> refutes case)) in
+        List.map (fun (label, run) -> label >:: run) (
         List.map (fun (name, run) -> name ^ " at reduced limits", at_reduced_limits run) ([
             (* Positive controls: inductive neighbours infer, check, and run. *)
             "no test runs", runs no_test;
             "a missed arm runs", runs missed;
             "min_full_C runs", runs min_full_c;
-            "a constant step runs", runs b_const_succ;
-            "a captured bound runs", runs b_captured;
-            "min_tri_C runs", runs min_tri_c;
-            "min_single_C runs", runs min_single_c;
+            "a constant step runs", runs (lazy !!full.b_const_succ);
+            "a captured bound runs", runs (lazy !!full.b_captured);
+            "min_tri_C runs", runs (lazy !!full.min_tri_c);
+            "min_single_C runs", runs (lazy !!full.min_single_c);
             "a numeric arm in place of the assertion runs", runs neighbor_num;
             "an opening at key 1 runs", runs choice;
             "an opening at key 1 for two inputs runs", runs wide_choice;
             (* Reachable guard fails definitely via call-key admission. *)
             "a reachable guard is refused", (fun () ->
                 assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
-                  Unavailable_key neighbor_assert);
+                  Unavailable_key !!neighbor_assert);
             "an uninhabited constructor argument needs search",
-            needs_search (empty ^ (lower no_test
+            needs_search (lazy (empty ^ (lower !!no_test
                 |> replace_all ~sub:"S : Nat ⟶ Nat" ~by:"S : Void * Nat ⟶ Nat"
-                |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"));
+                |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->")));
             "an uninhabited function argument needs search",
-            needs_search (empty ^ replace_all ~sub:"→ Nat → Nat →" ~by:"→ Void → Nat →" extra_arg);
+            needs_search (lazy (
+                empty ^ replace_all ~sub:"→ Nat → Nat →" ~by:"→ Void → Nat →" !!extra_arg));
           ] @ refusals [
             "extra inhabited argument",extra_arg,zero;
             "concrete call first",calls "Z" "z",at_one;
@@ -14290,7 +14278,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (("no test runs", runs no_test) :: refusals cases)
         @ [
           "a hole report still names the refuted step", (fun () ->
-              let status,out,err,_ = run_hole_cli (min_tri_b ^ "let later = fun x -> ?\n") in
+              let status,out,err,_ = run_hole_cli (!!min_tri_b ^ "let later = fun x -> ?\n") in
               assert_equal ~msg:(out ^ err) (Unix.WEXITED 2) status;
               assert_bool out (contains out "Hole in later" && contains out zero));
           "the refutation precedes the guarded search budget", (fun () ->
@@ -14299,17 +14287,12 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work)
                 (fun () ->
                     GuardBudget.guard_abduction_work := 1_500_000;
-                    runs min_tri_c ();
+                    runs (lazy !!full.min_tri_c) ();
                     refutes ("min_tri_B",min_tri_b,zero);
                     Strategy.without ["exclude_bands"] (fun () ->
                         assert_rejects "disabled proof leaves the guarded search budget in force"
-                          Guard_budget min_tri_b)));
-        ]) in
-        ("every program has a case" >:: (fun () ->
-            assert_equal ~printer:(String.concat "; ") labels
-              (List.map fst (Lazy.force programs))))
-        :: List.map (fun label ->
-            label >:: (fun () -> List.assoc label (Lazy.force programs) ())) labels);
+                          Guard_budget !!min_tri_b)));
+        ]));
       run_example
         ~description:"an odd width requires a fractional phantom index"
         (take_fixture "scaled_result_key");
