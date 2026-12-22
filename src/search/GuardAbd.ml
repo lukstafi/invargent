@@ -305,7 +305,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     concl_sep : sep_formula;
   }
 
+  (* [prob] is the prepared problem with the parameters of its shared type
+     witnesses added to [q] and [prefix]. *)
   type prepared_problem = {
+    prob : scoped_problem;
     live_clauses : prepared_clause list;
     negatives : (NumDefs.formula * loc * feasibility) list;
     arm_feas : feasibility list;
@@ -315,6 +318,16 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
 
   let prepare_problem ~max_rows ~extra_guard prob =
     let extra_terms = List.map (fun a -> Terms.A (Num_atom a)) extra_guard in
+    (* Maps each witness parameter to the existential whose quantifier block
+       it joins. *)
+    let params = ref VarMap.empty in
+    let host v = Option.value (VarMap.find_opt v !params) ~default:v in
+    let prob =
+      let q = prob.q in
+      let cmp_v v1 v2 =
+        if v1 <> v2 && host v1 = host v2 then Same_quant
+        else q.cmp_v (host v1) (host v2) in
+      { prob with q = { q with cmp_v; uni_v = (fun v -> q.uni_v (host v)) } } in
     let branches = List.map (fun (steps, concl) ->
         let scope, prem = unpack steps in
         scope, prem, concl) prob.branches in
@@ -393,6 +406,33 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
          | Alien (Num_term nt) -> subsort (NumDefs.term_sort nt) Int_sort
          | _ -> false)
       | s -> subsort (typ_sort t) s in
+    (* A type that clause-local equations give the existential [v] can mention
+       variables bound to the right of [v], which no other clause sees.
+       Replace such an index by a definition from [concl_num] over variables
+       in scope at [v]. Put a fresh parameter for any other such subterm, so
+       that every clause constrains the same witness. The first clause to
+       define an index fixes it, as for a type already in scope, so clauses
+       that agree only under their own premises are refused. *)
+    let scoped_witness ~concl_num v t =
+      let inner u = prob.q.cmp_v u v = Right_of in
+      if not (VarSet.exists inner (fvs_typ t)) then t
+      else
+        let defs =
+          match NumSubst.separate_subst prob.q ~keep_uni:false ~apply:false concl_num with
+          | exception Contradiction _ -> VarMap.empty
+          | sb, _, _ ->
+            VarMap.filter (fun u (def, _) ->
+                inner u && not (VarSet.exists inner (fvs_typ def))) sb in
+        let share t =
+          if not (VarSet.exists inner (fvs_typ t)) then t
+          else
+            let c = fresh_var (typ_sort t) in
+            params := VarMap.add c (host v) !params;
+            TVar c in
+        typ_map {typ_id_map with
+                 map_tvar = (fun u -> share (TVar u));
+                 map_alien = (fun a -> share (Alien a))}
+          (subst_typ defs t) in
     let collect_ex_sb () =
       let rec fixpoint sb =
         let changed = ref false in
@@ -413,10 +453,17 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 | concl_sep ->
                   VarMap.fold (fun v (t, lc) acc ->
                       let t' = subst_typ acc t in
-                      if not (prob.q.uni_v v)
-                         && not (VarMap.mem v acc)
-                         && not (VarSet.mem v (fvs_typ t'))
-                         && sort_compatible v t'
+                      (* A type fixed by the premise is assumed, not chosen.
+                         Lifting it would refute the premises of siblings
+                         that assume another type. *)
+                      if prob.q.uni_v v || VarMap.mem v acc
+                         || VarMap.mem v prem_sep.cnj_typ
+                         || VarSet.mem v (fvs_typ t') then acc
+                      else
+                      let t' =
+                        if var_sort v <> Type_sort then t'
+                        else scoped_witness ~concl_num:concl_sep.cnj_num v t' in
+                      if sort_compatible v t'
                          && VarSet.for_all (fun u ->
                              u = v || prob.q.cmp_v u v <> Right_of) (fvs_typ t')
                          && (var_sort v = Type_sort
@@ -424,7 +471,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                                  not (branch_mentions v b2) || encloses scope other)
                                branches) then (
                         changed := true;
-                        VarMap.add v (t', lc) acc)
+                        (* Unification substitutes once. An entry left
+                           mentioning [v] would let a later clause bind [v]
+                           again and lose this witness. *)
+                        update_one_sb v (t', lc) acc)
                       else acc) concl_sep.cnj_typ sb)
             sb pos_brs in
         if !changed then fixpoint sb' else sb' in
@@ -441,7 +491,13 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           prob.arms in
     let rec go clauses negs non_num_err unk_dead = function
       | [] ->
-        { live_clauses = List.rev clauses;
+        let prefix = List.map (function
+            | NumQuery.Exists vs ->
+              NumQuery.Exists (VarSet.union vs
+                  (varmap_domain (VarMap.filter (fun _ v -> VarSet.mem v vs) !params)))
+            | NumQuery.Forall _ as block -> block) prob.prefix in
+        { prob = { prob with prefix };
+          live_clauses = List.rev clauses;
           negatives = List.rev negs;
           arm_feas;
           non_num_error = non_num_err;
@@ -1073,6 +1129,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         Undecided "branch contains an unresolved local recursive definition", []
       else
         let prep = prepare_problem ~max_rows ~extra_guard prob in
+        let prob = prep.prob in
         match prep.non_num_error with
         | Some msg -> Fails (Some msg), prep.arm_feas
         | None ->
@@ -1147,6 +1204,16 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                   let ex_verdict = check_quantified_group ~max_rows prob ex_clauses in
                   combine_verdicts uni_verdict ex_verdict, prep.arm_feas
 
+  (* Lifting a witness and propagating a definition both scale coefficients
+     outside the checks that catch overflow themselves. *)
+  let or_on_overflow undecided f =
+    try f () with Failure msg when msg = "int_of_big_int" ->
+      undecided "numeric coefficient overflow"
+
+  let check_branches_aux ~env ~extra_guard prob =
+    or_on_overflow (fun r -> Undecided r, []) (fun () ->
+        check_branches_aux ~env ~extra_guard prob)
+
   let check_branches ~(env : NumEnv.t) ~extra_guard prob =
     let v, arm_feas = check_branches_aux ~env ~extra_guard prob in
     if arm_feas = [] then v
@@ -1210,6 +1277,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             else arm_lists in
           combine_verdicts verdict (combine_arm_feas_disjunction arm_lists)
 
+  let check_else_negation ~env ~comparisons else_prob =
+    or_on_overflow (fun r -> Undecided r) (fun () ->
+        check_else_negation ~env ~comparisons else_prob)
+
   (* Integer complements of one forbidden cell's linear atoms over [guard_vars]. *)
   let cell_complements ~guard_vars cell =
     let cmp_v = compare in
@@ -1258,6 +1329,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             | Feas_unknown r -> Undecided_abd r
             | Feas_sat ->
               let prep = prepare_problem ~max_rows ~extra_guard:[] then_prob in
+              let q = prep.prob.q in
               match prep.non_num_error with
               | Some msg -> Failed msg
               | None ->
@@ -1337,9 +1409,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                        when there are no [CFalse] negatives, no contradictory
                        clause conclusions, and few extrema. *)
                     let live_clauses =
-                      elim_global_defining_existentials ~max_rows then_prob.q prep.live_clauses in
+                      elim_global_defining_existentials ~max_rows q prep.live_clauses in
                     let has_contra_clause = List.exists (fun cl ->
-                        Result.is_error (safe_separate_subst then_prob.q cl.concl_num))
+                        Result.is_error (safe_separate_subst q cl.concl_num))
                         live_clauses in
                     let fast_candidate =
                       if has_contra_clause || prep.negatives <> [] || live_clauses = [] then None
@@ -1441,7 +1513,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                               ~prem_atoms:prem_num loc) prep.negatives in
                       let pos_forbidden =
                         List.concat_map (fun cl ->
-                            match elim_clause_private_existentials then_prob.q VarSet.empty cl with
+                            match elim_clause_private_existentials q VarSet.empty cl with
                             | Error _ ->
                               let public, hidden_atoms = List.partition (fun a ->
                                   VarSet.subset (NumDefs.fvs_atom a) int_guard_vars) cl.prem_num in
@@ -1450,7 +1522,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                                 ~prem_atoms:cl.prem_num dummy_loc
                             | Ok cl ->
                             let ex_in_concl =
-                              VarSet.exists (fun v -> not (then_prob.q.uni_v v))
+                              VarSet.exists (fun v -> not (q.uni_v v))
                                 (NumDefs.fvs_formula cl.concl_num) in
                             if ex_in_concl then (
                               note_limit "branch has existential numeric constraints outside guard proposal";
@@ -1554,4 +1626,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                         match !hit_limit with
                         | Some r -> Undecided_abd r
                         | None -> Failed "no satisfiable comparison guard suffices"
+
+  let abduce ~env ~guard_vars ~entry_prem ?else_prob then_prob =
+    or_on_overflow (fun r -> Undecided_abd r) (fun () ->
+        abduce ~env ~guard_vars ~entry_prem ?else_prob then_prob)
 end
