@@ -12,7 +12,7 @@ After committing the final ICFP tables and generated TeX, run `python3 -B doc/ic
 
 The `jca` directory holds the research notes on joint constraint abduction that grew out of §4.2 of the thesis. [Herbrand Constraint Abduction under Quantifier Prefixes](jca/Herbrand_JCA.md) is the index. The rounds, reviews, Lean proofs, patches and replay drivers are in `jca/agent-collab`. The notes are served as pages from [lukstafi.github.io/invargent/jca](https://lukstafi.github.io/invargent/jca/Herbrand_JCA.html).
 
-The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/build_agent_collab_html.sh`. Both need `pandoc` and a checkout of [lukstafi.github.io](https://github.com/lukstafi/lukstafi.github.io) for the page template, found beside this repository or through `SITE_DIR`.
+The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/build_agent_collab_html.sh`. Both need `pandoc` and a checkout of [lukstafi.github.io](https://github.com/lukstafi/lukstafi.github.io) for the page template, found beside this checkout or through `SITE_DIR`. A worktree under `~/invargent-worktrees/` has no website checkout beside it, so set `SITE_DIR=~/lukstafi.github.io` there.
 
 To test page selection and missing website files locally, run `python3 -B jca/scripts/test_build_html.py` with Pandoc on your path.
 

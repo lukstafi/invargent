@@ -17,7 +17,8 @@ Temporary outputs go to $RUNNER_TEMP when set.
 Also covers row comparison across CSV schemas, export-only, reached-only and
 single-pass runs with a supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
-definition, toplevel or local, manifest tag validation, exact-division control pairing and
+definition, toplevel or local, the manifest header's account of rows without a target,
+manifest tag validation, exact-division control pairing and
 CheckProgramFlags and CheckCyclicTags negative controls, `separate_precondition` ablation, `-no_cycles` and `cycle_written` ablation
 over written direct cycles, ablation `budget_hints` extraction and recording,
 `--reached-only` default-run reached counts, `--round-trip` and
@@ -332,6 +333,29 @@ class ManifestAnnotationTest(unittest.TestCase):
         for src, expected in cases:
             with self.subTest(src=src):
                 self.assertEqual(evaluate.annotations(src), expected)
+
+
+class ManifestTargetTest(unittest.TestCase):
+    def test_header_accounts_for_rows_without_a_target(self):
+        """The header counts the rows of #38 and #261, and names the other seven."""
+        manifest = read_text(os.path.join(ROOT, "bench", "programs.tsv"))
+        header = " ".join(line.lstrip("# ") for line in manifest.splitlines()
+                          if line.startswith("#"))
+        rows = evaluate.load_programs()
+        notes = {name: note for name, _, _, _, note in rows
+                 if not os.path.exists(os.path.join(evaluate.EXAMPLES, name + ".gadti.target"))}
+        unopened = {name for name, note in notes.items() if "(#38)" in note}
+        unvalued = {name for name, note in notes.items() if "(#261)" in note}
+        others = set(notes) - unopened - unvalued
+        self.assertEqual([len(notes), len(unopened), len(unvalued), len(others)], [16, 6, 3, 7])
+        for claim in ("Sixteen rows have no .gadti.target of their own",
+                      "Six sprint examples lost their targets in #38",
+                      "three examples that bind a call with let rec or generalize one at the "
+                      "toplevel (#261)",
+                      "Seven more rows have no target of their own"):
+            self.assertIn(claim, header)
+        listed = header.partition("Seven more rows")[2].partition("bench/evaluate.py records")[0]
+        self.assertEqual({row[0] for row in rows} & set(re.findall(r"\w+", listed)), others)
 
 
 class PreWitnessTest(unittest.TestCase):

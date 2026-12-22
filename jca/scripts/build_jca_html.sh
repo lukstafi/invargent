@@ -5,7 +5,9 @@ repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # The pages borrow the template, navigation bar and link-preview script of
 # the website they are served beside (lukstafi/lukstafi.github.io). Point
-# SITE_DIR at a checkout of it; the default is a sibling of this repository.
+# SITE_DIR at a checkout of it; the default is a sibling of this checkout.
+# A worktree has no such sibling when it lives elsewhere, as under
+# ~/invargent-worktrees/, so set SITE_DIR=~/lukstafi.github.io there.
 site_dir="${SITE_DIR:-$repo_dir/../lukstafi.github.io}"
 if [[ ! -f "$site_dir/assets/tufte.html5" ]]; then
   echo "error: no website checkout at $site_dir; set SITE_DIR" >&2

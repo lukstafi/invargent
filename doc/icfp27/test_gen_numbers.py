@@ -2629,7 +2629,7 @@ class GenNumbersCliTest(unittest.TestCase):
         end = sec_eval.index(r"\subsection{Threats to validity}")
         span = sec_eval[start:end]
         self.assertNotIn(r"\pending", span)
-        used = sorted(set(re.findall(r"\\N([A-Za-z]+)", span)))
+        used = sorted(set(re.findall(r"\\N([A-Z][A-Za-z]*)", span)))
         self.assertTrue(any(m.startswith("EntryAny") for m in used), used)
         self.assertTrue(any(m.startswith("Ablation") for m in used), used)
         missing = [m for m in used if m not in macros]

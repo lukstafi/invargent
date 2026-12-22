@@ -36,6 +36,7 @@ from pathlib import Path
 import re
 import subprocess
 import tomllib
+from typing import NamedTuple
 
 
 LEAN = Path(__file__).resolve().parent
@@ -48,6 +49,21 @@ WORKFLOW = LEAN.parent / ".github/workflows/lean.yml"
 TILING_MAP = LEAN / "JCA/Tiling/README.md"
 NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 SOURCE = r"[A-Za-z0-9_./-]+\.lean"
+
+
+class DeclarationCitation(NamedTuple):
+    """A declaration cited as defined in one of modules."""
+    name: str
+    modules: list
+
+
+class ModuleCitation(NamedTuple):
+    """A module cited without a declaration."""
+    module: str
+
+    @property
+    def modules(self):
+        return [self.module]
 
 
 def require_match(pattern, text):
@@ -151,11 +167,11 @@ def icfp_map(source, start, end, allowed=()):
         if not match:
             raise ValueError(f"malformed Lean citation: {text[found.start():][:80]}")
         namespace, module, name, cited = match.groups()
-        # A module citation has no declaration name: check_declarations checks the module.
         if cited:
-            yield None, [f"InvarGenT.{cited}"]
+            yield ModuleCitation(f"InvarGenT.{cited}")
         else:
-            yield ".".join(filter(None, ("InvarGenT", namespace, name))), [module]
+            yield DeclarationCitation(".".join(filter(None, ("InvarGenT", namespace, name))),
+                                      [module])
 
 
 def readme_map(source, path):
@@ -195,7 +211,7 @@ def citations(names, files, namespace):
     for name in names:
         if not name.startswith("JCA.") and not all(mod.startswith("«") for mod in modules):
             name = f"{namespace}.{name}"
-        yield name, modules
+        yield DeclarationCitation(name, modules)
 
 
 def lake_imports():
@@ -272,12 +288,13 @@ private def checkModule (source : String) (module : Name) : CommandElabM Unit :=
         location = path.relative_to(LEAN.parent).as_posix()
         try:
             reader = PAPERS.get(path, partial(readme_map, path=path))
-            for name, modules in reader(text):
-                candidates = ", ".join(f"`{module}" for module in modules)
-                if name is None:
-                    source.append(f"run_cmd checkModule {json.dumps(location)} {candidates}")
+            for citation in reader(text):
+                if isinstance(citation, ModuleCitation):
+                    source.append(f"run_cmd checkModule {json.dumps(location)} `{citation.module}")
                 else:
-                    source.append(f"run_cmd checkDeclaration {json.dumps(location)} `{name} [{candidates}]")
+                    candidates = ", ".join(f"`{module}" for module in citation.modules)
+                    source.append(f"run_cmd checkDeclaration {json.dumps(location)} "
+                                  f"`{citation.name} [{candidates}]")
                 count += 1
         except (OSError, ValueError) as exc:
             raise ValueError(f"{location}: {exc}") from exc

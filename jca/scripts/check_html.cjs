@@ -4,10 +4,13 @@
 // and pre-rendered MathJax output. Only a browser checks the CDN script,
 // page JavaScript, font loading and layout. Ignore TeX outside these spans.
 //
-// Warn on Review 2's collapsed lists only. Look in direct paragraph text
-// for a colon, whitespace, then "- " or "1. " and a second matching marker.
-// Ignore nested text (including code and math), other markers and the
-// Markdown source. This heuristic never affects the exit status.
+// Warn about a paragraph that looks like a collapsed Markdown list: its
+// direct text has a colon, whitespace, then "- " or "1. ", and later a
+// second "- " or "2. ". Direct text leaves out nested markup, code and math.
+// So the heuristic misses a list whose lead-in has no colon, or has it
+// inside markup such as <em>. It also misses one-item lists and other
+// markers. check_lists.cjs checks the Markdown source without needing a
+// colon. This heuristic never affects the exit status.
 //
 // Resolve nonempty a[href] fragments against the published page URL and
 // try literal then decoded IDs and named anchors, or the special #top.
