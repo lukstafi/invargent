@@ -780,6 +780,27 @@ let uses_for name annot =
 
 let contains = Aux.contains
 
+(* What this executable lists for the given selectors: its exit status, the
+   paths and its error output. An explicit slice overrides the one CI sets in
+   the environment. *)
+let list_tests selectors =
+  let exe = Sys.executable_name in
+  let (output, _, errors) as process = Unix.open_process_args_full exe
+      (Array.of_list ([exe; "-slice"; "1/1"; "-list-test"] @ selectors))
+      (Unix.environment ()) in
+  match
+    let paths = In_channel.input_lines output in
+    paths, In_channel.input_all errors
+  with
+  | paths, message -> Unix.close_process_full process, paths, message
+  | exception exn -> ignore (Unix.close_process_full process); raise exn
+
+let listed_tests selectors =
+  let status, paths, message = list_tests selectors in
+  assert_equal ~msg:(String.concat " " selectors ^ ": " ^ message)
+    (Unix.WEXITED 0) status;
+  paths
+
 let assert_fixture_refuted name expected =
   Terms.reset_state ();
   Infer.reset_state ();
@@ -9654,15 +9675,8 @@ let tests =
         | exception OUnitTest.OUnit_failure msg ->
           assert_bool msg (contains msg sample));
       "fixture basenames select both fixture runners and the README verdict selectors one fixture through -only-name" >:: (fun () ->
-        let exe = Sys.executable_name in
         let selects selector name =
-          let input = Unix.open_process_args_in exe
-              [|exe; "-slice"; "1/1"; "-only-name"; selector; "-list-test"|] in
-          let paths =
-            match In_channel.input_lines input with
-            | paths -> paths
-            | exception exn -> ignore (Unix.close_process_in input); raise exn in
-          assert_equal ~msg:selector (Unix.WEXITED 0) (Unix.close_process_in input);
+          let paths = listed_tests ["-only-name"; selector] in
           assert_equal ~msg:selector ~printer:(String.concat "\n")
             [name] (List.map (fun path ->
                 match String.split_on_char ':' path with
@@ -9674,21 +9688,8 @@ let tests =
         List.iter (fun name -> selects ("required verdict for " ^ name) name)
           ["moving_interval_guard"; "moving_native_menu"]);
       "-only-exact selects one case by its full name and refuses an unknown name" >:: (fun () ->
-        let exe = Sys.executable_name in
-        (* An explicit slice overrides the one CI sets in the environment. *)
-        let list selectors =
-          let (output, _, errors) as process = Unix.open_process_args_full exe
-              (Array.of_list ([exe; "-slice"; "1/1"; "-list-test"] @ selectors))
-              (Unix.environment ()) in
-          let paths = In_channel.input_lines output in
-          let message = In_channel.input_all errors in
-          Unix.close_process_full process, paths, message in
-        let listed selectors =
-          let status, paths, message = list selectors in
-          assert_equal ~msg:message (Unix.WEXITED 0) status;
-          paths in
         let refused reason selectors =
-          let status, paths, message = list selectors in
+          let status, paths, message = list_tests selectors in
           assert_equal ~msg:message (Unix.WEXITED 2) status;
           assert_equal ~printer:(String.concat "\n") [] paths;
           assert_bool message (contains message reason) in
@@ -9696,15 +9697,15 @@ let tests =
         let label path = List.hd (List.rev (String.split_on_char ':' path)) in
         let check msg expected selectors =
           assert_equal ~msg ~printer:(String.concat "\n")
-            expected (List.map label (listed selectors)) in
+            expected (List.map label (listed_tests selectors)) in
         assert_bool "the name should be a substring of a sibling's"
-          (List.length (listed ["-only-name"; short]) > 1);
+          (List.length (listed_tests ["-only-name"; short]) > 1);
         check "one exact name" ["liquid_gauss"] ["-only-exact"; short];
         check "both selectors add up" ["pointwise_rbtree_rotate"; "liquid_gauss"]
           ["-only-exact"; short; "-only-name"; "InvarGenT:pointwise_rbtree_rotate"];
         assert_equal ~msg:"a case both selectors match is listed once"
-          ~printer:(String.concat "\n") (listed ["-only-name"; short])
-          (listed ["-only-name"; short; "-only-exact"; short]);
+          ~printer:(String.concat "\n") (listed_tests ["-only-name"; short])
+          (listed_tests ["-only-name"; short; "-only-exact"; short]);
         refused "No test is named -only-exact \"InvarGenT:liquid_gaus\""
           ["-only-exact"; "InvarGenT:liquid_gaus"];
         refused "No test is named -only-exact \"liquid_gauss\""
