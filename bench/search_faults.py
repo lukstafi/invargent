@@ -284,6 +284,9 @@ def run_cli_checked(main_exe, source_bytes, flags, expected_sig, *,
         headline, verdict = ev.checker_failure(out)
         if verdict in ("refuted", "undecided"):
             return verdict
+        # A checker headline with no verdict reports a failed solver, not a refusal.
+        if headline is not None:
+            return "tool_error"
         if status == 2 and "Fatal error:" not in out and "Internal error while inferring" not in out:
             return ev.classify_rejection(out)
         return "tool_error"
@@ -431,7 +434,9 @@ def run_ablation_other_type(probe_exe=PROBE_EXE, main_exe=MAIN_EXE,
         base_flags = flags.split()
         if prog not in default_cache:
             base_res = run_probe_on_source(probe_exe, src_bytes, base_flags)
-            if base_res["off_verdict"] != "accepted":
+            # No CSV cell holds the default run's checker verdict, so a crash
+            # there must stop the recheck here.
+            if base_res["off_verdict"] != "accepted" or base_res["on_verdict"] == "tool_error":
                 raise ValueError(f"ablation default run failed on {prog}: {base_res}")
             default_cache[prog] = base_res["off_sig_sha256"]
         default_sig = default_cache[prog]

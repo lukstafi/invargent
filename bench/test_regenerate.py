@@ -82,7 +82,7 @@ class Regeneration(unittest.TestCase):
         def snapshot(cmd, *args):
             if cmd == "rev-parse":
                 return b"b" * 40
-            path = args[0].split("/")[-1]
+            path = args[0].split("bench/results/")[1]
             return (self.mac / path).read_bytes() + (b"\n" if path == changed else b"")
 
         return patch.object(regen, "git", snapshot)
@@ -159,22 +159,12 @@ class Regeneration(unittest.TestCase):
     def test_fault_files_are_verified_and_published(self):
         sample(self.linux, "linux")
         self.record_faults(self.mac)
-
-        def snapshot(cmd, *args):
-            if cmd == "rev-parse":
-                return b"b" * 40
-            path = args[0].split("bench/results/")[1]
-            return (self.mac / path).read_bytes() + (b"\n" if path == changed else b"")
-
-        for changed in (None, *regen.FAULT_FILES):
-            with self.subTest(changed=changed), patch.object(regen, "git", snapshot):
-                with redirect_stderr(io.StringIO()):
-                    if changed is None:
-                        regen.summarize(self.mac, self.linux, published="new")
-                    else:
-                        with self.assertRaisesRegex(
-                                ValueError, f"{changed} differs from publication"):
-                            regen.summarize(self.mac, self.linux, published="new")
+        with self.publication(), redirect_stderr(io.StringIO()):
+            regen.summarize(self.mac, self.linux, published="new")
+        for changed in regen.FAULT_FILES:
+            with self.subTest(changed=changed), self.publication(changed):
+                with self.assertRaisesRegex(ValueError, f"{changed} differs from publication"):
+                    regen.summarize(self.mac, self.linux, published="new")
         for path in regen.FAULT_FILES:
             with self.subTest(path=path):
                 original = (self.mac / path).read_bytes()
@@ -202,6 +192,7 @@ class FaultStudy(unittest.TestCase):
     def double(self, name, text="", fail=None):
         def step(*args, **kwargs):
             self.steps.append(name)
+            self.arguments = args
             if fail == name:
                 raise ValueError(f"{name} failed")
             return text
@@ -241,6 +232,48 @@ class FaultStudy(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "intact compiler failed on p"):
                     self.study(**broken)
                 self.assertEqual(self.steps, self.ORDER[:i + 1])
+
+    def recheck(self, crash):
+        """Run the real recheck of one cell on a compiler that crashes in one run."""
+        out = Path(tempfile.mkdtemp(dir=self.root))
+        (out / "search_faults").mkdir()
+        self.steps.clear()
+        sf = regen.search_faults
+
+        def compiler(cmd, timeout, cwd):
+            run = "cli" if "-proposal_sig" not in cmd else (
+                "variant" if set(sf.ev.ablation_variant_flags(["all"])) <= set(cmd) else "default")
+            names = ["case.gadti", "case.ml"]
+            if run != "cli":
+                names += ["proposal.gadti", "proposal.ml"]
+            for name in names:
+                (cwd / name).write_text(f"val {run} : Int\n", encoding="utf-8")
+            if run == crash:
+                return 2, "Checker: z3 stopped responding\n", 0
+            return 0, "Checker: 1 obligations, 1 solver queries, 0.010s\n", 0
+
+        with patch.object(sf, "run_baseline",
+                          self.double("run_baseline", "program,off_verdict,on_verdict\n")), \
+             patch.object(sf, "select_ablation_other_type",
+                          return_value=("0" * 64, [("p", "sprint", "all", "", "1" * 64, b"")])), \
+             patch.object(sf, "run_fault_batch",
+                          self.double("run_fault_batch", fail="run_fault_batch")), \
+             patch.object(sf.ms, "run_export", return_value=["ok", "ok", "ok", ""]), \
+             patch.object(sf.ev, "toolchain", return_value=[]), \
+             patch.object(sf.ev, "file_sha256", return_value="0" * 64), \
+             patch.object(sf.ev, "run", compiler):
+            regen.run_fault_study(out, "a" * 40, out / "ablation.csv", ())
+
+    def test_checker_crash_in_the_recheck_stops_before_the_faults(self):
+        for crash, message in (("default", "ablation default run failed on p"),
+                               ("variant", "intact compiler failed on p"),
+                               ("cli", "intact compiler failed on p")):
+            with self.subTest(crash=crash):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.recheck(crash)
+                self.assertEqual(self.steps, ["run_baseline"])
+        with self.assertRaisesRegex(ValueError, "run_fault_batch failed"):
+            self.recheck(None)
 
     def host(self, faults, *, subset=False, fail=None):
         """Run one half with every command recorded and none executed."""
@@ -291,7 +324,9 @@ class FaultStudy(unittest.TestCase):
 
     def test_subset_measures_its_own_ablation_sample(self):
         _, plain, _ = self.host(False, subset=True)
-        _, studied, _ = self.host(True, subset=True)
+        out, studied, _ = self.host(True, subset=True)
+        self.assertEqual(self.arguments, (out, "a" * 40, out / "search_faults/sample/ablation.csv",
+                                          regen.FAULT_SAMPLE))
         extra = [cmd for cmd in studied[1:] if cmd not in plain]
         self.assertEqual(len(extra), 1)
         self.assertIn("OUT/search_faults/sample", extra[0])
