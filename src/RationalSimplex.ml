@@ -20,6 +20,8 @@ type stats = {
   mutable lp_queries : int;
   mutable phase1_runs : int;
   mutable phase1_pivots : int;
+  mutable infeasible_runs : int;
+  mutable repeated_infeasible_work : int;
   mutable phase2_pivots : int;
   mutable pivot_row_ops : int;
   mutable dense_pivot_work : int;
@@ -39,6 +41,8 @@ let make_stats () = {
   lp_queries = 0;
   phase1_runs = 0;
   phase1_pivots = 0;
+  infeasible_runs = 0;
+  repeated_infeasible_work = 0;
   phase2_pivots = 0;
   pivot_row_ops = 0;
   dense_pivot_work = 0;
@@ -221,6 +225,14 @@ let point_of_dict dict = extract_point dict
 
 let feasible_dict ?budget ?stats (rows : NumLinear.Linear.w list) : dict option =
   Option.iter (fun s -> s.phase1_runs <- s.phase1_runs + 1) stats;
+  let work_before = Option.fold ~none:0 ~some:(fun s -> s.dense_pivot_work) stats in
+  let infeasible () =
+    Option.iter (fun s ->
+        if s.infeasible_runs > 0 then
+          s.repeated_infeasible_work <-
+            s.repeated_infeasible_work + s.dense_pivot_work - work_before;
+        s.infeasible_runs <- s.infeasible_runs + 1) stats;
+    None in
   let vars_set = ref VarSet.empty in
   let active = ref [] in
   let unsat = ref false in
@@ -233,7 +245,7 @@ let feasible_dict ?budget ?stats (rows : NumLinear.Linear.w list) : dict option 
           List.iter (fun (v, _) -> vars_set := VarSet.add v !vars_set) vs;
           active := r :: !active))
     rows;
-  if !unsat then None
+  if !unsat then infeasible ()
   else
     let active = List.rev !active in
     let vars = Array.of_list (VarSet.elements !vars_set) in
@@ -301,7 +313,7 @@ let feasible_dict ?budget ?stats (rows : NumLinear.Linear.w list) : dict option 
                 obj_z obj_r m n1 p e;
               loop ()) in
       loop ();
-      if !obj_z </ zero then None
+      if !obj_z </ zero then infeasible ()
       else (
         (* If z0 remains basic at value 0, pivot it out on any nonzero column
            so the Phase II dictionary carries only original variables and slacks. *)

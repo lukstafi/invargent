@@ -112,30 +112,50 @@ let project_visible ~vars (eqs, bounds, _, _) =
   let visible m _ = not (mon_has_any vars m) in
   expand_eqineqs (MonMap.filter visible eqs) (MonMap.filter visible bounds)
 
-(* Independent SMT verification of [(exists private_vars. dependent) <=> proj]
-   over Real arithmetic using the checker's solver and SMT constructors.
-   [solve] eliminates over the rationals, and integer variables would let z3
-   accept a step that only rounding justifies, so every variable is renamed to
-   a rational one. *)
-let assert_smt_projection_equiv name ~private_vars ~dependent ~proj =
-  let smt_num_conj atoms = Smt.conj (List.map Smt.num_atom atoms) in
-  let rational =
-    varmap_of_assoc
-      (List.mapi (fun i v -> v, VNam (Num_sort, "r" ^ string_of_int i))
-         (VarSet.elements
-            (VarSet.union private_vars
-               (VarSet.union (fvs_formula dependent) (fvs_formula proj))))) in
-  let dependent = List.map (NumDefs.hvsubst_atom rational) dependent
-  and proj = List.map (NumDefs.hvsubst_atom rational) proj
-  and private_vars = VarSet.map (fun v -> VarMap.find v rational) private_vars in
-  let all_vars = VarSet.union (fvs_formula dependent) (fvs_formula proj) in
-  let pub_vars = VarSet.elements (VarSet.diff all_vars private_vars) in
-  let priv_vars = VarSet.elements private_vars in
+(* Rename [vars] to rational variables. [solve] eliminates over the rationals,
+   and integer variables would let z3 accept a step that only rounding
+   justifies. *)
+let rational_renaming vars =
+  varmap_of_assoc
+    (List.mapi (fun i v -> v, VNam (Num_sort, "r" ^ string_of_int i))
+       (VarSet.elements vars))
+
+let with_smt_over vars k =
   let solver =
     Smt.start !Checker.solver_command ~rlimit:!Checker.rlimit
       ~timeout_ms:!Checker.timeout_ms in
   Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
-      List.iter (Smt.declare_const solver) pub_vars;
+      List.iter (Smt.declare_const solver) (VarSet.elements vars);
+      k solver)
+
+(* An equivalence also holds between two contradictory formulas, so an answer
+   counted as satisfiable needs a model of its input. *)
+let assert_smt_satisfiable name formula =
+  let rational = rational_renaming (fvs_formula formula) in
+  let formula = List.map (NumDefs.hvsubst_atom rational) formula in
+  with_smt_over (fvs_formula formula) (fun solver ->
+      Smt.assert_ solver (Smt.conj (List.map Smt.num_atom formula));
+      match Smt.check ~quantified:false solver with
+      | Smt.Sat -> ()
+      | Smt.Unsat -> assert_failure (name ^ " SMT input refuted (unsat)")
+      | Smt.Unknown r ->
+        assert_failure (Printf.sprintf "%s SMT input undecided (%s)" name
+                          (Smt.format_unknown_reason r)))
+
+(* Independent SMT verification of [(exists private_vars. dependent) <=> proj]
+   over Real arithmetic using the checker's solver and SMT constructors. *)
+let assert_smt_projection_equiv name ~private_vars ~dependent ~proj =
+  let smt_num_conj atoms = Smt.conj (List.map Smt.num_atom atoms) in
+  let rational =
+    rational_renaming
+      (VarSet.union private_vars
+         (VarSet.union (fvs_formula dependent) (fvs_formula proj))) in
+  let dependent = List.map (NumDefs.hvsubst_atom rational) dependent
+  and proj = List.map (NumDefs.hvsubst_atom rational) proj
+  and private_vars = VarSet.map (fun v -> VarMap.find v rational) private_vars in
+  let all_vars = VarSet.union (fvs_formula dependent) (fvs_formula proj) in
+  let priv_vars = VarSet.elements private_vars in
+  with_smt_over (VarSet.diff all_vars private_vars) (fun solver ->
       let exists_dep = Smt.exists priv_vars (smt_num_conj dependent) in
       let proj_smt = smt_num_conj proj in
       let check_unsat label a b =
@@ -466,6 +486,7 @@ let check_stop name ?allow_premise_row ?preserved input ~unreduced replays =
     assert_equal ~msg:(name ^ " " ^ label) ~printer:Fun.id expected actual in
   same "unreduced" unreduced (show_rows (replay input));
   let given = input_formula input in
+  assert_smt_satisfiable name given;
   List.iter (fun (mode, fuel, seidel, simplex) ->
       let label = Printf.sprintf "%s with %d fuel"
           (if mode = NumLinear.Lp_pending then "pending" else "stored") fuel in
@@ -494,7 +515,7 @@ let check_stop name ?allow_premise_row ?preserved input ~unreduced replays =
     replays
 
 let check_validation_stops fixture_name expected =
-  skip_if (Sys.getenv_opt "INVARGENT_SIMPLEX_STOPS" = None)
+  skip_if (Sys.getenv_opt "INVARGENT_SIMPLEX_STOPS" <> Some "1")
     "minutes of search; set INVARGENT_SIMPLEX_STOPS=1 to replay these stops";
   List.iteri (fun i (input, (unreduced, replays)) ->
       check_stop (Printf.sprintf "%s stop %d" fixture_name (i + 1)) input
@@ -1031,16 +1052,20 @@ let tests = "RationalSimplex" >::: [
               | Some (`Ok (_, solved)) -> formula_of_state solved
               | Some (`Limit _) -> assert_failure (name ^ " hit the row limit")
               | None -> [NumDefs.Leq (Cst (1, 1), Cst (0, 1), dummy_loc)] in
+            let given = input_formula r.input in
             assert_smt_projection_equiv name ~private_vars:VarSet.empty
-              ~dependent:(input_formula r.input) ~proj;
-            by_simplex <> None, seidel, simplex)
+              ~dependent:given ~proj;
+            let live = by_simplex <> None in
+            if live then assert_smt_satisfiable name given;
+            live, seidel, simplex)
             (capture_heap_choices 64) in
         let totals live =
           let choices = List.filter (fun (l, _, _) -> l = live) replayed in
           let sum f = List.fold_left (fun n choice -> n + f choice) 0 choices in
           Printf.sprintf
             "%d choices, Seidel %d work, %d out of fuel, simplex %d dense, \
-             %d out of fuel, phase I %d in %d runs, phase II %d"
+             %d out of fuel, phase I %d in %d runs, phase II %d, \
+             %d runs infeasible, %d dense repeating that verdict"
             (List.length choices)
             (sum (fun (_, s, _) -> s.NumLinear.pivots))
             (sum (fun (_, s, _) -> s.NumLinear.budget_exhausted))
@@ -1048,13 +1073,17 @@ let tests = "RationalSimplex" >::: [
             (sum (fun (_, _, x) -> x.RationalSimplex.budget_exhausted))
             (sum (fun (_, _, x) -> x.RationalSimplex.phase1_pivots))
             (sum (fun (_, _, x) -> x.RationalSimplex.phase1_runs))
-            (sum (fun (_, _, x) -> x.RationalSimplex.phase2_pivots)) in
+            (sum (fun (_, _, x) -> x.RationalSimplex.phase2_pivots))
+            (sum (fun (_, _, x) -> x.RationalSimplex.infeasible_runs))
+            (sum (fun (_, _, x) -> x.RationalSimplex.repeated_infeasible_work)) in
         assert_equal ~printer:Fun.id
           "28 choices, Seidel 542706 work, 0 out of fuel, simplex 200904 dense, \
-           0 out of fuel, phase I 8433 in 1189 runs, phase II 2145" (totals true);
+           0 out of fuel, phase I 8433 in 1189 runs, phase II 2145, \
+           0 runs infeasible, 0 dense repeating that verdict" (totals true);
         assert_equal ~printer:Fun.id
           "36 choices, Seidel 224221 work, 0 out of fuel, simplex 3084487 dense, \
-           11 out of fuel, phase I 70158 in 9501 runs, phase II 1033" (totals false));
+           11 out of fuel, phase I 70158 in 9501 runs, phase II 1033, \
+           8451 runs infeasible, 2941972 dense repeating that verdict" (totals false));
 
     "#1055: validation stops of the exact FFT control" >:: (fun () ->
         check_validation_stops "liquid_fft_full_asserted_exact" [
