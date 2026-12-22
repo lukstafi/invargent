@@ -49,35 +49,9 @@ type captured_proj = {
 
 exception Found_stop of captured_proj
 
-(* Mirrors NumLogic.affine_validity's Farkas-dual construction so the test can
-   replay the exact [solve] call with alternative reducers. *)
-let build_affine_validity_dual ~fresh loc columns constant eqs bounds =
-  let add_row nonnegative (private_vars, cols, constant, signs) (vs, c, _ as w) =
-    if w_has_nonlinear w then raise Not_found;
-    let u = fresh () in
-    let cols = List.fold_left (fun map (m, k) ->
-        match m with
-        | V [v] ->
-          let xs, b = try VarMap.find v map with Not_found -> [], !/0 in
-          VarMap.add v ((u, minus_num k) :: xs, b) map
-        | _ -> raise Not_found) cols vs in
-    let signs =
-      if nonnegative then Leq (Cst (0, 1), Lin (1, 1, u), loc) :: signs
-      else signs in
-    VarSet.add u private_vars, cols, (u, minus_num c) :: constant, signs in
-  let initial = VarSet.empty, columns, constant, [] in
-  let private_vars, cols, constant, signs =
-    List.fold_left (add_row true)
-      (List.fold_left (add_row false) initial (unsubst eqs))
-      (unsolve bounds) in
-  let row (xs, b) =
-    expand_w (norm_w ~cmp_v:compare
-                (List.map (fun (v, k) -> Coord.of_var v, k) xs, b, loc)) in
-  let zero = Cst (0, 1) in
-  let dual =
-    VarMap.fold (fun _ col facts -> Eq (row col, zero, loc) :: facts)
-      cols (Leq (row (constant, !/0), zero, loc) :: signs) in
-  private_vars, dual
+(* The dual that [affine_validity] projects, so the test can replay the exact
+   [solve] call with alternative reducers. *)
+let build_affine_validity_dual = affine_validity_dual
 
 (* Run [solve_with] under a row [limit], telling the rows it charged from the
    batch the limit refused. *)

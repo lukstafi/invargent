@@ -542,12 +542,6 @@ val map_in_subst : (typ -> typ) -> subst -> subst
     with another term. [loc] is not used. *)
 val c_subst_typ : (typ * (typ * lc)) list -> typ -> typ
 
-(** [n_subst_typ sb t] passes a matched constructor's original arguments
-    to its replacement and returns the result without descending into it.
-    With no match, or if the replacement raises [Not_found], it descends
-    into the arguments. Use [typ_map] to visit nested constructors first. *)
-val n_subst_typ : (cns_name * (typ list -> typ)) list -> typ -> typ
-
 (** Exact sort. Distinguishing integer from rational polynomials can
     require expansion. *)
 val typ_sort : typ -> Defs.sort

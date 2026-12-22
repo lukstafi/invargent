@@ -2867,9 +2867,7 @@ let satisfiable_sorted ?max_rows ?max_points cnj =
   satisfiable_sorted_charged ~charge:(row_charge max_rows) ?max_points cnj
 
 
-(* For an affine template with the given coefficient columns and constant,
-   eliminate the Farkas multipliers witnessing its validity on a linear cell. *)
-let affine_validity ~fresh ~charge loc columns constant eqs bounds =
+let affine_validity_dual ~fresh loc columns constant eqs bounds =
   let add_row nonnegative (private_vars, cols, constant, signs) (vs,c,_ as w) =
     if w_has_nonlinear w then raise Not_found;
     let u = fresh () in
@@ -2889,6 +2887,13 @@ let affine_validity ~fresh ~charge loc columns constant eqs bounds =
   let zero = Cst (0,1) in
   let dual = VarMap.fold (fun _ col facts -> Eq (row col,zero,loc)::facts)
       cols (Leq (row (constant,!/0),zero,loc)::signs) in
+  private_vars, dual
+
+(* For an affine template with the given coefficient columns and constant,
+   eliminate the Farkas multipliers witnessing its validity on a linear cell. *)
+let affine_validity ~fresh ~charge loc columns constant eqs bounds =
+  let private_vars, dual =
+    affine_validity_dual ~fresh loc columns constant eqs bounds in
   match project_exists_charged ~charge ~vars:private_vars dual with
   | [cone] -> cone
   | _ -> raise Not_found

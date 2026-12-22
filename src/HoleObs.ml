@@ -154,6 +154,8 @@ end) = struct
        outside the attachment that emitted their constraints, hole-bearing
        values returned from sequencing operands (and non-hole values returned
        from consumed sequencing operands, which stay opaque like [d_apply]),
+       closures built in a branch or returned at an unused sequence tail,
+       guard results bound before such a sequence and returned by it (#968),
        holes reached through invoked local closures inside [App] or non-tuple
        [Cons] arguments ([Oe_arg_scope], including all ordinary expression
        holes under sequencing, attached or consumed-result guard holes, and

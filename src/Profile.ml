@@ -75,7 +75,9 @@ let profile rows =
         Printf.eprintf "PROFILE folded %s %d\n" stack n)) folded;
     flush stderr in
   (* OCaml can dispatch another handler at a poll point. Finish the current
-     sample before reporting, and finish the report before dying. *)
+     sample before reporting, and finish the report before dying. OCaml
+     blocks a signal while its own handler runs, so only a different
+     signal can cut the SIGTERM report short. *)
   let phase = ref `Idle and pending_stop = ref 0 in
   let reraise_stop () =
     let s = !pending_stop in
