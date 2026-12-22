@@ -2177,6 +2177,10 @@ let simplex_outer name start =
       assert_guard_bounds 4 control;
       assert_same_comparisons g control)
 
+(* The same program with the discarded operand [call; ] bound by a plain let. *)
+let operand_as_let call source =
+  replace_once ~sub:(call ^ ";") ~by:("let _ = " ^ call ^ " in") source
+
 let simplex_inner name start norm check_report =
   guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
       (* The outer choice returns the guard's result from one branch of
@@ -2189,8 +2193,7 @@ let simplex_inner name start norm check_report =
         check_report r g;
         Format.asprintf "%a" (Holes.pr_report ?source:None) r in
       let seq = report masked in
-      let plain = report (replace_once ~sub:(norm ^ ";")
-                            ~by:("let _ = " ^ norm ^ " in") masked) in
+      let plain = report (operand_as_let norm masked) in
       assert_equal ~msg:name ~printer:Fun.id plain seq)
 
 (* An inferred element type stays open inside the structure that
@@ -2249,7 +2252,7 @@ let seq_branch_guard body =
 (* The same program with its first [in (); ] written as a plain let. *)
 let as_let source = replace_once ~sub:"in (); " ~by:"in let _ = () in " source
 
-let same_report_as_let source =
+let same_report_as_let ?(as_let=as_let) source =
   let show r = Format.asprintf "%a" (Holes.pr_report ?source:None) r in
   (* Run the reference first: a later run resets the types [r] shows. *)
   let plain = show (fst (single_guard (as_let source))) in
@@ -8698,6 +8701,47 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
         "unresolved branch";
         sig_ ^ "let run = fun k -> if b then k () else () in (); run (fun () -> if ? then need_pos x else ())",
         "unresolved branch";
+      ]);
+  "#1038 guard: a branch in a discarded operand keeps its lexical report" >:: (fun () ->
+      let by_let = operand_as_let "g x" in
+      let one = seq_guard_header ^ "let f x = let rec g k = if k + 1 <= 5 then \
+        (if ? then need_pos k else ()) else () in g x; ()\n" in
+      let r, g = same_report_as_let ~as_let:by_let one in
+      assert_equal Holes.Goal r.Holes.status;
+      assert_equal [] r.requires;
+      assert_equal ~printer:string_of_int 1 (List.length r.given);
+      assert_equal (Some "1 <= k") g.Holes.guard_edit;
+      let _, annot = infer_source (apply_guard one ^ "let run_pos = f 2\nlet run_zero = f 0\n") in
+      check_and_run annot;
+      let guard = "let g = fun () -> if b then (if ? then need_pos x else ()) else () in " in
+      List.iter (fun use ->
+          let _, g = same_report_as_let ~as_let:(operand_as_let "g ()") (seq_branch_guard (guard ^ use)) in
+          assert_equal ~msg:use (Some "1 <= x") g.Holes.guard_edit)
+        [ "g (); ()";
+          (* The second operand replays the cached call. *)
+          "g (); g (); ()";
+          (* The sequence's own value may be used: the operand's is not. *)
+          "let p = (g (); x) in if 1 <= p then need_pos p else ()" ]);
+  "#1038 refusal: a branch guard whose result is used beside a discarded operand" >:: (fun () ->
+      let guard = "let f : ∀n. Integer n → Bool → () = fun x b -> \
+        let g = fun () -> if b then (if ? then need_pos x else ()) else () in " in
+      assert_seq_refusals [
+        guard ^ "g (); let p = g () in p", "invoked local closure";
+        guard ^ "let p = g () in g (); p", "unresolved branch";
+        (* No frame sees this use: it revokes the operand's exemption. *)
+        guard ^ "let p = g () in let _ = (g (); ()) in p", "invoked local closure";
+        guard ^ "need_pos (g (); 1)", "invoked local closure";
+        (* The operand names a result computed outside its own frame. *)
+        guard ^ "let p = g () in p; ()", "unresolved branch";
+      ]);
+  "#1038 refusal: a guard's closure captured by a branch, with or without a sequence" >:: (fun () ->
+      (* This is what still masks liquid_simplex_step_6a at 2584: entering
+         the branch refuses the captured guard before any operand runs. *)
+      let guard = "let f : ∀n. Integer n → Bool → () = fun x b -> \
+        let g = fun () -> if ? then need_pos x else () in " in
+      assert_seq_refusals [
+        guard ^ "if b then (g (); ()) else ()", "unresolved branch";
+        guard ^ "if b then (let _ = g () in ()) else ()", "unresolved branch";
       ]);
   "#773 guard: inferred countdown checks every input and recursive call" >:: (fun () ->
       let check name operand body =
@@ -17482,7 +17526,64 @@ let drop : ∀n[n = 2]. (Bool → ∃i[0 ≤ 3 n]. Integer i) → Bool = fun f -
            val twice : ∀n. Integer n → ∃i[0 ≤ 6 n].Integer i
            val flexible : ∀n. Integer n → ∃i[0 ≤ 6 n].Integer i
            val drop : (Bool → ∃i[0 ≤ 6].Integer i) → Bool"
+          (Format.asprintf "%a" Terms.pr_signature annot);
+        (* The constructor cases above, within the range. *)
+        let _, annot = infer_source ~check:true {|datatype T : int
+datacons A : ∀n. (Bool → ∃i[0 ≤ 3 n]. Integer i) ⟶ T n
+external let boxed : T 2 = "A (fun _ -> Ex1 0)"
+let A f : T 2 = boxed
+datatype U : int
+datacons B : ∀n[n = 2]. (Bool → ∃i[0 ≤ 3 n]. Integer i) ⟶ U n
+datatype V : int
+datacons C : ∀n[n = 2]. Integer (3 n) ⟶ V n|} in
+        check_and_run annot;
+        assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+          "datatype T : int
+           datacons A : ∀n. Bool → ∃i[0 ≤ 3 n].Integer i ⟶ T n
+           external val boxed : T 2
+           val f : Bool → ∃i[0 ≤ 6].Integer i
+           datatype U : int
+           datacons B : Bool → ∃i[0 ≤ 6].Integer i ⟶ U 2
+           datatype V : int
+           datacons C : Integer 6 ⟶ V 2"
           (Format.asprintf "%a" Terms.pr_signature annot));
+      "#1041: the export declares the package types of constructor fields" >:: (fun () ->
+        let is_three = {|external let is_three : ∀n. Integer n → Bool = "fun n -> n = 3"
+|} in
+        List.iter (fun (source, run_suffix) ->
+            let _, annot = infer_source ~check:true source in
+            ignore (compile_exported_ml ~run_suffix annot))
+          [ (* Under an arrow, direct, in a tuple. *)
+            is_three ^ {|datatype T : int
+datacons A : ∀n[n = 2]. (Bool → ∃i[0 ≤ 3 n]. Integer i) ⟶ T n
+let get = function A f -> let i = f True in is_three i|},
+            "let () = assert (get (A (fun b -> Ex1 (if b then 3 else 4))))";
+            is_three ^ {|datatype T : int
+datacons A : ∀n[0 ≤ n]. (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function A i -> let j = i in is_three j|},
+            "let () = assert (get (A (Ex1 3)))";
+            is_three ^ {|datatype T : int
+datacons A : ∀n[0 ≤ n]. (Bool, ∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function A (b, i) -> let j = i in is_three j|},
+            "let () = assert (get (A (true, Ex1 3)))";
+            (* Each written package has its own type, also when spelled alike. *)
+            is_three ^ {|datatype T : int
+datacons A : ∀n[0 ≤ n]. Integer n * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+datacons B : ∀n[0 ≤ n]. (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function
+  | A (n, i) -> let j = i in is_three j
+  | B i -> let j = i in is_three j|},
+            "let () = assert (get (A (5, Ex1 3)) && get (B (Ex2 3)))";
+            (* The packages refer to each other, to the datatype that holds
+               them and to one declared after it. *)
+            {|datatype U : type * int
+datatype V : int
+datacons M : ∀a,n[0≤n]. (∃k[0 ≤ k]. (V k, ∃j[j ≤ k]. U (a, j))) ⟶ U (a, n)
+datacons N : ∀a. a ⟶ U (a, 0)
+datacons W : ∀n[0≤n]. Integer n ⟶ V n|},
+            "let () = match M (Ex2 (W 3, Ex1 (N true))) with
+               | M (Ex2 (W 3, Ex1 (N b))) -> assert b
+               | _ -> assert false" ]);
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
