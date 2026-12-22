@@ -32,7 +32,7 @@ covers, drops programs that left the manifest, and rewrites the totals in
 bench/README.md. --readme rewrites those totals alone. Neither runs the
 compiler. They write only those two paths, in place: the README must be a
 regular file, the baseline a regular file or absent. They refuse a symlink or
-any other kind before writing, and do not look for hard links.
+any other kind before opening either path, and do not look for hard links.
 
 The baseline's # lines describe the run that first captured the whole corpus.
 Later records leave them alone, so that branches recording different sites
@@ -223,10 +223,13 @@ def update_readme(text, baseline_text, rows):
     return before + TOTALS_BEGIN + "\n" + render_totals(baseline_text, rows) + "\n" + TOTALS_END + after
 
 
-def write_outputs(baseline_text, rows, *paths):
-    for path in paths:
+def check_file_kinds():
+    for path in (BASELINE, README):
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"{path}: not a regular file")
+
+
+def write_outputs(baseline_text, rows, *paths):
     readme = update_readme(README.read_text(encoding="utf-8"), baseline_text, rows)
     texts = {BASELINE: baseline_text, README: readme}
     for path in paths:
@@ -392,6 +395,9 @@ def main(argv=None):
             lines, changed = differences(base, head)
             print(*lines, sep="\n")
             return int(changed)
+        if args.record or args.readme:
+            # Before either file is opened, since opening a FIFO waits for its writer.
+            check_file_kinds()
         if args.record:
             record(args.record)
             return 0

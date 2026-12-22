@@ -3,7 +3,9 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -272,6 +274,14 @@ class CommittedBaseline(unittest.TestCase):
         self.assertEqual(self.main("--readme")[0], 0)
         self.assertIn("| `index_only` | 0 | 1 | 0 | 1 |", gh.README.read_text(encoding="utf-8"))
 
+    def test_timeout_keeps_its_own_row(self):
+        self.answers["beta"] = "accepted", [((2, 9, "eif"), "timeout", None, None)]
+        self.assertIn("undecided=1\n", self.main()[1])
+        self.capture()
+        readme = gh.README.read_text(encoding="utf-8")
+        self.assertIn("| `timeout` | 0 | 1 | 0 | 1 |\n", readme)
+        self.assertNotIn("`undecided`", readme)
+
     def test_refusals_write_nothing(self):
         self.assertEqual(self.record("alpha")[0], 2)
         self.revision += " (uncommitted changes)"
@@ -286,6 +296,23 @@ class CommittedBaseline(unittest.TestCase):
         excerpt.write_text(HEADER + BASELINE + SITE + SUMMARY, encoding="utf-8")
         self.assertIn("no manifest row for example", self.main("--record", str(excerpt))[2])
         self.assertEqual((gh.BASELINE.read_bytes(), gh.README.read_bytes()), before)
+        text = before[0]
+        gh.BASELINE.unlink()
+        os.mkfifo(gh.BASELINE)
+        excerpt.write_text(HEADER + BASELINE.replace("example", "alpha") + SUMMARY,
+                           encoding="utf-8")
+        # Opening the FIFO would block. The alarm turns that into a failure.
+        def blocked(signum, frame):
+            raise AssertionError("opened the FIFO")
+        previous = signal.signal(signal.SIGALRM, blocked)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        self.addCleanup(signal.alarm, 0)
+        for mode in (["--readme"], ["--record", str(excerpt)]):
+            signal.alarm(10)
+            self.assertIn("not a regular file", self.main(*mode)[2])
+        signal.alarm(0)
+        gh.BASELINE.unlink()
+        gh.BASELINE.write_bytes(text)
         real = gh.README.rename(self.root / "real.md")
         gh.README.symlink_to(real)
         self.assertIn("not a regular file", self.main("--readme")[2])
