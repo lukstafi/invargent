@@ -90,6 +90,7 @@ def run_gen_numbers_on_results(
         "invariant_retries.csv": invariant_bytes,
         "pre_witness.csv": None,
         "checker_solvers.csv": None,
+        "round_trip.csv": None,
         "entry_any.csv": entry_any_bytes,
         "ablation.csv": ablation_bytes,
         "cross_host.json": cross_host_bytes,

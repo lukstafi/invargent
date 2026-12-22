@@ -43,6 +43,9 @@ Liquid types can, and programs that rely on this are not in our benchmark set be
 The largest benchmark has \NMaxLines{} lines.
 The search is exponential in places, and we have no evidence about modules of thousands of lines.
 The intended use is to infer the types of a few definitions at a time and to keep the inferred types in the source, where the checker alone can maintain them.
+With \texttt{-verify}, the tool reads its own interfaces back as rigid contracts.
+At revision \texttt{\NRoundTripRevision}, \NRoundTripVerified{} of the \NRoundTripAccepted{} accepted benchmark programs verify against the interfaces inferred for them.
+The other \NRoundTripFailed{} fail on \NRoundTripClasses.
 On the accepted benchmarks the checker takes \NCheckerTotalTime\,s of the \NAllTotalTime\,s that the runs take~(\S\ref{sec:eval-checker}).
 
 \paragraph{Linear reasoning in monomials}

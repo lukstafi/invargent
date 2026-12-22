@@ -184,6 +184,20 @@ another repository, it records `unknown` with no dirty flag, and `--recheck`
 refuses that revision. Every output text file is written as UTF-8,
 while tracked input and artifact readers stay strict UTF-8.
 
+With --round-trip, the script infers each program's interface in a fresh
+directory and, when the program is accepted, reads that interface back with
+`-verify`. It writes round_trip.csv: `invargent` and `infer_time` for the
+first run, `round_trip` and `time` for the second. `round_trip` is `verified`
+or one of ROUND_TRIP_FAILURES, and stays blank on a program the first run does
+not accept. A failure is read from whole lines of the compiler's output: the
+checker's verdict first, then the first line of a form listed in
+ROUND_TRIP_LINES, which `detail` quotes. Any other failure is `other`, with
+`detail` as in results.csv. The `programs` header counts the manifest, so a
+reader can tell a selection or a truncated table from a whole one. On an
+`-auto` row, `-verify` runs under the settings that the first run printed in
+its `InvarGenT: Auto settings:` line. An interface that `-verify` changed and
+a checker that reached no verdict are tool errors.
+
 With --export-only, the script runs the manifest's compiler command once
 per program and writes export_only.csv. The typing checker runs as usual. Any
 published .smt2 file is validated against the content check regardless of
@@ -330,6 +344,8 @@ def limits_line(args, *, include_chc=True):
         "InvarGenT %d s per program" % args.infer_timeout,
         format_checker_limit(effective_check_timeout(args)),
     ]
+    if getattr(args, "round_trip", False):
+        parts.append("-verify %d s per program" % args.verify_timeout)
     if include_chc:
         answer_seconds = f"{effective_answer_timeout(args):.3f}".rstrip("0").rstrip(".")
         parts.append("Horn answer and model checks %s s per run" % answer_seconds)
@@ -1643,6 +1659,133 @@ def evaluate(row, args, solvers):
             shutil.rmtree(work, ignore_errors=True)
         else:
             res["workdir"] = work
+
+
+# The search under a contract can take far longer than the inference that
+# produced it. When this limit was chosen, no run ended between 240 s and 570 s,
+# so the load of the machine did not decide an outcome.
+VERIFY_TIMEOUT_S = 360
+# How `-verify` can fail on the interface the same compiler has just written.
+ROUND_TRIP_LINES = (
+    ("no_convergence", re.compile(r"^No answer in [a-z]+: Answers do not converge$")),
+    ("no_answer", re.compile(r"^No answer in [a-z]+: .+$")),
+    ("contradiction", re.compile(r"^Contradiction in [a-z]+: .+$")),
+    ("less_general", re.compile(r"^The interface \S+ requires a more general type for .+$")),
+    ("contract_undecided", re.compile(r"^The interface \S+ could not be verified for .+$")),
+)
+AUTO_SETTINGS = re.compile(r"^InvarGenT: Auto settings: (.+) \(attempt [0-9]+\)$", re.M)
+ROUND_TRIP_FAILURES = (*(kind for kind, _ in ROUND_TRIP_LINES),
+                       "refuted", "undecided", "timeout", "killed", "other")
+
+
+def round_trip_outcome(status, out):
+    r"""The `round_trip` and `detail` cells of one `-verify` run.
+
+    >>> round_trip_outcome(0, "")
+    ('verified', '')
+    >>> round_trip_outcome(2, 'File "p.gadt", line 5:\n'
+    ...     'No answer in type: Answers do not converge\n'
+    ...     'Note: Callee guard originates here.\n')
+    ('no_convergence', 'No answer in type: Answers do not converge')
+    >>> round_trip_outcome(2, "Checker: [refuted] 2 obligations fail:")
+    ('refuted', 'Checker: [refuted] 2 obligations fail:')
+    >>> round_trip_outcome(2, "Interface p.gadti declares val f, which is not defined in p.gadt")
+    ('other', 'Interface p.gadti declares val f, which is not defined in p.gadt')
+    """
+    if status is None:
+        return "timeout", ""
+    if status < 0:
+        return "killed", "signal %d" % -status
+    if status == 0:
+        return "verified", ""
+    headline, checker_verdict = checker_failure(out)
+    if headline is not None:
+        if not checker_verdict:
+            raise ToolError(headline[:160])
+        return checker_verdict, headline[:160]
+    for line in out.splitlines():
+        for kind, form in ROUND_TRIP_LINES:
+            if form.fullmatch(line):
+                return kind, line[:160]
+    return "other", rejection_detail(out)
+
+
+def verify_flags(flags, out):
+    r"""The flags of the `-verify` run that follows a successful run of `flags`.
+
+    The compiler refuses `-auto` beside `-verify`, so the settings under which
+    the first run succeeded replace it.
+
+    >>> verify_flags(["-full_annot"], "")
+    ['-full_annot']
+    >>> verify_flags(["-auto"], "InvarGenT: Auto settings: -prefer_guess (attempt 5)\n")
+    ['-prefer_guess']
+    >>> verify_flags(["-auto"], "InvarGenT: Auto settings: initial (attempt 1)\n")
+    []
+    """
+    if "-auto" not in flags:
+        return flags
+    settings = AUTO_SETTINGS.findall(out)
+    if len(settings) != 1:
+        raise ToolError(f"expected one line of -auto settings, found {len(settings)}")
+    return ([flag for flag in flags if flag != "-auto"]
+            + ([] if settings[0] == "initial" else settings[0].split()))
+
+
+def round_trip(row, args):
+    """Infer one program's interface, then verify the program against it."""
+    name, tier, flags, _tags, _note = row
+    flags = flags.split()
+    work = tempfile.mkdtemp(prefix="invargent-round-trip-")
+    raw, fhash = read_fixture(name)
+    gadt = name + ".gadt"
+    interface = os.path.join(work, name + ".gadti")
+    res = {"program": name, "tier": tier, "flags": " ".join(flags),
+           "fixture_sha256": fhash}
+    try:
+        with open(os.path.join(work, gadt), "wb") as f:
+            f.write(raw)
+
+        status, out, secs = run(checked_invargent_cmd(EXE, [], flags, gadt, args),
+                                args.infer_timeout, cwd=work)
+        res["infer_time"] = "%.2f" % secs
+        outcome, detail = round_trip_outcome(status, out)
+        if outcome != "verified":
+            res["invargent"] = (outcome if outcome in ("timeout", "killed") else
+                                "checker rejects" if outcome in ("refuted", "undecided")
+                                else "rejects")
+            res["detail"] = detail
+            return res
+        res["invargent"] = "accepts"
+        digest = file_sha256(interface)
+        status, out, secs = run(
+            checked_invargent_cmd(EXE, ["-verify"], verify_flags(flags, out), gadt, args),
+            args.verify_timeout, cwd=work)
+        res["time"] = "%.2f" % secs
+        res["round_trip"], res["detail"] = round_trip_outcome(status, out)
+        if file_sha256(interface) != digest:
+            raise ToolError("-verify changed the interface it reads")
+    except (OSError, ToolError) as e:
+        res["tool_error"] = str(e)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return res
+
+
+def write_round_trip(results, tc, args, manifest_size):
+    columns = ["program", "tier", "invargent", "infer_time", "round_trip", "time",
+               "detail", "flags", "fixture_sha256"]
+    path = os.path.join(args.out, "round_trip.csv")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        for line in tc + [limits_line(args, include_chc=False), "programs: %d" % manifest_size]:
+            f.write(f"# {line}\n")
+        w = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(results)
+    accepted = [r for r in results if r["invargent"] == "accepts"]
+    print("%d of %d accepted programs verify" % (
+        sum(r["round_trip"] == "verified" for r in accepted), len(accepted)), file=sys.stderr)
+    print(f"Wrote {path}", file=sys.stderr)
 
 
 # The ablation: InvarGenT alone, with each proposal strategy switched off in
@@ -3442,6 +3585,13 @@ def main():
     ap.add_argument("--keep", action="store_true", help="keep the work directories")
     ap.add_argument("--export-only", action="store_true",
                     help="run the compiler and Horn export only and write export_only.csv")
+    ap.add_argument("--round-trip", action="store_true",
+                    help="infer each program's interface, verify the accepted "
+                    "programs against it with -verify, and write round_trip.csv")
+    ap.add_argument("--verify-timeout", type=int, default=VERIFY_TIMEOUT_S,
+                    metavar="SECONDS",
+                    help="with --round-trip, seconds for one -verify run "
+                    "(default %d)" % VERIFY_TIMEOUT_S)
     ap.add_argument("--compiler", type=compiler_path,
                     help="with --export-only, --ablation-single-pass or "
                     "--reached-only, use this binary and skip the build")
@@ -3486,6 +3636,13 @@ def main():
         ap.error("--export-only cannot be combined with ablation, reached-only, or entry comparison")
     if args.reached_only and (ablation_mode or args.entry == "any" or args.entry_any_render):
         ap.error("--reached-only cannot be combined with ablation or entry comparison")
+    if args.round_trip and (ablation_mode or args.reached_only or args.export_only
+                            or args.entry == "any" or args.entry_any_render):
+        ap.error("--round-trip cannot be combined with another mode")
+    if args.verify_timeout <= 0:
+        ap.error("--verify-timeout must be positive")
+    if args.verify_timeout != VERIFY_TIMEOUT_S and not args.round_trip:
+        ap.error("--verify-timeout requires --round-trip")
     if args.compiler is not None and not (
             args.export_only or args.ablation_single_pass or args.reached_only):
         ap.error("--compiler requires --export-only, --ablation-single-pass or --reached-only")
@@ -3497,7 +3654,8 @@ def main():
         if args.check_timeout < 0:
             ap.error("--check-timeout must be non-negative")
     if args.answer_timeout is not None:
-        if args.export_only or ablation_mode or args.reached_only or args.entry_any_render:
+        if (args.export_only or args.round_trip or ablation_mode or args.reached_only
+                or args.entry_any_render):
             ap.error("--answer-timeout requires a default or --entry any evaluation")
         if args.answer_timeout <= 0:
             ap.error("--answer-timeout must be positive")
@@ -3534,7 +3692,7 @@ def main():
         args.ablation = True
 
     solvers = []
-    if not args.ablation and not args.export_only and not args.reached_only:
+    if not (args.ablation or args.export_only or args.reached_only or args.round_trip):
         solvers = [s for s in requested_solvers if shutil.which(SOLVERS[s]["exe"])]
         if args.entry == "any" and not solvers:
             if requested_solvers:
@@ -3574,12 +3732,14 @@ def main():
     else:
         if args.export_only:
             out_files = ("export_only.csv",)
+        elif args.round_trip:
+            out_files = ("round_trip.csv",)
         elif args.entry == "any":
             out_files = ("entry_any.csv", "entry_any.md")
         else:
             out_files = ("results.csv", "results.md", "toolchain.txt")
         tc = toolchain(
-            None if args.export_only else solvers,
+            None if args.export_only or args.round_trip else solvers,
             exclude_paths=output_artifact_paths(args.out, out_files),
         )
     print("\n".join(tc), file=sys.stderr)
@@ -3593,11 +3753,13 @@ def main():
         return 1
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {pool.submit(evaluate, row, args, solvers): row for row in rows}
+        futures = [pool.submit(round_trip, row, args) if args.round_trip else
+                   pool.submit(evaluate, row, args, solvers) for row in rows]
         for fut in concurrent.futures.as_completed(futures):
             r = fut.result()
             results.append(r)
-            outcome = "error" if "tool_error" in r else r["invargent"]
+            outcome = ("error" if "tool_error" in r else
+                       r.get("round_trip") or r["invargent"])
             print("%-40s %-16s %s" % (r["program"], outcome,
                                       " ".join("%s=%s" % (s, r.get(s, "-")) for s in solvers)
                                       + ("  any: " + " ".join(r.get("any_" + s, "-") for s in solvers)
@@ -3613,6 +3775,9 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     if args.export_only:
         write_export_only(results, tc, args)
+        return
+    if args.round_trip:
+        write_round_trip(results, tc, args, len(all_rows))
         return
     dsolve = dsolve_table()
     lh = liquidhaskell_table()

@@ -91,7 +91,7 @@ VERDICTS = {
     "invargent", "checker_verdict", "rejection_kind", "expected_type", "outcome", "baseline",
     "first_outcome", "verdict", "answer_solves", "answer_solves_int",
     "any_answer_solves", "any_answer_solves_int", "any_expected",
-    "any_expected_int", "any_export", "horn_export",
+    "any_expected_int", "any_export", "horn_export", "round_trip",
 } | SOLVER_FIELDS | {solver + "_model" for solver in SOLVER_FIELDS} | PARITY_VERDICTS
 INPUTS = {"fixture_sha256", "flags"}
 KEYS = {"program", "variant", "strategy"}
