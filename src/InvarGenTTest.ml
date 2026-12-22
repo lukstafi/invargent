@@ -4224,6 +4224,18 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "monomorphic alias of a polymorphic function",
      "let p = ? in let h = id in let _ = h 0 in let rec g = fun k -> let _ = h (g 0) in p in g 1",
      [refused];
+     "monomorphic function that ignores its argument",
+     "let h = fun _ -> 0 in let _ = h 0 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
+     "used by a function written at the call",
+     "let rec g = fun k -> let _ = (fun x -> let y = x in positive y) (g 0) in ? in g 1",
+     [refused];
+     "used as a second argument",
+     "let rec h = fun x y -> y + 1 in let rec g = fun k -> let _ = h 0 (g 0) in ? in g 1",
+     [refused];
+     "used by a recursive function",
+     "let rec h = fun x -> x + 1 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
      "pair pattern with no names", "let rec g = fun k -> let (_, _) = g 0 in ? in g 1",
      [refused];
      "pair pattern on a forwarded result", "let rec g = fun k -> let (a, b) = id (g 0) in ? in g 1",
@@ -4263,6 +4275,18 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "let rec g = fun a -> let _ = g 0 0 in fun b -> let _ = positive ? in b in g 1 2",
      [`Kept ("Integer n", ["0 ≤ n"])];
      "forwarded twice", "let rec g = fun k -> let _ = id (id (g 0)) in ? in g 1",
+     [any];
+     "forwarded by a function written at the call",
+     "let rec g = fun k -> let _ = (fun x -> x) (g 0) in ? in g 1",
+     [any];
+     "forwarded by a recursive function",
+     "let rec h = fun x -> x in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [any];
+     "second argument of a function written at the call",
+     "let rec g = fun k -> let _ = (fun x y -> y) 0 (g 0) in ? in g 1",
+     [any];
+     "second argument of a recursive function",
+     "let rec h = fun x y -> y in let rec g = fun k -> let _ = h 0 (g 0) in ? in g 1",
      [any];
      "argument a recursive function ignores",
      "let rec h = fun _ -> 0 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",

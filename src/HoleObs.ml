@@ -177,9 +177,10 @@ end) = struct
      is not a use, and a hole the function does not return keeps its report. A
      complete written scheme fixes the instance, so its calls refuse nothing.
      Some refusals are wider than needed. A tuple bound to a name and unpacked
-     later counts as a use of its components, and so does a second argument to
-     a global function that took the result. A captured hole is refused after
-     arithmetic too, although its type is not generalized.
+     later counts as a use of its components. So does passing the result to a
+     lambda bound by [let], or a second argument to a global function that took
+     the result. A captured hole is refused after arithmetic too, although its
+     type is not generalized.
      Two cases stay outside: the recursive calls of a toplevel definition,
      whose name the graph does not bind, and the type [()] a sequence or a unit
      pattern gives a discarded result.
@@ -417,10 +418,6 @@ end) = struct
   let ignores_argument = function
     | Ov_lam (_, _, arms, shadowed, _, _, _) when is_straight_line_lam arms shadowed ->
       (List.hd arms).oa_ignores_argument
-    | _ -> false
-
-  let inspects_argument = function
-    | Ov_lam (_, _, arms, _, _, _, _) -> List.exists (fun arm -> arm.oa_inspects) arms
     | _ -> false
 
   let rec is_immediate_choice oe =
@@ -1365,11 +1362,31 @@ end) = struct
       | Ov_bag (_, [], (_ :: _ as vs), _) ->
         List.for_all (function Ov_recur _ -> true | _ -> false) vs
       | _ -> false in
-    let rec known_callee = function
-      | Ov_rec_def (rd, _) when not (rec_def_is_cyclic rd) -> known_callee rd.rd_val
-      | Ov_cns_rec (_, _, _, rd, cur) when not (rec_def_is_cyclic rd) -> known_callee cur
-      | Ov_recur {rr_source = Rs_value v; _} -> known_callee v
-      | v -> v in
+    (* The single arm a call enters with a type of its own. The call's head is
+       a lambda written there, or a recursive definition, whose scheme each use
+       instantiates. A lambda bound by [let] has one type for all its calls, so
+       passing it a recursive result constrains the result. *)
+    let rec fresh_arm env e =
+      let straight arms shadowed =
+        if is_straight_line_lam arms shadowed then Some (List.hd arms) else None in
+      let rec definition = function
+        | Ov_rec_def (rd, _) when not (rec_def_is_cyclic rd) ->
+          (match rd.rd_val with
+           | Ov_lam (_, _, arms, shadowed, _, _, _) -> straight arms shadowed
+           | v -> definition v)
+        | Ov_cns_rec (_, _, _, rd, (Ov_rec_def _ as v)) when not (rec_def_is_cyclic rd) ->
+          definition v
+        | _ -> None in
+      match e.oe_kind with
+      | Oe_lam (_, arms, shadowed) -> straight arms shadowed
+      | Oe_seq (_, Some {oe_kind = Oe_var (x, _); _}) ->
+        Option.bind (List.assoc_opt x env) definition
+      | Oe_app (f, _) ->
+        Option.bind (fresh_arm env f) (fun arm ->
+            match arm.oa_body.oe_kind with
+            | Oe_lam _ -> fresh_arm env arm.oa_body
+            | _ -> None)
+      | _ -> None in
     let use_recurs = function
       | Ov_recur r -> use_recur r
       | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) ->
@@ -1635,11 +1652,14 @@ end) = struct
             (* The argument has run. An unused value contributes neither a
                later use nor a distinction between cached calls. *)
             let arg =
-              let callee = if only_recurs v2 then known_callee v1 else v1 in
-              if ignores_argument callee then begin
-                if inspects_argument callee then use_recurs v2;
-                Ov_none
-              end else use_result v2 in
+              if only_recurs v2 then
+                match fresh_arm env e1 with
+                | None -> use_result v2
+                | Some arm ->
+                  if arm.oa_inspects then use_recurs v2;
+                  if arm.oa_ignores_argument then Ov_none else v2
+              else if ignores_argument v1 then Ov_none
+              else use_result v2 in
             d_apply ~eff_unused ~rel_pos ~immediate_choice:(is_immediate_choice e1)
               allowed v1 arg in
         res, b1 || b2 || b3
