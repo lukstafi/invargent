@@ -123,14 +123,20 @@ val guard_if_arms :
     of values around values. Only the definition of a value is generalized
     (#261). *)
 val is_value : ('a, 'b) expr -> bool
-(** [is_rec_value x e]: what [let rec x] may bind, the [v] of the thesis's
-    [μx.v]: a function, a constructor applied to values, or a variable
-    other than [x]. *)
-val is_rec_value : string -> ('a, 'b) expr -> bool
-(** The name and location of the first [let rec] in the expression whose
-    right-hand side is not such a value. *)
-val non_value_letrec : ('a, 'b) expr -> (string * lc) option
-val non_value_letrec_msg : string -> string
+(** [let_rec_error x e loc]: the error and location of the first [let rec]
+    that may not bind its right-hand side, among those inside [e] and then
+    [let rec x = e] itself, at [loc]. A [let rec x] may bind the [v] of the
+    thesis's [μx.v]: a function, a constructor applied to values, or another
+    variable, possibly under local definitions. Evaluating [e] may store [x]
+    in a constructor, but may neither return [x] nor inspect it, directly or
+    through local names. [opens p] tells that the local [let] of pattern [p]
+    opens an existential package, which inspects it. Only typing finds the
+    openings, so a caller with an untyped program leaves [opens] out. *)
+val let_rec_error :
+  ?opens:(pat -> bool) -> string -> ('a, 'b) expr -> lc -> (string * lc) option
+(** The same for the first refused [let rec] inside an expression. *)
+val non_value_letrec :
+  ?opens:(pat -> bool) -> ('a, 'b) expr -> (string * lc) option
 val non_value_generalized_msg : string -> Defs.var_name list -> string
 
 type alien_subterm =

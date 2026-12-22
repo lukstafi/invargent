@@ -4061,8 +4061,6 @@ let f_opaque_box_closure = fun u -> invoke_box (Box (fun x -> ?)) 0
 let f_opaque_box_make = fun make -> let k = make 0 in invoke_box (Box k) ?
 let f_opaque_make_box = fun u -> let b = make_box 0 in invoke_box b ?
 let f_opaque_box_hole = fun u -> invoke_box (Box ?) ?
-let f_letrec_alias_cycle = fun u -> let rec f = (let alias = f in alias) in f ?
-let f_letrec_two_alias_cycle = fun u -> let rec f = (let rec g = f in g) in f ?
 let f_param_cb = fun k -> k ?
 let f_letrec_keep = fun u -> let rec keep = fun f x -> x in keep (fun z -> z) ?
 let f_branch_int_arg = fun b -> let y = match b with True -> 0 | False -> 0 in at_least ? y
@@ -4078,7 +4076,7 @@ let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
 let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let x = 0 in (x, let x = sneaky 0 in x ?)
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 46 (List.length rs);
+      assert_equal ~printer:string_of_int 44 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
@@ -4099,25 +4097,29 @@ let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let
           "saturated constrained external returning box", 28;
           "boxed callback hole (callback position)", 29;
           "boxed callback hole (integer position)", 30;
-          "cyclic let rec alias terminates", 31;
-          "two-binding cyclic let rec alias terminates", 32;
-          "unknown parameter callback (loud)", 33;
-          "letrec ignoring lambda callback (loud)", 34;
-          "branch-result integer arg to constrained external (loud)", 35;
-          "letrec returning positive in nested tuple", 45;
+          "unknown parameter callback (loud)", 31;
+          "letrec ignoring lambda callback (loud)", 32;
+          "branch-result integer arg to constrained external (loud)", 33;
+          "letrec returning positive in nested tuple", 43;
         ];
       assert_hole_goal_reqs rs
         [
-          "f_cb_eta", 36, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply", 37, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply_tuple", 38, Some "Integer n", ["0 ≤ n"];
-          "f_ignored_bare", 39, None, [];
-          "f_letrec_direct", 40, Some "Integer n", ["0 ≤ n"];
-          "f_letrec_zero_arg", 41, Some "Integer n", ["0 ≤ n"];
-          "f_sat_clamp_arg", 42, Some "Integer i", ["k ≤ i"];
-          "f_cap_literal", 43, Some "Integer n", ["0 ≤ n"];
-          "f_sat_curried_bool", 44, Some "Integer n", ["0 ≤ n"];
-        ]);
+          "f_cb_eta", 34, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply", 35, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply_tuple", 36, Some "Integer n", ["0 ≤ n"];
+          "f_ignored_bare", 37, None, [];
+          "f_letrec_direct", 38, Some "Integer n", ["0 ≤ n"];
+          "f_letrec_zero_arg", 39, Some "Integer n", ["0 ≤ n"];
+          "f_sat_clamp_arg", 40, Some "Integer i", ["k ≤ i"];
+          "f_cap_literal", 41, Some "Integer n", ["0 ≤ n"];
+          "f_sat_curried_bool", 42, Some "Integer n", ["0 ≤ n"];
+        ];
+      (* An alias of the name being defined is no value, so no hole report is
+         made (#1082). *)
+      List.iter (fun rhs ->
+          assert_rejects rhs (Source "evaluating it needs f before f is defined")
+            ("let g = fun u -> let rec f = (" ^ rhs ^ ") in f ?"))
+        ["let alias = f in alias"; "let rec g = f in g"]);
   "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let invoke : ∀a, b. (a → b) → a → b = "fun f x -> f x"
@@ -10528,6 +10530,91 @@ let bad = function arr ->
                     ([a], [], TCons (tuple, [TVar a; TVar a])),
                     ["x", ([], [], bool); "y", ([], [], unit)],
                     no_choices, Inferred, loc)]);
+      "#1082: let rec does not reach its own name through a local one" >:: (fun () ->
+        (* Accepted, each definition gives the empty type a value: [x] itself,
+           or the argument of [W] in [x]. *)
+        let refuses name source =
+          assert_rejects source
+            (Source (Printf.sprintf "right-hand side of let rec %s is not a value: \
+                                     evaluating it needs %s before %s is defined"
+                       name name name))
+            ("datatype Empty\ndatatype Wrap\ndatacons W : Empty ⟶ Wrap\n" ^ source) in
+        List.iter (fun rhs -> refuses "x" ("let rec x : " ^ rhs))
+          ["∃k[0 ≤ k]. Empty = let rec q = x in q";
+           "Empty = let q = x in q";
+           "Empty = let q = x in let rec r = q in r";
+           "Empty = let (q, r) = (x, 1) in q";
+           "Empty = let q = (match True with True -> x | False -> x) in q";
+           "Empty = let q = (fun y -> y) x in q";
+           "Wrap = W (match x with W y -> y)";
+           "Wrap = let y = (match x with W y -> y) in W y";
+           "Wrap = let y = W (match x with W z -> z) in y";
+           "Wrap = let rec y = W (match x with W z -> z) in y";
+           "Wrap = let rec y = x in W (match y with W z -> z)"];
+        refuses "x" "let f : () → Empty = fun () -> let rec x = (let q = x in q) in x";
+        refuses "q" "let rec f : () → Empty = fun () -> let rec q = (let r = q in r) in q";
+        (* The error is about the inner definition, and points at it. *)
+        List.iter (fun (before, after) ->
+            let source = before ^ "let rec q : Empty = (let r = q in r) in q" ^ after in
+            refuses "q" source;
+            match infer_source ("datatype Empty\ndatatype Wrap\ndatacons W : Empty ⟶ Wrap\n"
+                                ^ source) with
+            | _ -> assert_failure source
+            | exception Defs.Report_toplevel (_, Some {Defs.beg_pos; _}) ->
+              assert_equal ~printer:string_of_int (String.length before)
+                (beg_pos.Lexing.pos_cnum - beg_pos.Lexing.pos_bol))
+          ["let rec f : Empty = ", ""; "let rec g : Wrap = W (", ")"]);
+      "#1082: productive recursive values under local names" >:: (fun () ->
+        List.iter (fun rhs ->
+            assert_scheme ~check:true "Loop" "x"
+              ("datatype Loop\ndatacons L : Loop ⟶ Loop\nlet rec x : Loop = " ^ rhs))
+          ["L x";
+           "let y = x in L y";
+           "let rec y = L x in y";
+           "let y = (match True with True -> L x | False -> L (L x)) in L y";
+           (* The inner [x] is another variable. *)
+           "let y = L x in let x = y in x"];
+        (* What is inspected does not depend on [x]. OCaml refuses both. *)
+        List.iter (fun rhs ->
+            assert_scheme ~check:true "Loop" "x"
+              ("datatype Loop\ndatacons L : Loop ⟶ Loop\nlet rec x : Loop = " ^ rhs))
+          ["let () = (let y = L x in ()) in L x";
+           "let n = (let y = L x in 1) + 1 in L x"];
+        assert_scheme ~check:true "S (Integer 1)" "xs"
+          "datatype S : type\ndatacons Co : ∀a. a * (() → S a) ⟶ S a\n\
+           let rec xs = Co (1, fun () -> xs)";
+        assert_scheme ~check:true "∀a, b. b → a" "f"
+          "let rec f = let g = fun x -> f x in fun y -> g y");
+      "#1082: the checker refuses an unfounded let rec on its own" >:: (fun () ->
+        let open Terms in
+        let refused what check =
+          match check () with
+          | () -> assert_failure ("the checker accepted " ^ what)
+          | exception Checker.Rejected { refuted; msg; _ } ->
+            assert_bool msg
+              (refuted && contains msg "evaluating it needs x before x is defined") in
+        let loc = Defs.dummy_loc in
+        let a = Defs.VNam (Defs.Type_sort, "a") in
+        refused "an alias" (fun () -> Checker.check_program
+          [ILetRecVal (None, "x",
+                       Letin (None, PVar ("q", loc), Var ("x", loc), Var ("q", loc), loc),
+                       ([a], [], TVar a), [], no_choices, Inferred, loc)]);
+        (* A cycle inside another definition is reported as its own. *)
+        let empty = [], [], TCons (tuple, []) in
+        refused "a nested cycle" (fun () -> Checker.check_program
+          [ILetRecVal (None, "g",
+                       Letrec (None, (empty, false, Inferred), "x",
+                               Letin (None, PVar ("q", loc), Var ("x", loc), Var ("q", loc), loc),
+                               Var ("x", loc), loc),
+                       empty, [], no_choices, Inferred, loc)]);
+        (* [let y = x] opens the package of [x]. The source does not show it,
+           so only the checker, which has the openings, can refuse. *)
+        refused "an opening" (fun () ->
+          InvarGenT.check_annotated (snd (infer_source {|
+datatype T : num
+external let p : ∃k[0 ≤ k]. T k = "Obj.magic 0"
+let rec x : ∃k[0 ≤ k]. T k = let y = x in p
+|}))));
       "#188: a self-referential dead local let rec is not a value (#261)" >:: (fun () ->
         (* Once accepted in a dead arm and erased on export. *)
         List.iter (fun rhs ->
@@ -21987,13 +22074,12 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 "let rec x : ∃k[0 ≤ k]. Void k = let y = 0 in x\n";
                 "let z = let rec x : ∃k[0 ≤ k]. Void k = x in 0\n"];
              (* Packing an alias would inhabit [Empty]. *)
-             List.iter (fun (body, needle) ->
-                 refused body needle
+             List.iter (fun body ->
+                 refused body "evaluating it needs x before x is defined"
                    (infer ("datatype Empty\nlet rec x : ∃k[0 ≤ k]. Empty = " ^ body ^
                            "\nlet absurd = let y = x in y\n")))
-               ["let y = x in let rec q = y in q", "Quantifier violation";
-                "let y = (let rec z : ∃k[1 ≤ k]. Empty = x in z) in let rec q = y in q",
-                "Type mismatch"];
+               ["let y = x in let rec q = y in q";
+                "let y = (let rec z : ∃k[1 ≤ k]. Empty = x in z) in let rec q = y in q"];
              (* The continuation of a local [let rec] does see a package, also
                 under a name that was an argument. *)
              accepted "alias"

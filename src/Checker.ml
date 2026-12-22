@@ -488,6 +488,15 @@ let check_scheme ~order ~lattice lookup loc sch =
     check_lattice_consts_scheme lattice loc sch
   with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc)
 
+(* The package that the [let] of this pattern opens. *)
+let opened_package choices p = Option.join (List.assq_opt p choices.opened)
+
+(* Opening the package of [x] inside the definition of [x] would assume the
+   facts the definition has to establish (#1082). *)
+let refuse_non_value_letrec choices x e loc =
+  let opens p = Option.is_some (opened_package choices p) in
+  Option.iter (fun (msg, loc) -> reject msg loc) (let_rec_error ~opens x e loc)
+
 let rec gen st env e t : f =
   (* Only the cases below that keep [t] pass [chain] on. *)
   let chain = st.chain in
@@ -580,7 +589,7 @@ let rec gen st env e t : f =
   | Letrec (_, (scheme, _, _), x, e1, e2, loc) ->
     (* The rule for [let rec] generalizes, which is sound only for a value:
        the thesis's [μx.v] (#261). *)
-    if not (is_rec_value x e1) then reject (non_value_letrec_msg x) loc;
+    refuse_non_value_letrec st.choices x e1 loc;
     check_scheme ~order:st.order ~lattice:st.lattice st.lookup loc scheme;
     (* A variable of the scheme that is neither generalized nor in scope
        stands for a type of the enclosing code: a witness chosen here. *)
@@ -604,9 +613,7 @@ let rec gen st env e t : f =
                 inhabited st x sch loc;
                 gen {st with ren; chain} env e2 t])))
   | Letin (_, p, e1, e2, loc) ->
-    let opened = match List.assq_opt p st.choices.opened with
-      | Some (Some i) -> Some i
-      | _ -> None in
+    let opened = opened_package st.choices p in
     let p' = match opened with
       | Some i -> PCons (Extype i, [p], loc)
       | None -> p in
@@ -803,7 +810,7 @@ let gen_item ?collect_views ?(locate_limit = reject_item_size_limit) ?(invariant
     check_sch loc sch;
     (x, close sch) :: env, []
   | ILetRecVal (_, x, e, sch, tests, choices, _, loc) ->
-    if not (is_rec_value x e) then reject (non_value_letrec_msg x) loc;
+    refuse_non_value_letrec choices x e loc;
     check_sch loc sch;
     let sch = close sch in
     let env = (x, sch) :: env in

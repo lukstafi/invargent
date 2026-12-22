@@ -744,6 +744,13 @@ exception. In expressions, \tmverbatim{let$\ldots$in} definitions are
 monomorphic, one should use the \tmverbatim{let rec$\ldots$in} syntax to get a
 polymorphic \tmverbatim{let}-binding.
 
+A \tmverbatim{let rec} binds a value: a function, a constructor applied to
+values, or another variable. Evaluating it may store the bound name in a
+constructor, as in \tmverbatim{let rec x = L x}, but may not return the name
+or look inside it. InvarGenT follows local names, so it refuses
+\tmverbatim{let rec x = let y = x in y}, which would give \tmverbatim{x} any
+type at all.
+
 Toplevel \tmverbatim{let} and \tmverbatim{let rec} definitions and local
 \tmverbatim{let rec$\ldots$in} definitions may carry a written type scheme, as
 in \tmverbatim{let rec f : $\forall$n[0 $\leq$ n]. Integer n $\rightarrow$

@@ -235,7 +235,7 @@ let unwind_app expr =
    [locals] holds the local names whose bare use is no package, innermost first:
    a [let] has opened what it binds, and an argument cannot be existential. It
    also holds a recursive name inside its own definition, since packing a bare
-   use would hide it from [is_rec_value], and an unwritten local [let rec],
+   use would hide it from [let_rec_error], and an unwritten local [let rec],
    which can be an alias of one. A name comes with the written package its calls
    return, if any: a self-call has the written type already and stays a tail
    call. *)
@@ -8068,12 +8068,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
      generalized non-value can be used at two instances of its type (#261). *)
   List.iter (fun (_, item) ->
       let refuse = function
-        | Some (x, lc) -> raise (Report_toplevel (non_value_letrec_msg x, Some lc))
+        | Some (msg, lc) -> raise (Report_toplevel (msg, Some lc))
         | None -> () in
       match item with
       | LetRecVal (_, x, e, _, tests, lc) ->
-        if not (is_rec_value x e) then refuse (Some (x, lc));
-        refuse (List.find_map non_value_letrec (e :: tests))
+        refuse (let_rec_error x e lc);
+        refuse (List.find_map (fun e -> non_value_letrec e) tests)
       | LetVal (_, _, e, _, _) -> refuse (non_value_letrec e)
       | _ -> ()) prog;
   (* Typing drops code it skips, such as the continuation of a [let] over
