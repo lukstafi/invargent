@@ -1,5 +1,7 @@
 """Check the linear numeric atom grammar against modern and archived signatures."""
 
+import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
 from pathlib import Path
 import runpy
 

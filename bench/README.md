@@ -174,7 +174,8 @@ The constraint-shape and certificate-search artifacts pin the raw bytes of [the 
 `programs.tsv` at `9bd893fe`. All 251 program names, fixture hashes and
 flags match the evaluation at `3f70a1c6`. To reproduce the comparison,
 use `9bd893fe` with OCaml 5.5.1, Z3 5.4.1 and cvc5 1.5.0 on `PATH`. Set
-`scratch` to an existing directory outside the checkout.
+`scratch` to an existing directory outside the checkout. The script needs
+Python 3.10 or later.
 
 ```sh
 dune build src/Main.exe

@@ -1566,7 +1566,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let hole_id = !next_hole_id in
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t; hole_scope = scope;
-            hole_requires = ref []; hole_obs_unavailable = ref None;
+            hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -1688,7 +1688,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let hole_id = !next_hole_id in
           let h = {
             hole_id; hole_loc = loc; hole_goal = t; hole_scope = scope;
-            hole_requires = ref []; hole_obs_unavailable = ref None;
+            hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
             hole_seq_eligible = ref false;
@@ -2028,7 +2028,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let hole_id = !next_hole_id in
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t2; hole_scope = pattern_scope;
-            hole_requires = ref []; hole_obs_unavailable = ref None;
+            hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -2047,6 +2047,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_body = body_oe;
         oa_is_neg = false;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
+        oa_premise = None;
       } in
       (pcns, (p, [Hole (Guard Guard_when, q_loc), Num (0, dummy_loc)], Num (0, dummy_loc))), oa
     | Some ((Guard_if | Guard_eif), q_loc) ->
@@ -2058,6 +2059,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_first_guard = None; oa_later_guards = [];
         oa_body = oe_empty; oa_is_neg = false;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
+        oa_premise = None;
       } in
       (pcns, (p, [Hole (Guard Guard_when, q_loc), Num (0, dummy_loc)], Num (0, dummy_loc))), oa
     | None ->
@@ -2154,6 +2156,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let oa_vars = List.map fst env in
     let oa_whole = whole_pat_vars p in
     let oa_other = List.filter (fun x -> not (List.mem x oa_whole)) oa_vars in
+    let refutable = refutable_pat ?family_counts p in
     let oa = {
       oa_whole;
       oa_other;
@@ -2164,7 +2167,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       oa_later_guards = List.rev later_guard_oes;
       oa_body = body_oe;
       oa_is_neg = is_neg;
-      oa_has_prem = refutable_pat ?family_counts p;
+      oa_has_prem = refutable;
+      oa_premise = if refutable then None else Some (And [g_concl; A g_cond]);
     } in
     ((if VarSet.is_empty exvs then cn else Ex (exvs, cn)),
      (p, checked_guards, e)), oa in
@@ -2203,7 +2207,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           h.hole_scope in
       let vs = List.fold_left (fun vs (_, (_, _, ty)) -> VarSet.union vs (fvs_typ ty))
           (VarSet.union (fvs_typ h.hole_goal)
-             (fvs_formula (observed @ !(h.hole_requires)))) h.hole_gamma in
+             (fvs_formula
+                (List.fold_left (fun acc (premise, atoms) ->
+                     Option.value ~default:[] premise @ atoms @ acc)
+                    (observed @ !(h.hole_requires)) !(h.hole_arm_requires)))) h.hole_gamma in
       preserve := VarSet.elements vs @ !preserve)) (Option.map (!) holes);
   cn, elim_extype, !preserve
 
@@ -3380,19 +3387,72 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
       | NumDefs.Projection_limit NumDefs.Expansion | Not_found
       | NumDefs.Coefficient_overflow | Failure _ | Invalid_argument _) as exn ->
       unavailable loc exn in
+  let drop_reflexive phi =
+    List.filter (function
+        | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) -> norm_num_term t1 <> norm_num_term t2
+        | Terms.A (Order_atom (OrderDefs.Eq (t1, t2, _))) -> t1 <> t2
+        | Terms.A (Lattice_atom (LatticeDefs.Eq (t1, t2, _))) -> t1 <> t2
+        | Eqty (t1, t2, _) -> t1 <> t2
+        | _ -> true) (List.map norm_num_atom phi) in
+  let unimplied ?max_rows given requires =
+    if requires = [] then []
+    else
+      let state = NumLogic.satisfiable_exn ?max_rows (numeric given) in
+      List.filter (function
+          | Terms.A (Num_atom a) -> not (NumLogic.implies_cnj ?max_rows state [a])
+          | atom ->
+            let plain = replace_loc_atom dummy_loc in
+            not (List.exists (fun g -> plain g = plain atom) given)) requires in
+  (* Decide what the arms of a choice require of the hole (#1032). An arm
+     whose premise already holds binds the hole as straight-line code does.
+     Elsewhere the hole must satisfy an implication, which a report cannot
+     state: [None] refuses the hole unless the premise proves the conclusion
+     or the implication does not depend on the hole.
+     Under [when u <= 10 -> positive x], for instance, [x] may be [10 - u]. *)
+  let settle_arm_requires ?max_rows h given_sep requires groups =
+    let extend typ_sb phi =
+      let sep = unify ~use_quants:false empty_q (subst_formula typ_sb phi) in
+      update_sb ~more_sb:sep.cnj_typ typ_sb, sep_formula sep @ others phi in
+    (* What [phi] adds to the facts, and whether an implication from
+       [premise] to it depends on the hole. An atom on a variable the facts
+       do not name counts as added. *)
+    let added requires premise phi =
+      let typ_sb, required = extend given_sep.cnj_typ requires in
+      let typ_sb, assumed = extend typ_sb premise in
+      let typ_sb, phi = extend typ_sb phi in
+      let facts = subst_formula typ_sb (sep_formula given_sep @ required @ assumed) in
+      let phi = drop_reflexive (subst_formula typ_sb phi) in
+      let rest = try unimplied ?max_rows facts phi with Contradiction _ -> [] in
+      let goal_vs = fvs_typ (subst_typ typ_sb (subst_typ sb h.hole_goal)) in
+      (* The hole can meet an implication by falsifying its premise, so the
+         conclusion alone does not tell. Only an index that was in scope at
+         the hole is sure not to follow from its value. *)
+      let settled = VarSet.diff (fvs_typs (List.filter_map (function
+          | _, ([], _, ty) -> Some (subst_typ typ_sb (subst_typ sb ty))
+          | _ -> None) h.hole_gamma)) goal_vs in
+      let sides = fvs_formula (drop_reflexive (subst_formula typ_sb assumed) @ rest) in
+      rest, not (VarSet.subset sides settled) in
+    let rec bind requires pending =
+      let held, pending' = List.partition (function
+          | Some premise, _ -> fst (added requires [] premise) = []
+          | None, _ -> false) pending in
+      if held = [] then requires, pending
+      else bind (List.concat_map snd held @ requires) pending' in
+    let discharged requires (premise, atoms) =
+      let rest, on_hole = added requires (Option.value ~default:[] premise) atoms in
+      (* With no premise to read, the arm's selection may depend on the hole. *)
+      rest = [] || (premise <> None && not on_hole) in
+    try
+      let requires, pending = bind requires groups in
+      if List.for_all (discharged requires) pending then Some requires else None
+    with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
+       | NumDefs.Coefficient_overflow | Failure _ -> None in
   let report_resolved ?max_rows h ~given ~given_sep ~requires ~extra_scrut =
     let typ_sb = given_sep.cnj_typ in
     let requires_sep = unify ~use_quants:false empty_q (subst_formula typ_sb requires) in
     let typ_sb = update_sb ~more_sb:requires_sep.cnj_typ typ_sb in
     let solve_typ t = subst_typ typ_sb (subst_typ sb t) in
     let solve_formula phi = subst_formula typ_sb (subst_formula sb phi) in
-    let drop_reflexive phi =
-      List.filter (function
-          | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) -> norm_num_term t1 <> norm_num_term t2
-          | Terms.A (Order_atom (OrderDefs.Eq (t1, t2, _))) -> t1 <> t2
-          | Terms.A (Lattice_atom (LatticeDefs.Eq (t1, t2, _))) -> t1 <> t2
-          | Eqty (t1, t2, _) -> t1 <> t2
-          | _ -> true) (List.map norm_num_atom phi) in
     let unique_atoms phi =
       List.rev (List.fold_left (fun acc a ->
           if List.exists (fun b -> replace_loc_atom dummy_loc a = replace_loc_atom dummy_loc b) acc
@@ -3539,17 +3599,9 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
     let requires = simplify (sep_formula requires_sep @ others requires) in
     (* A requirement that the given facts already imply says nothing. *)
     let requires =
-      if requires = [] then []
-      else
-        try
-          let state = NumLogic.satisfiable_exn ?max_rows (numeric given) in
-          List.filter (function
-              | Terms.A (Num_atom a) -> not (NumLogic.implies_cnj ?max_rows state [a])
-              | atom ->
-                let plain = replace_loc_atom dummy_loc in
-                not (List.exists (fun g -> plain g = plain atom) given)) requires
-        with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
-           | NumDefs.Coefficient_overflow | Failure _ -> requires in
+      try unimplied ?max_rows given requires
+      with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
+         | NumDefs.Coefficient_overflow | Failure _ -> requires in
     let goal = name_typ goal in
     let nice_scrut = Option.map name_typ raw_scrut in
     let nice_binding b =
@@ -4657,12 +4709,13 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
         Holes.split = Some { Holes.scrutinee = scrut_shown; site; arms; reason } }
     | _ -> outer_report in
   let report h =
-    match !(h.hole_obs_unavailable) with
-    | Some msg ->
+    let refuse msg =
       {Holes.loc = h.hole_loc; item; item_scheme = Some scheme;
        status = Holes.Unavailable msg;
        goal = None; any_type = false; given = []; requires = [];
-       bindings = []; split = None; guard = None}
+       bindings = []; split = None; guard = None} in
+    match !(h.hole_obs_unavailable) with
+    | Some msg -> refuse msg
     | None ->
     let plain = h.hole_cases = None && h.hole_guard = None in
     (* Guards use the lambda links separately. *)
@@ -4671,6 +4724,12 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
     let base_given = resolve (List.concat_map facts h.hole_scope) in
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
+    let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
+    let arm_requires = List.map (fun (premise, atoms) ->
+        Option.map resolve premise, resolve atoms) !(h.hole_arm_requires) in
+    match settle_arm_requires ?max_rows h base_given_sep base_requires arm_requires with
+    | None -> refuse obs_ambiguous_msg
+    | Some base_requires ->
     let primary, alternative = match h.hole_guard with
       | Some gh -> guard_entry h gh base_given_sep base_requires
       | None -> (base_given_sep, plain_entry), None in
