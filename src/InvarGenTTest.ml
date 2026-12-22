@@ -9009,8 +9009,57 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           ~local:"g k = let y = g (k - 1) in " "y + 1") in
       assert_quantifier_refusal earlier;
       let r, loop = single_guard "let f x = let rec g k = if ? then g (k + 1) else k in g x" in
-      assert_equal Holes.Guard_not_needed loop.guard_outcome;
+      assert_equal Holes.Guard_failed loop.guard_outcome;
+      assert_equal ~printer:(Option.value ~default:"none")
+        (Some "no guard makes the loop typable: the result differs between recursive calls")
+        loop.guard_reason;
       assert_bool "the shared result remains open" r.any_type);
+  "#1034 guard: a loop is reported untypable only when every guard fails" >:: (fun () ->
+      let report source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source None g.Holes.guard_edit;
+        g.Holes.guard_outcome, g.guard_reason in
+      let printer (_, reason) = Option.value ~default:"none" reason in
+      let splice source guard = replace_once ~sub:"?" ~by:guard source in
+      let untypable ?(guards = ["1 <= k"; "k <= 4"; "0 <= k && k <= 0"]) source =
+        assert_equal ~msg:source ~printer
+          (Holes.Guard_failed,
+           Some "no guard makes the loop typable: the result differs between recursive calls")
+          (report source);
+        List.iter (fun guard ->
+            match infer_source (splice source guard) with
+            | exception (Terms.NoAnswer _ | Terms.Contradiction _ | Defs.Report_toplevel _) -> ()
+            | _ -> assert_failure (guard ^ " types " ^ source)) guards in
+      let undecided source guard =
+        assert_equal ~msg:source ~printer
+          (Holes.Guard_undecided,
+           Some "the result differs between recursive calls unless a guard fixes it")
+          (report source);
+        ignore (infer_source (splice source guard)) in
+      let not_needed source =
+        assert_equal ~msg:source ~printer (Holes.Guard_not_needed, None) (report source);
+        List.iter (fun guard -> ignore (infer_source (splice source guard)))
+          ["1 <= k"; "k <= 4"] in
+      let loop ?(caller = "let f x = ") arms =
+        caller ^ "let rec g k = " ^ arms ^ " in g x" in
+      let curried arms = "let f x y = let rec g k m = " ^ arms ^ " in g x y" in
+      untypable (loop "if ? then g (k + 1) else k");
+      untypable (loop "if ? then g (k - 1) else (let z = 0 in k + z)");
+      untypable (loop "if ? then g (k - 1) else (let _ = g (k + 1) in k)");
+      untypable (curried "if ? then g (k + 1) m else k");
+      (* The caller fixes a result, but the calls disagree before it does. *)
+      untypable (loop ~caller:"let f : ∀n. Integer n → Integer n = fun x -> "
+                   "if ? then g (k - 1) else k");
+      (* A conjunction in the arm that returns the argument pins it. *)
+      undecided (loop "if ? then k else g (k + 1)") "5 <= k && k <= 5";
+      undecided (loop "if ? then g (k + k) else k") "0 <= k && k <= 0";
+      (* The result follows the arguments, or no call decides it. *)
+      not_needed (curried "if ? then g (k + 1) (m - 1) else k + m");
+      not_needed (curried "if ? then k + m else g (k + 1) (m - 1)");
+      not_needed (curried "if ? then (let _ = g (k - 1) m in k + 1) else k + 1");
+      not_needed (curried "if ? then g (k + 1) m else m");
+      not_needed (loop "if ? then g (k + 1) else 0");
+      not_needed (loop "if ? then g (k + 1) else x"));
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
       let withheld source =
         let r, g = single_guard source in

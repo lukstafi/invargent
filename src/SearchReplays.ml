@@ -77,8 +77,13 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
           let vs = fvs_formula (List.concat_map snd steps @ concl) in
           VarSet.exists (fun v -> VarSet.mem v copy_vars) vs in
         let copy, original = List.partition in_copy (List.filter positive prob.branches) in
-        let branches = List.concat_map (fun (s1, c1) ->
-            List.map (fun (s2, c2) -> s1 @ s2, c1 @ c2) copy) original in
+        let pair cs = List.concat_map (fun (s1, c1) ->
+            List.map (fun (s2, c2) -> s1 @ s2, c1 @ c2) copy) cs in
+        let branches = match original, copy with
+          | _, [] -> original
+          (* No premise separates the instances, so each clause mentions both. *)
+          | [], _ -> pair copy
+          | _ -> pair original in
         if branches = [] then Infer.Guard_check_undecided "no clause pairs with its copy"
         else
           let env = SearchWiring.num_env () in
