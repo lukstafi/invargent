@@ -852,10 +852,7 @@ module Lin = struct
     with NumDefs.Projection_limit NumDefs.Expansion
       when Smt.structural_int_comparison [a; b] -> None
 
-  let to_int_pair x =
-    let r = Ratio.normalize_ratio (ratio_of_num x) in
-    Big_int.int_of_big_int (Ratio.numerator_ratio r),
-    Big_int.int_of_big_int (Ratio.denominator_ratio r)
+  let to_int_pair = NumDefs.source_fraction
 
   let mon_to_term vs c =
     let j, d = to_int_pair c in
@@ -865,7 +862,8 @@ module Lin = struct
     | v :: rest ->
       NumDefs.Mul (NumDefs.Lin (j, d, v) :: List.map (fun u -> NumDefs.Lin (1, 1, u)) rest)
 
-  (* Raises [Failure] when a coefficient does not fit an int. *)
+  (* Raises [NumDefs.Coefficient_overflow] when a coefficient does not fit
+     an int. *)
   let to_term ((m, k) : t) =
     let vars = NumDefs.MonMap.fold (fun vs c acc ->
         mon_to_term vs c :: acc) m [] in
@@ -890,7 +888,8 @@ module Lin = struct
           if var_sort v = Int_sort &&
              not (NumDefs.integer_poly solution)
           then None
-          else (try Some (v, to_term solution) with Failure _ -> None)
+          else (try Some (v, to_term solution)
+                with NumDefs.Coefficient_overflow -> None)
         | _ -> None)
   let is_zero ((m, k) : t) = NumDefs.MonMap.is_empty m && sign_num k = 0
 end
@@ -915,7 +914,7 @@ let rec flatten sat (vs, ls, rest) = function
   | f -> vs, ls, rest @ [f]
 
 let is_int_overflow = function
-  | Failure msg when msg = "int_of_big_int" -> true
+  | NumDefs.Coefficient_overflow -> true
   | _ -> false
 
 (* Variables in [sb] whose numeric substitution overflows an OCaml int when

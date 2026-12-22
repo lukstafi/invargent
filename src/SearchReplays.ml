@@ -123,7 +123,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
          && SearchChecks.is_solver_limit Defs.empty_solver_flags exn
       then raise exn
       else orig
-    | Failure msg when msg = "int_of_big_int" -> orig
+    | NumDefs.Coefficient_overflow -> orig
 
   (* Only a returned [Type_sort] failure enters [call_inputs]; raised failures
      ([Abort]) and non-type failures pass through. Checks [Strategy.is_enabled]
@@ -325,7 +325,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                           else Error (fail_export e)
                 with
                 | NoAnswer _ | Contradiction _ -> Error (fail_export e)
-                | Failure msg when msg = "int_of_big_int" -> Error (fail_export e) in
+                | NumDefs.Coefficient_overflow -> Error (fail_export e) in
 
           let has_negatives = Search_impl.has_search_negatives session in
           try

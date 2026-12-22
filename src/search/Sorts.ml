@@ -144,7 +144,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           let sb_s, rem_s =
             try
               S.separate_subst q ~avoid ?keep ~keep_uni ?bvs ~apply part
-            with Failure msg when keep_on_overflow && msg = "int_of_big_int" ->
+            with NumDefs.Coefficient_overflow when keep_on_overflow ->
               VarMap.empty, part
                | NoAnswer (Num_sort, msg, _, _)
                  when keep_on_overflow && msg = NumDefs.source_range_error_msg ->

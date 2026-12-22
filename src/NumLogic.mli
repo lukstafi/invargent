@@ -371,7 +371,7 @@ type source_scale_result =
     rows inside the boundary can fix it without them, by assembling a
     constant from several rows or by pivoting on another coordinate first.
     Such a case is a miss: projection drops the equation, a weaker answer
-    that stays sound, and separation raises [Failure "int_of_big_int"],
+    that stays sound, and separation raises [NumDefs.Coefficient_overflow],
     which [Search] and [Infer] turn into a located numeric
     [Terms.NoAnswer].
 

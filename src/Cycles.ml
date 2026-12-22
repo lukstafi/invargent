@@ -63,7 +63,7 @@ let affine_cycle_guard ~params ~guard ~fields loc =
         | Right _ -> Cycle_guard domain | Left _ -> Empty_cycle)
     | _ -> Outside_directions
   with Not_found | Nonlinear_elimination -> Outside_directions
-     | Failure msg when msg = "int_of_big_int" -> Outside_directions
+     | Coefficient_overflow -> Outside_directions
 
 
 let cycle_sqrt_upper q =
@@ -195,7 +195,7 @@ let folded_cycle_defs ~params ~guard maps domain loc =
     with_folded_domain ~params domain loc (fun base u v weight caps ->
         check_folded_fields ~params ~guard maps base u v weight caps loc)
   with Not_found | Terms.Contradiction _ -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 let folded_cycle ~params ~guard maps domain loc =
   folded_cycle_defs ~params ~guard maps domain loc <> None
@@ -284,7 +284,7 @@ let word_cycle_guard ~params ~guard ~fields loc =
        | [] -> Outside_directions
        | limits -> let seed = initial @ limits in close seed seed)
   with Not_found | Terms.Contradiction _ -> Outside_directions
-     | Failure msg when msg="int_of_big_int" -> Outside_directions
+     | Coefficient_overflow -> Outside_directions
 
 (* At a plain value alias the caller's public arguments are already known.
    Substitute those arguments before discarding the source scheme's private
@@ -336,7 +336,7 @@ let quadratic_fold_defs ~guard maps hidden domain loc =
     then Some (List.rev !defs)
     else None
   with Not_found | Terms.Contradiction _ -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 let replay_quadratic_fold ~guard maps hidden domain loc =
   quadratic_fold_defs ~guard maps hidden domain loc <> None
@@ -350,7 +350,7 @@ let cycle_fold_opening ~params ~guard ~fields domain loc =
     | Some defs -> Some (expand_opening_defs defs)
     | None -> Option.map expand_opening_defs (folded_cycle_defs ~params ~guard maps domain loc)
   with Not_found | Terms.Contradiction _ -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 (* Check a union of convex cells directly against the constructor. A field
    can use a different cell at its child. Projecting the hidden coordinates
@@ -393,7 +393,7 @@ let replay_cycle ~params ~guard ~fields domain loc =
     (try linear_check [project_cycle_domain ~preserve_int:true hidden domain loc]
      with Not_found -> validate (project_exists ~vars:hidden domain))
   with Terms.Contradiction _ | Projection_limit _ | Nonlinear_elimination -> false
-     | Failure msg when msg = "int_of_big_int" -> false
+     | Coefficient_overflow -> false
 
 module RateMap = Map.Make (struct type t = num let compare = compare_num end)
 
@@ -595,7 +595,7 @@ let planar_cycle_guard ~exact_only ~params ~guard ~fields ~demands loc =
         (* Preserve a tight opening on the one-step boundary whenever the
            rational fold can realize it. Strict radial headroom is sufficient. *)
         let first = if (match vertices with Some vs -> fits false rate vs | None -> true)
-          then (try Some (certificate rate []) with Failure msg when msg="int_of_big_int" -> None)
+          then (try Some (certificate rate []) with Coefficient_overflow -> None)
           else None in
         match first,vertices with Some _,_ | None,None -> first
         | None,Some points ->
@@ -625,7 +625,7 @@ let planar_cycle_guard ~exact_only ~params ~guard ~fields ~demands loc =
       | [] -> None
       | (sb,g)::rest ->
         match (try propose sb g with Not_found -> None
-                 | Failure msg when msg="int_of_big_int" -> None) with
+                 | Coefficient_overflow -> None) with
         | Some _ as result -> result | None -> choices rest in
     let try_maps sbs = choices (concat_map (fun sb -> List.map (fun g -> sb,g) guards) sbs) in
     (match try_maps maps with Some _ as found -> found | None ->
@@ -647,7 +647,7 @@ let planar_cycle_guard ~exact_only ~params ~guard ~fields ~demands loc =
          | Some _ as found -> found | None -> expanding rest in
        expanding maps)
   with Not_found | Terms.Contradiction _ -> None
-     | Failure msg when msg="int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 let exact_planar_cycle_guard ~params ~guard ~fields loc =
   planar_cycle_guard ~exact_only:true ~params ~guard ~fields ~demands:[] loc
@@ -698,7 +698,7 @@ let quadratic_caller_guard ~params ~guard ~fields ~demands loc =
     let fresh _ = [Terms.fresh_num_var (),!/1],!/0,loc in
     Some (List.rev_map atom (quadratic_fold fresh (horizon !/1) z x loc))
   with Not_found | Terms.Contradiction _ -> None
-     | Failure msg when msg="int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 let folded_caller_guard ~params ~guard ~fields ~demands loc =
   match planar_cycle_guard ~exact_only:false ~params ~guard ~fields ~demands loc with
@@ -782,14 +782,14 @@ let caller_cycle_guard ~params ~guard ~fields ~demands loc =
     (* An excluded later use or an unrepresentable large coefficient should
        not hide a scheme already found for an earlier caller. *)
     (try search [] guards states (List.map unique seeds)
-     with Not_found -> () | Failure msg when msg = "int_of_big_int" -> ());
+     with Not_found -> () | Coefficient_overflow -> ());
     let count,rows = !best in
     if count=0 then None else
     let extra = List.filter (fun row -> not (List.exists (equal_w ~cmp_v row) guards)) (unique rows) in
     let extra = List.map atom extra in
     if replay_cycle ~params ~guard ~fields (guard @ extra) loc then Some extra else None
   with Not_found | Terms.Contradiction _ -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 (* Each component of a guard is an affine function on the public indices.
    The diagonal entries (and 1 for the constant coordinate) suggest rational
@@ -868,7 +868,7 @@ let spectral_cycle_guard ~params ~guard ~fields loc =
        private caps fixed through each recursive occurrence. *)
     if replay_cycle ~params ~guard ~fields domain loc then Some (!bounds,future) else None
   with Not_found -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 (* The closed convex hull of two nonempty polyhedra: write x=y+(x-y)
    and scale their constant terms by t and 1-t. Project one coordinate
@@ -912,7 +912,7 @@ let join_cycle_guards ~params ~fields ~old ~guard ~bounds ~future loc =
       if implies_cnj earlier hull && implies_cnj state hull && replay_cycle ~params ~guard ~fields hull loc
       then Some hull else None
     with Not_found | Nonlinear_elimination | Terms.Contradiction _ -> None
-       | Failure msg when msg = "int_of_big_int" -> None in
+       | Coefficient_overflow -> None in
   match hull with Some _ -> hull | None ->
   let reference = List.hd params in
   let branch rows =
@@ -1111,7 +1111,7 @@ let covers_cycle (guard, ty) inferred loc =
          ~admissions:[Infer.numeric_admission guard]
          ~post:(equalities @ Infer.numeric_admission actual) []
      with Not_found | NumLogic.Nonlinear_elimination | Contradiction _ -> false
-        | Failure msg when msg = "int_of_big_int" -> false)
+        | Coefficient_overflow -> false)
   | _ -> false
 
 (* Express the earlier type at the same public tuple before taking the union.
@@ -1131,7 +1131,7 @@ let join_cycle_scheme ~name ~params ~fields ~guard ~bounds ~future earlier loc =
          join_cycle_guards ~params ~fields ~old ~guard ~bounds ~future loc
        | _ -> None
      with Not_found | NumLogic.Nonlinear_elimination | Contradiction _ -> None
-        | Failure msg when msg = "int_of_big_int" -> None)
+        | Coefficient_overflow -> None)
   | _ -> None
 
 let build_cycle_candidate ~reusable docu x tag args lc written loc scheme =

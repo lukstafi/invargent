@@ -500,7 +500,7 @@ let negation_elim_pre_solved
         (match sparse_separating_guard env ~variables ~live ~forbidden_states
                  ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc with
          | Some guard -> guard | None -> fallback ())
-  with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
+  with Not_found -> res | Coefficient_overflow -> res
 
 let negation_elim ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in

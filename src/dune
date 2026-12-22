@@ -165,6 +165,13 @@
  (package invargent)
  (deps CheckProgramFlags.exe FixtureRegistry.ml ../bench/programs.tsv))
 
+(cram
+ (applies_to coefficient_overflow)
+ (package invargent)
+ (deps
+  (glob_files *.{ml,mli,mll,mly})
+  (glob_files search/*.{ml,mli})))
+
 (test
  (name CheckCyclicTags)
  (modules CheckCyclicTags)

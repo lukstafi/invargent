@@ -430,7 +430,7 @@ let is_auto_retryable ~timeout_active = function
   | NoAnswer _ | Contradiction _
   | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
   | Checker.Rejected { refuted = true; _ } -> true
-  | Failure msg when msg = "int_of_big_int" -> true
+  | NumDefs.Coefficient_overflow -> true
   | exn when timeout_active && is_auto_timeout exn -> true
   | _ -> false
 
@@ -893,7 +893,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let read_back_failure body =
     match Interface.parse_string ~file:sig_fname (body ^ "\n") with
     | _ -> None
-    | exception ((Report_toplevel _ | Contradiction _ | NoAnswer _ | Failure _) as exn) ->
+    | exception ((Report_toplevel _ | Contradiction _ | NoAnswer _
+                 | NumDefs.Coefficient_overflow | Failure _) as exn) ->
       Some (String.trim (Format.asprintf "%a" pr_exception exn)) in
   let infer_annot attempt_parsed = snd (run_passes [] attempt_parsed None) in
   let run_once attempt_parsed =

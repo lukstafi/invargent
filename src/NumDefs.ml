@@ -125,6 +125,8 @@ let small_component =
   let limit = 1 lsl ((Sys.word_size-3)/2) in
   fun n -> -limit <= n && n <= limit
 
+exception Coefficient_overflow
+
 let source_fraction_opt q =
   let r = Num.ratio_of_num q in
   let n = Ratio.numerator_ratio r and d = Ratio.denominator_ratio r in
@@ -133,9 +135,9 @@ let source_fraction_opt q =
   else None
 
 let source_fraction q =
-  let r = Num.ratio_of_num q in
-  Big_int.int_of_big_int (Ratio.numerator_ratio r),
-  Big_int.int_of_big_int (Ratio.denominator_ratio r)
+  match source_fraction_opt q with
+  | Some fraction -> fraction
+  | None -> raise Coefficient_overflow
 
 let rational j k = Num.(div_num (num_of_int j) (num_of_int k))
 
@@ -485,7 +487,7 @@ let add t1 t2 =
   match t1, t2 with
   | Lin (j,m,v1), Lin (k,n,v2) when v1=v2 ->
     (try let a,b = add_fraction j m k n in Lin (a,b,v1)
-     with Failure msg when msg="int_of_big_int" -> Add [t1;t2])
+     with Coefficient_overflow -> Add [t1;t2])
   | Add ds, Add es -> Add (ds @ es)
   | Add es, t | t, Add es -> Add (t::es)
   | _ -> Add [t1; t2]
@@ -494,7 +496,7 @@ let mul t1 t2 =
   match t1, t2 with
   | Cst (j, k), t | t, Cst (j, k) ->
     (try scale_term j k t
-     with Failure msg when msg="int_of_big_int" -> Mul [t1; t2])
+     with Coefficient_overflow -> Mul [t1; t2])
   | Mul ds, Mul es -> Mul (ds @ es)
   | Mul ds, t -> Mul (ds @ [t])
   | t, Mul es -> Mul (t :: es)
@@ -711,7 +713,7 @@ let factor_opti t1 t2 =
     Some ((abs j, abs k, v), s, Add (map_append unpack ts1 (ex1 @ uncst cst1)),
           Add (map_append unpack ts2 (ex2 @ uncst cst2)))
   with Not_found -> None
-     | Failure msg when msg="int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 let direct_opti t1 t2 =
   match factor_opti t1 t2 with
@@ -720,7 +722,7 @@ let direct_opti t1 t2 =
       let g = gcd j k in
       let divide = scale_term (k/g) (j/g) in
       (try Some (v, sign, divide left, divide right)
-       with Failure msg when msg="int_of_big_int" -> None)
+       with Coefficient_overflow -> None)
 
 let prim_constr_var = function
   | Opti (t1, t2, _)
@@ -773,7 +775,7 @@ let leq_zero_sides t =
 let opti_leq_sides t1 t2 =
   let sides t =
     try leq_zero_sides t
-    with Failure msg when msg="int_of_big_int" -> t, Cst (0, 1) in
+    with Coefficient_overflow -> t, Cst (0, 1) in
   if is_zero_term t1 then Some (sides t2)
   else if is_zero_term t2 then Some (sides t1)
   else None
@@ -859,3 +861,7 @@ let hidden_extremum_msg =
   "A min/max requirement constrains an index beyond its precondition or branch premise"
 let source_range_error_msg =
   "Numeric inference exceeded the source coefficient range"
+
+let () = Printexc.register_printer (function
+    | Coefficient_overflow -> Some source_range_error_msg
+    | _ -> None)

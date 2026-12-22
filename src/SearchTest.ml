@@ -1859,16 +1859,16 @@ let check_half : ∀x. Num x → Bool = fun x ->
          assert_bool "solver limit after reachable assert must surface" f.limit;
          assert_equal ~msg:"surfacing limit keeps retry round" ~printer:string_of_int 9 !round
        | _ -> assert_failure "expected surfacing Abort limit");
-      (* keeping: catches Failure "int_of_big_int" and ordinary failures while
+      (* keeping: catches Coefficient_overflow and ordinary failures while
          keeping retry's last_round; surfaces limit after reachable assert. *)
       round := 2;
-      (match keeping ~orig:type_bt (fun () -> round := 6; failwith "int_of_big_int") with
+      (match keeping ~orig:type_bt (fun () -> round := 6; raise NumDefs.Coefficient_overflow) with
        | Search_impl.Backtrack (f, _) ->
          assert_equal "type err"
            (match f.exn with NoAnswer (_, m, _, _) -> m | _ -> "");
-         assert_equal ~msg:"keeping retains retry round after int_of_big_int"
+         assert_equal ~msg:"keeping retains retry round after coefficient overflow"
            ~printer:string_of_int 6 !round
-       | _ -> assert_failure "expected orig after int_of_big_int");
+       | _ -> assert_failure "expected orig after coefficient overflow");
       (match keeping ~orig:reach_orig (fun () ->
            Search_impl.Abort (Problem.not_converging ~flags:empty_solver_flags dummy_loc, d)) with
        | Search_impl.Abort (f, _) -> assert_bool "limit after reachable assert surfaces" f.limit

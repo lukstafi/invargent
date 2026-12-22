@@ -823,7 +823,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let sb = VarMap.singleton n (num replacement, dummy_loc) in
       let lhs = Lin (2, 1, n) and rhs = Cst (0, 1) in
       let comparison = Leq (lhs, rhs, dummy_loc) in
-      assert_raises (Failure "int_of_big_int")
+      assert_raises Coefficient_overflow
         (fun () -> ignore (NumDefs.subst_atom num_v_unbox sb comparison));
       let scale j d = NumDefs.mul (Cst (j, d)) in
       let expected = Mul [Cst (2, 1); replacement] in

@@ -576,8 +576,8 @@ let f = efunction
   | G1 (x, y) -> Mk (x, y)
   | G2 (x, y) -> Mk (x, y)
 |} max_int min_int max_int min_int);
-        (* Direct SearchReplays.solve settles an unrecoverable int_of_big_int
-           overflow as a located numeric NoAnswer instead of leaking Failure. *)
+        (* Direct SearchReplays.solve settles an unrecoverable coefficient
+           overflow as a located numeric NoAnswer instead of leaking it. *)
         Terms.reset_state ();
         Infer.reset_state ();
         let direct_src = Printf.sprintf {|

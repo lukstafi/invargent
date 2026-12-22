@@ -163,12 +163,12 @@ let r3_min_int_tests =
 
     "#768: nsubst_atom preserves coefficient overflow diagnostics" >:: (fun () ->
       List.iter (fun scale ->
-          assert_raises (Failure "int_of_big_int") (fun () ->
+          assert_raises Coefficient_overflow (fun () ->
               nsubst_atom (VarMap.singleton j (Lin (scale, 1, k)))
                 (Leq (vi, bound, loc))))
         [2; -2];
       List.iter (fun atom ->
-          assert_raises (Failure "int_of_big_int") (fun () -> negate_j atom))
+          assert_raises Coefficient_overflow (fun () -> negate_j atom))
         [Opti (vi, bound, loc); Subopti (vi, bound, loc)]);
 
     "#789: a required equation retains a doubled coefficient outside the substitution" >:: (fun () ->
@@ -214,8 +214,8 @@ let r3_min_int_tests =
       let assert_solved_overflow label bvs source =
         let inp = parse_num_formula source in
         match N.solved_form empty_q ~keep:VarSet.empty ~bvs inp with
-        | _ -> assert_failure (label ^ ": expected int_of_big_int overflow in solved_form")
-        | exception Failure msg when msg = "int_of_big_int" -> () in
+        | _ -> assert_failure (label ^ ": expected coefficient overflow in solved_form")
+        | exception Coefficient_overflow -> () in
       let check_residual source =
         let inp = parse_num_formula source in
         let check (sb, rem) =
@@ -241,8 +241,8 @@ let r3_min_int_tests =
       let assert_sep_overflow label source =
         let inp = parse_num_formula source in
         match N.separate_subst empty_q ~keep:VarSet.empty ~apply:true inp with
-        | _ -> assert_failure (label ^ ": expected int_of_big_int overflow")
-        | exception Failure msg when msg = "int_of_big_int" -> () in
+        | _ -> assert_failure (label ^ ": expected coefficient overflow")
+        | exception Coefficient_overflow -> () in
       assert_sep_overflow "unrelated oversized integer l = 3 k ∧ k = max_int * i"
         ("l = 3 k ∧ k = " ^ max_s ^ " i"));
 
