@@ -9673,6 +9673,44 @@ let tests =
         (* README.md gives these selectors for checking a new z3 pin. *)
         List.iter (fun name -> selects ("required verdict for " ^ name) name)
           ["moving_interval_guard"; "moving_native_menu"]);
+      "-only-exact selects one case by its full name and refuses an unknown name" >:: (fun () ->
+        let exe = Sys.executable_name in
+        (* An explicit slice overrides the one CI sets in the environment. *)
+        let list selectors =
+          let (output, _, errors) as process = Unix.open_process_args_full exe
+              (Array.of_list ([exe; "-slice"; "1/1"; "-list-test"] @ selectors))
+              (Unix.environment ()) in
+          let paths = In_channel.input_lines output in
+          let message = In_channel.input_all errors in
+          Unix.close_process_full process, paths, message in
+        let listed selectors =
+          let status, paths, message = list selectors in
+          assert_equal ~msg:message (Unix.WEXITED 0) status;
+          paths in
+        let refused reason selectors =
+          let status, paths, message = list selectors in
+          assert_equal ~msg:message (Unix.WEXITED 2) status;
+          assert_equal ~printer:(String.concat "\n") [] paths;
+          assert_bool message (contains message reason) in
+        let short = "InvarGenT:liquid_gauss" in
+        let label path = List.hd (List.rev (String.split_on_char ':' path)) in
+        let check msg expected selectors =
+          assert_equal ~msg ~printer:(String.concat "\n")
+            expected (List.map label (listed selectors)) in
+        assert_bool "the name should be a substring of a sibling's"
+          (List.length (listed ["-only-name"; short]) > 1);
+        check "one exact name" ["liquid_gauss"] ["-only-exact"; short];
+        check "both selectors add up" ["pointwise_rbtree_rotate"; "liquid_gauss"]
+          ["-only-exact"; short; "-only-name"; "InvarGenT:pointwise_rbtree_rotate"];
+        assert_equal ~msg:"a case both selectors match is listed once"
+          ~printer:(String.concat "\n") (listed ["-only-name"; short])
+          (listed ["-only-name"; short; "-only-exact"; short]);
+        refused "No test is named -only-exact \"InvarGenT:liquid_gaus\""
+          ["-only-exact"; "InvarGenT:liquid_gaus"];
+        refused "No test is named -only-exact \"liquid_gauss\""
+          ["-only-name"; short; "-only-exact"; "liquid_gauss"];
+        refused "Cannot combine -only-exact and -only-test"
+          ["-only-exact"; short; "-only-test"; "InvarGenT:0"]);
       "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
         let msg = "Quantifier violation" in
         let loc = Defs.dummy_loc in
