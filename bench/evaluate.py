@@ -2572,24 +2572,22 @@ def invargent_rev(exclude_paths=()):
         rel = _repo_relpath(path)
         if rel is not None:
             pathspecs.append(":(literal,exclude)" + rel)
-    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT,
+    # Name the repository instead of letting Git search for one: an unpacked
+    # artifact may sit inside an unrelated repository.
+    env = dict(os.environ, GIT_DIR=".git", GIT_WORK_TREE=".")
+    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT, env=env,
                                     capture_output=True)
-    # An unpacked artifact may sit inside an unrelated repository, whose HEAD
-    # says nothing about this tree. The prefix is empty at the top level of a
-    # work tree, but also anywhere outside one, as inside a bare repository.
     try:
-        head = git("rev-parse", "--is-inside-work-tree", "--show-prefix", "HEAD")
+        head = git("rev-parse", "HEAD")
     except FileNotFoundError:
         return UNKNOWN_REV
-    top_level = b"true\n\n"
-    if head.returncode != 0 or not head.stdout.startswith(top_level):
+    if head.returncode != 0:
         return UNKNOWN_REV
-    commit = head.stdout[len(top_level):].strip()
     # Only whether status printed anything matters, so filenames stay raw bytes.
     status = git("status", "--porcelain", "--untracked-files=normal", "--",
                  *pathspecs)
     dirty = status.returncode != 0 or bool(status.stdout.strip())
-    return decode_output(commit) + (
+    return decode_output(head.stdout.strip()) + (
         " (uncommitted changes)" if dirty else "")
 
 

@@ -8408,7 +8408,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
                     f"#!{sys.executable}\n"
                     "import os, sys\n"
                     "if sys.argv[1] == 'rev-parse':\n"
-                    "    sys.stdout.buffer.write(b'true\\n\\ndeadbeef\\n')\n"
+                    "    sys.stdout.buffer.write(b'deadbeef\\n')\n"
                     "elif sys.argv[1] == 'status' and os.environ.get('FAKE_GIT_DIRTY') == '1':\n"
                     "    sys.stdout.buffer.write(b' M src/bad\\xff.ml\\n')\n"
                 )
@@ -9028,6 +9028,21 @@ class InvargentRevScopeTest(unittest.TestCase):
                  mock.patch.object(evaluate, "ROOT", in_bare):
                 self.assertEqual(recorded(), "unknown")
 
+            for name in ("\nartifact", "true\n\n" + "a" * 40, "empty-git"):
+                nested = os.path.join(repo, name)
+                os.mkdir(nested)
+                if name == "empty-git":
+                    os.mkdir(os.path.join(nested, ".git"))
+                with self.subTest(case=name), \
+                     mock.patch.object(evaluate, "ROOT", nested):
+                    self.assertEqual(recorded(), "unknown")
+
+            linked = os.path.join(plain, "linked")
+            git("worktree", "add", "--detach", linked, head)
+            with self.subTest(case="linked worktree"), \
+                 mock.patch.object(evaluate, "ROOT", linked):
+                self.assertEqual(recorded(), head)
+
             with self.subTest(case="git not installed"), \
                  mock.patch.dict(os.environ, {"PATH": plain}):
                 self.assertEqual(evaluate.invargent_rev(), "unknown")
@@ -9048,7 +9063,7 @@ class InvargentRevScopeTest(unittest.TestCase):
                     f"#!{sys.executable}\n"
                     "import sys\n"
                     "if sys.argv[1] == 'rev-parse':\n"
-                    "    sys.stdout.buffer.write(b'true\\n\\ndeadbeef\\n')\n"
+                    "    sys.stdout.buffer.write(b'deadbeef\\n')\n"
                     "elif sys.argv[1] == 'status':\n"
                     "    sys.exit(128)\n"
                 )
