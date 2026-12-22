@@ -1,4 +1,8 @@
-"""End-to-end guard probes and controls for the corpus tally."""
+"""End-to-end guard probes and controls for the corpus tally.
+
+Usage: python3 -B bench/test_guard_holes.py [--probe-bin PATH] [unittest arguments...]. The option
+names GuardProbe.exe; without it the suite runs the binary under _build.
+"""
 
 import contextlib
 import io
@@ -13,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import guard_holes as gh
+from suite_options import take_binaries, write_wrapper
 
 
 ROW = ["example", "sprint", "", "", ""]
@@ -511,7 +516,32 @@ let at_zero = only (Pick 0)
             self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("undecided", None, None))
 
 
+class CommandLine(unittest.TestCase):
+    PROBE_TEST = "GuardHoles.test_malformed_edits_fail_closed"
+
+    def run_suite(self, *arguments):
+        return subprocess.run([sys.executable, "-B", __file__, *arguments],
+                              capture_output=True, text=True, timeout=600)
+
+    def test_named_test_runs_a_probe_without_an_exe_suffix(self):
+        with tempfile.TemporaryDirectory(prefix="it's ") as directory:
+            probe = Path(directory, "probe")
+            ran = write_wrapper(probe, gh.PROBE)
+            proc = self.run_suite("--probe-bin", str(probe), self.PROBE_TEST)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Ran 1 test ", proc.stderr)
+            self.assertTrue(ran.exists(), "the suite ran another probe")
+
+    def test_missing_probe_is_refused_before_any_test(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory, "probe")
+            proc = self.run_suite(f"--probe-bin={missing}", self.PROBE_TEST)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn(f"--probe-bin: not an executable file: {missing}", proc.stderr)
+        self.assertNotIn("Ran ", proc.stderr)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 2 and sys.argv[1].endswith(".exe"):
-        gh.PROBE = Path(sys.argv.pop()).resolve()
-    unittest.main()
+    (probe_bin,), unittest_argv = take_binaries(sys.argv, "--probe-bin")
+    gh.PROBE = probe_bin or gh.PROBE
+    unittest.main(argv=unittest_argv)

@@ -238,8 +238,9 @@
 (rule
  (alias runtest)
  (deps ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py
+       ../bench/suite_options.py
        ../bench/README.md ../bench/results/guard_holes.tsv)
- (action (run python3 -B ../bench/test_guard_holes.py %{exe:GuardProbe.exe})))
+ (action (run python3 -B ../bench/test_guard_holes.py --probe-bin %{exe:GuardProbe.exe})))
 
 (rule
  (alias runtest)
@@ -254,9 +255,11 @@
 (rule
  (alias mutation-check)
  (deps ../bench/test_mutation_study.py ../bench/mutation_study.py ../bench/evaluate.py
+       ../bench/suite_options.py
        ../bench/results/mutation/plan.csv ../bench/results/mutation/results.csv
        ../bench/results/mutation/annotated.csv ../examples/liquid_bsearch2_harder4_exact.gadt)
- (action (run python3 -B ../bench/test_mutation_study.py %{exe:GuardProbe.exe} %{exe:Main.exe})))
+ (action
+  (run python3 -B ../bench/test_mutation_study.py --probe-bin %{exe:GuardProbe.exe} --main-bin %{exe:Main.exe})))
 
 (rule
  (alias search-faults-check)
