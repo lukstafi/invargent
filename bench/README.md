@@ -450,20 +450,14 @@ python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/result
 For the paper's tables, [`bench/regenerate.py run --search-faults`](#regenerating-the-evaluation-on-two-hosts)
 runs these steps against the ablation table of the same run.
 
-The committed CSVs under `bench/results/search_faults/` were recorded at study
-commit `f5916c7c` (`f5916c7c1e7c156bf583432ee983526441601a23`). On the five
-`other type` cells from `bench/results/ablation.csv`, the checker refuted one
-(`affine_quarters` without `branch_packages`) and accepted four, all of which
-compiled, linked and ran with zero assertion failures. Across the twelve seeded
-faults over all 251 manifest programs, outcomes changed on 128 distinct
-programs: 116 changed proposals across 104 distinct programs (104 interface
-changes, 1 newly accepted program and 11 export-only certificate changes), plus
-46 intact acceptances lost (45 to search failure and 1 to the 180 s
-inference limit). The checker
-refused 109 of those 116 changed proposals (all 109 refuted, 0 undecided; 1
-recovered by `Proposer` backtracking under the ordinary CLI) and accepted 7
-(5 executed with zero assertion failures and 2 unlinked on missing `getRow`,
-with 0 compile failures requiring `-full_annot` retry).
+`doc/icfp27/gen_numbers.py` counts the committed CSVs of
+`bench/results/search_faults/`, whose headers name the study commit. It writes
+the results as `\SearchFaultsTable` in [`tables.tex`](../doc/icfp27/tables.tex):
+for the ablation's `other type` cells and for each fault over the whole
+manifest, the table gives the changed proposals, how many of them the checker
+refused and accepted, how many accepted exports ran, their assertion failures,
+and the intact acceptances lost. The `\NSearchFault...` macros in
+[`numbers.tex`](../doc/icfp27/numbers.tex) break these totals down.
 
 ## Guard holes
 

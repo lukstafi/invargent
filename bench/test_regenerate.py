@@ -14,7 +14,8 @@ import regenerate as regen
 
 def sample(directory, platform, *, revision="a" * 40, floor=None, verdict="yes",
            replay_hash=None, seconds=1, retries="liquid_bsearch,0\n",
-           trip=("liquid_bsearch", "verified"), trip_compiler=None, trip_verdict="accepts"):
+           trip=("liquid_bsearch", "verified"), trip_compiler=None, trip_verdict="accepts",
+           subset=True):
     directory.mkdir()
     meta = f"invargent: {revision}\ncompiler_sha256: {platform}\n"
     (directory / "toolchain.txt").write_text(meta, encoding="utf-8")
@@ -43,12 +44,14 @@ def sample(directory, platform, *, revision="a" * 40, floor=None, verdict="yes",
     (directory / "invariant_retries.csv").write_text(
         header + f"# results_sha256: {digest}\nprogram,invariant_retries\n" + retries,
         encoding="utf-8")
-    repeat = directory / "1-liquid_bsearch/export_only.csv"
-    repeat.parent.mkdir()
-    repeat.write_bytes(results.read_bytes())
+    for name, path in regen.repeats(subset):
+        repeat = directory / path
+        repeat.parent.mkdir()
+        repeat.write_text(results.read_text(encoding="utf-8").replace("liquid_bsearch", name),
+                          encoding="utf-8")
     hashes = {path: regen.ev.file_sha256(directory / path)
-              for path in regen.files_for_comparison(True)}
-    receipt = dict(platform=platform, measured_revision=revision, subset=True, sha256=hashes)
+              for path in regen.files_for_comparison(subset)}
+    receipt = dict(platform=platform, measured_revision=revision, subset=subset, sha256=hashes)
     (directory / "run.json").write_text(json.dumps(receipt), encoding="utf-8")
 
 
@@ -74,6 +77,40 @@ class Regeneration(unittest.TestCase):
         self.assertEqual(result["linux_over_mac"]["floor_division"]["count"], 0)
         self.assertIsNone(result["publication_revision"])
         self.assertEqual(len(list(regen.repeats(False))), 9)
+
+    def load_summary(self, summary):
+        """Read a summary as gen_numbers.py does, with the counts of the Mac tables."""
+        (self.mac / "cross_host.json").write_text(json.dumps(summary, allow_nan=False),
+                                                  encoding="utf-8")
+        rows = {name: regen.ev.read_csv_with_header(self.mac / (name + ".csv"))[2]
+                for name in regen.TABLES}
+        return regen.gen_numbers.load_cross_host(
+            self.mac, "a" * 40, {name: len(table) for name, table in rows.items()},
+            rows["results"], rows["floor_division"])
+
+    def test_paper_reads_the_summary(self):
+        for seconds, timed, median in ((1, "1", "2.00"), (0.25, "0", "--")):
+            with self.subTest(seconds=seconds):
+                self.mac = self.mac.with_name(f"mac-{timed}")
+                self.linux = self.linux.with_name(f"linux-{timed}")
+                sample(self.mac, "darwin", subset=False, seconds=seconds)
+                sample(self.linux, "linux", subset=False, seconds=2 * seconds)
+                with redirect_stderr(io.StringIO()):
+                    summary = regen.summarize(self.mac, self.linux)
+                macros = self.load_summary(summary)
+                self.assertEqual(macros["CrossHostPairedRows"], "5")
+                self.assertEqual(macros["CrossHostManifestTimed"], timed)
+                self.assertEqual(macros["CrossHostManifestMedian"], median)
+                for name in regen.TABLES:
+                    for field, key, value, message in (
+                            ("table_sha256", name + ".csv", "0" * 64,
+                             rf"stale summary \({name}\.csv"),
+                            ("paired_by_table", name, summary["paired_by_table"][name] + 1,
+                             f"paired_by_table.{name} is")):
+                        with self.subTest(field=field, key=key):
+                            changed = {**summary, field: {**summary[field], key: value}}
+                            with self.assertRaisesRegex(ValueError, message):
+                                self.load_summary(changed)
 
     def test_checkout_alias(self):
         alias = self.mac.parent / "alias"

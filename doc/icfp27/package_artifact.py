@@ -105,8 +105,8 @@ def snapshot(commit, paths):
 def cited_modules(papers):
     """Name the Lean modules cited in the ICFP sources, given as path and bytes."""
     return sorted({module for path, data in papers.items()
-                   for _, modules in lean_citations.PAPERS[ROOT / path](data.decode("utf-8"))
-                   for module in modules})
+                   for citation in lean_citations.PAPERS[ROOT / path](data.decode("utf-8"))
+                   for module in citation.modules})
 
 
 def select_proofs(files, modules):
