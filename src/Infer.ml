@@ -3199,7 +3199,8 @@ type guard_entry = {
 type unguarded_result =
   | Result_shared
   | Result_undecided of string
-  | Result_differs  (** It differs between calls under every guard. *)
+  | Result_differs
+  (** It differs between calls under every guard, unless it is existential. *)
 
 (* A copy of [cn] with the free variables in [ren] renamed and every binder
    fresh, so that the copy and the original can share one prefix. [fresh]
@@ -4680,9 +4681,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     wrap (And (then_cn :: else_cn :: List.map caller l.callers), u1 || u2) in
                   (* A guard on indices that nothing bounds leaves the [else]
                      arm a half-space of arguments. A result varying linearly
-                     with them still varies there, so it is the only result
-                     the loop can have. A premise or bound may narrow the
-                     arguments until a guard fixes the result. *)
+                     with them still varies there, so no other linear result
+                     types the loop. A relation such as [m = max (k, 1)] could,
+                     but inference finds one for the existential result of an
+                     [eif] only. A premise or bound may narrow the arguments
+                     until a guard fixes the result. *)
                   let unbounded () =
                     let fixed = VarSet.diff all_enclosing instance_vars in
                     let lets = ref VarSet.empty in
@@ -4741,7 +4744,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 | Result_differs ->
                   mk_guard Holes.Guard_failed ~comparisons:[] ~carriers:[]
                     ~else_status:None ~edit:None
-                    ~reason:(Some ("no guard makes the loop typable: " ^ recursive_result_msg))
+                    ~reason:(Some ("no guard lets inference type the loop: " ^ recursive_result_msg))
                 | Result_undecided msg ->
                   mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
                     ~else_status:None ~edit:None

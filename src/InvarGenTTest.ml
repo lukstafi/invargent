@@ -9011,7 +9011,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let r, loop = single_guard "let f x = let rec g k = if ? then g (k + 1) else k in g x" in
       assert_equal Holes.Guard_failed loop.guard_outcome;
       assert_equal ~printer:(Option.value ~default:"none")
-        (Some "no guard makes the loop typable: the result differs between recursive calls")
+        (Some "no guard lets inference type the loop: the result differs between recursive calls")
         loop.guard_reason;
       assert_bool "the shared result remains open" r.any_type);
   "#1034 guard: a loop is reported untypable only when every guard fails" >:: (fun () ->
@@ -9024,7 +9024,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let untypable ?(guards = ["1 <= k"; "k <= 4"; "0 <= k && k <= 0"]) source =
         assert_equal ~msg:source ~printer
           (Holes.Guard_failed,
-           Some "no guard makes the loop typable: the result differs between recursive calls")
+           Some "no guard lets inference type the loop: the result differs between recursive calls")
           (report source);
         List.iter (fun guard ->
             match infer_source (splice source guard) with
