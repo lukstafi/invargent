@@ -10,11 +10,13 @@ from math import isqrt
 from pathlib import Path
 import runpy
 import sys
-import z3
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True) in thesis-review-62.py")
+import z3
 
 # Load thesis-review-64.py once and reuse its SIGNED and BASE namespaces so
 # thesis-review-62.py is not executed multiple times.

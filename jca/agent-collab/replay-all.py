@@ -34,6 +34,10 @@ SIGTERM stops the active check before terminating the runner. Cleanup
 covers its process group and descendant groups still visible under it
 in the process tree, including children that started a new session.
 """
+import replay_support
+if __name__ == "__main__":
+    # Self-tests that need no newer interpreter import this file for its tables.
+    replay_support.require_python(__file__, *replay_support.REPLAY_ALL_PYTHON)
 import argparse
 import ast
 import io
@@ -50,7 +54,6 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-import replay_support
 from replay_instrumented import kill_process_tree, validate_executable_file
 
 HERE = Path(__file__).resolve().parent
@@ -421,6 +424,10 @@ def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=
         if not args.lean and (matches_nested or any(wanted(f.name) for f in HERE.glob("*.lean"))):
             message += "\nLean files and refined-datatypes/replay.py require --lean."
         sys.exit(message)
+    if any(name == "replay_instrumented_test.py" for name, _ in planned):
+        # Before the import probe, whose missing packages would hide the interpreter.
+        replay_support.require_python("replay_instrumented_test.py",
+                                      *replay_support.INSTRUMENTED_TEST_PYTHON)
     if planned or nested_python:
         check_python_imports(env)
     if compiler_display:

@@ -1,5 +1,6 @@
 """Replay constructor-value inference against generated OCaml and ground type instances."""
 import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
 replay_support.guard(__name__, __file__, revision="a3e9d71", compiler="--compiler")
 import argparse
 from fractions import Fraction
