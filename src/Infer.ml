@@ -220,30 +220,54 @@ let signature_target = function
       | _ -> None in
     result 0 ty
 
-let normalize_with_target ?target e =
+let unwind_app expr =
+  let rec aux args = function
+    | App (f, a, _) -> aux (a :: args) f
+    | head -> head, args in
+  aux [] expr
+
+(* [target] is the written existential result, as the number of arrows before it
+   and its package. A tail that can already be another package, a callee's or a
+   toplevel value's, is opened and packed again as the written one: two packages
+   never have equal types, and the constructor makes the opened facts prove the
+   written postcondition. Every other tail still needs [efunction] or [ematch].
+   [non_package] holds the local names that are no package: a [let] has opened
+   what it binds, and an argument cannot be existential. It also holds a
+   recursive name inside its own definition, whose bare use packing would hide
+   from [is_rec_value]. *)
+let normalize_with_target ?target ?(non_package=[]) e =
   (*[* Format.printf
     "normalize_expr: e=@\n%a@\n%!" pr_uexpr e; *]*)
   let new_ex_types = ref [] in
-  let rec aux ?target k' e =
+  let returns_package non_package e = match unwind_app e with
+    | Var (x, _), [] -> not (List.mem x non_package)
+    | Var _, _ -> true
+    | _ -> false in
+  let rec aux ?target ?(non_package=[]) k' e =
     match k', target, e with
     | Some k, _, e when not (ex_intro_elim e) ->
       pack_value k (aux None e)
+    | None, Some (0, id), (Var _ | App _) when returns_package non_package e ->
+      pack_value id (aux None e)
     | _, _, ((Var _ | Num _ | String _) as x) -> x
     | _, _, Cons (k, es, lc) -> Cons (k, List.map (aux None) es, lc)
     | _, _, App (e1, e2, lc) ->
       let target = match target with
         | None -> None | Some (depth, id) -> Some (depth + 1, id) in
-      App (aux ?target k' e1, aux None e2, lc)
+      App (aux ?target ~non_package k' e1, aux None e2, lc)
     | _, _, NumAdd (e1, e2, lc) -> NumAdd (aux None e1, aux None e2, lc)
     | _, _, NumCoef (x, e, lc) -> NumCoef (x, aux None e, lc)
     | _, _, Lam ((), cls, lc) ->
       let target = match target with
         | Some (depth, id) when depth > 0 -> Some (depth - 1, id)
         | _ -> None in
-      Lam ((), List.map (aux_cl ?target k') cls, lc)
+      Lam ((), List.map (aux_cl ?target ~non_package k') cls, lc)
     | None, Some (1, id), ExLam (_, cls, lc) ->
       (* Each branch must pack a witness of the written existential. *)
       Lam ((), List.map (aux_cl (Some id)) cls, lc)
+    | None, Some (depth, id), ExLam (_, cls, lc) when depth > 1 ->
+      (* The written package belongs to the last arrow. *)
+      Lam ((), List.map (aux_cl ~target:(depth - 1, id) ~non_package None) cls, lc)
     | None, _, ExLam (k, cls, lc) ->
       let chi_id = incr fresh_chi_id; !fresh_chi_id in
       let ety_cn = Extype k in
@@ -269,20 +293,23 @@ let normalize_with_target ?target e =
       Lam ((), List.map (aux_cl k') cls, lc)
     | _, _, Letrec (docu, sch, x, e1, e2, lc) ->
       (* A written existential result is packed as at toplevel. *)
-      Letrec (docu, sch, x, aux ?target:(signature_target sch) None e1,
-              aux ?target k' e2, lc)
+      let outer = List.filter ((<>) x) non_package in
+      Letrec (docu, sch, x,
+              aux ?target:(signature_target sch) ~non_package:(x :: outer) None e1,
+              aux ?target ~non_package:outer k' e2, lc)
     | _, _, Letin (docu, p, e1, e2, lc) ->
-      Letin (docu, p, aux None e1, aux ?target k' e2, lc)
+      Letin (docu, p, aux None e1,
+             aux ?target ~non_package:(pat_vars non_package p) k' e2, lc)
     | _, _, ((AssertFalse _ | Hole _) as e) -> e
     | _, _, RuntimeFailure (e, lc) -> RuntimeFailure (aux None e, lc)
     | _, _, AssertLeq (e1, e2, range, lc) ->
-      AssertLeq (e1, e2, aux ?target k' range, lc)
+      AssertLeq (e1, e2, aux ?target ~non_package k' range, lc)
     | _, _, AssertEqty (e1, e2, range, lc) ->
-      AssertEqty (e1, e2, aux ?target k' range, lc)
-  and aux_cl ?target k' (p, guards, e) =
+      AssertEqty (e1, e2, aux ?target ~non_package k' range, lc)
+  and aux_cl ?target ?(non_package=[]) k' (p, guards, e) =
     p, List.map (fun (e1,e2) -> aux None e1, aux None e2) guards,
-    aux ?target k' e in
-  let e = aux ?target None e in
+    aux ?target ~non_package:(pat_vars non_package p) k' e in
+  let e = aux ?target ~non_package None e in
   !new_ex_types, e
 
 let normalize_expr e = normalize_with_target e
@@ -452,7 +479,8 @@ let normalize_item item =
         pr_cns name (pr_sep_list "," pr_cns) enum) phantom_enumeration; *]*)
     [], item
   | LetRecVal (docu, x, e, ty, tes, lc) ->
-    let extys, e = normalize_with_target ?target:(signature_target ty) e in
+    let extys, e =
+      normalize_with_target ?target:(signature_target ty) ~non_package:[x] e in
     let extys, tes = fold_map
         (fun extys e ->
            let more_extys, e = normalize_expr e in
@@ -5375,12 +5403,6 @@ let rec has_num_sort = function
   | Fun (a, b) -> has_num_sort a || has_num_sort b
   | TCons (_, ts) -> List.exists has_num_sort ts
   | _ -> false
-
-let unwind_app expr =
-  let rec aux args = function
-    | App (f, a, _) -> aux (a :: args) f
-    | head -> head, args in
-  aux [] expr
 
 let unindexed_constructor tag =
   match Hashtbl.find_opt sigma tag with

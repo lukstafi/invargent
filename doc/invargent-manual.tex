@@ -278,6 +278,12 @@ use a value of an existential type, we have to bind it with a
 will not be unpacked. An existential type will be automatically unpacked
 before being ``repackaged'' as another existential type.
 
+When the existential result type of a definition is written, or read from the
+\tmverbatim{.gadti} file by \tmverbatim{-verify} or \tmverbatim{-update}, a
+\tmverbatim{function} or a plain value can also return the existential result
+of a call, or a toplevel value of an existential type. The result is then
+unpacked and repackaged as the written type.
+
 An inferred signature can simplify an existential constraint when two
 parameters coincide or one bound implies another. The checker verifies that
 the two constraints are equivalent under the enclosing precondition.
