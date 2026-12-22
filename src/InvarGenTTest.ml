@@ -4161,7 +4161,9 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
    let any = `Kept ("any type", []) in
    let case (label, body, expected) =
      label >:: (fun () ->
-         let rs, _ = run_hole_obs_test (positive ^ {hole|external let id : ∀a. a → a = "fun x -> x"
+         let rs, _ = run_hole_obs_test (positive ^ {hole|datatype Two : type
+datacons Two : ∀a. a * a ⟶ Two a
+external let id : ∀a. a → a = "fun x -> x"
 |hole} ^ "let f = fun u -> " ^ body ^ "\n") in
          assert_equal ~printer:string_of_int (List.length expected) (List.length rs);
          List.iter2 (fun r -> function
@@ -4230,6 +4232,78 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "used by a function written at the call",
      "let rec g = fun k -> let _ = (fun x -> let y = x in positive y) (g 0) in ? in g 1",
      [refused];
+     "written precondition on an ignored argument",
+     "let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> True in let rec g = fun k -> let _ = pos (g 0) in ? in g 1",
+     [refused];
+     "written scheme of an identity function",
+     "let rec h : ∀n. Integer n → Integer n = fun x -> x in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
+     "partial signature of an ignoring function",
+     "let rec h : ∀n[_]. Integer n → Bool = fun x -> True in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
+     "monomorphic alias of a recursive function",
+     "let rec h = fun x -> x in let j = h in let _ = j 0 in let rec g = fun k -> let _ = j (g 0) in ? in g 1",
+     [refused];
+     "alias that shadows a recursive function",
+     "let rec h = fun x -> x in let h = h in let _ = h 0 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
+     "recursive name of a written scheme",
+     "let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> True in let rec h = pos in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
+     "ignored pair in a mixed tuple",
+     "let rec g = fun k -> let _ = (fun ((_, _), _) -> 0) (g 0, positive) in ? in g 1",
+     [refused];
+     "joined by a branch of a recursive function",
+     "let rec h = fun x -> match u with True -> x | False -> 7 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
+     "joined by a branch of a function written at the call",
+     "let rec g = fun k -> let _ = (fun x -> match u with True -> x | False -> 7) (g 0) in ? in g 1",
+     [refused];
+     "joined by a constructor in a recursive function",
+     "let rec h = fun x -> Two (x, True) in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
+     "joined by a constructor in a function written at the call",
+     "let rec g = fun k -> let _ = (fun x -> Two (x, True)) (g 0) in ? in g 1",
+     [refused];
+     "used by a closure that is never called",
+     "let rec g = fun k -> let r = g 0 in let m = fun y -> positive r in ? in g 1",
+     [refused];
+     "recursive call in a closure that is never called",
+     "let rec g = fun k -> let m = fun y -> positive (g 0) in ? in g 1",
+     [refused];
+     "used by a closure over a closure",
+     "let rec g = fun k -> let r = g 0 in let q = fun w -> r in let t = fun w -> q w in let m = fun y -> positive (t 0) in ? in g 1",
+     [refused];
+     "branch in a closure that is never called",
+     "let rec g = fun k -> let m = fun y -> match u with True -> positive (g 0) | False -> True in ? in g 1",
+     [refused];
+     "recursive function joined by a branch",
+     "let rec g = fun k -> let m = fun y -> match u with True -> g | False -> fun z -> 0 in ? in g 1",
+     [refused];
+     "closure in a type assertion",
+     "let rec g = fun k -> let r = g 0 in assert type (fun y -> r) = (fun y -> 0); ? in g 1",
+     [refused];
+     "used by a second closure of a called lambda",
+     "let rec h = fun x -> fun y -> positive x in let _ = h 0 0 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [refused];
+     "closure in a constructor",
+     "let rec g = fun k -> let r = g 0 in let _ = Two ((fun y -> r), (fun y -> 0)) in ? in g 1",
+     [refused];
+     "recursive function in a constructor",
+     "let rec g = fun k -> let _ = Two (g, (fun y -> 0)) in ? in g 1",
+     [refused];
+     "closure passed to a written scheme",
+     "let rec h : ∀n[0 ≤ n]. (Integer 0 → Integer n) → Bool = fun q -> True in let rec g = fun k -> let r = g 0 in let _ = h (fun y -> r) in ? in g 1",
+     [refused];
+     "closure passed to a monomorphic function",
+     "let h = fun q -> 0 in let _ = h (fun y -> 0) in let rec g = fun k -> let r = g 0 in let _ = h (fun y -> r) in ? in g 1",
+     [refused];
+     "recursive function in a tuple passed to a monomorphic function",
+     "let h = fun z -> 0 in let _ = h ((fun y -> 7), 0) in let rec g = fun k -> let _ = h (g, 0) in ? in g 1",
+     [refused];
+     "recursive function taken from a tuple",
+     "let rec g = fun k -> let m = fun y -> let (h, _) = (g, 0) in positive (h 0) in ? in g 1",
+     [refused];
      "used result of ten arguments",
      "let rec g = fun a -> let _ = positive (g 0 0 0 0 0 0 0 0 0 0) in fun b c d e f h i j l -> ? in g 1 2 3 4 5 6 7 8 9 10",
      [refused];
@@ -4261,6 +4335,9 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      [`Kept ("Integer n", ["0 ≤ n"]); refused];
      "returned function", "let p = ? in let rec g = fun k -> let _ = positive (g 0) in p in g",
      [refused];
+     "returned function that is not recursive",
+     "let p = ? in let get = fun x -> p in fun y -> positive (get y)",
+     [`Refused "later use of its result"];
      "returned function that uses its capture",
      "let p = ? in let rec g = fun k -> let _ = positive p in 0 in g",
      [`Refused "later use of its result"];
@@ -4290,6 +4367,15 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      [any];
      "second argument of a recursive function",
      "let rec h = fun x y -> y in let rec g = fun k -> let _ = h 0 (g 0) in ? in g 1",
+     [any];
+     "closure passed to a recursive function that ignores it",
+     "let rec h = fun q -> 0 in let rec g = fun k -> let r = g 0 in let _ = h (fun y -> r) in ? in g 1",
+     [any];
+     "recursive function passed to a function that forwards it",
+     "let rec h = fun q -> q in let rec g = fun k -> let _ = h g in ? in g 1",
+     [any];
+     "returned by a closure that is never called",
+     "let rec g = fun k -> let r = g 0 in let m = fun y -> r in ? in g 1",
      [any];
      "discarded result of ten arguments",
      "let rec g = fun a b c d e f h i j l -> let _ = g 0 0 0 0 0 0 0 0 0 0 in ? in g 1 2 3 4 5 6 7 8 9 10",

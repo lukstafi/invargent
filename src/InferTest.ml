@@ -1153,11 +1153,11 @@ let tests = "Infer" >::: [
       let h1 = mk_hole 1 in
       let cns1 = mk_oe ~lo:max_int ~hi:0 (HO.Oe_cns [[atom1]]) in
       let cns2 = mk_oe ~lo:max_int ~hi:0 (HO.Oe_cns [[atom2]]) in
-      let var_x = mk_oe ~fvs:["x"] ~lo:max_int ~hi:0 (HO.Oe_var ("x", None)) in
+      let var_x = mk_oe ~fvs:["x"] ~lo:max_int ~hi:0 (HO.Oe_var ("x", None, false)) in
       let lam_body = mk_oe ~fvs:["x"] ~lo:max_int ~hi:0 (HO.Oe_seq ([cns1], Some var_x)) in
       let lam_f = mk_oe ~lo:max_int ~hi:0 (HO.Oe_lam ([], [mk_arm ~vars:["x"] lam_body], [])) in
       let hole1_oe = mk_oe ~lo:1 ~hi:1 (HO.Oe_hole h1) in
-      let var_f = mk_oe ~fvs:["f"] ~lo:max_int ~hi:0 (HO.Oe_var ("f", None)) in
+      let var_f = mk_oe ~fvs:["f"] ~lo:max_int ~hi:0 (HO.Oe_var ("f", None, false)) in
       let app1 = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_app (var_f, hole1_oe)) in
       let app2 = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_app (var_f, app1)) in
       let seq_body = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_seq ([cns2], Some app2)) in
@@ -1174,7 +1174,7 @@ let tests = "Infer" >::: [
          unavailable with obs_ambiguous_msg and leaves requirements empty. *)
       let h2 = mk_hole 2 in
       let hole2_oe = mk_oe ~lo:2 ~hi:2 (HO.Oe_hole h2) in
-      let arm1_body = mk_oe ~fvs:["y"] ~lo:max_int ~hi:0 (HO.Oe_var ("y", None)) in
+      let arm1_body = mk_oe ~fvs:["y"] ~lo:max_int ~hi:0 (HO.Oe_var ("y", None, false)) in
       let arm2_body = mk_oe ~lo:max_int ~hi:0 (HO.Oe_cns [[atom1]]) in
       let choice_lam =
         mk_oe ~lo:max_int ~hi:0

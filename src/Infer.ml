@@ -1199,7 +1199,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oe_fvs, (oe_lo, oe_hi) = match oe_kind with
         | Oe_cns _ | Oe_abort -> [], (max_int, 0)
         | Oe_hole h -> [], (h.hole_id, h.hole_id)
-        | Oe_var (x, _) | Oe_global_alias (x, _) -> [x], (max_int, 0)
+        | Oe_var (x, _, _) | Oe_global_alias (x, _) -> [x], (max_int, 0)
         | Oe_seq (es, ret) ->
           let all = match ret with Some e -> e :: es | None -> es in
           merge_fvs (List.map (fun e -> e.oe_fvs) all), merge_range all
@@ -1443,7 +1443,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let var = match cns_ref, res with
         | None, TVar v when Hashtbl.mem global_aliases v ->
           Oe_global_alias (x, Hashtbl.find global_aliases v)
-        | _ -> Oe_var (x, cns_ref) in
+        | _ ->
+          (* Only an inferred [let rec] gives its name this scheme. *)
+          let direct = match List.assoc x gamma with
+            | [b], [PredVarU (_, TVar b', _)], TVar b'' -> b = b' && b = b''
+            | _ -> false in
+          Oe_var (x, cns_ref, direct) in
       let oe = mk_oe (Oe_seq ([cns_oe], Some (mk_oe var))) in
       (cn, e), oe
     | Num (i, loc) as e ->
