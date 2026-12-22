@@ -688,6 +688,7 @@ def load_ablation(csv_path):
                 "outcome": r["outcome"],
                 "baseline": r["baseline"],
                 "first_outcome": first_outcome,
+                "flags": r.get("flags"),
             }
     for (prog, strat), cell in cells.items():
         if prog not in base:
@@ -699,6 +700,11 @@ def load_ablation(csv_path):
             raise ValueError(
                 "ablation.csv %s (%s): baseline %r disagrees with none outcome %r"
                 % (prog, strat, cell["baseline"], base[prog]["outcome"])
+            )
+        if cell["flags"] != base[prog]["flags"]:
+            raise ValueError(
+                "ablation.csv %s (%s): flags %r disagree with none flags %r"
+                % (prog, strat, cell["flags"], base[prog]["flags"])
             )
     for prog, b in base.items():
         if b["outcome"] in ("timeout", "killed"):

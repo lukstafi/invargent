@@ -1333,21 +1333,23 @@ class GenNumbersCliTest(unittest.TestCase):
         flagged = sum(bool(r["flags"]) for r in rows)
         self.assertEqual(sum(int(macros[n]) for n in names[:3]), flagged)
 
-        # Move two rows to -auto as the evaluator would record them.
+        # Write out the winning settings, then move two rows to -auto as the
+        # evaluator would record them. The published table may have such rows.
+        fields = ("auto_settings", "auto_attempt", "auto_failed_time")
+        for row in rows:
+            row.update(flags=" ".join(gen_numbers.search_flags(row)), **dict.fromkeys(fields, ""))
+        chosen = gen_numbers.option_counts(rows)["SteeredPrograms"]
         moved = [r for r in rows if r["flags"] == "-prefer_guess"][:2]
         for row in moved:
             row.update(flags="-auto", auto_settings="-prefer_guess", auto_attempt="4",
                        auto_failed_time="0.250")
-        for row in rows:
-            for field in ("auto_settings", "auto_attempt", "auto_failed_time"):
-                row.setdefault(field, "")
-        cols = [*cols, "auto_settings", "auto_attempt", "auto_failed_time"]
+        cols = [c for c in cols if c not in fields] + [*fields]
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
             proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual([got[n] for n in names],
-                             [str(int(macros["SteeredPrograms"]) - 2), "2",
+                             [str(chosen - 2), "2",
                               macros["OtherOptionPrograms"], "0.5"])
             for change, message in (
                     ({"auto_settings": "-prefer_bound_to_local"}, "but -auto won with"),
@@ -2209,6 +2211,8 @@ class GenNumbersCliTest(unittest.TestCase):
             bad_baseline = [dict(r) for r in rows]
             non_none_idx = next(i for i, r in enumerate(bad_baseline) if r["strategy"] != "none")
             bad_baseline[non_none_idx]["baseline"] = "rejects" if bad_baseline[non_none_idx]["baseline"] == "accepts" else "accepts"
+            bad_flags = [dict(r) for r in rows]
+            bad_flags[non_none_idx]["flags"] = "-auto"
             bad_outcome = [dict(r) for r in rows]
             bad_outcome[non_none_idx]["outcome"] = "mystery"
             bad_unstable_same = [dict(r) for r in rows]
@@ -2244,6 +2248,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 ("unknown-reached", _serialize_csv(header, cols, bad_reached), "unknown reached strategies"),
                 ("missing-reached-prefix", _serialize_csv(header, cols, bad_prefix), "lacks 'reached: ' prefix"),
                 ("baseline-mismatch", _serialize_csv(header, cols, bad_baseline), "disagrees with none outcome"),
+                ("flags-mismatch", _serialize_csv(header, cols, bad_flags), "disagree with none flags"),
                 ("bad-outcome", _serialize_csv(header, cols, bad_outcome), "invalid outcome"),
                 ("bad-unstable-same", _serialize_csv(header, cols, bad_unstable_same), "invalid outcome"),
                 ("bad-unstable-equal", _serialize_csv(header, cols, bad_unstable_eq), "invalid outcome"),
