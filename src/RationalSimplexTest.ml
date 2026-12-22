@@ -79,13 +79,9 @@ let build_affine_validity_dual ~fresh loc columns constant eqs bounds =
       cols (Leq (row (constant, !/0), zero, loc) :: signs) in
   private_vars, dual
 
-let count_solve ?reduce_pending ?limit ~vars dependent =
-  let cmp_v x y =
-    match VarSet.mem x vars, VarSet.mem y vars with
-    | true, false -> -1
-    | false, true -> 1
-    | _ -> compare x y in
-  let cmp_w = order_rows cmp_v in
+(* Run [solve_with] under a row [limit], telling the rows it charged from the
+   batch the limit refused. *)
+let count_rows ?limit solve_with =
   let used = ref 0 in
   let refused = ref 0 in
   let charge n =
@@ -97,20 +93,41 @@ let count_solve ?reduce_pending ?limit ~vars dependent =
         raise (Projection_limit Rows))
       else used := !used + n in
   try
-    let sol =
-      solve ~charge ?reduce_pending ~cnj:dependent ~cmp_v ~cmp_w (fun _ -> false) in
+    let sol = solve_with charge in
     `Ok (!used, sol)
   with Projection_limit Rows ->
     `Limit (!used, !refused)
+
+let count_solve ?reduce_pending ?limit ~vars dependent =
+  let cmp_v x y =
+    match VarSet.mem x vars, VarSet.mem y vars with
+    | true, false -> -1
+    | false, true -> 1
+    | _ -> compare x y in
+  let cmp_w = order_rows cmp_v in
+  count_rows ?limit (fun charge ->
+      solve ~charge ?reduce_pending ~cnj:dependent ~cmp_v ~cmp_w (fun _ -> false))
 
 let project_visible ~vars (eqs, bounds, _, _) =
   let visible m _ = not (mon_has_any vars m) in
   expand_eqineqs (MonMap.filter visible eqs) (MonMap.filter visible bounds)
 
 (* Independent SMT verification of [(exists private_vars. dependent) <=> proj]
-   over Real arithmetic using the checker's solver and SMT constructors. *)
+   over Real arithmetic using the checker's solver and SMT constructors.
+   [solve] eliminates over the rationals, and integer variables would let z3
+   accept a step that only rounding justifies, so every variable is renamed to
+   a rational one. *)
 let assert_smt_projection_equiv name ~private_vars ~dependent ~proj =
   let smt_num_conj atoms = Smt.conj (List.map Smt.num_atom atoms) in
+  let rational =
+    varmap_of_assoc
+      (List.mapi (fun i v -> v, VNam (Num_sort, "r" ^ string_of_int i))
+         (VarSet.elements
+            (VarSet.union private_vars
+               (VarSet.union (fvs_formula dependent) (fvs_formula proj))))) in
+  let dependent = List.map (NumDefs.hvsubst_atom rational) dependent
+  and proj = List.map (NumDefs.hvsubst_atom rational) proj
+  and private_vars = VarSet.map (fun v -> VarMap.find v rational) private_vars in
   let all_vars = VarSet.union (fvs_formula dependent) (fvs_formula proj) in
   let pub_vars = VarSet.elements (VarSet.diff all_vars private_vars) in
   let priv_vars = VarSet.elements private_vars in
@@ -138,7 +155,10 @@ let assert_smt_projection_equiv name ~private_vars ~dependent ~proj =
       check_unsat "forward ((exists priv. dep) => proj)" exists_dep proj_smt;
       check_unsat "reverse (proj => exists priv. dep)" proj_smt exists_dep)
 
-let capture_first_separator_stop fixture_name =
+(* Infer [fixture_name] with [Num] as its numeric sort. [Num] stops the search
+   by raising. An item it lets finish gets its answer from the ordinary
+   solver, whose retries this one search leaves out. *)
+let search_with (module Num : Sort.S) fixture_name =
   let fixture_path = TestFixtures.example_path fixture_name ^ ".gadt" in
   let saved_file = !Defs.current_file_name in
   Fun.protect
@@ -152,177 +172,9 @@ let capture_first_separator_stop fixture_name =
          Fun.protect ~finally:(fun () -> close_in ic) (fun () ->
              InvarGenT.parse (Lexing.from_channel ic)) in
        let normalized = Infer.normalize_program parsed in
-       let module Capture_num : Sort.S = struct
-         include SearchWiring.Native_num_sort
-
-         let abd ~settings q call ~discard ~negatives brs =
-           if negatives <> [] then (
-             let env = SearchWiring.num_env () in
-             let verif_brs_num = brs in
-             let concluded_under ?(strict = false) prem =
-               Aux.concat_map
-                 (fun (_, _, prem2, concl2) ->
-                    if NumDefs.subformula prem2 prem &&
-                       (not strict || not (NumDefs.subformula prem prem2))
-                    then concl2 else [])
-                 verif_brs_num in
-             let live_states = Aux.map_some (fun (_, _, prem, _) ->
-                 match NumLogic.satisfiable (prem @ concluded_under prem) with
-                 | Aux.Right st -> Some st
-                 | Aux.Left _ -> None) verif_brs_num in
-             let neg_keep_vs = VarSet.union call.Sort.bvs call.Sort.rigid_params in
-             let premise_bounds (g : formula Sort.negative) =
-               let premise = NumDefs.formula_inter g.premise g.cell in
-               let bounds =
-                 List.filter (function NumDefs.Leq _ -> true | _ -> false) premise in
-               if VarSet.subset (NumDefs.fvs_formula bounds) neg_keep_vs then bounds
-               else
-                 let enclosing = concluded_under ~strict:true g.premise in
-                 let bindings = List.filter (function
-                     | NumDefs.Eq _ as a ->
-                       not (VarSet.subset (NumDefs.fvs_atom a) neg_keep_vs)
-                     | _ -> false)
-                     (premise @ NumDefs.formula_inter enclosing g.cell) in
-                 try
-                   let _, sb, _ =
-                     NumSubst.separate_subst q ~keep:neg_keep_vs ~apply:false bindings in
-                   List.map (NumDefs.nsubst_atom sb) bounds
-                 with
-                 | NumLogic.Projection_limit _ | Terms.Contradiction _ -> bounds
-                 | Coefficient_overflow -> bounds in
-             let num_neg_cns = Aux.map_some (fun (g : formula Sort.negative) ->
-                 let elimvs = VarSet.diff (NumDefs.fvs_formula g.cell) neg_keep_vs in
-                 let premise = premise_bounds g in
-                 let last =
-                   VarSet.inter neg_keep_vs
-                     (NumDefs.fvs_formula (g.premise @ premise)) in
-                 let simplify last = snd (NumPrune.simplify env q ~last elimvs g.cell) in
-                 try
-                   let guard =
-                     try simplify last with
-                     | Coefficient_overflow
-                       when not (VarSet.is_empty last) ->
-                       simplify VarSet.empty in
-                   Some ({g with premise}, guard)
-                 with Terms.Contradiction _ -> None) negatives in
-             let sorted_live cnj =
-               NumLogic.satisfiable_sorted ~max_rows:env.knobs.search_max_rows cnj in
-             let live_neg = Aux.map_some (fun (g, guard) ->
-                 match NumLogic.satisfiable guard with
-                 | Aux.Right st when sorted_live g.Sort.cell ->
-                   Some ({g with Sort.cell = guard}, st)
-                 | _ -> None) num_neg_cns in
-             let forbidden_states = List.map snd live_neg in
-             let nonparam_uni v = q.uni_v v && not (VarSet.mem v call.Sort.bvs) in
-             let cmp_v =
-               let base_cmp = NumLogic.make_cmp q in
-               fun v1 v2 ->
-                 let c1 = nonparam_uni v1 and c2 = nonparam_uni v2 in
-                 if c1 = c2 then base_cmp v1 v2 else if c1 then -1 else 1 in
-             let cmp_w = order_rows cmp_v in
-             let is_rigid_uni v =
-               nonparam_uni v && VarSet.mem v call.Sort.rigid_params in
-             let foreign_uni v =
-               nonparam_uni v && not (VarSet.mem v call.Sort.rigid_params) in
-             let rigid_anchored vs =
-               not (VarSet.exists is_rigid_uni vs)
-               || VarSet.exists (fun w ->
-                      (VarSet.mem w call.Sort.bvs || not (q.uni_v w))
-                      && VarSet.for_all (fun u ->
-                             not (is_rigid_uni u)
-                             || (q.cmp_v u w = Left_of && call.Sort.upward_of u w)) vs)
-                    vs in
-             let cand_scope_ok d =
-               List.for_all (fun a ->
-                   let vs = fvs_atom a in
-                   not (VarSet.exists foreign_uni vs) && rigid_anchored vs) d in
-             let revert cnj =
-               let rev_sb, _, _, _ = solve ~cnj ~cmp_v ~cmp_w q.uni_v in
-               MonMap.fold (fun m w acc ->
-                   match m with
-                   | V [v] when foreign_uni v -> VarMap.add v (expand_w w) acc
-                   | V [v] when is_rigid_uni v
-                                && not (VarSet.exists nonparam_uni (fvs_w w)) ->
-                     VarMap.add v (expand_w w) acc
-                   | _ -> acc) rev_sb VarMap.empty in
-             let kept = VarSet.union call.Sort.bvs call.Sort.rigid_params in
-             let premise_bound = function
-               | Leq _ as a when VarSet.subset (fvs_atom a) kept ->
-                 (try match flatten ~cmp_v a with
-                    | Leq_w ((_ :: _, _, _) as w) -> expand_atom_opt false w
-                    | _ -> None
-                  with Projection_limit _ -> None)
-               | _ -> None in
-             let public = List.map (fun (Sort.{cell = cnj; premise; loc}, _) ->
-                 let cnj = List.map (nsubst_atom (revert cnj)) cnj in
-                 let is_guard_atom a =
-                   let vs = fvs_atom a in
-                   VarSet.exists foreign_uni vs || not (rigid_anchored vs) in
-                 let guard_cnj, cnj = List.partition is_guard_atom cnj in
-                 let atoms = NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj in
-                 let missing = List.filter (fun a ->
-                     cand_scope_ok [a] && not (List.exists (eq_atom a) atoms))
-                     (List.filter_map premise_bound premise) in
-                 atoms @ missing, loc) live_neg in
-             let variables = Defs.vars_of_map (fun (cnj, _) -> fvs_formula cnj) public in
-             let loc =
-               List.fold_left (fun lc (g, _) -> loc_union lc g.Sort.loc) dummy_loc live_neg in
-             let proj_index = ref 0 in
-             let try_subset subset_vars =
-               let fresh = Terms.fresh_num_var in
-               let normal = VarSet.fold (fun v cols -> VarMap.add v (fresh ()) cols)
-                   subset_vars VarMap.empty in
-               let offset = fresh () in
-               let columns = VarMap.map (fun a -> [a, !/1], !/0) normal in
-               let check_states states =
-                 List.iter (fun state ->
-                     let collect eqs bounds =
-                       incr proj_index;
-                       let private_vars, dual =
-                         build_affine_validity_dual ~fresh loc columns
-                           [offset, !/1] eqs bounds in
-                       let _, dependent = List.partition (fun atom ->
-                           VarSet.is_empty (VarSet.inter private_vars (fvs_atom atom)))
-                           dual in
-                       (match count_solve ~limit:NumNeg.separating_guard_max_rows
-                                ~vars:private_vars dependent with
-                        | `Limit _ ->
-                          let public_vars =
-                            VarSet.diff (fvs_formula dependent) private_vars in
-                          raise (Found_stop {
-                              proj_index = !proj_index;
-                              private_vars;
-                              public_vars;
-                              dependent;
-                            })
-                        | `Ok _ -> ());
-                       false in
-                     ignore (state_has_case
-                               ~charge:(row_charge (Some NumNeg.separating_guard_max_rows))
-                               collect state))
-                   states in
-               check_states forbidden_states;
-               check_states live_states in
-             if VarSet.cardinal variables <= NumNeg.separating_guard_max_variables then
-               try_subset variables
-             else
-               let vs = VarSet.elements variables in
-               let n_vs = List.length vs in
-               let rec search_subsets k chosen rem_len = function
-                 | _ when k = 0 -> try_subset chosen
-                 | _ when rem_len < k -> ()
-                 | [] -> ()
-                 | v :: rest ->
-                   search_subsets (k - 1) (VarSet.add v chosen) (rem_len - 1) rest;
-                   if rem_len - 1 >= k then search_subsets k chosen (rem_len - 1) rest in
-               for k = 1 to NumNeg.separating_guard_max_variables do
-                 search_subsets k VarSet.empty n_vs vs
-               done);
-           SearchWiring.Native_num_sort.abd ~settings q call ~discard ~negatives brs
-       end in
        let module Capture_sorts = struct
          let sorts : Sort.packed list = [
-           Sort.Sort (module Capture_num);
+           Sort.Sort (module Num);
            Sort.Sort (module SearchWiring.Native_order_sort);
            Sort.Sort (module SearchWiring.Native_lattice_sort);
          ]
@@ -330,24 +182,325 @@ let capture_first_separator_stop fixture_name =
        let module Capture_host =
          TermHost.Make (Capture_sorts) (SearchWiring.Phantom_family) in
        let module Capture_search = Search.Make (Capture_sorts) (Capture_host) in
+       (* Restoring the counter leaves the ordinary solver the variable
+          numbering, and so the row order, of a run without this search. *)
+       let observe ?written ?rigid_params ~uses_pos_assertions ~new_ex_types
+           ~preserve cn =
+         Terms.preserving_fresh_ids (fun () ->
+             let q_ops, _, cn = Infer.prenexize_with_prefix cn in
+             let rigid_inhabs = ref [] in
+             let exty_res_of_chi, pre_brs, arms =
+               Infer.normalize_with_arms ~rigid_inhabs q_ops cn in
+             let brs = Infer.simplify preserve q_ops pre_brs in
+             let settings = SearchWiring.settings_of_globals () in
+             SearchConfig.with_assertion_settings ~uses_pos_assertions (fun () ->
+                 let session =
+                   Capture_search.prepare ~settings ~check_only:[] ~arms ?written
+                     ?rigid_params ~rigid_inhabs:!rigid_inhabs q_ops new_ex_types
+                     exty_res_of_chi brs in
+                 ignore (Capture_search.run session ()))) in
        let solver ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
-         let q_ops, _, cn = Infer.prenexize_with_prefix cn in
-         let rigid_inhabs = ref [] in
-         let exty_res_of_chi, pre_brs, arms =
-           Infer.normalize_with_arms ~rigid_inhabs q_ops cn in
-         let brs = Infer.simplify preserve q_ops pre_brs in
-         let settings = SearchWiring.settings_of_globals () in
-         SearchConfig.with_assertion_settings ~uses_pos_assertions (fun () ->
-             let session =
-               Capture_search.prepare ~settings ~check_only:[] ~arms ?written
-                 ?rigid_params ~rigid_inhabs:!rigid_inhabs q_ops new_ex_types
-                 exty_res_of_chi brs in
-             ignore (Capture_search.run session ());
-             assert_failure ("search finished without hitting separator limit on " ^ fixture_name)) in
-       try
-         ignore (InvarGenT.infer ~check:false ~solver normalized);
-         assert_failure ("no separator stop captured for " ^ fixture_name)
-       with Found_stop cap -> cap)
+         observe ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn;
+         InvarGenT.solver ?written ?rigid_params ~uses_pos_assertions
+           ~new_ex_types ~preserve cn in
+       ignore (InvarGenT.infer ~check:false ~solver normalized))
+
+let capture_first_separator_stop fixture_name =
+  let module Capture_num : Sort.S = struct
+    include SearchWiring.Native_num_sort
+
+    let abd ~settings q call ~discard ~negatives brs =
+      if negatives <> [] then (
+        let env = SearchWiring.num_env () in
+        let verif_brs_num = brs in
+        let concluded_under ?(strict = false) prem =
+          Aux.concat_map
+            (fun (_, _, prem2, concl2) ->
+               if NumDefs.subformula prem2 prem &&
+                  (not strict || not (NumDefs.subformula prem prem2))
+               then concl2 else [])
+            verif_brs_num in
+        let live_states = Aux.map_some (fun (_, _, prem, _) ->
+            match NumLogic.satisfiable (prem @ concluded_under prem) with
+            | Aux.Right st -> Some st
+            | Aux.Left _ -> None) verif_brs_num in
+        let neg_keep_vs = VarSet.union call.Sort.bvs call.Sort.rigid_params in
+        let premise_bounds (g : formula Sort.negative) =
+          let premise = NumDefs.formula_inter g.premise g.cell in
+          let bounds =
+            List.filter (function NumDefs.Leq _ -> true | _ -> false) premise in
+          if VarSet.subset (NumDefs.fvs_formula bounds) neg_keep_vs then bounds
+          else
+            let enclosing = concluded_under ~strict:true g.premise in
+            let bindings = List.filter (function
+                | NumDefs.Eq _ as a ->
+                  not (VarSet.subset (NumDefs.fvs_atom a) neg_keep_vs)
+                | _ -> false)
+                (premise @ NumDefs.formula_inter enclosing g.cell) in
+            try
+              let _, sb, _ =
+                NumSubst.separate_subst q ~keep:neg_keep_vs ~apply:false bindings in
+              List.map (NumDefs.nsubst_atom sb) bounds
+            with
+            | NumLogic.Projection_limit _ | Terms.Contradiction _ -> bounds
+            | Coefficient_overflow -> bounds in
+        let num_neg_cns = Aux.map_some (fun (g : formula Sort.negative) ->
+            let elimvs = VarSet.diff (NumDefs.fvs_formula g.cell) neg_keep_vs in
+            let premise = premise_bounds g in
+            let last =
+              VarSet.inter neg_keep_vs
+                (NumDefs.fvs_formula (g.premise @ premise)) in
+            let simplify last = snd (NumPrune.simplify env q ~last elimvs g.cell) in
+            try
+              let guard =
+                try simplify last with
+                | Coefficient_overflow
+                  when not (VarSet.is_empty last) ->
+                  simplify VarSet.empty in
+              Some ({g with premise}, guard)
+            with Terms.Contradiction _ -> None) negatives in
+        let sorted_live cnj =
+          NumLogic.satisfiable_sorted ~max_rows:env.knobs.search_max_rows cnj in
+        let live_neg = Aux.map_some (fun (g, guard) ->
+            match NumLogic.satisfiable guard with
+            | Aux.Right st when sorted_live g.Sort.cell ->
+              Some ({g with Sort.cell = guard}, st)
+            | _ -> None) num_neg_cns in
+        let forbidden_states = List.map snd live_neg in
+        let nonparam_uni v = q.uni_v v && not (VarSet.mem v call.Sort.bvs) in
+        let cmp_v =
+          let base_cmp = NumLogic.make_cmp q in
+          fun v1 v2 ->
+            let c1 = nonparam_uni v1 and c2 = nonparam_uni v2 in
+            if c1 = c2 then base_cmp v1 v2 else if c1 then -1 else 1 in
+        let cmp_w = order_rows cmp_v in
+        let is_rigid_uni v =
+          nonparam_uni v && VarSet.mem v call.Sort.rigid_params in
+        let foreign_uni v =
+          nonparam_uni v && not (VarSet.mem v call.Sort.rigid_params) in
+        let rigid_anchored vs =
+          not (VarSet.exists is_rigid_uni vs)
+          || VarSet.exists (fun w ->
+                 (VarSet.mem w call.Sort.bvs || not (q.uni_v w))
+                 && VarSet.for_all (fun u ->
+                        not (is_rigid_uni u)
+                        || (q.cmp_v u w = Left_of && call.Sort.upward_of u w)) vs)
+               vs in
+        let cand_scope_ok d =
+          List.for_all (fun a ->
+              let vs = fvs_atom a in
+              not (VarSet.exists foreign_uni vs) && rigid_anchored vs) d in
+        let revert cnj =
+          let rev_sb, _, _, _ = solve ~cnj ~cmp_v ~cmp_w q.uni_v in
+          MonMap.fold (fun m w acc ->
+              match m with
+              | V [v] when foreign_uni v -> VarMap.add v (expand_w w) acc
+              | V [v] when is_rigid_uni v
+                           && not (VarSet.exists nonparam_uni (fvs_w w)) ->
+                VarMap.add v (expand_w w) acc
+              | _ -> acc) rev_sb VarMap.empty in
+        let kept = VarSet.union call.Sort.bvs call.Sort.rigid_params in
+        let premise_bound = function
+          | Leq _ as a when VarSet.subset (fvs_atom a) kept ->
+            (try match flatten ~cmp_v a with
+               | Leq_w ((_ :: _, _, _) as w) -> expand_atom_opt false w
+               | _ -> None
+             with Projection_limit _ -> None)
+          | _ -> None in
+        let public = List.map (fun (Sort.{cell = cnj; premise; loc}, _) ->
+            let cnj = List.map (nsubst_atom (revert cnj)) cnj in
+            let is_guard_atom a =
+              let vs = fvs_atom a in
+              VarSet.exists foreign_uni vs || not (rigid_anchored vs) in
+            let guard_cnj, cnj = List.partition is_guard_atom cnj in
+            let atoms = NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj in
+            let missing = List.filter (fun a ->
+                cand_scope_ok [a] && not (List.exists (eq_atom a) atoms))
+                (List.filter_map premise_bound premise) in
+            atoms @ missing, loc) live_neg in
+        let variables = Defs.vars_of_map (fun (cnj, _) -> fvs_formula cnj) public in
+        let loc =
+          List.fold_left (fun lc (g, _) -> loc_union lc g.Sort.loc) dummy_loc live_neg in
+        let proj_index = ref 0 in
+        let try_subset subset_vars =
+          let fresh = Terms.fresh_num_var in
+          let normal = VarSet.fold (fun v cols -> VarMap.add v (fresh ()) cols)
+              subset_vars VarMap.empty in
+          let offset = fresh () in
+          let columns = VarMap.map (fun a -> [a, !/1], !/0) normal in
+          let check_states states =
+            List.iter (fun state ->
+                let collect eqs bounds =
+                  incr proj_index;
+                  let private_vars, dual =
+                    build_affine_validity_dual ~fresh loc columns
+                      [offset, !/1] eqs bounds in
+                  let _, dependent = List.partition (fun atom ->
+                      VarSet.is_empty (VarSet.inter private_vars (fvs_atom atom)))
+                      dual in
+                  (match count_solve ~limit:NumNeg.separating_guard_max_rows
+                           ~vars:private_vars dependent with
+                   | `Limit _ ->
+                     let public_vars =
+                       VarSet.diff (fvs_formula dependent) private_vars in
+                     raise (Found_stop {
+                         proj_index = !proj_index;
+                         private_vars;
+                         public_vars;
+                         dependent;
+                       })
+                   | `Ok _ -> ());
+                  false in
+                ignore (state_has_case
+                          ~charge:(row_charge (Some NumNeg.separating_guard_max_rows))
+                          collect state))
+              states in
+          check_states forbidden_states;
+          check_states live_states in
+        if VarSet.cardinal variables <= NumNeg.separating_guard_max_variables then
+          try_subset variables
+        else
+          let vs = VarSet.elements variables in
+          let n_vs = List.length vs in
+          let rec search_subsets k chosen rem_len = function
+            | _ when k = 0 -> try_subset chosen
+            | _ when rem_len < k -> ()
+            | [] -> ()
+            | v :: rest ->
+              search_subsets (k - 1) (VarSet.add v chosen) (rem_len - 1) rest;
+              if rem_len - 1 >= k then search_subsets k chosen (rem_len - 1) rest in
+          for k = 1 to NumNeg.separating_guard_max_variables do
+            search_subsets k VarSet.empty n_vs vs
+          done);
+      SearchWiring.Native_num_sort.abd ~settings q call ~discard ~negatives brs
+  end in
+  try
+    search_with (module Capture_num) fixture_name;
+    assert_failure ("no separator stop captured for " ^ fixture_name)
+  with Found_stop cap -> cap
+
+(* ---- Stops with nonzero constants (#1055) ---- *)
+
+exception Captured
+
+(* Search [fixture_name] with an observer added to the numeric sort's
+   environment. The observer raises [Captured] once it has its stops. *)
+let observe_search ~observer fixture_name =
+  let module Observed =
+    NumSort.Make (NumLogic) (struct
+      let env () = observer (SearchWiring.num_env ())
+    end) in
+  try
+    search_with (module Observed) fixture_name;
+    assert_failure ("the search never reached the stops of " ^ fixture_name)
+  with Captured -> ()
+
+(* The choices of the heap's sixth arm in pass 2 of [merge], in the order the
+   search visits them. That arm is the first to be numbered 5. *)
+let capture_heap_choices count =
+  let stops = ref [] in
+  observe_search "binomial_heap_merge_unannotated" ~observer:(fun env ->
+      { env with on_region = Some (fun (r : NumEnv.region_solve) ->
+            if r.branch = 5 then (
+              stops := r :: !stops;
+              if List.length !stops = count then raise Captured)) });
+  List.rev !stops
+
+(* The first [count] validation solves that exceed the default row limit. *)
+let capture_validation_stops fixture_name count =
+  let stops = ref [] in
+  observe_search fixture_name ~observer:(fun env ->
+      { env with on_validate = Some (fun (v : NumEnv.validate_solve) ->
+            if not v.hit && v.rows > env.knobs.search_max_rows then (
+              stops := v.input :: !stops;
+              if List.length !stops = count then raise Captured)) });
+  List.rev !stops
+
+let replay ?reduce_pending (input : NumEnv.solve_input) =
+  let eqs, ineqs, optis, suboptis = input.state in
+  count_rows ~limit:8192 (fun charge ->
+      solve ~charge ?reduce_pending ~eqs ~ineqs ~optis ~suboptis
+        ~eqn:input.eqn ~ineqn:input.ineqn ~cmp_v:input.cmp_v
+        ~cmp_w:(order_rows input.cmp_v) (fun _ -> false))
+
+let input_formula (input : NumEnv.solve_input) =
+  formula_of_state input.state
+  @ List.map (expand_atom true) input.eqn
+  @ List.map (expand_atom false) input.ineqn
+
+let show_rows = function
+  | `Ok (used, _) -> string_of_int used
+  | `Limit (used, refused) -> Printf.sprintf "%d+%d refused" used refused
+
+let show_seidel result (st : NumLinear.lp_reduce_stats) =
+  Printf.sprintf "%s rows, %d work%s" (show_rows result) st.pivots
+    (if st.budget_exhausted > 0 then ", out of fuel" else "")
+
+(* Bits are the peak numerator and denominator lengths. The last figure is the
+   largest tableau, constraint rows by variables. *)
+let show_simplex result (st : RationalSimplex.stats) =
+  Printf.sprintf
+    "%s rows, phase I %d in %d runs, phase II %d, %d dense, %d sparse, \
+     %d/%d bits, %dx%d%s"
+    (show_rows result) st.phase1_pivots st.phase1_runs st.phase2_pivots
+    st.dense_pivot_work st.pivot_row_ops st.max_num_bits st.max_den_bits
+    st.max_active_rows st.max_active_vars
+    (if st.budget_exhausted > 0 then ", out of fuel" else "")
+
+(* The search's own fuel and batch size in [NumDisjElim]. *)
+let seidel_reducer ?(fuel = 200_000) ?allow_premise_row ~stats mode =
+  NumLinear.make_pending_reducer ~mode ~pivot_budget:fuel ~min_batch:4
+    ?allow_premise_row ~stats ()
+
+let simplex_reducer ?(fuel = 200_000) ?allow_premise_row ~stats mode =
+  RationalSimplex.make_pending_reducer ~mode ~pivot_budget:fuel ~min_batch:4
+    ?allow_premise_row ~stats ()
+
+(* Compare the counts of one stop with those recorded. [replays] lists a
+   reducer mode, its fuel, and what Seidel and simplex do with them. Z3 proves
+   every finished simplex answer equivalent to the solver call's own input.
+   Where the caller drops all but the [preserved] variables, it also proves
+   that the rows kept are the exact projection. *)
+let check_stop name ?allow_premise_row ?preserved input ~unreduced replays =
+  let same label expected actual =
+    assert_equal ~msg:(name ^ " " ^ label) ~printer:Fun.id expected actual in
+  same "unreduced" unreduced (show_rows (replay input));
+  let given = input_formula input in
+  List.iter (fun (mode, fuel, seidel, simplex) ->
+      let label = Printf.sprintf "%s with %d fuel"
+          (if mode = NumLinear.Lp_pending then "pending" else "stored") fuel in
+      let stats = NumLinear.make_lp_reduce_stats () in
+      let reduce_pending = seidel_reducer ~fuel ?allow_premise_row ~stats mode in
+      same (label ^ ", Seidel") seidel
+        (show_seidel (replay ~reduce_pending input) stats);
+      let stats = RationalSimplex.make_stats () in
+      let reduce_pending = simplex_reducer ~fuel ?allow_premise_row ~stats mode in
+      let result = replay ~reduce_pending input in
+      same (label ^ ", simplex") simplex (show_simplex result stats);
+      match result with
+      | `Limit _ -> ()
+      | `Ok (_, (eqs, ineqs, _, _ as solved)) ->
+        let name = name ^ " " ^ label in
+        assert_smt_projection_equiv name ~private_vars:VarSet.empty
+          ~dependent:given ~proj:(formula_of_state solved);
+        Option.iter (fun preserved ->
+            let kept m _ = mon_all_in preserved m in
+            assert_smt_projection_equiv (name ^ " over preserved variables")
+              ~private_vars:(VarSet.diff (fvs_formula given) preserved)
+              ~dependent:given
+              ~proj:(expand_eqineqs (MonMap.filter kept eqs)
+                       (MonMap.filter kept ineqs)))
+          preserved)
+    replays
+
+let check_validation_stops fixture_name expected =
+  skip_if (Sys.getenv_opt "INVARGENT_SIMPLEX_STOPS" = None)
+    "minutes of search; set INVARGENT_SIMPLEX_STOPS=1 to replay these stops";
+  List.iteri (fun i (input, (unreduced, replays)) ->
+      check_stop (Printf.sprintf "%s stop %d" fixture_name (i + 1)) input
+        ~unreduced replays)
+    (List.combine
+       (capture_validation_stops fixture_name (List.length expected)) expected)
 
 let tests = "RationalSimplex" >::: [
     "feasibility, negative coordinates, fractions, and unnormalized rows" >:: (fun () ->
@@ -813,4 +966,135 @@ let tests = "RationalSimplex" >::: [
           ["Pending", sol_p; "Stored", sol_s];
         assert_smt_projection_equiv "unused_result_key"
           ~private_vars:cap.private_vars ~dependent:cap.dependent ~proj:proj_p);
+
+    "#1055: the projection check reads integer variables as rationals" >:: (fun () ->
+        let x = VNam (Int_sort, "x") in
+        let below k = [NumDefs.Leq (Lin (1, 1, x), k, dummy_loc)] in
+        let check dependent proj =
+          assert_smt_projection_equiv "x below 0 or 1/2"
+            ~private_vars:VarSet.empty ~dependent ~proj in
+        check (below (Cst (0, 1))) (below (Cst (0, 1)));
+        assert_raises
+          (OUnitTest.OUnit_failure
+             "x below 0 or 1/2 SMT reverse (proj => exists priv. dep) refuted (sat)")
+          (fun () -> check (below (Cst (0, 1))) (below (Cst (1, 2)))));
+
+    "#1055: heap branch 6 choices 2 and 35 pivot in Phase I" >:: (fun () ->
+        let choices = capture_heap_choices 35 in
+        let check n =
+          let r = List.nth choices (n - 1) in
+          check_stop (Printf.sprintf "heap choice %d" n)
+            ~allow_premise_row:r.NumEnv.allow_premise_row ~preserved:r.preserved
+            r.input in
+        check 2 ~unreduced:"8160+35 refused" [
+          NumLinear.Lp_pending, 200_000,
+          "143 rows, 18944 work",
+          "143 rows, phase I 323 in 156 runs, phase II 387, 11897 dense, \
+           8525 sparse, 4/3 bits, 31x7";
+          NumLinear.Lp_with_ineqs, 200_000,
+          "100 rows, 7183 work",
+          "100 rows, phase I 179 in 31 runs, phase II 74, 4664 dense, \
+           3327 sparse, 3/2 bits, 45x8"];
+        check 35 ~unreduced:"8152+41 refused" [
+          NumLinear.Lp_pending, 200_000,
+          "8190+7 refused rows, 200002 work, out of fuel",
+          "8190+7 refused rows, phase I 2564 in 526 runs, phase II 3295, \
+           199984 dense, 152276 sparse, 6/4 bits, 47x7, out of fuel";
+          NumLinear.Lp_pending, 1_000_000,
+          "8188+7 refused rows, 1000000 work, out of fuel",
+          "754 rows, phase I 7061 in 1485 runs, phase II 9497, 555906 dense, \
+           432760 sparse, 7/6 bits, 48x7";
+          NumLinear.Lp_with_ineqs, 200_000,
+          "126 rows, 27948 work",
+          "126 rows, phase I 355 in 49 runs, phase II 188, 11311 dense, \
+           8170 sparse, 4/3 bits, 47x8"]);
+
+    "#1055: Phase I spends most on the contradictory choices of heap branch 6" >:: (fun () ->
+        let replayed = List.mapi (fun i (r : NumEnv.region_solve) ->
+            let name = Printf.sprintf "heap choice %d" (i + 1) in
+            let allow_premise_row = r.allow_premise_row in
+            let run reduce_pending =
+              match replay ~reduce_pending r.input with
+              | result -> Some result
+              | exception Terms.Contradiction _ -> None in
+            let seidel = NumLinear.make_lp_reduce_stats () in
+            let simplex = RationalSimplex.make_stats () in
+            let by_seidel =
+              run (seidel_reducer ~allow_premise_row ~stats:seidel
+                     NumLinear.Lp_with_ineqs)
+            and by_simplex =
+              run (simplex_reducer ~allow_premise_row ~stats:simplex
+                     NumLinear.Lp_with_ineqs) in
+            let show = Option.fold ~none:"contradiction" ~some:show_rows in
+            assert_equal ~msg:name ~printer:Fun.id (show by_seidel) (show by_simplex);
+            let proj = match by_simplex with
+              | Some (`Ok (_, solved)) -> formula_of_state solved
+              | Some (`Limit _) -> assert_failure (name ^ " hit the row limit")
+              | None -> [NumDefs.Leq (Cst (1, 1), Cst (0, 1), dummy_loc)] in
+            assert_smt_projection_equiv name ~private_vars:VarSet.empty
+              ~dependent:(input_formula r.input) ~proj;
+            by_simplex <> None, seidel, simplex)
+            (capture_heap_choices 64) in
+        let totals live =
+          let choices = List.filter (fun (l, _, _) -> l = live) replayed in
+          let sum f = List.fold_left (fun n choice -> n + f choice) 0 choices in
+          Printf.sprintf
+            "%d choices, Seidel %d work, %d out of fuel, simplex %d dense, \
+             %d out of fuel, phase I %d in %d runs, phase II %d"
+            (List.length choices)
+            (sum (fun (_, s, _) -> s.NumLinear.pivots))
+            (sum (fun (_, s, _) -> s.NumLinear.budget_exhausted))
+            (sum (fun (_, _, x) -> x.RationalSimplex.dense_pivot_work))
+            (sum (fun (_, _, x) -> x.RationalSimplex.budget_exhausted))
+            (sum (fun (_, _, x) -> x.RationalSimplex.phase1_pivots))
+            (sum (fun (_, _, x) -> x.RationalSimplex.phase1_runs))
+            (sum (fun (_, _, x) -> x.RationalSimplex.phase2_pivots)) in
+        assert_equal ~printer:Fun.id
+          "28 choices, Seidel 542706 work, 0 out of fuel, simplex 200904 dense, \
+           0 out of fuel, phase I 8433 in 1189 runs, phase II 2145" (totals true);
+        assert_equal ~printer:Fun.id
+          "36 choices, Seidel 224221 work, 0 out of fuel, simplex 3084487 dense, \
+           11 out of fuel, phase I 70158 in 9501 runs, phase II 1033" (totals false));
+
+    "#1055: validation stops of the exact FFT control" >:: (fun () ->
+        check_validation_stops "liquid_fft_full_asserted_exact" [
+          ("8067+176 refused", [
+              NumLinear.Lp_pending, 200_000,
+              "194 rows, 25705 work",
+              "194 rows, phase I 626 in 211 runs, phase II 925, 22188 dense, \
+               17366 sparse, 8/7 bits, 22x8";
+              NumLinear.Lp_with_ineqs, 200_000,
+              "40 rows, 12543 work",
+              "40 rows, phase I 179 in 33 runs, phase II 91, 8260 dense, \
+               6525 sparse, 6/5 bits, 53x16"]);
+          ("8159+60 refused", [
+              NumLinear.Lp_pending, 200_000,
+              "337 rows, 147673 work",
+              "337 rows, phase I 1617 in 576 runs, phase II 2750, 74280 dense, \
+               61110 sparse, 10/9 bits, 37x11";
+              NumLinear.Lp_with_ineqs, 200_000,
+              "54 rows, 9045 work",
+              "54 rows, phase I 80 in 16 runs, phase II 147, 11961 dense, \
+               8891 sparse, 6/7 bits, 72x29"])]);
+
+    "#1055: validation stops of the existential FFT control" >:: (fun () ->
+        check_validation_stops "liquid_fft_full_asserted_existential_floor" [
+          ("8180+21 refused", [
+              NumLinear.Lp_pending, 200_000,
+              "1234 rows, 200001 work, out of fuel",
+              "216 rows, phase I 1427 in 484 runs, phase II 2559, 67149 dense, \
+               55398 sparse, 10/10 bits, 44x14";
+              NumLinear.Lp_with_ineqs, 200_000,
+              "141 rows, 190496 work",
+              "141 rows, phase I 575 in 144 runs, phase II 693, 50635 dense, \
+               35565 sparse, 8/9 bits, 70x25"]);
+          ("7618+714 refused", [
+              NumLinear.Lp_pending, 200_000,
+              "303 rows, 106335 work",
+              "303 rows, phase I 1272 in 471 runs, phase II 1731, 48314 dense, \
+               41314 sparse, 9/10 bits, 26x10";
+              NumLinear.Lp_with_ineqs, 200_000,
+              "33 rows, 5736 work",
+              "33 rows, phase I 235 in 20 runs, phase II 12, 9230 dense, \
+               8257 sparse, 7/7 bits, 47x22"])]);
   ]
