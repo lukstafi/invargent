@@ -24,12 +24,17 @@ block on / pull_request / paths list of single-quoted literals and lean/**
 only. Do not interpret general YAML, other globs or push filters.
 """
 
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("check_paper_declarations.py needs Python 3.11 or later for tomllib. "
+             f"{sys.executable} is Python {'.'.join(map(str, sys.version_info[:3]))}.")
+
 from functools import partial
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tomllib
 
 

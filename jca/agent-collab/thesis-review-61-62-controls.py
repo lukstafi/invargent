@@ -36,6 +36,7 @@ Any other compiler output raises ``AssertionError`` instead of falling into a
 catch-all rejection bucket.
 """
 import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True) in thesis-review-62.py")
 replay_support.guard(__name__, __file__, revision="0af1b2d", compiler="--compiler")
 import argparse
 from fractions import Fraction as F

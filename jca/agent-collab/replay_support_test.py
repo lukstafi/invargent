@@ -239,6 +239,17 @@ assert result.returncode == 0, result
         sys.path.insert(0, str(HERE))
     import replay_support
 
+    found = ".".join(map(str, sys.version_info[:3]))
+    replay_support.require_python("suite.py", sys.version_info[:2], "a feature")
+    replay_support.require_python("suite.py", sys.version_info[:3], "a feature")
+    try:
+        replay_support.require_python("dir/suite.py", (99, 1), "a feature")
+    except SystemExit as exc:
+        assert exc.code == ("suite.py needs Python 99.1 or later for a feature. "
+                            f"{sys.executable} is Python {found}."), exc.code
+    else:
+        raise AssertionError("require_python accepted an older interpreter")
+
     saved_check = os.environ.pop(replay_support.CHECK_TIMEOUT_VARIABLE, None)
     saved_cap = os.environ.pop(replay_support.COMPILER_TIMEOUT_VARIABLE, None)
     try:

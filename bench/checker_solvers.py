@@ -19,6 +19,12 @@ FIFO, device, descriptor path or other destination is supported. The
 completed CSV goes to stdout.
 """
 
+import sys
+
+if sys.version_info < (3, 10):
+    sys.exit("checker_solvers.py needs Python 3.10 or later for zip(strict=True). "
+             f"{sys.executable} is Python {'.'.join(map(str, sys.version_info[:3]))}.")
+
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +33,6 @@ from itertools import zip_longest
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 
 import evaluate as ev
