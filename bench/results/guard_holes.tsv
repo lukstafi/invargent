@@ -384,7 +384,7 @@ liquid_simplex_step_6a			baseline	accepted
 liquid_simplex_step_6a	2357	2367	if	index_only		
 liquid_simplex_step_6a	2584	2594	if	unavailable		"hole requirement depends on an unresolved branch"
 liquid_simplex_step_6a	2862	2873	if	index_only		
-liquid_simplex_step_6a	2888	2906	if	failed		
+liquid_simplex_step_6a	2888	2906	if	index_only		
 liquid_simplex_step_6a_1			baseline	accepted		
 liquid_simplex_step_6a_1	2357	2367	if	index_only		
 liquid_simplex_step_6a_2			baseline	accepted		
