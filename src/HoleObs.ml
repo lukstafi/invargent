@@ -167,6 +167,16 @@ end) = struct
      to a global without a precondition can pass the result on. A trusted
      scalar result or a straight-line lambda that ignores its argument
      ends the flow of that argument.
+     Discovery refuses a hole whose value leaves a local function through a
+     recursive call's result that the program uses (#1031). [Ov_recur] stands
+     for the result of every call made inside the function's own body. Each such
+     call has a fresh instance of the function's scheme, so an arithmetic
+     operand and a pattern that inspects the result count as uses too. A result
+     that is discarded, never used, or returned again is not a use, and a hole
+     the function does not return keeps its report. Two cases stay outside:
+     the recursive calls of a toplevel definition, whose name the graph does not
+     bind, and the type [()] a sequence or a unit pattern gives a discarded
+     result.
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner
@@ -193,6 +203,8 @@ end) = struct
     oa_other : string list;
     oa_vars : string list;
     oa_ignores_argument : bool;
+    oa_inspects : bool;
+    (** The pattern fixes the shape of what it matches, beyond [()]. *)
     oa_guarded : bool;
     oa_first_guard : obs_expr option;
     oa_later_guards : obs_expr list;
@@ -213,8 +225,11 @@ end) = struct
     | Oe_global_alias of string * string
     | Oe_lam of cnstrnt * obs_arm list * obs_arm list
     | Oe_app of obs_expr * obs_expr
-    | Oe_let of string list * string list * obs_expr * obs_expr * bool
-    | Oe_letrec of string * obs_expr * obs_expr
+    | Oe_let of string list * string list * obs_expr * obs_expr * bool * bool
+    (** The flags are the pattern's [oa_has_prem] and [oa_inspects]. *)
+    | Oe_letrec of string * obs_expr * obs_expr * bool
+    (** The flag says that the definition has a complete written scheme. Its
+        recursive calls use that scheme and cannot constrain its holes. *)
     | Oe_attach of hole_observation list
         * (obs_step list * hole_observation list) list
         * hole_observation list * obs_expr
@@ -228,6 +243,7 @@ end) = struct
     (* Only collection's single target may pass an opaque parameter. *)
     | Ov_hole of int option
     | Ov_result of hole_observation * result_scope
+    | Ov_recur of recur
     | Ov_exhausted
     | Ov_cns_ref of int * int * (bool list * bool) option
     | Ov_rec_def of rec_def
@@ -244,6 +260,14 @@ end) = struct
     mutable rd_has_h : bool;
     mutable rd_caller_dep : bool;
   }
+  (* What a call made inside the function's own body returns. All the calls of
+     one lambda share it: a value for each call would let closures that capture
+     it grow without end. *)
+  and recur = {
+    rr_id : int;
+    mutable rr_used : bool;
+    mutable rr_results : obs_val list;
+  }
 
   let obs_step_budget = 4096
   let obs_exhausted_msg = "hole requirement replay exceeded step budget"
@@ -251,6 +275,7 @@ end) = struct
   let obs_external_cb_msg = "hole requirement depends on a constrained function passed as a callback"
   let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
   let obs_later_use_msg = "hole requirement depends on a later use of its result"
+  let obs_recursive_use_msg = "hole requirement depends on a use of a recursive call's result"
   let obs_detached_guard_msg =
     "hole requirement may depend on the detached branches of a guard hole"
 
@@ -267,6 +292,7 @@ end) = struct
     | Ov_result (h, In_spine) -> -5 - 3 * h.hole_id
     | Ov_result (h, Escaped) -> -6 - 3 * h.hole_id
     | Ov_rec_def rd -> rd.rd_id
+    | Ov_recur r -> r.rr_id
     | Ov_cns_ref (id, _, _)
     | Ov_cns_rec (id, _, _, _, _)
     | Ov_bag (id, _, _, _)
@@ -276,6 +302,7 @@ end) = struct
   let rec obs_val_has_holes = function
     | Ov_none | Ov_unknown | Ov_hole _ | Ov_exhausted | Ov_cns_ref _ -> false
     | Ov_result (_, scope) -> scope = Escaped
+    | Ov_recur _ -> true
     | Ov_rec_def rd -> rd.rd_has_h
     | Ov_cns_rec (_, _, _, _, cur) -> obs_val_has_holes cur
     | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) -> vs <> []
@@ -303,7 +330,7 @@ end) = struct
           add acc rd.rd_val
         end
       | Ov_cns_rec (_, _, _, _, cur) -> add acc cur
-      | Ov_result _ | Ov_lam (_, _, _, _, _, true, _) ->
+      | Ov_result _ | Ov_recur _ | Ov_lam (_, _, _, _, _, true, _) ->
         if List.exists (fun y -> obs_val_id y = obs_val_id v) acc then acc else v :: acc
       | _ -> acc in
     List.sort (fun a b -> compare (obs_val_id a) (obs_val_id b)) (List.fold_left add [] vs)
@@ -322,7 +349,7 @@ end) = struct
     let rec scan = function
       | Ov_none -> ()
       | Ov_unknown | Ov_hole _ -> has_lam := true
-      | Ov_result _ as v -> has_lam := true; add_hole v
+      | (Ov_result _ | Ov_recur _) as v -> has_lam := true; add_hole v
       | Ov_exhausted -> exhausted := true
       | Ov_cns_ref (_, cid, _) -> add_cns cid
       | Ov_rec_def rd ->
@@ -372,6 +399,10 @@ end) = struct
   let ignores_argument = function
     | Ov_lam (_, _, arms, shadowed, _, _, _) when is_straight_line_lam arms shadowed ->
       (List.hd arms).oa_ignores_argument
+    | _ -> false
+
+  let inspects_argument = function
+    | Ov_lam (_, _, arms, _, _, _, _) -> List.exists (fun arm -> arm.oa_inspects) arms
     | _ -> false
 
   let rec is_immediate_choice oe =
@@ -431,11 +462,12 @@ end) = struct
         recorded in
     (* The roots share one [seen] table, so a graph several roots capture
        is traversed once. *)
-    let iter_vals_holes allowed f vs =
+    let iter_vals_holes ?(on_recur = ignore) allowed f vs =
       let seen = Hashtbl.create 8 in
       let rec visit = function
         | Ov_none | Ov_unknown | Ov_hole _ | Ov_exhausted | Ov_cns_ref _ -> ()
         | Ov_result (_, In_spine) -> ()
+        | Ov_recur r -> on_recur r
         | Ov_result (h, Escaped) ->
           let lo, hi = allowed in
           if lo <= h.hole_id && h.hole_id <= hi then f h
@@ -459,8 +491,9 @@ end) = struct
           end in
       List.iter visit vs in
     let iter_val_holes allowed f v = iter_vals_holes allowed f [v] in
+    let use_recur r = r.rr_used <- true in
     let mark_val_holes_unavailable msg allowed v =
-      iter_val_holes allowed (set_hole_unavailable msg) v in
+      iter_vals_holes ~on_recur:use_recur allowed (set_hole_unavailable msg) [v] in
     let merge_intervals ivs =
       let sorted = List.sort (fun (a1, b1) (a2, b2) ->
           let c = compare a1 a2 in if c <> 0 then c else compare b1 b2) ivs in
@@ -475,7 +508,7 @@ end) = struct
     let val_hole_intervals v =
       let seen = Hashtbl.create 8 in
       let rec collect acc = function
-        | Ov_none | Ov_unknown | Ov_hole _ | Ov_exhausted | Ov_cns_ref _ -> acc, true
+        | Ov_none | Ov_unknown | Ov_hole _ | Ov_recur _ | Ov_exhausted | Ov_cns_ref _ -> acc, true
         | Ov_result (h, _) -> (h.hole_id, h.hole_id) :: acc, true
         | Ov_rec_def rd ->
           if not rd.rd_has_h then acc, true
@@ -858,7 +891,7 @@ end) = struct
         let seen = ref [] in
         let rec scan = function
           | Ov_none -> ()
-          | Ov_unknown | Ov_hole None | Ov_result _ ->
+          | Ov_unknown | Ov_hole None | Ov_result _ | Ov_recur _ ->
             if not allow_unknown then set_unavail obs_ambiguous_msg
           | Ov_hole (Some hid) ->
             if not allow_unknown && single_target <> Some hid then
@@ -929,7 +962,7 @@ end) = struct
         | Oe_lam (eq, arms, shadowed_arms) ->
           emit oe.oe_id [eq];
           intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env, false
-        | Oe_let (whole, other, rhs, body, has_prem) ->
+        | Oe_let (whole, other, rhs, body, has_prem, _) ->
           let v, rhs_branched = eval ~tail:false env rhs in
           if has_prem then begin
             if has_refut_let oe.oe_id then
@@ -947,7 +980,7 @@ end) = struct
             let res, body_branched = eval ~tail env' body in
             res, rhs_branched || body_branched
           end
-        | Oe_letrec (x, rhs, body) ->
+        | Oe_letrec (x, rhs, body, _) ->
           let rd, env_rec = intern_rec_def oe.oe_id env x rhs in
           let v_rhs, rhs_branched = eval ~tail:false env_rec rhs in
           if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
@@ -988,7 +1021,7 @@ end) = struct
           res, b1 || b2 || b3
       and apply ~immediate_choice ~tail v1 v2 =
         match v1 with
-        | Ov_none | Ov_unknown | Ov_hole _ | Ov_result _ ->
+        | Ov_none | Ov_unknown | Ov_hole _ | Ov_result _ | Ov_recur _ ->
           check_opaque_arg ~allow_unknown:false v2;
           set_unavail obs_ambiguous_msg;
           Ov_unknown, false
@@ -1094,6 +1127,40 @@ end) = struct
         |> List.sort (fun a b -> compare a.ac_id b.ac_id)
         |> List.map (fun ctx -> ctx.ac_premise, List.rev ctx.ac_atoms) in
       List.rev every_path.ac_atoms, arm_requires, !unavailable, !visited_attaches in
+    let recurs = Hashtbl.create 8 in
+    let recur_of lam_oe_id =
+      match Hashtbl.find_opt recurs lam_oe_id with
+      | Some r -> r
+      | None ->
+        incr next_val_id;
+        let r = {rr_id = !next_val_id; rr_used = false; rr_results = []} in
+        Hashtbl.add recurs lam_oe_id r;
+        r in
+    let record_result lam_oe_id res =
+      let res = escape res in
+      if obs_val_has_holes res then begin
+        let r = recur_of lam_oe_id in
+        if not (List.exists (fun v -> obs_val_id v = obs_val_id res) r.rr_results) then
+          r.rr_results <- res :: r.rr_results
+      end in
+    (* The lambdas of the local recursive definitions, each with whether its
+       definition has a complete written scheme, and those being walked. *)
+    let rec_lams = Hashtbl.create 8 in
+    let active_lams = Hashtbl.create 8 in
+    let rec note_rec_lams written oe =
+      match oe.oe_kind with
+      | Oe_lam (_, arms, shadowed_arms) ->
+        Hashtbl.replace rec_lams oe.oe_id written;
+        List.iter (fun arm -> note_rec_lams written arm.oa_body) (arms @ shadowed_arms)
+      | Oe_let (_, _, _, ret, _, _) | Oe_letrec (_, _, ret, _) | Oe_seq (_, Some ret)
+      | Oe_app ({oe_kind = Oe_lam _; _} as ret, _)
+      | Oe_attach (_, _, _, ret) | Oe_arg_scope (_, _, ret) -> note_rec_lams written ret
+      | _ -> () in
+    let recursive_result lam_oe_id res =
+      match Hashtbl.find_opt rec_lams lam_oe_id with
+      | Some written when Hashtbl.mem active_lams lam_oe_id && obs_val_has_holes res ->
+        if written then Ov_unknown else Ov_recur (recur_of lam_oe_id)
+      | _ -> res in
     let discover_cache = Hashtbl.create 32 in
     let visited_arms = Hashtbl.create 32 in
     let deferred_lams = ref [] in
@@ -1195,6 +1262,10 @@ end) = struct
               incr next_summary_id;
               Some { rs_id = !next_summary_id; rs_direct = []; rs_children = [] }
             end else None in
+          (* A recursive call can read this entry before it is complete. The
+             outer walk then meets every use of the value that the inner one
+             would: only a caller's closure could use it differently, and an
+             environment that holds one bypasses this cache. *)
           Hashtbl.replace tainted_walk_cache key (Ov_unknown, false, summary_opt);
           let saved_collectors = !hole_collectors in
           Option.iter (fun s -> hole_collectors := s :: saved_collectors) summary_opt;
@@ -1256,17 +1327,27 @@ end) = struct
         later_use h;
         (* Once refused, the source no longer distinguishes calls (#597). *)
         Ov_hole None
+      | Ov_recur r -> use_recur r; Ov_unknown
       | Ov_bag (_, ids, vs, hl) ->
         (* Retire forwarded results here, before opaque argument checks
            can mistake their later use for an unresolved branch. *)
         let keep = function
           | Ov_result (h, Escaped) -> later_use h; false
+          | Ov_recur r -> use_recur r; false
           | _ -> true in
         intern_bag_parts ids (List.filter keep vs) hl
       | Ov_ambiguous (_, vs) as v ->
-        List.iter (function Ov_result (h, Escaped) -> later_use h | _ -> ()) vs;
+        List.iter (function
+            | Ov_result (h, Escaped) -> later_use h
+            | Ov_recur r -> use_recur r
+            | _ -> ()) vs;
         v
       | v -> v in
+    let use_recurs = function
+      | Ov_recur r -> use_recur r
+      | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) ->
+        List.iter (function Ov_recur r -> use_recur r | _ -> ()) vs
+      | _ -> () in
     let rec walk ~eff_unused ~rel_pos allowed env oe =
       incr visits;
       match oe.oe_kind with
@@ -1293,6 +1374,9 @@ end) = struct
             let env', branched, second_branched, before_branch, first_branch =
               List.fold_left (fun (env_cur, br, br2, prev, first_br) e ->
                   let v, b = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env_cur e in
+                  (match e.oe_kind with
+                   | Oe_arg_scope (_, Seq_discard_scope, _) -> ()
+                   | _ -> use_recurs v);
                   (match ret, v with
                    | None, (Ov_result _ | Ov_bag _ | Ov_ambiguous _) ->
                      operands := v :: !operands
@@ -1365,10 +1449,11 @@ end) = struct
         if has_holes allowed oe then
           deferred_lams := (oe.oe_id, allowed, env, arms, shadowed_arms, eff_unused) :: !deferred_lams;
         v, false
-      | Oe_let (whole, other, rhs, body, has_prem) ->
+      | Oe_let (whole, other, rhs, body, has_prem, inspects) ->
         let rhs_unused = not has_prem && whole = [] && other = [] in
         let rhs_pos = if rhs_unused then Pos_discarded else Pos_consumed in
         let v, rhs_branched = walk ~eff_unused:rhs_unused ~rel_pos:rhs_pos allowed env rhs in
+        if inspects then use_recurs v;
         let env' = bind_obs_env env whole other v in
         if not has_prem then
           let env' = if rhs_branched then taint_caller_dep env' else env' in
@@ -1383,7 +1468,8 @@ end) = struct
           let body_v = walk_sub ~eff_unused ~rel_pos allowed (taint_caller_dep env') body in
           intern_ambiguous (body_v :: List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs), true
         end
-      | Oe_letrec (x, rhs, body) ->
+      | Oe_letrec (x, rhs, body, written) ->
+        note_rec_lams written rhs;
         (* Collection skips recursive bodies. Escape their captures before
            interning, while the recursive knot is still open. *)
         let captures = List.map (fun (y, _, v) -> y, escape v)
@@ -1490,7 +1576,9 @@ end) = struct
              when inner_unused && List.exists exempted vs ->
              iter_vals_holes allowed (set_hole_unavailable obs_ambiguous_msg)
                (List.filter (fun v -> not (exempted v)) vs)
-           | _ -> mark_val_holes_unavailable obs_ambiguous_msg allowed res);
+           | _ ->
+             (* A recursive call's result goes on to whatever reads the frame. *)
+             iter_val_holes allowed (set_hole_unavailable obs_ambiguous_msg) res);
           let seq_res =
             match res with
             | Ov_exhausted -> Ov_exhausted
@@ -1514,18 +1602,26 @@ end) = struct
           | Ov_result (_, Escaped) when global_without_precondition env e1 <> None ->
             (* A global without a precondition can pass the value on. *)
             intern_bag [Ov_unknown; v2], false
+          | Ov_recur _ when global_without_precondition env e1 <> None
+                            && polymorphic_argument env e1 ->
+            intern_bag [Ov_unknown; v2], false
           | _ ->
             (* The argument has run. An unused value contributes neither a
                later use nor a distinction between cached calls. *)
-            let arg = if ignores_argument v1 then Ov_none else use_result v2 in
+            let arg =
+              if ignores_argument v1 then begin
+                if inspects_argument v1 then use_recurs v2;
+                Ov_none
+              end else use_result v2 in
             d_apply ~eff_unused ~rel_pos ~immediate_choice:(is_immediate_choice e1)
               allowed v1 arg in
         res, b1 || b2 || b3
     and d_apply ~eff_unused ~rel_pos ?(seen_rec = []) ~immediate_choice allowed v1 v2 =
       match v1 with
-      | Ov_none | Ov_unknown | Ov_hole _ | Ov_result _ ->
+      | Ov_none | Ov_unknown | Ov_hole _ | Ov_result _ | Ov_recur _ ->
         (match v1 with
          | Ov_result (h, _) -> later_use h
+         | Ov_recur r -> use_recur r
          | _ -> ());
         iter_val_holes allowed (record_reached_hole ~eff_unused:false ~rel_pos:Pos_consumed) v2;
         if obs_val_has_holes v2 then
@@ -1568,7 +1664,7 @@ end) = struct
             d_apply ~eff_unused ~rel_pos ~seen_rec ~immediate_choice allowed cur v2 in
           let next_params = step_cns_params params_opt in
           let res' = match res with
-            | Ov_exhausted | Ov_ambiguous _ | Ov_result _ -> res
+            | Ov_exhausted | Ov_ambiguous _ | Ov_result _ | Ov_recur _ -> res
             | Ov_none ->
               (match next_params with
                | Some (_ :: _, _) -> intern_cns_ref cns_id next_params
@@ -1601,7 +1697,7 @@ end) = struct
         match Hashtbl.find_opt discover_cache key with
         | Some (res, br, summary_opt) ->
           Option.iter (record_reached_summary ~eff_unused ~rel_pos) summary_opt;
-          res, br
+          recursive_result lam_oe_id res, br
         | None ->
           incr d_steps;
           if !d_steps > obs_step_budget then begin
@@ -1616,12 +1712,18 @@ end) = struct
                 incr next_summary_id;
                 Some { rs_id = !next_summary_id; rs_direct = []; rs_children = [] }
               end else None in
-            Hashtbl.replace discover_cache key (Ov_unknown, false, summary_opt);
+            let reentered =
+              if any_holes && Hashtbl.find_opt rec_lams lam_oe_id <> Some true
+              then Ov_recur (recur_of lam_oe_id) else Ov_unknown in
+            Hashtbl.replace discover_cache key (reentered, false, summary_opt);
             let saved_collectors = !hole_collectors in
             Option.iter (fun s -> hole_collectors := s :: saved_collectors) summary_opt;
             let body_rel_pos = if summary_opt <> None then Pos_tail else rel_pos in
+            Hashtbl.add active_lams lam_oe_id ();
             let res, br =
-              Fun.protect ~finally:(fun () -> hole_collectors := saved_collectors) (fun () ->
+              Fun.protect ~finally:(fun () ->
+                  Hashtbl.remove active_lams lam_oe_id;
+                  hole_collectors := saved_collectors) (fun () ->
                   if is_straight_line_lam arms shadowed_arms then begin
                     Hashtbl.replace visited_arms (lam_oe_id, 0) ();
                     let arm = List.hd arms in
@@ -1651,11 +1753,12 @@ end) = struct
                       intern_ambiguous (v2 :: List.map snd cap_env), true
                   end) in
             let res = if v1_caller_dep then mark_caller_dep res else res in
+            record_result lam_oe_id res;
             Hashtbl.replace discover_cache key (res, br, summary_opt);
             (match summary_opt, !hole_collectors with
              | Some s, top :: _ -> top.rs_children <- (s, rel_pos) :: top.rs_children
              | _ -> ());
-            res, br
+            recursive_result lam_oe_id res, br
           end
     and walk_sub ~eff_unused ~rel_pos allowed env sub =
       if has_holes allowed sub || captures_result env sub then
@@ -1673,10 +1776,14 @@ end) = struct
     (* A returned function can reach the caller through an alias. Defer its
        actual captures, even when its own body has no lexical hole. *)
     let returned = Hashtbl.create 8 in
-    let defer_returned allowed = function
+    let rec defer_returned allowed = function
+      | Ov_rec_def rd when not (Hashtbl.mem returned rd.rd_id) ->
+        Hashtbl.add returned rd.rd_id ();
+        defer_returned allowed rd.rd_val
+      | Ov_cns_rec (_, _, _, _, cur) -> defer_returned allowed cur
       | Ov_lam (id, oid, arms, shadowed, caps, true, _)
           when not (Hashtbl.mem returned id)
-               && List.exists (function _, Ov_result (_, Escaped) -> true | _ -> false) caps ->
+               && List.exists (function _, (Ov_result (_, Escaped) | Ov_recur _) -> true | _ -> false) caps ->
         Hashtbl.add returned id ();
         deferred_lams := (oid, allowed, caps, arms, shadowed, true) :: !deferred_lams
       | _ -> () in
@@ -1710,6 +1817,15 @@ end) = struct
           set_hole_unavailable obs_indirect_target_msg h)
       seq_exempted;
     Hashtbl.iter (fun _ -> set_hole_unavailable obs_later_use_msg) later_uses;
+    (* A used result can itself be the result of another recursive call. *)
+    let refused = Hashtbl.create 8 in
+    let rec refuse_results r =
+      if not (Hashtbl.mem refused r.rr_id) then begin
+        Hashtbl.add refused r.rr_id ();
+        iter_vals_holes ~on_recur:refuse_results all
+          (set_hole_unavailable obs_recursive_use_msg) r.rr_results
+      end in
+    Hashtbl.iter (fun _ r -> if r.rr_used then refuse_results r) recurs;
     Option.iter (fun f ->
         f { empty_obs_stats with
           obs_visits = !visits;

@@ -1135,6 +1135,7 @@ let tests = "Infer" >::: [
           oa_other = [];
           oa_vars = vars;
           oa_ignores_argument = not (List.exists (fun x -> List.mem x oa_body.HO.oe_fvs) vars);
+          oa_inspects = false;
           oa_guarded = guarded;
           oa_first_guard = None;
           oa_later_guards = [];
@@ -1160,7 +1161,7 @@ let tests = "Infer" >::: [
       let app1 = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_app (var_f, hole1_oe)) in
       let app2 = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_app (var_f, app1)) in
       let seq_body = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_seq ([cns2], Some app2)) in
-      let let_f = mk_oe ~lo:1 ~hi:1 (HO.Oe_let (["f"], [], lam_f, seq_body, false)) in
+      let let_f = mk_oe ~lo:1 ~hi:1 (HO.Oe_let (["f"], [], lam_f, seq_body, false, false)) in
       let root1 = mk_oe ~lo:1 ~hi:1 (HO.Oe_attach ([h1], [], [], let_f)) in
       HO.run_obs_graph [h1] root1;
       assert_equal ~msg:"repeated emission must keep hole available"

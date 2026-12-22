@@ -4152,6 +4152,115 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
    ] @ List.map (case "unresolved branch") [
       "branch", "let p = match u with True -> ? | False -> 0 in positive p";
    ]);
+  ("#1031: holes returned through a recursive call's result" >:::
+   (* The reports of a program's holes in source order: [Refused] for a hole whose
+      value the recursive result carries to a use, and [Kept] for any other. *)
+   let positive = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+|hole} in
+   let refused = `Refused "use of a recursive call's result" in
+   let any = `Kept ("any type", []) in
+   let case (label, body, expected) =
+     label >:: (fun () ->
+         let rs, _ = run_hole_obs_test (positive ^ {hole|external let id : ∀a. a → a = "fun x -> x"
+|hole} ^ "let f = fun u -> " ^ body ^ "\n") in
+         assert_equal ~printer:string_of_int (List.length expected) (List.length rs);
+         List.iter2 (fun r -> function
+             | `Refused reason -> assert_hole_unavail label reason r
+             | `Kept (goal, reqs) -> assert_hole_goal_req label (Some goal) reqs r) rs expected) in
+   List.map case [
+     "captured hole", "let p = ? in let rec g = fun k -> let _ = positive (g 0) in p in g 1",
+     [refused];
+     "hole in the body", "let rec g = fun k -> let _ = positive (g 0) in ? in g 1",
+     [refused];
+     "partial signature", "let rec g : ∀a[_]. a → a = fun k -> let _ = positive (g 0) in ? in g 1",
+     [refused];
+     "aliased result", "let rec g = fun k -> let r = g 0 in let q = r in let _ = positive q in ? in g 1",
+     [refused];
+     "aliased function", "let rec g = fun k -> let h = g in let _ = positive (h 0) in ? in g 1",
+     [refused];
+     "curried", "let rec g = fun a b -> let _ = positive (g 0 0) in ? in g 1 2",
+     [refused];
+     "through a second recursive function",
+     "let rec g = fun k -> let rec h = fun j -> let _ = positive (h 0) in g j in let _ = h 0 in ? in g 1",
+     [refused];
+     "through a polymorphic call", "let rec g = fun k -> let _ = positive (id (g 0)) in ? in g 1",
+     [refused];
+     "unknown callback", "let rec g = fun k -> let _ = u (g 0) in ? in g 1",
+     [refused];
+     "different argument",
+     "let rec g = fun k -> let r = g (fun x -> positive x) in let _ = k r in ? in g (fun x -> True)",
+     [refused];
+     "different argument inside a tuple",
+     "let rec g = fun k -> let (r, _) = (g (fun x -> positive x), 0) in let _ = k r in ? in g (fun x -> True)",
+     [refused];
+     "different argument at a sequence tail",
+     "let p = ? in let rec g = fun k -> let r = ((); g (fun x -> positive x)) in let _ = k r in p in g (fun x -> True)",
+     [refused];
+     "arithmetic on a call with a different argument",
+     "let p = ? in let rec g = fun k -> let _ = g 0 + 1 in p in g u",
+     [refused];
+     "monomorphic alias of a polymorphic function",
+     "let p = ? in let h = id in let _ = h 0 in let rec g = fun k -> let _ = h (g 0) in p in g 1",
+     [refused];
+     "pair pattern with no names", "let rec g = fun k -> let (_, _) = g 0 in ? in g 1",
+     [refused];
+     "pair pattern on a forwarded result", "let rec g = fun k -> let (a, b) = id (g 0) in ? in g 1",
+     [refused];
+     "ignored pair argument", "let rec g = fun k -> let _ = (fun (_, _) -> 0) (g 0) in ? in g 1",
+     [refused];
+     "arithmetic", "let rec g = fun k -> let r = g 0 + 1 in ? in g 1",
+     [refused];
+     "assertion", "let rec g = fun k -> assert num (g 0) <= 3; ? in g 1",
+     [refused];
+     "pair pattern", "let rec g = fun k -> let (a, b) = g 0 in ? in g 1",
+     [refused];
+     "two sources", "let p = ? in let q = ? in let rec g = fun k -> let _ = positive (g 0) in p + q in g 1",
+     [refused; refused];
+     "beside a hole used in the body",
+     "let rec g = fun k -> let _ = positive (g 0) in let _ = positive ? in ? in g 1",
+     [`Kept ("Integer n", ["0 ≤ n"]); refused];
+     "returned function", "let p = ? in let rec g = fun k -> let _ = positive (g 0) in p in g",
+     [`Refused "later use of its result"];
+     "discarded result", "let rec g = fun k -> let _ = g 0 in ? in g 1",
+     [any];
+     "result discarded by a sequence", "let rec g = fun k -> let _ = (g 0; 0) in ? in g 1",
+     [any];
+     "result at a sequence tail", "let rec g = fun k -> let _ = ((); (); g 0) in ? in g 1",
+     [any];
+     "unused binding", "let rec g = fun k -> let r = g 0 in ? in g 1",
+     [any];
+     "ignored argument", "let rec g = fun k -> let _ = (fun _ -> 0) (g 0) in ? in g 1",
+     [any];
+     "no recursive call", "let rec g = fun k -> ? in let _ = g 0 in g 1",
+     [any];
+     "hole not returned", "let rec g = fun k -> let _ = positive (g 0) in let _ = positive ? in k in g 1",
+     [`Kept ("Integer n", ["0 ≤ n"])];
+     "written scheme",
+     "let rec g : ∀n. Integer n → Integer n = fun k -> let _ = positive (g 0) in ? in g 1",
+     [`Kept ("Integer n", [])];
+     "curried written scheme",
+     "let rec g : ∀m, n. Integer m → Integer n → Integer n = fun a b -> let _ = positive (g 0 0) in ? in g 1 2",
+     [`Kept ("Integer k", [])];
+     "written scheme, different argument",
+     "let rec g : ∀n. Integer n → Integer n = fun k -> let r = g 0 in let _ = positive r in ? in g u",
+     [`Kept ("Integer i", [])];
+     "written scheme with a binding between its parameters",
+     "let rec g : ∀m, n. Integer m → Integer n → Integer n = \
+      fun a -> let z = 0 in fun b -> let _ = positive (g 0 0) in ? in g 1 2",
+     [`Kept ("Integer k", [])];
+     (* A value for each activation would make a new closure at every level. *)
+     "closure over the result", "let rec g = fun k -> let r = g k in let _ = g (fun x -> r) in ? in g 1",
+     [any];
+   ] @ [
+     "command line" >:: (fun () ->
+         let source = positive ^ "let f = fun u -> let rec g = fun k -> let _ = positive (g 0) in ? in g 1\n" in
+         List.iter (fun args ->
+             let status, out, err, files = run_hole_cli ~args source in
+             assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 1) status;
+             assert_equal ~printer:(String.concat ", ") [] files;
+             assert_bool out (contains out "use of a recursive call's result"))
+           [[]; ["-holes_json"]]);
+   ]);
   ("#888: ignored local argument" >:::
    List.map (fun (label, body) ->
        label >:: (fun () ->

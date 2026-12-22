@@ -1076,6 +1076,14 @@ let rec whole_pat_vars = function
   | PAnd (p1, p2, _) -> whole_pat_vars p1 @ whole_pat_vars p2
   | _ -> []
 
+(* Whether matching [pat] fixes the shape of the value, beyond [()]. *)
+let rec inspects_shape = function
+  | PCons (CNam "Tuple", [], _) -> false
+  | PCons (Extype _, args, _) -> List.exists inspects_shape args
+  | PCons _ -> true
+  | PAnd (p1, p2, _) -> inspects_shape p1 || inspects_shape p2
+  | Zero | One _ | PVar _ -> false
+
 type local_written_entry = {
   lw_chi_id : int;
   lw_loc : Defs.loc;
@@ -1190,9 +1198,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           merge_fvs (List.map (fun e -> e.oe_fvs) es), merge_range es
         | Oe_app (e1, e2) ->
           merge_fvs [e1.oe_fvs; e2.oe_fvs], merge_range [e1; e2]
-        | Oe_let (whole, other, rhs, body, _) ->
+        | Oe_let (whole, other, rhs, body, _, _) ->
           merge_fvs [rhs.oe_fvs; drop_names (whole @ other) body.oe_fvs], merge_range [rhs; body]
-        | Oe_letrec (x, rhs, body) ->
+        | Oe_letrec (x, rhs, body, _) ->
           let fvs = drop_names [x] (merge_fvs [rhs.oe_fvs; body.oe_fvs]) in
           fvs, merge_range [rhs; body]
         | Oe_lam (_, arms, shadowed_arms) ->
@@ -1219,7 +1227,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         List.fold_left collect_all_holes acc es
       | Oe_app (e1, e2) ->
         collect_all_holes (collect_all_holes acc e1) e2
-      | Oe_let (_, _, rhs, body, _) | Oe_letrec (_, rhs, body) ->
+      | Oe_let (_, _, rhs, body, _, _) | Oe_letrec (_, rhs, body, _) ->
         collect_all_holes (collect_all_holes acc rhs) body
       | Oe_lam (_, arms, shadowed_arms) ->
         List.fold_left (fun acc arm ->
@@ -1261,11 +1269,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         List.fold_left (split_arg_holes path) (direct, per_arm, crossed) es
       | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) ->
         split_arg_holes path (direct, per_arm, crossed) inner
-      | Oe_let (_, _, rhs, body, has_prem) ->
+      | Oe_let (_, _, rhs, body, has_prem, _) ->
         let acc = split_arg_holes path (direct, per_arm, crossed) rhs in
         let body_path = if has_prem then Step_refut_let oe.oe_id :: path else path in
         split_arg_holes body_path acc body
-      | Oe_letrec (_, rhs, body) ->
+      | Oe_letrec (_, rhs, body, _) ->
         let acc = split_arg_holes path (direct, per_arm, crossed) rhs in
         split_arg_holes path acc body
       | Oe_app _ ->
@@ -1758,7 +1766,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
              Impl ([chi_b], cn1)) in
       (cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
        Letrec (docu, Local_chi (chi_id, Inferred), x, e1, e2, loc)),
-      mk_oe (Oe_letrec (x, oe1, oe2))
+      mk_oe (Oe_letrec (x, oe1, oe2, false))
     | Letrec (docu, Some { scheme = (vs, sig_cn, ty); flexible }, x, e1, e2, loc)
       when rigid_without_chi && not flexible ->
       (* A rigid local scheme is a contract (#349, #468): check the body
@@ -1809,8 +1817,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         if sig_cn = [] then And [] else RigidInhab (sig_cn, loc) in
       (cn_and def_cn (cn_and inhab_cn (cn_and sat_cn cn2)),
        Letrec (docu, Local_rigid (vs, sig_cn, tb), x, e1, e2, loc)),
-      mk_oe (Oe_letrec (x, oe1, oe2))
-    | Letrec (docu, Some { scheme = (vs, sig_cn, ty); _ }, x, e1, e2, loc) ->
+      mk_oe (Oe_letrec (x, oe1, oe2, true))
+    | Letrec (docu, Some { scheme = (vs, sig_cn, ty); flexible }, x, e1, e2, loc) ->
       (* As [constr_gen_letrec] does for a toplevel scheme: χ holds of an anchor
          that has the written shape, and the body assumes the written
          precondition. The scheme generalizes only its own variables; any
@@ -1859,7 +1867,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                          (impl precondition cn1)))) in
       (cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
        Letrec (docu, Local_chi (chi_id, Written), x, e1, e2, loc)),
-      mk_oe (Oe_letrec (x, oe1, oe2))
+      mk_oe (Oe_letrec (x, oe1, oe2, not flexible))
     | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
       when !all_ex_types <> [] && known_arrows gamma rhs > 0 ->
       let a = fresh_typ_var () in
@@ -1874,7 +1882,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       elim_extype := (p, None) :: !elim_extype;
       (Ex (VarSet.singleton a, cn_and value_cn body_cn),
        Letin (docu, p, rhs, body, loc)),
-      mk_oe (Oe_let ([name], [], oe_rhs, oe_body, false))
+      mk_oe (Oe_let ([name], [], oe_rhs, oe_body, false, false))
     | Letin (docu, p, e1, e2, loc) (* as e *) ->
       let count = incr letin_count; !letin_count in
       (*[* Format.printf "constr_gen-Letin: [%d] starting...@\n%!" count; *]*)
@@ -1960,7 +1968,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       *]*)
       (Ex (vars_of_list (a0::extra_vars), cn_and cn1 (Or (b0, disjs, cn2))),
        Letin (docu, p, e1, e2, loc)),
-      mk_oe (Oe_let (oa.oa_whole, oa.oa_other, oe1, oa.oa_body, oa.oa_has_prem))
+      mk_oe (Oe_let (oa.oa_whole, oa.oa_other, oe1, oa.oa_body, oa.oa_has_prem, oa.oa_inspects))
     | ExLam (ety_id, cls, loc) ->
       let a0 = fresh_typ_var () in
       let t0 = TVar a0 in
@@ -2041,6 +2049,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_other;
         oa_vars;
         oa_ignores_argument = false;
+        oa_inspects = inspects_shape p;
         oa_guarded = true;
         oa_first_guard = None;
         oa_later_guards = [];
@@ -2055,7 +2064,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oa_whole = whole_pat_vars p in
       let oa_other = List.filter (fun x -> not (List.mem x oa_whole)) oa_vars in
       let oa = {
-        oa_whole; oa_other; oa_vars; oa_ignores_argument = false; oa_guarded = true;
+        oa_whole; oa_other; oa_vars; oa_ignores_argument = false;
+        oa_inspects = inspects_shape p; oa_guarded = true;
         oa_first_guard = None; oa_later_guards = [];
         oa_body = oe_empty; oa_is_neg = false;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
@@ -2162,6 +2172,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       oa_other;
       oa_vars;
       oa_ignores_argument;
+      oa_inspects = inspects_shape p;
       oa_guarded = guards <> [];
       oa_first_guard = first_guard_oe;
       oa_later_guards = List.rev later_guard_oes;
