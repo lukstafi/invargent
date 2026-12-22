@@ -17482,7 +17482,64 @@ let drop : ∀n[n = 2]. (Bool → ∃i[0 ≤ 3 n]. Integer i) → Bool = fun f -
            val twice : ∀n. Integer n → ∃i[0 ≤ 6 n].Integer i
            val flexible : ∀n. Integer n → ∃i[0 ≤ 6 n].Integer i
            val drop : (Bool → ∃i[0 ≤ 6].Integer i) → Bool"
+          (Format.asprintf "%a" Terms.pr_signature annot);
+        (* The constructor cases above, within the range. *)
+        let _, annot = infer_source ~check:true {|datatype T : int
+datacons A : ∀n. (Bool → ∃i[0 ≤ 3 n]. Integer i) ⟶ T n
+external let boxed : T 2 = "A (fun _ -> Ex1 0)"
+let A f : T 2 = boxed
+datatype U : int
+datacons B : ∀n[n = 2]. (Bool → ∃i[0 ≤ 3 n]. Integer i) ⟶ U n
+datatype V : int
+datacons C : ∀n[n = 2]. Integer (3 n) ⟶ V n|} in
+        check_and_run annot;
+        assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+          "datatype T : int
+           datacons A : ∀n. Bool → ∃i[0 ≤ 3 n].Integer i ⟶ T n
+           external val boxed : T 2
+           val f : Bool → ∃i[0 ≤ 6].Integer i
+           datatype U : int
+           datacons B : Bool → ∃i[0 ≤ 6].Integer i ⟶ U 2
+           datatype V : int
+           datacons C : Integer 6 ⟶ V 2"
           (Format.asprintf "%a" Terms.pr_signature annot));
+      "#1041: the export declares the package types of constructor fields" >:: (fun () ->
+        let is_three = {|external let is_three : ∀n. Integer n → Bool = "fun n -> n = 3"
+|} in
+        List.iter (fun (source, run_suffix) ->
+            let _, annot = infer_source ~check:true source in
+            ignore (compile_exported_ml ~run_suffix annot))
+          [ (* Under an arrow, direct, in a tuple. *)
+            is_three ^ {|datatype T : int
+datacons A : ∀n[n = 2]. (Bool → ∃i[0 ≤ 3 n]. Integer i) ⟶ T n
+let get = function A f -> let i = f True in is_three i|},
+            "let () = assert (get (A (fun b -> Ex1 (if b then 3 else 4))))";
+            is_three ^ {|datatype T : int
+datacons A : ∀n[0 ≤ n]. (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function A i -> let j = i in is_three j|},
+            "let () = assert (get (A (Ex1 3)))";
+            is_three ^ {|datatype T : int
+datacons A : ∀n[0 ≤ n]. (Bool, ∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function A (b, i) -> let j = i in is_three j|},
+            "let () = assert (get (A (true, Ex1 3)))";
+            (* Each written package has its own type, also when spelled alike. *)
+            is_three ^ {|datatype T : int
+datacons A : ∀n[0 ≤ n]. Integer n * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+datacons B : ∀n[0 ≤ n]. (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function
+  | A (n, i) -> let j = i in is_three j
+  | B i -> let j = i in is_three j|},
+            "let () = assert (get (A (5, Ex1 3)) && get (B (Ex2 3)))";
+            (* The packages refer to each other, to the datatype that holds
+               them and to one declared after it. *)
+            {|datatype U : type * int
+datatype V : int
+datacons M : ∀a,n[0≤n]. (∃k[0 ≤ k]. (V k, ∃j[j ≤ k]. U (a, j))) ⟶ U (a, n)
+datacons N : ∀a. a ⟶ U (a, 0)
+datacons W : ∀n[0≤n]. Integer n ⟶ V n|},
+            "let () = match M (Ex2 (W 3, Ex1 (N true))) with
+               | M (Ex2 (W 3, Ex1 (N b))) -> assert b
+               | _ -> assert false" ]);
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =

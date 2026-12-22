@@ -589,11 +589,14 @@ let extract_typ_decls_up_to c_n prog =
       aux typs (item :: others) rest in
   aux [] [] prog
 
+(* A constructor's package field needs the package's own type declared with
+   the datatype: the parser places that declaration just before the
+   constructor, so usually after the datatype (#1041). *)
 let cns_typ =
+  let add c cns = List.fold_left CNames.union (CNames.singleton c) cns in
   typ_fold {(typ_make_fold CNames.union CNames.empty)
-            with fold_tcons =
-                   (fun n cns -> List.fold_left
-                       CNames.union (CNames.singleton (CNam n)) cns)}
+            with fold_tcons = (fun n cns -> add (CNam n) cns);
+                 fold_exty = (fun i cns -> add (Extype i) cns)}
 
 let collect_type_group constrs defined first_item rest =
   let rec step acc defined defining prog =
