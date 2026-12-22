@@ -9203,6 +9203,145 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check (bound "(if 2 <= k then g (k - 2) m else g (k - 1) m)");
       (* Without a recursive call the result may follow an argument. *)
       check (recursive_guard ~local:"g k m = " ~base:"m" ~use:"g x 0" "m"));
+  "#1036 guard: a caller's assertion that fails on the shared result withholds the edit" >:: (fun () ->
+      let written = "let f : ∀n. Integer n → () = fun x -> " in
+      let needs bound = Source ("the inferred type needs more:\n  " ^ bound) in
+      let refused ?(caller = written) ?local ?(base = "0") ?(step = "g (k - 1)")
+          ?(reason = "a caller's assertion fails on the shared result")
+          ?(edit = "1 <= k") expected use =
+        let source = recursive_guard ~caller ?local ~base ~use step in
+        let r, g = single_guard source in
+        assert_equal ~msg:source Holes.Guard_abduced g.Holes.guard_outcome;
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+          (Some reason) g.guard_reason;
+        assert_equal ~msg:source None g.guard_edit;
+        assert_equal ~msg:source None (Holes.guard_replacement ~source r);
+        Option.iter (fun expected ->
+            assert_rejects source expected (replace_once ~sub:"?" ~by:edit source)) expected in
+      refused (Some (needs "n ≤ 0")) "assert num x <= (g x); ()";
+      refused (Some (needs "0 ≤ n")) "assert num (g x) <= x; ()";
+      refused (Some Num_deadcode) "assert num 1 <= (g x); ()";
+      refused (Some (needs "n ≤ 0")) "let y = g x in assert num x <= y; ()";
+      refused ~base:"x" (Some Num_deadcode) "assert num (x + 1) <= (g x); ()";
+      refused ~base:"(let a = 0 in let b = a in b)" (Some (needs "n ≤ 0"))
+        "assert num x <= (g x); ()";
+      (* Inference accepts this splice by narrowing [f] to [n ≤ 0], which is
+         not the type the report prints. *)
+      refused ~caller:"let f = fun x -> " None "assert num x <= (g x); ()";
+      (* The binder of a local's written type stays universal, on either side
+         of the call. *)
+      refused (Some (needs "m ≤ 0"))
+        "let rec h : ∀m. Integer m → () = fun y -> assert num y <= (g x); () in ()";
+      refused (Some Num_deadcode)
+        "let w = g x in let rec h : ∀m. Integer m → () = fun y -> assert num y <= w; () in ()";
+      (* Without recursion the result follows the call's own argument, and one
+         call's obligation does not excuse another's. *)
+      let follows = refused ~base:"k + 1" ~step:"k + 1" (Some Num_budget) in
+      follows "assert num (x + 2) <= (g x); ()";
+      follows "assert num x <= (g x); assert num 3 <= (g 1); ()";
+      follows "assert num 3 <= (g 1); assert num x <= (g x); ()";
+      (* A guard that is the same at every call cannot excuse the caller. *)
+      let outer = replace_once ~sub:"need_pos k" ~by:"need_pos x"
+          (recursive_guard ~caller:written ~base:"0" ~use:"assert num x <= (g x); ()"
+             "g (k - 1)") in
+      let _, g = single_guard outer in
+      assert_equal ~msg:outer None g.Holes.guard_edit;
+      assert_rejects outer Num_deadcode (replace_once ~sub:"?" ~by:"1 <= x" outer);
+      (* An assertion the check cannot settle withholds the edit too. *)
+      let pick = "external let pick : ∀m. () → Integer m = \"fun () -> 0\"\n" in
+      refused ~caller:(pick ^ written)
+        ~reason:"a caller's assertion on the shared result is undecided: \
+                 quantified integer obligation could not be certified"
+        (Some Num_deadcode)
+        "let w = pick () in let rec h : ∀m. Integer m → () = fun y -> \
+         assert num y <= w + (g x); () in ()";
+      refused ~base:"k + 1" ~step:"k + 1"
+        ~reason:"a caller's assertion on the shared result is undecided: it relates several calls"
+        (Some Num_budget) "assert num (g 1) <= (g 0); ()");
+  "#1036 guard: a caller's assertion that holds on the shared result keeps the edit" >:: (fun () ->
+      let check ?(caller = "let f : ∀n. Integer n → () = fun x -> ") ?(base = "0")
+          ?(step = "g (k - 1)") ?(run = "let positive = f 2\nlet zero = f 0\n") use =
+        let source = recursive_guard ~caller ~base ~use step in
+        let _, g = single_guard source in
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+          (Some "1 <= k") g.Holes.guard_edit;
+        assert_equal ~msg:source (Some Holes.Else_checks) g.else_status;
+        let _, annot = infer_source (apply_guard source ^ run) in
+        check_and_run annot in
+      check "assert num 0 <= (g x); ()";
+      check "let y = g x in assert num 0 <= y; ()";
+      check ~base:"x" "assert num x <= (g x); ()";
+      check ~base:"(let a = 0 in let b = a in b)" "assert num 0 <= (g x); ()";
+      check ~step:"(if 5 <= k then g (k - 2) else g (k - 1))" "assert num 0 <= (g x); ()";
+      (* Each atom is checked under its own premises. *)
+      check ~caller:"let f : ∀n[n ≤ 0]. Integer n → () = fun x -> "
+        ~run:"let zero = f 0\n" "assert num x <= (g x); ()";
+      check "let rec h : ∀m[m ≤ 0]. Integer m → () = fun y -> assert num y <= (g x); () in ()";
+      check "let w = g x in let rec h : ∀m[m ≤ 0]. Integer m → () = fun y -> \
+             assert num y <= w; () in ()";
+      let pinned premise = "let rec h : ∀m" ^ premise ^ ". Integer m → () = fun y -> \
+                            let z = g y in assert num y <= z; assert num z <= y; () in ()" in
+      check (pinned "[m = 0]");
+      check ~base:"k" ~step:"k" (pinned "");
+      check "let rec h : ∀m[0 ≤ m ∧ m ≤ 1]. Integer m → () = fun y -> if y <= 0 then \
+             (let z = g y in assert num y <= z; assert num z <= y; ()) else () in ()";
+      (* Without recursion the result may follow the call's argument. *)
+      check ~base:"k + 1" ~step:"k + 1" "assert num x <= (g x); ()";
+      check ~base:"k + 1" ~step:"k + 1" "assert num x <= (g x); assert num 2 <= (g 1); ()";
+      check ~step:"g k" ~base:"k" "assert num x <= (g x); ()";
+      (* A witness bound after a local's written binder may depend on it. *)
+      let pick = "external let pick : ∀m. () → Integer m = \"fun () -> 0\"\n" in
+      check ~caller:(pick ^ "let f : ∀n. Integer n → () = fun x -> ") ~step:"0"
+        "let rec h : ∀m. Integer m → () = fun y -> let w = pick () in let z = g y in \
+         assert num y <= w + z; assert num w + z <= y; () in ()";
+      (* No inequality of the caller reaches the result. *)
+      check "assert num x <= x; let y = g x in ()";
+      check "let y = g x + 1 in ()";
+      check "let a = g x in let b = g 1 in ()");
+  "#1036 guard: a report blames a caller's assertion only when one fails" >:: (fun () ->
+      (* Inference rejects these edits. The reports stay as they were without
+         the check. Some of the written types fail whatever fills the hole. *)
+      let reports = guard_reports_from (fun ~on_holes program ->
+          try ignore (infer_program ~check:false ~on_holes program)
+          with Terms.NoAnswer _ -> ()) in
+      let program ?(before = "") body =
+        recursive_guard ~base:"0" "g (k - 1)" ~use:(body ^ " in ()")
+            ~caller:({hole|external let copy : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j = "fun x -> x"
+external let need_le : ∀i, j[i ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
+let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
+      let kept ?before body =
+        let source = program ?before body in
+        let _, g = single_guard ~reports source in
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none") None g.Holes.guard_reason;
+        assert_equal ~msg:source (Some Holes.Else_checks) g.else_status;
+        assert_equal ~msg:source (Some "1 <= k") g.guard_edit in
+      let returns = "let rec h : ∀m. Integer m → Integer m = fun y -> " in
+      let checks = "let rec h : ∀m. Integer m → () = fun y -> " in
+      (* No program here asserts anything. *)
+      kept (returns ^ "g y");
+      kept (returns ^ "g (copy y)");
+      kept (returns ^ "copy (g y)");
+      kept ~before:"let rec q : ∀i[0 ≤ i ∧ i ≤ 1]. Integer i → Integer i = \
+                    fun v -> if 1 <= v then 1 else 0 in "
+        "let rec h : ∀m[1 ≤ m]. Integer m → Integer m = fun y -> need_pos y; g y";
+      kept (checks ^ "need_le y (g y)");
+      (* The assertion concerns something else. *)
+      kept (returns ^ "assert num y <= y; g y");
+      kept (returns ^ "assert num y <= y; g (copy y)");
+      kept (checks ^ "assert num y <= y; need_le y (g y)");
+      (* The assertion holds of the result, and something else fails. *)
+      kept (checks ^ "let z = g y in assert num 0 <= z; need_le y z");
+      kept (checks ^ "let z = g y in assert num 0 <= z; need_pos z");
+      let _, g = single_guard (program (checks ^ "assert num 0 <= (g y); need_le y (g y)")) in
+      assert_equal ~printer:(Option.value ~default:"none")
+        (Some "else branch is undecided under the negation \
+               (existential integer witness could not be discharged)") g.Holes.guard_reason;
+      kept (returns ^ "let z = g y in assert num 0 <= z; z + z");
+      kept (checks ^ "let z = g y in assert num 0 <= z; \
+                      let rec w : ∀i. Integer i → Integer i = fun u -> z in ()");
+      (* The search solves these two assertions into the result's type, where
+         the check does not look for them. *)
+      kept (checks ^ "let z = g y in assert num y <= z; assert num z <= y; ()"));
   "#1035 guard: arms that give a shared result different types withhold the edit" >:: (fun () ->
       let arms ?(base = "0") a b =
         recursive_guard ~caller:"let f = fun b x -> " ~base
