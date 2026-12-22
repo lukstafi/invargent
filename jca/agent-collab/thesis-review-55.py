@@ -2,8 +2,10 @@
 
 Run with Python and z3-solver. Supply rational generators or affine inequalities.
 """
-import replay_support
-replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
+import sys
+if sys.version_info < (3, 10):
+    sys.exit("thesis-review-55.py needs Python 3.10 or later for zip(strict=True). "
+             f"{sys.executable} is Python {'.'.join(map(str, sys.version_info[:3]))}.")
 from dataclasses import dataclass
 from itertools import product
 import z3 as z

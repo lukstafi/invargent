@@ -1,6 +1,8 @@
 """Exact index domains of cyclic constructor graphs with translation edges."""
-import replay_support
-replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
+import sys
+if sys.version_info < (3, 10):
+    sys.exit("thesis-review-56.py needs Python 3.10 or later for zip(strict=True). "
+             f"{sys.executable} is Python {'.'.join(map(str, sys.version_info[:3]))}.")
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import product

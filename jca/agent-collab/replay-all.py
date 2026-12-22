@@ -424,6 +424,10 @@ def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=
         if not args.lean and (matches_nested or any(wanted(f.name) for f in HERE.glob("*.lean"))):
             message += "\nLean files and refined-datatypes/replay.py require --lean."
         sys.exit(message)
+    if any(name == "replay_instrumented_test.py" for name, _ in planned):
+        # Before the import probe, whose missing packages would hide the interpreter.
+        replay_support.require_python("replay_instrumented_test.py",
+                                      *replay_support.INSTRUMENTED_TEST_PYTHON)
     if planned or nested_python:
         check_python_imports(env)
     if compiler_display:

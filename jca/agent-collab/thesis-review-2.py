@@ -3,8 +3,10 @@
 The compilers operate on symbolic terms. Only the independent test oracle
 below enumerates finite carriers. Run with Python 3.10 or later.
 """
-import replay_support
-replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
+import sys
+if sys.version_info < (3, 10):
+    sys.exit("thesis-review-2.py needs Python 3.10 or later for zip(strict=True). "
+             f"{sys.executable} is Python {'.'.join(map(str, sys.version_info[:3]))}.")
 from dataclasses import dataclass
 from itertools import count, product
 from random import Random

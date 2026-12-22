@@ -216,6 +216,17 @@ def main():
     for expected in ("~/.venvs/invargent-jca/bin/python3", shlex.quote(str(REQUIREMENTS))):
         assert expected in res.stderr, (expected, res.stderr)
 
+    # An interpreter too old for a selected suite is named before the missing
+    # modules. A selection without that suite keeps the lower floor.
+    old = {"sitecustomize": "import sys\nsys.version_info = (3, 13, 0, 'final', 0)\n", **all_missing}
+    for only in ([], ["--only", r"^replay_instrumented_test\.py$"]):
+        res = run_replay(only, old)
+        assert res.returncode == 1 and res.stdout == "", res
+        assert res.stderr.startswith("replay_instrumented_test.py needs Python 3.13.4 or later"), res.stderr
+        assert res.stderr.endswith(" is Python 3.13.0.\n"), res.stderr
+    res = run_replay(["--only", r"^replay_support_test\.py$"], old)
+    assert reported_modules(res.stderr) == "z3 (z3-solver), sympy, mpmath.", res.stderr
+
     # Only z3 missing: names only z3 in the missing-module list.
     only_z3_missing = {"z3": missing_stub("z3"), "sympy": "", "mpmath": ""}
     res = run_replay(["--only", r"^replay_support_test\.py$"], only_z3_missing)

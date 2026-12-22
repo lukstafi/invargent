@@ -105,6 +105,8 @@ RLIMIT_ONLY_HEADROOM_S = 300
 # Elsewhere its floor is that of the reviews it runs.
 REPLAY_ALL_PYTHON = (((3, 13), "os.waitid on macOS") if sys.platform == "darwin"
                      else ((3, 10), "zip(strict=True) in the reviews"))
+# The suite and replay-all.py, which refuses a selection that includes it, share this.
+INSTRUMENTED_TEST_PYTHON = ((3, 13, 4), "the requested timeout in TimeoutExpired")
 
 _replay = None
 _sorted_indices_cache = {}
