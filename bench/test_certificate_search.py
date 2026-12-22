@@ -813,12 +813,23 @@ class RegenerationCommandTests(unittest.TestCase):
             read_only_with={
                 "--lean-dir": ["--lean-replay"],
                 "--probe-bin": ["--verify-stubs"],
+                "--instance-timeout": ["--lean-replay"],
+                "--budget-control-timeout": ["--lean-replay"],
             },
             not_replayed={
                 "--help",  # exits before a run
                 "--replay-only",  # rechecks saved results and records no command
             },
         )
+
+    def test_regeneration_records_negative_limits(self) -> None:
+        parser = e2.build_arg_parser()
+        for flag in ("--instance-timeout", "--budget-control-timeout"):
+            for value in ("-0.00009999999", "-inf", "-2"):
+                with self.subTest(flag=flag, value=value):
+                    args = parser.parse_args(["--lean-replay", f"{flag}={value}"])
+                    steps = _regen_segments(e2._build_regen_command(args, "unchecked"))
+                    self.assertEqual(parser.parse_args(steps[-1][2:]), args)
 
     def test_explicit_default_probe_is_not_rebuilt(self) -> None:
         probe = str(cs.DEFAULT_PROBE_BIN.resolve())
