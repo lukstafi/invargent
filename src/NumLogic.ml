@@ -2916,7 +2916,8 @@ let nearest_in_interval (lo,hi) x =
   let x = match lo with None -> x | Some k -> max_num k x in
   match hi with None -> x | Some k -> min_num k x
 
-let tight_row_limit = 8192
+(* Rows that the search for forced inequalities may derive. *)
+let tight_row_limit = 8_192
 
 (* A pivot loses the scale of [1/2 x <= min_int y]. Only a comparison
    present before flattening can supply it. In particular, combining
@@ -3029,7 +3030,7 @@ let source_scale_detail ~cmp_v cnj =
           List.map (fun (t, relation) -> t, mult k relation)
             (Option.value ~default:[] (MonMap.find_opt m shifts))) vars in
       fun j -> List.map (fun (t, row) -> t, coefficient row j) free, coefficient fixed j, loc in
-    let coordinates row = None :: List.map (fun (m, _) -> Some m) (let ms, _, _ = row in ms) in
+    let coordinates (vars, _, _) = None :: List.map (fun (m, _) -> Some m) vars in
     let entries = List.filter (fun j -> coefficient candidate j <>/ !/0) (coordinates candidate) in
     let feasible eqn signs =
       match
@@ -3042,7 +3043,8 @@ let source_scale_detail ~cmp_v cnj =
         let scale = unknown () in
         let whole = image row in
         let columns = List.sort_uniq compare
-            (coordinates candidate @ coordinates (subst_w ~cmp_v sb row)) in
+            (List.concat_map coordinates
+               (candidate :: subst_w ~cmp_v sb row :: List.map snd relations)) in
         let matches = List.map (fun j ->
             let ts, k, _ = whole j in
             (scale, minus_num (coefficient candidate j)) :: ts, k, loc) columns in
