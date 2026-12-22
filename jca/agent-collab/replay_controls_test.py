@@ -2,7 +2,7 @@
 
 Uses a stand-in Python compiler and stand-in drivers to test every injection mode,
 targeting rule, fail-closed error, Python `.ml` write audit hook, `ocaml` shim,
-`--check-timeout` forwarding, `--strict`, and `--base`/`--compare-base` via `git archive`.
+`--expect-differs`, `--check-timeout` forwarding, `--strict`, and `--base`/`--compare-base` via `git archive`.
 """
 from contextlib import redirect_stderr
 import fcntl
@@ -21,6 +21,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 REPLAY_CONTROLS = HERE / "replay_controls.py"
 REPLAY_SUPPORT = HERE / "replay_support.py"
+REPLAY_INSTRUMENTED = HERE / "replay_instrumented.py"
 REPLAY_ALL = HERE / "replay-all.py"
 
 if str(HERE) not in sys.path:
@@ -904,6 +905,85 @@ def test_fail_closed_errors(work, compiler, fixed_driver):
     assert data["injected"][0]["injected_ok"] is True and data["injected"][0]["stalled"] is True, data["injected"]
 
 
+def test_expect_differs(work, compiler):
+    """The report must name each injected compile, and only `--expect-differs` asks for it."""
+    driver = work / "delayed_probe_driver.py"
+    driver.write_text('''"""Probe alpha's export after a later compile, declaring its source on request."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from contextlib import nullcontext
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+later, option, probe = sys.argv[2:]
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    for name, flag in (("alpha", "-overwrite_ml"), (later, option)):
+        source = work / f"{name}.gadt"
+        source.write_text("ok", encoding="utf-8")
+        subprocess.run([sys.argv[1], flag, source], check=True, capture_output=True, timeout=10)
+    export = work / "alpha.ml"
+    with replay_support.probe_source(export) if probe == "declared" else nullcontext():
+        subprocess.run(["ocaml", "-stdin"], input=export.read_text(encoding="utf-8"),
+                       text=True, check=True, capture_output=True, timeout=15)
+''', encoding="utf-8")
+
+    def tamper(driver_args, *options):
+        res = run_cli([
+            "--compiler", str(compiler), "--mode", "tamper",
+            "--program", "alpha", "--option", "-overwrite_ml", *options, "--json",
+            *(word for arg in driver_args for word in ("--driver-arg", arg)), str(driver),
+        ])
+        data = json.loads(res.stdout)
+        assert data["injected"] and all(c["injected_ok"] for c in data["injected"]), data
+        differing = [p["label"] for p in data["report"]["programs"] if p["status"] == "differs"]
+        return res.returncode, differing, data["errors"]
+
+    miss = "--expect-differs: no `differs` row in the report names alpha -overwrite_ml"
+    named = "alpha -overwrite_ml"
+    for driver_args, options, differing, errors in (
+        (("beta", "-overwrite_ml", "declared"), (), [named], []),
+        (("beta", "-overwrite_ml", "undeclared"), (), ["beta -overwrite_ml"], [miss]),
+        # The same program under other options is another compile.
+        (("alpha", "-no_ml", "undeclared"), (), ["alpha -no_ml"], [miss]),
+        # Two injected compiles share a label, so one row leaves the other unnamed.
+        (("alpha", "-overwrite_ml", "declared"), ("--occurrence", "all"), [named], [miss]),
+    ):
+        assert tamper(driver_args, *options) == (0, differing, []), (driver_args, options)
+        assert tamper(driver_args, *options, "--expect-differs") == (
+            1 if errors else 0, differing, errors
+        ), (driver_args, options)
+
+    # A driver that prints no report cannot satisfy the check.
+    silent = work / "silent_driver.py"
+    silent.write_text(
+        "import subprocess, sys\nfrom pathlib import Path\n"
+        "if False:\n"
+        "    replay_support.guard(__name__, __file__, revision='abcdef0', compiler='positional')\n"
+        "source = Path(__file__).with_name('silent_case.gadt')\n"
+        "source.write_text('ok', encoding='utf-8')\n"
+        "subprocess.run([sys.argv[1], '-overwrite_ml', source], check=True)\n",
+        encoding="utf-8",
+    )
+    silent_args = [
+        "--compiler", str(compiler), "--mode", "tamper", "--program", "silent_case", "--json", str(silent),
+    ]
+    assert run_cli(silent_args).returncode == 0
+    res = run_cli(["--expect-differs", *silent_args])
+    assert res.returncode == 1, (res.returncode, res.stdout, res.stderr)
+    assert json.loads(res.stdout)["errors"] == ["--expect-differs: the driver printed no report"], res.stdout
+
+    # No report or no injected compile can exist here, so the option is refused.
+    for refused, named_option in (
+        (["--mode", "none"], "--mode none"),
+        (["--mode", "tamper", "--program", "alpha", "--strict"], "--strict"),
+    ):
+        res = run_cli(["--compiler", str(compiler), *refused, "--expect-differs", str(driver)])
+        assert res.returncode == 2 and f"cannot be used with {named_option}" in res.stderr, res.stderr
+
+
 def test_audit_hook(work, compiler):
     driver = work / "audit_driver.py"
     driver.write_text(AUDIT_DRIVER, encoding="utf-8")
@@ -965,6 +1045,7 @@ def test_git_base_and_compare_base(work, compiler):
     examples.mkdir(parents=True)
     shutil.copyfile(REPLAY_SUPPORT, collab / "replay_support.py")
     shutil.copyfile(REPLAY_CONTROLS, collab / "replay_controls.py")
+    shutil.copyfile(REPLAY_INSTRUMENTED, collab / "replay_instrumented.py")
     driver = collab / "standin_driver.py"
     driver.write_text(BUGGY_BASE_DRIVER, encoding="utf-8")
 
@@ -2032,6 +2113,19 @@ if sys.argv[1:2] == ["--_supervise"]:
         res_missing_local.returncode, res_missing_local.stderr
     )
 
+    # A compiler path without execute permission is refused by the shared check.
+    local_comp.write_text("", encoding="utf-8")
+    local_comp.chmod(0o644)
+    res_non_exec = run_cli(
+        ["--compiler", "./invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=local_dir,
+        env=comp_env,
+    )
+    assert (
+        res_non_exec.returncode == 2
+        and f"not an executable file: {local_comp.resolve()}" in res_non_exec.stderr
+    ), (res_non_exec.returncode, res_non_exec.stderr)
+
 
 def test_stall_timeout(work, compiler, fixed_driver):
     hook_dir = work / "stall_clock"
@@ -2264,6 +2358,7 @@ print("no timeout driver finished")
     collab = repo / "jca" / "agent-collab"
     collab.mkdir(parents=True)
     shutil.copyfile(REPLAY_CONTROLS, collab / "replay_controls.py")
+    shutil.copyfile(REPLAY_INSTRUMENTED, collab / "replay_instrumented.py")
     (collab / "long_timeout_driver.py").write_text(long_driver.read_text(encoding="utf-8"), encoding="utf-8")
     (collab / "no_timeout_driver.py").write_text(no_timeout_driver.read_text(encoding="utf-8"), encoding="utf-8")
 
@@ -2727,6 +2822,7 @@ def main():
         test_modes_and_targeting(work, compiler, fixed_driver)
         test_ocaml_attribution(work, compiler)
         test_fail_closed_errors(work, compiler, fixed_driver)
+        test_expect_differs(work, compiler)
         test_audit_hook(work, compiler)
         test_check_timeout_and_strict(work, compiler, fixed_driver)
         test_git_base_and_compare_base(work, compiler)

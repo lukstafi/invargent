@@ -46,8 +46,16 @@ Report-parser boundary (`parse_report`):
 - Recognises program rows (`  same|differs <secs> s  <label>`), 12-space-indented
   `then left unfinished: ...` rows, and other 12-space-indented difference rows.
 - Ignores all other stdout/stderr text (driver prints, strict-mode output, traces).
+
+Report check (`--expect-differs`, any injecting mode in report mode):
+- Without it, the exit status says only whether the injection took effect.
+- With it, each run also fails (exit 1) unless every injected compile has a `differs` row
+  under its own label, the program and its driver options. `--compare-base` checks both runs.
+- It does not read the reason under a row, reject further `differs` rows, or tell apart
+  compiles with equal labels. A program that differs without the injection satisfies it.
 """
 import argparse
+from collections import Counter
 from dataclasses import dataclass
 import fcntl
 import io
@@ -72,6 +80,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import replay_support
+from replay_instrumented import validate_executable_file
 
 MODES = ("none", "reject", "export", "tamper", "stall", "drop")
 TAMPER_ON = ("stdin", "always")
@@ -1184,10 +1193,15 @@ def _resolve_compiler(compiler):
         if not found:
             raise FileNotFoundError(f"compiler not found on PATH: {raw}")
         candidate = Path(found)
-    resolved = candidate.resolve(strict=True)
-    if not (resolved.is_file() and os.access(resolved, os.X_OK)):
-        raise ValueError(f"not an executable: {resolved}")
-    return resolved
+    return validate_executable_file(candidate)
+
+
+def _missing_differs(injected, report):
+    """Labels of injected compiles that have no `differs` row of their own in the report."""
+    # The label replay_support gives a compile's report row.
+    expected = Counter(f"{c['program']} {' '.join(c['options'])}".strip() for c in injected)
+    named = Counter(p["label"] for p in report["programs"] if p["status"] == "differs")
+    return list((expected - named).elements())
 
 
 def run_control(
@@ -1209,6 +1223,7 @@ def run_control(
     use_contract_options=True,
     driver_root=None,
     label="worktree",
+    expect_differs=False,
 ):
     """Run one driver under the injected-failure wrapper, audit hook, and ocaml shim."""
     if mode not in MODES:
@@ -1225,6 +1240,8 @@ def run_control(
             raise ValueError(
                 f"invalid stall_timeout {stall_timeout!r}; expected a positive finite number"
             )
+    if expect_differs and (mode == "none" or strict):
+        raise ValueError("expect_differs needs an injecting mode and report mode")
 
     driver_path = Path(driver_path).resolve(strict=True)
     compiler_path = _resolve_compiler(compiler)
@@ -1415,6 +1432,12 @@ def run_control(
                         f"injection {mode} on compile #{entry['compile_index']} "
                         f"({entry['filename']}) failed: {reason}"
                     )
+    if expect_differs and not errors:
+        if report is None:
+            errors.append("--expect-differs: the driver printed no report")
+        else:
+            for missing in _missing_differs(injected, report):
+                errors.append(f"--expect-differs: no `differs` row in the report names {missing}")
 
     return ControlResult(
         label=label,
@@ -1647,6 +1670,11 @@ def main(argv=None):
         default=3,
         help="non-zero exit code for tamper (default: 3)",
     )
+    parser.add_argument(
+        "--expect-differs",
+        action="store_true",
+        help="fail unless the driver's report names every injected compile as differing",
+    )
     parser.add_argument("--message", help="custom stderr line for reject/export")
     parser.add_argument(
         "--revision",
@@ -1708,6 +1736,10 @@ def main(argv=None):
         parser.error("--check-timeout must be non-negative")
     if args.stall_timeout is not None and args.mode != "stall":
         parser.error("--stall-timeout can only be used with --mode stall")
+    if args.expect_differs and args.mode == "none":
+        parser.error("--expect-differs cannot be used with --mode none")
+    if args.expect_differs and args.strict:
+        parser.error("--expect-differs cannot be used with --strict, which prints no report")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     if args.mode == "none":
@@ -1754,6 +1786,7 @@ def main(argv=None):
         message=args.message,
         driver_args=args.driver_args,
         use_contract_options=not args.no_contract_options,
+        expect_differs=args.expect_differs,
     )
 
     results = []
