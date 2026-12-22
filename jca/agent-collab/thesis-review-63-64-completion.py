@@ -3,6 +3,8 @@
 Companion to `thesis-review-63-64-completion.md`. Keeps historical reviews
 `thesis-review-62.*`, `thesis-review-63.*`, and `thesis-review-64.*` intact.
 """
+import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True) in thesis-review-62.py")
 from collections import deque
 from fractions import Fraction as F
 from itertools import combinations, product

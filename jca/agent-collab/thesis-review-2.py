@@ -3,6 +3,8 @@
 The compilers operate on symbolic terms. Only the independent test oracle
 below enumerates finite carriers. Run with Python 3.10 or later.
 """
+import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
 from dataclasses import dataclass
 from itertools import count, product
 from random import Random

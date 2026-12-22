@@ -1,4 +1,6 @@
 """Exact index domains of cyclic constructor graphs with translation edges."""
+import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import product

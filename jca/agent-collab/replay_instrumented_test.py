@@ -17,6 +17,8 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import replay_support
+replay_support.require_python(__file__, (3, 13, 4), "the requested timeout in TimeoutExpired")
 
 import replay_instrumented as ri
 

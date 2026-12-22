@@ -34,6 +34,8 @@ SIGTERM stops the active check before terminating the runner. Cleanup
 covers its process group and descendant groups still visible under it
 in the process tree, including children that started a new session.
 """
+import replay_support
+replay_support.require_python(__file__, *replay_support.REPLAY_ALL_PYTHON)
 import argparse
 import ast
 import io
@@ -50,7 +52,6 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-import replay_support
 from replay_instrumented import kill_process_tree, validate_executable_file
 
 HERE = Path(__file__).resolve().parent

@@ -1,5 +1,6 @@
 """Check the fixed-root obstruction and replay the native constructor examples."""
 import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
 replay_support.guard(__name__, __file__, revision="1a11502", compiler="--compiler")
 import argparse
 from fractions import Fraction as F

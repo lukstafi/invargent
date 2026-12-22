@@ -101,9 +101,25 @@ BASE_COMPILER_TIMEOUT_S = 60
 CHECKER_HEADROOM_MULTIPLIER = 5
 RLIMIT_ONLY_HEADROOM_S = 300
 
+# replay-all.py calls os.waitid, which macOS builds of Python lack before 3.13.
+# Elsewhere its floor is that of the reviews it runs.
+REPLAY_ALL_PYTHON = (((3, 13), "os.waitid on macOS") if sys.platform == "darwin"
+                     else ((3, 10), "zip(strict=True) in the reviews"))
+
 _replay = None
 _sorted_indices_cache = {}
 _probe_source = threading.local()
+
+
+def require_python(file, version, feature):
+    """Exit unless this interpreter has `feature`, which needs Python `version`.
+
+    Call it before any import that an older interpreter may lack, so that the
+    message names the interpreter rather than the feature's own error."""
+    if sys.version_info[:3] < version:
+        needed, found = (".".join(map(str, v)) for v in (version, sys.version_info[:3]))
+        sys.exit(f"{Path(file).name} needs Python {needed} or later for {feature}. "
+                 f"{sys.executable} is Python {found}.")
 
 
 @contextlib.contextmanager

@@ -2,6 +2,8 @@
 
 Run with Python and z3-solver. Supply rational generators or affine inequalities.
 """
+import replay_support
+replay_support.require_python(__file__, (3, 10), "zip(strict=True)")
 from dataclasses import dataclass
 from itertools import product
 import z3 as z

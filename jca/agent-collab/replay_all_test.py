@@ -1,7 +1,7 @@
 """Check replay-all.py's selection, environment, numeric driver and deadlines.
 
 Uses temporary modules on PYTHONPATH so every case runs deterministically under
-any Python 3 interpreter, whether or not the real packages are installed.
+any interpreter replay-all.py accepts, whether or not the real packages are installed.
 """
 from contextlib import nullcontext
 import fcntl
@@ -21,6 +21,8 @@ REQUIREMENTS = HERE / "requirements.txt"
 
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import replay_support
+replay_support.require_python(__file__, *replay_support.REPLAY_ALL_PYTHON)
 import replay_test_support
 
 
