@@ -21697,9 +21697,29 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                ["let rec x : ∃k[0 ≤ k]. Void k = x\n";
                 "let rec x : ∃k[0 ≤ k]. Void k = let y = 0 in x\n";
                 "let z = let rec x : ∃k[0 ≤ k]. Void k = x in 0\n"];
-             (* The continuation of a local [let rec] does see a package. *)
+             (* Packing an alias would inhabit [Empty]. *)
+             List.iter (fun (body, needle) ->
+                 refused body needle
+                   (infer ("datatype Empty\nlet rec x : ∃k[0 ≤ k]. Empty = " ^ body ^
+                           "\nlet absurd = let y = x in y\n")))
+               ["let y = x in let rec q = y in q", "Quantifier violation";
+                "let y = (let rec z : ∃k[1 ≤ k]. Empty = x in z) in let rec q = y in q",
+                "Type mismatch"];
+             (* The continuation of a local [let rec] does see a package, also
+                under a name that was an argument. *)
              accepted "alias"
-               (infer "let a = g 3\nlet w : ∃k[3 ≤ k]. Integer k = let rec y : ∃k[3 ≤ k]. Integer k = a in y\n"));
+               (infer "let a = g 3\nlet w : ∀n. Integer n → ∃k[3 ≤ k]. Integer k = fun y -> let rec y : ∃k[3 ≤ k]. Integer k = a in y\n"));
+
+           "a self-call stays a tail call" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1042_tail_" (fun dir ->
+                 let src_file = Filename.concat dir "p.gadt" in
+                 write_text_file src_file
+                   (producers ^
+                    "let rec f : ∀n[1 ≤ n]. Integer n → ∃k[1 ≤ k]. Integer k = fun x -> if x <= 1 then g x else f (x - 1)\n");
+                 accepted "infer" (run_invargent_cli [src_file]);
+                 let text = Aux.one_line (input_file (Filename.concat dir "p.ml")) in
+                 assert_bool ("expected a tail call in:\n" ^ text)
+                   (contains text "else f (x")));
 
            "names that are no package still need efunction" >:: (fun () ->
              let result = "∀n[1 ≤ n]. Integer n → ∃k[n ≤ k]. Integer k" in
@@ -21707,7 +21727,11 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                  refused body "Type mismatch"
                    (infer (Printf.sprintf "let a = g 3\nlet f : %s = %s\n" result body)))
                ["fun x -> x"; "fun a -> a"; "fun x -> let y = g x in y";
-                "fun x -> let (p as q) = g x in q"; "fun x -> 3"]);
+                "fun x -> let (p as q) = g x in q"; "fun x -> 3";
+                "fun a -> let rec q = a in q";
+                "fun a -> let y = (let rec z : ∃k[1 ≤ k]. Integer k = a in z) in g a"];
+             refused "efunction over function" "Type mismatch"
+               (infer "let a = g 3\nlet f : ∀n[1 ≤ n]. Integer n → Bool → Bool → ∃k[1 ≤ k]. Integer k = fun a -> efunction b -> function c -> a\n"));
 
            "function-valued results and packages inside tuples stay refused" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_bound_" (fun dir ->
