@@ -285,7 +285,8 @@ def verify(root, files):
 
 def write_archive(output, files):
     """Publish a complete zip at the absent path `output`, or leave that path alone."""
-    with tempfile.TemporaryDirectory(prefix=".artifact-", dir=output.parent) as tmp:
+    # mkdtemp shortens link/.. textually, which can name another directory.
+    with tempfile.TemporaryDirectory(prefix=".artifact-", dir=output.parent.resolve()) as tmp:
         partial = Path(tmp) / output.name
         with zipfile.ZipFile(partial, "x") as archive:
             for path, data in sorted(files.items()):

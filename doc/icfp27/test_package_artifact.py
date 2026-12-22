@@ -113,6 +113,11 @@ class Artifact(unittest.TestCase):
             self.assertEqual(os.listdir(root), ["artifact.zip"])
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual({name: archive.read(name) for name in archive.namelist()}, files)
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "real/inner").mkdir(parents=True)
+            (Path(root) / "link").symlink_to("real/inner")
+            package.write_archive(Path(root) / "link/../artifact.zip", files)
+            self.assertEqual(sorted(os.listdir(Path(root) / "real")), ["artifact.zip", "inner"])
         kinds = {
             "file": lambda path: path.write_bytes(b"old"),
             "directory": Path.mkdir,
