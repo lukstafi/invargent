@@ -22,7 +22,8 @@ compiler. Exit 1 means a difference, and exit 2 means invalid input.
 
 --baseline builds and runs this checkout, then compares its rows with
 bench/results/guard_holes.tsv. It also compares unavailable explanations,
-since the README counts them. Agreement therefore means that --record would
+since the README counts them, and reports a changed guard kind as a difference,
+since the sources may have changed too. Agreement therefore means that --record would
 leave the rows alone. Named programs are compared with their own rows only.
 Exit 1 means a difference, and exit 2 means that the run or its input failed.
 
@@ -31,7 +32,7 @@ covers, drops programs that left the manifest, and rewrites the totals in
 bench/README.md. --readme rewrites those totals alone. Neither runs the
 compiler. They write only those two paths, in place: the README must be a
 regular file, the baseline a regular file or absent. They refuse a symlink or
-any other kind before writing.
+any other kind before writing, and do not look for hard links.
 
 The baseline's # lines describe the run that first captured the whole corpus.
 Later records leave them alone, so that branches recording different sites
@@ -132,10 +133,12 @@ def row_order(key):
     return program, -1 if start is None else start, end
 
 
-def differences(base, head, *, explanations=False):
+def differences(base, head, *, every_field=False):
+    """Compare two reports of the same sources. With every_field, compare explanations
+    too, and let the sources differ, so that a site may change its kind."""
     keys = sorted(base.keys() | head.keys(), key=row_order)
     for key in keys:
-        if key in base and key in head and base[key][0] != head[key][0]:
+        if not every_field and key in base and key in head and base[key][0] != head[key][0]:
             raise ValueError(f"kind mismatch for {site_label(key)} "
                              f"({base[key][0]!r} -> {head[key][0]!r})")
 
@@ -146,15 +149,13 @@ def differences(base, head, *, explanations=False):
             side = "Base" if key in base else "Head"
             found.append(f"{side} only: {label}")
             continue
-        kind, *old = base[key]
-        _, *new = head[key]
-        names = ["baseline verdict" if kind == "baseline" else "outcome", "edit"]
-        if explanations:
+        names = ["kind", "baseline verdict" if key[1] is None else "outcome", "edit"]
+        if every_field:
             names.append("explanation")
-        for name, before, after in zip(names, old, new):
+        for name, before, after in zip(names, base[key], head[key]):
             if before != after:
                 found.append(f"{label}: {name} changed ({before!r} -> {after!r})")
-    compared = "baseline, edit, outcome or explanation" if explanations else "baseline, edit or outcome"
+    compared = "baseline, edit, outcome or explanation" if every_field else "baseline, edit or outcome"
     return found or [f"No {compared} differences."], bool(found)
 
 
@@ -222,13 +223,14 @@ def update_readme(text, baseline_text, rows):
     return before + TOTALS_BEGIN + "\n" + render_totals(baseline_text, rows) + "\n" + TOTALS_END + after
 
 
-def write_outputs(baseline_text, rows):
-    for path in (BASELINE, README):
+def write_outputs(baseline_text, rows, *paths):
+    for path in paths:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"{path}: not a regular file")
     readme = update_readme(README.read_text(encoding="utf-8"), baseline_text, rows)
-    BASELINE.write_text(baseline_text, encoding="utf-8", newline="\n")
-    README.write_text(readme, encoding="utf-8", newline="\n")
+    texts = {BASELINE: baseline_text, README: readme}
+    for path in paths:
+        path.write_bytes(texts[path].encode())
 
 
 def record(path):
@@ -253,7 +255,7 @@ def record(path):
             raise ValueError(f"{path}: a first baseline must come from a committed revision")
         rows = {}
     rows.update(report)
-    write_outputs(render_baseline(provenance, rows), rows)
+    write_outputs(render_baseline(provenance, rows), rows, BASELINE, README)
 
 
 def probe(mode, row, source):
@@ -394,7 +396,7 @@ def main(argv=None):
             record(args.record)
             return 0
         if args.readme:
-            write_outputs(BASELINE.read_text(encoding="utf-8"), read_report(BASELINE))
+            write_outputs(BASELINE.read_text(encoding="utf-8"), read_report(BASELINE), README)
             return 0
         # Read first, so that a malformed baseline does not cost a corpus run.
         base = read_report(BASELINE) if args.baseline else None
@@ -405,7 +407,7 @@ def main(argv=None):
             return 0
         if args.programs:
             base = {key: row for key, row in base.items() if key[0] in args.programs}
-        lines, changed = differences(base, head, explanations=True)
+        lines, changed = differences(base, head, every_field=True)
         # The prefix keeps a saved run readable by --compare and --record.
         print(*("# " + line for line in lines), sep="\n")
         return int(changed)

@@ -210,6 +210,8 @@ class CommittedBaseline(unittest.TestCase):
                  "# alpha [5,8): explanation changed"),
                 (0, ((1, 4, "if"), "accepted", "b < a", None),
                  "# alpha [1,4): edit changed ('b <= a' -> 'b < a')"),
+                (0, ((1, 4, "eif"), "accepted", "b <= a", None),
+                 "# alpha [1,4): kind changed ('if' -> 'eif')"),
                 (0, ((0, 4, "if"), "accepted", "b <= a", None), "# Base only: alpha [1,4)")):
             with self.subTest(line=line):
                 verdict, sites = self.ANSWERS["alpha"]
@@ -246,7 +248,8 @@ class CommittedBaseline(unittest.TestCase):
         path.write_text(moved, encoding="utf-8")
         self.assertEqual(self.main("--record", str(path))[0], 0)
         after = gh.BASELINE.read_text(encoding="utf-8").splitlines()
-        self.assertEqual([(a, b) for a, b in zip(before, after, strict=True) if a != b],
+        self.assertEqual(len(before), len(after))
+        self.assertEqual([(a, b) for a, b in zip(before, after) if a != b],
                          [("beta\t2\t9\teif\tfailed\t\t", "beta\t2\t9\teif\tindex_only\t\t")])
         self.assertEqual(self.main("--baseline")[0], 0)
         readme = gh.README.read_text(encoding="utf-8")
