@@ -2238,7 +2238,7 @@ let simplex_outer name start =
 let operand_as_let call source =
   replace_once ~sub:(call ^ ";") ~by:("let _ = " ^ call ^ " in") source
 
-let simplex_inner name start norm check_report =
+let simplex_inner ?forced_row name start norm check_report =
   guard_mask_case name start "i' <= i && i <= i'" (fun masked ->
       (* The outer choice returns the guard's result from one branch of
          row_op_aux3, at the unused tail of [norm ...; row_op_aux3 ...].
@@ -2251,7 +2251,14 @@ let simplex_inner name start norm check_report =
         Format.asprintf "%a" (Holes.pr_report ?source:None) r in
       let seq = report masked in
       let plain = report (operand_as_let norm masked) in
-      assert_equal ~msg:name ~printer:Fun.id plain seq)
+      assert_equal ~msg:name ~printer:Fun.id plain seq;
+      (* Forcing the first row to an integer adds nothing to the guard. *)
+      Option.iter (fun call ->
+          let _, g = single_guard masked in
+          let _, control = single_guard (replace_once ~sub:call
+              ~by:("let _ = i + 0 in " ^ call) masked) in
+          assert_equal Holes.Guard_abduced control.Holes.guard_outcome;
+          assert_same_comparisons g control) forced_row)
 
 (* An inferred element type stays open inside the structure that
    array_length fixed, so showpiece can specialize it to Int (#969). Each
@@ -9496,17 +9503,88 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
                                  (replace_once ~sub:"if ?" ~by:"if 1 <= j" dead)))));
   simplex_outer "liquid_simplex_step_6a" 2862;
   simplex_outer "liquid_simplex_step_6a_3" 2689;
-  (* The external row_op_aux2 exposes all its argument types to the shape
-     pass. The local one exposes only its contract, which forces the
-     column and the second row: its first row reaches an integer only
-     through row_op_aux1, whose own contract the summary does not include.
-     The branch check then needs to bind that row. *)
-  simplex_inner "liquid_simplex_step_6a" 2888 "norm i j" (fun r g ->
-      assert_integer_locals r ["i'"; "j"];
-      (match monomorphic_local r "i" with
-       | Terms.TVar _ -> ()
-       | _ -> assert_failure "expected an open first row");
-      assert_quantifier_refusal g);
+  "#1037 guard: a local helper's contract composes those of the helpers it calls" >:: (fun () ->
+      let header = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0); print_string \"used \""
+external let any : ∀a. a → () = "fun _ -> ()"
+|hole} in
+      let guard call =
+        "let rec g k j = if ? then (if 0 <= k then " ^ call ^ " else ()) else () in g 0 x; ()" in
+      let assert_open r name = match monomorphic_local r name with
+        | Terms.TVar _ -> ()
+        | _ -> assert_failure ("expected an open local: " ^ name) in
+      let offers body =
+        let source = header ^ body ^ "\n" in
+        let r, g = single_guard source in
+        assert_integer_locals r ["j"];
+        assert_equal ~msg:body [] r.Holes.given;
+        assert_equal ~msg:body (Some Holes.Else_checks) g.Holes.else_status;
+        assert_equal ~msg:body ~printer:(Option.value ~default:"none") (Some "1 <= j") g.guard_edit;
+        (* The guard admits the first call alone, which then reaches
+           [need_pos] through the helpers. *)
+        let _, annot = infer_source (apply_guard source ^ "let positive = f 2\nlet zero = f 0\n") in
+        check_and_run ~expect_output:"used " annot in
+      List.iter offers
+        ["let f x = let rec h1 y = need_pos y in let rec h2 y = h1 y in " ^ guard "h2 j";
+         "let f x = let rec h1 y = need_pos y in let rec h2 y = h1 y in let rec h3 y = h2 y in " ^ guard "h3 j";
+         (* The helper's own use lies beneath a comparison, directly and one
+            call deeper. *)
+         "let f x = let rec h c y = if c <= 0 then need_pos y else () in " ^ guard "h k j";
+         "let f x = let rec h1 c y = if c <= 0 then need_pos y else () in let rec h2 c y = h1 c y in " ^ guard "h2 k j";
+         (* A recursive call adds nothing to its own contract, nor does an
+            inner helper's call to the helper around it. *)
+         "let f x = let rec h1 c y = if c <= 0 then need_pos y else h1 (c - 1) y in " ^
+         "let rec h2 c y = if c <= 0 then h1 3 y else h2 (c - 1) y in " ^ guard "h2 k j";
+         "let f x = let rec h c y = (let rec inner d z = if d <= 0 then need_pos z else h (d - 1) z in inner c y) in " ^
+         guard "h k j"];
+      (* [h1] forces the type of [z], which it captures, and [h2] passes that on. *)
+      let r, _ = single_guard (header ^ "let f x z = let rec g k j = (let rec h1 y = (if y <= 0 then need_pos z else ()) in let rec h2 y = h1 y in if ? then (h2 k; need_pos j) else ()) in g 1 x; ()\n") in
+      assert_integer_locals r ["k"; "j"; "z"];
+      (* Each call has its own instance of a contract, within [h2]'s contract
+         and in the arm. Were [a] shared between two calls, the types would
+         clash and [j], which only these calls type, would stay open. *)
+      List.iter (fun (inner, arm) ->
+          let r, g = single_guard (header ^ "let f x = let rec h1 a y = need_pos y in let rec h2 a y = "
+                                   ^ inner ^ " in let rec g k j = if ? then " ^ arm ^ " else () in g 1 x; ()\n") in
+          assert_integer_locals r ["j"];
+          assert_equal ~msg:inner (Some "1 <= j") g.Holes.guard_edit)
+        ["(h1 True y; h1 0 y)", "h2 k j"; "h1 a y", "(h2 True j; h2 0 j)"];
+      (* No contract is composed for a definition outside [f], for [f] or for
+         the unfinished [g], so [j] stays open. Each control has a definition
+         that would type [j] if the pass looked it up by name or read its
+         body. *)
+      List.iter (fun body ->
+          let r, _ = single_guard (header ^ body ^ "\n") in
+          assert_open r "j")
+        ["let need y = need_pos y\nlet f x = let rec need y = any y in let rec h y = need y in " ^ guard "h j";
+         "let rec f x = need_pos x; let rec h y = f y in " ^ guard "h j";
+         "let f x = let rec g k j = (let rec h y = g 0 y in if ? then (if 0 <= k then h j else ()) else need_pos k) in g 1 x; ()";
+         (* A written scheme is the whole contract of its helper. *)
+         "let f x = let rec w : ∀a[_]. a → () = fun y -> need_pos y in let rec h y = w y in " ^ guard "h j"];
+      (* A composed contract cannot bind a written binder. *)
+      let written = "let f : ∀a. a → () = fun x -> let rec h1 " in
+      List.iter (fun body ->
+          let source = header ^ written ^ body ^ "\n" in
+          assert_quantifier_refusal (snd (single_guard source)))
+        ["y = need_pos y in let rec h2 y = h1 y in let rec g k = if ? then h2 x else () in g x; ()";
+         "c y = (if c <= 0 then need_pos y else ()) in let rec h2 y = h1 3 y in let rec g k = if ? then h2 x else () in g x; ()"];
+      (* An arm of a helper that no input reaches must still type, so its use
+         counts (#967). For a written binder the shape stays unproved. *)
+      let dead f = header ^ f ^ " let rec h1 y = (if 1 <= 0 then need_pos y else ()) in let rec h2 y = h1 y in let rec g i = if ? then (need_pos i; h2 x) else () in g 1; ()\n" in
+      let old = !Defs.nodeadcode in
+      Fun.protect ~finally:(fun () -> Defs.nodeadcode := old) (fun () ->
+          Defs.nodeadcode := false;
+          let r, g = single_guard (dead "let f x =") in
+          assert_integer_locals r ["x"; "i"];
+          assert_equal (Some "1 <= i") g.Holes.guard_edit;
+          assert_check_refuses_shape (dead "let f : ∀a. a → () = fun x ->")));
+  (* The local row_op_aux2 reaches its first row only through row_op_aux1,
+     which uses it beneath a comparison (#1037). The external one bounds each
+     row in its written scheme, where the local one is inferred with an order
+     between the rows, hence the different conjunctions. *)
+  simplex_inner "liquid_simplex_step_6a" 2888 "norm i j"
+    ~forced_row:"row_op_aux2 i i' j;" (fun r g ->
+      assert_integer_locals r ["i"; "i'"; "j"];
+      assert_guard_bounds 4 g);
   simplex_inner "liquid_simplex_step_6a_3" 2715 "norm a i j" (fun _ g ->
       assert_guard_bounds 5 g);
   tower_guard "liquid_tower_harder" 1648;

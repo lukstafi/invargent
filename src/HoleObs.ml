@@ -83,7 +83,8 @@ end) = struct
     gh_else : (cnstrnt * (int * int) * bool) option;
     gh_ex_link : (int * int * typ * loc) option;
     gh_contracts : (int * typ_scheme option Lazy.t) list;
-    (** Necessary contracts of the local definitions complete at the hole.
+    (** Structural contracts of the local definitions complete at the hole,
+        each composed only from contracts completed before it (#1037).
         A definition enclosing the hole is not yet complete, so its
         contract, which would summarize the hole's own body, is absent. *)
     gh_uses : string list;
