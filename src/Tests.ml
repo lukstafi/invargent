@@ -87,11 +87,11 @@ let parse_slice str =
      | _ -> fail_cli (Printf.sprintf "Bad slice %S: expected k/n with 1 <= k <= n." str))
   | _ -> fail_cli (Printf.sprintf "Bad slice %S: expected k/n with 1 <= k <= n." str)
 
-(* A copy of OUnitCore.run_test_tt_main (ounit2 2.x) with -only-name and
-   -slice added; keep it in step with upstream. Reads ounit2's options
-   (-runner, -shards, -only-test, -list-test) plus -only-name for
-   position-independent substring selection, and exits 1 when a case fails
-   or errors. Its default runner forks worker processes. *)
+(* A copy of OUnitCore.run_test_tt_main (ounit2 2.x) with -only-name,
+   -only-exact and -slice added; keep it in step with upstream. Reads ounit2's
+   options (-runner, -shards, -only-test, -list-test) plus -only-name and
+   -only-exact for position-independent selection by substring and by full
+   name, and exits 1 when a case fails or errors. Its default runner forks worker processes. *)
 let () =
   (* A slower machine needs more time for the same verdicts. *)
   (match Sys.getenv_opt "INVARGENT_CHECK_TIMEOUT_MS" with
@@ -105,6 +105,7 @@ let () =
   let suite = OUnit.ounit2_of_ounit1 tests in
   let only_test = ref [] in
   let only_name = ref [] in
+  let only_exact = ref [] in
   (* CI splits the suite across jobs by setting INVARGENT_TEST_SLICE, which
      `dune test` passes on to the test. *)
   let slice = ref (Option.map parse_slice (Sys.getenv_opt "INVARGENT_TEST_SLICE")) in
@@ -116,6 +117,9 @@ let () =
     "-only-name",
     Arg.String (fun str -> only_name := str :: !only_name),
     "substring Run only tests whose name contains substring (repeatable).";
+    "-only-exact",
+    Arg.String (fun str -> only_exact := str :: !only_exact),
+    "name Run only the test with this full name (repeatable, adds to -only-name).";
     "-slice",
     Arg.String (fun str -> slice := Some (parse_slice str)),
     "k/n Run the k-th of n slices that together cover the selected tests.";
@@ -133,21 +137,41 @@ let () =
       extra_specs in
   let only_test = List.rev !only_test in
   let only_name = List.rev !only_name in
+  let only_exact = List.rev !only_exact in
+  let by_name = only_name <> [] || only_exact <> [] in
   if only_name <> [] && only_test <> [] then
     fail_cli "Cannot combine -only-name and -only-test.";
+  if only_exact <> [] && only_test <> [] then
+    fail_cli "Cannot combine -only-exact and -only-test.";
   let all_cases = collect_cases suite in
   List.iter (fun pat ->
       if pat = "" then fail_cli "Empty pattern for -only-name.";
       if not (List.exists (fun (_, name) -> Aux.contains name pat) all_cases) then
         fail_cli (Printf.sprintf "No test matches -only-name %S." pat))
     only_name;
+  (* Two cases may carry one name; running both would break the promise that
+     an exact name selects a single case. *)
+  List.iter (fun exact ->
+      match List.filter (fun (_, name) -> name = exact) all_cases with
+      | [_] -> ()
+      | [] ->
+        fail_cli (Printf.sprintf
+                    "No test is named -only-exact %S. A full name is a \
+                     -list-test path without its InvarGenT root and list \
+                     positions." exact)
+      | same ->
+        fail_cli (Printf.sprintf "-only-exact %S names %d tests: %s."
+                    exact (List.length same)
+                    (String.concat ", " (List.map fst same))))
+    only_exact;
   if !slice <> None && only_test <> [] then
     fail_cli "Cannot combine -slice (or INVARGENT_TEST_SLICE) with -only-test.";
   let matched =
-    if only_name = [] then all_cases
+    if not by_name then all_cases
     else
       List.filter (fun (_, name) ->
-          List.exists (fun pat -> Aux.contains name pat) only_name)
+          List.mem name only_exact
+          || List.exists (fun pat -> Aux.contains name pat) only_name)
         all_cases in
   (* Slices deal the cases out in rounds of n, reversing the order every
      other round (1..n, n..1, ...), so each slice gets a share of every
@@ -168,7 +192,7 @@ let () =
     List.iter print_endline matched_paths
   else (
     let filter_paths =
-      if only_name <> [] || !slice <> None then matched_paths else only_test in
+      if by_name || !slice <> None then matched_paths else only_test in
     let selected =
       if filter_paths = [] then suite
       else
