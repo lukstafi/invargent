@@ -8728,6 +8728,8 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
       assert_seq_refusals [
         guard ^ "g (); let p = g () in p", "invoked local closure";
         guard ^ "let p = g () in g (); p", "unresolved branch";
+        (* No frame sees this use: it revokes the operand's exemption. *)
+        guard ^ "let p = g () in let _ = (g (); ()) in p", "invoked local closure";
         guard ^ "need_pos (g (); 1)", "invoked local closure";
         (* The operand names a result computed outside its own frame. *)
         guard ^ "let p = g () in p; ()", "unresolved branch";
