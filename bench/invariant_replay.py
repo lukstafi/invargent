@@ -5,7 +5,8 @@ Only the pinned Checker's -check_verbose line beginning "Checker: " followed
 by the item name and ", with invariants:" records a retry. Derivation messages,
 formulas and diagnostics supply no evidence of use. This recognizer is specific
 to the pinned printer and fixtures. Check the printer before changing REVISION
-or using replay_results on a new measurement.
+or using replay_results on a new measurement. A row measured with -auto is
+replayed under the settings that won, so the count comes from one search.
 
 The CSV goes to stdout after the whole replay succeeds. The scratch parent
 must be an existing directory. All files go under a fresh private subdirectory
@@ -30,7 +31,7 @@ REVISION = "3f70a1c6c5550113b561bb15df7126f96a259957"
 
 def replay(compiler, source, scratch, row, args):
     name = row["program"]
-    flags = row["flags"].split()
+    flags = ev.winning_flags(row)
     if (not re.fullmatch(r"[a-zA-Z0-9_]+", name) or "-no_check" in flags
             or row["checker_verdict"] != "accepted"):
         raise ValueError(f"expected a checked program for {name!r}")

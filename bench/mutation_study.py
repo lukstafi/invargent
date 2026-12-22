@@ -439,10 +439,7 @@ def report(evaluation=RESULTS / "results.csv", mutation_dir=PLAN.parent):
                 f"(plan {plan_row['fixture_sha256'][:8]}, evaluation {eval_row['fixture_sha256'][:8]})")
         # The plan holds one search per program, so an -auto row is compared
         # through the settings that won in the evaluation.
-        eval_flags = eval_row["flags"].split()
-        if "-auto" in eval_flags and eval_row.get("auto_settings"):
-            eval_flags = ev.settle_flags(eval_flags, eval_row["auto_settings"])
-        if plan_row["flags"].split() != eval_flags:
+        if plan_row["flags"].split() != ev.winning_flags(eval_row):
             raise ValueError(
                 f"cohort mismatch for {program}: flags differ "
                 f"(plan {plan_row['flags']!r}, evaluation {eval_row['flags']!r})")

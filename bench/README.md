@@ -203,7 +203,9 @@ target. The next run on two hosts will therefore change the following.
   is bound to the new `ablation.csv`. The second must cover the
   searches of `results.csv`, or `test_gen_numbers.py` fails.
 - **The paper.** `\NSteeredPrograms` falls from 14 to 1 and `\NAutoPrograms`
-  rises from 0 to 10. Before then, add the `-auto` programs to the sentences on
+  rises from 0 to 10. C2 covers two tiers and has its own counts:
+  `\NClaimSteeredPrograms` falls from 11 to 1 and `\NClaimAutoPrograms` rises
+  from 0 to 9. Before then, add the `-auto` programs to the sentences on
   options in the introduction, the evaluation setup and the conclusion. #982
   has the wording. The table of formerly undecided programs marks a change of
   flags on `limit_result_keys`.
@@ -889,7 +891,7 @@ python3 -B bench/parity_tally.py classify-suite \
 
 [`results/invariant_retries.csv`](results/invariant_retries.csv) records how many definitions the checker retried with datatype invariants in each accepted program. A retry follows a failed first check and adds premises from a datatype invariant. Deriving a bound alone does not count. The paper counts each program with a retry once.
 
-Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. It builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
+Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. It builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. A row with `-auto` runs under the `auto_settings` that `results.csv` records, so the count comes from one search. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
 
 ```bash
 python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"

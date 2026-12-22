@@ -206,21 +206,10 @@ let flags_match expected words =
 let read_auto_settings ~report path =
   let entries = Hashtbl.create 16 in
   if Sys.file_exists path then
-    In_channel.with_open_text path In_channel.input_lines
-    |> List.iteri (fun i line ->
-        if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
-          match String.split_on_char '\t' line with
-          | [name; attempt; settings]
-            when name <> "" && String.trim settings <> ""
-                 && (match int_of_string_opt attempt with
-                     | Some n -> n >= 2 && string_of_int n = attempt
-                     | None -> false) ->
-            if Hashtbl.mem entries name then
-              report (Printf.sprintf "duplicate settings for %s in %s" name path);
-            Hashtbl.replace entries name
-              (String.split_on_char ' ' settings |> List.filter ((<>) ""))
-          | _ -> report (Printf.sprintf "%s line %d: expected program, attempt (at least 2) and settings"
-                           path (i + 1)));
+    ProgramManifest.iter_auto_settings ~report path (fun name _attempt settings ->
+        if Hashtbl.mem entries name then
+          report (Printf.sprintf "duplicate settings for %s in %s" name path);
+        Hashtbl.replace entries name settings);
   entries
 
 let show_flags flags =

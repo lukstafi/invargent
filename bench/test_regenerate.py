@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Controls for pairing completed runs, independent of the live corpus."""
 
+import argparse
 from contextlib import redirect_stderr
+import functools
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -346,6 +349,43 @@ class FaultStudy(unittest.TestCase):
                 self.assertEqual(self.steps, ["run_baseline"])
         with self.assertRaisesRegex(ValueError, "run_fault_batch failed"):
             self.recheck(None)
+
+    def test_invariant_replay_runs_the_winning_search(self):
+        replay = regen.invariant_replay
+        source = self.root / "source"
+        (source / "examples").mkdir(parents=True)
+        (source / "examples/p.gadt").write_bytes(b"input")
+        signature = "val p : Int"
+        plain = dict(program="p", checker_verdict="accepted", flags="-prefer_guess",
+                     fixture_sha256=regen.ev.file_sha256(source / "examples/p.gadt"),
+                     signature_sha256=regen.ev.signature_sha256(regen.ev.normalize(signature)))
+        commands = []
+
+        def execute(cmd, cwd, **kwargs):
+            commands.append(cmd)
+            (cwd / "p.gadti").write_text(signature, encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, b"Checker: p, with invariants:\n")
+
+        args = argparse.Namespace(check_timeout=60000)
+        with patch.object(replay.subprocess, "run", execute):
+            # The published rows before #982 have no column for the winner.
+            for case in ({}, {"flags": "-auto", "auto_settings": "-prefer_guess"},
+                         {"flags": "-auto", "auto_settings": "initial"},
+                         {"flags": "-auto", "auto_settings": ""}, {"flags": "-auto"}):
+                scratch = Path(tempfile.mkdtemp(dir=self.root))
+                run = functools.partial(replay.replay, "invargent", source, scratch,
+                                        plain | case, args)
+                with self.subTest(case=case):
+                    if case and not case.get("auto_settings"):
+                        with self.assertRaisesRegex(ValueError, "without recorded winning"):
+                            run()
+                    else:
+                        self.assertEqual(run(), ("p", 1))
+        self.assertEqual(len(commands), 3)
+        self.assertEqual(commands[0], commands[1])
+        self.assertIn("-prefer_guess", commands[0])
+        self.assertNotIn("-prefer_guess", commands[2])
+        self.assertFalse(any("-auto" in cmd for cmd in commands))
 
     def host(self, faults, *, subset=False, fail=None):
         """Run one half with every command recorded and none executed."""

@@ -516,6 +516,16 @@ def settle_flags(flags, settings):
             + ([] if settings == "initial" else settings.split()))
 
 
+def winning_flags(row):
+    """The flags of the one search that answered a row of results.csv."""
+    flags = row["flags"].split()
+    if "-auto" not in flags:
+        return flags
+    if not row.get("auto_settings"):
+        raise ValueError("%s: -auto without recorded winning settings" % row["program"])
+    return settle_flags(flags, row["auto_settings"])
+
+
 def load_auto_settings(path=None):
     """Read bench/auto_settings.tsv into {program: (attempt, settings)}.
 

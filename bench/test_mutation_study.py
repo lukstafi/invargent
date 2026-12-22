@@ -257,15 +257,17 @@ class Reporting(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             eval_path, mut_dir, header, fields, rows, *_ = self._make_cohort(Path(directory))
             fields = [*fields, "auto_settings"]
-            for settings, agrees in (("-full_annot", True), ("-prefer_guess", False), ("", False)):
+            for settings, error in (("-full_annot", None),
+                                    ("-prefer_guess", "mismatch for d1: flags differ"),
+                                    ("", "d1: -auto without recorded winning settings")):
                 self._write_csv(eval_path, header, fields, [
                     [*row[:3], "-auto", row[4], settings] if row[0] == "d1" else [*row, ""]
                     for row in rows])
                 with self.subTest(settings=settings):
-                    if agrees:
+                    if error is None:
                         study.report(eval_path, mut_dir)
                     else:
-                        with self.assertRaisesRegex(ValueError, "mismatch for d1: flags differ"):
+                        with self.assertRaisesRegex(ValueError, error):
                             study.report(eval_path, mut_dir)
 
     def test_coverage_tables_and_cli(self):

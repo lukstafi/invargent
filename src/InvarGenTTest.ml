@@ -21167,18 +21167,13 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               let got = Option.get sig_auto in
               assert_bool (fixture ^ " did not match .gadti.target")
                 (equal_signature_tokens target got) in
-            let table =
-              if Sys.file_exists "bench/auto_settings.tsv" then "bench/auto_settings.tsv"
-              else "../bench/auto_settings.tsv" in
-            In_channel.with_open_text table In_channel.input_lines
-            |> List.filter_map (fun line ->
-                if line = "" || line.[0] = '#' then None
-                else match String.split_on_char '\t' line with
-                  | [fixture; attempt; settings] ->
-                    Some ("-auto settings: " ^ fixture >:: (fun () ->
-                        check_recovery fixture (String.split_on_char ' ' settings)
-                          (int_of_string attempt)))
-                  | _ -> failwith ("malformed row in " ^ table ^ ": " ^ line)));
+            let cases = ref [] in
+            ProgramManifest.iter_auto_settings ~report:failwith
+              (TestFixtures.fixture_path "bench" "auto_settings.tsv")
+              (fun fixture attempt settings ->
+                 cases := ("-auto settings: " ^ fixture >:: (fun () ->
+                     check_recovery fixture settings attempt)) :: !cases);
+            List.rev !cases);
 
           "in-process config restoration, refutation retry, and step 3 / step 7 branches" >:: (fun () ->
             let check_step ~expect_flags ~expect_attempt predicate =

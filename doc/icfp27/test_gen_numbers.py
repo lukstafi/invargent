@@ -1332,6 +1332,11 @@ class GenNumbersCliTest(unittest.TestCase):
         macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
         flagged = sum(bool(r["flags"]) for r in rows)
         self.assertEqual(sum(int(macros[n]) for n in names[:3]), flagged)
+        # C2 speaks of two tiers, so it must not quote a count over all three.
+        c2 = next(line for line in (DOC_DIR / "sec-intro.tex").read_text(encoding="utf-8").splitlines()
+                  if line.startswith(r"\item[C2 "))
+        self.assertIn(r"\NClaimSteeredPrograms{}", c2)
+        self.assertNotIn(r"\NSteeredPrograms", c2)
 
         # Write out the winning settings, then move two rows to -auto as the
         # evaluator would record them. The published table may have such rows.
@@ -1339,7 +1344,14 @@ class GenNumbersCliTest(unittest.TestCase):
         for row in rows:
             row.update(flags=" ".join(gen_numbers.search_flags(row)), **dict.fromkeys(fields, ""))
         chosen = gen_numbers.option_counts(rows)["SteeredPrograms"]
-        moved = [r for r in rows if r["flags"] == "-prefer_guess"][:2]
+        claimed = [r for r in rows if r["tier"] != "sprint" and r["invargent"] == "accepts"
+                   and set(r["flags"].split()) - gen_numbers.OTHER_OPTIONS]
+        self.assertLess(len(claimed), chosen)
+        moved = [r for r in claimed if r["flags"] == "-prefer_guess"][:2]
+        # A Sprint row on -auto must leave C2's counts alone.
+        sprint = next(r for r in rows if r["program"] == "capped_pair")
+        sprint.update(auto_settings=sprint["flags"], auto_attempt="5", auto_failed_time="0.250",
+                      flags="-auto")
         for row in moved:
             row.update(flags="-auto", auto_settings="-prefer_guess", auto_attempt="4",
                        auto_failed_time="0.250")
@@ -1349,8 +1361,10 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual([got[n] for n in names],
-                             [str(chosen - 2), "2",
-                              macros["OtherOptionPrograms"], "0.5"])
+                             [str(chosen - 3), "3",
+                              macros["OtherOptionPrograms"], "0.8"])
+            self.assertEqual([got["ClaimSteeredPrograms"], got["ClaimAutoPrograms"]],
+                             [str(len(claimed) - 2), "2"])
             for change, message in (
                     ({"auto_settings": "-prefer_bound_to_local"}, "but -auto won with"),
                     ({"auto_settings": "initial", "auto_attempt": "1"}, "but -auto won with"),

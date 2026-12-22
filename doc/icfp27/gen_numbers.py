@@ -56,7 +56,9 @@ measurements pending. Horn queries and diagnostics supply neither number.
 
 Programs with options fall into three counts. SteeredPrograms have a search
 option we chose, AutoPrograms only -auto among the search options, and
-OtherOptionPrograms only options in OTHER_OPTIONS. An option this script does
+OtherOptionPrograms only options in OTHER_OPTIONS. These count the whole
+benchmark set. ClaimSteeredPrograms and ClaimAutoPrograms count the accepted
+programs of the DSolve and GADT tiers, for C2. An option this script does
 not know counts as chosen. An -auto row must be an acceptance with an attempt
 number, the settings that won and the time of the failed attempts, and the
 ablation must have run it under those settings.
@@ -1964,6 +1966,11 @@ def main():
     define("MaxLines", recorded(rows, "source_lines", max))
     for name, count in option_counts(rows).items():
         define(name, count)
+    # C2 speaks of the accepted programs of these two tiers.
+    claimed = option_counts([r for r in rows if r["tier"] in ("dsolve", "gadt")
+                             and r["invargent"] == "accepts"])
+    define("ClaimSteeredPrograms", claimed["SteeredPrograms"])
+    define("ClaimAutoPrograms", claimed["AutoPrograms"])
     define("AutoFailedTime", "%.1f" % sum(float(r.get("auto_failed_time") or 0) for r in rows))
     define("AnswerUndecided",
            sum(r["answer_solves"] == "undecided" for r in rows))
