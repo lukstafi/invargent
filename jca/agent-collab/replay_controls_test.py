@@ -2318,11 +2318,12 @@ print("no timeout driver finished")
 
     # 5b. --compare-base against full support succeeds on both legs under --check-timeout 60000,
     # even when the compile alone outlasts the 0.5 s stall, as it can on a loaded box.
-    slow_compiler = work / "slow_standin_compiler"
-    slow_compiler.write_text(
-        STANDIN_COMPILER.replace("args = sys.argv[1:]\n", "args = sys.argv[1:]\ntime.sleep(1)\n", 1),
-        encoding="utf-8",
+    slow_source = STANDIN_COMPILER.replace(
+        "args = sys.argv[1:]\n", "args = sys.argv[1:]\ntime.sleep(1)\n", 1
     )
+    assert slow_source != STANDIN_COMPILER
+    slow_compiler = work / "slow_standin_compiler"
+    slow_compiler.write_text(slow_source, encoding="utf-8")
     slow_compiler.chmod(0o755)
     res_new_base = run_stall_cli(
         [
