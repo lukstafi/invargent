@@ -26,7 +26,7 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 diffing, target matching under the lexer's aliases (checked against
 src/Lexer.mll), `evaluate.py` doctests, tool-output decoding and UTF-8 writers (including
 locale independence, invalid UTF-8 on normal and timeout paths, binary Git
-reads, `invargent_rev` dirty-tree scope, `parity_tally.load_fixtures`,
+reads, `invargent_rev` dirty-tree scope and `unknown` revision, `parity_tally.load_fixtures`,
 `bench/liquid/check.py`, `read_text`, and an AST guard over `evaluate.py`,
 `parity_tally.py`, `liquid/check.py`, and `doc/icfp27/gen_numbers.py`), and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, `floor_division.py`, and
@@ -8993,6 +8993,66 @@ class InvargentRevScopeTest(unittest.TestCase):
                     git("checkout", "--", "bench/run-a/ablation.csv")
                 self.assertEqual(evaluate.invargent_rev(), head)
 
+    def test_invargent_rev_unknown_outside_checkout(self):
+        def recorded():
+            header = evaluate.parse_header_meta(evaluate.toolchain())
+            return header["invargent"]
+
+        with self._temp_git_repo({"src/Main.ml": "v1\n"}) as (
+            repo, head, git, write_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-no-git-", dir=temp_parent()
+        ) as plain:
+            self.assertEqual(recorded(), head)
+
+            with self.subTest(case="no repository"), \
+                 mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": os.path.dirname(plain)}), \
+                 mock.patch.object(evaluate, "ROOT", plain):
+                self.assertEqual(recorded(), "unknown")
+
+            # Neither a clean nor a dirty enclosing repository describes the tree.
+            write_file("artifact/src/Main.ml", "v1\n")
+            with mock.patch.object(evaluate, "ROOT", os.path.join(repo, "artifact")):
+                with self.subTest(case="untracked in an unrelated repository"):
+                    self.assertEqual(recorded(), "unknown")
+                git("add", ".")
+                git("commit", "-m", "vendor the artifact")
+                with self.subTest(case="committed in an unrelated repository"):
+                    self.assertEqual(recorded(), "unknown")
+
+            bare = os.path.join(plain, "bare.git")
+            git("clone", "--bare", repo, bare)
+            in_bare = os.path.join(bare, "artifact")
+            os.mkdir(in_bare)
+            with self.subTest(case="inside a bare repository"), \
+                 mock.patch.object(evaluate, "ROOT", in_bare):
+                self.assertEqual(recorded(), "unknown")
+
+            for name in ("\nartifact", "true\n\n" + "a" * 40, "empty-git"):
+                nested = os.path.join(repo, name)
+                os.mkdir(nested)
+                if name == "empty-git":
+                    os.mkdir(os.path.join(nested, ".git"))
+                with self.subTest(case=name), \
+                     mock.patch.object(evaluate, "ROOT", nested):
+                    self.assertEqual(recorded(), "unknown")
+
+            linked = os.path.join(plain, "linked")
+            git("worktree", "add", "--detach", linked, head)
+            with self.subTest(case="linked worktree"), \
+                 mock.patch.object(evaluate, "ROOT", linked):
+                self.assertEqual(recorded(), head)
+
+            with self.subTest(case="git not installed"), \
+                 mock.patch.dict(os.environ, {"PATH": plain}):
+                self.assertEqual(evaluate.invargent_rev(), "unknown")
+
+    def test_header_matches_head_never_matches_unknown(self):
+        with self._temp_git_repo({"sub/keep": "v1\n"}) as (repo, head, _git, _write):
+            self.assertTrue(evaluate.header_matches_head([f"invargent: {head}"]))
+            with mock.patch.object(evaluate, "ROOT", os.path.join(repo, "sub")):
+                self.assertFalse(evaluate.header_matches_head(["invargent: unknown"]))
+
     def test_invargent_rev_fails_closed_on_git_status_error(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-git-err-", dir=temp_parent()
@@ -9086,6 +9146,15 @@ class InvargentRevScopeTest(unittest.TestCase):
                     self.assertIn("compiler revision mismatch", str(caught.exception))
                 finally:
                     os.remove(unrelated)
+
+                # Outside a checkout, equal `unknown` revisions prove nothing.
+                recorded = read_text(csv_path)
+                with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                    f.write(recorded.replace(f"invargent: {head}", "invargent: unknown"))
+                with mock.patch.object(evaluate, "ROOT", os.path.join(repo, "bench")), \
+                     self.assertRaises(SystemExit) as caught:
+                    evaluate.verify_ablation_inputs(csv_path, by_name)
+                self.assertIn("compiler revision unknown", str(caught.exception))
 
     def test_floor_division_and_parity_tally_exclude_own_outputs(self):
         demo_src = (

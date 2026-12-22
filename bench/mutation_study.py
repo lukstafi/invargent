@@ -325,11 +325,17 @@ def _read_plan(plan_path):
     return digest, planned, baselines, originals, edits
 
 
+def _require_provenance(label, meta):
+    for key, length in (("invargent", 40), ("compiler_sha256", 64)):
+        if not _is_hex(meta.get(key), length):
+            raise ValueError(
+                f"{label}: missing or non-clean provenance: {key} is {meta.get(key)!r}")
+
+
 def _read_evaluation(eval_path):
     header, fields, rows = ev.read_csv_with_header(eval_path, strict=True)
     meta = ev.parse_header_meta(header, {"invargent", "compiler_sha256"})
-    if not _is_hex(meta.get("invargent"), 40) or not _is_hex(meta.get("compiler_sha256"), 64):
-        raise ValueError("evaluation results.csv: missing or non-clean provenance")
+    _require_provenance("evaluation results.csv", meta)
     if not fields or len(set(fields)) != len(fields):
         raise ValueError("evaluation results.csv: missing or duplicate columns")
     missing = [f for f in EVAL_FIELDS if f not in fields]
@@ -363,8 +369,7 @@ def _read_mutation_results(path, expected_keys, plan_digest, *, is_retry):
     meta = ev.parse_header_meta(header, {"invargent", "plan_sha256", "compiler_sha256", "retry"})
     if meta.get("plan_sha256") != plan_digest:
         raise ValueError(f"{label}: plan_sha256 does not match plan.csv")
-    if not _is_hex(meta.get("invargent"), 40) or not _is_hex(meta.get("compiler_sha256"), 64):
-        raise ValueError(f"{label}: missing or non-clean provenance")
+    _require_provenance(label, meta)
     if is_retry:
         if meta.get("retry") != RETRY_MARKER:
             raise ValueError(f"{label}: missing or unexpected retry marker")

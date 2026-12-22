@@ -179,7 +179,9 @@ mode's own generated output filenames when `--out` lies inside the checkout)
 as raw bytes so non-UTF-8 filenames do not fail, uncommitted edits in
 compiler, harness, or corpus inputs mark the revision dirty, and a non-zero
 exit fails closed; edits inside `bench/results` or outside those paths (such
-as `doc/` or `jca/`) do not. Every output text file is written as UTF-8,
+as `doc/` or `jca/`) do not. Outside a Git checkout, or in a subdirectory of
+another repository, it records `unknown` with no dirty flag, and `--recheck`
+refuses that revision. Every output text file is written as UTF-8,
 while tracked input and artifact readers stay strict UTF-8.
 
 With --export-only, the script runs the manifest's compiler command once
@@ -2145,6 +2147,9 @@ def verify_ablation_inputs(path, by_name):
     if meta.get("invargent") and meta["invargent"] != cur_rev:
         errors.append("compiler revision mismatch: recorded %r, current %r"
                       % (meta["invargent"], cur_rev))
+    elif cur_rev == UNKNOWN_REV:
+        errors.append("compiler revision unknown: --recheck needs a Git checkout "
+                      "of the recorded commit")
     cur_box = current_box()
     if meta.get("box") and normalize_box(meta["box"]) != normalize_box(cur_box):
         errors.append("box mismatch: recorded %r, current %r"
@@ -2556,16 +2561,28 @@ def _repo_relpath(path):
     return rel.replace(os.sep, "/")
 
 
+UNKNOWN_REV = "unknown"
+
+
 def invargent_rev(exclude_paths=()):
-    """The commit string written to the header of results.md and ablation.md."""
+    """The commit string written to the header of results.md and ablation.md,
+    or UNKNOWN_REV when ROOT is not the top level of a Git checkout."""
     pathspecs = list(REV_STATUS_PATHSPECS)
     for path in exclude_paths:
         rel = _repo_relpath(path)
         if rel is not None:
             pathspecs.append(":(literal,exclude)" + rel)
-    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT,
+    # Name the repository instead of letting Git search for one: an unpacked
+    # artifact may sit inside an unrelated repository.
+    env = dict(os.environ, GIT_DIR=".git", GIT_WORK_TREE=".")
+    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT, env=env,
                                     capture_output=True)
-    head = git("rev-parse", "HEAD")
+    try:
+        head = git("rev-parse", "HEAD")
+    except FileNotFoundError:
+        return UNKNOWN_REV
+    if head.returncode != 0:
+        return UNKNOWN_REV
     # Only whether status printed anything matters, so filenames stay raw bytes.
     status = git("status", "--porcelain", "--untracked-files=normal", "--",
                  *pathspecs)
@@ -2575,10 +2592,11 @@ def invargent_rev(exclude_paths=()):
 
 
 def header_matches_head(header, *, exclude_paths=()):
-    """Whether the header's invargent commit matches the current checkout."""
+    """Whether the header's invargent commit matches the current checkout.
+    Two unknown revisions do not match: they may name different trees."""
     rev = next((l[len("invargent: "):].strip() for l in header
                 if l.startswith("invargent: ")), None)
-    return rev == invargent_rev(exclude_paths=exclude_paths)
+    return rev != UNKNOWN_REV and rev == invargent_rev(exclude_paths=exclude_paths)
 
 
 def render_ablation(out_dir, header):
@@ -2641,7 +2659,7 @@ def render_ablation(out_dir, header):
         names = list(doc) + [s for s in names if s not in doc]
     else:
         print("Warning: ablation.csv has no recorded strategy list and comes "
-              "from another commit; omitting strategies not present in the CSV.",
+              "from another or an unknown commit; omitting strategies not present in the CSV.",
               file=sys.stderr)
         names = [s for s in doc if s in names] + [s for s in names if s not in doc]
     outside = [p for p in progs if base[p]["verdict"] in ("timeout", "killed")]
