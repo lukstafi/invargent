@@ -7,12 +7,14 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.parse import unquote
 
 BENCH_DIR = Path(__file__).resolve().parent
 ROOT = BENCH_DIR.parent
@@ -192,6 +194,41 @@ class ArtifactReconciliationTests(unittest.TestCase):
             spath.write_text(json.dumps(bad_sum), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "summary.json verdicts"):
                 e2.replay_saved_results(out_dir=out_copy, use_lean=False)
+
+    def test_committed_readme_is_what_the_generator_writes(self) -> None:
+        out_dir = e2.DEFAULT_OUT_DIR
+        summary, provenance, controls = (
+            json.loads((out_dir / name).read_text(encoding="utf-8"))
+            for name in ("summary.json", "provenance.json", "controls.json")
+        )
+        # Decode the bytes directly: read_text would hide a changed line ending.
+        committed = (out_dir / "README.md").read_bytes().decode("utf-8")
+        self.assertMultiLineEqual(
+            e2.render_readme(summary, provenance, controls), committed
+        )
+
+    def test_readme_links_to_the_export_from_another_out_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test_e2_readme_link_") as td:
+            root = Path(td).resolve()
+            out_dir = root / "out"
+            # Each of these characters breaks or redirects an unencoded link.
+            e1_dir = root / "e1 a)b#c?d%20e"
+            shutil.copytree(e2.DEFAULT_E1_DIR, e1_dir, copy_function=shutil.copyfile)
+            e2.run_all(
+                e2.build_arg_parser().parse_args(
+                    ["--e1-dir", str(e1_dir), "--out-dir", str(out_dir)]
+                )
+            )
+            md = (out_dir / "README.md").read_text(encoding="utf-8")
+            links = re.findall(r"\]\(([^()\s]*/e2_one_implication\.jsonl)\)", md)
+            self.assertEqual(
+                links, ["../e1%20a%29b%23c%3Fd%2520e/e2_one_implication.jsonl"]
+            )
+            self.assertTrue(
+                (out_dir / unquote(links[0])).samefile(
+                    e1_dir / "e2_one_implication.jsonl"
+                )
+            )
 
     def test_render_readme_respects_budget_stops(self) -> None:
         out_dir = e2.DEFAULT_OUT_DIR
