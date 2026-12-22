@@ -2946,11 +2946,7 @@ let source_scale_detail ~cmp_v cnj =
          (is_integer_num c && List.for_all (fun (_,k) -> is_integer_num k) vars)
       then None else Some (equation, row, List.map fst marked)
     | _ -> None in
-  (* A fixed order of sources keeps the printed orientation independent of
-     the order of the conjunction. *)
-  let sources = lazy (
-    List.sort (fun (_, a, _) (_, b, _) -> compare_w ~cmp_v a b)
-      (List.filter_map source cnj)) in
+  let sources = lazy (List.filter_map source cnj) in
   let solve_rows ?charge ?ineqn ~cmp_v rows =
     let eqs, _, _, _ =
       solve ?charge ?ineqn ~eqn:(List.map (norm_w ~cmp_v) rows)
@@ -3084,15 +3080,17 @@ let source_scale_detail ~cmp_v cnj =
         Seq.append (single true !/1)
           (Seq.append (single true !/(-1)) (fun () -> opposite () ()))
       else single false !/1 in
-    (* A mark that reaches [j] intact leaves [min_int] there. *)
+    (* A mark that reaches [j] intact leaves [min_int] there. At most one such
+       scale fits, so the row depends on neither the source nor the entry. A
+       smaller entry's scale lifts a larger one to an integer strictly between
+       [min_int] and twice it. Scaling that integer back to [min_int] leaves
+       an odd factor in the denominator and a numerator out of range. *)
     let spell sign j =
       mult (sign */ abs_num (!/min_int // coefficient candidate j)) candidate in
     let fits w = row_fits_atom w || (equ && row_fits_split_eq w) in
-    let larger i j =
-      compare_num (abs_num (coefficient candidate j)) (abs_num (coefficient candidate i)) in
     let rec publish blocked witnesses = match witnesses () with
       | Seq.Cons ((lc, sign, js), rest) ->
-        (match List.find_opt fits (List.map (spell sign) (List.sort larger js)) with
+        (match List.find_opt fits (List.map (spell sign) js) with
          | Some w -> Scale_recovered w
          | None -> publish (if blocked = None then Some lc else blocked) rest)
       | Seq.Nil ->

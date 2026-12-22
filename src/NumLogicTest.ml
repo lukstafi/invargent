@@ -2983,8 +2983,8 @@ let tests = "NumLogic" >::: [
         ("y = 2 y1 ∧ " ^ assembled ^ " ∧ " ^ k61 ^ "/3 ≤ " ^ low ^ " y ∧ " ^
          low ^ " y1 ≤ " ^ k60 ^ "/3") third;
       recovers "surviving mark beside cancelled marks"
-        ("z = 2 x - 2 y ∧ w = 2 y - 2 x ∧ z1 = 2 x1 ∧ 1/2 = " ^
-         low ^ " z + " ^ low ^ " w + " ^ low ^ " z1") ("1/4 = " ^ low ^ " x1");
+        ("z = 2 x - 2 y ∧ w = 2 y - 2 x ∧ z1 = 2 x1 ∧ 1/2 i = " ^
+         low ^ " z + " ^ low ^ " w + " ^ low ^ " z1") ("1/4 i = " ^ low ^ " x1");
       recovers "source equations in opposite orientations"
         ("z = 2 x - 2 y ∧ z = 2 w ∧ " ^ half ^ " ∧ " ^ low ^ " w = 1/4") quarter;
       (* The rows fix both [x] and [y], so [min_int] could stand at either.
