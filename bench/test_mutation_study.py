@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Controls for single-source mutation, checking and execution."""
+"""Controls for single-source mutation, checking and execution.
+
+Usage: python3 -B bench/test_mutation_study.py [--probe-bin PATH] [--main-bin PATH] [unittest
+arguments...]. The options name GuardProbe.exe and Main.exe; without one the suite runs that binary
+under _build.
+"""
 
 import csv
 from hashlib import sha256
@@ -13,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import mutation_study as study
+from suite_options import take_binaries
 
 
 class Sampling(unittest.TestCase):
@@ -458,8 +464,46 @@ class Reporting(unittest.TestCase):
                 study.report(eval_path, mut_dir)
 
 
+class CommandLine(unittest.TestCase):
+    PROBE_TEST = "Sampling.test_sites"
+    MAIN_TEST = "Execution.test_checker_refusal"
+
+    def run_suite(self, *arguments):
+        return subprocess.run([sys.executable, "-B", __file__, *arguments],
+                              capture_output=True, text=True, timeout=600)
+
+    @unittest.skipUnless(shutil.which("timeout"), "execution controls need GNU timeout")
+    def test_named_tests_run_binaries_without_an_exe_suffix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, binary in ("probe", study.PROBE), ("main", study.ev.EXE):
+                wrapper = Path(directory, name)
+                wrapper.write_text(
+                    f"#!/bin/sh\n: > '{wrapper}-ran'\nexec '{binary}' \"$@\"\n",
+                    encoding="utf-8")
+                wrapper.chmod(0o755)
+            proc = self.run_suite("--probe-bin", f"{directory}/probe",
+                                  "--main-bin", f"{directory}/main",
+                                  self.PROBE_TEST, self.MAIN_TEST)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Ran 2 tests ", proc.stderr)
+            for name in "probe", "main":
+                self.assertTrue(Path(directory, f"{name}-ran").exists(),
+                                f"the suite ran another {name} binary")
+
+    def test_missing_binary_is_refused_before_any_test(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory, "binary")
+            for option in "--probe-bin", "--main-bin":
+                with self.subTest(option=option):
+                    proc = self.run_suite(option, str(missing), self.PROBE_TEST)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertIn(f"{option}: not an executable file: {missing}", proc.stderr)
+                    self.assertNotIn("Ran ", proc.stderr)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1].endswith(".exe"):
-        study.PROBE = Path(sys.argv.pop(1)).resolve()
-        study.ev.EXE = str(Path(sys.argv.pop(1)).resolve())
-    unittest.main()
+    (probe_bin, main_bin), unittest_argv = take_binaries(
+        sys.argv, "--probe-bin", "--main-bin")
+    study.PROBE = probe_bin or study.PROBE
+    study.ev.EXE = str(main_bin or study.ev.EXE)
+    unittest.main(argv=unittest_argv)

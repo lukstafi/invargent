@@ -453,7 +453,7 @@ Branches that record different programs usually merge line by line in the baseli
 python3 -B bench/guard_holes.py --readme
 ```
 
-`bench/test_guard_holes.py`, which `dune test` runs, fails when the totals and the baseline disagree. It does not check that the baseline covers the manifest; a whole run does.
+`bench/test_guard_holes.py`, which `dune test` runs, fails when the totals and the baseline disagree. It does not check that the baseline covers the manifest; a whole run does. It takes its binary as `--probe-bin` and hands every other argument to unittest, so `python3 -B bench/test_guard_holes.py --probe-bin _build/default/src/GuardProbe.exe GuardHoles.test_source_ranges` runs just that test. `bench/test_mutation_study.py` reads `--probe-bin` and `--main-bin` the same way.
 
 ### Totals
 
