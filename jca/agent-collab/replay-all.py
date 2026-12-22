@@ -35,7 +35,9 @@ covers its process group and descendant groups still visible under it
 in the process tree, including children that started a new session.
 """
 import replay_support
-replay_support.require_python(__file__, *replay_support.REPLAY_ALL_PYTHON)
+if __name__ == "__main__":
+    # Self-tests that need no newer interpreter import this file for its tables.
+    replay_support.require_python(__file__, *replay_support.REPLAY_ALL_PYTHON)
 import argparse
 import ast
 import io
