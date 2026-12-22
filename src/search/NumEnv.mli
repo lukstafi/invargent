@@ -68,6 +68,16 @@ type split_mode = Unsplit | Split | Unsplit_fallback
 (** Solver call site inside [NumAbdBranches.abd_branches.validate] (R4, #349). *)
 type validate_query_kind = Validate_prem | Validate_concl | Validate_live
 
+(** Input of an observed solver call: it adds [eqn] and [ineqn] to the solved
+    [state] under [cmp_v]. An observer can repeat the call with another
+    reducer or row limit. *)
+type solve_input = {
+  state : NumLogic.num_solution;
+  eqn : NumLogic.w list;
+  ineqn : NumLogic.w list;
+  cmp_v : Defs.var_name -> Defs.var_name -> int;
+}
+
 (** Diagnostic observation of a single solver call inside
     [NumAbdBranches.abd_branches.validate]. *)
 type validate_solve = {
@@ -75,6 +85,18 @@ type validate_solve = {
   hit : bool;
   rows : int;
   guarded : bool;
+  input : solve_input;
+}
+
+(** Diagnostic observation in [NumDisjElim], made before it solves the arm
+    numbered [branch] under one choice of extrema. The caller keeps only the
+    solved rows over [preserved]. [allow_premise_row] is the argument it gives
+    the reducer. *)
+type region_solve = {
+  branch : int;
+  preserved : Defs.VarSet.t;
+  allow_premise_row : NumLogic.w -> bool;
+  input : solve_input;
 }
 
 (** Trace events emitted by the native numeric sort and translated by the
@@ -117,6 +139,7 @@ type t = {
   traced : unit -> bool;
   on_event : event -> unit;
   on_validate : (validate_solve -> unit) option;
+  on_region : (region_solve -> unit) option;
   quietly : quietly;
 }
 

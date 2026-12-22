@@ -22,12 +22,18 @@ exception Budget_exhausted
     [pivot_row_ops] records the sparser count of rows actually updated per
     pivot (the pivot row plus each row with a nonzero entering-column entry).
     [max_num_bits] and [max_den_bits] track peak numerator and denominator
-    bit lengths across constraints, right-hand sides, and objectives. *)
+    bit lengths across constraints, right-hand sides, and objectives.
+    [infeasible_runs] counts the Phase I runs that proved their premises
+    infeasible, and [repeated_infeasible_work] the dense work of all but the
+    first. Within one reducer the first already decides the solver call,
+    whose rows imply every premise. *)
 type stats = {
   mutable calls : int;
   mutable lp_queries : int;
   mutable phase1_runs : int;
   mutable phase1_pivots : int;
+  mutable infeasible_runs : int;
+  mutable repeated_infeasible_work : int;
   mutable phase2_pivots : int;
   mutable pivot_row_ops : int;
   mutable dense_pivot_work : int;

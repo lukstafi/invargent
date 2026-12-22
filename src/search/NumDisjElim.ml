@@ -196,6 +196,11 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
              (fun opti_subopti ->
                 try
                   let o_eqn, o_ineqn, _, _ = split_formula opti_subopti in
+                  Option.iter (fun observe ->
+                      observe { NumEnv.branch = idx; preserved; allow_premise_row;
+                                input = { state = eqs, ineqs, [], []; eqn = o_eqn;
+                                          ineqn = o_ineqn; cmp_v } })
+                    env.on_region;
                   (* Enumeration counts choices. Each choice also projects
                      the branch and its premise under the chosen equalities.
                      The empty product represents a branch without a split. *)

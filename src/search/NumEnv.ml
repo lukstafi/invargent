@@ -88,11 +88,26 @@ type retry_mode = Direct | Const_global | Const_local
 type split_mode = Unsplit | Split | Unsplit_fallback
 type validate_query_kind = Validate_prem | Validate_concl | Validate_live
 
+type solve_input = {
+  state : NumLogic.num_solution;
+  eqn : NumLogic.w list;
+  ineqn : NumLogic.w list;
+  cmp_v : Defs.var_name -> Defs.var_name -> int;
+}
+
 type validate_solve = {
   kind : validate_query_kind;
   hit : bool;
   rows : int;
   guarded : bool;
+  input : solve_input;
+}
+
+type region_solve = {
+  branch : int;
+  preserved : Defs.VarSet.t;
+  allow_premise_row : NumLogic.w -> bool;
+  input : solve_input;
 }
 
 type event =
@@ -131,6 +146,7 @@ type t = {
   traced : unit -> bool;
   on_event : event -> unit;
   on_validate : (validate_solve -> unit) option;
+  on_region : (region_solve -> unit) option;
   quietly : quietly;
 }
 
@@ -144,6 +160,7 @@ let default_env = {
   traced = (fun () -> false);
   on_event = ignore;
   on_validate = None;
+  on_region = None;
   quietly = { quietly = fun f -> f () };
 }
 

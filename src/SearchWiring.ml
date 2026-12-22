@@ -102,6 +102,7 @@ let num_env () : NumEnv.t =
     traced = Trace.enabled;
     on_event = emit_num_event;
     on_validate = None;
+    on_region = None;
     quietly = {
       NumEnv.quietly = fun f -> fst (Trace.capture ~search:false ~answers:false f)
     };
