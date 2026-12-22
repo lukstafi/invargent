@@ -1009,7 +1009,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           validate_brs
       with
       | Projection_limit _ | Guard_search_limit _ -> false
-      | Failure msg when msg = "int_of_big_int" -> false in
+      | Coefficient_overflow -> false in
   let probe_br ((id, _) as br) =
     match Hashtbl.find_opt unsplit_of_id id with
     | Some orig -> id, orig

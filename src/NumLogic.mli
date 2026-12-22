@@ -389,8 +389,8 @@ type source_scale_result =
     The equation already follows from the atoms in that case.
 
     A miss weakens the answer in projection, which stays sound. In separation
-    it raises [Failure "int_of_big_int"], which [Search] and [Infer] turn into
-    a located numeric [Terms.NoAnswer].
+    it raises [NumDefs.Coefficient_overflow], which [Search] and [Infer] turn
+    into a located numeric [Terms.NoAnswer].
 
     Publishes a scaled image that fits [row_fits_atom]. For a witnessed
     equation without one, publishes a two-summand integer split spelling of

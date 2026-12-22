@@ -992,10 +992,7 @@ let subst_w_atom ~cmp_v eqs =
 
 let subst_w_formula ~cmp_v eqs = List.map (subst_w_atom ~cmp_v eqs)
 
-let frac_of_num k =
-  let k = ratio_of_num k in
-  Big_int.int_of_big_int (Ratio.numerator_ratio k),
-  Big_int.int_of_big_int (Ratio.denominator_ratio k)
+let frac_of_num = source_fraction
 
 let num_fits_int k = source_fraction_opt k <> None
 
@@ -1142,7 +1139,7 @@ let expand_signed_sides ~split (vars, cst, _) =
     let magnitude = abs_num c in
     let place same other =
       if not split || num_fits_int magnitude then make magnitude :: same, other
-      else if not (is_integer_num magnitude) then failwith "int_of_big_int"
+      else if not (is_integer_num magnitude) then raise Coefficient_overflow
       else if magnitude <=/ !/max_int +/ !/max_int then
         make !/max_int :: make (magnitude -/ !/max_int) :: same, other
       else
@@ -1221,7 +1218,7 @@ let fail_row message (_,_,loc as row) =
   let details = try
       let lhs,rhs = expand_sides (norm_by_gcd row) in
       Some (Terms.num lhs,Terms.num rhs)
-    with Failure msg when msg="int_of_big_int" -> None in
+    with Coefficient_overflow -> None in
   raise (Terms.Contradiction (Num_sort,message,details,loc))
 
 let expand_opti ((_,_,lc1) as w1, (_,_,lc2 as w2)) =
@@ -2864,7 +2861,7 @@ let satisfiable_sorted_charged ~charge ?(on_limit=true) ?(max_points = bounded_i
   with
   | Terms.Contradiction _ -> false
   | Projection_limit _ | Nonlinear_elimination -> on_limit
-  | Failure msg when msg = "int_of_big_int" -> on_limit
+  | Coefficient_overflow -> on_limit
 
 let satisfiable_sorted ?max_rows ?max_points cnj =
   satisfiable_sorted_charged ~charge:(row_charge max_rows) ?max_points cnj

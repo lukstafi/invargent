@@ -183,7 +183,7 @@ module Make
           raise e
         | NumLogic.Projection_limit _ | Prim.Projection_limit _ ->
           keep_split_failure (); raise e
-        | Failure msg when msg = "int_of_big_int" ->
+        | NumDefs.Coefficient_overflow ->
           keep_split_failure (); raise e
         | exn ->
           keep_split_failure (); raise exn in
@@ -196,7 +196,7 @@ module Make
            try f () with
            | Contradiction _ | Suspect _
            | NumLogic.Projection_limit _ | Prim.Projection_limit _ -> None
-           | Failure msg when msg = "int_of_big_int" -> None in
+           | NumDefs.Coefficient_overflow -> None in
          let retry retry_kind fixed_for =
            NumEnv.strategy_mark env Fixed_for_retry;
            let kind = match retry_kind with
@@ -461,7 +461,7 @@ module Make
                 List.map (NumDefs.nsubst_atom sb) bounds
               with
               | NumLogic.Projection_limit _ | Contradiction _ -> bounds
-              | Failure msg when msg = "int_of_big_int" -> bounds
+              | NumDefs.Coefficient_overflow -> bounds
               | NoAnswer (Num_sort, msg, _, _)
                 when msg = NumDefs.source_range_error_msg -> bounds in
           let num_neg_cns = map_some
@@ -474,7 +474,7 @@ module Make
                  try
                    let guard =
                      try simplify last with
-                     | Failure msg when msg = "int_of_big_int" && not (VarSet.is_empty last) ->
+                     | NumDefs.Coefficient_overflow when not (VarSet.is_empty last) ->
                        (* A different pivot can multiply two representable coefficients. *)
                        simplify VarSet.empty in
                    Some ({g with premise}, guard)
@@ -585,7 +585,7 @@ module Make
                           (nonrecursive_branch, chi_pos, prem, kept), proved
                 with
                 | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> br, []
-                | Failure msg when msg = "int_of_big_int" -> br, [] in
+                | NumDefs.Coefficient_overflow -> br, [] in
           let proved_verif, proved_lists =
             List.split (List.map prove_integer_goals verif_brs_num) in
           let proved = List.concat proved_lists in

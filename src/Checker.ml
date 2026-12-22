@@ -852,10 +852,7 @@ module Lin = struct
     with NumDefs.Projection_limit NumDefs.Expansion
       when Smt.structural_int_comparison [a; b] -> None
 
-  let to_int_pair x =
-    let r = Ratio.normalize_ratio (ratio_of_num x) in
-    Big_int.int_of_big_int (Ratio.numerator_ratio r),
-    Big_int.int_of_big_int (Ratio.denominator_ratio r)
+  let to_int_pair = NumDefs.source_fraction
 
   let mon_to_term vs c =
     let j, d = to_int_pair c in
@@ -865,7 +862,8 @@ module Lin = struct
     | v :: rest ->
       NumDefs.Mul (NumDefs.Lin (j, d, v) :: List.map (fun u -> NumDefs.Lin (1, 1, u)) rest)
 
-  (* Raises [Failure] when a coefficient does not fit an int. *)
+  (* Raises [NumDefs.Coefficient_overflow] when a coefficient does not fit
+     an int. *)
   let to_term ((m, k) : t) =
     let vars = NumDefs.MonMap.fold (fun vs c acc ->
         mon_to_term vs c :: acc) m [] in
@@ -890,7 +888,8 @@ module Lin = struct
           if var_sort v = Int_sort &&
              not (NumDefs.integer_poly solution)
           then None
-          else (try Some (v, to_term solution) with Failure _ -> None)
+          else (try Some (v, to_term solution)
+                with NumDefs.Coefficient_overflow -> None)
         | _ -> None)
   let is_zero ((m, k) : t) = NumDefs.MonMap.is_empty m && sign_num k = 0
 end
@@ -914,10 +913,6 @@ let rec flatten sat (vs, ls, rest) = function
   | Atoms l -> vs, ls @ l, rest
   | f -> vs, ls, rest @ [f]
 
-let is_int_overflow = function
-  | Failure msg when msg = "int_of_big_int" -> true
-  | _ -> false
-
 (* Variables in [sb] whose numeric substitution overflows an OCaml int when
    applied to a linear coefficient in the target. *)
 let overflowing_in_num_term sb acc t =
@@ -930,7 +925,7 @@ let overflowing_in_num_term sb acc t =
          (match num_term_of rhs with
           | Some n ->
             (try ignore (NumDefs.scale_term j k n); acc
-             with e when is_int_overflow e -> VarSet.add v acc)
+             with NumDefs.Coefficient_overflow -> VarSet.add v acc)
           | None -> acc)
        | None -> acc)
     | NumDefs.Add ts | NumDefs.Mul ts -> List.fold_left go acc ts in
@@ -988,7 +983,7 @@ let prune_bindings sb bad =
    and retry with the pruned substitution. *)
 let with_pruning ~get_sb ~overflowing ~on_prune apply x =
   try apply (get_sb ()) x
-  with e when is_int_overflow e ->
+  with NumDefs.Coefficient_overflow ->
     let sb = get_sb () in
     let bad = overflowing sb VarSet.empty x in
     assert (not (VarSet.is_empty bad));
@@ -1100,7 +1095,7 @@ let subst_f_pruning sb f =
 
 let bind_opt v t loc sb =
   try Some (update_one_sb v (t, loc) sb)
-  with e when is_int_overflow e -> None
+  with NumDefs.Coefficient_overflow -> None
 
 (* Unify the equations among [ls], binding only variables in [flex] that are
    not in [blocked]. A binding whose substitution would overflow an OCaml int
@@ -1395,7 +1390,7 @@ and alias_satex_under sb cap_vars bound = function
                    A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v_c, LatticeDefs.Const c, dummy_loc))))
                    used in
                all (List.map snd used) (imp pin_atoms t)
-         with e when is_int_overflow e -> sf')
+         with NumDefs.Coefficient_overflow -> sf')
     | other -> other
 
 (* Give each group of existentials only the conjuncts that mention it:

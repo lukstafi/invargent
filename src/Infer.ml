@@ -158,7 +158,7 @@ let check_sep_sat ?(bound_base = true) sep =
       if bound_base then
         try Aux.is_right (NumLogic.satisfiable ~max_rows:!GuardBudget.search_max_rows num_cn)
         with NumLogic.Projection_limit _ -> true
-           | Failure msg when msg = "int_of_big_int" -> true
+           | NumDefs.Coefficient_overflow -> true
       else Aux.is_right (NumLogic.satisfiable num_cn) in
     base_sat &&
     NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows num_cn in
@@ -388,7 +388,7 @@ exception Not_enum
    constructor will only be opened at zero. *)
 let constructor_subst ~apply vs phi =
   try separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi
-  with Failure msg when msg="int_of_big_int" -> VarMap.empty,phi
+  with NumDefs.Coefficient_overflow -> VarMap.empty,phi
      | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg ->
        VarMap.empty, phi
 
@@ -831,7 +831,7 @@ let necessary_contract gamma anchor body =
     Some (VarSet.elements vs, phi, arrow) in
   try close (collect ([], []) body)
   with Contradiction _ -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | NumDefs.Coefficient_overflow -> None
 
 type guard_check_verdict =
   | Guard_checks
@@ -941,11 +941,11 @@ let guard_context contracts observations =
     | Right state -> Some (state, !boundaries) in
   try close (List.fold_left observe ([], []) observations)
   with Contradiction _ -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | NumDefs.Coefficient_overflow -> None
 
 let excludes_comparisons state comparisons =
   try match NumLogic.satisfiable ~state comparisons with Left _ -> true | Right _ -> false
-  with Failure msg when msg = "int_of_big_int" -> false
+  with NumDefs.Coefficient_overflow -> false
 
 let integer_complement = function
   | Terms.A (Num_atom atom) -> NumDefs.int_complement atom
@@ -983,7 +983,7 @@ let remaining_comparison mode context conditions =
        let probes = map_some (fun eq ->
            try match NumLogic.satisfiable ~state [eq] with
              | Left _ -> None | Right boundary -> Some boundary
-           with Failure msg when msg = "int_of_big_int" -> None) boundaries in
+           with NumDefs.Coefficient_overflow -> None) boundaries in
        (match List.filter (fun (_, neg) ->
             not (List.exists (fun probe -> excludes_comparisons probe [neg]) probes)) candidates with
         | [(i, _)] -> Some i | _ -> None)
@@ -3429,7 +3429,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     try f () with
     | (Contradiction _ | NoAnswer _ | Report_toplevel _
       | NumDefs.Projection_limit NumDefs.Expansion | Not_found
-      | Failure _ | Invalid_argument _) as exn -> unavailable loc exn in
+      | NumDefs.Coefficient_overflow | Failure _ | Invalid_argument _) as exn ->
+      unavailable loc exn in
   let drop_reflexive phi =
     List.filter (function
         | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) -> norm_num_term t1 <> norm_num_term t2
@@ -3489,7 +3490,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let requires, pending = bind requires groups in
       if List.for_all (discharged requires) pending then Some requires else None
     with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
-       | Failure _ -> None in
+       | NumDefs.Coefficient_overflow | Failure _ -> None in
   let report_resolved ?max_rows h ~given ~given_sep ~requires ~extra_scrut =
     let typ_sb = given_sep.cnj_typ in
     let requires_sep = unify ~use_quants:false empty_q (subst_formula typ_sb requires) in
@@ -3644,7 +3645,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let requires =
       try unimplied ?max_rows given requires
       with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
-         | Failure _ -> requires in
+         | NumDefs.Coefficient_overflow | Failure _ -> requires in
     let goal = name_typ goal in
     let nice_scrut = Option.map name_typ raw_scrut in
     let nice_binding b =
@@ -4206,7 +4207,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         with
         | Contradiction _ | Not_found -> `No_match
         | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `Inconclusive
-        | Failure msg when msg = "int_of_big_int" -> `Inconclusive
+        | NumDefs.Coefficient_overflow -> `Inconclusive
         | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> `Inconclusive in
     let find_accessor_call v =
       let eligible = ref [] in
@@ -5488,7 +5489,7 @@ let project_call_signature bound signature arrow =
     | [phi] -> NumLogic.formula_of_sort phi
     | _ -> signature
   with Not_found -> signature
-     | Failure msg when msg = "int_of_big_int" -> signature
+     | NumDefs.Coefficient_overflow -> signature
 
 let rec has_num_sort = function
   | t when typ_is_numeric t -> true
@@ -5651,7 +5652,7 @@ let iter_package_steps ~gamma ~name ~scheme ~body ~opening visit =
            visit p ~constructors ~rhs ~live ~scope ~key ~result ~admission ~post
              ~bands ~required ~successor loc
          with Not_found | Contradiction _ -> ()
-            | Failure msg when msg = "int_of_big_int" -> ())
+            | NumDefs.Coefficient_overflow -> ())
       | _ -> ())
 
 let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
@@ -5725,7 +5726,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
            try scan i (typ_sort t = Int_sort) key admission [] e
            with Not_found | NumLogic.Projection_limit _ -> []) tests
      with Not_found | Contradiction _ -> []
-        | Failure msg when msg = "int_of_big_int" -> [])
+        | NumDefs.Coefficient_overflow -> [])
   | _ -> []
 
 (* Necessary constraints projected onto [slot_vars] from unconditional
@@ -6211,7 +6212,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
         then Refuted
         else Unavailable
   with Not_found | Terms.Contradiction _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> Unavailable
-     | Failure msg when msg = "int_of_big_int" -> Unavailable
+     | NumDefs.Coefficient_overflow -> Unavailable
      | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
@@ -6232,7 +6233,7 @@ let convert_val_constr docu name vs phi args c_n c_args lc =
                            args, c_n, c_args, Written, lc) in
     ignore (Format.asprintf "%a" pr_sig_item item);
     item
-  with Failure msg when msg = "int_of_big_int" ->
+  with NumDefs.Coefficient_overflow ->
     raise (Report_toplevel
              ("a number exceeds the source coefficient range in the definition of "
               ^ cns_str name, Some lc))
@@ -6338,7 +6339,7 @@ let refuse_generalization loc (x, (_, _, ty)) =
    failed candidate. *)
 let with_numeric_range_error expr f =
   try f () with
-  | Failure msg when msg = "int_of_big_int" ->
+  | NumDefs.Coefficient_overflow ->
     raise (NoAnswer (Num_sort, NumDefs.source_range_error_msg, None, expr_loc expr))
   | NoAnswer (Num_sort, msg, None, lc)
     when msg = NumDefs.source_range_error_msg && lc = dummy_loc ->
@@ -6381,7 +6382,7 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
          ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
        let sb, phi =
          try separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi
-         with Failure msg when msg = "int_of_big_int" ->
+         with NumDefs.Coefficient_overflow ->
            (* Keep an already-writable existential constraint when inlining
               its equalities would overflow a min_int coefficient. *)
            VarMap.empty, phi
@@ -6584,7 +6585,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
                                 | Ok ans -> Keep ans
                                 | Error { exn = (NoAnswer _ | Contradiction _); _ } ->
                                   try_proposals ()
-                                | Error { exn = Failure msg; _ } when msg = "int_of_big_int" ->
+                                | Error { exn = NumDefs.Coefficient_overflow; _ } ->
                                   Fail fail
                                 | Error e -> Fail e) in
                         if p.ctx.enabled Strategy.complement_proofs then
@@ -6592,7 +6593,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
                               | Ok ans -> Keep ans
                               | Error { exn = (NoAnswer _ | Contradiction _); _ } ->
                                 after_complement ()
-                              | Error { exn = Failure msg; _ } when msg = "int_of_big_int" ->
+                              | Error { exn = NumDefs.Coefficient_overflow; _ } ->
                                 Fail fail
                               | Error e -> Fail e)
                         else
@@ -7077,10 +7078,6 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       VarSet.diff (VarSet.union (fvs_formula prem) (fvs_wf f)) (vars_of_list bs)
     | WScope_frame (_, f) -> fvs_wf f in
 
-  let is_int_overflow = function
-    | Failure msg when msg = "int_of_big_int" -> true
-    | _ -> false in
-
   let drop_num_bindings sb =
     VarMap.fold (fun v (t, loc) (sb', eqs) ->
         if is_numeric_sort (var_sort v) then
@@ -7092,7 +7089,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
 
   let apply_sb_safe sb sites children rem_atoms =
     try sb, List.map (subst_site sb) sites, List.map (subst_wf sb) children, rem_atoms
-    with e when is_int_overflow e ->
+    with NumDefs.Coefficient_overflow ->
       let sb', restored = drop_num_bindings sb in
       sb', List.map (subst_site sb') sites, List.map (subst_wf sb') children, restored @ rem_atoms in
 
@@ -7102,11 +7099,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     else
       let outer', inner' =
         try VarMap.map (fun (u, l) -> subst_typ inner u, l) outer, inner
-        with e when is_int_overflow e ->
+        with NumDefs.Coefficient_overflow ->
           let inner' = fst (drop_num_bindings inner) in
           let outer' =
             try VarMap.map (fun (u, l) -> subst_typ inner' u, l) outer
-            with e2 when is_int_overflow e2 -> fst (drop_num_bindings outer) in
+            with NumDefs.Coefficient_overflow -> fst (drop_num_bindings outer) in
           outer', inner' in
       VarMap.union (fun _ b _ -> Some b) inner' outer' in
 
@@ -7133,7 +7130,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       match
         try Some (VarMap.add v (t, loc)
                     (VarMap.map (fun (u, l) -> subst_typ one u, l) !sb))
-        with e when is_int_overflow e -> None
+        with NumDefs.Coefficient_overflow -> None
       with
       | Some sb' ->
         sb := sb';
@@ -7144,7 +7141,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         false in
     let subst_typ_safe t =
       try subst_typ !sb t
-      with e when is_int_overflow e ->
+      with NumDefs.Coefficient_overflow ->
         back_out_nums ();
         subst_typ !sb t in
     let rec eq loc t1 t2 =
@@ -7204,7 +7201,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           | _ -> ()) ls;
       let next =
         try List.rev_map (subst_atom !sb) !residual
-        with e when is_int_overflow e ->
+        with NumDefs.Coefficient_overflow ->
           back_out_nums ();
           List.rev_map (subst_atom !sb) !residual in
       if VarSet.cardinal !flex < before then pass next else next in
@@ -7214,7 +7211,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
   let num_sat cnj =
     cnj = [] ||
     (try NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows cnj
-     with NumDefs.Projection_limit _ | Failure _ -> true) in
+     with NumDefs.Projection_limit _ | NumDefs.Coefficient_overflow | Failure _ -> true) in
   let extend_num prem_num extra =
     if extra = [] then prem_num
     else
@@ -8058,7 +8055,7 @@ let package_view ((_, premise, _) as scheme) args decl =
   try
     Option.bind (package_body scheme args decl) (Contract.simplify_package ~premise)
   with NumDefs.Projection_limit _ -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | NumDefs.Coefficient_overflow -> None
 
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
@@ -8125,7 +8122,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       record_decls items;
       on_commit items in
     let value_families = lazy (try constructor_value_bounds declarations with
-        Failure msg when msg = "int_of_big_int" -> []) in
+        NumDefs.Coefficient_overflow -> []) in
     let check_guards = not !force_nodeadcode && can_use_assertion_goals prog in
     let ntime = ref (Sys.time ()) in
     let start_time = !ntime in
@@ -8678,7 +8675,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           try answer_scheme ans with
           | NoAnswer _ | Contradiction _ | Report_toplevel _
           | NumDefs.Projection_limit NumDefs.Expansion | NumDefs.Guard_search_limit _ -> None
-          | Failure msg when msg = "int_of_big_int" -> None in
+          | NumDefs.Coefficient_overflow -> None in
         (* Layer 7: combined_guards and value_patterns on answer in one layer
            over layers 1..6, so value_patterns never re-enters improvement. *)
         let layer7 =
@@ -8794,7 +8791,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       | Some old, None, NoAnswer _ ->
                         Some (fun () ->
                             Answer (direct_answer (build_alias_candidate docu pat y lc written_sch loc x old)))
-                      | Some old, None, Failure msg when msg = "int_of_big_int" ->
+                      | Some old, None, NumDefs.Coefficient_overflow ->
                         Some (fun () ->
                             Answer (direct_answer (build_alias_candidate docu pat y lc written_sch loc x old)))
                       | _ -> None);
@@ -9545,7 +9542,7 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
                  ("Dead-arm validation does not discharge numeric constraints", Some loc)) in
       try f loc with
       | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> undecided ()
-      | Failure msg when msg = "int_of_big_int" -> undecided () in
+      | NumDefs.Coefficient_overflow -> undecided () in
     if num_has_new then
       numeric_check (fun loc -> NumQuery.check_num_inhabited ~max_rows loc (numeric st'));
     if check_body then (

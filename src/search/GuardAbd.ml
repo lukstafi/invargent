@@ -90,7 +90,7 @@ let check_feasible ~max_rows atoms =
     with
     | NumLogic.Projection_limit _ -> Feas_unknown "numeric projection limit"
     | NumLogic.Nonlinear_elimination -> Feas_unknown "nonlinear elimination limit"
-    | Failure msg when msg = "int_of_big_int" ->
+    | NumDefs.Coefficient_overflow ->
       Feas_unknown "numeric coefficient overflow"
 
 let has_counterexample ~max_rows prem_num a =
@@ -109,7 +109,7 @@ let has_counterexample ~max_rows prem_num a =
      with
      | NumLogic.Projection_limit _ -> Atom_unknown "numeric projection limit"
      | NumLogic.Nonlinear_elimination -> Atom_unknown "nonlinear elimination limit"
-     | Failure msg when msg = "int_of_big_int" ->
+     | NumDefs.Coefficient_overflow ->
        Atom_unknown "numeric coefficient overflow")
   else
     let check_branch pairs =
@@ -170,7 +170,7 @@ let normalize_int_leq_w w =
           let t = NumLogic.expand_w w in
           let lhs, rhs = NumDefs.leq_zero_sides t in
           Some [NumDefs.Leq (lhs, rhs, lc)]
-      with Failure msg when msg = "int_of_big_int" -> None
+      with NumDefs.Coefficient_overflow -> None
 
 (* Convert a single numeric atom over [guard_vars] into linear integer [Leq]
    comparisons. Returns [None] if the atom cannot be expressed as a linear
@@ -897,7 +897,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       with
       | NumLogic.Projection_limit _ -> Undecided "numeric projection limit"
       | NumLogic.Nonlinear_elimination -> Undecided "nonlinear elimination limit"
-      | Failure msg when msg = "int_of_big_int" ->
+      | NumDefs.Coefficient_overflow ->
         Undecided "numeric coefficient overflow"
 
   (* Check clauses with remaining existential witnesses jointly under
@@ -1092,7 +1092,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         with
         | NumLogic.Projection_limit _ -> Undecided "numeric projection limit"
         | NumLogic.Nonlinear_elimination -> Undecided "nonlinear elimination limit"
-        | Failure msg when msg = "int_of_big_int" ->
+        | NumDefs.Coefficient_overflow ->
           Undecided "numeric coefficient overflow"
         | Invalid_argument _ ->
           Undecided "quantified numeric obligation outside supported prefix shape"
@@ -1205,10 +1205,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                   combine_verdicts uni_verdict ex_verdict, prep.arm_feas
 
   (* Lifting a witness and propagating a definition both scale coefficients
-     outside the checks that catch overflow themselves. *)
+     outside the checks that catch overflow themselves. Solving equations can
+     also reach one that no source coefficients state, which is refused with
+     [NoAnswer]. A candidate guard can cause that by keeping its variables. *)
   let or_on_overflow undecided f =
-    try f () with Failure msg when msg = "int_of_big_int" ->
-      undecided "numeric coefficient overflow"
+    let stop () = undecided "numeric coefficient overflow" in
+    try f () with
+    | NumDefs.Coefficient_overflow -> stop ()
+    | NoAnswer (Num_sort, msg, _, _)
+      when msg = NumDefs.source_range_error_msg -> stop ()
 
   let check_branches_aux ~env ~extra_guard prob =
     or_on_overflow (fun r -> Undecided r, []) (fun () ->
@@ -1366,7 +1371,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                                 NumLogic.implies_cnj_charged ~charge st [a]
                             with
                             | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false
-                            | Failure msg when msg = "int_of_big_int" -> false in
+                            | NumDefs.Coefficient_overflow -> false in
                           if implied
                              && check_branches ~env ~extra_guard:others then_prob = Checks
                           then loop kept rest
@@ -1439,7 +1444,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                           with
                           | NumLogic.Projection_limit _ -> None
                           | NumLogic.Nonlinear_elimination -> None
-                          | Failure msg when msg = "int_of_big_int" -> None in
+                          | NumDefs.Coefficient_overflow -> None in
                     let fast_else_ok = match fast_candidate, else_prob with
                       | Some [single], None -> Some single
                       | Some [single], Some ep ->
@@ -1503,7 +1508,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                               note_limit "numeric projection limit"; []
                             | NumLogic.Nonlinear_elimination ->
                               note_limit "nonlinear elimination limit"; []
-                            | Failure msg when msg = "int_of_big_int" ->
+                            | NumDefs.Coefficient_overflow ->
                               note_limit "numeric coefficient overflow"; [] in
                       let neg_forbidden =
                         List.concat_map (fun (prem_num, loc, _) ->

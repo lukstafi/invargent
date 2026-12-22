@@ -1859,16 +1859,16 @@ let check_half : ∀x. Num x → Bool = fun x ->
          assert_bool "solver limit after reachable assert must surface" f.limit;
          assert_equal ~msg:"surfacing limit keeps retry round" ~printer:string_of_int 9 !round
        | _ -> assert_failure "expected surfacing Abort limit");
-      (* keeping: catches Failure "int_of_big_int" and ordinary failures while
+      (* keeping: catches Coefficient_overflow and ordinary failures while
          keeping retry's last_round; surfaces limit after reachable assert. *)
       round := 2;
-      (match keeping ~orig:type_bt (fun () -> round := 6; failwith "int_of_big_int") with
+      (match keeping ~orig:type_bt (fun () -> round := 6; raise NumDefs.Coefficient_overflow) with
        | Search_impl.Backtrack (f, _) ->
          assert_equal "type err"
            (match f.exn with NoAnswer (_, m, _, _) -> m | _ -> "");
-         assert_equal ~msg:"keeping retains retry round after int_of_big_int"
+         assert_equal ~msg:"keeping retains retry round after coefficient overflow"
            ~printer:string_of_int 6 !round
-       | _ -> assert_failure "expected orig after int_of_big_int");
+       | _ -> assert_failure "expected orig after coefficient overflow");
       (match keeping ~orig:reach_orig (fun () ->
            Search_impl.Abort (Problem.not_converging ~flags:empty_solver_flags dummy_loc, d)) with
        | Search_impl.Abort (f, _) -> assert_bool "limit after reachable assert surfaces" f.limit
@@ -2668,6 +2668,30 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 (List.exists (function [], _ :: _ -> true | _ -> false) p.branches)
             | _ -> assert_failure "expected two arms under one opening");
       ]));
+
+  "#1033: a guard that takes a branch out of the source range stays undecided" >:: (fun () ->
+      (* ∀x, b. ∃z. 1 ≤ -x ∧ z = 1/(max_int - 1) + min_int b ∧ x = 3 + b.
+         Without a guard, [x] is solved for and [min_int b] stays as written.
+         The candidate [x ≤ -1] keeps [x], so [b] is replaced in it. *)
+      let open Defs in
+      let module GA = GuardAbd.Make (SearchWiring.Native_sorts) in
+      let x = VNam (Int_sort, "x") and b = VNam (Int_sort, "b") and z = VNam (Int_sort, "z") in
+      let open NumDefs in
+      let atom a = Terms.A (Terms.Num_atom a) in
+      let cn = Infer.(All (vars_of_list [x; b], Ex (VarSet.singleton z, A [
+          atom (Leq (Cst (1, 1), Lin (-1, 1, x), dummy_loc));
+          atom (Eq (Lin (1, 1, z), Add [Cst (1, max_int - 1); Lin (min_int, 1, b)], dummy_loc));
+          atom (Eq (Lin (1, 1, x), Add [Cst (3, 1); Lin (1, 1, b)], dummy_loc))]))) in
+      let q, prefix, cn = Infer.prenexize_with_prefix cn in
+      let branches, arms = Infer.normalize_guard_cnstrnt q cn in
+      let prob = { GuardAbd.q; prefix; branches; arms; nodeadcode = true;
+                   has_unresolved_local_pred = false; notex_violation = None } in
+      let env = SearchWiring.num_env () in
+      let overflow = "numeric coefficient overflow" in
+      assert_equal (GuardAbd.Undecided overflow)
+        (GA.check_branches ~env ~extra_guard:[Leq (Lin (1, 1, x), Cst (-1, 1), dummy_loc)] prob);
+      assert_equal (GuardAbd.Undecided_abd overflow)
+        (GA.abduce ~env ~guard_vars:(VarSet.singleton x) ~entry_prem:[] prob));
 
   ("#1035 guard witness" >::: (
       let open Defs in

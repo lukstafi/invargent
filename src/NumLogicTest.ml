@@ -621,7 +621,7 @@ let tests = "NumLogic" >::: [
     let row c = [i, !/1; j, c], Num.minus_num c, dummy_loc in
     let check w =
       assert_equal None (expand_atom_opt true w);
-      assert_raises (Failure "int_of_big_int") (fun () -> expand_atom false w);
+      assert_raises Coefficient_overflow (fun () -> expand_atom false w);
       match flatten ~cmp_v (expand_atom true w) with
       | Eq_w actual -> assert_bool "exact signed coefficients" (equal_w ~cmp_v w actual)
       | _ -> assert_failure "expected an equation" in
@@ -631,7 +631,7 @@ let tests = "NumLogic" >::: [
       [twice; Num.(twice -/ !/1); Num.(limit -/ !/1); limit];
     let beyond = Num.(limit +/ !/1) in
     List.iter (fun w ->
-        assert_raises (Failure "int_of_big_int") (fun () -> expand_atom true w))
+        assert_raises Coefficient_overflow (fun () -> expand_atom true w))
       [[i, !/1; j, beyond], !/0, dummy_loc;
        [i, !/1], Num.minus_num beyond, dummy_loc]);
   "denom and negation_elim stay in big numbers past max_int (#187)" >:: (fun () ->
@@ -886,7 +886,7 @@ let tests = "NumLogic" >::: [
     let separate parts =
       separate_subst empty_q ~keep:VarSet.empty ~apply:true (parse parts) in
     let stop name parts = name >:: (fun () ->
-        assert_raises (Failure "int_of_big_int") (fun () -> separate parts)) in
+        assert_raises Coefficient_overflow (fun () -> separate parts)) in
     let split name parts lhs scale = name >:: (fun () ->
         let _, _, residual = separate parts in
         let iv s = Coord.of_var (VNam (Int_sort, s)) in
@@ -5205,11 +5205,11 @@ let tests = "NumLogic" >::: [
              ~admissions:[[]] ~post:[] pre with
      | _ -> assert_failure "expected Nonlinear_elimination on x*x = -1"
      | exception Nonlinear_elimination -> ());
-    (* Oversized product coefficient fails cleanly with int_of_big_int on source export. *)
+    (* Oversized product coefficient fails cleanly with Coefficient_overflow on source export. *)
     let big = numeric_formula "10000000000 n * 10000000000 m = k" in
     (match separate_subst q ~keep:VarSet.empty ~apply:true big with
-     | _ -> assert_failure "expected int_of_big_int overflow on oversized polynomial term"
-     | exception Failure msg when msg = "int_of_big_int" -> ()));
+     | _ -> assert_failure "expected coefficient overflow on oversized polynomial term"
+     | exception Coefficient_overflow -> ()));
 
   "#179: abd projects rigid pattern indices out of Subopti goals" >:: (fun () ->
     let v name = VNam (Int_sort, name) in

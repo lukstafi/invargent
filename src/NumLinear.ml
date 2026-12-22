@@ -562,7 +562,7 @@ let instance_opening ?lp_count ~premise ~hidden opening loc =
       if leaf_rows <> [] && not (cells root_pt parent VarMap.empty defs) then None else
       Some (expand_opening_defs defs)
   with Not_found | Terms.Contradiction _ -> None
-     | Failure msg when msg = "int_of_big_int" -> None
+     | Coefficient_overflow -> None
 
 (* At a plain value alias the caller's public arguments are already known.
    Substitute those arguments before discarding the source scheme's private
@@ -580,7 +580,7 @@ let cycle_alias ~budget ~premise ~hidden opening loc =
      List.for_all (cycle_entails parent loc)
        (project_cycle_domain ~preserve_int:true ~premise_eqs hidden opening loc))
   with Not_found | Terms.Contradiction _ -> false
-     | Failure msg when msg = "int_of_big_int" -> false
+     | Coefficient_overflow -> false
 
 module Linear = struct
   include CycleLinear
