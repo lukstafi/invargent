@@ -150,6 +150,7 @@
   ../bench/evaluate.py
   ../bench/parity_tally.py
   (env_var INVARGENT_TEST_SLICE)
+  (env_var INVARGENT_SIMPLEX_STOPS)
   (env_var INVARGENT_PASS_COUNTS)))
 
 (test
