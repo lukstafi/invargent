@@ -803,18 +803,54 @@ let name_consumed_matches e tests =
   let result = rewrite_matches name e tests in
   if !serial = 0 then None else Some result
 
+(* A call's instance of a local definition's necessary contract: a fresh
+   copy of its arrow equated with the call's type, and the contract atoms
+   that [keep] selects. *)
+let contract_instance ~keep contract t loc facts =
+  match Lazy.force contract with
+  | None -> facts
+  | Some scheme ->
+    let _, phi, arrow = freshen_val_scheme scheme in
+    Eqty (t, arrow, loc) :: List.rev_append (List.filter keep phi) facts
+
+let structural_atom = function
+  | Eqty (a, b, _) -> typ_is_type a && typ_is_type b
+  | _ -> false
+
+(* The premise of a nested [if] arm. It cannot entail a type equation, so
+   the type structure of the arm does not depend on it. *)
+let comparisons_only = List.for_all (function
+    | Terms.A (Num_atom (NumDefs.Leq _)) -> true
+    | _ -> false)
+
 (* A local recursive definition checks every member of its input predicate.
    Project its mandatory equations onto the arrow. A constructor-only premise
    may be used once the accumulated equations already entail it. The summary
-   does not depend on any recursive predicate or guarded RHS. *)
-let necessary_contract gamma anchor body =
+   does not depend on any recursive predicate or guarded RHS.
+
+   Given [callees], the summary is structural instead (#1037). It holds only
+   type-sort equations, which it also reads beneath comparisons and from the
+   summaries of the local definitions in [callees]. An index within a type
+   may then hold only beneath a comparison, so the reader must erase it.
+   [callees] lists the definitions completed before this one. A call to this
+   definition or to an enclosing one is therefore dropped, as is a call to
+   any definition outside the toplevel one, and forcing summaries ends. *)
+let necessary_contract ?callees gamma anchor body =
   let captured = List.fold_left (fun free (_, (bound, phi, t)) ->
       let used = VarSet.union (fvs_typ t) (fvs_formula phi) in
       VarSet.union free (VarSet.diff used (vars_of_list bound))) VarSet.empty gamma in
+  let add_atom facts atom = match callees, atom with
+    | None, _ -> if guard_atom atom then atom :: facts else facts
+    | Some callees, PredVarU (i, t, loc) ->
+      (match List.assoc_opt i callees with
+       | Some contract -> contract_instance ~keep:structural_atom contract t loc facts
+       | None -> facts)
+    | Some _, _ -> if structural_atom atom then atom :: facts else facts in
   let rec collect (facts, pending as acc) = function
-    | A atoms -> List.rev_append (List.filter guard_atom atoms) facts, pending
+    | A atoms -> List.fold_left add_atom facts atoms, pending
     | And parts -> List.fold_left collect acc parts
     | Ex (_, part) | Impl ([], part) -> collect acc part
+    | Impl (prem, part) when callees <> None && comparisons_only prem -> collect acc part
     | Impl (prem, part) when List.for_all (function Eqty _ -> true | _ -> false) prem ->
       facts, (prem, part) :: pending
     | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc in
@@ -826,7 +862,8 @@ let necessary_contract gamma anchor body =
     if ready <> [] then close (List.fold_left
         (fun acc (_, part) -> collect acc part) (facts, rest) ready) else
     let shared = VarMap.filter (fun v _ -> VarSet.mem v captured) solved.cnj_typ in
-    let arrow = apply anchor and phi = to_formula shared @ NumLogic.formula_of_sort solved.cnj_num in
+    let numeric = if callees = None then NumLogic.formula_of_sort solved.cnj_num else [] in
+    let arrow = apply anchor and phi = to_formula shared @ numeric in
     let vs = VarSet.diff (VarSet.union (fvs_typ arrow) (fvs_formula phi)) captured in
     Some (VarSet.elements vs, phi, arrow) in
   try close (collect ([], []) body)
@@ -911,16 +948,6 @@ let close_plain_lets ?(plain = known_rhs) ~use_quants ~solve q collect cn =
         else added, op :: waiting) ([], []) openings in
     if more = [] then facts else close facts (more, waiting) in
   close [] (collect ([], []) cn)
-
-(* A call's instance of a local definition's necessary contract: a fresh
-   copy of its arrow equated with the call's type, and the contract atoms
-   that [keep] selects. *)
-let contract_instance ~keep contract t loc facts =
-  match Lazy.force contract with
-  | None -> facts
-  | Some scheme ->
-    let _, phi, arrow = freshen_val_scheme scheme in
-    Eqty (t, arrow, loc) :: List.rev_append (List.filter keep phi) facts
 
 (* Keep necessary first-order observations. Existential names are fresh per
    occurrence. A plain let binds the RHS itself. A package supplies its local
@@ -1183,6 +1210,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | TVar _ -> None
     | ret -> Some ([], is_trusted_scalar ret) in
   let contracts = Hashtbl.create 2 in
+  (* Structural contracts of the local definitions completed so far. Guard
+     collection may run beside hole observation, and needs [contracts] with
+     its numeric atoms. *)
+  let shape_contracts = ref [] in
   let local_uses = Hashtbl.create 2 in
   let asserted_indices = ref VarSet.empty in
   let alias_arities = Hashtbl.create 2 in
@@ -1620,7 +1651,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_then_holes = (expr_holes e1 <> []);
             gh_else = Some (gh_else_cn, gh_else_chis, expr_holes e2 <> []);
             gh_ex_link = ex_link_info;
-            gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
+            gh_contracts = !shape_contracts;
             gh_uses = branch_uses locals [e1; e2];
             gh_asserted = asserted_indices;
           } in
@@ -1814,7 +1845,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           lazy (Local_precond (chi_b, Some (Hashtbl.find_all local_uses chi_id))) :: scope
         else scope in
       let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma tb e1 in
-      if collecting || holes <> None then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
+      if collecting then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
+      if holes <> None then begin
+        (* Read the list here, not when the contract is forced. *)
+        let callees = !shape_contracts in
+        shape_contracts := (chi_id, lazy (necessary_contract ~callees gamma tb cn1)) :: callees
+      end;
       let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let def_cn = 
         All (vars_of_list [b],
@@ -1910,7 +1946,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
              :: lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope
         else scope in
       let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma anchor e1 in
-      if collecting || holes <> None then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
+      let contract = Lazy.from_val (Some (vs, sig_cn, tb)) in
+      if collecting then Hashtbl.add contracts chi_id contract;
+      if holes <> None then shape_contracts := (chi_id, contract) :: !shape_contracts;
       let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let precondition = List.filter (function
           | Eqty (t, _, _) -> not (typ_is_type t)
@@ -2084,7 +2122,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_then_holes = (expr_holes e <> []);
             gh_else = None;
             gh_ex_link = None;
-            gh_contracts = Hashtbl.fold (fun i c acc -> (i, c) :: acc) contracts [];
+            gh_contracts = !shape_contracts;
             gh_uses = branch_uses locals [e];
             gh_asserted = asserted_indices;
           } in
@@ -3325,8 +3363,9 @@ let guard_scope_order rank v w =
      nested [if] arm is generated: a comparison cannot entail a type
      equation, so the arm's structure does not depend on the guard;
    - the necessary contract of a call to a local definition complete at the
-     hole, which summarizes that definition's own body rather than its
-     solution inferred around the hole.
+     hole, which summarizes that definition's own body, and those of the
+     local definitions it calls (#1037), rather than its solution inferred
+     around the hole.
    Premises with any other atom, universal binders and disjunctions stay
    opaque. No numeric atom enters, so neither a comparison nor a bound becomes
    a fact. A written binder stays fixed: should the extended equations bind
@@ -3337,18 +3376,12 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
     if VarSet.mem v fixed then 0 else if VarSet.mem v inputs then 1 else 2 in
   let q = { empty_q with cmp_v = guard_scope_order rank;
                          uni_v = (fun v -> VarSet.mem v fixed) } in
-  let structural = function
-    | Eqty (a, b, _) -> typ_is_type a && typ_is_type b
-    | _ -> false in
-  let comparisons = List.for_all (function
-      | Terms.A (Num_atom (NumDefs.Leq _)) -> true
-      | _ -> false) in
   let shallow = collect_plain_lets (fun acc atom ->
-      if structural atom then atom :: acc else acc) in
-  let extended = collect_plain_lets ~under:comparisons (fun acc -> function
+      if structural_atom atom then atom :: acc else acc) in
+  let extended = collect_plain_lets ~under:comparisons_only (fun acc -> function
       | PredVarU (i, t, loc) when List.mem_assoc i gh.gh_contracts ->
-        contract_instance ~keep:structural (List.assoc i gh.gh_contracts) t loc acc
-      | atom -> if structural atom then atom :: acc else acc) in
+        contract_instance ~keep:structural_atom (List.assoc i gh.gh_contracts) t loc acc
+      | atom -> if structural_atom atom then atom :: acc else acc) in
   let equations collect cn =
     let _, rename = freshening (VarSet.elements result) in
     close_plain_lets ~use_quants:true q collect cn
