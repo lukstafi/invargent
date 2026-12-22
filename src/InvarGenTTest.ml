@@ -9068,19 +9068,25 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       not_needed (curried "if ? then g (k + 1) (m - 1) else k + m");
       not_needed (curried "if ? then k + m else g (k + 1) (m - 1)");
       (* A caller's own obligations must hold on that result. *)
-      let sum ?(header = "") ?(result = "()") use =
-        header ^ "let f : ∀n. Integer n → " ^ result
+      let sum ?(header = "") ?(scope = "∀n") ?(result = "()") use =
+        header ^ "let f : " ^ scope ^ ". Integer n → " ^ result
         ^ " = fun x -> let rec g k m = if ? then g (k + 1) (m - 1) else k + m in " ^ use in
-      let refused source =
+      let unverified source =
         assert_equal ~msg:source ~printer
           (Holes.Guard_undecided,
-           Some "a caller's assertion fails on the result the arms force")
-          (report source);
+           Some "could not verify the caller's requirements on the result the arms force")
+          (report source) in
+      let refused source =
+        unverified source;
         assert_rejects source Num_abduction (splice source "1 <= m") in
       not_needed (sum "assert num x <= (g x 0); ()");
       refused (sum "assert num (x + 1) <= (g x 0); ()");
       not_needed (sum "assert num (x + 1) <= (g (x + 1) 0); ()");
       refused (sum "assert num (x + 2) <= (g (x + 1) 0); ()");
+      (* The caller's precondition proves this one, but the check omits it. *)
+      let positive = sum ~scope:"∀n[1 ≤ n]" "assert num 1 <= (g x 0); ()" in
+      unverified positive;
+      ignore (infer_source (splice positive "1 <= m"));
       refused
         (sum ~header:"external plus : ∀n, m[n + 1 ≤ m]. Integer n → Integer m\n"
            ~result:"Integer n" "g (plus x) 0");

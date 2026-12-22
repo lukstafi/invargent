@@ -4751,8 +4751,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                        when gs.gs_check_branch joint = Guard_checks ->
                        (match callers with
                         | Guard_checks -> Result_shared
-                        | Guard_fails _ -> Result_undecided
-                                             "a caller's assertion fails on the result the arms force"
+                        (* The check omits the caller's premises, so its
+                           failure refutes nothing. *)
+                        | Guard_fails _ ->
+                          Result_undecided "could not verify the caller's requirements \
+                                            on the result the arms force"
                         | Guard_check_undecided msg -> Result_undecided msg)
                      | Some (then_input, _, _)
                        when from_else <> None && unbounded () ->
