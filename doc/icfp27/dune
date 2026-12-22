@@ -116,7 +116,8 @@
   %{project_root}/bench/liquidhaskell.tsv)
  (action
   (setenv PYTHONWARNINGS error::ResourceWarning
-   (run python3 -B test_gen_numbers.py))))
+   (setenv INVARGENT_OCAML %{ocaml}
+    (run python3 -B test_gen_numbers.py)))))
 
 (rule
  (alias runtest)
