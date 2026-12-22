@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import guard_holes as gh
-from suite_options import take_binaries
+from suite_options import take_binaries, write_wrapper
 
 
 ROW = ["example", "sprint", "", "", ""]
@@ -524,11 +524,9 @@ class CommandLine(unittest.TestCase):
                               capture_output=True, text=True, timeout=600)
 
     def test_named_test_runs_a_probe_without_an_exe_suffix(self):
-        with tempfile.TemporaryDirectory() as directory:
-            probe, ran = Path(directory, "probe"), Path(directory, "ran")
-            probe.write_text(f"#!/bin/sh\n: > '{ran}'\nexec '{gh.PROBE}' \"$@\"\n",
-                             encoding="utf-8")
-            probe.chmod(0o755)
+        with tempfile.TemporaryDirectory(prefix="it's ") as directory:
+            probe = Path(directory, "probe")
+            ran = write_wrapper(probe, gh.PROBE)
             proc = self.run_suite("--probe-bin", str(probe), self.PROBE_TEST)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Ran 1 test ", proc.stderr)

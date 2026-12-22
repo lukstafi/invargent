@@ -1,4 +1,4 @@
-"""Command-line options that name the binaries a bench test suite runs."""
+"""Command-line options that name the binaries a bench test suite runs, and a wrapper to test them."""
 
 import argparse
 import os
@@ -31,3 +31,14 @@ def take_binaries(argv, *options):
                 parser.error(f"{option}: not an executable file: {path}")
         binaries.append(path)
     return binaries, [argv[0], *rest]
+
+
+def write_wrapper(wrapper, binary):
+    """Make `wrapper` run `binary`, and return the marker file that shows it ran.
+
+    The script finds both files beside itself, through `$0`, so no path needs shell quoting.
+    """
+    Path(f"{wrapper}-binary").symlink_to(binary)
+    wrapper.write_text('#!/bin/sh\n: > "$0-ran"\nexec "$0-binary" "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
+    return Path(f"{wrapper}-ran")

@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import mutation_study as study
-from suite_options import take_binaries
+from suite_options import take_binaries, write_wrapper
 
 
 class Sampling(unittest.TestCase):
@@ -474,21 +474,15 @@ class CommandLine(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("timeout"), "execution controls need GNU timeout")
     def test_named_tests_run_binaries_without_an_exe_suffix(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for name, binary in ("probe", study.PROBE), ("main", study.ev.EXE):
-                wrapper = Path(directory, name)
-                wrapper.write_text(
-                    f"#!/bin/sh\n: > '{wrapper}-ran'\nexec '{binary}' \"$@\"\n",
-                    encoding="utf-8")
-                wrapper.chmod(0o755)
-            proc = self.run_suite("--probe-bin", f"{directory}/probe",
-                                  "--main-bin", f"{directory}/main",
+        with tempfile.TemporaryDirectory(prefix="it's ") as directory:
+            probe, main = Path(directory, "probe"), Path(directory, "main")
+            markers = write_wrapper(probe, study.PROBE), write_wrapper(main, study.ev.EXE)
+            proc = self.run_suite("--probe-bin", str(probe), "--main-bin", str(main),
                                   self.PROBE_TEST, self.MAIN_TEST)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Ran 2 tests ", proc.stderr)
-            for name in "probe", "main":
-                self.assertTrue(Path(directory, f"{name}-ran").exists(),
-                                f"the suite ran another {name} binary")
+            for ran in markers:
+                self.assertTrue(ran.exists(), f"the suite ran another binary: no {ran.name}")
 
     def test_missing_binary_is_refused_before_any_test(self):
         with tempfile.TemporaryDirectory() as directory:
