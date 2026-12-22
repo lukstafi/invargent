@@ -746,11 +746,7 @@ let rec check_gate : Bool → Bool = fun _ ->
   ]
 
 let oversized_product_tests =
-  let ns, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
-  let guard = "[0 = " ^ prod ^ "]" in
-  let identity pre result = Printf.sprintf
-      "let rec large_guard : ∀%s%s. Integer (%s) → Integer %d = fun v -> v"
-      vars pre prod result in
+  let open TestFixtures.Oversized_guard in
   (* The bounds force the first factor to zero without binding its indices.
      Dropping the equation would admit every lower bound on k. *)
   let call lower =

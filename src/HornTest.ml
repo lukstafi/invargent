@@ -1771,11 +1771,7 @@ let at_zero = f 0
           [false; true]);
 
     "#957: oversized integer equalities" >::: (
-      let _, _, vars, prod = TestFixtures.make_prod_source "n" "m" 65 in
-      let guard = "[0 = " ^ prod ^ "]" in
-      let identity pre result = Printf.sprintf
-          "let rec large_guard : ∀%s%s. Integer (%s) → Integer %d = fun v -> v"
-          vars pre prod result in
+      let open TestFixtures.Oversized_guard in
       let check_invalid label src () =
         let bad_annot = CheckerTest.annotated src in
         List.iter (fun int ->

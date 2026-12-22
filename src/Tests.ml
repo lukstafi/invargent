@@ -10,7 +10,10 @@ let subsuites =
 
 (* ounit2 counts a todo case as a failure, so todo cases become skips with
    their reason kept. Each non-skipped case prints its wall time, OCaml CPU
-   time, and checker wall time so slow phases show up in CI logs. *)
+   time, and checker wall time so slow phases show up in CI logs.
+   [InvarGenT.process_file] leaves [Defs.current_file_name] set, and a later
+   case in the shard would print that name in its locations, so each case
+   gives back the name it found. *)
 let rec prepare labels = function
   | TestCase f ->
     let name = String.concat ":" (List.rev labels) in
@@ -19,6 +22,7 @@ let rec prepare labels = function
         let cpu0 = Sys.time () in
         let check0 = Checker.stats.Checker.time in
         let skipped = ref false in
+        let file = !Defs.current_file_name in
         let report_time () =
           if not !skipped then (
             let wall = Unix.gettimeofday () -. wall0 in
@@ -27,7 +31,9 @@ let rec prepare labels = function
             Format.print_flush ();
             Printf.printf "[time] %s: wall=%.3fs cpu=%.3fs check=%.3fs\n%!"
               name wall cpu check) in
-        Fun.protect ~finally:report_time (fun () ->
+        Fun.protect ~finally:(fun () ->
+            Defs.current_file_name := file;
+            report_time ()) (fun () ->
             try f () with
             | OUnitTest.Todo msg ->
               skipped := true;

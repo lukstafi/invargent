@@ -865,6 +865,16 @@ val satisfiable_sorted_charged :
   ?on_limit:bool -> ?max_points:int -> NumDefs.atom list -> bool
 val satisfiable_sorted :
   ?max_rows:int -> ?max_points:int -> NumDefs.atom list -> bool
+(** The Farkas dual that {!affine_validity} projects: its private
+    multipliers, then the conjunction over them and the coefficients.
+    Raises [Not_found] when a row is not linear. *)
+val affine_validity_dual :
+  fresh:(unit -> Defs.var_name) ->
+  Defs.loc ->
+  ((Defs.var_name * Num.num) list * Num.num) Defs.VarMap.t ->
+  (Defs.var_name * Num.num) list ->
+  ((mon * Num.num) list * Num.num * 'a) MonMap.t ->
+  ineqs -> Defs.VarSet.t * NumDefs.atom list
 val affine_validity :
   fresh:(unit -> Defs.var_name) ->
   charge:(int -> unit) ->

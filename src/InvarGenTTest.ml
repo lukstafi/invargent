@@ -1547,6 +1547,11 @@ let assert_guard_cli ?args ?(msg = "") ?(stderr = "") source =
   assert_equal ~msg ~printer:Fun.id stderr err;
   out, produced
 
+(* These helpers type a program whose items inference completes. When it
+   raises, as with [Terms.NoAnswer], the exception escapes and the reports
+   collected before it are lost. [InvarGenT.report_holes] prints them, so a
+   test of such a program runs the CLI ([assert_guard_cli]) or keeps its own
+   list ([goals_after_skip]). *)
 let guard_reports_from infer source =
   Terms.reset_state ();
   Infer.reset_state ();
@@ -1589,21 +1594,25 @@ let hole_guarded = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Inte
 |hole}
 
 let avl_source () = input_file (example_path "avl_tree" ^ ".gadt")
-let avl_before name =
-  let s = avl_source () in
-  let rec find i =
-    if String.sub s i (String.length name) = name then i else find (i + 1) in
-  String.sub s 0 (find 0)
 
-(* Replaces the first occurrence of [sub], which must occur. *)
-let replace_once ~sub ~by s =
+(* The offset of the first occurrence of [sub], which must occur. *)
+let find_first ~sub s =
   let n = String.length sub in
   let rec find i =
     if i > String.length s - n then
       assert_failure ("the fixture no longer holds: " ^ sub)
     else if String.sub s i n = sub then i else find (i + 1) in
-  let i = find 0 in
+  find 0
+
+(* The text before the first occurrence of [sub]. *)
+let before_first ~sub s = String.sub s 0 (find_first ~sub s)
+
+(* Replaces the first occurrence of [sub]. *)
+let replace_once ~sub ~by s =
+  let i = find_first ~sub s and n = String.length sub in
   String.sub s 0 i ^ by ^ String.sub s (i + n) (String.length s - i - n)
+
+let avl_before name = before_first ~sub:name (avl_source ())
 
 let hole_avl_create () =
   avl_before "let create" ^ {hole|let create :
@@ -2163,6 +2172,15 @@ let check_identity_refusal source =
   assert_equal [] r.given;
   r
 
+(* Writing [1 <= k] for the guard, the edit that [source]'s report
+   withholds, is rejected for the [expected] reason. *)
+let assert_rejects_spliced ?(expected = Num_deadcode) msg source =
+  assert_rejects msg expected (replace_once ~sub:"?" ~by:"1 <= k" source)
+
+let check_identity_refusal_spliced ?expected msg source =
+  ignore (check_identity_refusal source);
+  assert_rejects_spliced ?expected msg source
+
 let assert_guard_bounds count g =
   assert_equal Holes.Guard_abduced g.Holes.guard_outcome;
   assert_equal (Some Holes.Else_checks) g.else_status;
@@ -2274,12 +2292,9 @@ let tower_guard name start =
                    ~by:"let showposts : ∀c, n, k, j[0 ≤ n]. Array (c, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked);
       (* liquid_tower_harder's move passes showposts an array, so it goes. *)
       let without_move =
-        let tail = "\nlet rec move" and n = String.length masked in
-        let rec cut i =
-          if i + String.length tail > n then masked
-          else if String.sub masked i (String.length tail) = tail
-          then String.sub masked 0 (i + 1) else cut (i + 1) in
-        cut 0 in
+        let tail = "\nlet rec move" in
+        if contains masked tail then before_first ~sub:tail masked ^ "\n"
+        else masked in
       open_left (replace_once ~sub:header
                    ~by:"datatype Box : num\ndatacons Box : ∀a, n. Array (a, n) ⟶ Box n\nlet showposts box middlePost rightPost = match box with Box leftPost ->" without_move);
       let _, written_int = single_guard (replace_once ~sub:header
@@ -3884,9 +3899,8 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
         (List.map HoleObs.obs_coverage_ops fixed_stats));
   "#765: dormant lambdas fragment coverage without a cubic scan" >:: (fun () ->
       List.iter (fun d ->
-          let rec nest n =
-            if n = 0 then "0" else "(?, (fun z -> ?), " ^ nest (n - 1) ^ ")" in
-          let rs, s = run_hole_obs_stats ("let f = fun u -> " ^ nest d ^ "\n") in
+          let rs, s = run_hole_obs_stats
+              ("let f = fun u -> " ^ nest_tuples "?, (fun z -> ?)" "0" d ^ "\n") in
           assert_equal ~printer:string_of_int (2 * d) (List.length rs);
           List.iter (fun r -> assert_equal Holes.Goal r.Holes.status) rs;
           (* Each level sees at most one fragment per remaining direct hole. *)
@@ -8931,9 +8945,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let r = check_identity_refusal (recursive_guard bad) in
       assert_bool "the first report keeps its open goal" r.any_type;
       let source = recursive_guard ~caller bad in
-      ignore (check_identity_refusal source);
-      assert_rejects "the step adds one too many" Num_deadcode
-        (replace_once ~sub:"?" ~by:"1 <= k" source));
+      check_identity_refusal_spliced "the step adds one too many" source);
   "#878 guard: written local identity" >:: (fun () ->
       let local = "g : ∀k. Integer k → Integer k = fun k -> " in
       check_identity_edit (recursive_guard ~local "g (k - 1) + 1");
@@ -8953,9 +8965,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let caller = "let f : ∀n. Integer n → () = fun x -> " in
       let source = recursive_guard ~caller ~use:"assert num (x + 1) <= (g x); ()"
           "g (k - 1) + 1" in
-      ignore (check_identity_refusal source);
-      assert_rejects "the caller requires a larger result" Num_deadcode
-        (replace_once ~sub:"?" ~by:"1 <= k" source));
+      check_identity_refusal_spliced "the caller requires a larger result" source);
   "#961 guard: a caller's assertion on a private result checks under identity" >:: (fun () ->
       let pick = "external let pick : ∀m. () → Integer m = \"fun () -> 0\"\n" in
       let pinned_inside = "let rec h : ∀m. Integer m → () = fun y -> let z = pick () in \
@@ -8975,10 +8985,8 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let pinned_outside = "let z = pick () in let rec h : ∀m. Integer m → () = fun y -> \
                             assert num y <= z + (g x); assert num z + (g x) <= y; () in ()" in
       let refused ?(caller = "let f : ∀n. Integer n → () = fun x -> ")
-          ?(step = "g (k - 1) + 1") ?(expected = Num_deadcode) msg use =
-        let source = recursive_guard ~caller ~use step in
-        ignore (check_identity_refusal source);
-        assert_rejects msg expected (replace_once ~sub:"?" ~by:"1 <= k" source) in
+          ?(step = "g (k - 1) + 1") ?expected msg use =
+        check_identity_refusal_spliced ?expected msg (recursive_guard ~caller ~use step) in
       (* One call's assertion cannot discharge another's. *)
       refused "the second call needs a larger result"
         "assert num x <= (g x); assert num (x + 1) <= (g x); ()";
@@ -9165,6 +9173,12 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check swapped;
       assert_rejects "the step passes a different bound" Not_converging
         (replace_once ~sub:"?" ~by:"1 <= k" swapped));
+  (* By design, #960 withholds one kind of edit that would check. When the
+     program declares existential types, a [let] whose right-hand side has a
+     type still open at the hole hides the calls after it, as in
+     [let y = m in g (k - 1) y]. The comparison of two calls does not rename
+     witnesses bound by patterns inside the local's body, so it can miss a
+     result that follows such a witness. *)
   "#960 guard: stopping-bound loops keep their edits" >:: (fun () ->
       let check source =
         let _, g = single_guard source in
@@ -9200,7 +9214,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         assert_equal ~msg:source None (Holes.guard_replacement ~source r);
         assert_equal ~msg:source ~printer:(Option.value ~default:"none")
           (Some "no satisfiable comparison guard suffices") g.guard_reason;
-        assert_rejects source expected (replace_once ~sub:"?" ~by:"1 <= k" source) in
+        assert_rejects_spliced ~expected source source in
       let kept ?base a b =
         let source = arms ?base a b in
         let _, g = single_guard source in
@@ -9309,6 +9323,15 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
          "let f : ∀a. a → () = fun x -> let rec h y = need_pos y in let rec g k = if ? then (if 0 <= 1 then h x else ()) else () in g x; ()";
          "let f : ∀a[_]. a → () = fun x -> let rec h y = need_pos y in let rec g k = if ? then (if 0 <= 1 then h k else ()) else () in g x; ()";
          "let f x = let rec h : ∀a[_]. a → () = fun y -> let rec g k = if ? then (if 0 <= 1 then need_pos y else ()) else () in g y; () in h x; ()"];
+      (* Beneath a match the premise is not a comparison, so the arm's use of
+         [j] gives it no shape, although the match refines no type. The
+         comparison above gives [j] one. *)
+      let under_match = header ^ "let f b x = let rec g k j = if ? then (match b with True -> need_pos j | False -> ()) else () in g 1 x; ()\n" in
+      let r, g = single_guard under_match in
+      List.iter (fun name -> match monomorphic_local r name with
+          | Terms.TVar _ -> ()
+          | _ -> assert_failure ("expected an open local: " ^ name)) ["k"; "j"];
+      assert_quantifier_refusal g;
       (* The written binder rejects the extended projection. The shape that
          the unconditional use forces survives. *)
       let r, g = single_guard (header ^ "let f : ∀a. a → () = fun x -> let rec g k = if ? then (need_pos k; if 0 <= k then need_pos x else ()) else () in g 1; ()\n") in
@@ -10956,15 +10979,18 @@ external let eat : MyList Int → Bool = "fun _ -> true"
         let check ?(run_suffix="let () = assert f") label program =
           label >:: (fun () ->
             check_export ~expect:`Refutes ~run_suffix label (header ^ program)) in
-        let bare ~run_suffix label program =
+        (* [plain] and [annotated] are the scrutinee of the match under test
+           without and with printed annotations. A wildcard elsewhere in the
+           output does not count. *)
+        let bare ~run_suffix ~plain ~annotated label program =
           label >:: (fun () ->
             let _, annot = infer_source ~check:true (header ^ program) in
-            List.iter (fun full ->
+            List.iter (fun (full, scrutinee) ->
                 let rendered = compile_exported_ml ~funtys:full ~lettys:full
                     ~ocamlc_flags:"-w +8-25 -warn-error +8" ~run_suffix annot in
                 assert_bool (label ^ " permits a bare wildcard:\n" ^ rendered)
-                  (contains rendered "with _ -> ."))
-              [false; true]) in
+                  (contains rendered ("match " ^ scrutinee ^ " with _ -> .")))
+              [false, plain; true, annotated]) in
         let alias binding = Printf.sprintf {|
 datatype Cell : type
 datacons Empty : ∀a. Cell a
@@ -10979,6 +11005,7 @@ let f : Bool =
 |} binding in
         let shared label body =
           bare ~run_suffix:"let () = assert (f (Hide (TBool, Mk Refl)))"
+            ~plain:"b" ~annotated:"(b: (int, _) box)"
             label ({|
 datatype Tag : type
 datacons TInt : Tag Int
@@ -11002,7 +11029,8 @@ let f : Eq (Int, Bool) → Bool = fun e ->
         [
         (* [eat] fixes the element type of [MNil]. The index that [Hide]
            introduces for [b] is independent and has no name to print. *)
-        bare ~run_suffix:"let () = assert (f Nothing)" "an independent existential field" {|
+        bare ~run_suffix:"let () = assert (f Nothing)"
+          ~plain:"b" ~annotated:"(b: _ box)" "an independent existential field" {|
 datatype Box : type
 datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
 datatype Package
@@ -11016,7 +11044,8 @@ let f : Package → Bool = fun p ->
         (* #964: every arm is impossible. [eat] specializes the list in
            the annotation, and the box's index has no printable name, but
            the visible type of the pair is already empty. *)
-        bare ~run_suffix:"let () = assert (f Nothing)" "#964 whole match beside a specialized list" {|
+        bare ~run_suffix:"let () = assert (f Nothing)"
+          ~plain:"(b, l)" ~annotated:"((b, l): (_ box * int myList))" "#964 whole match beside a specialized list" {|
 datatype Box : type
 datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
 datatype Package
@@ -11031,7 +11060,8 @@ let f : Package → Bool = function
 |};
         (* The specialized pair is printable here, so only checking the
            visible type first keeps the wildcard untyped. *)
-        bare ~run_suffix:"let () = assert (f Nothing)" "#964 visible type first beside a printable specialization" {|
+        bare ~run_suffix:"let () = assert (f Nothing)"
+          ~plain:"(b, l)" ~annotated:"((b, l): (int box * int myList))" "#964 visible type first beside a printable specialization" {|
 datatype Box : type
 datacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a
 datatype Package
@@ -14183,68 +14213,63 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "review 43 guarded non-inductive packages fail before search (#698, #788, #879, #1040)" >:: (fun () ->
-        let base = input_file (example_path "limit_result_keys" ^ ".gadt") in
-        let no_test =
-          let marker = "test (" in
-          let idx =
-            let mlen = String.length marker in
-            let rec find i =
-              if i + mlen > String.length base then assert_failure "missing test clause"
-              else if String.sub base i mlen = marker then i
-              else find (i + 1) in
-            find 0 in
-          String.sub base 0 idx in
+      "review 43 guarded non-inductive packages fail before search (#698, #788, #879, #1040)" >::: (
+        (* The programs are lazy: a stale fixture fails the cases that use
+           it and not the whole suite. *)
+        let (!!) = Lazy.force in
+        let base = lazy (input_file (example_path "limit_result_keys" ^ ".gadt")) in
+        let no_test = lazy (before_first ~sub:"test (" !!base) in
         let one_test = "test (let p = run 1 2 (S Z) in observe p)\n" in
-        let min_full_c = no_test ^ one_test in
+        let min_full_c = lazy (!!no_test ^ one_test) in
         let open TestFixtures.Review43 in
-        let {b; b_const_succ; b_captured; neg1; stage1; shifted;
-             min_tri_c; min_tri_b; min_single_c; min_single_b} =
-          variants ~minimal:min_full_c base in
+        let full = lazy (variants ~minimal:!!min_full_c !!base)
+        and untested = lazy (variants ~minimal:!!min_full_c !!no_test) in
+        let min_tri_b = lazy !!full.min_tri_b in
         (* At i=1, key 0 admits the bad payload 0. Opening at key 1
            forces the payload to 1 and proves the step at every outer key. *)
-        let choice = min_full_c
+        let choice = lazy (!!min_full_c
           |> replace_all ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
                ~by:"i=1 ∧ 0≤x ∧ x≤1"
-          |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1" in
+          |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1") in
         (* The same key proves the step at both inputs, though key 0 admits
            the bad payload at each (#1040). *)
-        let wide_choice = choice
+        let wide_choice = lazy (!!choice
           |> replace_all ~sub:"i=1 ∧" ~by:"1≤i ∧ i≤2 ∧"
           |> replace_all ~sub:"[0≤i ∧ i≤1]" ~by:"[1≤i ∧ i≤2]"
           |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -1)"
           |> replace_all ~sub:"2*r-x\"" ~by:"2*r-1\""
-          |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1" in
-        let neighbor_assert =
-          (no_test
+          |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1") in
+        let neighbor_assert = lazy (
+          (!!no_test
            |> replace_all ~sub:"r -> next x r" ~by:"_ -> 1"
            |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1"
            |> replace_all ~sub:"x+l + -1" ~by:"x+l + -2"
            |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[l=1")
-          ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
-        let neighbor_num = replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" neighbor_assert in
+          ^ "test (let p = run 0 1 (S Z) in observe p)\n") in
+        let neighbor_num = lazy (
+          replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" !!neighbor_assert) in
         (* Neither test refutes the step: one misses the recursive arm, the
            other reaches it at i = 0, where the step holds (#962). *)
-        let missed = no_test ^ "test (let p = run 1 2 Z in observe p)\n"
-        and sound_call = no_test ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
+        let missed = lazy (!!no_test ^ "test (let p = run 1 2 Z in observe p)\n")
+        and sound_call = lazy (!!no_test ^ "test (let p = run 0 1 (S Z) in observe p)\n") in
         (* Every admitted input fails the step, and alone the sampler picks
            i = 0. The test's own call at i = 1 must name the diagnostic. *)
-        let all_fail = lower no_test
+        let all_fail = lazy (lower !!no_test
           |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + -1)"
-          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-x-1\"" in
-        let concrete_first = all_fail ^ "test (let p = run 1 2 (S Z) in observe p)\n" in
+          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-x-1\"") in
+        let concrete_first = lazy (!!all_fail ^ "test (let p = run 1 2 (S Z) in observe p)\n") in
         (* The sampled S arm comes first, but the test reaches only T. *)
-        let later_arm =
+        let later_arm = lazy (
           let arm = "  | S d -> let prior = run x lo d in\n" ^
                     "           (match prior with r when lo <= r -> assert false | r -> next x r)\n" in
-          (all_fail
+          (!!all_fail
            |> replace_all ~sub:"datacons S : Nat ⟶ Nat\n" ~by:"datacons S : Nat ⟶ Nat\ndatacons T : Nat ⟶ Nat\n"
            |> replace_all ~sub:arm ~by:(arm ^ replace_all ~sub:"| S d" ~by:"| T d" arm))
-          ^ "test (let p = run 1 2 (T Z) in observe p)\n" in
+          ^ "test (let p = run 1 2 (T Z) in observe p)\n") in
         let refutes ?(line=15) (name,source,bound) =
           let reached,lines = Trace.capture (fun () ->
               Strategy.without [] (fun () ->
-                  (match infer_source source with
+                  (match infer_source !!source with
                    | exception Terms.Contradiction (Defs.Num_sort,msg,_,loc) ->
                      let msg = String.split_on_char '\n' msg |> List.map String.trim |> String.concat " " in
                      assert_bool (name ^ ": " ^ msg)
@@ -14263,87 +14288,109 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               contains line "diagnostic_retry" || starts_with "TRACE pass" line) lines)) in
         let zero = "0 ≤ -i for recursive result 0" and minus_one = "-1 ≤ -2 + -i for recursive result -1" in
         let cases = [
-          "notest_B",lower no_test,zero ^ " at i = 1 ∧ i + 1 = 2";
-          "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
+          "notest_B",lazy (lower !!no_test),zero ^ " at i = 1 ∧ i + 1 = 2";
+          "B_ge0",lazy !!full.b,zero; "B_ge_neg1",lazy !!full.neg1,minus_one;
+          "B_stage1",lazy !!full.stage1,minus_one;
           (* At i = 0 the key 1/2 excludes the payload -1, so the first
              sampled input proves nothing (#1040). *)
-          "notest_B_stage1",(variants ~minimal:min_full_c no_test).stage1,
+          "notest_B_stage1",lazy !!untested.stage1,
           minus_one ^ " at i = 1 ∧ i + 1 = 2";
-          "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
-          "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero;
-          "missed arm",lower missed,zero ^ " at i = 1 ∧ i + 1 = 2";
-          "sound call",lower sound_call,zero ^ " at i = 1 ∧ i + 1 = 2";
+          "U_shift",lazy !!full.shifted,"≤ 1 for recursive result 1";
+          "min_full_B",lazy (lower !!min_full_c),zero;
+          "min_tri_B",min_tri_b,zero; "min_single_B",lazy !!full.min_single_b,zero;
+          "missed arm",lazy (lower !!missed),zero ^ " at i = 1 ∧ i + 1 = 2";
+          "sound call",lazy (lower !!sound_call),zero ^ " at i = 1 ∧ i + 1 = 2";
           "concrete call names the input",concrete_first,
           "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2"] in
-        let saved_iter = !SearchConfig.iterations_timeout
-        and saved_abd = !GuardBudget.abd_timeout_count in
-        Fun.protect
-          ~finally:(fun () ->
-              SearchConfig.iterations_timeout := saved_iter;
-              GuardBudget.abd_timeout_count := saved_abd)
-          (fun () ->
-              SearchConfig.iterations_timeout := 4;
-              GuardBudget.abd_timeout_count := 40;
-              (* Positive controls: inductive neighbours infer, check, and run. *)
-              List.iter (fun src ->
-                  let _, annot = infer_source src in
-                  check_and_run annot)
-                [no_test; missed; min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c;
-                 neighbor_num; choice; wide_choice];
-              (* Reachable guard fails definitely via call-key admission. *)
-              assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
-                Unavailable_key neighbor_assert;
-              List.iter refutes cases;
-              let add_extra source = source
-                |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
-                |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
-                |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
-              let extra_arg = add_extra (lower no_test) in
-              (* Stop at the first attempt. A missing constructor witness
-                 should leave the obligation to ordinary inference. *)
-              let needs_search source =
-                Terms.reset_state ();
-                Infer.reset_state ();
-                let prog = InvarGenT.parse (Lexing.from_string source) in
-                let exception Search in
-                assert_raises Search (fun () ->
-                    ignore (InvarGenT.infer ~on_normalized:(fun _ -> raise Search)
-                              (Infer.normalize_program prog))) in
-              let empty = "datatype Void\ndatacons Loop : Void ⟶ Void\n" in
-              needs_search (empty ^ (lower no_test
-                  |> replace_all ~sub:"S : Nat ⟶ Nat" ~by:"S : Void * Nat ⟶ Nat"
-                  |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"));
-              needs_search (empty ^ replace_all ~sub:"→ Nat → Nat →" ~by:"→ Void → Nat →" extra_arg);
-              refutes ("extra inhabited argument",extra_arg,zero);
-              (* The call passing [z] by name witnesses no constructor tree and
-                 must not hide the call passing [Z], in either order. Every
-                 input fails, so only the test's call names i = 1. *)
-              let calls a b = add_extra all_fail ^
-                "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
-                "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n" in
-              let at_one = "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2" in
-              refutes ("concrete call first",calls "Z" "z",at_one);
-              refutes ("concrete call last",calls "z" "Z",at_one);
-              refutes ~line:18 ("concrete call in a later arm",later_arm,at_one);
-              SearchConfig.iterations_timeout := saved_iter;
-              GuardBudget.abd_timeout_count := saved_abd;
-              List.iter refutes cases;
-              let _, annot = infer_source no_test in
-              check_and_run annot;
-              let status,out,err,_ = run_hole_cli (min_tri_b ^ "let later = fun x -> ?\n") in
+        let at_reduced_limits f () =
+          let saved_iter = !SearchConfig.iterations_timeout
+          and saved_abd = !GuardBudget.abd_timeout_count in
+          Fun.protect
+            ~finally:(fun () ->
+                SearchConfig.iterations_timeout := saved_iter;
+                GuardBudget.abd_timeout_count := saved_abd)
+            (fun () ->
+                SearchConfig.iterations_timeout := 4;
+                GuardBudget.abd_timeout_count := 40;
+                f ()) in
+        let runs source () =
+          let _, annot = infer_source !!source in
+          check_and_run annot in
+        let add_extra source = source
+          |> replace_all ~sub:"→ Nat →" ~by:"→ Nat → Nat →"
+          |> replace_all ~sub:"fun x lo ->" ~by:"fun x lo extra ->"
+          |> replace_all ~sub:"run x lo d" ~by:"run x lo extra d" in
+        let extra_arg = lazy (add_extra (lower !!no_test)) in
+        (* Stop at the first attempt. A missing constructor witness
+           should leave the obligation to ordinary inference. *)
+        let needs_search source () =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let prog = InvarGenT.parse (Lexing.from_string !!source) in
+          let exception Search in
+          assert_raises Search (fun () ->
+              ignore (InvarGenT.infer ~on_normalized:(fun _ -> raise Search)
+                        (Infer.normalize_program prog))) in
+        let empty = "datatype Void\ndatacons Loop : Void ⟶ Void\n" in
+        (* The call passing [z] by name witnesses no constructor tree and
+           must not hide the call passing [Z], in either order. Every
+           input fails, so only the test's call names i = 1. *)
+        let calls a b = lazy (add_extra !!all_fail ^
+          "test (let z = Z in let p = run 1 2 " ^ a ^ " (S Z) in let _ = observe p in " ^
+          "let q = run 1 2 " ^ b ^ " (S Z) in observe q)\n") in
+        let at_one = "0 ≤ -1 + -i for recursive result 0 at i = 1 ∧ i + 1 = 2" in
+        let refusals = List.map (fun (name,_,_ as case) -> name, (fun () -> refutes case)) in
+        List.map (fun (label, run) -> label >:: run) (
+        List.map (fun (name, run) -> name ^ " at reduced limits", at_reduced_limits run) ([
+            (* Positive controls: inductive neighbours infer, check, and run. *)
+            "no test runs", runs no_test;
+            "a missed arm runs", runs missed;
+            "min_full_C runs", runs min_full_c;
+            "a constant step runs", runs (lazy !!full.b_const_succ);
+            "a captured bound runs", runs (lazy !!full.b_captured);
+            "min_tri_C runs", runs (lazy !!full.min_tri_c);
+            "min_single_C runs", runs (lazy !!full.min_single_c);
+            "a numeric arm in place of the assertion runs", runs neighbor_num;
+            "an opening at key 1 runs", runs choice;
+            "an opening at key 1 for two inputs runs", runs wide_choice;
+            (* Reachable guard fails definitely via call-key admission. *)
+            "a reachable guard is refused", (fun () ->
+                assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
+                  Unavailable_key !!neighbor_assert);
+            "an uninhabited constructor argument needs search",
+            needs_search (lazy (empty ^ (lower !!no_test
+                |> replace_all ~sub:"S : Nat ⟶ Nat" ~by:"S : Void * Nat ⟶ Nat"
+                |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->")));
+            "an uninhabited function argument needs search",
+            needs_search (lazy (
+                empty ^ replace_all ~sub:"→ Nat → Nat →" ~by:"→ Void → Nat →" !!extra_arg));
+          ] @ refusals [
+            "extra inhabited argument",extra_arg,zero;
+            "concrete call first",calls "Z" "z",at_one;
+            "concrete call last",calls "z" "Z",at_one;
+          ] @ [
+            "concrete call in a later arm", (fun () ->
+                refutes ~line:18 ("concrete call in a later arm",later_arm,at_one));
+          ] @ refusals cases)
+        @ List.map (fun (name, run) -> name ^ " at default limits", run)
+          (("no test runs", runs no_test) :: refusals cases)
+        @ [
+          "a hole report still names the refuted step", (fun () ->
+              let status,out,err,_ = run_hole_cli (!!min_tri_b ^ "let later = fun x -> ?\n") in
               assert_equal ~msg:(out ^ err) (Unix.WEXITED 2) status;
-              assert_bool out (contains out "Hole in later" && contains out zero);
+              assert_bool out (contains out "Hole in later" && contains out zero));
+          "the refutation precedes the guarded search budget", (fun () ->
               let saved_work = !GuardBudget.guard_abduction_work in
               Fun.protect
                 ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work)
                 (fun () ->
                     GuardBudget.guard_abduction_work := 1_500_000;
-                    let _, annot = infer_source min_tri_c in
-                    check_and_run annot;
+                    runs (lazy !!full.min_tri_c) ();
                     refutes ("min_tri_B",min_tri_b,zero);
                     Strategy.without ["exclude_bands"] (fun () ->
                         assert_rejects "disabled proof leaves the guarded search budget in force"
-                          Guard_budget min_tri_b))));
+                          Guard_budget !!min_tri_b)));
+        ]));
       run_example
         ~description:"an odd width requires a fractional phantom index"
         (take_fixture "scaled_result_key");
