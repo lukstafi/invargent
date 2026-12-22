@@ -1194,205 +1194,6 @@ let source_scale_strict recover ~equ w =
   | Scale_blocked loc ->
     raise (Terms.NoAnswer (Num_sort, NumDefs.source_range_error_msg, None, loc))
 
-(* A pivot loses the scale of [1/2 x <= min_int y]. Only a comparison
-   present before flattening can supply it. In particular, combining
-   [max_int x] and [-x] across the two sides must not create a source. *)
-let source_scale_detail ~cmp_v cnj =
-  let coefficient (vars, c, _) = function
-    | None -> c
-    | Some m -> Option.value ~default:(!/0) (List.assoc_opt m vars) in
-  let rec affine = function
-    | Mul _ -> false
-    | Add ts -> List.for_all affine ts
-    | Lin _ | Cst _ -> true in
-  let rec marks sign acc = function
-    | Lin (j,1,v) when j = min_int -> (Some (V [v]),sign) :: acc
-    | Cst (j,1) when j = min_int -> (None,sign) :: acc
-    | Add ts -> List.fold_left (marks sign) acc ts
-    | _ -> acc in
-  let source = function
-    | (Eq (a,b,_) | Leq (a,b,_)) as atom ->
-      let marked = marks !/1 (marks !/(-1) [] b) a in
-      if marked = [] || not (affine a && affine b) then None else
-      let equation, ((vars,c,_) as row) = match flatten ~cmp_v atom with
-        | Eq_w w -> true, w | Leq_w w -> false, w | _ -> assert false in
-      let marked = List.filter (fun (m,s) -> coefficient row m =/ s */ !/min_int) marked in
-      if marked = [] || not (row_fits_atom row) ||
-         (is_integer_num c && List.for_all (fun (_,k) -> is_integer_num k) vars)
-      then None else Some (equation, row, marked)
-    | _ -> None in
-  let sources = lazy (List.filter_map source cnj) in
-  let source_vars = lazy (List.fold_left (fun acc (_, (vs, _, _), _) ->
-      List.fold_left (fun acc (m, _) -> VarSet.union acc (Coord.vars m)) acc vs)
-      VarSet.empty (Lazy.force sources)) in
-  (* Solving [z = 2 x - 2 y] together with [1/2 = min_int z] replaces [z]
-     with a constant. Retain non-source affine equations and direct opposite
-     affine inequality pairs with at least two variables whose coefficients fit
-     within [max_int], ordered by integer height so explicit aliases eliminate
-     source coordinates before redundant large-coefficient equations. One-variable
-     constants are left to [eqs_fallback] so they cannot shadow bindings. *)
-  let affine_eqs = lazy (
-    let has_two = function _ :: _ :: _ -> true | _ -> false in
-    let eqs, leqs = List.fold_left (fun (eqs, leqs) -> function
-        | Eq (a,b,_) as atom when affine a && affine b ->
-          (match flatten ~cmp_v atom with
-           | Eq_w (vars,_,_ as row) when has_two vars && row_fits_sides row ->
-             row :: eqs, leqs
-           | _ -> eqs, leqs)
-        | Leq (a,b,_) as atom when affine a && affine b ->
-          (match flatten ~cmp_v atom with
-           | Leq_w (vars,_,_ as row) when has_two vars && row_fits_sides row ->
-             eqs, row :: leqs
-           | _ -> eqs, leqs)
-        | _ -> eqs, leqs) ([], []) cnj in
-    let opp_eqs =
-      let canon row = norm_by_gcd (norm_by_lcd row) in
-      let seen = List.fold_left (fun acc row ->
-          WSet.add (canon row) acc) WSet.empty leqs in
-      List.filter (fun row ->
-          WSet.mem (canon (mult !/(-1) row)) seen) leqs in
-    let num_height k =
-      let r = ratio_of_num k in
-      Big_int.max_big_int
-        (Big_int.abs_big_int (Ratio.numerator_ratio r))
-        (Big_int.abs_big_int (Ratio.denominator_ratio r)) in
-    let max_height (vars, cst, _) =
-      List.fold_left (fun acc (_, k) ->
-          Big_int.max_big_int acc (num_height k)) (num_height cst) vars in
-    let by_size (vars1, _, _ as r1) (vars2, _, _ as r2) =
-      let c = Big_int.compare_big_int (max_height r1) (max_height r2) in
-      if c <> 0 then c else compare (List.length vars1) (List.length vars2) in
-    List.sort by_size (List.rev_append eqs opp_eqs)) in
-  (* Incremental reduced row echelon elimination on affine rows. Ordering
-     source coordinates first and surviving coordinates last—and skipping any
-     root-only row—keeps candidate coordinates fixed throughout reconstruction
-     so redundant root constraints cannot overwrite explicit aliases. *)
-  let elim_affine ~cmp_v ~is_root rows =
-    let rec loop acc = function
-      | [] -> Some acc
-      | row :: rest ->
-        let vars, cst, loc = subst_w ~cmp_v acc (norm_w ~cmp_v row) in
-        match vars with
-        | [] -> if cst =/ !/0 then loop acc rest else None
-        | (m, k) :: tail ->
-          if is_root m then loop acc rest
-          else
-            let rhs = mult (!/(-1) // k) (tail, cst, loc) in
-            let acc = MonMap.map (subst_one ~cmp_v (m, rhs)) acc in
-            loop (MonMap.add m rhs acc) rest in
-    loop MonMap.empty rows in
-  fun eqs ~equ candidate ->
-    let sources = Lazy.force sources in
-    if sources = [] || w_has_nonlinear candidate then Scale_miss else
-    let ((vars,_,loc) as candidate) = norm_w ~cmp_v candidate in
-    if vars = [] then Scale_miss else
-    let root_vars = List.fold_left (fun acc (m, _) ->
-        VarSet.union acc (Coord.vars m)) VarSet.empty vars in
-    let src_vars = Lazy.force source_vars in
-    let is_root m = match Coord.as_var m with
-      | Some v -> VarSet.mem v root_vars
-      | None -> false in
-    let tier v =
-      if VarSet.mem v root_vars then 2
-      else if VarSet.mem v src_vars then 0
-      else 1 in
-    let cmp_v' v1 v2 =
-      let t1 = tier v1 and t2 = tier v2 in
-      if t1 <> t2 then compare t1 t2
-      else cmp_v v1 v2 in
-    match elim_affine ~cmp_v:cmp_v' ~is_root (Lazy.force affine_eqs) with
-    | None -> Scale_miss
-    | Some raw_sb ->
-      let affine_sb = MonMap.map (norm_w ~cmp_v) raw_sb in
-      (* Keep degree-1 solved bindings not rebuilt by [affine_sb], including
-         nonlinear right-hand sides that cancel after substitution. *)
-      let eqs_fallback = MonMap.filter (fun m (rhs_vars, _, _) ->
-          not (Coord.is_nonlin m || is_root m || MonMap.mem m affine_sb) &&
-          not (List.exists (fun (m', _) -> sb_touches_mon affine_sb m') rhs_vars)) eqs in
-      let affine_sb =
-        if MonMap.is_empty eqs_fallback then affine_sb
-        else MonMap.map (subst_w ~cmp_v eqs_fallback) affine_sb in
-      let sb = monmap_merge affine_sb eqs_fallback in
-      let image (equation, row, marked) =
-        let terms,c,src_loc = subst_w ~cmp_v sb row in
-        let result = monmap_of_assoc terms in
-        (* Substituting [z = x - 2 y] carries a mark on [z] to [x] and
-           [y]. Only an intact contribution can restore the literal.
-           A smaller divisor would leave the largest one out of range. *)
-        let scale best (m,sign) =
-          let consider best actual k =
-            if abs_num k >/ best && actual =/ sign */ !/min_int */ k
-            then abs_num k else best in
-          match m with
-          | None -> consider best c !/1
-          | Some u ->
-            let xs,d,_ = subst_w ~cmp_v sb ([u,!/1], !/0, loc) in
-            List.fold_left (fun best (v,k) ->
-                consider best (Option.value ~default:(!/0) (MonMap.find_opt v result)) k)
-              (consider best c d) xs in
-        let factor = List.fold_left scale !/0 marked in
-        if factor =/ !/0 then None else
-        let w = mult (!/1 // factor) (terms,c,loc) in
-        let m,k = List.hd vars in
-        let ratio = coefficient w (Some m) // k in
-        if ratio =/ !/0 || not (equal_w ~cmp_v w (mult ratio candidate))
-        then None
-        else
-          let fits = row_fits_atom w || (equ && row_fits_split_eq w) in
-          Some (equation, ratio >/ !/0, fits, w, loc_union src_loc loc) in
-      let rec find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc = function
-        | [] ->
-          let blocked_loc = match blocked_eq, pos_loc, neg_loc with
-            | Some lc, _, _ -> Some lc
-            | None, Some lc1, Some lc2 -> Some (loc_union lc1 lc2)
-            | _ -> None in
-          (match blocked_loc with
-           | None -> Scale_miss
-           | Some lc ->
-             if equ then
-               let norm_cand = atom_norm_row candidate in
-               if row_fits_split_eq norm_cand then Scale_recovered norm_cand
-               else if row_fits_split_eq candidate then Scale_recovered candidate
-               else Scale_blocked lc
-             else Scale_blocked lc)
-        | source :: rest ->
-          match image source with
-          | Some (true,_,true,w,_) when equ -> Scale_recovered w
-          | Some (true,_,false,_,lc) when equ ->
-            let blocked_eq = match blocked_eq with None -> Some lc | some -> some in
-            find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc rest
-          | Some (false,true,true,w,_) when not equ -> Scale_recovered w
-          | Some (false,true,false,_,lc) when not equ ->
-            let blocked_eq = match blocked_eq with None -> Some lc | some -> some in
-            find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc rest
-          | Some (false,true,true,w,lc) when equ ->
-            if neg_loc <> None then Scale_recovered w
-            else find ~blocked_eq ~pos_ok:(Some w) ~pos_loc:(Some lc) ~neg_ok ~neg_loc rest
-          | Some (false,true,false,_,lc) when equ ->
-            (match neg_ok with
-             | Some w -> Scale_recovered (mult !/(-1) w)
-             | None ->
-               let pos_loc = match pos_loc with None -> Some lc | some -> some in
-               find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc rest)
-          | Some (false,false,true,w,lc) when equ ->
-            (match pos_ok with
-             | Some w_pos -> Scale_recovered w_pos
-             | None ->
-               if pos_loc <> None then Scale_recovered (mult !/(-1) w)
-               else find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok:(Some w) ~neg_loc:(Some lc) rest)
-          | Some (false,false,false,_,lc) when equ ->
-            (match pos_ok with
-             | Some w_pos -> Scale_recovered w_pos
-             | None ->
-               let neg_loc = match neg_loc with None -> Some lc | some -> some in
-               find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc rest)
-          | _ -> find ~blocked_eq ~pos_ok ~pos_loc ~neg_ok ~neg_loc rest in
-      find ~blocked_eq:None ~pos_ok:None ~pos_loc:None ~neg_ok:None ~neg_loc:None sources
-
-let source_scale ~cmp_v cnj =
-  let detail = source_scale_detail ~cmp_v cnj in
-  fun eqs -> source_scale_opt (detail eqs)
-
 (* Keep the checked spelling through expansion. Reapplying [atom_norm_row]
    to a recovered comparison would discard the source scale again. *)
 let export_row recover ~equ w =
@@ -3114,6 +2915,210 @@ let coordinate_interval eqs bounds values v =
 let nearest_in_interval (lo,hi) x =
   let x = match lo with None -> x | Some k -> max_num k x in
   match hi with None -> x | Some k -> min_num k x
+
+(* Rows that the search for forced inequalities may derive. *)
+let tight_row_limit = 8_192
+
+(* A pivot loses the scale of [1/2 x <= min_int y]. Only a comparison
+   present before flattening can supply it. In particular, combining
+   [max_int x] and [-x] across the two sides must not create a source. *)
+let source_scale_detail ~cmp_v cnj =
+  let coefficient (vars, c, _) = function
+    | None -> c
+    | Some m -> Option.value ~default:(!/0) (List.assoc_opt m vars) in
+  let rec affine = function
+    | Mul _ -> false
+    | Add ts -> List.for_all affine ts
+    | Lin _ | Cst _ -> true in
+  let rec marks sign acc = function
+    | Lin (j,1,v) when j = min_int -> (Some (V [v]),sign) :: acc
+    | Cst (j,1) when j = min_int -> (None,sign) :: acc
+    | Add ts -> List.fold_left (marks sign) acc ts
+    | _ -> acc in
+  let source = function
+    | (Eq (a,b,_) | Leq (a,b,_)) as atom ->
+      let marked = marks !/1 (marks !/(-1) [] b) a in
+      if marked = [] || not (affine a && affine b) then None else
+      let equation, ((vars,c,_) as row) = match flatten ~cmp_v atom with
+        | Eq_w w -> true, w | Leq_w w -> false, w | _ -> assert false in
+      let marked = List.filter (fun (m,s) -> coefficient row m =/ s */ !/min_int) marked in
+      if marked = [] || not (row_fits_atom row) ||
+         (is_integer_num c && List.for_all (fun (_,k) -> is_integer_num k) vars)
+      then None else Some (equation, row, List.map fst marked)
+    | _ -> None in
+  let sources = lazy (List.filter_map source cnj) in
+  let solve_rows ?charge ?ineqn ~cmp_v rows =
+    let eqs, _, _, _ =
+      solve ?charge ?ineqn ~eqn:(List.map (norm_w ~cmp_v) rows)
+        ~cmp_v ~cmp_w:(order_rows cmp_v) (fun _ -> false) in
+    eqs in
+  (* The equations that can bind a hidden coordinate. Solving [z = 2 x - 2 y]
+     together with [1/2 = min_int z] replaces [z] with a constant, so they come
+     from the conjunction rather than from the solved state. An inequality is
+     an equation when these rows force it, as in a cycle of bounds. *)
+  let bindings = lazy (
+    let eqn, ineqn = partition_map Fun.id (List.filter_map (function
+        | (Eq (a,b,_) | Leq (a,b,_)) as atom when affine a && affine b ->
+          (match flatten ~cmp_v atom with
+           | Eq_w (_ :: _, _, _ as row) when row_fits_sides row -> Some (Left row)
+           | Leq_w (_ :: _, _, _ as row) when row_fits_sides row -> Some (Right row)
+           | _ -> None)
+        | _ -> None) cnj) in
+    if ineqn = [] then eqn else
+    (* [solve] orders rows by pivot alone, and a bound costs less once a
+       tighter one precedes it. A full order, tightest first, makes the row
+       limit fall in the same place for every order of the conjunction. *)
+    let tightest_first = List.sort (fun a b -> compare_w ~cmp_v b a) in
+    let eqn = tightest_first eqn and ineqn = tightest_first ineqn in
+    match solve_rows ~charge:(row_charge (Some tight_row_limit)) ~ineqn ~cmp_v eqn with
+    | eqs -> eqn @ List.filter (fun row -> zero_p (subst_w ~cmp_v eqs row)) ineqn
+    | exception Projection_limit _ -> eqn) in
+  let recover eqs ~equ ((vars, _, loc) as candidate) =
+    let roots = fvs_w candidate in
+    let is_root m = match Coord.as_var m with
+      | Some v -> VarSet.mem v roots
+      | None -> false in
+    let cmp_v v1 v2 =
+      match VarSet.mem v1 roots, VarSet.mem v2 roots with
+      | true, false -> 1
+      | false, true -> -1
+      | _ -> cmp_v v1 v2 in
+    let bindings = Lazy.force bindings in
+    let bound = solve_rows ~cmp_v bindings in
+    (* Solved bindings supply what the conjunction leaves open, including
+       nonlinear right-hand sides that cancel after substitution. *)
+    let solved = MonMap.fold (fun m rhs acc ->
+        let open_ () =
+          let image, _, _ = subst_w ~cmp_v bound ([m, !/1], !/0, loc) in
+          List.exists (fun (m, _) -> not (is_root m)) image in
+        if Coord.is_nonlin m || is_root m || not (open_ ()) then acc
+        else equation_of_binding m rhs :: acc) eqs [] in
+    let rows = solved @ bindings in
+    let related, sb = MonMap.partition (fun m _ -> is_root m)
+        (if solved = [] then bound else solve_rows ~cmp_v rows) in
+    (* The candidate's coordinates stay fixed, but rows can also relate them
+       to each other. The image of a hidden coordinate is then fixed only up
+       to the relations from rows linked to it by shared variables. *)
+    let linked = List.fold_left (fun groups row ->
+        let vs = fvs_w row in
+        let touching, rest = List.partition (varset_intersects vs) groups in
+        List.fold_left VarSet.union vs touching :: rest) [] rows in
+    let relations =
+      List.map (fun (m, rhs) -> Coord.vars m, equation_of_binding m rhs)
+        (MonMap.bindings related) in
+    (* Substitution merges rows sorted by the order it is given. *)
+    let sources = List.map (fun (equation, row, marked) ->
+        equation, norm_w ~cmp_v row, marked) (Lazy.force sources) in
+    let unknown =
+      let count = ref 0 in
+      fun () -> incr count; Coord.of_var (VId (Num_sort, !count)) in
+    (* One choice of images serves every source, so that two bounds that
+       witness an equation agree on it. *)
+    let shifts =
+      let hidden = List.fold_left (fun acc (_, row, _) ->
+          VarSet.union acc (fvs_w row)) VarSet.empty sources in
+      VarSet.fold (fun v acc ->
+          let near = List.find_opt (VarSet.mem v) linked in
+          let free = List.filter_map (fun (vs, row) ->
+              match near with
+              | Some group when varset_intersects vs group -> Some (unknown (), row)
+              | _ -> None) relations in
+          MonMap.add (Coord.of_var v) free acc)
+        (VarSet.diff hidden roots) MonMap.empty in
+    (* The coefficient at [j] of a source row's image, as a row over the
+       unknown shifts. *)
+    let image ((vars, _, _) as row) =
+      let fixed = subst_w ~cmp_v sb row in
+      let free = List.concat_map (fun (m, k) ->
+          List.map (fun (t, relation) -> t, mult k relation)
+            (Option.value ~default:[] (MonMap.find_opt m shifts))) vars in
+      fun j -> List.map (fun (t, row) -> t, coefficient row j) free, coefficient fixed j, loc in
+    let coordinates (vars, _, _) = None :: List.map (fun (m, _) -> Some m) vars in
+    let entries = List.filter (fun j -> coefficient candidate j <>/ !/0) (coordinates candidate) in
+    let feasible eqn signs =
+      match
+        let eqs = solve_rows ~cmp_v:state_cmp_v eqn in
+        solve ~strict:true ~eqs ~ineqn:signs ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false)
+      with
+      | _ -> true
+      | exception Terms.Contradiction _ -> false in
+    let claims = List.map (fun (equation, ((vars, c, src_loc) as row), marked) ->
+        let scale = unknown () in
+        let whole = image row in
+        let columns = List.sort_uniq compare
+            (List.concat_map coordinates
+               (candidate :: subst_w ~cmp_v sb row :: List.map snd relations)) in
+        let matches = List.map (fun j ->
+            let ts, k, _ = whole j in
+            (scale, minus_num (coefficient candidate j)) :: ts, k, loc) columns in
+        (* Substituting [z = x - 2 y] carries a mark on [z] to [x] and [y].
+           The literal can be restored only where nothing else contributes. *)
+        let intact = List.concat_map (fun m ->
+            let rest = image (match m with
+                | None -> vars, !/0, src_loc
+                | Some m -> List.remove_assoc m vars, c, src_loc) in
+            List.map (fun j -> j, rest j :: matches) entries) marked in
+        let claim sign =
+          let signs = [[scale, minus_num sign], !/0, loc] in
+          List.filter_map (fun (j, eqn) ->
+              if feasible eqn signs then Some (j, eqn, signs) else None) intact in
+        equation, loc_union src_loc loc, claim) sources in
+    let single wanted sign = Seq.filter_map (fun (equation, lc, claim) ->
+        if equation <> wanted then None else
+        match claim sign with
+        | [] -> None
+        | found -> Some (lc, sign, List.map (fun (j, _, _) -> j) found))
+        (List.to_seq claims) in
+    let opposite () =
+      let bounds = List.to_seq (List.filter (fun (equation, _, _) -> not equation) claims) in
+      Seq.concat_map (fun (_, lc1, claim1) ->
+          let above = claim1 !/1 in
+          if above = [] then Seq.empty else
+          Seq.filter_map (fun (_, lc2, claim2) ->
+              let both = List.concat_map (fun (j1, eqn1, signs1) ->
+                  List.concat_map (fun (j2, eqn2, signs2) ->
+                      if feasible (eqn1 @ eqn2) (signs1 @ signs2) then [j1; j2] else [])
+                    (claim2 !/(-1))) above in
+              if both = [] then None else Some (loc_union lc1 lc2, !/1, both)) bounds) bounds in
+    let witnesses = Seq.memoize (
+      if equ then
+        Seq.append (single true !/1)
+          (Seq.append (single true !/(-1)) (fun () -> opposite () ()))
+      else single false !/1) in
+    (* A mark that reaches [j] intact leaves [min_int] there. *)
+    let rows = Seq.concat_map (fun (_, sign, js) ->
+        Seq.map (fun j ->
+            mult (sign */ abs_num (!/min_int // coefficient candidate j)) candidate)
+          (List.to_seq js)) witnesses in
+    let first_fit fits = Seq.find fits rows in
+    (* An unsplit row has [min_int] at its largest entry, so its scale is
+       unique. A split row can lift a larger entry to twice [min_int], where
+       half of it may fit unsplit, so it must not win by coming first. Two
+       split rows cannot both fit: one lifts the other's entry to an integer
+       strictly between those bounds, and dividing by that ratio leaves a
+       numerator out of range. *)
+    match witnesses (), first_fit row_fits_atom with
+    | Seq.Nil, _ -> Scale_miss
+    | _, Some w -> Scale_recovered w
+    | Seq.Cons ((lc, _, _), _), None ->
+      let split =
+        if not equ then None else
+        match first_fit row_fits_split_eq with
+        | None -> List.find_opt row_fits_split_eq [atom_norm_row candidate; candidate]
+        | found -> found in
+      match split with
+      | Some w -> Scale_recovered w
+      | None -> Scale_blocked lc in
+  fun eqs ~equ candidate ->
+    if Lazy.force sources = [] || w_has_nonlinear candidate then Scale_miss else
+    let ((vars,_,_) as candidate) = norm_w ~cmp_v candidate in
+    if vars = [] then Scale_miss else
+    try recover eqs ~equ candidate
+    with Terms.Contradiction _ -> Scale_miss
+
+let source_scale ~cmp_v cnj =
+  let detail = source_scale_detail ~cmp_v cnj in
+  fun eqs -> source_scale_opt (detail eqs)
 
 type subst = (NumDefs.term * Defs.loc) Defs.VarMap.t
 
