@@ -1084,6 +1084,15 @@ let rec inspects_shape = function
   | PAnd (p1, p2, _) -> inspects_shape p1 || inspects_shape p2
   | Zero | One _ | PVar _ -> false
 
+(* As [inspects_shape], for the value of [e]. Unpacking a tuple the program
+   writes there inspects only its components. *)
+let rec inspects_value p e =
+  match p, e with
+  | PCons (CNam "Tuple", ps, _), Cons (CNam "Tuple", es, _)
+    when List.compare_lengths ps es = 0 -> List.exists2 inspects_value ps es
+  | PAnd (p1, p2, _), _ -> inspects_value p1 e || inspects_value p2 e
+  | _ -> inspects_shape p
+
 type local_written_entry = {
   lw_chi_id : int;
   lw_loc : Defs.loc;
@@ -1968,7 +1977,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       *]*)
       (Ex (vars_of_list (a0::extra_vars), cn_and cn1 (Or (b0, disjs, cn2))),
        Letin (docu, p, e1, e2, loc)),
-      mk_oe (Oe_let (oa.oa_whole, oa.oa_other, oe1, oa.oa_body, oa.oa_has_prem, oa.oa_inspects))
+      mk_oe (Oe_let (oa.oa_whole, oa.oa_other, oe1, oa.oa_body, oa.oa_has_prem, inspects_value p e1))
     | ExLam (ety_id, cls, loc) ->
       let a0 = fresh_typ_var () in
       let t0 = TVar a0 in

@@ -4196,6 +4196,28 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "different argument at a sequence tail",
      "let p = ? in let rec g = fun k -> let r = ((); g (fun x -> positive x)) in let _ = k r in p in g (fun x -> True)",
      [refused];
+     "arithmetic, returned function", "let rec g = fun k -> let _ = g 0 + 1 in ? in g",
+     [refused];
+     "returned function capturing a closure",
+     "let p = ? in let get = fun x -> p in let rec g = fun k -> let _ = positive (g 0) in get k in g",
+     [refused];
+     "returned alias of a second parameter's function",
+     "let rec g = fun a -> let h = fun b -> let _ = g 0 0 + 1 in ? in h in g 1 u",
+     [refused];
+     "partial application of a hole", "let p = ? in let rec g = fun k -> let _ = g 0 0 in p in g 1",
+     [refused];
+     "result of a partial application",
+     "let rec g = fun a -> let _ = positive (g 0 0) in fun b -> let _ = positive ? in ? in g 1 2",
+     [`Kept ("Integer n", ["0 ≤ n"]); refused];
+     "forwarded result at a sequence tail",
+     "let rec g = fun k -> let (a, b) = ((); g 0) in ? in g 1",
+     [refused];
+     "component of a tuple",
+     "let rec g = fun k -> let (r, _) = (g 0, 0) in let _ = positive r in ? in g 1",
+     [refused];
+     "pattern inside a tuple",
+     "let rec g = fun k -> let ((_, _), _) = (g 0, 0) in ? in g 1",
+     [refused];
      "arithmetic on a call with a different argument",
      "let p = ? in let rec g = fun k -> let _ = g 0 + 1 in p in g u",
      [refused];
@@ -4212,6 +4234,9 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      [refused];
      "assertion", "let rec g = fun k -> assert num (g 0) <= 3; ? in g 1",
      [refused];
+     "assertion on a call with a different argument",
+     "let rec g = fun k -> assert num (g 0) <= 3; ? in g u",
+     [refused];
      "pair pattern", "let rec g = fun k -> let (a, b) = g 0 in ? in g 1",
      [refused];
      "two sources", "let p = ? in let q = ? in let rec g = fun k -> let _ = positive (g 0) in p + q in g 1",
@@ -4220,6 +4245,9 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "let rec g = fun k -> let _ = positive (g 0) in let _ = positive ? in ? in g 1",
      [`Kept ("Integer n", ["0 ≤ n"]); refused];
      "returned function", "let p = ? in let rec g = fun k -> let _ = positive (g 0) in p in g",
+     [refused];
+     "returned function that uses its capture",
+     "let p = ? in let rec g = fun k -> let _ = positive p in 0 in g",
      [`Refused "later use of its result"];
      "discarded result", "let rec g = fun k -> let _ = g 0 in ? in g 1",
      [any];
@@ -4230,6 +4258,17 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "unused binding", "let rec g = fun k -> let r = g 0 in ? in g 1",
      [any];
      "ignored argument", "let rec g = fun k -> let _ = (fun _ -> 0) (g 0) in ? in g 1",
+     [any];
+     "result discarded after a partial application",
+     "let rec g = fun a -> let _ = g 0 0 in fun b -> let _ = positive ? in b in g 1 2",
+     [`Kept ("Integer n", ["0 ≤ n"])];
+     "forwarded twice", "let rec g = fun k -> let _ = id (id (g 0)) in ? in g 1",
+     [any];
+     "argument a recursive function ignores",
+     "let rec h = fun _ -> 0 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
+     [any];
+     "discarded component of a tuple",
+     "let rec g = fun k -> let (_, _) = (g 0, 0) in ? in g 1",
      [any];
      "no recursive call", "let rec g = fun k -> ? in let _ = g 0 in g 1",
      [any];
@@ -4244,6 +4283,14 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
      "written scheme, different argument",
      "let rec g : ∀n. Integer n → Integer n = fun k -> let r = g 0 in let _ = positive r in ? in g u",
      [`Kept ("Integer i", [])];
+     "written scheme, returned alias",
+     "let rec g : ∀n. Integer n → Integer n = \
+      let h = fun k -> let _ = positive (g 0) in ? in h in g 1",
+     [`Kept ("Integer n", [])];
+     "written scheme, returned alias of the second parameter's function",
+     "let rec g : ∀m, n. Integer m → Integer n → Integer n = \
+      fun a -> let h = fun b -> let _ = positive (g 0 0) in ? in h in g 1 2",
+     [`Kept ("Integer k", [])];
      "written scheme with a binding between its parameters",
      "let rec g : ∀m, n. Integer m → Integer n → Integer n = \
       fun a -> let z = 0 in fun b -> let _ = positive (g 0 0) in ? in g 1 2",
