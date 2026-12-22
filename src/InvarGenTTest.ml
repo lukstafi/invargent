@@ -4304,6 +4304,33 @@ external let id : ∀a. a → a = "fun x -> x"
      "recursive function taken from a tuple",
      "let rec g = fun k -> let m = fun y -> let (h, _) = (g, 0) in positive (h 0) in ? in g 1",
      [refused];
+     "returned by one arm of a closure",
+     "let rec g = fun k -> let r = g 0 in let m = function True -> r | False -> 0 in ? in g 1",
+     [refused];
+     "returned by one arm in a function written at the call",
+     "let rec g = fun k -> let _ = (fun x -> let m = function True -> x | False -> 0 in 0) (g 0) in ? in g 1",
+     [refused];
+     "function returned by one arm of a closure",
+     "let rec g = fun k -> let m = function True -> g | False -> fun y -> 0 in ? in g 1",
+     [refused];
+     "returned at a written type",
+     "let rec g = fun k -> let r = g 0 in let rec m : Bool → Bool = fun _ -> r in ? in g 1",
+     [refused];
+     "returned at a written type in a function written at the call",
+     "let rec g = fun k -> let _ = (fun x -> let rec m : Bool → Bool = fun _ -> x in 0) (g 0) in ? in g 1",
+     [refused];
+     "returned at a partial signature",
+     "let rec g = fun k -> let r = g 0 in let rec m : ∀n[_]. Bool → Integer n = fun _ -> r in ? in g 1",
+     [refused];
+     "later comparison of a guard",
+     "let rec g = fun k -> let r = g 0 in let m = function y when 0 <= 1 && r <= 3 -> True | _ -> False in ? in g 1",
+     [refused];
+     "later comparison in a function written at the call",
+     "let rec g = fun k -> let _ = (fun x -> let m = function y when 0 <= 1 && x <= 3 -> True | _ -> False in 0) (g 0) in ? in g 1",
+     [refused];
+     "own result in another component",
+     "let rec g = function True -> (?, 0) | False -> let (a, b) = g True in (b, a) in g",
+     [refused];
      "used result of ten arguments",
      "let rec g = fun a -> let _ = positive (g 0 0 0 0 0 0 0 0 0 0) in fun b c d e f h i j l -> ? in g 1 2 3 4 5 6 7 8 9 10",
      [refused];
@@ -4350,7 +4377,7 @@ external let id : ∀a. a → a = "fun x -> x"
      "unused binding", "let rec g = fun k -> let r = g 0 in ? in g 1",
      [any];
      "ignored argument", "let rec g = fun k -> let _ = (fun _ -> 0) (g 0) in ? in g 1",
-     [any];
+     [refused];
      "result discarded after a partial application",
      "let rec g = fun a -> let _ = g 0 0 in fun b -> let _ = positive ? in b in g 1 2",
      [`Kept ("Integer n", ["0 ≤ n"])];
@@ -4358,24 +4385,33 @@ external let id : ∀a. a → a = "fun x -> x"
      [any];
      "forwarded by a function written at the call",
      "let rec g = fun k -> let _ = (fun x -> x) (g 0) in ? in g 1",
-     [any];
+     [refused];
      "forwarded by a recursive function",
      "let rec h = fun x -> x in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
-     [any];
+     [refused];
      "second argument of a function written at the call",
      "let rec g = fun k -> let _ = (fun x y -> y) 0 (g 0) in ? in g 1",
-     [any];
+     [refused];
      "second argument of a recursive function",
      "let rec h = fun x y -> y in let rec g = fun k -> let _ = h 0 (g 0) in ? in g 1",
-     [any];
+     [refused];
      "closure passed to a recursive function that ignores it",
      "let rec h = fun q -> 0 in let rec g = fun k -> let r = g 0 in let _ = h (fun y -> r) in ? in g 1",
-     [any];
+     [refused];
      "recursive function passed to a function that forwards it",
      "let rec h = fun q -> q in let rec g = fun k -> let _ = h g in ? in g 1",
-     [any];
+     [refused];
      "returned by a closure that is never called",
      "let rec g = fun k -> let r = g 0 in let m = fun y -> r in ? in g 1",
+     [any];
+     "arms that return the function's own result",
+     "let rec g = function True -> ? | False -> g True in g",
+     [any];
+     "curried arms that return the function's own result",
+     "let rec g = fun a -> function True -> ? | False -> g a True in g",
+     [any];
+     "captured hole beside the function's own result",
+     "let p = ? in let rec g = function True -> p | False -> g True in g",
      [any];
      "discarded result of ten arguments",
      "let rec g = fun a b c d e f h i j l -> let _ = g 0 0 0 0 0 0 0 0 0 0 in ? in g 1 2 3 4 5 6 7 8 9 10",
@@ -4388,7 +4424,7 @@ external let id : ∀a. a → a = "fun x -> x"
      [`Kept ("Integer n", ["0 ≤ n"])];
      "argument a recursive function ignores",
      "let rec h = fun _ -> 0 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
-     [any];
+     [refused];
      "discarded component of a tuple",
      "let rec g = fun k -> let (_, _) = (g 0, 0) in ? in g 1",
      [any];
@@ -4419,7 +4455,7 @@ external let id : ∀a. a → a = "fun x -> x"
      [`Kept ("Integer k", [])];
      (* A value for each activation would make a new closure at every level. *)
      "closure over the result", "let rec g = fun k -> let r = g k in let _ = g (fun x -> r) in ? in g 1",
-     [any];
+     [refused];
    ] @ [
      "command line" >:: (fun () ->
          let source = positive ^ "let f = fun u -> let rec g = fun k -> let _ = positive (g 0) in ? in g 1\n" in

@@ -1199,7 +1199,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oe_fvs, (oe_lo, oe_hi) = match oe_kind with
         | Oe_cns _ | Oe_abort -> [], (max_int, 0)
         | Oe_hole h -> [], (h.hole_id, h.hole_id)
-        | Oe_var (x, _, _) | Oe_global_alias (x, _) -> [x], (max_int, 0)
+        | Oe_var (x, _) | Oe_global_alias (x, _) -> [x], (max_int, 0)
         | Oe_seq (es, ret) ->
           let all = match ret with Some e -> e :: es | None -> es in
           merge_fvs (List.map (fun e -> e.oe_fvs) all), merge_range all
@@ -1443,12 +1443,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let var = match cns_ref, res with
         | None, TVar v when Hashtbl.mem global_aliases v ->
           Oe_global_alias (x, Hashtbl.find global_aliases v)
-        | _ ->
-          (* Only an inferred [let rec] gives its name this scheme. *)
-          let direct = match List.assoc x gamma with
-            | [b], [PredVarU (_, TVar b', _)], TVar b'' -> b = b' && b = b''
-            | _ -> false in
-          Oe_var (x, cns_ref, direct) in
+        | _ -> Oe_var (x, cns_ref) in
       let oe = mk_oe (Oe_seq ([cns_oe], Some (mk_oe var))) in
       (cn, e), oe
     | Num (i, loc) as e ->
@@ -1780,7 +1775,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
              Impl ([chi_b], cn1)) in
       (cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
        Letrec (docu, Local_chi (chi_id, Inferred), x, e1, e2, loc)),
-      mk_oe (Oe_letrec (x, oe1, oe2, false))
+      mk_oe (Oe_letrec (x, oe1, oe2, Inferred_scheme))
     | Letrec (docu, Some { scheme = (vs, sig_cn, ty); flexible }, x, e1, e2, loc)
       when rigid_without_chi && not flexible ->
       (* A rigid local scheme is a contract (#349, #468): check the body
@@ -1831,7 +1826,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         if sig_cn = [] then And [] else RigidInhab (sig_cn, loc) in
       (cn_and def_cn (cn_and inhab_cn (cn_and sat_cn cn2)),
        Letrec (docu, Local_rigid (vs, sig_cn, tb), x, e1, e2, loc)),
-      mk_oe (Oe_letrec (x, oe1, oe2, true))
+      mk_oe (Oe_letrec (x, oe1, oe2, Complete_scheme))
     | Letrec (docu, Some { scheme = (vs, sig_cn, ty); flexible }, x, e1, e2, loc) ->
       (* As [constr_gen_letrec] does for a toplevel scheme: χ holds of an anchor
          that has the written shape, and the body assumes the written
@@ -1881,7 +1876,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                          (impl precondition cn1)))) in
       (cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
        Letrec (docu, Local_chi (chi_id, Written), x, e1, e2, loc)),
-      mk_oe (Oe_letrec (x, oe1, oe2, not flexible))
+      mk_oe (Oe_letrec (x, oe1, oe2, if flexible then Partial_scheme else Complete_scheme))
     | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
       when !all_ex_types <> [] && known_arrows gamma rhs > 0 ->
       let a = fresh_typ_var () in
@@ -2063,7 +2058,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_other;
         oa_vars;
         oa_ignores_argument = false;
-        oa_inspects = inspects_shape p;
         oa_guarded = true;
         oa_first_guard = None;
         oa_later_guards = [];
@@ -2079,7 +2073,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oa_other = List.filter (fun x -> not (List.mem x oa_whole)) oa_vars in
       let oa = {
         oa_whole; oa_other; oa_vars; oa_ignores_argument = false;
-        oa_inspects = inspects_shape p; oa_guarded = true;
+        oa_guarded = true;
         oa_first_guard = None; oa_later_guards = [];
         oa_body = oe_empty; oa_is_neg = false;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
@@ -2186,7 +2180,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       oa_other;
       oa_vars;
       oa_ignores_argument;
-      oa_inspects = inspects_shape p;
       oa_guarded = guards <> [];
       oa_first_guard = first_guard_oe;
       oa_later_guards = List.rev later_guard_oes;
