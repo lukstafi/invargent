@@ -126,10 +126,10 @@ end) = struct
        position ([result_unused]: discarded by [;], wildcard/unit [let], or
        returned directly by the top-level definition) through local closures
        invoked under non-operator saturated unshadowed sequencing ([e1; e2],
-       whose [Oe_arg_scope] frame carries [seq_scope = true] because
-       [builtin_progseq] carries no precondition). Such a guard keeps its
-       report when a branch returns its result from an unused sequence tail
-       (#968) or from a discarded operand (#1038). An unshadowed built-in
+       which puts [e1] in a [Seq_discard_scope] frame and [e2] in a
+       [Seq_tail_scope] one, as [builtin_progseq] has no precondition). Such a guard
+       keeps its report when a branch returns its result from an unused sequence
+       tail (#968) or from a discarded operand (#1038). An unshadowed built-in
        [Integer] or [Bool] parameter can receive an [Ov_unknown] or [Ov_hole]
        argument. So can a global with no precondition whose first parameter
        is universally quantified, including through a single [let k = g]
