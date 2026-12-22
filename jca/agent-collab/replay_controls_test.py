@@ -908,7 +908,7 @@ def test_fail_closed_errors(work, compiler, fixed_driver):
 def test_expect_differs(work, compiler):
     """The report must name each injected compile, and only `--expect-differs` asks for it."""
     driver = work / "delayed_probe_driver.py"
-    driver.write_text('''"""Probe alpha's export after a later compile, declaring its source on request."""
+    driver.write_text('''"""Probe the first export after a later compile, declaring its source on request."""
 import replay_support
 replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
 from contextlib import nullcontext
@@ -920,11 +920,11 @@ from tempfile import TemporaryDirectory
 later, option, probe = sys.argv[2:]
 with TemporaryDirectory() as tmp:
     work = Path(tmp)
-    for name, flag in (("alpha", "-overwrite_ml"), (later, option)):
+    for name, flag in (("injection", "-overwrite_ml"), (later, option)):
         source = work / f"{name}.gadt"
         source.write_text("ok", encoding="utf-8")
         subprocess.run([sys.argv[1], flag, source], check=True, capture_output=True, timeout=10)
-    export = work / "alpha.ml"
+    export = work / "injection.ml"
     with replay_support.probe_source(export) if probe == "declared" else nullcontext():
         subprocess.run(["ocaml", "-stdin"], input=export.read_text(encoding="utf-8"),
                        text=True, check=True, capture_output=True, timeout=15)
@@ -933,7 +933,7 @@ with TemporaryDirectory() as tmp:
     def tamper(driver_args, *options):
         res = run_cli([
             "--compiler", str(compiler), "--mode", "tamper",
-            "--program", "alpha", "--option", "-overwrite_ml", *options, "--json",
+            "--program", "injection", "--option", "-overwrite_ml", *options, "--json",
             *(word for arg in driver_args for word in ("--driver-arg", arg)), str(driver),
         ])
         data = json.loads(res.stdout)
@@ -941,15 +941,17 @@ with TemporaryDirectory() as tmp:
         differing = [p["label"] for p in data["report"]["programs"] if p["status"] == "differs"]
         return res.returncode, differing, data["errors"]
 
-    miss = "--expect-differs: no `differs` row in the report names alpha -overwrite_ml"
-    named = "alpha -overwrite_ml"
+    # The program is called `injection` so that its name also stands in the miss's message:
+    # that must not turn exit 1 into the exit 2 of an injection error.
+    miss = "--expect-differs: no `differs` row in the report names injection -overwrite_ml"
+    named = "injection -overwrite_ml"
     for driver_args, options, differing, errors in (
         (("beta", "-overwrite_ml", "declared"), (), [named], []),
         (("beta", "-overwrite_ml", "undeclared"), (), ["beta -overwrite_ml"], [miss]),
         # The same program under other options is another compile.
-        (("alpha", "-no_ml", "undeclared"), (), ["alpha -no_ml"], [miss]),
+        (("injection", "-no_ml", "undeclared"), (), ["injection -no_ml"], [miss]),
         # Two injected compiles share a label, so one row leaves the other unnamed.
-        (("alpha", "-overwrite_ml", "declared"), ("--occurrence", "all"), [named], [miss]),
+        (("injection", "-overwrite_ml", "declared"), ("--occurrence", "all"), [named], [miss]),
     ):
         assert tamper(driver_args, *options) == (0, differing, []), (driver_args, options)
         assert tamper(driver_args, *options, "--expect-differs") == (
@@ -978,7 +980,7 @@ with TemporaryDirectory() as tmp:
     # No report or no injected compile can exist here, so the option is refused.
     for refused, named_option in (
         (["--mode", "none"], "--mode none"),
-        (["--mode", "tamper", "--program", "alpha", "--strict"], "--strict"),
+        (["--mode", "tamper", "--program", "injection", "--strict"], "--strict"),
     ):
         res = run_cli(["--compiler", str(compiler), *refused, "--expect-differs", str(driver)])
         assert res.returncode == 2 and f"cannot be used with {named_option}" in res.stderr, res.stderr
