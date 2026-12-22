@@ -21802,6 +21802,214 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false ~verif_ml:false
                           ~interface_mode:InvarGenT.Update r_file)));
         ];
+      "#1042: a returned package takes the identity of the written result" >:::
+        (let producers =
+           "external let g : ∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k = \"fun n -> n\"\n\
+            external let g5 : ∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 5]. Integer k = \"fun n -> n + 5\"\n\
+            external let big : ∀n, m. Integer n → Integer m → ∃k[n ≤ k ∧ m ≤ k]. Integer k = \"max\"\n\
+            external let plain : ∀n. Integer n → Integer n = \"fun n -> n\"\n" in
+         let forward = "let f x = g x\n" in
+         let shapes =
+           forward ^
+           "let loc x = let rec loop = efunction y -> g y in loop x\n\
+            let nest = efunction a -> efunction b -> big a b\n\
+            let a = g 3\n\
+            let b = a\n" in
+         let accepted label (st, out) =
+           assert_equal ~msg:(label ^ ": " ^ out) ~printer:pr_process_status
+             (Unix.WEXITED 0) st in
+         let refused label needle (st, out) =
+           assert_equal ~msg:(label ^ ": " ^ out) ~printer:pr_process_status
+             (Unix.WEXITED 2) st;
+           assert_bool (Printf.sprintf "%s: expected %S in:\n%s" label needle out)
+             (contains out needle) in
+         (* [-verify] of [source] against [interface], which must stay as it is. *)
+         let verify dir ?(flags=["-no_ml"]) source interface =
+           let src_file = Filename.concat dir "p.gadt" in
+           let sig_file = Filename.concat dir "p.gadti" in
+           write_text_file src_file source;
+           write_text_file sig_file interface;
+           let result = run_invargent_cli ("-verify" :: flags @ [src_file]) in
+           assert_equal ~msg:"verify must leave .gadti bytes unchanged" ~printer:Fun.id
+             interface (input_file sig_file);
+           result in
+         let generate dir source =
+           let src_file = Filename.concat dir "p.gadt" in
+           write_text_file src_file source;
+           accepted "generate" (run_invargent_cli ["-no_ml"; src_file]);
+           input_file (Filename.concat dir "p.gadti") in
+         let infer source = run_invargent_cli_on_source ["-no_ml"] (producers ^ source) in
+         let abduction = "numerical abduction failed" in
+         [
+           "every corpus program of the class verifies against its target" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1042_corpus_" (fun dir ->
+                 List.iter (fun name ->
+                     accepted name
+                       (verify dir (input_file (example_path name ^ ".gadt"))
+                          (input_file (example_path name ^ ".gadti.target"))))
+                   ["binary_upper_bound"; "binomial_heap"; "binomial_heap_merge";
+                    "binomial_heap_merge_unannotated"; "liquid_bsearch2";
+                    "liquid_bsearch2_harder1"; "liquid_bsearch2_harder2";
+                    "liquid_bsearch2_harder4"; "liquid_bsearch2_simpler2";
+                    "moving_cap_interval"; "moving_floor"; "moving_floor_rising_test";
+                    "shifted_capped_climb"; "split_shifted_climb"; "symbolic_floor_hint";
+                    "unit_floor_shift"]));
+
+           "a generated interface verifies, and the export opens and packs once" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1042_export_" (fun dir ->
+                 let source = producers ^ shapes in
+                 accepted "verify" (verify dir ~flags:[] source (generate dir source));
+                 let ml = Filename.concat dir "p.ml" in
+                 let text = input_file ml in
+                 assert_bool ("expected one opening and one packing in f:\n" ^ text)
+                   (let text = Aux.one_line text in
+                    List.exists (fun id ->
+                        contains text
+                          (Printf.sprintf "(fun x -> let Ex1 xcase = g x in Ex%d xcase)" id))
+                      (List.init 40 Fun.id));
+                 let ch = open_out_gen [Open_append] 0 ml in
+                 output_string ch
+                   "let shown : 'a -> int = fun p -> Obj.obj (Obj.field (Obj.repr p) 0)\n\
+                    let () = Printf.printf \"%d %d %d %d\" (shown (f 7)) (shown (loc 8)) (shown (nest 2 9)) (shown b)\n";
+                 close_out ch;
+                 let ch = Unix.open_process_in ("ocaml -noinit " ^ Filename.quote ml) in
+                 let printed = In_channel.input_all ch in
+                 assert_equal ~printer:pr_process_status (Unix.WEXITED 0)
+                   (Unix.close_process_in ch);
+                 assert_equal ~printer:Fun.id "7 8 9 3" printed));
+
+           "an interface that promises more than the callee is refused" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1042_weak_" (fun dir ->
+                 let check typ = verify dir (producers ^ forward) ("val f : " ^ typ ^ "\n") in
+                 List.iter (fun typ -> accepted typ (check typ))
+                   ["∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k";
+                    "∀n[2 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k";
+                    "∀n[1 ≤ n]. Integer n → ∃k[n ≤ k]. Integer k";
+                    "∀k[1 ≤ k]. Integer k → ∃n[k ≤ n ∧ n ≤ k + 1]. Integer n"];
+                 (* The callee's interval holds both endpoints, so neither can be
+                    promised. *)
+                 List.iter (fun (typ, needle) -> refused typ needle (check typ))
+                   ["∀n[1 ≤ n]. Integer n → ∃k[k = n]. Integer k", abduction;
+                    "∀n[1 ≤ n]. Integer n → ∃k[k = n + 1]. Integer k", abduction;
+                    "∀n[1 ≤ n]. Integer n → ∃k[n ≤ k]. (Integer k, Integer k)",
+                    "Type mismatch";
+                    "∀n[0 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k", "1 ≤ n"];
+                 assert_bool "an observing callback must not waive the interface of f"
+                   (observer_refuses (Filename.concat dir "p.gadt") "1 ≤ n")));
+
+           "a strengthened postcondition is refused in every shape" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1042_shapes_" (fun dir ->
+                 let source = producers ^ shapes in
+                 let check typ = verify dir source ("val " ^ typ ^ "\n") in
+                 List.iter (fun (good, bad, needle) ->
+                     accepted good (check good);
+                     refused bad needle (check bad))
+                   ["b : ∃k[3 ≤ k ∧ k ≤ 4]. Integer k", "b : ∃k[3 ≤ k ∧ k ≤ 3]. Integer k",
+                    abduction;
+                    "loc : ∀n[1 ≤ n]. Integer n → ∃k[k ≤ n + 1 ∧ n ≤ k]. Integer k",
+                    "loc : ∀n[1 ≤ n]. Integer n → ∃k[k ≤ n ∧ n ≤ k]. Integer k",
+                    "Answers do not converge";
+                    "nest : ∀k, n. Integer k → Integer n → ∃i[k ≤ i ∧ n ≤ i]. Integer i",
+                    "nest : ∀k, n. Integer k → Integer n → ∃i[k ≤ i ∧ n + 1 ≤ i]. Integer i",
+                    "n + 1 ≤ k"]));
+
+           "every arm and every local definition proves the written postcondition" >:: (fun () ->
+             let arms bound body =
+               Printf.sprintf
+                 "let m : ∀n[1 ≤ n]. Bool → Integer n → ∃k[n ≤ k ∧ k ≤ n + %d]. Integer k = fun b x -> %s\n"
+                 bound body in
+             List.iter (fun body ->
+                 accepted body (infer (arms 5 body));
+                 refused body abduction (infer (arms 1 body)))
+               ["match b with True -> g x | False -> g5 x"; "if b then g x else g5 x"];
+             let local low =
+               Printf.sprintf
+                 "let w = let rec l : ∀n[1 ≤ n]. Integer n → ∃k[%s ≤ k]. Integer k = fun x -> g x in l 2\n"
+                 low in
+             accepted "local" (infer (local "n"));
+             refused "local" abduction (infer (local "n + 1"));
+             List.iter (fun (before, after) ->
+                 let operand low =
+                   before ^
+                   "(let rec l : ∀n[1 ≤ n]. Integer n → ∃k[" ^ low ^ " ≤ k]. Integer k = fun x -> g x in 0)"
+                   ^ after in
+                 accepted before (infer (operand "n"));
+                 refused before abduction (infer (operand "n + 1")))
+               ["let w = assert num ", " <= 0; 0\n"; "let w = assert num 0 <= ", "; 0\n";
+                "let w = assert type ", " = 0; 0\n"; "let w = assert type 0 = ", "; 0\n"];
+             (* Packing opens nothing here, and the bound still has to be proved. *)
+             refused "plain call" abduction
+               (infer "let p : ∀n. Integer n → ∃k[k + 1 ≤ n]. Integer k = fun x -> plain x\n"));
+
+           "a recursive value cannot be its own package" >:: (fun () ->
+             List.iter (fun source ->
+                 refused source "is not a value" (infer ("datatype Void : int\n" ^ source)))
+               ["let rec x : ∃k[0 ≤ k]. Void k = x\n";
+                "let rec x : ∃k[0 ≤ k]. Void k = let y = 0 in x\n";
+                "let z = let rec x : ∃k[0 ≤ k]. Void k = x in 0\n"];
+             (* Packing an alias would inhabit [Empty]. *)
+             List.iter (fun (body, needle) ->
+                 refused body needle
+                   (infer ("datatype Empty\nlet rec x : ∃k[0 ≤ k]. Empty = " ^ body ^
+                           "\nlet absurd = let y = x in y\n")))
+               ["let y = x in let rec q = y in q", "Quantifier violation";
+                "let y = (let rec z : ∃k[1 ≤ k]. Empty = x in z) in let rec q = y in q",
+                "Type mismatch"];
+             (* The continuation of a local [let rec] does see a package, also
+                under a name that was an argument. *)
+             accepted "alias"
+               (infer "let a = g 3\nlet w : ∀n. Integer n → ∃k[3 ≤ k]. Integer k = fun y -> let rec y : ∃k[3 ≤ k]. Integer k = a in y\n"));
+
+           "a self-call stays a tail call" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1042_tail_" (fun dir ->
+                 let src_file = Filename.concat dir "p.gadt" in
+                 write_text_file src_file
+                   (producers ^
+                    "let rec f : ∀n[1 ≤ n]. Integer n → ∃k[1 ≤ k]. Integer k = fun x -> if x <= 1 then g x else f (x - 1)\n");
+                 accepted "infer" (run_invargent_cli [src_file]);
+                 let text = Aux.one_line (input_file (Filename.concat dir "p.ml")) in
+                 assert_bool ("expected a tail call in:\n" ^ text)
+                   (contains text "else f (x")));
+
+           "names that are no package still need efunction" >:: (fun () ->
+             let result = "∀n[1 ≤ n]. Integer n → ∃k[n ≤ k]. Integer k" in
+             List.iter (fun body ->
+                 refused body "Type mismatch"
+                   (infer (Printf.sprintf "let a = g 3\nlet f : %s = %s\n" result body)))
+               ["fun x -> x"; "fun a -> a"; "fun x -> let y = g x in y";
+                "fun x -> let (p as q) = g x in q"; "fun x -> 3";
+                "fun a -> let rec q = a in q";
+                "fun a -> let y = (let rec z : ∃k[1 ≤ k]. Integer k = a in z) in g a"];
+             List.iter (fun guard ->
+                 refused guard "Type mismatch"
+                   (infer ("let f : Integer 1 → Integer 0 = function x when " ^ guard ^ " -> 0\n")))
+               ["(let rec z : ∃k[1 ≤ k]. Integer k = x in 0) <= 0";
+                "0 <= (let rec z : ∃k[1 ≤ k]. Integer k = x in 0)"];
+             refused "efunction over function" "Type mismatch"
+               (infer "let a = g 3\nlet f : ∀n[1 ≤ n]. Integer n → Bool → Bool → ∃k[1 ≤ k]. Integer k = fun a -> efunction b -> function c -> a\n"));
+
+           "function-valued results and packages inside tuples stay refused" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1042_bound_" (fun dir ->
+                 List.iter (fun body ->
+                     let source = producers ^ body in
+                     refused body "Type mismatch" (verify dir source (generate dir source)))
+                   ["let h = g\n"; "let h x = big 3\n"; "let h x = g x, 1\n"]));
+
+           "update keeps a forwarding contract that checks and replaces one that does not" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1042_upd_" (fun dir ->
+                 let src_file = Filename.concat dir "p.gadt" in
+                 let sig_file = Filename.concat dir "p.gadti" in
+                 write_text_file src_file (producers ^ "let keep x = g x\nlet stale x = g x\n");
+                 write_text_file sig_file
+                   "val keep : ∀n[2 ≤ n]. Integer n → ∃k[n ≤ k]. Integer k\n\
+                    val stale : ∀n[1 ≤ n]. Integer n → ∃k[k = n]. Integer k\n";
+                 accepted "update" (run_invargent_cli ["-update"; "-no_ml"; src_file]);
+                 let updated = Aux.one_line (input_file sig_file) in
+                 List.iter (fun entry -> assert_bool (entry ^ " in:\n" ^ updated)
+                                (contains updated entry))
+                   ["val keep : ∀n[2 ≤ n]. Integer n → ∃k[n ≤ k].Integer k";
+                    "val stale : ∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1].Integer k"]));
+         ]);
     ] in
   if Hashtbl.length available_fixtures <> 0 then
     failwith ("fixture cases absent from suite: " ^
