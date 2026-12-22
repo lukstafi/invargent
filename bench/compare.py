@@ -82,7 +82,7 @@ PARITY_VERDICTS = {
     for side in SEARCH_SIDES
     for field in ("outcome", "checker_verdict", "rejection_kind")
 }
-TIMINGS = {"time", "infer_time", "checker_time", "baseline_time"} | {
+TIMINGS = {"time", "infer_time", "checker_time", "baseline_time", "auto_failed_time"} | {
     solver + "_time" for solver in SOLVER_FIELDS
 } | {
     field + "_time" for field in ev.ANSWER_CHECK_FIELDS

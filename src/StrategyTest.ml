@@ -26,14 +26,17 @@ let manifest_flags = lazy (
    as [bench/evaluate.py --ablation] runs it, or the rejection it raises. *)
 type witness_input =
   | Fixture of string
+  | Budgeted of string * int
+  (** A fixture under [-num_abduction_timeout], where the default budget
+      gives the same outcomes in several times the work. *)
   | Inline of string * string
 
 let witness_label = function
-  | Fixture file -> file
+  | Fixture file | Budgeted (file, _) -> file
   | Inline (label, _) -> label
 
 let infer_witness = function
-  | Fixture file ->
+  | (Fixture file | Budgeted (file, _)) as input ->
     let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
     let flags =
       match Hashtbl.find_opt (Lazy.force manifest_flags) file with
@@ -44,8 +47,8 @@ let infer_witness = function
         Defs.nodeadcode := saved;
         GuardBudget.abd_timeout_count := timeout) (fun () ->
         if List.mem "-allow_dead_code" flags then Defs.nodeadcode := false;
-        (match List.drop_while ((<>) "-num_abduction_timeout") flags with
-         | _ :: n :: _ -> GuardBudget.abd_timeout_count := int_of_string n
+        (match input with
+         | Budgeted (_, n) -> GuardBudget.abd_timeout_count := n
          | _ -> ());
         match InvarGenTTest.infer_source ~check:false source with
         | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
@@ -90,7 +93,7 @@ let witnesses : (Strategy.t * witness_input * change) list =
     branch_packages, f "packed_closure", r Type_mismatch;
     name_consumed_matches, f "observed_coordinate", r Num_budget;
     value_patterns, f "constructor_value_bounds", r Num_abduction;
-    exclude_bands, f "moving_native_menu", r Num_abduction;
+    exclude_bands, Budgeted ("moving_native_menu", 40), r Num_abduction;
     guardless_callers, f "local_guard_helper", r (Quantifier_violation Defs.Type_sort);
     guard_erasure, f "variable_width_interval", r Num_budget;
     complement_proofs, f "interior_interval", r Reachable_assert;

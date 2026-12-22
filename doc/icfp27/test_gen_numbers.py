@@ -40,6 +40,7 @@ import unittest
 sys.dont_write_bytecode = True
 
 if __package__:
+    from . import gen_numbers
     from .gen_numbers_test_support import (
         create_floor_placeholders,
         run_gen_numbers,
@@ -47,6 +48,7 @@ if __package__:
         run_gen_numbers_on_results,
     )
 else:
+    import gen_numbers
     from gen_numbers_test_support import (
         create_floor_placeholders,
         run_gen_numbers,
@@ -487,7 +489,8 @@ class GenNumbersCliTest(unittest.TestCase):
         _, _, main = _read_csv_with_header(root / "results.csv")
 
         def inputs(table):
-            return [(r["program"], r["fixture_sha256"], r["flags"]) for r in table]
+            return [(r["program"], r["fixture_sha256"], gen_numbers.search_flags(r))
+                    for r in table]
 
         self.assertCountEqual(inputs(rows), inputs(main))
         macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
@@ -879,8 +882,8 @@ class GenNumbersCliTest(unittest.TestCase):
         _, _, base_rows = _read_csv_with_header(root / "baseline.csv")
         _, _, main_rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
         self.assertCountEqual(
-            [(r["program"], r["fixture_sha256"], r["flags"]) for r in base_rows],
-            [(r["program"], r["fixture_sha256"], r["flags"]) for r in main_rows],
+            [(r["program"], r["fixture_sha256"], r["flags"].split()) for r in base_rows],
+            [(r["program"], r["fixture_sha256"], gen_numbers.search_flags(r)) for r in main_rows],
         )
         _, _, rows = _read_csv_with_header(root / "results.csv")
         _, _, retry = _read_csv_with_header(root / "annotated.csv")
@@ -1322,6 +1325,60 @@ class GenNumbersCliTest(unittest.TestCase):
         prose = (DOC_DIR / "sec-eval.tex").read_text()
         for name in names:
             self.assertIn("\\N" + name, prose)
+
+    def test_auto_rows(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        names = ("SteeredPrograms", "AutoPrograms", "OtherOptionPrograms", "AutoFailedTime")
+        macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        flagged = sum(bool(r["flags"]) for r in rows)
+        self.assertEqual(sum(int(macros[n]) for n in names[:3]), flagged)
+        # C2 speaks of two tiers, so it must not quote a count over all three.
+        c2 = next(line for line in (DOC_DIR / "sec-intro.tex").read_text(encoding="utf-8").splitlines()
+                  if line.startswith(r"\item[C2 "))
+        self.assertIn(r"\NClaimSteeredPrograms{}", c2)
+        self.assertNotIn(r"\NSteeredPrograms", c2)
+
+        # Write out the winning settings, then move two rows to -auto as the
+        # evaluator would record them. The published table may have such rows.
+        fields = ("auto_settings", "auto_attempt", "auto_failed_time")
+        for row in rows:
+            row.update(flags=" ".join(gen_numbers.search_flags(row)), **dict.fromkeys(fields, ""))
+        chosen = gen_numbers.option_counts(rows)["SteeredPrograms"]
+        claimed = [r for r in rows if r["tier"] != "sprint" and r["invargent"] == "accepts"
+                   and set(r["flags"].split()) - gen_numbers.OTHER_OPTIONS]
+        self.assertLess(len(claimed), chosen)
+        moved = [r for r in claimed if r["flags"] == "-prefer_guess"][:2]
+        # A Sprint row on -auto must leave C2's counts alone.
+        sprint = next(r for r in rows if r["program"] == "capped_pair")
+        sprint.update(auto_settings=sprint["flags"], auto_attempt="5", auto_failed_time="0.250",
+                      flags="-auto")
+        for row in moved:
+            row.update(flags="-auto", auto_settings="-prefer_guess", auto_attempt="4",
+                       auto_failed_time="0.250")
+        cols = [c for c in cols if c not in fields] + [*fields]
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, out = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = _parse_tex_macros((out / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual([got[n] for n in names],
+                             [str(chosen - 3), "3",
+                              macros["OtherOptionPrograms"], "0.8"])
+            self.assertEqual([got["ClaimSteeredPrograms"], got["ClaimAutoPrograms"]],
+                             [str(len(claimed) - 2), "2"])
+            for change, message in (
+                    ({"auto_settings": "-prefer_bound_to_local"}, "but -auto won with"),
+                    ({"auto_settings": "initial", "auto_attempt": "1"}, "but -auto won with"),
+                    ({"auto_settings": "initial"}, "-auto without a recorded winner"),
+                    ({"auto_settings": ""}, "-auto without a recorded winner"),
+                    ({"auto_attempt": ""}, "-auto without a recorded winner"),
+                    ({"auto_failed_time": ""}, "-auto without a recorded winner")):
+                saved = dict(moved[0])
+                moved[0].update(change)
+                with self.subTest(change=change):
+                    proc, _ = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(message, proc.stderr)
+                moved[0].update(saved)
 
     def test_results_limits(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
@@ -2168,6 +2225,8 @@ class GenNumbersCliTest(unittest.TestCase):
             bad_baseline = [dict(r) for r in rows]
             non_none_idx = next(i for i, r in enumerate(bad_baseline) if r["strategy"] != "none")
             bad_baseline[non_none_idx]["baseline"] = "rejects" if bad_baseline[non_none_idx]["baseline"] == "accepts" else "accepts"
+            bad_flags = [dict(r) for r in rows]
+            bad_flags[non_none_idx]["flags"] = "-auto"
             bad_outcome = [dict(r) for r in rows]
             bad_outcome[non_none_idx]["outcome"] = "mystery"
             bad_unstable_same = [dict(r) for r in rows]
@@ -2203,6 +2262,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 ("unknown-reached", _serialize_csv(header, cols, bad_reached), "unknown reached strategies"),
                 ("missing-reached-prefix", _serialize_csv(header, cols, bad_prefix), "lacks 'reached: ' prefix"),
                 ("baseline-mismatch", _serialize_csv(header, cols, bad_baseline), "disagrees with none outcome"),
+                ("flags-mismatch", _serialize_csv(header, cols, bad_flags), "disagree with none flags"),
                 ("bad-outcome", _serialize_csv(header, cols, bad_outcome), "invalid outcome"),
                 ("bad-unstable-same", _serialize_csv(header, cols, bad_unstable_same), "invalid outcome"),
                 ("bad-unstable-equal", _serialize_csv(header, cols, bad_unstable_eq), "invalid outcome"),

@@ -186,6 +186,15 @@ class CommittedBaseline(unittest.TestCase):
         gh.README.write_text("before\n" + gh.TOTALS_BEGIN + gh.TOTALS_END + "after\n",
                              encoding="utf-8")
 
+    def test_auto_row_runs_the_winning_settings(self):
+        # GuardProbe calls the inference directly, so it would accept -auto and ignore it.
+        rows = []
+        with patch.object(gh.ev, "load_programs", lambda: [["capped_pair", "sprint", "-auto", "", ""]]), \
+             patch.object(gh, "evaluate_fixture",
+                          lambda row: rows.append(row) or self.answers["alpha"]):
+            self.main()
+        self.assertEqual([row[2] for row in rows], ["-iterations_timeout 24"])
+
     def main(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

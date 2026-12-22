@@ -54,6 +54,15 @@ obligations (an unsigned count) together on checked successes. Both cells
 must be empty elsewhere. A legacy table with neither column leaves the
 measurements pending. Horn queries and diagnostics supply neither number.
 
+Programs with options fall into three counts. SteeredPrograms have a search
+option we chose, AutoPrograms only -auto among the search options, and
+OtherOptionPrograms only options in OTHER_OPTIONS. These count the whole
+benchmark set. ClaimSteeredPrograms and ClaimAutoPrograms count the accepted
+programs of the DSolve and GADT tiers, for C2. An option this script does
+not know counts as chosen. An -auto row must be an acceptance with an attempt
+number, the settings that won and the time of the failed attempts, and the
+ablation must have run it under those settings.
+
 The checker's cost reads checker_time and infer_time on accepted rows: the
 two totals, the median check, and the two longest checks with their sum.
 An accepted row without a checker time leaves all five macros open.
@@ -659,6 +668,7 @@ def load_ablation(csv_path):
                 "tier": r["tier"],
                 "outcome": r["outcome"],
                 "reached": reached_list,
+                "flags": r.get("flags"),
             }
         else:
             if strat not in allowed_strategies:
@@ -680,6 +690,7 @@ def load_ablation(csv_path):
                 "outcome": r["outcome"],
                 "baseline": r["baseline"],
                 "first_outcome": first_outcome,
+                "flags": r.get("flags"),
             }
     for (prog, strat), cell in cells.items():
         if prog not in base:
@@ -691,6 +702,11 @@ def load_ablation(csv_path):
             raise ValueError(
                 "ablation.csv %s (%s): baseline %r disagrees with none outcome %r"
                 % (prog, strat, cell["baseline"], base[prog]["outcome"])
+            )
+        if cell["flags"] != base[prog]["flags"]:
+            raise ValueError(
+                "ablation.csv %s (%s): flags %r disagree with none flags %r"
+                % (prog, strat, cell["flags"], base[prog]["flags"])
             )
     for prog, b in base.items():
         if b["outcome"] in ("timeout", "killed"):
@@ -1638,6 +1654,46 @@ def round_trip_counts(csv_path):
     }
 
 
+# These set how dead code is treated and what the generated code shows.
+OTHER_OPTIONS = {"-full_annot", "-allow_dead_code", "-keep_assert_false"}
+
+
+def option_counts(rows):
+    counts = Counter()
+    for r in rows:
+        options = {f for f in r["flags"].split() if re.match("-[a-z]", f)} - OTHER_OPTIONS
+        if options - {"-auto"}:
+            counts["Steered"] += 1
+        elif options:
+            counts["Auto"] += 1
+        elif r["flags"].strip():
+            counts["OtherOption"] += 1
+    return {kind + "Programs": counts[kind] for kind in ("Steered", "Auto", "OtherOption")}
+
+
+def search_flags(row):
+    """The flags of the search that answered: on an -auto row, the settings that won."""
+    flags = row["flags"].split()
+    if "-auto" not in flags:
+        return flags
+    attempt, settings = row.get("auto_attempt") or "", row.get("auto_settings") or ""
+    if (row["invargent"] != "accepts" or not re.fullmatch("[1-9][0-9]*", attempt)
+            or not settings or (settings == "initial") != (attempt == "1")
+            or not re.fullmatch(r"[0-9]+\.[0-9]{3}", row.get("auto_failed_time") or "")):
+        raise ValueError(f"results.csv: {row['program']}: -auto without a recorded winner")
+    return [f for f in flags if f != "-auto"] + (
+        [] if settings == "initial" else settings.split())
+
+
+def check_auto_rows(rows, ablation_base):
+    for r in rows:
+        if "-auto" in r["flags"].split():
+            ablated = ablation_base.get(r["program"], {}).get("flags")
+            if ablated is None or ablated.split() != search_flags(r):
+                raise ValueError(f"ablation.csv: {r['program']} ran with {ablated!r}, "
+                                 f"but -auto won with {' '.join(search_flags(r))!r}")
+
+
 def pre_witness_comparison(csv_path, current):
     label = "pre_witness.csv"
     header, _, rows = read_csv_table(csv_path, label)
@@ -1760,6 +1816,7 @@ def main():
         ablation_strats, ablation_base, ablation_cells, ablation_timeout_sec, ablation_recheck_passes = load_ablation(
             os.path.join(results_dir, "ablation.csv")
         )
+        check_auto_rows(rows, ablation_base)
         faults_dir = os.path.join(results_dir, "search_faults")
         sf_ablation = os.path.join(results_dir, "ablation.csv")
         if args.results_dir and not os.path.lexists(faults_dir):
@@ -1907,7 +1964,14 @@ def main():
     ]))
     define("PreWitnessChanged", sum(bool(c) for _, _, c in comparison))
     define("MaxLines", recorded(rows, "source_lines", max))
-    define("NondefaultFlags", sum(bool(r["flags"].strip()) for r in rows))
+    for name, count in option_counts(rows).items():
+        define(name, count)
+    # C2 speaks of the accepted programs of these two tiers.
+    claimed = option_counts([r for r in rows if r["tier"] in ("dsolve", "gadt")
+                             and r["invargent"] == "accepts"])
+    define("ClaimSteeredPrograms", claimed["SteeredPrograms"])
+    define("ClaimAutoPrograms", claimed["AutoPrograms"])
+    define("AutoFailedTime", "%.1f" % sum(float(r.get("auto_failed_time") or 0) for r in rows))
     define("AnswerUndecided",
            sum(r["answer_solves"] == "undecided" for r in rows))
     define("AnswerFailsInt", sum(r["answer_solves_int"] == "fails" for r in rows))

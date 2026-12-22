@@ -90,6 +90,41 @@ class CatalogueAndPurity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differ from the selected manifest rows"):
                 sf.run_fault_batch(["01_tighten_no_norm_by_lcd"], base, revision=rev)
 
+    def test_auto_row_runs_the_winning_settings(self):
+        # FaultProbe checks inside each attempt, so -auto would retry a refuted answer.
+        settings = ["-iterations_timeout", "24"]
+        digest = "1" * 64
+        probe = {"off_verdict": "accepted", "off_sig_sha256": "2" * 64, "off_ml_sha256": "3" * 64,
+                 "on_verdict": "accepted", "compile": "", "link": "", "runtime": "", "detail": ""}
+        rev = "a" * 40
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.object(sf.ev, "load_programs", return_value=[["capped_pair", "sprint", "-auto", "", ""]]),
+            patch.object(sf.ev, "read_fixture", return_value=(b"", digest)),
+            patch.object(sf, "run_probe_on_source", return_value=probe) as run,
+            patch.object(sf, "build_patched_binaries", return_value=("probe", "main", "0", "0")),
+        ):
+            base, exe, ablation = (Path(td) / name for name in ("baseline.csv", "exe", "ablation.csv"))
+            exe.write_bytes(b"")
+            base.write_text(sf.run_baseline(exe, exe, revision=rev), encoding="utf-8")
+            sf.run_fault_batch(["01_tighten_no_norm_by_lcd"], base, revision=rev)
+            self.assertEqual([call.args[2] for call in run.call_args_list], [settings] * 2)
+            ablation.write_text(
+                "program,tier,strategy,outcome,flags,fixture_sha256\n"
+                f"capped_pair,sprint,all,other type,-iterations_timeout 24,{digest}\n",
+                encoding="utf-8")
+            (cell,) = sf.select_ablation_other_type(ablation)[1]
+            self.assertEqual(cell[3].split(), settings)
+            fault = sf.load_manifest()[1][0]["fault"]
+            results = Path(td) / "results.csv"
+            results.write_text(
+                f"# invargent: {rev}\n# baseline_sha256: {sf.bytes_digest(base.read_bytes())}\n"
+                f"# manifest_sha256: {sf.load_manifest()[0]}\n" + ",".join(sf.RESULT_FIELDS) + "\n"
+                f"{fault},capped_pair,accepted,{'2' * 64},{'5' * 64},ml_changed,yes,accepted,"
+                "accepted_same,failed,,,\n", encoding="utf-8")
+            sf.retry_exports(results, base, revision=rev)
+            self.assertEqual(run.call_args.args[2], [*settings, "-full_annot"])
+
     def test_missing_measured_revision_skips_locally_and_fails_in_ci(self):
         # A SkipTest escaping here would report this test as skipped, not
         # failed, so each outcome is caught and compared.

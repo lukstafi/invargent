@@ -40,6 +40,9 @@ merge; git blame dates each row recorded since. Rows are sorted by program and
 byte offset. The totals quote the baseline's digest: two branches that both
 change the baseline then conflict in the README, where equal-looking counts
 could otherwise merge into a wrong sum.
+
+GuardProbe runs one search and ignores -auto, so a row with -auto runs with
+its settings in bench/auto_settings.tsv.
 """
 
 import argparse
@@ -406,7 +409,7 @@ def main(argv=None):
             return 0
         # Read first, so that a malformed baseline does not cost a corpus run.
         base = read_report(BASELINE) if args.baseline else None
-        selection = ev.select_programs(ev.load_programs(), args.programs)
+        selection = ev.select_programs(ev.one_search(ev.load_programs()), args.programs)
         subprocess.run(["dune", "build", "src/GuardProbe.exe"], cwd=ev.ROOT, check=True)
         head = run(selection, 2 if args.jobs is None else args.jobs)
         if base is None:

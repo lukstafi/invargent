@@ -9979,8 +9979,8 @@ let tests =
            fixture passes through the unchecked fallback (#39); listed as
            quantifier-free, it must fail, since that fallback would skip the
            count of quantified queries (#448). Both halves run without a wall
-           clock, so the resource limit alone leaves the check undecided, and
-           with the fixture's own abduction budget (bench/programs.tsv). *)
+           clock, so the resource limit alone leaves the check undecided. The
+           small abduction budget gives the same type in less time. *)
         let name = "limit_result_keys" in
         assert_bool (name ^ " is quantifier-free") (List.mem name quantifier_free);
         let abd = !GuardBudget.abd_timeout_count in
@@ -21140,10 +21140,15 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             assert_equal ~printer:(fun x -> x) "" err_auto;
             assert_equal sig_plain sig_auto);
 
-          "recovery and byte-for-byte replay across steering schedules" >:: (fun () ->
+          (* Each -auto row of the manifest has its winner in this table. The
+             table's rows match the manifest's, or CheckProgramFlags fails. *)
+          "recovery and byte-for-byte replay of the manifest's -auto rows" >::: (
             let check_recovery fixture expected_flags expected_attempt =
+              (* On the FFT rows attempt 1 runs until its limit. At 25 s in
+                 place of 60 it is still cut, and the same attempt wins. *)
               let st_auto, out_auto, _, sig_auto =
-                run_cli_copy fixture ["-auto"; "-no_verif"; "-no_ml"; "-check_timeout"; "60000"] in
+                run_cli_copy fixture ["-auto"; "-auto_timeout"; "25"; "-no_verif"; "-no_ml";
+                                      "-check_timeout"; "60000"] in
               assert_equal ~msg:(fixture ^ ":\n" ^ out_auto)
                 ~printer:pr_process_status (Unix.WEXITED 0) st_auto;
               let expected_line =
@@ -21162,11 +21167,13 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               let got = Option.get sig_auto in
               assert_bool (fixture ^ " did not match .gadti.target")
                 (equal_signature_tokens target got) in
-            check_recovery "non_pointwise_leq" ["-prefer_guess"] 4;
-            check_recovery "liquid_simplex_step_3a" ["-prefer_bound_to_local"; "-only_off_by_1"] 2;
-            check_recovery "capped_pair" ["-iterations_timeout"; "24"] 5;
-            check_recovery "flatten_septs"
-              ["-term_abduction_timeout"; "3000"; "-num_abduction_rotations"; "4"] 6);
+            let cases = ref [] in
+            ProgramManifest.iter_auto_settings ~report:failwith
+              (TestFixtures.fixture_path "bench" "auto_settings.tsv")
+              (fun fixture attempt settings ->
+                 cases := ("-auto settings: " ^ fixture >:: (fun () ->
+                     check_recovery fixture settings attempt)) :: !cases);
+            List.rev !cases);
 
           "in-process config restoration, refutation retry, and step 3 / step 7 branches" >:: (fun () ->
             let check_step ~expect_flags ~expect_attempt predicate =

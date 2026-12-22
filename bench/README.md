@@ -35,7 +35,10 @@ python3 -B bench/regenerate.py run "$scratch/linux"
 ```
 
 Each host runs the manifest, ablation, unconstrained entry and floor division
-with four jobs and the [paper limits](#limits). It rechecks the ablation
+with four jobs and the [paper limits](#limits). It stops after the manifest
+if an `-auto` row won with other settings than
+[`auto_settings.tsv`](auto_settings.tsv) records. Correct the table on the
+branch and start again. The run then rechecks the ablation
 serially on its original host. It then takes the
 [interface round trip](#the-interface-round-trip).
 Three serial rounds repeat
@@ -173,6 +176,44 @@ Each `answer_solves*` or `any_answer_solves*` verdict in the CSV has a companion
 
 The report compares each definite verdict with the prediction for its arithmetic reading. A passing `-horn_check_answer -horn_entry any` predicts sat. When the default answer check passes and the `any` check reports failures only at entries, the report expects unsat if the inferred root preconditions are weakest. The report lists definite verdicts without predictions alongside disagreements and failed checks. Sat where unsat was expected, with a checked model, means some root is safe on more inputs than its inferred precondition admits. Unsat where sat was expected points at the export or the solver. Choose at least one installed solver for this mode. `python3 bench/evaluate.py --entry-any-render` rebuilds `entry_any.md` from `entry_any.csv` without running InvarGenT or any solver, keeping the recorded solver provenance and recomputing predictions from the structured diagnostics (`any_answer_stops_at_json`, `any_answer_stops_at_int_json`) for each arithmetic reading.
 
+### What the next regeneration changes
+
+The committed tables measure `3f70a1c6`, where fourteen programs ran with a
+search option chosen by hand. #982 changed thirteen of those rows: ten run with
+`-auto`, and `limit_result_keys`, `moving_native_menu` and `liquid_gauss2` run
+with defaults. `liquid_simplex_step_6a_2` keeps `-prefer_bound_to_local`,
+because `-auto` accepts it at the first attempt with a narrower type than its
+target. The next run on two hosts will therefore change the following.
+
+- **`results.csv`.** Thirteen `flags` cells change, and the columns
+  `auto_attempt`, `auto_settings` and `auto_failed_time` appear. Outcomes and
+  types stay the same.
+- **Times.** `infer_time` on the ten rows includes the failed attempts. In both
+  `liquid_fft_*` rows the first attempt runs to the 60 s limit of
+  `-auto_timeout`. Those two rows, `liquid_tower_harder`, `limit_result_keys`
+  and `moving_native_menu` move above ten seconds.
+- **`ablation.csv`.** The four rows whose search changes are the three without
+  a flag and `liquid_tower_harder`, which wins with
+  `-prefer_bound_to_local -only_off_by_1` instead of `-prefer_bound_to_local`.
+  Only `limit_result_keys` changes outcomes: under the default
+  `-num_abduction_timeout` it also needs `fixed_for_retry` and `unsplit_retry`.
+- **`round_trip.csv` and `entry_any.csv`.** Only `flags` cells and times
+  change. All fourteen programs still pass the round trip.
+- **`search_faults/` and `checker_solvers.csv`.** Measure both again. The first
+  is bound to the new `ablation.csv`. The second must cover the
+  searches of `results.csv`, or `test_gen_numbers.py` fails.
+- **The paper.** `\NSteeredPrograms` falls from 14 to 1 and `\NAutoPrograms`
+  rises from 0 to 10. C2 covers two tiers and has its own counts:
+  `\NClaimSteeredPrograms` falls from 11 to 1 and `\NClaimAutoPrograms` rises
+  from 0 to 9. Before then, add the `-auto` programs to the sentences on
+  options in the introduction, the evaluation setup and the conclusion. #982
+  has the wording. The table of formerly undecided programs marks a change of
+  flags on `limit_result_keys`.
+- **The artifact.** `package_artifact.py` packs `auto_settings.tsv` once
+  `results.csv` has `-auto` rows.
+
+Delete this section when you publish the new tables.
+
 ## The interface round trip
 
 `invargent -verify` reads a program's `.gadti` back as rigid contracts. A
@@ -230,9 +271,11 @@ command above, and then run `dune build @paper`.
 
 The constraint-shape and certificate-search artifacts pin the raw bytes of [the snapshot at `0014e1ea`](programs_0014e1ea.tsv), including comments. Edit the live `programs.tsv` when the suite changes.
 
-`programs.tsv` lists the selected benchmark examples. Sixteen of them have no expected signature (`.gadti.target`) of their own, as its header describes. For each example it gives the tier, the flags the test suite runs it with, its tags, and a note. The `tags` column uses a closed comma-separated allowlist; `cyclic` marks programs with a direct constructor cycle handled by the `Cycles` plugin (written direct cycles also reach `cycle_written` in `-reached`).
+`programs.tsv` lists the selected benchmark examples. Sixteen of them have no expected signature (`.gadti.target`) of their own, as its header describes. For each example it gives the tier, its compiler flags, its tags, and a note. The `tags` column uses a closed comma-separated allowlist; `cyclic` marks programs with a direct constructor cycle handled by the `Cycles` plugin (written direct cycles also reach `cycle_written` in `-reached`).
 
-`dune test` compares the flags with the literal fixture entries in `src/FixtureRegistry.ml`, including cases marked `todo`, and checks each row's `cyclic` tag against its parsed `.gadt` fixture (`CheckCyclicTags`). If a fixture also has a separate fully annotated run, the table follows the unannotated run. A fixture run only with full annotations gets `-full_annot`.
+Ten rows have `-auto`, which retries a failed inference over a fixed schedule of settings. The main table, its entry and export modes, and the round trip run these rows with `-auto`, as a user would. Every other study needs one search per program, because an edit to the program or a disabled strategy could move the answer to another attempt. Those studies, `src/FixtureRegistry.ml` and the test suite replace `-auto` by the winning settings in [`auto_settings.tsv`](auto_settings.tsv), which also records the number of the winning attempt. The suite runs each of the ten programs with `-auto` once and fails if another attempt wins.
+
+`dune test` compares the flags, with `-auto` so replaced, with the literal fixture entries in `src/FixtureRegistry.ml`, including cases marked `todo`, and checks each row's `cyclic` tag against its parsed `.gadt` fixture (`CheckCyclicTags`). If a fixture also has a separate fully annotated run, the table follows the unannotated run. A fixture run only with full annotations gets `-full_annot`.
 
 - `dsolve`: the translations of the DSolve benchmarks and their variants.
 - `gadt`: the other examples written before the November 2026 sprint, among them the AVL trees, the red-black rotation, the evaluators and `equational_reas`.
@@ -257,7 +300,8 @@ python3 -B bench/checker_solvers.py "$scratch" > "$scratch/checker_solvers.csv"
 ```
 
 Two workers each run one program at a time, first with `z3 -in` and then
-with `cvc5 --incremental`. Both runs use the manifest flags, the default
+with `cvc5 --incremental`. Both runs use the manifest flags, with `-auto`
+replaced by the [winning settings](#the-benchmark-set), the default
 resource limits and `-check_timeout 60000`. The driver keeps the two
 `-check_log` transcripts under a fresh directory for each program. It
 stops without a table if a compiler run exceeds 600 s, a solver fails,
@@ -463,7 +507,7 @@ and the intact acceptances lost. The `\NSearchFault...` macros in
 
 `python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.
 
-An original program qualifies when inference and `Checker.check_program` both accept it under its manifest flags. Each numeric `if`, `eif` or `when` in a definition or test counts once. A conjunction occupies one source range. The parser copies operands to express the complement of a comparison, so the driver visits only the original operands. It skips Boolean conditions.
+An original program qualifies when inference and `Checker.check_program` both accept it under its manifest flags, with `-auto` replaced by the [winning settings](#the-benchmark-set). Each numeric `if`, `eif` or `when` in a definition or test counts once. A conjunction occupies one source range. The parser copies operands to express the complement of a comparison, so the driver visits only the original operands. It skips Boolean conditions.
 
 Each site row gives the fixture name (`program`), the start and exclusive end byte offsets in the original source (`start`, `end`), the guard `kind`, its `outcome`, the proposed replacement text (`edit`), and `unavailable_reason`. An original-program row has `kind` set to `baseline`, the original verdict in `outcome`, and empty offsets, edit, and reason.
 
@@ -614,6 +658,7 @@ ends evaluation with exit 1 before it writes any tables.
 - `InvarGenT`: accepts, rejects, checker rejects (a tagged or legacy checker rejection), timeout, or killed (terminated by a signal).
 - `checker_verdict`: accepted, refuted or undecided. The cell is blank when the run produces no checker verdict.
 - In `results.csv`, `checker_time` gives the checker's wall time in seconds to three decimal places. The whole run (`infer_time`) includes that time.
+- `auto_attempt`, `auto_settings`, `auto_failed_time`: in `results.csv`, for an accepted program run with `-auto`, the number of the winning attempt, the settings it added (`initial` for the first attempt), and the seconds the earlier attempts took. `infer_time` covers all the attempts, while `checker_time` and `obligations` describe the winning one. The cells are blank for other programs.
 - `obligations` counts the obligations the checker generated. Both figures cover every candidate checked during the run, including those the search later discarded. They also include invariant retries and optional guard proofs. The compiler reports both fields with `-time` on checked successes. Other rows leave both blank.
 - The `-time` summary also gives the solver query count and, in parentheses, how many of those queries retain a quantifier in the goal. Older compilers omit the parentheses. The `queries` and `quantified` columns in `results.csv` count Horn queries and quantified Horn bodies.
 - `rejection_kind`: `value_restriction`, `parse_error` or `search_failure` for `rejects` rows, classified on the full compiler output before `detail` is truncated to 160 characters. The cell is blank for other outcomes.
@@ -673,7 +718,7 @@ python3 -B bench/parity_tally.py --out /path/to/scratch/parity.csv
 dune exec src/CheckProgramFlags.exe -- --list src/FixtureRegistry.ml bench/programs.tsv
 ```
 
-The registry supplies suite status, `expected_rejections` and `must_decide`. The manifest supplies benchmark membership. The exporter refuses malformed registry entries, flag mismatches and unknown manifest tags. Inline tests and fixture source bodies are outside the listing.
+The registry supplies suite status, `expected_rejections` and `must_decide`. The listing gives the winning settings in place of `-auto`. The manifest supplies benchmark membership. The exporter refuses malformed registry entries, flag mismatches and unknown manifest tags. Inline tests and fixture source bodies are outside the listing.
 
 `--scope` selects the fixture set. `all` (default) takes the union of the registry and manifest. `suite` selects active registry fixtures, and `manifest` selects manifest entries. `examples` selects every `examples/*.gadt` file and supplies default empty flags for unlisted examples. Positional names narrow the chosen scope. Most fixtures receive `--check-timeout MS` (default 60000 ms). Fixtures in `must_decide` receive `-check_timeout 0`, matching the suite.
 
@@ -846,7 +891,7 @@ python3 -B bench/parity_tally.py classify-suite \
 
 [`results/invariant_retries.csv`](results/invariant_retries.csv) records how many definitions the checker retried with datatype invariants in each accepted program. A retry follows a failed first check and adds premises from a datatype invariant. Deriving a bound alone does not count. The paper counts each program with a retry once.
 
-Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. It builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
+Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. It builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. A row with `-auto` runs under the `auto_settings` that `results.csv` records, so the count comes from one search. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
 
 ```bash
 python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"
@@ -893,7 +938,7 @@ Outputs therefore split as follows:
 
 The search falls back on proposal strategies when its first attempt fails. `invargent -list_strategies` names them, and `-disable` switches them off (see the main `README.md`). `python3 bench/evaluate.py --ablation` measures which results rest on which strategy. It writes [`results/ablation.csv`](results/ablation.csv) and [`results/ablation.md`](results/ablation.md), and leaves the solver table alone.
 
-- **What runs.** InvarGenT alone, with `-no_check`, on every program of `programs.tsv` with its flags there. The question is what the search infers, and the checker's verdicts depend on the machine's load.
+- **What runs.** InvarGenT alone, with `-no_check`, on every program of `programs.tsv` with its flags there. Where the row has `-auto`, the runs use the [winning settings](#the-benchmark-set) and the `flags` column holds them. The question is what the search infers, and the checker's verdicts depend on the machine's load.
 - **What is compared.** First the default run of each program. Then each strategy off in turn, `-no_cycles` on programs tagged `cyclic` or reaching a cyclic strategy (`no_cycles` in the CSV and report; all programs under `--ablation-full`), and every strategy off at once. A run is compared with the default run of the same program, not with the `.gadti.target`: the verdict (accepts, rejects or timeout), and for an accepted program its signature. In `ablation.csv`, `budget_hints` lists the `-…` budget parameters a rejecting run asked to raise, in emission order; it is blank when no budget hint was printed.
 - **Which runs are needed.** The driver of `Proposer` consults item-level switches when a strategy applies. At solver sites, `Strategy.on` records reach and queries selection in one call. Sites that query selection with `Strategy.is_enabled` record reach separately with `Strategy.mark` when the strategy has work to do. The search is deterministic for a given program and flags, with budgets counted in steps. The per-strategy runs use the default run's reach marks (`invargent -reached`) to select which strategies to disable. A program whose default run times out has no verdict to compare with, so the table lists it apart. `--ablation-full` runs every strategy on every program. On the `dsolve` tier it gives the same table.
 - **Load.** The search counts steps, so a verdict reached before the limit does not depend on the machine. The time limit is wall-clock, so a `timeout` does. A run that differs from the default is run a second time, alone, and a cell whose two runs disagree is marked unstable. `python3 bench/evaluate.py --recheck` runs every cell that timed out again, one at a time. Across rechecks, `first_outcome` keeps the initial result and `outcome` gives the latest. The paper generator requires the `[preserves first_outcome]` marker on every recheck header after the first. If an older run lost the initial results, regenerate the table with `--ablation`. The header gives the load average at the start and the end of the run. Only verdicts and types are claimed; the times are not comparable across rows, nor with `results.md`.

@@ -70,6 +70,7 @@ MEASURED = (
     "LICENSE", "dune", "dune-project", "src", "examples/*.gadt",
     "examples/*.gadti.target", "bench/programs.tsv", "bench/floor/*.gadt",
 )
+AUTO_SETTINGS = "bench/auto_settings.tsv"
 PUBLISHED = (
     "bench/dsolve.tsv", "bench/liquidhaskell.tsv", "bench/liquid",
     "bench/setup.sh", "bench/evaluate.py", "bench/checker_solvers.py",
@@ -187,7 +188,9 @@ def add_compiler(root, files):
                                              {"invargent"}, toolchain)
     if metadata.get("invargent") != revision:
         raise ValueError("toolchain.txt disagrees with results.csv")
-    files.update(snapshot(revision, MEASURED))
+    # Runs before the manifest had -auto rows have no table of their settings.
+    auto = any("-auto" in row["flags"].split() for row in rows)
+    files.update(snapshot(revision, MEASURED + (AUTO_SETTINGS,) if auto else MEASURED))
     for row in rows:
         name = row["program"]
         fixture = files[f"examples/{name}.gadt"]

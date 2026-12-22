@@ -1,10 +1,11 @@
 # name	tier	flags	tags	note
-# The benchmark set of #17: the selected examples, each with its tier, the
-# flags the test suite runs it with, its tags, and a note. Sixteen rows have
-# no .gadti.target of their own, as described below. Tiers: dsolve
-# (translated DSolve benchmarks), gadt (other examples written before the
-# November 2026 sprint), sprint (added during the sprint or alongside a later
-# compiler change).
+# The benchmark set of #17: the selected examples, each with its tier, its
+# compiler flags, its tags, and a note. The test suite runs a row with the same
+# flags, except that a row with -auto runs with the settings auto_settings.tsv
+# gives it. Sixteen rows have no .gadti.target of their own, as described below.
+# Tiers: dsolve (translated DSolve benchmarks), gadt (other examples written
+# before the November 2026 sprint), sprint (added during the sprint or alongside
+# a later compiler change).
 # No dsolve or gadt program carries a type annotation on a definition. A program
 # with a written definition type belongs in sprint, and bench/test_evaluate.py
 # enforces the rule.
@@ -46,7 +47,7 @@ broader_guard	sprint
 callback_input	sprint			
 caller_cyclic_value	sprint	-full_annot	cyclic	
 capped_climb	sprint			
-capped_pair	sprint	-iterations_timeout 24		
+capped_pair	sprint	-auto		
 choice_arms	sprint			
 coherent_negative_guards	sprint			
 compact_array	gadt	-full_annot		
@@ -75,7 +76,7 @@ filter_map	gadt
 fixed_orbit	sprint	-full_annot	cyclic	
 flatten_pairs	gadt			
 flatten_quadrs	gadt			
-flatten_septs	gadt	-term_abduction_timeout 3000 -num_abduction_rotations 4		
+flatten_septs	gadt	-auto		
 folded_cyclic_value	sprint	-full_annot	cyclic	
 folded_quadratic_cycle	sprint	-full_annot	cyclic	
 four_state_interval	sprint			assert false form (#74)
@@ -96,7 +97,7 @@ joint_affine_abduction	sprint
 joint_native_guard	sprint			assert false form (#74). Integer rounding preserves the written domain 0 ≤ n ≤ 2 (#172)
 kept_discarded_retry	sprint			
 lattice_guard	sprint			assert false form (#74). Bounded joint integer feasibility preserves the written domain 0 ≤ n ≤ 2 with a rational key (#84, #193)
-limit_result_keys	sprint	-num_abduction_timeout 40		assert false form (#74)
+limit_result_keys	sprint			assert false form (#74)
 liquid_bcopy	dsolve			
 liquid_bcopy_simpler	dsolve			
 liquid_bsearch	dsolve			Floor division (#190, #247); exact control is liquid_bsearch_exact.
@@ -116,11 +117,11 @@ liquid_dotprod_simpler	dsolve
 liquid_fft	dsolve			Floor division (#190), universal contract (#247); controls are liquid_fft_exact and liquid_fft_existential_floor.
 liquid_fft_ffor	dsolve			
 liquid_fft_full	dsolve			Floor division (#190), universal contract (#247); controls are liquid_fft_full_exact and liquid_fft_full_existential_floor.
-liquid_fft_full_asserted	dsolve	-same_with_assertions		Floor division (#190), universal contract (#247); controls are liquid_fft_full_asserted_exact and liquid_fft_full_asserted_existential_floor.
-liquid_fft_simpler	dsolve	-same_with_assertions		Floor division (#190), universal contract (#247); controls are liquid_fft_simpler_exact and liquid_fft_simpler_existential_floor.
+liquid_fft_full_asserted	dsolve	-auto		Floor division (#190), universal contract (#247); controls are liquid_fft_full_asserted_exact and liquid_fft_full_asserted_existential_floor.
+liquid_fft_simpler	dsolve	-auto		Floor division (#190), universal contract (#247); controls are liquid_fft_simpler_exact and liquid_fft_simpler_existential_floor.
 liquid_fft_tests	dsolve			Floor division (#190), universal contract (#247); controls are liquid_fft_tests_exact and liquid_fft_tests_existential_floor.
 liquid_gauss	dsolve			
-liquid_gauss2	dsolve	-prefer_bound_to_local		
+liquid_gauss2	dsolve			
 liquid_gauss_asserted	dsolve			
 liquid_gauss_harder	dsolve			todo in the test suite
 liquid_gauss_harder_annotated	sprint			
@@ -156,7 +157,7 @@ liquid_simplex_step_2	dsolve
 liquid_simplex_step_2a	dsolve			
 liquid_simplex_step_3	dsolve			todo in the test suite
 liquid_simplex_step_3_annotated	sprint			
-liquid_simplex_step_3a	dsolve	-prefer_bound_to_local -only_off_by_1		
+liquid_simplex_step_3a	dsolve	-auto		
 liquid_simplex_step_4_annotated	sprint			
 liquid_simplex_step_4_annotated_inplace	sprint			
 liquid_simplex_step_4a	dsolve			
@@ -170,7 +171,7 @@ liquid_simplex_step_6a_3	dsolve
 liquid_simplex_step_7a	dsolve			
 liquid_tower	dsolve			
 liquid_tower_asserted	dsolve			
-liquid_tower_harder	dsolve	-prefer_bound_to_local		
+liquid_tower_harder	dsolve	-auto		
 liquid_tower_showposts	dsolve			
 liquid_tower_simpler	dsolve			
 liquid_vecswap	dsolve			
@@ -187,7 +188,7 @@ moving_floor	sprint
 moving_floor_calls	sprint			
 moving_floor_rising_test	sprint			
 moving_interval_guard	sprint			assert false form (#74)
-moving_native_menu	sprint	-num_abduction_timeout 40		assert false form (#74). The checker accepts the inferred type with integer arguments and a rational key (#84)
+moving_native_menu	sprint			assert false form (#74). The checker accepts the inferred type with integer arguments and a rational key (#84)
 mutual_recursion_eval	gadt			
 mutual_recursion_eval_docs	gadt	-full_annot		
 mutual_simple_recursion_eval	gadt			
@@ -202,15 +203,15 @@ non_pointwise_fd_comp	gadt
 non_pointwise_fd_comp2	gadt			
 non_pointwise_fd_comp_harder	gadt			todo in the test suite
 non_pointwise_fd_comp_harder_annotated	sprint			
-non_pointwise_leq	gadt	-prefer_guess		
+non_pointwise_leq	gadt	-auto		
 non_pointwise_run_state	gadt			
 non_pointwise_run_state2	gadt			
 non_pointwise_split	gadt			
 non_pointwise_vary	gadt			
 non_pointwise_zip1	gadt			
-non_pointwise_zip1_modified	gadt	-prefer_guess		
-non_pointwise_zip1_simpler	gadt	-prefer_guess		
-non_pointwise_zip1_simpler2	gadt	-prefer_guess		
+non_pointwise_zip1_modified	gadt	-auto		
+non_pointwise_zip1_simpler	gadt	-auto		
+non_pointwise_zip1_simpler2	gadt	-auto		
 oblique_guard	sprint			
 observed_coordinate	sprint			
 observed_tag	sprint			

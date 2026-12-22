@@ -233,14 +233,20 @@ class Artifact(unittest.TestCase):
         self.files["bench/results/toolchain.txt"] = f"invargent: {revision}\n".encode()
         self.files[package.RESULTS] = (
             f"# invargent: {revision}\n"
-            "program,fixture_sha256,expected_type,reference_target,reference_sha256\n"
-            f"p,{digest(b'input')},no,q.gadti.target,{digest(b'signature')}\n"
+            "program,flags,fixture_sha256,expected_type,reference_target,reference_sha256\n"
+            f"p,,{digest(b'input')},no,q.gadti.target,{digest(b'signature')}\n"
         ).encode()
         measured = {"examples/p.gadt": b"input", "examples/q.gadti.target": b"signature"}
         with patch.object(package, "snapshot", return_value=measured) as read:
             with tempfile.TemporaryDirectory() as root:
                 package.add_compiler(Path(root), self.files)
             read.assert_called_once_with(revision, package.MEASURED)
+            read.reset_mock()
+            auto = {**self.files, package.RESULTS: self.files[package.RESULTS].replace(
+                b"\np,,", b"\np,-auto,")}
+            with tempfile.TemporaryDirectory() as root:
+                package.add_compiler(Path(root), auto)
+            read.assert_called_once_with(revision, (*package.MEASURED, package.AUTO_SETTINGS))
             for name, why in (("p.gadt", "fixture"), ("q.gadti.target", "signature")):
                 with patch.dict(measured, {"examples/" + name: b"changed"}), \
                         tempfile.TemporaryDirectory() as root, self.assertRaisesRegex(ValueError, why):
@@ -252,8 +258,8 @@ class Artifact(unittest.TestCase):
         for verdict in ("yes", "no"):
             self.files[package.RESULTS] = (
                 f"# invargent: {revision}\n"
-                "program,fixture_sha256,expected_type,reference_target,reference_sha256\n"
-                f"p,{digest(b'input')},{verdict},,\n"
+                "program,flags,fixture_sha256,expected_type,reference_target,reference_sha256\n"
+                f"p,,{digest(b'input')},{verdict},,\n"
             ).encode()
             with self.subTest(verdict=verdict), tempfile.TemporaryDirectory() as root, \
                     patch.object(package, "snapshot", return_value={"examples/p.gadt": b"input"}), \

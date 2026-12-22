@@ -13,6 +13,28 @@ let iter_rows ~report table k =
               report (Printf.sprintf
                         "line %d must have five tab-separated columns" (i + 1))))
 
+(* Read three tab-separated columns of bench/auto_settings.tsv: the program,
+   the attempt that wins and the flags it adds, separated by blanks. Skip
+   blank lines and column-one '#' comments. The attempt is a canonical integer
+   of at least 2, since a program that succeeds at attempt 1 needs no "-auto".
+   Callers check duplicate rows. *)
+let iter_auto_settings ~report path k =
+  In_channel.with_open_text path In_channel.input_lines
+  |> List.iteri (fun i line ->
+      if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
+        let words = String.split_on_char ' ' in
+        match String.split_on_char '\t' line with
+        | [name; attempt; settings]
+          when name <> "" && String.trim settings <> ""
+               && (match int_of_string_opt attempt with
+                   | Some n -> n >= 2 && string_of_int n = attempt
+                   | None -> false) ->
+          k name (int_of_string attempt) (List.filter ((<>) "") (words settings))
+        | _ ->
+          report (Printf.sprintf
+                    "%s line %d: expected program, attempt (at least 2) and settings"
+                    path (i + 1)))
+
 let known_tags = ["cyclic"]
 
 (* The fixture still holds the untranslated OCaml input. *)

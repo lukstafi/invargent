@@ -1,6 +1,11 @@
 (* Each fixture case is constructed by [InvarGenTTest] and listed by
    [CheckProgramFlags]. Put corpus-affecting options here alongside the
-   program name. The suite supplies descriptions and callbacks. *)
+   program name. The suite supplies descriptions and callbacks.
+
+   A program whose row in [bench/programs.tsv] says [-auto] lists here the
+   settings that win, from [bench/auto_settings.tsv], so its case runs one
+   search. The FFT controls list them too: a refuted answer makes [-auto] try
+   other settings, which would hide the refutation an exact control expects. *)
 
 type fixture = {
   program : string;
@@ -168,12 +173,12 @@ let fixtures = [
   fixture "shared_result_allowance";
   fixture "shared_result_allowance_2";
   fixture "affine_quarters";
-  fixture ~num_abd_timeout:40 "moving_native_menu";
+  fixture "moving_native_menu";
   fixture "joint_native_guard";
   fixture "oblique_guard";
   fixture "coherent_negative_guards";
   fixture "lattice_guard";
-  fixture ~num_abd_timeout:40 "limit_result_keys";
+  fixture "limit_result_keys";
   fixture "scaled_result_key";
   fixture "opposite_result_bands";
   fixture "interior_result_key";
@@ -301,7 +306,7 @@ let fixtures = [
   fixture "liquid_tower_simpler";
   fixture "liquid_tower_asserted";
   fixture "liquid_tower";
-  fixture ~prefer_bound_to_local:true "liquid_tower_harder";
+  fixture ~prefer_bound_to_local:true ~only_off_by_1:true "liquid_tower_harder";
   fixture "liquid_matmult";
   fixture "liquid_heapsort_heapify_simpler";
   fixture "liquid_heapsort_heapify_simpler2";
@@ -344,7 +349,7 @@ let fixtures = [
   fixture "liquid_gauss_simpler";
   fixture "liquid_gauss_simpler_asserted";
   fixture "liquid_gauss";
-  fixture ~prefer_bound_to_local:true "liquid_gauss2";
+  fixture "liquid_gauss2";
   fixture "liquid_gauss_asserted";
   fixture "liquid_gauss_harder_asserted";
   fixture

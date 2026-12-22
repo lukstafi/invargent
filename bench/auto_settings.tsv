@@ -1,0 +1,15 @@
+# program	attempt	settings
+# For each row of programs.tsv with -auto: the attempt that wins, counting the
+# caller's settings as the first, and the settings it adds. Studies that need
+# one search per row run these settings instead of -auto (one_search in
+# evaluate.py). The test suite checks that -auto still picks them.
+capped_pair	5	-iterations_timeout 24
+flatten_septs	6	-term_abduction_timeout 3000 -num_abduction_rotations 4
+liquid_fft_full_asserted	2	-same_with_assertions
+liquid_fft_simpler	2	-same_with_assertions
+liquid_simplex_step_3a	2	-prefer_bound_to_local -only_off_by_1
+liquid_tower_harder	2	-prefer_bound_to_local -only_off_by_1
+non_pointwise_leq	4	-prefer_guess
+non_pointwise_zip1_modified	4	-prefer_guess
+non_pointwise_zip1_simpler	4	-prefer_guess
+non_pointwise_zip1_simpler2	4	-prefer_guess

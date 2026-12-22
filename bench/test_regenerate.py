@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Controls for pairing completed runs, independent of the live corpus."""
 
+import argparse
 from contextlib import redirect_stderr
+import functools
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -347,6 +350,43 @@ class FaultStudy(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "run_fault_batch failed"):
             self.recheck(None)
 
+    def test_invariant_replay_runs_the_winning_search(self):
+        replay = regen.invariant_replay
+        source = self.root / "source"
+        (source / "examples").mkdir(parents=True)
+        (source / "examples/p.gadt").write_bytes(b"input")
+        signature = "val p : Int"
+        plain = dict(program="p", checker_verdict="accepted", flags="-prefer_guess",
+                     fixture_sha256=regen.ev.file_sha256(source / "examples/p.gadt"),
+                     signature_sha256=regen.ev.signature_sha256(regen.ev.normalize(signature)))
+        commands = []
+
+        def execute(cmd, cwd, **kwargs):
+            commands.append(cmd)
+            (cwd / "p.gadti").write_text(signature, encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, b"Checker: p, with invariants:\n")
+
+        args = argparse.Namespace(check_timeout=60000)
+        with patch.object(replay.subprocess, "run", execute):
+            # The published rows before #982 have no column for the winner.
+            for case in ({}, {"flags": "-auto", "auto_settings": "-prefer_guess"},
+                         {"flags": "-auto", "auto_settings": "initial"},
+                         {"flags": "-auto", "auto_settings": ""}, {"flags": "-auto"}):
+                scratch = Path(tempfile.mkdtemp(dir=self.root))
+                run = functools.partial(replay.replay, "invargent", source, scratch,
+                                        plain | case, args)
+                with self.subTest(case=case):
+                    if case and not case.get("auto_settings"):
+                        with self.assertRaisesRegex(ValueError, "without recorded winning"):
+                            run()
+                    else:
+                        self.assertEqual(run(), ("p", 1))
+        self.assertEqual(len(commands), 3)
+        self.assertEqual(commands[0], commands[1])
+        self.assertIn("-prefer_guess", commands[0])
+        self.assertNotIn("-prefer_guess", commands[2])
+        self.assertFalse(any("-auto" in cmd for cmd in commands))
+
     def host(self, faults, *, subset=False, fail=None):
         """Run one half with every command recorded and none executed."""
         out = Path(tempfile.mkdtemp(dir=self.root)) / "half"
@@ -363,6 +403,8 @@ class FaultStudy(unittest.TestCase):
              patch.object(regen.subprocess, "run", execute), \
              patch.object(regen.invariant_replay, "replay_results", lambda *args: None), \
              patch.object(regen.ev, "file_sha256", lambda path: "0" * 64), \
+             patch.object(regen.ev, "check_auto_winners",
+                          self.double("check_auto_winners", fail=fail)), \
              patch.object(regen.search_faults, "check_patches",
                           self.double("check_patches", fail=fail)), \
              redirect_stderr(io.StringIO()):
@@ -374,12 +416,12 @@ class FaultStudy(unittest.TestCase):
 
     def test_default_run_is_unchanged(self):
         _, plain, receipt = self.host(False)
-        self.assertEqual(self.steps, [])
+        self.assertEqual(self.steps, ["check_auto_winners"])
         self.assertEqual(plain[0], ["dune", "build", "src/Main.exe"])
         self.assertEqual(sum("--round-trip" in cmd for cmd in plain), 1)
         self.assertEqual(set(receipt["sha256"]), set(regen.files_for_comparison(False)))
         _, studied, receipt = self.host(True)
-        self.assertEqual(self.steps, ["check_patches", "study"])
+        self.assertEqual(self.steps, ["check_patches", "check_auto_winners", "study"])
         self.assertEqual(studied[0], [*plain[0], "src/FaultProbe.exe"])
         self.assertEqual(studied[1:], plain[1:])
         self.assertEqual(set(receipt["sha256"]),
@@ -394,6 +436,13 @@ class FaultStudy(unittest.TestCase):
         self.assertEqual(error, "check_patches failed")
         self.assertFalse(out.exists())
         self.assertEqual(commands, [])
+
+    def test_changed_auto_winner_stops_before_the_ablation(self):
+        out, commands, error = self.host(False, fail="check_auto_winners")
+        self.assertEqual(error, "check_auto_winners failed")
+        self.assertEqual(self.arguments, (out / "results.csv",))
+        self.assertEqual(len(commands), 2)
+        self.assertNotIn("--ablation", commands[1])
 
     def test_subset_measures_its_own_ablation_sample(self):
         _, plain, _ = self.host(False, subset=True)

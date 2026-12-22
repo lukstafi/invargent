@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Seed faults into the search, check every proposal, and run accepted exports.
 
-Read only the trusted manifest (`bench/programs.tsv`), its `.gadt` fixtures,
+Read only the trusted manifest (`bench/programs.tsv`), the settings that
+replace `-auto` in it (`bench/auto_settings.tsv`), its `.gadt` fixtures,
 `bench/results/ablation.csv`, `bench/search_faults/manifest.tsv`, the unified
 patches it names, and previously written CSVs of this study. Patch purity
 reads only unified-diff `--- ` and `+++ ` headers; every patch must target
@@ -399,7 +400,7 @@ def select_ablation_other_type(ablation_path=ABLATION_CSV):
     selected = [r for r in rows if r.get("outcome") == "other type"]
     if not selected:
         raise ValueError("ablation.csv contains no 'other type' rows")
-    by_prog = {r[0]: r for r in ev.load_programs()}
+    by_prog = {r[0]: r for r in ev.one_search(ev.load_programs())}
     checked = []
     for r in selected:
         prog = r["program"]
@@ -458,7 +459,7 @@ def run_ablation_other_type(probe_exe=PROBE_EXE, main_exe=MAIN_EXE,
 
 def run_baseline(probe_exe=PROBE_EXE, main_exe=MAIN_EXE, jobs=2, revision=None, selection=()):
     rev = revision or ev.invargent_rev()
-    programs = ev.select_programs(ev.load_programs(), selection)
+    programs = ev.select_programs(ev.one_search(ev.load_programs()), selection)
     sources, hashes = ev.snapshot_fixtures(programs)
     buf = io.StringIO()
     for line in ev.toolchain(compiler=str(probe_exe), revision=rev):
@@ -520,7 +521,7 @@ def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None, selectio
         raise ValueError(
             f"baseline.csv revision {base_meta.get('invargent')!r} != study revision {rev!r}"
         )
-    programs = ev.select_programs(ev.load_programs(), selection)
+    programs = ev.select_programs(ev.one_search(ev.load_programs()), selection)
     sources, hashes = ev.snapshot_fixtures(programs)
     if set(base_rows) != {r[0] for r in programs}:
         raise ValueError("baseline.csv programs differ from the selected manifest rows")
@@ -689,7 +690,7 @@ def retry_exports(results_path, baseline_path=RESULTS_DIR / "baseline.csv", *,
             or meta.get("baseline_sha256") != baseline_digest
             or meta.get("manifest_sha256") != manifest_digest):
         raise ValueError("results.csv provenance disagrees with baseline, study revision, or manifest")
-    programs = {r[0]: r for r in ev.load_programs()}
+    programs = {r[0]: r for r in ev.one_search(ev.load_programs())}
     failed = [r for r in rows if r["compile"] == "failed"]
 
     out_rows = []

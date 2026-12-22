@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Plan and run single edits of the paper's accepted benchmarks.
 
-Read only the trusted manifest, its .gadt sources, the paper's results.csv
+Read only the trusted manifest, the settings that replace -auto in it
+(bench/auto_settings.tsv), its .gadt sources, the paper's results.csv
 and the committed plan. Regeneration supplies its own results and plan
 from the same run. --retry-exports reads the plan digest, row keys and
 compile status in the primary run. Diagnostics are opaque. GuardProbe locates source tokens in parsed definitions
@@ -115,7 +116,7 @@ def make_plan(results=RESULTS / "results.csv"):
     _, _, published = ev.read_csv_with_header(results, strict=True)
     by_name = {r["program"]: r["invargent"] for r in published}
     # Later manifest additions fall outside the published cohort.
-    programs = [row for row in ev.load_programs() if row[0] in by_name]
+    programs = [row for row in ev.one_search(ev.load_programs()) if row[0] in by_name]
     if (len(by_name) != len(published) or
             sorted(by_name) != sorted(row[0] for row in programs)):
         raise ValueError("each paper program must occur once in the manifest and the table")
@@ -436,7 +437,9 @@ def report(evaluation=RESULTS / "results.csv", mutation_dir=PLAN.parent):
             raise ValueError(
                 f"cohort mismatch for {program}: fixture_sha256 differs "
                 f"(plan {plan_row['fixture_sha256'][:8]}, evaluation {eval_row['fixture_sha256'][:8]})")
-        if plan_row["flags"].split() != eval_row["flags"].split():
+        # The plan holds one search per program, so an -auto row is compared
+        # through the settings that won in the evaluation.
+        if plan_row["flags"].split() != ev.winning_flags(eval_row):
             raise ValueError(
                 f"cohort mismatch for {program}: flags differ "
                 f"(plan {plan_row['flags']!r}, evaluation {eval_row['flags']!r})")
