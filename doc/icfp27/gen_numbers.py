@@ -55,10 +55,12 @@ where opening them can block or fail.
 
 Mutation counts use the plan digest, compiler hash and revision, plan keys
 and explicit test counts, and the verdict and three stage columns. Only
-failed compilations enter the annotation replay. Each sampled mutant
-contributes at most one execution. Every accepted mutant must either run
-in one of the two tables or fail the primary link, so Accepted equals Run
-plus Unlinked. The original only_guarded_arm and at least one of its
+failed compilations enter the annotation replay. Its table may have no
+rows when every accepted export compiled. The study stops on a tool error
+in an unedited program, so only mutant rows may record one. Each sampled
+mutant contributes at most one execution. Every accepted mutant must either
+run or fail to link in its last table, so Accepted equals Run plus Unlinked.
+The original only_guarded_arm and at least one of its
 mutants must have runtime "other". Every mutant with that outcome must
 belong to the same program. For these rows the entire detail cell must
 read 'Fatal error: exception Match_failure("case.ml", L, C)' with decimal
@@ -383,6 +385,19 @@ def reading_suffix(solver):
     return "" if solver == "spacer" else "_int"
 
 
+def optional_golem(fieldnames, columns, label):
+    """Return ["golem"] if the table has all of Golem's columns, [] if none."""
+    missing = [c for c in columns if c not in fieldnames]
+    if len(missing) == len(columns):
+        return []
+    if missing:
+        raise ValueError(
+            "%s has incomplete golem columns (missing: %s)"
+            % (label, ", ".join(missing))
+        )
+    return ["golem"]
+
+
 def load_entry_any(csv_path):
     """Load and validate bench/results/entry_any.csv."""
     if not os.path.isfile(csv_path):
@@ -404,15 +419,9 @@ def load_entry_any(csv_path):
     if len(limits) != 1:
         raise ValueError("entry_any.csv: expected one CHC solver time limit")
     chc_timeout_sec = int(limits[0])
-    golem_cols = ("golem", "golem_model", "any_golem", "any_golem_model")
-    present_golem = [c for c in golem_cols if c in fieldnames]
-    if present_golem and len(present_golem) != len(golem_cols):
-        missing_golem = [c for c in golem_cols if c not in fieldnames]
-        raise ValueError(
-            "entry_any.csv has incomplete golem columns (missing: %s)"
-            % ", ".join(missing_golem)
-        )
-    entry_solvers = SOLVERS + (["golem"] if present_golem else [])
+    entry_solvers = SOLVERS + optional_golem(
+        fieldnames, ("golem", "golem_model", "any_golem", "any_golem_model"),
+        "entry_any.csv")
     required = [
         "program", "tier", "entries_differ", "any_export",
         "answer_solves", "answer_solves_int", "any_expected",
@@ -1025,8 +1034,6 @@ def mutation_counts(directory):
             if key in data:
                 raise ValueError(f"mutation: duplicate row {key}")
             data[key] = r
-        if not data:
-            raise ValueError("mutation: empty table")
         return data
 
     planned = indexed(plan, ["tests"])
@@ -1038,7 +1045,12 @@ def mutation_counts(directory):
         raise ValueError("mutation: invalid plan")
 
     def load(name, expected):
-        header, _, rows = read_csv_table(os.path.join(directory, name), name)
+        header, cols, rows = read_csv_table(os.path.join(directory, name), name)
+        # A replay with nothing to retry has columns but no rows. Without the
+        # column line, the file was cut short.
+        if not {"program", "edit", "start", "end", "verdict", "compile", "link",
+                "runtime", "detail"} <= set(cols):
+            raise ValueError(f"mutation: missing columns in {name}")
         meta = parse_header_meta(header, {"invargent", "plan_sha256", "compiler_sha256"}, name)
         if (meta.get("plan_sha256") != digest or
                 not re.fullmatch("[a-f0-9]{40}", meta.get("invargent", "")) or
@@ -1056,7 +1068,8 @@ def mutation_counts(directory):
                          or c in {"failed", "timeout"} and not link and not run)
             else:
                 valid = (v in {"search_failure", "value_restriction", "refuted", "undecided",
-                               "timeout", "tool_error"} or
+                               "timeout"} or
+                         (v == "tool_error" and k in edits) or
                          (v == "parse_error" and k[1] == "excluded")) and not (c or link or run)
             if not valid:
                 raise ValueError(f"mutation: inconsistent stages for {k}")
@@ -1070,7 +1083,7 @@ def mutation_counts(directory):
     accepted = {k for k in edits if primary[k]["verdict"] == "accepted"}
     effective = {**primary, **retry}
     ran = {k: effective[k] for k in accepted if effective[k]["runtime"]}
-    unlinked = {k for k in accepted if primary[k]["link"] == "failed"}
+    unlinked = {k for k in accepted if effective[k]["link"] == "failed"}
     unaccounted = sorted(accepted - ran.keys() - unlinked)
     if unaccounted:
         raise ValueError(f"mutation: unaccounted accepted mutant {unaccounted[0]}")
@@ -1667,9 +1680,10 @@ def main():
                     % (r.get("program", "?"), r.get("expected_type"),
                        ", ".join(sorted(REFERENCE_VERDICTS)))
                 )
+        solvers = SOLVERS + optional_golem(
+            fieldnames, ("golem", "golem_time", "golem_model"), "results.csv")
     except ValueError as e:
         sys.exit("gen_numbers.py: %s" % e)
-    solvers = SOLVERS + (["golem"] if rows and "golem" in fieldnames else [])
 
     try:
         history = os.path.join(results_dir, "mutation")
