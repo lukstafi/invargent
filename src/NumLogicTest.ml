@@ -1879,7 +1879,9 @@ let tests = "NumLogic" >::: [
       (refuted ~inputs:["i";"j"] ~domain:"0<=i ∧ i<=1 ∧ 0<=j ∧ j<=1" "1 + i + -j");
     let twice = "1<=l ∧ 1<=l" in
     check "two inequalities share nine samples" (Some ["i",4]) (refuted ~successor:twice "4 + -i");
-    check "and no more" None (refuted ~successor:twice "5 + -i");
+    (* The first inequality forces the payload 1, so only the second can
+       refute, and it reaches 4 on the tenth sample. *)
+    check "no tenth sample" None (refuted ~successor:"l<=0 ∧ 1<=l" "4 + -i");
     let last = String.concat " ∧ " (List.init 9 (fun _ -> "l<=0") @ ["1<=l"]) in
     check "every inequality has a first sample" (Some ["i",0]) (refuted ~successor:last "0"));
   "an integral result under the key drops fractional hits" >:: (fun () ->
