@@ -488,12 +488,14 @@ let check_scheme ~order ~lattice lookup loc sch =
     check_lattice_consts_scheme lattice loc sch
   with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc)
 
+(* The package that the [let] of this pattern opens. *)
+let opened_package choices p = Option.join (List.assq_opt p choices.opened)
+
 (* Opening the package of [x] inside the definition of [x] would assume the
    facts the definition has to establish (#1082). *)
 let refuse_non_value_letrec choices x e loc =
-  let opens p = match List.assq_opt p choices.opened with
-    | Some (Some _) -> true | Some None | None -> false in
-  Option.iter (fun msg -> reject msg loc) (rec_value_error ~opens x e)
+  let opens p = Option.is_some (opened_package choices p) in
+  Option.iter (fun (msg, loc) -> reject msg loc) (let_rec_error ~opens x e loc)
 
 let rec gen st env e t : f =
   (* Only the cases below that keep [t] pass [chain] on. *)
@@ -611,9 +613,7 @@ let rec gen st env e t : f =
                 inhabited st x sch loc;
                 gen {st with ren; chain} env e2 t])))
   | Letin (_, p, e1, e2, loc) ->
-    let opened = match List.assq_opt p st.choices.opened with
-      | Some (Some i) -> Some i
-      | _ -> None in
+    let opened = opened_package st.choices p in
     let p' = match opened with
       | Some i -> PCons (Extype i, [p], loc)
       | None -> p in

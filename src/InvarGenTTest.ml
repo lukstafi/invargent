@@ -10513,7 +10513,18 @@ let bad = function arr ->
            "Wrap = let rec y = W (match x with W z -> z) in y";
            "Wrap = let rec y = x in W (match y with W z -> z)"];
         refuses "x" "let f : () → Empty = fun () -> let rec x = (let q = x in q) in x";
-        refuses "q" "let rec f : () → Empty = fun () -> let rec q = (let r = q in r) in q");
+        refuses "q" "let rec f : () → Empty = fun () -> let rec q = (let r = q in r) in q";
+        (* The error is about the inner definition, and points at it. *)
+        List.iter (fun (before, after) ->
+            let source = before ^ "let rec q : Empty = (let r = q in r) in q" ^ after in
+            refuses "q" source;
+            match infer_source ("datatype Empty\ndatatype Wrap\ndatacons W : Empty ⟶ Wrap\n"
+                                ^ source) with
+            | _ -> assert_failure source
+            | exception Defs.Report_toplevel (_, Some {Defs.beg_pos; _}) ->
+              assert_equal ~printer:string_of_int (String.length before)
+                (beg_pos.Lexing.pos_cnum - beg_pos.Lexing.pos_bol))
+          ["let rec f : Empty = ", ""; "let rec g : Wrap = W (", ")"]);
       "#1082: productive recursive values under local names" >:: (fun () ->
         List.iter (fun rhs ->
             assert_scheme ~check:true "Loop" "x"
@@ -10524,6 +10535,12 @@ let bad = function arr ->
            "let y = (match True with True -> L x | False -> L (L x)) in L y";
            (* The inner [x] is another variable. *)
            "let y = L x in let x = y in x"];
+        (* What is inspected does not depend on [x]. OCaml refuses both. *)
+        List.iter (fun rhs ->
+            assert_scheme ~check:true "Loop" "x"
+              ("datatype Loop\ndatacons L : Loop ⟶ Loop\nlet rec x : Loop = " ^ rhs))
+          ["let () = (let y = L x in ()) in L x";
+           "let n = (let y = L x in 1) + 1 in L x"];
         assert_scheme ~check:true "S (Integer 1)" "xs"
           "datatype S : type\ndatacons Co : ∀a. a * (() → S a) ⟶ S a\n\
            let rec xs = Co (1, fun () -> xs)";
@@ -10543,6 +10560,14 @@ let bad = function arr ->
           [ILetRecVal (None, "x",
                        Letin (None, PVar ("q", loc), Var ("x", loc), Var ("q", loc), loc),
                        ([a], [], TVar a), [], no_choices, Inferred, loc)]);
+        (* A cycle inside another definition is reported as its own. *)
+        let empty = [], [], TCons (tuple, []) in
+        refused "a nested cycle" (fun () -> Checker.check_program
+          [ILetRecVal (None, "g",
+                       Letrec (None, (empty, false, Inferred), "x",
+                               Letin (None, PVar ("q", loc), Var ("x", loc), Var ("q", loc), loc),
+                               Var ("x", loc), loc),
+                       empty, [], no_choices, Inferred, loc)]);
         (* [let y = x] opens the package of [x]. The source does not show it,
            so only the checker, which has the openings, can refuse. *)
         refused "an opening" (fun () ->

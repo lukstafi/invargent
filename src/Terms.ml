@@ -268,61 +268,55 @@ type use =
 
 let join_uses = NameMap.union (fun _ a b -> Some (max a b))
 
-(* The uses in a subexpression whose own result is used as [u] says. *)
-let used_as u = NameMap.map (fun v ->
-    match u, v with
-    | Inspected, _ | _, Inspected -> Inspected
-    | Stored, _ | _, Stored -> Stored
-    | Returned, Returned -> Returned)
-
 let rec inspects_scrutinee = function
   | One _ | PVar _ -> false
   | PAnd (p, q, _) -> inspects_scrutinee p || inspects_scrutinee q
   | Zero | PCons _ -> true
 
-(* The use of every variable that evaluating the expression reaches. A
-   function's body is not evaluated, so its variables have none. A pattern
-   variable passes its own use on to the expression it is bound to: this
-   finds a variable behind any chain of local names. [opens p] tells that
-   the [let] of [p] also opens an existential package. *)
-let rec evaluation_uses ~opens e =
-  let uses = evaluation_uses ~opens and all_uses = all_uses ~opens in
+(* The use of every variable that evaluating the expression reaches, when
+   the expression's own result is used as [demand] says. A function's body is
+   not evaluated, so its variables have none. The demand on a bound expression
+   is the use of its pattern's variables in the scope: this finds a variable
+   behind any chain of local names, and leaves out what the result does not
+   depend on. [opens p] tells that the [let] of [p] also opens an existential
+   package. *)
+let rec evaluation_uses ~opens demand e =
+  let uses = evaluation_uses ~opens in
+  let all_uses demand es =
+    List.fold_left (fun acc e -> join_uses acc (uses demand e))
+      NameMap.empty es in
+  (* [scopes] pairs each pattern [e] is matched against with the uses in the
+     code under it. *)
+  let binding_uses ?(opened = false) e scopes =
+    let demand, acc = List.fold_left (fun (demand, acc) (p, scope) ->
+        let vars = pat_vars [] p in
+        let own = if opened || inspects_scrutinee p then Inspected else Stored in
+        List.fold_left (fun u x ->
+            Option.fold ~none:u ~some:(max u) (NameMap.find_opt x scope))
+          (max demand own) vars,
+        join_uses acc (NameMap.filter (fun x _ -> not (List.mem x vars)) scope))
+        (Stored, NameMap.empty) scopes in
+    join_uses (uses demand e) acc in
   match e with
   | Num _ | String _ | Lam _ | ExLam _ | Hole _ | AssertFalse _ ->
     NameMap.empty
-  | Var (x, _) -> NameMap.singleton x Returned
-  | Cons (_, args, _) -> used_as Stored (all_uses args)
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) ->
-    used_as Inspected (uses a)
-  | NumAdd (a, b, _) -> used_as Inspected (all_uses [a; b])
+  | Var (x, _) -> NameMap.singleton x demand
+  (* A match can take a stored part out, so inspecting the whole counts as
+     inspecting the parts. *)
+  | Cons (_, args, _) ->
+    all_uses (if demand = Inspected then Inspected else Stored) args
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> uses Inspected a
   | AssertLeq (a, b, e, _) | AssertEqty (a, b, e, _) ->
-    join_uses (used_as Inspected (all_uses [a; b])) (uses e)
-  | Letin (_, p, e1, e2, _) -> binding_uses ~opens ~opened:(opens p) e1 [p, uses e2]
+    join_uses (all_uses Inspected [a; b]) (uses demand e)
+  | Letin (_, p, e1, e2, _) ->
+    binding_uses ~opened:(opens p) e1 [p, uses demand e2]
   | Letrec (_, _, x, e1, e2, loc) ->
-    NameMap.remove x (binding_uses ~opens e1 [PVar (x, loc), uses e2])
+    NameMap.remove x (binding_uses e1 [PVar (x, loc), uses demand e2])
   | App (Lam (_, cls, _), arg, _) ->
-    binding_uses ~opens arg (List.map (fun (p, guards, body) ->
+    binding_uses arg (List.map (fun (p, guards, body) ->
         let operands = List.concat_map (fun (a, b) -> [a; b]) guards in
-        p, join_uses (used_as Inspected (all_uses operands))
-          (uses body)) cls)
-  | App (f, arg, _) -> used_as Inspected (all_uses [f; arg])
-
-and all_uses ~opens es =
-  List.fold_left (fun uses e -> join_uses uses (evaluation_uses ~opens e))
-    NameMap.empty es
-
-(* [scopes] pairs each pattern [e] is matched against with the uses in the
-   code under it. *)
-and binding_uses ~opens ?(opened = false) e scopes =
-  let use_of_e, uses = List.fold_left (fun (use_of_e, uses) (p, scope) ->
-      let vars = pat_vars [] p in
-      let own = if opened || inspects_scrutinee p then Inspected else Stored in
-      List.fold_left (fun u x ->
-          Option.fold ~none:u ~some:(max u) (NameMap.find_opt x scope))
-        (max use_of_e own) vars,
-      join_uses uses (NameMap.filter (fun x _ -> not (List.mem x vars)) scope))
-      (Stored, NameMap.empty) scopes in
-  join_uses (used_as use_of_e (evaluation_uses ~opens e)) uses
+        p, join_uses (all_uses Inspected operands) (uses demand body)) cls)
+  | NumAdd (a, b, _) | App (a, b, _) -> all_uses Inspected [a; b]
 
 (* The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
    and literals, with arithmetic on values, and with a [let] or a [match] of
@@ -357,7 +351,7 @@ and rec_value_error ?(opens = fun _ -> false) x e =
     Some ("The right-hand side of let rec " ^ x ^ " is not a value: " ^ reason) in
   if not (is_rec_form e) then
     error "a function, a constructor applied to values, or another variable"
-  else match NameMap.find_opt x (evaluation_uses ~opens e) with
+  else match NameMap.find_opt x (evaluation_uses ~opens Returned e) with
     | Some (Returned | Inspected) ->
       error ("evaluating it needs " ^ x ^ " before " ^ x ^ " is defined")
     | Some Stored | None -> None
@@ -370,23 +364,28 @@ and is_rec_form = function
   | Num _ | String _ | NumAdd _ | NumCoef _ | App _ | AssertFalse _
   | RuntimeFailure _ | AssertLeq _ | AssertEqty _ -> false
 
-let rec non_value_letrec = function
+let rec non_value_letrec ?opens e =
+  let first = List.find_map (non_value_letrec ?opens) in
+  match e with
   | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> None
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> non_value_letrec a
-  | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) ->
-    first_non_value_letrec [a; b]
-  | Cons (_, args, _) -> first_non_value_letrec args
-  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-    first_non_value_letrec [a; b; c]
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> first [a]
+  | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) -> first [a; b]
+  | Cons (_, args, _) -> first args
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> first [a; b; c]
   | Letrec (_, _, x, e1, e2, loc) ->
-    (match rec_value_error x e1 with
-     | Some msg -> Some (msg, loc)
-     | None -> first_non_value_letrec [e1; e2])
+    (match let_rec_error ?opens x e1 loc with
+     | Some _ as error -> error
+     | None -> first [e2])
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
-    first_non_value_letrec (List.concat_map (fun (_, guards, body) ->
+    first (List.concat_map (fun (_, guards, body) ->
         List.concat_map (fun (a, b) -> [a; b]) guards @ [body]) cls)
 
-and first_non_value_letrec es = List.find_map non_value_letrec es
+(* A refused definition inside [e] also makes [e] no value. It comes first,
+   as the one to repair. *)
+and let_rec_error ?opens x e loc =
+  match non_value_letrec ?opens e with
+  | Some _ as error -> error
+  | None -> Option.map (fun msg -> msg, loc) (rec_value_error ?opens x e)
 
 let non_value_generalized_msg x vs =
   "The definition of " ^ x ^ " is not a value, so its type cannot be \

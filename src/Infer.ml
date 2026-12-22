@@ -235,7 +235,7 @@ let unwind_app expr =
    [locals] holds the local names whose bare use is no package, innermost first:
    a [let] has opened what it binds, and an argument cannot be existential. It
    also holds a recursive name inside its own definition, since packing a bare
-   use would hide it from [rec_value_error], and an unwritten local [let rec],
+   use would hide it from [let_rec_error], and an unwritten local [let rec],
    which can be an alias of one. A name comes with the written package its calls
    return, if any: a self-call has the written type already and stays a tail
    call. *)
@@ -8072,8 +8072,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | None -> () in
       match item with
       | LetRecVal (_, x, e, _, tests, lc) ->
-        refuse (Option.map (fun msg -> msg, lc) (rec_value_error x e));
-        refuse (List.find_map non_value_letrec (e :: tests))
+        refuse (let_rec_error x e lc);
+        refuse (List.find_map (fun e -> non_value_letrec e) tests)
       | LetVal (_, _, e, _, _) -> refuse (non_value_letrec e)
       | _ -> ()) prog;
   (* Typing drops code it skips, such as the continuation of a [let] over
