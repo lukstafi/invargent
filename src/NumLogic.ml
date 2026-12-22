@@ -3075,33 +3075,35 @@ let source_scale_detail ~cmp_v cnj =
                       if feasible (eqn1 @ eqn2) (signs1 @ signs2) then [j1; j2] else [])
                     (claim2 !/(-1))) above in
               if both = [] then None else Some (loc_union lc1 lc2, !/1, both)) bounds) bounds in
-    let witnesses =
+    let witnesses = Seq.memoize (
       if equ then
         Seq.append (single true !/1)
           (Seq.append (single true !/(-1)) (fun () -> opposite () ()))
-      else single false !/1 in
-    (* A mark that reaches [j] intact leaves [min_int] there. At most one such
-       scale fits, so the row depends on neither the source nor the entry. A
-       smaller entry's scale lifts a larger one to an integer strictly between
-       [min_int] and twice it. Scaling that integer back to [min_int] leaves
-       an odd factor in the denominator and a numerator out of range. *)
-    let spell sign j =
-      mult (sign */ abs_num (!/min_int // coefficient candidate j)) candidate in
-    let fits w = row_fits_atom w || (equ && row_fits_split_eq w) in
-    let rec publish blocked witnesses = match witnesses () with
-      | Seq.Cons ((lc, sign, js), rest) ->
-        (match List.find_opt fits (List.map (spell sign) js) with
-         | Some w -> Scale_recovered w
-         | None -> publish (if blocked = None then Some lc else blocked) rest)
-      | Seq.Nil ->
-        match blocked with
-        | None -> Scale_miss
-        | Some lc ->
-          let whole = atom_norm_row candidate in
-          if equ && row_fits_split_eq whole then Scale_recovered whole
-          else if equ && row_fits_split_eq candidate then Scale_recovered candidate
-          else Scale_blocked lc in
-    publish None witnesses in
+      else single false !/1) in
+    (* A mark that reaches [j] intact leaves [min_int] there. *)
+    let rows = Seq.concat_map (fun (_, sign, js) ->
+        Seq.map (fun j ->
+            mult (sign */ abs_num (!/min_int // coefficient candidate j)) candidate)
+          (List.to_seq js)) witnesses in
+    let first_fit fits = Seq.find fits rows in
+    (* An unsplit row has [min_int] at its largest entry, so its scale is
+       unique. A split row can lift a larger entry to twice [min_int], where
+       half of it may fit unsplit, so it must not win by coming first. Two
+       split rows cannot both fit: one lifts the other's entry to an integer
+       strictly between those bounds, and dividing by that ratio leaves a
+       numerator out of range. *)
+    match witnesses (), first_fit row_fits_atom with
+    | Seq.Nil, _ -> Scale_miss
+    | _, Some w -> Scale_recovered w
+    | Seq.Cons ((lc, _, _), _), None ->
+      let split =
+        if not equ then None else
+        match first_fit row_fits_split_eq with
+        | None -> List.find_opt row_fits_split_eq [atom_norm_row candidate; candidate]
+        | found -> found in
+      match split with
+      | Some w -> Scale_recovered w
+      | None -> Scale_blocked lc in
   fun eqs ~equ candidate ->
     if Lazy.force sources = [] || w_has_nonlinear candidate then Scale_miss else
     let ((vars,_,_) as candidate) = norm_w ~cmp_v candidate in

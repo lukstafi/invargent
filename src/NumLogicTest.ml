@@ -2992,6 +2992,10 @@ let tests = "NumLogic" >::: [
       recovers "smaller entry fits where the larger does not"
         ("z = 1/2 ∧ w = 1/2 ∧ w = 2 y ∧ z + w = x + 2 y ∧ 1/2 + " ^ low ^ " z + " ^ high ^ " w = 0")
         ("1/2 + " ^ low ^ " x + " ^ high ^ " y + " ^ high ^ " y = 0");
+      recovers "unsplit row wins over one with twice min_int"
+        ("z = 4 y ∧ " ^ low ^ " x + " ^ string_of_int (min_int / 2) ^ " z = 1/2 ∧ " ^
+         string_of_int (min_int / 2) ^ " x + " ^ low ^ " y = 1/4")
+        (string_of_int (min_int / 2) ^ " x + " ^ low ^ " y = 1/4");
       misses "open chain" ("z ≤ w ∧ w ≤ 2 x - 2 y ∧ " ^ half) quarter;
       misses "cycle with slack"
         ("z ≤ w ∧ w ≤ 2 x - 2 y + 1 ∧ 2 x - 2 y ≤ z ∧ " ^ half) quarter;
