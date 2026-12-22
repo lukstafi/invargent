@@ -82,6 +82,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+from urllib.parse import quote
 
 BENCH_DIR = Path(__file__).resolve().parent
 ROOT = BENCH_DIR.parent
@@ -2855,7 +2856,7 @@ def render_readme(
         "# Certificate search over the E1 one-implication export (FSCD E2)",
         "",
         "This directory holds the committed results, controls, and provenance for FSCD E2 (#689), "
-        f"run over E1's 189 exported records in [`{e1_link}`]({e1_link}) "
+        f"run over E1's 189 exported records in [`{e1_link}`]({quote(e1_link)}) "
         f"at corpus revision `{provenance['corpus_rev']}`.",
         "",
         "## Regeneration and provenance",

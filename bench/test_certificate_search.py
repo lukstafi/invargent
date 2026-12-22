@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.parse import unquote
 
 BENCH_DIR = Path(__file__).resolve().parent
 ROOT = BENCH_DIR.parent
@@ -208,15 +209,24 @@ class ArtifactReconciliationTests(unittest.TestCase):
 
     def test_readme_links_to_the_export_from_another_out_dir(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test_e2_readme_link_") as td:
-            out_dir = Path(td).resolve() / "out"
-            e2.run_all(e2.build_arg_parser().parse_args(["--out-dir", str(out_dir)]))
+            root = Path(td).resolve()
+            out_dir = root / "out"
+            # Each of these characters breaks or redirects an unencoded link.
+            e1_dir = root / "e1 a)b#c?d%20e"
+            shutil.copytree(e2.DEFAULT_E1_DIR, e1_dir, copy_function=shutil.copyfile)
+            e2.run_all(
+                e2.build_arg_parser().parse_args(
+                    ["--e1-dir", str(e1_dir), "--out-dir", str(out_dir)]
+                )
+            )
             md = (out_dir / "README.md").read_text(encoding="utf-8")
-            links = re.findall(r"\]\(([^)]*e2_one_implication\.jsonl)\)", md)
-            self.assertEqual(len(links), 1)
-            self.assertFalse(Path(links[0]).is_absolute())
+            links = re.findall(r"\]\(([^()\s]*/e2_one_implication\.jsonl)\)", md)
+            self.assertEqual(
+                links, ["../e1%20a%29b%23c%3Fd%2520e/e2_one_implication.jsonl"]
+            )
             self.assertTrue(
-                (out_dir / links[0]).samefile(
-                    e2.DEFAULT_E1_DIR / "e2_one_implication.jsonl"
+                (out_dir / unquote(links[0])).samefile(
+                    e1_dir / "e2_one_implication.jsonl"
                 )
             )
 
