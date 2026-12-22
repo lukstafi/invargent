@@ -262,7 +262,9 @@ let r3_min_int_tests =
         ["z = x - y ∧ 1/2 = " ^ min_s ^ " z";
          "z = x - y ∧ 1/2 ≤ " ^ min_s ^ " z ∧ " ^ min_s ^ " z ≤ 1/2";
          "z = 2 x - 2 y ∧ 1/2 = " ^ min_s ^ " z";
-         "z = 2 x - 2 y ∧ 1/2 ≤ " ^ min_s ^ " z ∧ " ^ min_s ^ " z ≤ 1/2"];
+         "z = 2 x - 2 y ∧ 1/2 ≤ " ^ min_s ^ " z ∧ " ^ min_s ^ " z ≤ 1/2";
+         (* #1030: a cycle of three bounds binds [z] as an equation does. *)
+         "z ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ min_s ^ " z"];
       (* An unpublishable fractional reconstruction raises a located numeric
          NoAnswer in both separation modes and in disjelim. *)
       let loc7 = at 7 in

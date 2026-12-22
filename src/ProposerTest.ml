@@ -597,9 +597,7 @@ let f = fun x -> Mk x
           assert_equal "Numeric inference exceeded the source coefficient range" msg;
           assert_bool "Search refusal carries a source location" (lc <> dummy_loc));
 
-    "#959: stated affine reconstruction misses give located NoAnswer" >:: (fun () ->
-        (* Both conjunctions lie outside the recovery boundary stated in
-           [NumLogic.mli], so the compiler refuses them with a location. *)
+    "#1030: redundant affine rows and bound cycles compile and check" >:: (fun () ->
         let program phi = Printf.sprintf {|
 datatype Pair : num * num
 datacons Mk : ∀x, w. (Num x, Num w) ⟶ Pair (x, w)
@@ -620,14 +618,22 @@ let f = efunction
             Infer.reset_state ();
             let prog = Infer.normalize_program
                 (InvarGenT.parse (Lexing.from_string (program phi))) in
-            match InvarGenT.infer ~check:true prog with
-            | _ -> assert_failure ("expected located numeric NoAnswer: " ^ phi)
-            | exception NoAnswer (Num_sort, msg, None, lc) ->
-              assert_equal "Numeric inference exceeded the source coefficient range" msg;
-              assert_bool "refusal carries a source location" (lc <> dummy_loc))
+            let _, items = InvarGenT.infer ~check:true prog in
+            let expected = NumLogic.sort_formula (Parser.formula Lexer.token
+                (Lexing.from_string (Printf.sprintf "1/3 = %d x" min_int))) in
+            assert_bool ("the inferred existential keeps 1/3 = min_int x: " ^ phi)
+              (List.exists (function
+                 | IValConstr (_, Extype _, _, phi, _, _, _, _, _) ->
+                   let phi = NumLogic.sort_formula
+                       (List.filter (function A (Num_atom _) -> true | _ -> false) phi) in
+                   (match NumLogic.satisfiable phi with
+                    | Aux.Right st -> NumLogic.implies_cnj st expected
+                    | Aux.Left _ -> false)
+                 | _ -> false) items))
           [Printf.sprintf "y = %d x ∧ %d/3 = %d y ∧ y + z = -1/6 ∧ y - z ≤ -1/6 ∧ -1/6 ≤ y - z"
              k k min_int;
-           Printf.sprintf "z = 0 ∧ y = 4 x + z ∧ 4/3 + z = %d y" min_int]);
+           Printf.sprintf "z = 0 ∧ y = 4 x + z ∧ 4/3 + z = %d y" min_int;
+           Printf.sprintf "y ≤ z ∧ z ≤ 4 x ∧ 4 x ≤ y ∧ 4/3 = %d y" min_int]);
 
     "Tentative propagates through inner Problem layers before the checker gate runs" >:: (fun () ->
         let checked_count = ref 0 in
