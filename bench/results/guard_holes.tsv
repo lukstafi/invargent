@@ -156,7 +156,7 @@ liquid_fft	4645	4656	if	unavailable		"hole requirement depends on an unresolved 
 liquid_fft	4999	5006	if	no_guard_needed		
 liquid_fft	5135	5141	eif	unsolved		
 liquid_fft	5218	5224	if	no_guard_needed		
-liquid_fft	5249	5255	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_fft	5249	5255	if	no_guard_needed		
 liquid_fft_ffor			baseline	accepted		
 liquid_fft_ffor	150	156	if	index_only		
 liquid_fft_full			baseline	accepted		
@@ -168,7 +168,7 @@ liquid_fft_full	4719	4730	if	unavailable		"hole requirement depends on an unreso
 liquid_fft_full	5073	5080	if	no_guard_needed		
 liquid_fft_full	5209	5215	eif	unsolved		
 liquid_fft_full	5292	5298	if	no_guard_needed		
-liquid_fft_full	5323	5329	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_fft_full	5323	5329	if	no_guard_needed		
 liquid_fft_full	5973	5981	if	index_only		
 liquid_fft_full	6384	6391	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_full	6920	6927	if	failed		
@@ -181,7 +181,7 @@ liquid_fft_full_asserted	4797	4808	if	unavailable		"hole requirement depends on 
 liquid_fft_full_asserted	5151	5158	if	no_guard_needed		
 liquid_fft_full_asserted	5287	5293	eif	unsolved		
 liquid_fft_full_asserted	5370	5376	if	no_guard_needed		
-liquid_fft_full_asserted	5401	5407	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_fft_full_asserted	5401	5407	if	no_guard_needed		
 liquid_fft_full_asserted	6051	6059	if	index_only		
 liquid_fft_full_asserted	6462	6469	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_full_asserted	6998	7005	if	failed		
@@ -193,7 +193,7 @@ liquid_fft_simpler	4723	4734	if	unavailable		"hole requirement depends on an unr
 liquid_fft_simpler	5077	5084	if	no_guard_needed		
 liquid_fft_simpler	5213	5219	eif	unsolved		
 liquid_fft_simpler	5296	5302	if	no_guard_needed		
-liquid_fft_simpler	5327	5333	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_fft_simpler	5327	5333	if	no_guard_needed		
 liquid_fft_tests			baseline	accepted		
 liquid_fft_tests	2913	2921	if	index_only		
 liquid_fft_tests	3324	3331	if	unavailable		"hole requirement depends on an invoked local closure"
