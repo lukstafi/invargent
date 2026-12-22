@@ -337,7 +337,7 @@ class ManifestAnnotationTest(unittest.TestCase):
 
 class ManifestTargetTest(unittest.TestCase):
     def test_header_accounts_for_rows_without_a_target(self):
-        """The header's prose gives the counts and names the rows whose note cites no issue."""
+        """The header counts the rows of #38 and #261, and names the other seven."""
         manifest = read_text(os.path.join(ROOT, "bench", "programs.tsv"))
         header = " ".join(line.lstrip("# ") for line in manifest.splitlines()
                           if line.startswith("#"))

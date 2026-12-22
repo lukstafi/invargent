@@ -182,12 +182,22 @@ class HistoricalAndManifestTests(unittest.TestCase):
         )
 
     def test_missing_history_uses_published_counts_locally_and_fails_in_ci(self) -> None:
-        with mock.patch(f"{__name__}._has_git_commit", return_value=False):
-            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
-                self.test_historical_counts_match_git_or_published()
-            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
-                with self.assertRaisesRegex(AssertionError, "CI's checkout must fetch them"):
+        # A SkipTest escaping here would report this test as skipped, not
+        # failed, so each outcome is caught and compared.
+        def outcome(github_actions: str) -> str:
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": github_actions}):
+                try:
                     self.test_historical_counts_match_git_or_published()
+                except unittest.SkipTest:
+                    return "skip"
+                except AssertionError as e:
+                    return str(e)
+            return "returned"
+
+        published = (cs.DEFAULT_OUT_DIR / "historical_comparison.json").is_file()
+        with mock.patch(f"{__name__}._has_git_commit", return_value=False):
+            self.assertIn("CI's checkout must fetch them", outcome("true"))
+            self.assertEqual(outcome(""), "returned" if published else "skip")
 
     def test_fixture_blob_pin_rejects_modified_fixture(self) -> None:
         if not _has_git_commit(cs.PINNED_CORPUS_REV):
