@@ -196,6 +196,8 @@ FLAG_NAME = re.compile(r"-[A-Za-z][A-Za-z0-9_]*")
 RESERVED_FLAGS = {
     "-check_timeout": "use --check-timeout",
     "-trace": "use --cli-pass-counts",
+    # Its value is an executable that `--out` could overwrite unnoticed.
+    "-check_solver": "the tally runs z3, whose version the header records",
     **dict.fromkeys(("-no_verif", "-no_ml", "-no_check"), "the tally sets it"),
     **dict.fromkeys(
         ("-help", "-list_strategies", "-verify", "-update", "-no_sig", "-overwrite_ml",

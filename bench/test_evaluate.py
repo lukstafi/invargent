@@ -6901,7 +6901,7 @@ class ParityTallyTest(unittest.TestCase):
         self.assertEqual(solver_lookalike["outcome"], "checker_refuted")
 
     @staticmethod
-    def write_fake_compiler(scratch, *, fixed_signature=None):
+    def write_fake_compiler(scratch, *, fixed_signature=None, bare_flags=("-auto", "-prefer_guess")):
         """Write a fake `invargent` whose behaviour `mode.txt` selects.
 
         It logs each argv to `calls.jsonl`. It rejects retired search flags
@@ -6912,8 +6912,8 @@ class ParityTallyTest(unittest.TestCase):
         `fixed_signature` is set, accepting runs write that string instead of
         reading `<examples>/<name>.gadti.target`.
 
-        `OPTION [VALUE] -help` answers as OCaml's `Arg` does for four options:
-        two bare ones and two that take an integer.
+        `OPTION [VALUE] -help` answers as OCaml's `Arg` does for `bare_flags`
+        and for two options that take an integer.
         """
         calls_log = os.path.join(scratch, "calls.jsonl")
         mode_file = os.path.join(scratch, "mode.txt")
@@ -6947,7 +6947,7 @@ class ParityTallyTest(unittest.TestCase):
                             print(f"fake_invargent: wrong argument '{{argv[1]}}'; option "
                                   f"'{{argv[0]}}' expects an integer.", file=sys.stderr)
                             sys.exit(2)
-                        if argv[0] in ("-auto", "-prefer_guess"):
+                        if argv[0] in {bare_flags!r}:
                             sys.exit(0)
                         print(f"fake_invargent: unknown option '{{argv[0]}}'.", file=sys.stderr)
                         sys.exit(2)
@@ -7136,6 +7136,7 @@ class ParityTallyTest(unittest.TestCase):
                 (["--add-flag", "-no_check"], "reserved: the tally sets it"),
                 (["--add-flag", "-check_log log"], "reserved: it changes"),
                 (["--add-flag", "-horn_check_answer"], "reserved: it changes"),
+                (["--add-flag", "-check_solver cvc5"], "reserved: the tally runs z3"),
                 (["--add-flag", "-show_extypes"], "reserved: it changes"),
                 (["--add-flag", "--no-build"], "expected one argument"),
                 (["--add-flag", "-auto", "--suite-pass-counts", counts],
@@ -7165,6 +7166,31 @@ class ParityTallyTest(unittest.TestCase):
                             self.assertEqual(calls, {})
                             self.assertFalse(os.path.exists(out))
 
+            # The output path names the solver: the refusal leaves its bytes alone.
+            solver = Path(scratch, "base.csv")
+            solver.write_text("solver", encoding="utf-8")
+            for args in (["--out", str(solver)],
+                         ["--base-compiler", compiler, "--out", scratch]):
+                with self.subTest(args=args):
+                    proc, calls = self._run_override_tally(
+                        scratch, compiler, calls_log, *args,
+                        "--add-flag", f"-check_solver {solver}")
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertEqual(calls, {})
+                    self.assertEqual(solver.read_text(encoding="utf-8"), "solver")
+
+            # The head accepts this option, so only the baseline's own probe refuses it.
+            base_dir = os.path.join(scratch, "base")
+            os.mkdir(base_dir)
+            base, base_log, base_mode = self.write_fake_compiler(base_dir, bare_flags=())
+            Path(base_mode).write_text("after", encoding="utf-8")
+            proc, calls = self._run_override_tally(
+                scratch, compiler, calls_log, "--base-compiler", base, "--add-flag", "-auto")
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn(f"{base} does not accept -auto", proc.stderr)
+            self.assertEqual(calls, {})
+            self.assertFalse(os.path.exists(base_log))
+
     def test_flag_overrides_on_unequal_selections(self):
         def fixture(program, flags):
             return {"program": program, "flags": flags, "must_decide": "1"}
@@ -7182,13 +7208,12 @@ class ParityTallyTest(unittest.TestCase):
                 parity_tally.apply_flag_overrides(overrides, base, [fixture("odd", flags)])
 
     def test_added_flag_probe_reads_the_built_compiler(self):
-        for add in ("-auto", "-iterations_timeout 24", "-affine_penalty -1", "-disable cycles",
-                    "-check_solver cvc5"):
+        for add in ("-auto", "-iterations_timeout 24", "-affine_penalty -1", "-disable cycles"):
             with self.subTest(accepted=add):
                 parity_tally.check_added_flags(
                     evaluate.EXE, parity_tally.parse_flag_overrides([add], []))
         for add in ("-bogus", "-auto 5", "-iterations_timeout", "-iterations_timeout x",
-                    "-disable", "-disable bogus", "-check_solver"):
+                    "-disable", "-disable bogus"):
             with self.subTest(refused=add), self.assertRaisesRegex(RuntimeError, "^--add-flag: "):
                 parity_tally.check_added_flags(
                     evaluate.EXE, parity_tally.parse_flag_overrides([add], []))

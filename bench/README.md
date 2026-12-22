@@ -658,7 +658,7 @@ Dropping an option leaves the fixtures without it alone, and adding one leaves a
 - `--drop-flag` names an option that no selected fixture has.
 - `--add-flag` gives an option that some fixture has with another value. The message names the fixtures.
 - A compiler under test rejects the added option or its value. An option that only the new compiler knows cannot be added to a comparison with the old one. Compare two single runs instead.
-- The added option is one the tally sets itself, such as `-check_timeout` or `-no_check`, or one that changes what the compiler reads or reports, such as `-verify` or `-horn`.
+- The added option is one the tally sets itself, such as `-check_timeout` or `-no_check`, one that replaces the solver the header records (`-check_solver`), or one that changes what the compiler reads or reports, such as `-verify` or `-horn`.
 - Suite pass counts are given too. The suite ran without the overrides, so use `--cli-pass-counts` alone.
 
 The CSV keeps the historical parity schema with `# search: new` and empty `old_*` columns so `bench/compare.py` can pair new tallies against both current runs and the archived `bench/results/parity.csv`. When `compare.py` reads two tables with different recorded search modes (`both`, `old`, `new`), it reports the mode change once and compares fixture inputs, mode-independent columns, and any search both runs performed, skipping `outcome` and unselected search columns.
