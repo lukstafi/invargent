@@ -1840,7 +1840,7 @@ def main(argv=None):
 
     if any(r.errors for r in results):
         has_injection_error = any(
-            any("injection " in err for err in r.errors) for r in results
+            any(err.startswith("injection ") for err in r.errors) for r in results
         )
         sys.exit(2 if has_injection_error else 1)
     sys.exit(0)
