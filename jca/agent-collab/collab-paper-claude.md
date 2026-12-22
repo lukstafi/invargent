@@ -168,6 +168,7 @@ The challenge is encoding "there exists $\sigma_i$ such that $\sigma_i(\theta(l_
 But how do we express "exists σ such that σ(t) = s" as an implication?
 
 If we try: $(t' \doteq t) \Rightarrow (t' \doteq s)$ where $t'$ is existentially quantified...
+
 - This says: "if $t' = t$, then $t' = s$", i.e., $t = s$
 - This is too strong - it requires exact equality, not just matching
 
@@ -322,6 +323,7 @@ We can't directly encode unbounded iteration with finite structure.
 ### 7.1 Setup
 
 **Signature:** $\mathcal{F} = \{f/2, g/2, a/0, b/0, z/0, s/1\}$
+
 - $f, g$: binary constructors for different purposes
 - $a, b$: alphabet constants
 - $z, s$: encoding natural numbers ($z = 0$, $s(n) = n+1$)
@@ -343,6 +345,7 @@ The answer $A$ would encode the entire halting computation as a term structure.
 ### 7.3 Encoding Configurations
 
 Configuration: $(q, \text{left}, \text{pos}, \text{right})$
+
 - $q$: state (encoded as a constant or term)
 - $\text{left}$: tape contents to the left (as a list term)
 - $\text{pos}$: symbol under the head
@@ -842,6 +845,7 @@ Since $a$ is a constant, $\sigma(f(a, a)) = f(\sigma(a), \sigma(a)) = f(a, a)$ (
 So $f(a, a) \neq f(f(a, a), a)$. Not a match.
 
 Let's try $\theta(x) = z$ (a fresh variable) and $\theta(y) = z$.
+
 - $\theta(l_i) = f(z, z)$
 - $\theta(r_i) = f(f(z, z), z)$
 
@@ -851,6 +855,7 @@ So $f(\sigma(z), \sigma(z)) = f(f(z, z), z)$
 This requires $\sigma(z) = f(z, z)$ and $\sigma(z) = z$, which is impossible.
 
 Let's try $\theta(x) = x$ (identity) and $\theta(y) = y$.
+
 - $\theta(l_i) = f(x, y)$
 - $\theta(r_i) = f(f(x, x), y)$
 
@@ -1074,6 +1079,7 @@ Hmm, but $x'$ is also a variable. Let me be clearer.
 Wait, that's not quite right either. Let me think step by step.
 
 The matching condition is: $\sigma(\theta(x)) = \theta(f(x, x))$.
+
 - $\theta(x)$ is represented by $X$
 - $\theta(f(x, x)) = f(\theta(x), \theta(x)) = f(X, X)$
 - $\sigma$ substitutes variables in $\theta(x) = X$. If $X = \beta$ (a fresh variable), then $\sigma(\beta) = w$.
@@ -1260,6 +1266,7 @@ To encode semi-unification in JCAQP, we'd need to:
 We can represent semi-unification terms as ground terms in T(F) using a "quoting" scheme.
 
 Signature: $\{var/1, app/2, c/0\}$
+
 - $var(n)$ represents variable $x_n$ (using numerals for $n$)
 - $app(t_1, t_2)$ represents application/pairing
 - $c$ represents some constant

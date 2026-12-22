@@ -280,12 +280,14 @@ endpoint <span class="math inline">\(p_0 = -c/a\)</span> is an integer.
 Write <span class="math inline">\(|a| = u/v\)</span> with <span
 class="math inline">\(u, v \in \mathbb{Z}_{&gt;0}\)</span> and <span
 class="math inline">\(\gcd(u, v) = 1\)</span>, so <span
-class="math inline">\(c = -a p_0\)</span>. - <strong>Upper orientation
-(<span class="math inline">\(a = u/v &gt; 0\)</span>, constraint <span
-class="math inline">\(p &lt; p_0\)</span>).</strong> The reference bound
-is <span class="math inline">\(p \le p_0 - 1\)</span>. The mutant
-enforces <span class="math inline">\((u/v)(p - p_0) \le -1\)</span>,
-i.e., <span class="math display">\[p \le \left\lfloor p_0 - \frac{v}{u}
+class="math inline">\(c = -a p_0\)</span>.</p>
+<ul>
+<li><strong>Upper orientation (<span class="math inline">\(a = u/v &gt;
+0\)</span>, constraint <span class="math inline">\(p &lt;
+p_0\)</span>).</strong> The reference bound is <span
+class="math inline">\(p \le p_0 - 1\)</span>. The mutant enforces <span
+class="math inline">\((u/v)(p - p_0) \le -1\)</span>, i.e., <span
+class="math display">\[p \le \left\lfloor p_0 - \frac{v}{u}
 \right\rfloor = p_0 - \left\lceil \frac{v}{u} \right\rceil.\]</span> If
 <span class="math inline">\(u \ge v\)</span> (so <span
 class="math inline">\(a \ge 1\)</span>), then <span
@@ -294,8 +296,8 @@ agrees with the reference. If <span class="math inline">\(v &gt;
 u\)</span> (so <span class="math inline">\(0 &lt; a &lt; 1\)</span>),
 then <span class="math inline">\(\lceil v/u \rceil \ge 2\)</span> and
 the mutant falsely excludes every integer <span class="math inline">\(p
-\in \{p_0 - \lceil v/u \rceil + 1, \dots, p_0 - 1\}\)</span>. -
-<strong>Lower orientation (<span class="math inline">\(a = -u/v &lt;
+\in \{p_0 - \lceil v/u \rceil + 1, \dots, p_0 - 1\}\)</span>.</li>
+<li><strong>Lower orientation (<span class="math inline">\(a = -u/v &lt;
 0\)</span>, constraint <span class="math inline">\(p &gt;
 p_0\)</span>).</strong> The reference bound is <span
 class="math inline">\(p \ge p_0 + 1\)</span>. The mutant enforces <span
@@ -304,7 +306,8 @@ class="math display">\[p \ge \left\lceil p_0 + \frac{v}{u} \right\rceil
 = p_0 + \left\lceil \frac{v}{u} \right\rceil.\]</span> For <span
 class="math inline">\(0 &lt; |a| &lt; 1\)</span>, the mutant falsely
 excludes every integer <span class="math inline">\(p \in \{p_0 + 1,
-\dots, p_0 + \lceil v/u \rceil - 1\}\)</span>.</p>
+\dots, p_0 + \lceil v/u \rceil - 1\}\)</span>.</li>
+</ul>
 </section>
 <section id="separating-the-variable-row-from-slack-only-constant-rows"
 class="level3">
