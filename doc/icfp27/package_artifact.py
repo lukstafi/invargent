@@ -2,9 +2,13 @@
 """Build the anonymous review archive from two trusted Git commits.
 
 Read only the paths below at HEAD and at the full commit ID in the leading
-results.csv header. If the first word on a line is 'import', require one
-module from the set Std, DatatypeInvariants and InvarGenT.*.
-This reads physical lines without interpreting Lean comments or modifiers.
+results.csv header. Package the Lean modules that the ICFP text at HEAD cites,
+as read by lean/check_paper_declarations.py, and their imports. Its header
+states which citations it reads, and Lean CI refuses one in any other section.
+A citation inside a TeX comment counts. If the first word on a Lean line is
+'import', require one module from the set Std, DatatypeInvariants and
+InvarGenT.*. This reads physical lines without interpreting Lean comments or
+modifiers.
 Scan every final member name and UTF-8 body for the author's names and
 handle, personal home paths and literal
 web URLs outside the upstream list. Reject binary data. This checks plain
@@ -17,11 +21,13 @@ Ignore the CSV body when checking this link. In cross_host.json, require
 table_sha256 to match the four published CSVs before redaction and rewrite
 those four digests after redaction.
 
-Use a stable, ordinary output directory and private temporary storage. Create
-artifact.zip exclusively at an absent path. Refuse existing files, directories,
-links (including dangling links), FIFOs, devices and every other existing kind.
-Descriptor paths and special filesystems are unsupported. Only a successful
-exit certifies the zip. After an interrupted write, rerun in a fresh directory.
+Use a stable, ordinary output directory and private temporary storage. Write
+the zip in a temporary directory inside the output directory, then hard-link it
+to artifact.zip, which must be absent. Refuse existing files, directories,
+links (including dangling links), FIFOs, devices and every other existing kind,
+and leave them untouched. A failed or interrupted write leaves no artifact.zip.
+A killed process can leave the temporary directory behind. Descriptor paths and
+filesystems without hard links are unsupported.
 """
 
 import argparse
@@ -29,6 +35,7 @@ import hashlib
 import io
 from itertools import takewhile
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -43,7 +50,13 @@ else:
     import gen_numbers
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "lean"))
+import check_paper_declarations as lean_citations
+
 PAPER = "doc/icfp27"
+# Every ICFP source whose Lean citations CI checks. paper.tex only defines the macros.
+CITING = tuple(path.relative_to(ROOT).as_posix() for path in lean_citations.PAPERS
+               if path.parent == ROOT / PAPER and path != lean_citations.ICFP_PAPER)
 RESULTS = "bench/results/results.csv"
 RETRIES = "bench/results/invariant_retries.csv"
 ABLATION = "bench/results/ablation.csv"
@@ -74,14 +87,6 @@ PUBLISHED = (
     "lean/DatatypeInvariants.lean", "lean/InvarGenT/*.lean",
 )
 
-# sec-checker and the appendix's Machine-checked steps, with their imports.
-PROOFS = """
-Symbolic.Pipeline Symbolic.Opposite Symbolic.Route Symbolic.Hoist Symbolic.Miniscope
-Symbolic.Coordinates Symbolic.Alias Lattice.Capture Lattice.Decision Lattice.Bits
-Rational.Bridge Rational.Hidden Packages Closure.Families Invariants.Premises
-Invariants.Nested Invariants.Block Progress.Alias Loading
-""".split()
-
 
 def snapshot(commit, paths):
     raw = subprocess.check_output(
@@ -97,9 +102,16 @@ def snapshot(commit, paths):
     return files
 
 
-def select_proofs(files):
+def cited_modules(papers):
+    """Name the Lean modules cited in the ICFP sources, given as path and bytes."""
+    return sorted({module for path, data in papers.items()
+                   for _, modules in lean_citations.PAPERS[ROOT / path](data.decode("utf-8"))
+                   for module in modules})
+
+
+def select_proofs(files, modules):
     sources = {p: files.pop(p) for p in list(files) if p.endswith(".lean")}
-    pending = ["InvarGenT." + name for name in PROOFS]
+    pending = list(modules)
     files["proofs/InvarGenT.lean"] = "".join(f"import {m}\n" for m in pending).encode()
     files["proofs/lean-toolchain"] = files.pop("lean/lean-toolchain")
     files["proofs/lakefile.toml"] = files.pop(f"{PAPER}/artifact-lakefile.toml")
@@ -271,6 +283,19 @@ def verify(root, files):
             raise ValueError(f"{name} differs on replay of anonymized tables")
 
 
+def write_archive(output, files):
+    """Publish a complete zip at the absent path `output`, or leave that path alone."""
+    with tempfile.TemporaryDirectory(prefix=".artifact-", dir=output.parent) as tmp:
+        partial = Path(tmp) / output.name
+        with zipfile.ZipFile(partial, "x") as archive:
+            for path, data in sorted(files.items()):
+                info = zipfile.ZipInfo(path)
+                info.external_attr = (0o100755 if path == "bench/setup.sh" else 0o100644) << 16
+                archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+        # Unlike a rename, a link refuses every existing destination.
+        os.link(partial, output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -279,17 +304,13 @@ def main():
     print(f"publication {publication}")
     files = snapshot(publication, PUBLISHED)
     files["README.md"] = files.pop(f"{PAPER}/artifact.md")
-    select_proofs(files)
+    select_proofs(files, cited_modules(snapshot(publication, CITING)))
     with tempfile.TemporaryDirectory() as tmp:
         add_compiler(Path(tmp), files)
         files = anonymize(files)
         verify(Path(tmp), files)
     output = args.directory / "artifact.zip"
-    with output.open("xb") as stream, zipfile.ZipFile(stream, "w") as archive:
-        for path, data in sorted(files.items()):
-            info = zipfile.ZipInfo(path)
-            info.external_attr = (0o100755 if path == "bench/setup.sh" else 0o100644) << 16
-            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+    write_archive(output, files)
     print(output)
 
 

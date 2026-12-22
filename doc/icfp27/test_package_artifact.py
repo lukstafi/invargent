@@ -3,11 +3,13 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 if __package__:
     from . import package_artifact as package
@@ -49,9 +51,84 @@ class Artifact(unittest.TestCase):
             "lean/InvarGenT/Example.lean": b"import Std\nimport InvarGenT.GuardCut.Cut\n",
             "lean/InvarGenT/GuardCut/Cut.lean": "import «thesis-review-40»\n".encode(),
         }
-        with patch.object(package, "PROOFS", ["Example"]), self.assertRaisesRegex(
+        with self.assertRaisesRegex(
                 ValueError, "unsupported Lean import in InvarGenT/GuardCut/Cut.lean"):
-            package.select_proofs(files)
+            package.select_proofs(files, ["InvarGenT.Example"])
+
+    def test_cited_proofs(self):
+        """The paper's own citations select proofs that can be packaged, a new one included."""
+        papers = {path: (package.ROOT / path).read_bytes() for path in package.CITING}
+        self.assertEqual(set(papers), {"doc/icfp27/appendix.tex", "doc/icfp27/sec-checker.tex"})
+        lean = package.ROOT / "lean"
+        sources = {path.relative_to(package.ROOT).as_posix(): path.read_bytes()
+                   for path in [lean / "lean-toolchain", lean / "DatatypeInvariants.lean",
+                                package.ROOT / "doc/icfp27/artifact-lakefile.toml",
+                                *lean.glob("InvarGenT/**/*.lean")]}
+
+        def proofs():
+            files = dict(sources)
+            modules = package.cited_modules(papers)
+            package.select_proofs(files, modules)
+            self.assertEqual(files["proofs/InvarGenT.lean"].decode().split("\n")[:-1],
+                             [f"import {module}" for module in modules])
+            for module in modules:
+                self.assertIn(f"proofs/{module.replace('.', '/')}.lean", files)
+            for path, data in files.items():
+                package.check_text(path, data)
+            return files
+
+        proofs()
+        sources["lean/InvarGenT/Planted.lean"] = b"import InvarGenT.PlantedImport\n"
+        sources["lean/InvarGenT/PlantedImport.lean"] = b"import Std\n"
+        self.assertNotIn("proofs/InvarGenT/Planted.lean", proofs())
+        original = dict(papers)
+        for path in papers:
+            for citation in (rb"\leandecl{InvarGenT.Planted}{name}", rb"\leanmod{Planted}"):
+                with self.subTest(path=path, citation=citation):
+                    papers.update(original)
+                    papers[path] += b"\nSee " + citation + b".\n"
+                    files = proofs()
+                    self.assertIn("proofs/InvarGenT/Planted.lean", files)
+                    self.assertIn("proofs/InvarGenT/PlantedImport.lean", files)
+
+    def test_interrupted_write(self):
+        writestr = zipfile.ZipFile.writestr
+        for error in (OSError("disk full"), KeyboardInterrupt()):
+            def interrupted(archive, info, *args, **kwargs):
+                if info.filename == "b":
+                    raise error
+                writestr(archive, info, *args, **kwargs)
+
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as root, \
+                    patch.object(zipfile.ZipFile, "writestr", interrupted):
+                with self.assertRaises(type(error)):
+                    package.write_archive(Path(root) / "artifact.zip", {"a": b"1", "b": b"2"})
+                self.assertEqual(os.listdir(root), [])
+
+    def test_archive_destination(self):
+        files = {"b": b"2", "bench/setup.sh": b"1"}
+        with tempfile.TemporaryDirectory() as root:
+            output = Path(root) / "artifact.zip"
+            package.write_archive(output, files)
+            self.assertEqual(os.listdir(root), ["artifact.zip"])
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual({name: archive.read(name) for name in archive.namelist()}, files)
+        kinds = {
+            "file": lambda path: path.write_bytes(b"old"),
+            "directory": Path.mkdir,
+            "link": lambda path: path.symlink_to(__file__),
+            "dangling link": lambda path: path.symlink_to("absent"),
+            "FIFO": os.mkfifo,
+        }
+        for kind, create in kinds.items():
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as root:
+                output = Path(root) / "artifact.zip"
+                create(output)
+                before = output.lstat()
+                with self.assertRaises(FileExistsError):
+                    package.write_archive(output, files)
+                self.assertEqual(output.lstat(), before)
+                self.assertEqual(os.listdir(root), ["artifact.zip"])
 
     def test_planted_name(self):
         self.files["examples/p.gadt"] = b"(* reviewed by Lukasz Stafiniak *)"

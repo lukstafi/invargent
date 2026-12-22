@@ -3,9 +3,10 @@
 ; .github/ are data too: the paper in doc/icfp27 takes its numbers from
 ; bench/results and checks its Ubuntu TeX package list against .github/workflows/paper.yml.
 ; The checker comparison test imports the transcript reader from tools/.
-(dirs src examples doc jca bench tools .github)
+; The artifact test reads the proofs and their citation parser in lean/.
+(dirs src examples doc jca bench tools lean .github)
 
-(data_only_dirs jca bench tools .github)
+(data_only_dirs jca bench tools lean .github)
 
 ; A plain `dune build` stages what `dune install` installs and compiles the
 ; test executables in src/ (which need ounit2). A build without ounit2 can
