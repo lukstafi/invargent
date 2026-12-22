@@ -251,6 +251,10 @@ type item_event =
       error : string option;
     }
 
+(** [open_guard_inputs] (default [false]) lets the shape pass of a guard hole
+    refine every type variable of the hole's locals, written binders and
+    pattern witnesses included. Tests set it to show that the branch check
+    refuses such a shape by itself (#1039). *)
 val infer_prog :
   ?check_excluded:(Defs.loc list -> solver) ->
   ?enabled:(Strategy.t -> bool) ->
@@ -262,6 +266,7 @@ val infer_prog :
   ?on_hole_obs:(HoleObs.obs_stats -> unit) ->
   ?on_item_event:(item_event -> unit) ->
   ?guard_solver:guard_solver ->
+  ?open_guard_inputs:bool ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
   solver ->

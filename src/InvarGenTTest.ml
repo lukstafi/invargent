@@ -1540,6 +1540,21 @@ let single_guard source =
   | [pair] -> pair
   | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d in %s" (List.length rs) source)
 
+(* The report when the shape pass may refine every type variable, so that
+   only the branch check stands between a written binder and a shape (#1039). *)
+let single_guard_open_inputs source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let reports = ref [] in
+  ignore (Infer.infer_prog ~check:false
+            ~on_holes:(fun rs -> reports := rs @ !reports)
+            ~guard_solver:SearchReplays.guard_solver ~open_guard_inputs:true
+            (selected_solve [])
+            (Infer.normalize_program (InvarGenT.parse (Lexing.from_string source))));
+  match List.filter_map (fun r -> Option.map (fun g -> r, g) r.Holes.guard) !reports with
+  | [pair] -> pair
+  | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d in %s" (List.length rs) source)
+
 let apply_guard source =
   let r, _ = single_guard source in
   match Holes.guard_replacement ~source r with
@@ -2148,6 +2163,13 @@ let assert_integer_locals r names =
       | _ -> assert_failure ("expected an integer local: " ^ name))
     names
 
+(* The branch check alone must refuse a shape for a variable the definition
+   does not own. That [i] takes its shape shows that the pass ran in full. *)
+let assert_check_refuses_shape source =
+  let r, g = single_guard_open_inputs source in
+  assert_integer_locals r ["i"];
+  assert_quantifier_refusal g
+
 (* Name each index by the bindings that carry it, so that two reports'
    conjunctions compare whatever inference variables they use. *)
 let carried_comparisons g =
@@ -2214,6 +2236,7 @@ let tower_guard name start =
           ~by:"∀n [0≤n]. Array (Int, n) → Integer n" masked) in
       assert_guard_bounds 4 control;
       assert_same_comparisons g control;
+      assert_guard_bounds 4 (snd (single_guard_open_inputs masked));
       (* A written or pattern-bound element is not the definition's to
          specialize. It stays open, and the guard is refused. Since the arm
          binds it, the projection is dropped whole and i stays open too. *)
@@ -2222,7 +2245,8 @@ let tower_guard name start =
         assert_quantifier_refusal g;
         (match monomorphic_local r "leftPost", monomorphic_local r "i" with
          | Terms.TCons (CNam "Array", [TVar _; _]), TVar _ -> ()
-         | _ -> assert_failure "expected the left element and i to stay open") in
+         | _ -> assert_failure "expected the left element and i to stay open");
+        assert_check_refuses_shape source in
       let header = "let showposts leftPost middlePost rightPost =" in
       open_left (replace_once ~sub:header
                    ~by:"let showposts : ∀c, n, k, j[0 ≤ n]. Array (c, n) → Array (Int, k) → Array (Int, j) → () =\n  fun leftPost middlePost rightPost ->" masked);
@@ -9055,14 +9079,27 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
       let refused ((header, _) as parts) =
         let r, g = single_guard (source parts) in
         assert_quantifier_refusal g;
-        match monomorphic_local r "arr", monomorphic_local r "i" with
-        | Terms.TCons (CNam "Array", [TVar _; _]), TVar _ -> ()
-        | _ -> assert_failure ("expected the element and i to stay open: " ^ header) in
+        (match monomorphic_local r "arr", monomorphic_local r "i" with
+         | Terms.TCons (CNam "Array", [TVar _; _]), TVar _ -> ()
+         | _ -> assert_failure ("expected the element and i to stay open: " ^ header));
+        assert_check_refuses_shape (source parts) in
       bounds (top "let walk arr =");
       bounds (top "let walk : ∀n[0 ≤ n]. Array (Int, n) → () = fun arr ->");
       refused (top "let walk : ∀n, a[0 ≤ n]. Array (a, n) → () = fun arr ->");
       bounds (local "∀n[0 ≤ n]. Array (Int, n) → ()");
       refused (local "∀n, a[0 ≤ n]. Array (a, n) → ()"));
+  "#1039 guard: the check refuses a shape that only a dead arm forces" >:: (fun () ->
+      (* No live clause equates [x] with an integer, so the arms alone
+         would check. The refusal comes from the shape's own equation. *)
+      let source x = seq_guard_header ^ "let f" ^ x ^
+        " let rec g i = if ? then (need_pos i; if 1 <= 0 then need_pos x else ()) else () in g 1; ()\n" in
+      let old = !Defs.nodeadcode in
+      Fun.protect ~finally:(fun () -> Defs.nodeadcode := old) (fun () ->
+          Defs.nodeadcode := false;
+          assert_check_refuses_shape (source " : ∀a. a → () = fun x ->");
+          let r, g = single_guard_open_inputs (source " x =") in
+          assert_integer_locals r ["x"; "i"];
+          assert_equal (Some "1 <= i") g.Holes.guard_edit));
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
