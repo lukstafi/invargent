@@ -14085,7 +14085,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "review 43 guarded non-inductive packages fail before search (#698, #788, #879)" >:: (fun () ->
+      "review 43 guarded non-inductive packages fail before search (#698, #788, #879, #1040)" >:: (fun () ->
         let base = input_file (example_path "limit_result_keys" ^ ".gadt") in
         let no_test =
           let marker = "test (" in
@@ -14109,6 +14109,14 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           |> replace_all ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
                ~by:"i=1 ∧ 0≤x ∧ x≤1"
           |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1" in
+        (* The same key proves the step at both inputs, though key 0 admits
+           the bad payload at each (#1040). *)
+        let wide_choice = choice
+          |> replace_all ~sub:"i=1 ∧" ~by:"1≤i ∧ i≤2 ∧"
+          |> replace_all ~sub:"[0≤i ∧ i≤1]" ~by:"[1≤i ∧ i≤2]"
+          |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -1)"
+          |> replace_all ~sub:"2*r-x\"" ~by:"2*r-1\""
+          |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1" in
         let neighbor_assert =
           (no_test
            |> replace_all ~sub:"r -> next x r" ~by:"_ -> 1"
@@ -14159,6 +14167,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         let cases = [
           "notest_B",lower no_test,zero ^ " at i = 1 ∧ i + 1 = 2";
           "B_ge0",b,zero; "B_ge_neg1",neg1,minus_one; "B_stage1",stage1,minus_one;
+          (* At i = 0 the key 1/2 excludes the payload -1, so the first
+             sampled input proves nothing (#1040). *)
+          "notest_B_stage1",(variants ~minimal:min_full_c no_test).stage1,
+          minus_one ^ " at i = 1 ∧ i + 1 = 2";
           "U_shift",shifted,"≤ 1 for recursive result 1"; "min_full_B",lower min_full_c,zero;
           "min_tri_B",min_tri_b,zero; "min_single_B",min_single_b,zero;
           "missed arm",lower missed,zero ^ " at i = 1 ∧ i + 1 = 2";
@@ -14179,7 +14191,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                   let _, annot = infer_source src in
                   check_and_run annot)
                 [no_test; missed; min_full_c; b_const_succ; b_captured; min_tri_c; min_single_c;
-                 neighbor_num; choice];
+                 neighbor_num; choice; wide_choice];
               (* Reachable guard fails definitely via call-key admission. *)
               assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
                 Unavailable_key neighbor_assert;

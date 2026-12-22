@@ -671,6 +671,9 @@ let witness_at_inputs ~max_rows ~integer value inputs phi loc =
 let constant_witness ~max_rows ~integer value phi loc =
   Option.map fst (witness_at_inputs ~max_rows ~integer value [] phi loc)
 
+(* Inputs to sample for a single successor inequality. *)
+let package_input_samples = 8
+
 let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~required ~successor loc =
   let complement = function
     | [a] -> (match int_complement a with Some b -> b | None -> raise Not_found)
@@ -683,23 +686,37 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
        List.exists (fun t -> VarSet.mem result (fvs_term t) || is_nonlinear_term t) inputs ||
        List.exists is_nonlinear_atom (premise @ successor)
     then None else
-    List.find_map (fun bound ->
-        match int_complement bound with
-        | None -> None
-        | Some bad ->
-          match witness_at_inputs ~max_rows ~integer:true (Lin (1,1,result)) inputs
-                  (bad :: premise) loc with
-          | None -> None
-          | Some (payload,fixed) ->
-            (* Keep the input and payload. The recursive call can choose
-               any key admitted at that input, even if the sample did not. *)
-            let admission = fixed @ admission in
-            let sb = VarMap.singleton result (payload,loc) in
-            let opened = subst_num_formula sb post in
-            let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
-            if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
-            then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
-            else None) successor
+    let regions = List.filter_map (fun bound ->
+        Option.map (fun bad -> bound,bad :: premise) (int_complement bound)) successor in
+    (* Cut a tried input out of its region. The parts are disjoint, so no
+       inequality meets an input twice. Each input takes an integer value,
+       so [a < b] is [a + 1 <= b]. *)
+    let less a b = Leq (add a (Cst (1,1)),b,loc) in
+    let rec split region = function
+      | Eq (t,at,_) as here :: rest ->
+        (less t at :: region) :: (less at t :: region) :: split (here :: region) rest
+      | _ -> [] in
+    (* Breadth first, so every inequality has its first sample before any
+       has a second. Only a sampled input counts against [left]. An empty
+       region costs one query, and each failed sample adds at most two
+       regions per input. *)
+    let rec search left = function
+      | (bound,region) :: rest when left > 0 ->
+        (match witness_at_inputs ~max_rows ~integer:true (Lin (1,1,result)) inputs region loc with
+         | None -> search left rest
+         | Some (payload,fixed) ->
+           (* Keep the input and payload. The recursive call can choose
+              any key admitted at that input, even if the sample did not. *)
+           let admission = fixed @ admission in
+           let sb = VarMap.singleton result (payload,loc) in
+           let opened = subst_num_formula sb post in
+           let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
+           if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
+           then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
+           else search (left - 1)
+               (rest @ List.map (fun part -> bound,part) (split region fixed)))
+      | _ -> None in
+    search (package_input_samples + List.length regions - 1) regions
   with Not_found | Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
      | Coefficient_overflow -> None
 

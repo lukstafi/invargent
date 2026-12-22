@@ -5964,7 +5964,8 @@ let inhabits_arm known (_,ty,c) = match ty,closed_fields c with
 (* A test witnesses the input and arm. When no test refutes the step, an
    admitted integer tuple and a finite constructor tree for every other
    argument witness it instead: a test can miss the arm or reach it only at
-   inputs where the step holds. Tests go first, in every arm, so the
+   inputs where the step holds. [NumQuery.refuted_package_bound] bounds how
+   many such tuples it tries. Tests go first, in every arm, so the
    diagnostic names the program's own call. The live arm must pack its own result even if
    [branch_packages] moves the introduction inside the match. *)
 let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~tests =

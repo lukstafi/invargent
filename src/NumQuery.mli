@@ -71,9 +71,12 @@ val constant_witness :
 (** Sample integer [inputs] and a payload reaching the live arm, meeting
     its call requirements and violating a successor inequality at some
     admitted outer key. At those inputs every admitted key must allow the
-    payload. Pass [[]] when [admission] already fixes the inputs. Each band
-    must be a single integer comparison. Return the sampled input equalities,
-    payload and instantiated inequality, or [None] on a miss or limit. *)
+    payload. When some key excludes it, sample the remaining inputs, breadth
+    first, with one payload each: at most eight inputs for one inequality,
+    and one more for each further inequality, shared among them. Pass [[]]
+    when [admission] already fixes the inputs. Each band must be a single
+    integer comparison. Return the sampled input equalities, payload and
+    instantiated inequality, or [None] on a miss or limit. *)
 val refuted_package_bound :
   max_rows:int -> inputs:NumDefs.term list -> result:Defs.var_name ->
   admission:NumDefs.formula -> post:NumDefs.formula -> bands:NumDefs.formula list ->

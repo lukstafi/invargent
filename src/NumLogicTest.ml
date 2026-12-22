@@ -1856,6 +1856,34 @@ let tests = "NumLogic" >::: [
     assert_equal None (shifted []);
     assert_equal None (shifted [i;Cst (1,2)]);
     assert_equal None (shifted [Lin (1,1,vi "l")]));
+  "a rigid successor samples a bounded number of inputs (#1040)" >:: (fun () ->
+    let var n = Lin (1,1,VNam (Int_sort,n)) in
+    (* The key 0 excludes the payload 1 everywhere, and the payload 0 at
+       every input where [need] is positive. *)
+    let refuted ?(inputs=["i"]) ?(domain="0<=i") ?(successor="1<=l") need =
+      refuted_package_bound ~max_rows:8192 ~inputs:(List.map var inputs)
+        ~result:(VNam (Int_sort,"l"))
+        ~admission:(numeric_formula (domain ^ " ∧ 0<=x ∧ x<=1"))
+        ~post:(numeric_formula ("0<=l ∧ l<=x ∧ " ^ need ^ "<=9 x")) ~bands:[numeric_formula "2<=l"]
+        ~required:[] ~successor:(numeric_formula successor) dummy_loc
+      |> Option.map (fun (fixed,_,_) -> fixed) in
+    let at = List.map (fun (v,n) -> Eq (var v,Cst (n,1),dummy_loc)) in
+    let printer = function None -> "none" | Some phi -> Format.asprintf "%a" pr_formula phi in
+    let check msg expected actual = assert_equal ~msg ~printer (Option.map at expected) actual in
+    check "the first input" (Some ["i",0]) (refuted "0");
+    check "the last sample" (Some ["i",7]) (refuted "7 + -i");
+    check "one past the last sample" None (refuted "8 + -i");
+    check "below zero" (Some ["i",-3]) (refuted ~domain:"i<=0" "3 + i");
+    check "every admitted input fails" None (refuted ~domain:"0<=i ∧ i<=2" "3 + -i");
+    check "a second coordinate" (Some ["i",0;"j",1])
+      (refuted ~inputs:["i";"j"] ~domain:"0<=i ∧ i<=1 ∧ 0<=j ∧ j<=1" "1 + i + -j");
+    let twice = "1<=l ∧ 1<=l" in
+    check "two inequalities share nine samples" (Some ["i",4]) (refuted ~successor:twice "4 + -i");
+    (* The first inequality forces the payload 1, so only the second can
+       refute, and it reaches 4 on the tenth sample. *)
+    check "no tenth sample" None (refuted ~successor:"l<=0 ∧ 1<=l" "4 + -i");
+    let last = String.concat " ∧ " (List.init 9 (fun _ -> "l<=0") @ ["1<=l"]) in
+    check "every inequality has a first sample" (Some ["i",0]) (refuted ~successor:last "0"));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in
