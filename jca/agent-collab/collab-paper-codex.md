@@ -80,6 +80,7 @@ Given SREU instance: finite family \(E_i \vdash s_i \approx t_i\). Try to encode
 Then relevance says: \(\mathcal{T}(\mathcal{F}) \models E_i \land A \Rightarrow s_i \approx t_i\).
 
 ### Where it fails
+
 - In SREU, \(E_i\theta\) is used as **assumptions for derivability**, not required to be true in the free term algebra.
 - JCAQP’s **consistency** forces \(E_i \land A\) to be satisfiable in \(\mathcal{T}(\mathcal{F})\). After substitution, that means any ground equations in \(E_i\theta\) must be *syntactically identical*.
 - So the only way to satisfy consistency is that \(E_i\theta\) is already true in the free term algebra, which is far stronger than SREU’s premise.

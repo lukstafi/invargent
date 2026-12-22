@@ -2,7 +2,7 @@
   "name": "jca-html",
   "private": true,
   "scripts": {
-    "test": "node --test check_html.test.cjs && node check_html.cjs"
+    "test": "node --test check_lists.test.cjs check_html.test.cjs && node check_lists.cjs && node check_html.cjs"
   },
   "dependencies": {
     "mathjax": "3.2.2",

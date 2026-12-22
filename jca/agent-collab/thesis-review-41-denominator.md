@@ -51,6 +51,7 @@ Then $D a, D c \in \mathbb{Z}$.
 
 Suppose $a \ne 0$ and the open endpoint $p_0 = -c/a$ is an integer.
 Write $|a| = u/v$ with $u, v \in \mathbb{Z}_{>0}$ and $\gcd(u, v) = 1$, so $c = -a p_0$.
+
 - **Upper orientation ($a = u/v > 0$, constraint $p < p_0$).**
   The reference bound is $p \le p_0 - 1$.
   The mutant enforces $(u/v)(p - p_0) \le -1$, i.e.,

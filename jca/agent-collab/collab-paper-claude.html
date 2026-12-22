@@ -722,11 +722,14 @@ the global <span class="math inline">\(\theta\)</span></li>
 implication?</p>
 <p>If we try: <span class="math inline">\((t&#39; \doteq t) \Rightarrow
 (t&#39; \doteq s)\)</span> where <span
-class="math inline">\(t&#39;\)</span> is existentially quantified… -
-This says: “if <span class="math inline">\(t&#39; = t\)</span>, then
+class="math inline">\(t&#39;\)</span> is existentially quantified…</p>
+<ul>
+<li>This says: “if <span class="math inline">\(t&#39; = t\)</span>, then
 <span class="math inline">\(t&#39; = s\)</span>”, i.e., <span
-class="math inline">\(t = s\)</span> - This is too strong - it requires
-exact equality, not just matching</p>
+class="math inline">\(t = s\)</span></li>
+<li>This is too strong - it requires exact equality, not just
+matching</li>
+</ul>
 <p><strong>Alternative:</strong> Use the structure of T(F) directly.</p>
 <p><span class="math inline">\(t\)</span> matches <span
 class="math inline">\(s\)</span> (i.e., <span
@@ -936,12 +939,15 @@ Computation</h2>
 <section id="setup" class="level3">
 <h3>7.1 Setup</h3>
 <p><strong>Signature:</strong> <span class="math inline">\(\mathcal{F} =
-\{f/2, g/2, a/0, b/0, z/0, s/1\}\)</span> - <span
-class="math inline">\(f, g\)</span>: binary constructors for different
-purposes - <span class="math inline">\(a, b\)</span>: alphabet constants
-- <span class="math inline">\(z, s\)</span>: encoding natural numbers
+\{f/2, g/2, a/0, b/0, z/0, s/1\}\)</span></p>
+<ul>
+<li><span class="math inline">\(f, g\)</span>: binary constructors for
+different purposes</li>
+<li><span class="math inline">\(a, b\)</span>: alphabet constants</li>
+<li><span class="math inline">\(z, s\)</span>: encoding natural numbers
 (<span class="math inline">\(z = 0\)</span>, <span
-class="math inline">\(s(n) = n+1\)</span>)</p>
+class="math inline">\(s(n) = n+1\)</span>)</li>
+</ul>
 <p><strong>Observation:</strong> The answer <span
 class="math inline">\(A\)</span> is an existentially quantified
 conjunction of equations. The terms in these equations can be
@@ -963,13 +969,17 @@ entire halting computation as a term structure.</p>
 <section id="encoding-configurations" class="level3">
 <h3>7.3 Encoding Configurations</h3>
 <p>Configuration: <span class="math inline">\((q, \text{left},
-\text{pos}, \text{right})\)</span> - <span
-class="math inline">\(q\)</span>: state (encoded as a constant or term)
-- <span class="math inline">\(\text{left}\)</span>: tape contents to the
-left (as a list term) - <span class="math inline">\(\text{pos}\)</span>:
-symbol under the head - <span
-class="math inline">\(\text{right}\)</span>: tape contents to the right
-(as a list term)</p>
+\text{pos}, \text{right})\)</span></p>
+<ul>
+<li><span class="math inline">\(q\)</span>: state (encoded as a constant
+or term)</li>
+<li><span class="math inline">\(\text{left}\)</span>: tape contents to
+the left (as a list term)</li>
+<li><span class="math inline">\(\text{pos}\)</span>: symbol under the
+head</li>
+<li><span class="math inline">\(\text{right}\)</span>: tape contents to
+the right (as a list term)</li>
+</ul>
 <p>Encode as: <span class="math inline">\(\text{config}(q, \text{left},
 \text{pos}, \text{right})\)</span> using a 4-ary constructor.</p>
 </section>
@@ -1631,9 +1641,12 @@ a)\)</span> (constants are unchanged). So <span
 class="math inline">\(f(a, a) \neq f(f(a, a), a)\)</span>. Not a
 match.</p>
 <p>Let’s try <span class="math inline">\(\theta(x) = z\)</span> (a fresh
-variable) and <span class="math inline">\(\theta(y) = z\)</span>. -
-<span class="math inline">\(\theta(l_i) = f(z, z)\)</span> - <span
-class="math inline">\(\theta(r_i) = f(f(z, z), z)\)</span></p>
+variable) and <span class="math inline">\(\theta(y) = z\)</span>.</p>
+<ul>
+<li><span class="math inline">\(\theta(l_i) = f(z, z)\)</span></li>
+<li><span class="math inline">\(\theta(r_i) = f(f(z, z),
+z)\)</span></li>
+</ul>
 <p>Does <span class="math inline">\(f(z, z)\)</span> match <span
 class="math inline">\(f(f(z, z), z)\)</span>? We need <span
 class="math inline">\(\sigma\)</span> such that <span
@@ -1643,9 +1656,12 @@ This requires <span class="math inline">\(\sigma(z) = f(z, z)\)</span>
 and <span class="math inline">\(\sigma(z) = z\)</span>, which is
 impossible.</p>
 <p>Let’s try <span class="math inline">\(\theta(x) = x\)</span>
-(identity) and <span class="math inline">\(\theta(y) = y\)</span>. -
-<span class="math inline">\(\theta(l_i) = f(x, y)\)</span> - <span
-class="math inline">\(\theta(r_i) = f(f(x, x), y)\)</span></p>
+(identity) and <span class="math inline">\(\theta(y) = y\)</span>.</p>
+<ul>
+<li><span class="math inline">\(\theta(l_i) = f(x, y)\)</span></li>
+<li><span class="math inline">\(\theta(r_i) = f(f(x, x),
+y)\)</span></li>
+</ul>
 <p>Does <span class="math inline">\(f(x, y)\)</span> match <span
 class="math inline">\(f(f(x, x), y)\)</span>? We need <span
 class="math inline">\(\sigma\)</span> such that <span
@@ -1964,17 +1980,21 @@ class="math inline">\(\sigma\)</span></li>
 \beta, w: (X \doteq \beta) \land (f(w, w) \doteq f(X, X))\)</span></p>
 <p>Wait, that’s not quite right either. Let me think step by step.</p>
 <p>The matching condition is: <span
-class="math inline">\(\sigma(\theta(x)) = \theta(f(x, x))\)</span>. -
-<span class="math inline">\(\theta(x)\)</span> is represented by <span
-class="math inline">\(X\)</span> - <span
-class="math inline">\(\theta(f(x, x)) = f(\theta(x), \theta(x)) = f(X,
-X)\)</span> - <span class="math inline">\(\sigma\)</span> substitutes
-variables in <span class="math inline">\(\theta(x) = X\)</span>. If
-<span class="math inline">\(X = \beta\)</span> (a fresh variable), then
-<span class="math inline">\(\sigma(\beta) = w\)</span>. - So <span
-class="math inline">\(\sigma(\theta(x)) = \sigma(\beta) = w\)</span>. -
-The condition is: <span class="math inline">\(w = f(X, X) = f(\beta,
-\beta)\)</span>.</p>
+class="math inline">\(\sigma(\theta(x)) = \theta(f(x, x))\)</span>.</p>
+<ul>
+<li><span class="math inline">\(\theta(x)\)</span> is represented by
+<span class="math inline">\(X\)</span></li>
+<li><span class="math inline">\(\theta(f(x, x)) = f(\theta(x),
+\theta(x)) = f(X, X)\)</span></li>
+<li><span class="math inline">\(\sigma\)</span> substitutes variables in
+<span class="math inline">\(\theta(x) = X\)</span>. If <span
+class="math inline">\(X = \beta\)</span> (a fresh variable), then <span
+class="math inline">\(\sigma(\beta) = w\)</span>.</li>
+<li>So <span class="math inline">\(\sigma(\theta(x)) = \sigma(\beta) =
+w\)</span>.</li>
+<li>The condition is: <span class="math inline">\(w = f(X, X) = f(\beta,
+\beta)\)</span>.</li>
+</ul>
 <p>So the equation is: <span class="math inline">\(w \doteq f(\beta,
 \beta)\)</span>.</p>
 <p>And the answer is: <span class="math inline">\(\exists \beta, w: (X
@@ -2216,12 +2236,16 @@ equations</li>
 <h3>17.21 Representing Terms as Data</h3>
 <p>We can represent semi-unification terms as ground terms in T(F) using
 a “quoting” scheme.</p>
-<p>Signature: <span class="math inline">\(\{var/1, app/2, c/0\}\)</span>
-- <span class="math inline">\(var(n)\)</span> represents variable <span
-class="math inline">\(x_n\)</span> (using numerals for <span
-class="math inline">\(n\)</span>) - <span class="math inline">\(app(t_1,
-t_2)\)</span> represents application/pairing - <span
-class="math inline">\(c\)</span> represents some constant</p>
+<p>Signature: <span class="math inline">\(\{var/1, app/2,
+c/0\}\)</span></p>
+<ul>
+<li><span class="math inline">\(var(n)\)</span> represents variable
+<span class="math inline">\(x_n\)</span> (using numerals for <span
+class="math inline">\(n\)</span>)</li>
+<li><span class="math inline">\(app(t_1, t_2)\)</span> represents
+application/pairing</li>
+<li><span class="math inline">\(c\)</span> represents some constant</li>
+</ul>
 <p>Then a term like <span class="math inline">\(f(x_1, x_2)\)</span> is
 represented as <span class="math inline">\(app(c_f, app(var(1),
 var(2)))\)</span> (where <span class="math inline">\(c_f\)</span>
