@@ -42,7 +42,7 @@ sys.path.insert(0, str(ROOT / "doc/icfp27"))
 import gen_numbers  # noqa: E402
 
 TABLES = ("results", "entry_any", "floor_division", "ablation")
-PUBLICATION = ("toolchain.txt", "invariant_retries.csv",
+PUBLICATION = ("toolchain.txt", "invariant_retries.csv", "round_trip.csv",
                *(table + ext for table in TABLES for ext in (".csv", ".md")))
 REPEATS = ("binary_plus_harder", "interior_result_key", "switched_result_band")
 SAMPLE = ("liquid_bsearch",)
@@ -168,6 +168,7 @@ def run(out, subset, mutation, faults):
         run_fault_study(out, revision, ablation, FAULT_SAMPLE if subset else ())
     evaluate("--entry", "any", *checked, *selected)
     evaluate(*limits, *selected, script="floor_division.py")
+    evaluate("--round-trip", *limits, *selected)
     for name, path in repeats(subset):
         print(f"{path} load {os.getloadavg()}", file=sys.stderr)
         evaluate("--export-only", *limits, name, dest=(out / path).parent, jobs=1)
@@ -207,6 +208,22 @@ def read_retries(directory, revision, results):
     return retries
 
 
+def read_round_trip(directory, revision, compiler, results):
+    """Read round_trip.csv, which has a row for each row of results.csv."""
+    table = compare.read_run(directory / "round_trip.csv")
+    if (table[2].get("invargent") != revision
+            or table[2].get("compiler_sha256") != compiler):
+        raise ValueError(f"round_trip.csv: expected rows measured at {revision}")
+    if table[1].keys() != results.keys():
+        raise ValueError("round_trip.csv: expected the programs of results.csv")
+    # A run near the time limit can end either way, so this does not fail the half.
+    for (name, _), row in sorted(table[1].items()):
+        if (row["invargent"] == "accepts") != (results[name, ""]["invargent"] == "accepts"):
+            print(f"{directory}: {name} is accepted in only one of results.csv "
+                  "and round_trip.csv", file=sys.stderr)
+    return table
+
+
 def read_tables(directory, receipt):
     revision = receipt["measured_revision"]
     toolchain = ev.parse_header_meta((directory / "toolchain.txt").read_text(
@@ -221,6 +238,8 @@ def read_tables(directory, receipt):
             raise ValueError(f"{name}.csv: expected rows measured at {revision}")
         tables[name] = table
     retries = read_retries(directory, revision, tables["results"][1].values())
+    round_trip = read_round_trip(directory, revision, toolchain["compiler_sha256"],
+                                 tables["results"][1])
     times = {}
     for name, path in repeats(receipt["subset"]):
         _, rows, meta = compare.read_run(directory / path)
@@ -228,7 +247,7 @@ def read_tables(directory, receipt):
                 or rows[name, ""]["invargent"] != "accepts"):
             raise ValueError(f"{path}: expected one acceptance at {revision}")
         times.setdefault(name, []).append(float(rows[name, ""]["infer_time"]))
-    return tables, times, retries
+    return tables, times, retries, round_trip
 
 
 def load_run(directory, platform):
@@ -270,8 +289,8 @@ def baseline_tables(publication):
 
 
 def summarize(mac, linux, baseline=None, published=None):
-    first, left, mac_times, mac_retries = load_run(mac, "darwin")
-    second, right, linux_times, linux_retries = load_run(linux, "linux")
+    first, left, mac_times, mac_retries, mac_trip = load_run(mac, "darwin")
+    second, right, linux_times, linux_retries, linux_trip = load_run(linux, "linux")
     revision = first["measured_revision"]
     if revision != second["measured_revision"] or first["subset"] != second["subset"]:
         raise ValueError("both hosts must measure the same revision and selection")
@@ -306,6 +325,10 @@ def summarize(mac, linux, baseline=None, published=None):
                 a, b = mac_retries.get(name, "missing"), linux_retries.get(name, "missing")
                 if a != b:
                     print(f"invariant_retries.csv: {name}: Mac {a}, Linux {b}")
+        # Its rows stay out of the paired counts, which the paper gives for four tables.
+        print("round_trip: Mac vs Linux")
+        if compare.show_changes(mac_trip, linux_trip):
+            changed.append("round_trip")
         if changed:
             raise ValueError("cross-host differences in " + ", ".join(changed))
 

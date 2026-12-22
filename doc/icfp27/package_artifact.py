@@ -79,7 +79,7 @@ PUBLISHED = (
     RESULTS, RETRIES, "bench/results/toolchain.txt",
     "bench/results/entry_any.csv", "bench/results/ablation.csv",
     "bench/results/checker_solvers.csv", "bench/results/floor_division.csv",
-    "bench/results/pre_witness.csv", CROSS_HOST, "bench/results/mutation/*.csv",
+    "bench/results/pre_witness.csv", "bench/results/round_trip.csv", CROSS_HOST, "bench/results/mutation/*.csv",
     "bench/results/search_faults/*.csv",
     f"{PAPER}/gen_numbers.py", f"{PAPER}/numbers.tex", f"{PAPER}/tables.tex",
     f"{PAPER}/count_checker.ml", f"{PAPER}/checker-lines.tex", f"{PAPER}/artifact.md",

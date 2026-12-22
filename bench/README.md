@@ -8,7 +8,7 @@ python3 bench/evaluate.py
 
 Whenever you update `results/results.csv`, [regenerate `results/invariant_retries.csv`](#datatype-invariants) before generating the paper's numbers. The replay records the SHA-256 of the entire results file, so even an edit to an annotation count changes the digest.
 
-The script builds InvarGenT, runs every program in `programs.tsv`, and writes [`results/results.csv`](results/results.csv), [`results/results.md`](results/results.md) and `results/toolchain.txt`. Every result CSV records its run provenance in leading `# key: value` lines (`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`, solver versions where applicable, and limits) and per-row `flags` and `fixture_sha256`. The `invargent` line reads `unknown` when the script runs outside a Git checkout of this repository, as in the unpacked artifact. A solver provenance line records `not run` when the solver is on `PATH` but omitted via `--solvers`, and `not installed` when it is absent (older files use `not installed` for both). Unknown names in `--solvers`, or a non-empty list with no installed solver on `PATH`, fail before any run. Pass `--solvers ''` to run InvarGenT without CHC solvers in the default evaluation; `--entry any` requires at least one installed solver from the list. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. `python3 bench/evaluate.py --ablation` writes the ablation instead. `python3 bench/evaluate.py --reached-only` runs only the default ablation pass and writes `reached.csv`.
+The script builds InvarGenT, runs every program in `programs.tsv`, and writes [`results/results.csv`](results/results.csv), [`results/results.md`](results/results.md) and `results/toolchain.txt`. Every result CSV records its run provenance in leading `# key: value` lines (`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`, solver versions where applicable, and limits) and per-row `flags` and `fixture_sha256`. The `invargent` line reads `unknown` when the script runs outside a Git checkout of this repository, as in the unpacked artifact. A solver provenance line records `not run` when the solver is on `PATH` but omitted via `--solvers`, and `not installed` when it is absent (older files use `not installed` for both). Unknown names in `--solvers`, or a non-empty list with no installed solver on `PATH`, fail before any run. Pass `--solvers ''` to run InvarGenT without CHC solvers in the default evaluation; `--entry any` requires at least one installed solver from the list. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. `python3 bench/evaluate.py --ablation` writes the ablation instead. `python3 bench/evaluate.py --round-trip` [checks each inferred interface against its program](#the-interface-round-trip) and writes `round_trip.csv`. `python3 bench/evaluate.py --reached-only` runs only the default ablation pass and writes `reached.csv`.
 
 `bench/setup.sh` installs the tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. On x86_64 Linux it puts z3 5.4.1 there too, the release build CI uses; elsewhere z3 comes from the package manager. `bench/setup.sh --solvers` stops there. `bench/setup.sh --eldarica` and `bench/setup.sh --golem` run only that solver's step, exiting with an error instead of skipping when the requested version is missing from `PATH` and the platform has no release build. With ghcup present (`brew install ghcup`), the default mode also installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. Any other or extra argument is an error. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
@@ -36,7 +36,9 @@ python3 -B bench/regenerate.py run "$scratch/linux"
 
 Each host runs the manifest, ablation, unconstrained entry and floor division
 with four jobs and the [paper limits](#limits). It rechecks the ablation
-serially on its original host. Three serial rounds repeat
+serially on its original host. It then takes the
+[interface round trip](#the-interface-round-trip).
+Three serial rounds repeat
 `binary_plus_harder`, `interior_result_key` and `switched_result_band`
 in export-only mode. The invariant replay builds the measured revision
 and binds its counts to that host's new `results.csv`.
@@ -83,7 +85,8 @@ The command reports baseline changes on stderr. It checks the four CSV
 revisions against `toolchain.txt`, including the floor-division check from
 the paper, then uses [compare.py](compare.py) with ablation semantics
 for the ablation table. Each replay must give one nonnegative retry
-count per accepted program. A difference in those counts or in any
+count per accepted program. The round-trip table must have the programs of
+`results.csv`. A difference in the retry counts, in the round trip or in any
 non-timing table field stops the comparison. Use the JSON only on
 exit zero. It gives the SHA-256 digests of the four Mac CSV tables
 (`table_sha256`), paired counts by
@@ -94,7 +97,7 @@ null statistics. The paired total covers the four tables alone.
 
 The command leaves publication to the author. After reviewing the full
 comparison, publish the Mac CSV and Markdown files for the four tables,
-`toolchain.txt` and `invariant_retries.csv` together under `bench/results/`.
+`toolchain.txt`, `invariant_retries.csv` and `round_trip.csv` together under `bench/results/`.
 Publish the four CSVs of `search_faults/` with them when the run made them.
 Rerun the comparison with `--published REV` to verify all these files
 byte for byte and fill in `publication_revision` (initially null), and
@@ -169,6 +172,59 @@ With `--entry any` the script also exports each ordinary CHC problem with `-horn
 Each `answer_solves*` or `any_answer_solves*` verdict in the CSV has a companion `_time` column in seconds. It measures the whole InvarGenT invocation, including runs that time out or leave no export. If the exporter retries, the column records the last attempt. A skipped check has a blank time. The near-cap list in `entry_any.md` names each answer-check cell that took at least 95% of the recorded `--answer-timeout`, with its elapsed time and cap. That cutoff covers a completed run as close to its cap as the 174.63 s run at the 180 s limit in #279. Older CSVs can still render without these columns.
 
 The report compares each definite verdict with the prediction for its arithmetic reading. A passing `-horn_check_answer -horn_entry any` predicts sat. When the default answer check passes and the `any` check reports failures only at entries, the report expects unsat if the inferred root preconditions are weakest. The report lists definite verdicts without predictions alongside disagreements and failed checks. Sat where unsat was expected, with a checked model, means some root is safe on more inputs than its inferred precondition admits. Unsat where sat was expected points at the export or the solver. Choose at least one installed solver for this mode. `python3 bench/evaluate.py --entry-any-render` rebuilds `entry_any.md` from `entry_any.csv` without running InvarGenT or any solver, keeping the recorded solver provenance and recomputing predictions from the structured diagnostics (`any_answer_stops_at_json`, `any_answer_stops_at_int_json`) for each arithmetic reading.
+
+## The interface round trip
+
+`invargent -verify` reads a program's `.gadti` back as rigid contracts. A
+program can fail against the interface inferred for it, because a contract
+takes away choices the search made. This measurement counts the programs that
+pass:
+
+```bash
+python3 -B bench/evaluate.py --round-trip --jobs 4
+```
+
+For each program of the manifest, the script infers the interface in a fresh
+directory with the row's flags and the checker on. If the program is accepted,
+a second process runs `-verify` with the same flags. The first run gets the
+180 s of the main table. A run near that limit can still end differently in the
+two tables, and `bench/regenerate.py` reports each program that only one of them
+accepts. The second run gets
+360 s (`--verify-timeout`), because the search under a contract can take much
+longer than the inference did. When the limit was chosen, the slowest program
+to verify was `avl_tree`, within 240 s, and the next run to end took over 570 s.
+Check `time` for runs near the limit before publishing a new table. On an `-auto` row, the second run takes
+the settings that won the first, since the compiler refuses `-auto` beside
+`-verify`.
+
+The outcomes go to [`results/round_trip.csv`](results/round_trip.csv).
+`invargent` and `infer_time` describe the first run, `round_trip` and `time` the
+second. On an accepted program `round_trip` is one of these:
+
+| `round_trip` | The `-verify` run |
+|---|---|
+| `verified` | succeeds |
+| `no_convergence` | stops with `Answers do not converge` |
+| `no_answer` | stops with another `No answer in ...` |
+| `contradiction` | stops with `Contradiction in ...` |
+| `less_general` | infers a type less general than the interface |
+| `contract_undecided` | cannot decide that comparison |
+| `refuted`, `undecided` | infers an answer that the checker refuses |
+| `timeout` | exceeds the limit |
+| `killed` | ends on a signal |
+| `other` | fails in a way not listed here |
+
+`gen_numbers.py` turns the table into the counts and the classes of failure in
+the paper's Limitations. It refuses a table that does not cover the manifest,
+one measured on uncommitted changes, and one with a `killed` or `other` row,
+for which the paper has no words. For an `other` row, read `detail`, name the
+class in `ROUND_TRIP_LINES` of `evaluate.py` and in `ROUND_TRIP_CLASSES` of
+`gen_numbers.py`, and measure again.
+
+The table records its own revision, which the paper prints.
+[`bench/regenerate.py run`](#regenerating-the-evaluation-on-two-hosts) produces
+it with the other tables. To replace the table alone, commit first, run the
+command above, and then run `dune build @paper`.
 
 ## The benchmark set
 

@@ -20,7 +20,7 @@ manifest rule that no dsolve or gadt row carries a type annotation on a
 definition, toplevel or local, manifest tag validation, exact-division control pairing and
 CheckProgramFlags and CheckCyclicTags negative controls, `separate_precondition` ablation, `-no_cycles` and `cycle_written` ablation
 over written direct cycles, ablation `budget_hints` extraction and recording,
-`--reached-only` default-run reached counts and
+`--reached-only` default-run reached counts, `--round-trip` and
 `compare.py` diffs (including `--ablation` and `--ignore-strategies`),
 `CheckProgramFlags --list` and `parity_tally.py` classification and CSV
 diffing, target matching under the lexer's aliases (checked against
@@ -1690,6 +1690,124 @@ exit 2
                 self.assertIn("error: broader_guard: broader_guard.smt2:", proc.stderr)
                 self.assertIn("missing final (check-sat)", proc.stderr)
                 self.assertFalse(os.path.exists(out))
+
+
+class RoundTripTest(unittest.TestCase):
+    """--round-trip on live programs, and its outcomes on a double of the compiler."""
+
+    def test_live_programs(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            proc = run_evaluate(["--round-trip", "--out", scratch,
+                                 "broader_guard", "liquid_gauss_rowMax_2"])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("1 of 2 accepted programs verify", proc.stderr)
+            self.assertEqual(os.listdir(scratch), ["round_trip.csv"])
+            header, _, rows = evaluate.read_csv_with_header(Path(scratch, "round_trip.csv"))
+            self.assertIn("programs: %d" % len(evaluate.load_programs()), header)
+            self.assertIn("limits: InvarGenT 180 s per program, checker -check_timeout 60000 "
+                          "(60 s), -verify 360 s per program", header)
+            self.assertEqual(
+                [(r["program"], r["invargent"], r["round_trip"], r["detail"]) for r in rows],
+                [("broader_guard", "accepts", "verified", ""),
+                 ("liquid_gauss_rowMax_2", "accepts", "no_answer",
+                  "No answer in type: term abduction failed")])
+            self.assertEqual(rows[0]["fixture_sha256"], evaluate.fixture_sha256("broader_guard"))
+
+    def outcome(self, first, second, *, flags="", rewrite=False):
+        """Run one row on a compiler whose two runs end as given."""
+        self.commands = []
+
+        def fake_run(cmd, timeout, cwd):
+            self.commands.append(cmd)
+            self.assertEqual(timeout, 360 if "-verify" in cmd else 180)
+            if "-verify" not in cmd or rewrite:
+                Path(cwd, "broader_guard.gadti").write_text(str(len(self.commands)))
+            return (*(second if "-verify" in cmd else first), 1.0)
+
+        args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000,
+                                     keep=False)
+        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+            return evaluate.round_trip(("broader_guard", "sprint", flags, "", ""), args)
+
+    def test_failures(self):
+        accepted = (0, "")
+        for second, expected in (
+            ((None, ""), "timeout"),
+            ((-9, ""), "killed"),
+            ((2, "File:\nContradiction in type: Type mismatch\ntypes involved:\n"), "contradiction"),
+            ((2, "The interface p.gadti requires a more general type for f, and the inferred "
+                 "type needs more:\n  0 <= n"), "less_general"),
+            ((2, "The interface p.gadti could not be verified for f (budget):\n"),
+             "contract_undecided"),
+            ((2, "Checker: [undecided] 1 obligation fails:"), "undecided"),
+            # A diagnostic quoted inside another line classifies nothing.
+            ((2, "Note: No answer in type: Answers do not converge"), "other"),
+        ):
+            with self.subTest(expected=expected):
+                row = self.outcome(accepted, second)
+                self.assertEqual((row["invargent"], row["round_trip"]), ("accepts", expected))
+                self.assertIn(expected, evaluate.ROUND_TRIP_FAILURES)
+
+    def test_unaccepted_program_is_not_verified(self):
+        for first, expected in (((2, "No answer in type: x"), "rejects"), ((None, ""), "timeout"),
+                                ((2, "Checker: [refuted] 1 obligation fails:"), "checker rejects")):
+            with self.subTest(expected=expected):
+                row = self.outcome(first, (0, ""))
+                self.assertEqual(row["invargent"], expected)
+                self.assertNotIn("round_trip", row)
+                self.assertEqual(len(self.commands), 1)
+
+    def test_tool_errors(self):
+        crash = (2, "Checker: z3 stopped responding")
+        for row, message in (
+            (self.outcome((0, ""), crash), "z3 stopped responding"),
+            (self.outcome(crash, (0, "")), "z3 stopped responding"),
+            (self.outcome((0, ""), (0, ""), rewrite=True), "changed the interface"),
+            (self.outcome((0, ""), (0, ""), flags="-auto"), "-auto settings"),
+        ):
+            self.assertIn(message, row["tool_error"])
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch, \
+             mock.patch.object(evaluate.tempfile, "tempdir", scratch):
+            row = evaluate.round_trip(("no_such_program", "sprint", "", "", ""),
+                                      types.SimpleNamespace(keep=False))
+            self.assertIn("no_such_program.gadt", row["tool_error"])
+            self.assertEqual(os.listdir(scratch), [])
+
+    def test_keep_leaves_the_interface_and_the_source(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            for keep in ((), ("--keep",)):
+                work = Path(scratch, "work" + "".join(keep))
+                work.mkdir()
+                proc = run_evaluate(["--round-trip", *keep, "--out", str(Path(scratch, "out")),
+                                     "liquid_gauss_rowMax_2"], dict(os.environ, TMPDIR=str(work)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(
+                    sorted(path.name for path in work.glob("invargent-round-trip-*/*")),
+                    ["liquid_gauss_rowMax_2.gadt", "liquid_gauss_rowMax_2.gadti"] if keep else [])
+
+    def test_auto_row_verifies_under_the_winning_settings(self):
+        args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000,
+                                     keep=False)
+        row = evaluate.round_trip(("non_pointwise_leq", "gadt", "-auto", "", ""), args)
+        self.assertEqual((row.get("tool_error"), row["flags"], row["round_trip"]),
+                         (None, "-auto", "verified"))
+        self.outcome((0, "InvarGenT: Auto settings: -prefer_guess (attempt 5)\n"), (0, ""),
+                     flags="-full_annot -auto")
+        self.assertIn("-prefer_guess", self.commands[1])
+        self.assertIn("-full_annot", self.commands[1])
+        self.assertNotIn("-auto", self.commands[1])
+
+    def test_refuses_another_mode(self):
+        for mode in ("--export-only", "--reached-only", "--ablation", "--recheck",
+                     "--entry-any-render", "--entry=any"):
+            with self.subTest(mode=mode):
+                proc = run_evaluate(["--round-trip", mode])
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("--round-trip cannot be combined", proc.stderr)
+
+    def test_paper_names_every_class(self):
+        self.assertEqual(set(gen_numbers.ROUND_TRIP_CLASSES) | {"killed", "other"},
+                         set(evaluate.ROUND_TRIP_FAILURES))
 
 
 class AblationCompilerTest(unittest.TestCase):

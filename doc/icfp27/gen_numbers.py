@@ -13,10 +13,11 @@ integer seconds. The Horn answer and model check budget is unused.
     dune build @paper                        # the same, then the PDF
 
 Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
-toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, cross_host.json,
+toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, round_trip.csv,
+cross_host.json,
 the three CSVs in mutation/, and the four CSVs in search_faults/. --results-dir relocates these
-files. For a fresh evaluation without pre_witness.csv, checker_solvers.csv, cross_host.json,
-mutation/, or search_faults/, the corresponding historical data still come from
+files. For a fresh evaluation without pre_witness.csv, checker_solvers.csv, round_trip.csv,
+cross_host.json, mutation/, or search_faults/, the corresponding historical data still come from
 <root>/bench/results. The manifests stay in bench/{dsolve,liquidhaskell}.tsv and
 bench/search_faults/manifest.tsv.
 
@@ -38,6 +39,15 @@ failure has no checker verdict. Only the structured rejection_kind tells
 where it failed. The invariant count reads one nonnegative retry count per
 accepted program. The replay's results_sha256 covers every byte of results.csv,
 including metadata. An absent or stale replay leaves the count open.
+
+The ``-verify`` round trip reads the invargent revision, limits and programs
+headers of round_trip.csv and its program, tier, invargent, round_trip and
+fixture_sha256 columns. A row must have every cell and a whole digest in the
+last column, so a table cut inside its last row is refused. The programs header must equal the number of rows, so a selection or
+a truncated table is refused. Accepted rows, and no others, must have
+round_trip ``verified`` or a key of ROUND_TRIP_CLASSES. The paper has no words
+for ``killed`` and ``other``, and none for a table without failures. All three
+are refused. The generator does not read detail or either time.
 
 The full table reads checker_time (seconds with three decimal places) and
 obligations (an unsigned count) together on checked successes. Both cells
@@ -223,6 +233,7 @@ ABLATION_ATOM_OUTCOMES = frozenset({
 ABLATION_UNSTABLE_RE = re.compile(r"^unstable \(([^,]+), then ([^)]+)\)$")
 ABLATION_MODES = frozenset({"reached", "full"})
 INFER_LIMIT_RE = re.compile(r"(?:^|, )InvarGenT ([0-9]+) s per program(?=, |$)")
+VERIFY_LIMIT_RE = re.compile(r"(?:^|, )-verify ([0-9]+) s per program(?=, |$)")
 CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?=, |$)")
 ABLATION_LIMIT_RE = re.compile(r"^InvarGenT ([0-9]+) s per run(?:, |$)")
 ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
@@ -269,6 +280,17 @@ HIGHLIGHT_STRATEGIES = (
     "call_inputs",
 )
 NO_CYCLES_VARIANT = "no_cycles"
+# What a failed `-verify` run fails on, in the words of the paper.
+ROUND_TRIP_CLASSES = {
+    "no_convergence": "a search that does not converge",
+    "no_answer": "a search that finds no answer",
+    "contradiction": "a contradiction with the contract",
+    "less_general": "an interface more general than the inferred type",
+    "contract_undecided": "an undecided comparison with the interface",
+    "refuted": "an answer that the checker refutes",
+    "undecided": "an answer that the checker leaves undecided",
+    "timeout": "the time limit of %s",
+}
 CROSS_HOST_TABLES = ("results", "entry_any", "floor_division", "ablation")
 CROSS_HOST_MACROS = (
     "CrossHostPairedRows",
@@ -1530,10 +1552,10 @@ def limits_header(header, label):
     return limits
 
 
-def seconds_limit(limits, pattern, name):
+def seconds_limit(limits, pattern, name, label="results.csv"):
     matches = pattern.findall(limits)
     if len(matches) != 1:
-        raise ValueError(f"results.csv: expected one {name} time limit")
+        raise ValueError(f"{label}: expected one {name} time limit")
     return r"%d\,s" % int(matches[0])
 
 
@@ -1571,6 +1593,48 @@ def solver_agreement(csv_path):
         "Limit": checker_limit(limits_header(header, label), label), "Programs": len(rows),
         "Queried": sum(int(r["sat"]) + int(r["unsat"]) > 0 for r in rows),
         "Queries": sat + unsat, "Sat": sat, "Unsat": unsat,
+    }
+
+
+def round_trip_counts(csv_path):
+    """Count the accepted programs that verify against their own interfaces."""
+    label = "round_trip.csv"
+    header, columns, rows = read_csv_table(csv_path, label)
+    read = {"program", "tier", "invargent", "round_trip", "fixture_sha256"}
+    if not read <= set(columns):
+        raise ValueError(f"{label}: missing columns")
+    meta = parse_header_meta(header, {"programs", "invargent"}, label)
+    if not re.fullmatch("[0-9a-f]{40}", meta.get("invargent", "")):
+        raise ValueError(f"{label}: expected a clean compiler revision")
+    if not rows or meta.get("programs") != str(len(index_programs(rows, label))):
+        raise ValueError(f"{label}: incomplete manifest")
+    outcomes = Counter()
+    for row in rows:
+        if None in row.values() or not re.fullmatch("[0-9a-f]{64}", row["fixture_sha256"]):
+            raise ValueError(f"{label}: incomplete row for {row['program']}")
+        verdict, outcome = row["invargent"], row["round_trip"]
+        if row["tier"] not in TIERS or verdict not in TABLE_VERDICTS:
+            raise ValueError(f"{label}: invalid tier or verdict for {row['program']}")
+        if verdict != "accepts":
+            valid = outcome == ""
+        else:
+            valid = outcome == "verified" or outcome in ROUND_TRIP_CLASSES
+            outcomes[outcome] += 1
+        if not valid:
+            raise ValueError(f"{label}: unexpected round_trip {outcome!r} for {row['program']}")
+    limit = seconds_limit(limits_header(header, label), VERIFY_LIMIT_RE, "-verify", label)
+    accepted, verified = sum(outcomes.values()), outcomes.pop("verified", 0)
+    if not outcomes:
+        raise ValueError(f"{label}: no failures, so the paper's sentence on them needs new words")
+    # Largest class first, then in the order of ROUND_TRIP_CLASSES.
+    classes = sorted(outcomes, key=lambda k: (-outcomes[k], list(ROUND_TRIP_CLASSES).index(k)))
+    return {
+        "Revision": meta["invargent"][:8],
+        "Accepted": accepted,
+        "Verified": verified,
+        "Failed": accepted - verified,
+        "Classes": join_prose([
+            f"{ROUND_TRIP_CLASSES[k].replace('%s', limit)} ({outcomes[k]})" for k in classes]),
     }
 
 
@@ -1815,6 +1879,11 @@ def main():
             solver_run = path("bench", "results", "checker_solvers.csv")
         for name, value in solver_agreement(solver_run).items():
             define("Solver" + name, value)
+        round_trip = os.path.join(results_dir, "round_trip.csv")
+        if args.results_dir and not os.path.lexists(round_trip):
+            round_trip = path("bench", "results", "round_trip.csv")
+        for name, value in round_trip_counts(round_trip).items():
+            define("RoundTrip" + name, value)
         baseline = os.path.join(results_dir, "pre_witness.csv")
         if args.results_dir and not os.path.exists(baseline):
             baseline = path("bench", "results", "pre_witness.csv")

@@ -515,6 +515,86 @@ class GenNumbersCliTest(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("checker_solvers.csv: " + message, proc.stderr)
 
+    def test_round_trip(self):
+        root = ROOT / "bench/results"
+        header, fields, rows = _read_csv_with_header(root / "round_trip.csv")
+        accepted = [r for r in rows if r["invargent"] == "accepts"]
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        self.assertEqual(saved["RoundTripAccepted"], str(len(accepted)))
+        self.assertEqual(saved["RoundTripVerified"],
+                         str(sum(r["round_trip"] == "verified" for r in accepted)))
+        prose = (DOC_DIR / "sec-conclusion.tex").read_text(encoding="utf-8")
+        for name in ("Revision", "Accepted", "Verified", "Failed", "Classes"):
+            self.assertIn(r"\NRoundTrip" + name, prose)
+
+        def with_accepted(**cells):
+            return [dict(r, **cells) if r is accepted[0] else r for r in rows]
+
+        def with_header(key, value=None):
+            kept = [line for line in header if not line.startswith(key + ": ")]
+            return kept if value is None else [*kept, f"{key}: {value}"]
+
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            results = Path(tmp) / "results"
+            results.mkdir()
+            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
+                         "floor_division.csv"):
+                shutil.copy(root / name, results)
+            path = results / "round_trip.csv"
+            args = ["--results-dir", str(results), "--out", tmp]
+
+            def refuse(message, *, header=header, fields=fields, rows=rows):
+                with self.subTest(message=message):
+                    path.write_bytes(_serialize_csv(header, fields, rows))
+                    proc = _run_gen_numbers(args)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("round_trip.csv: " + message, proc.stderr)
+                    self.assertFalse((Path(tmp) / "numbers.tex").exists())
+
+            refuse("incomplete manifest", rows=rows[:-1])
+            refuse("incomplete manifest", rows=[])
+            refuse("incomplete manifest", header=with_header("programs"))
+            refuse("missing or duplicate program", rows=[*rows[:-1], rows[0]])
+            refuse("missing columns", fields=[f for f in fields if f != "round_trip"])
+            refuse("expected a clean compiler revision",
+                   header=with_header("invargent", "f" * 40 + " (uncommitted changes)"))
+            refuse("missing '# limits:'", header=with_header("limits"))
+            refuse("expected one -verify time limit", header=with_header("limits", "none"))
+            refuse("invalid tier or verdict", rows=with_accepted(invargent="killed"))
+            refuse("invalid tier or verdict", rows=with_accepted(tier="other"))
+            for outcome in ("", "other", "killed"):
+                refuse(f"unexpected round_trip {outcome!r}", rows=with_accepted(round_trip=outcome))
+            refuse("unexpected round_trip 'verified'",
+                   rows=[dict(r, round_trip="verified") for r in rows])
+            refuse("no failures", rows=[
+                dict(r, round_trip="verified") if r in accepted else r for r in rows])
+
+            table = _serialize_csv(header, fields, rows)
+            last = table.rstrip().rsplit(b"\n", 1)[1]
+            outcome = last.index(b"verified") + len(b"verified")
+            for end in (outcome, len(last) - 1):
+                with self.subTest(end=end):
+                    path.write_bytes(table[:table.rindex(last) + end])
+                    proc = _run_gen_numbers(args)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("round_trip.csv: incomplete row for " + rows[-1]["program"],
+                                  proc.stderr)
+
+            outcomes = ["verified", "timeout", "refuted", "timeout"]
+            sample = [dict(r, round_trip=o) for r, o in zip(accepted, outcomes)]
+            limited = [f"programs: {len(sample)}" if line.startswith("programs: ") else
+                       re.sub("-verify [0-9]+ s", "-verify 123 s", line) for line in header]
+            path.write_bytes(_serialize_csv(limited, fields, sample))
+            proc = _run_gen_numbers(args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["RoundTripAccepted"], "4")
+            self.assertEqual(macros["RoundTripVerified"], "1")
+            self.assertEqual(macros["RoundTripFailed"], "3")
+            self.assertEqual(
+                macros["RoundTripClasses"],
+                r"the time limit of 123\,s (2) and an answer that the checker refutes (1)")
+
     def test_mutation_counts(self):
         root = ROOT / "bench/results/mutation"
         _, _, plan = _read_csv_with_header(root / "plan.csv")
@@ -1030,7 +1110,7 @@ class GenNumbersCliTest(unittest.TestCase):
             shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults")
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
                          "floor_division.csv", "invariant_retries.csv", "pre_witness.csv",
-                         "checker_solvers.csv", "cross_host.json"):
+                         "checker_solvers.csv", "round_trip.csv", "cross_host.json"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
@@ -1050,6 +1130,7 @@ class GenNumbersCliTest(unittest.TestCase):
             (results_dir / "mutation").rename(Path(tmp) / "archived-mutation")
             (results_dir / "search_faults").rename(Path(tmp) / "archived-search-faults")
             (results_dir / "pre_witness.csv").unlink()
+            (results_dir / "round_trip.csv").unlink()
             (results_dir / "invariant_retries.csv").unlink()
             (results_dir / "cross_host.json").unlink()
             proc = _run_gen_numbers(
@@ -1063,6 +1144,7 @@ class GenNumbersCliTest(unittest.TestCase):
             saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
             self.assertEqual(macros["MutationSample"], saved["MutationSample"])
             self.assertEqual(macros["SearchFaultChanged"], saved["SearchFaultChanged"])
+            self.assertEqual(macros["RoundTripVerified"], saved["RoundTripVerified"])
 
             empty_out = Path(tmp) / "out-empty-results-dir"
             empty_out.mkdir()
