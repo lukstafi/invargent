@@ -779,28 +779,6 @@ let tests = "NumLogic" >::: [
               | _ -> false) phi in
         let check name source expected guard =
           check_projection ~exact_row:eq_row_match name source expected guard in
-        (* Outside the boundary stated in [NumLogic.mli]: redundant rows fix
-           the marked coordinate without the roots, so recovery misses. The
-           answer must stay implied by both inputs and drop the equation. *)
-        let check_miss name source lost guard =
-          name >:: (fun () ->
-              let lost = numeric_formula lost in
-              let guard = numeric_formula guard in
-              let preserve = NumDefs.fvs_formula (lost @ guard) in
-              let opposite = match guard with
-                | [Leq (a, b, lc)] -> [Leq (b, a, lc)]
-                | _ -> assert false in
-              let br = numeric_formula source in
-              let inputs = [br @ guard; br @ opposite] in
-              let _, _, ans, regions = disjelim empty_q ~target_vs:preserve ~preserve
-                  ~bvs:preserve (List.map (fun phi -> [], phi) inputs) in
-              List.iter (fun input ->
-                  assert_bool "input implies answer" (implies_cnj (satisfiable_exn input) ans))
-                inputs;
-              List.iter (fun phi ->
-                  assert_bool "a stated miss drops the equation"
-                    (not (implies_cnj (satisfiable_exn phi) lost)))
-                (ans :: regions)) in
         [
           check "unit affine equation"
             ("z = x - y ∧ 1/2 = " ^ low ^ " z")
@@ -863,11 +841,11 @@ let tests = "NumLogic" >::: [
             ("y = 8589934592 x ∧ 2305843009213693952/2147483649 = " ^ low ^
              " y ∧ y = -1/4294967298")
             ("268435456/2147483649 = " ^ low ^ " x") "0 ≤ w";
-          check_miss "stated miss: constant assembled from two affine rows"
+          check "constant assembled from two affine rows"
             ("y = 2305843009213693952 x ∧ 2305843009213693952/3 = " ^ low ^
              " y ∧ y + z = -1/6 ∧ y - z ≤ -1/6 ∧ -1/6 ≤ y - z")
             ("1/3 = " ^ low ^ " x") "0 ≤ w";
-          check_miss "stated miss: solved zero displaced by an affine pivot"
+          check "solved zero displaced by an affine pivot"
             ("z = 0 ∧ y = 4 x + z ∧ 4/3 + z = " ^ low ^ " y")
             ("1/3 = " ^ low ^ " x") "0 ≤ w";
           check "alias survives constant reached through an intermediate binding"
@@ -878,6 +856,9 @@ let tests = "NumLogic" >::: [
             ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
           check "differently scaled opposite affine bounds witness binding"
             ("z ≤ 2 x - 2 y ∧ x - y ≤ 1/2 z ∧ 1/2 = " ^ low ^ " z")
+            ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
+          check "#1030 three-step cycle witnesses binding"
+            ("z ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ low ^ " z")
             ("1/4 + " ^ low ^ " y = " ^ low ^ " x") "0 ≤ y";
           check "integer-summand equation survives projection"
             ("z = " ^ low ^ " x1 + 1/2 w + " ^ high ^ " y ∧ w = 2 x3 ∧ y = 2 x2")
@@ -2932,6 +2913,150 @@ let tests = "NumLogic" >::: [
       check ~image:("1/4 x ≤ " ^ low) ["y = 2 ∧ 1/2 x ≤ " ^ low ^ " y"];
       check ["y = 0 ∧ 1/2 x + " ^ low ^ " y ≤ " ^ low ^ " z"];
     ]);
+  "#1030 recovery" >::: (
+    let low = string_of_int min_int and high = string_of_int max_int in
+    let k61 = string_of_int (-(min_int / 2)) and k60 = string_of_int (-(min_int / 4)) in
+    let flat s = match flatten_formula ~cmp_v:compare (numeric_formula s) with
+      | [Eq_w w] -> true, w
+      | [Leq_w w] -> false, w
+      | _ -> assert_failure ("expected one comparison: " ^ s) in
+    (* Asserting the result itself shows which check refused, where the
+       overflow raised later by separation would not. *)
+    let detail ?(solved = true) cnj candidate =
+      let equ, (vars, _, _ as row) = flat candidate in
+      let eqs, _, _, _ =
+        if solved then solve ~cnj ~cmp_v:compare ~cmp_w:(order_rows compare) (fun _ -> false)
+        else empty_state in
+      source_scale_detail ~cmp_v:compare cnj eqs ~equ
+        (mult Num.(!/1 // abs_num (snd (List.hd vars))) row) in
+    let rec orders = function
+      | [] -> [[]]
+      | cnj ->
+        List.concat_map (fun a ->
+            List.map (fun rest -> a :: rest) (orders (List.filter (fun b -> b != a) cnj)))
+          cnj in
+    (* Pruning and abduction consult the conjunction with no solved state. *)
+    let outcomes source image =
+      List.concat_map (fun cnj -> [detail cnj image; detail ~solved:false cnj image])
+        (orders (numeric_formula source)) in
+    let recovers name source image =
+      name >:: (fun () ->
+          let equ, expected = flat image in
+          let same = equal_w ~cmp_v:compare in
+          let rows = List.map (function
+              | Scale_recovered w -> w
+              | Scale_miss -> assert_failure "missed"
+              | Scale_blocked _ -> assert_failure "blocked") (outcomes source image) in
+          let first = List.hd rows in
+          assert_bool "the source's scale"
+            (same expected first || equ && same expected (mult !/(-1) first));
+          assert_bool "one row, with one orientation, for every order"
+            (List.for_all (same first) rows)) in
+    let misses name source image =
+      name >:: (fun () ->
+          List.iter (function
+              | Scale_miss -> ()
+              | Scale_recovered _ -> assert_failure "recovered"
+              | Scale_blocked _ -> assert_failure "blocked") (outcomes source image)) in
+    let half = "1/2 = " ^ low ^ " z" in
+    let quarter = "1/4 + " ^ low ^ " y = " ^ low ^ " x" in
+    let cycle = "z ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z" in
+    (* Two rows that pin [v] to a constant through a slack variable. *)
+    let pin v slack c = v ^ " + " ^ slack ^ " = " ^ c ^ " ∧ " ^ v ^ " - " ^ slack ^ " = " ^ c in
+    let third = "1/3 = " ^ low ^ " x" in
+    let assembled = "y = " ^ k61 ^ " x ∧ " ^ pin "y" "z" "-1/6" in
+    [
+      recovers "assembled constant" (assembled ^ " ∧ " ^ k61 ^ "/3 = " ^ low ^ " y") third;
+      recovers "displaced zero" ("z = 0 ∧ y = 4 x + z ∧ 4/3 + z = " ^ low ^ " y") third;
+      recovers "three-step cycle" (cycle ^ " ∧ " ^ half) quarter;
+      recovers "four-step cycle"
+        ("z ≤ z1 ∧ z1 ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ " ^ half) quarter;
+      recovers "differently scaled cycle"
+        ("2 z ≤ w ∧ w ≤ 4 x - 4 y ∧ x - y ≤ 1/2 z ∧ " ^ half) quarter;
+      recovers "cancelling combination that is not a chain"
+        ("z ≤ 2 x - 2 y + w ∧ z ≤ 2 x - 2 y - w ∧ 2 x - 2 y ≤ z ∧ " ^ half) quarter;
+      recovers "opposite bounds through a cycle"
+        (cycle ^ " ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ low ^ " z ≤ 1/2") quarter;
+      recovers "one bound through a cycle"
+        (cycle ^ " ∧ 1/2 ≤ " ^ low ^ " z") ("1/4 + " ^ low ^ " y ≤ " ^ low ^ " x");
+      recovers "opposite bounds on pinned coordinates"
+        ("y = 2 y1 ∧ " ^ assembled ^ " ∧ " ^ k61 ^ "/3 ≤ " ^ low ^ " y ∧ " ^
+         low ^ " y1 ≤ " ^ k60 ^ "/3") third;
+      recovers "surviving mark beside cancelled marks"
+        ("z = 2 x - 2 y ∧ w = 2 y - 2 x ∧ z1 = 2 x1 ∧ 1/2 i = " ^
+         low ^ " z + " ^ low ^ " w + " ^ low ^ " z1") ("1/4 i = " ^ low ^ " x1");
+      recovers "source equations in opposite orientations"
+        ("z = 2 x - 2 y ∧ z = 2 w ∧ " ^ half ^ " ∧ " ^ low ^ " w = 1/4") quarter;
+      (* The rows fix both [x] and [y], so [min_int] could stand at either.
+         Only at [x] does the other coefficient split into two integers. *)
+      recovers "smaller entry fits where the larger does not"
+        ("z = 1/2 ∧ w = 1/2 ∧ w = 2 y ∧ z + w = x + 2 y ∧ 1/2 + " ^ low ^ " z + " ^ high ^ " w = 0")
+        ("1/2 + " ^ low ^ " x + " ^ high ^ " y + " ^ high ^ " y = 0");
+      recovers "unsplit row wins over one with twice min_int"
+        ("z = 4 y ∧ " ^ low ^ " x + " ^ string_of_int (min_int / 2) ^ " z = 1/2 ∧ " ^
+         string_of_int (min_int / 2) ^ " x + " ^ low ^ " y = 1/4")
+        (string_of_int (min_int / 2) ^ " x + " ^ low ^ " y = 1/4");
+      misses "open chain" ("z ≤ w ∧ w ≤ 2 x - 2 y ∧ " ^ half) quarter;
+      misses "cycle with slack"
+        ("z ≤ w ∧ w ≤ 2 x - 2 y + 1 ∧ 2 x - 2 y ≤ z ∧ " ^ half) quarter;
+      misses "source and candidate pinned by separate rows"
+        (pin "w" "w1" "-1/6" ^ " ∧ " ^ pin "x" "x1" "-1/6" ^ " ∧ " ^ k61 ^ "/3 = " ^ low ^ " w")
+        (k61 ^ "/3 = " ^ low ^ " x");
+      misses "one bound cannot witness an equation through a cycle"
+        (cycle ^ " ∧ 1/2 ≤ " ^ low ^ " z ∧ " ^ high ^ " x - " ^ high ^ " y = -x + y - 1/4")
+        quarter;
+      misses "one bound cannot witness an equation on pinned coordinates"
+        (assembled ^ " ∧ " ^ k61 ^ "/3 ≤ " ^ low ^ " y") third;
+      misses "two bounds in one direction cannot witness an equation"
+        ("z = 2 x - 2 y ∧ z = 2 w ∧ 1/2 ≤ " ^ low ^ " z ∧ 1/4 ≤ " ^ low ^ " w") quarter;
+      misses "a repeated bound on a pinned coordinate has one direction"
+        (assembled ^ " ∧ " ^ k61 ^ "/3 ≤ " ^ low ^ " y ∧ " ^ k61 ^ "/3 ≤ " ^ low ^ " y") third;
+      (* The rows imply the equation already, and fix both bounds without
+         the candidate, so nothing gives the bounds a direction. *)
+      recovers "bounds on separately pinned coordinates"
+        ("y = 2 y1 ∧ " ^ assembled ^ " ∧ " ^ k61 ^ "/3 ≤ " ^ low ^ " y ∧ " ^
+         k60 ^ "/3 ≤ " ^ low ^ " y1") third;
+      misses "opposite direction of a bound"
+        (cycle ^ " ∧ 1/2 ≤ " ^ low ^ " z") (low ^ " x ≤ 1/4 + " ^ low ^ " y");
+      misses "mark lost when the source's own terms combine"
+        ("z = 2 x ∧ w + z = 0 ∧ 1/2 - z = " ^ low ^ " z + w") ("1/4 = " ^ low ^ " x");
+      misses "source out of range before replacement"
+        ("z = 2 x ∧ w = 0 ∧ 1/2 - 2 w = " ^ low ^ " z + " ^ high ^ " w") ("1/4 = " ^ low ^ " x");
+      misses "perturbed mark through a cycle"
+        (cycle ^ " ∧ 1/2 - 2 x + 2 y = " ^ low ^ " z")
+        ("1/2 - 2 x + 2 y = " ^ low ^ " x + " ^ low ^ " x - " ^ low ^ " y - " ^ low ^ " y");
+      misses "perturbed mark beside redundant rows"
+        ("z = 2 x - 2 y ∧ x - y + w = -1/10 ∧ x - y - w = -1/10 ∧ " ^
+         high ^ "/5 - 2 x + 2 y = " ^ low ^ " z")
+        (k61 ^ "/5 = " ^ low ^ " x - " ^ low ^ " y");
+      misses "cancelled marks beside redundant rows"
+        ("z = 2 x - 2 y ∧ w = 2 y - 2 x ∧ " ^ pin "i" "z1" "1/6" ^ " ∧ " ^
+         high ^ " i = -i + " ^ k61 ^ "/3 + " ^ low ^ " z + " ^ low ^ " w")
+        (high ^ " i + i = " ^ k61 ^ "/3");
+      "tight inequalities past the row limit leave equations in use" >:: (fun () ->
+          let v s = Lin (1, 1, VNam (Num_sort, s)) in
+          let q = v "a" in
+          let fan = List.concat (List.init 100 (fun n ->
+              [Leq (v (Printf.sprintf "l%d" n), q, dummy_loc);
+               Leq (q, v (Printf.sprintf "r%d" n), dummy_loc)])) in
+          let outcome binding = detail (numeric_formula (binding ^ " ∧ " ^ half) @ fan) quarter in
+          assert_bool "an equation still binds"
+            (match outcome "z = 2 x - 2 y" with Scale_recovered _ -> true | _ -> false);
+          assert_bool "a cycle does not"
+            (outcome cycle = Scale_miss));
+      "the row limit falls in one place for every order of the bounds" >:: (fun () ->
+          let v s = Lin (1, 1, VNam (Num_sort, s)) in
+          let q = v "a" in
+          let lower = List.init 100 (fun n -> Leq (v (Printf.sprintf "l%d" n), q, dummy_loc)) in
+          (* The tightest of these bounds makes the others redundant. *)
+          let upper = List.init 100 (fun n -> Leq (q, Add [v "r"; Cst (n, 1)], dummy_loc)) in
+          let cnj = numeric_formula (cycle ^ " ∧ " ^ half) in
+          List.iter (fun bounds ->
+              assert_bool "the cycle still binds"
+                (match detail ~solved:false (cnj @ bounds) quarter with
+                 | Scale_recovered _ -> true | _ -> false))
+            [lower @ upper; lower @ List.rev upper; List.rev upper @ lower; upper @ lower]);
+    ]);
   "#959 residual" >::: (
     let low = string_of_int min_int in
     let half_low = string_of_int (min_int / 2) in
@@ -3066,22 +3191,16 @@ let tests = "NumLogic" >::: [
       check_eq "split candidate survives oversized source image" ~keep:["z"; "x1"; "x2"; "x3"]
         ~image:("z = " ^ half_low ^ " x1 + x3 + " ^ high ^ " x2 + " ^ high ^ " x2")
         ["2 z = " ^ low ^ " x1 + 1/2 w + " ^ high ^ " y ∧ w = 4 x3 ∧ y = 4 x2"];
-      (* A stated miss (see [NumLogic.mli]) keeps #739's contract: the
-         unpublishable equation raises [Failure] rather than vanishing. *)
-      "stated miss: constant assembled from two affine rows raises Failure" >:: (fun () ->
-          let input = numeric_formula
-              ("y = 2305843009213693952 x ∧ 2305843009213693952/3 = " ^ low ^
-               " y ∧ y + z = -1/6 ∧ y - z ≤ -1/6 ∧ -1/6 ≤ y - z") in
-          List.iter (fun apply ->
-              assert_raises (Failure "int_of_big_int")
-                (fun () -> ignore (separate_subst empty_q ~apply input)))
-            [false; true]);
-      "stated miss: solved zero displaced by an affine pivot raises Failure" >:: (fun () ->
-          let input = numeric_formula ("z = 0 ∧ y = 4 x + z ∧ 4/3 + z = " ^ low ^ " y") in
-          List.iter (fun apply ->
-              assert_raises (Failure "int_of_big_int")
-                (fun () -> ignore (separate_subst empty_q ~apply input)))
-            [false; true]);
+      check_eq "constant assembled from two affine rows"
+        ~image:("1/3 = " ^ low ^ " x")
+        ["y = 2305843009213693952 x ∧ 2305843009213693952/3 = " ^ low ^
+         " y ∧ y + z = -1/6 ∧ y - z ≤ -1/6 ∧ -1/6 ≤ y - z"];
+      check_eq "solved zero displaced by an affine pivot"
+        ~image:("1/3 = " ^ low ^ " x")
+        ["z = 0 ∧ y = 4 x + z ∧ 4/3 + z = " ^ low ^ " y"];
+      check_eq "#1030 three-step cycle witnesses binding" ~keep:["x"; "y"]
+        ~image:("1/4 + " ^ low ^ " y = " ^ low ^ " x")
+        ["z ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ low ^ " z"];
       "cancelling nonlinear bindings survive affine recovery" >:: (fun () ->
           let keep = vars_of_list (List.map v ["x"; "y"]) in
           let input = numeric_formula

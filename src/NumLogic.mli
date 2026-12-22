@@ -346,11 +346,10 @@ val expand_atom :
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 (** Outcome of fractional [min_int] scale recovery for one candidate row.
-    [Scale_blocked loc] means an intact-mark scaled image matched the whole
-    candidate (and both bound directions for an equation) yet neither the
-    scaled image nor (for equations) a two-summand integer split spelling
-    could be published, with [loc] spanning the candidate and witnessing
-    source. *)
+    [Scale_blocked loc] means a source witnessed the candidate (in both bound
+    directions for an equation) yet neither a scaled image nor (for equations)
+    a two-summand integer split spelling could be published, with [loc]
+    spanning the candidate and witnessing source. *)
 type source_scale_result =
   | Scale_recovered of w
   | Scale_miss
@@ -359,28 +358,46 @@ type source_scale_result =
 (** Recover a fractional comparison under the solved bindings of one export
     site, keeping candidate coordinates fixed.
 
-    Closed binding boundary: rebuilds non-source affine bindings from explicit
-    [Eq] atoms and direct (possibly differently scaled) opposite [Leq] pairs
-    in the conjunction that have at least two variables and fit within
-    [max_int], ordered by integer height [max(|num|, |den|)], then composes
-    remaining degree-1 solved constants from [eqs]. Multi-step inequality
-    cycles of three or more inequalities are outside this boundary.
+    A source is an affine comparison of the conjunction with a literal
+    [min_int] and a fractional entry. It must qualify before any replacement:
+    once the comparison's own terms are combined, the literal's entry is still
+    [min_int], some entry is a fraction, and the row fits [row_fits_atom].
+    Terms that would cancel only after a replacement do not count.
 
-    Recovery is guaranteed only when this height-ordered elimination keeps
-    the marked coordinate tied to the candidate's coordinates. Redundant
-    rows inside the boundary can fix it without them, by assembling a
-    constant from several rows or by pivoting on another coordinate first.
-    Such a case is a miss: projection drops the equation, a weaker answer
-    that stays sound, and separation raises [Failure "int_of_big_int"],
-    which [Search] and [Infer] turn into a located numeric
-    [Terms.NoAnswer].
+    A source witnesses the candidate when replacing its other coordinates by
+    expressions over the candidate's turns it into a nonzero multiple of the
+    candidate, positive for an inequality. An equation needs a source equation
+    or two source bounds in opposite directions. The literal must reach some
+    entry of the candidate with no other term contributing there. A scaled
+    image puts [min_int] at that entry, which fixes its scale.
 
-    Divides by the largest magnitude of a binding coefficient whose [min_int]
-    contribution survives intact. For a witnessed equation whose scaled image
-    still exceeds [row_fits_atom], publishes a two-summand integer split
-    spelling when the image or normalized candidate satisfies
-    [row_fits_split_eq]; otherwise returns [Scale_blocked]. Partial
-    application shares the source and affine rows. *)
+    Closed binding boundary: the replacements come from the affine atoms of
+    the conjunction whose coefficients and constant fit within [max_int]. An
+    equation always counts. An inequality counts when these atoms together
+    force it to equality, as in a cycle of bounds of any length. The solved
+    [eqs] supply only coordinates that these atoms leave open. Nonlinear
+    atoms, extrema, integer rounding, and equalities that rest on a source or
+    an oversized atom are outside. If finding the forced inequalities takes
+    more than a fixed number of rows, only equations count.
+
+    Within the boundary neither recovery nor the published row depends on the
+    order of the conjunction. Atoms may relate the candidate's coordinates to
+    each other, or fix them all. A replacement is then determined only up to
+    the relations from atoms linked to it by shared variables, and any choice
+    may witness. Two bounds must agree on the choice. If atoms fix the two
+    bounds' coordinates separately, either bound can take either direction.
+    The equation already follows from the atoms in that case.
+
+    A miss weakens the answer in projection, which stays sound. In separation
+    it raises [Failure "int_of_big_int"], which [Search] and [Infer] turn into
+    a located numeric [Terms.NoAnswer].
+
+    Publishes a scaled image that fits [row_fits_atom]. For a witnessed
+    equation without one, publishes a two-summand integer split spelling of
+    the first of these that satisfies [row_fits_split_eq]: a scaled image, the
+    normalized candidate, the original candidate. The last two keep their own
+    scale and need not contain [min_int]. Otherwise returns [Scale_blocked]. Partial application shares the source and affine
+    rows. *)
 val source_scale_detail :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   NumDefs.formula -> w_subst -> equ:bool -> w -> source_scale_result

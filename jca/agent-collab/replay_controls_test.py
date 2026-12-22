@@ -230,6 +230,48 @@ print("audit driver finished")
 '''
 
 
+# A compile's timeout starts at its launch, so under load it can end the wrapper before the
+# stall is recorded. This hook runs in the driver, where replay_controls.py's own
+# sitecustomize chains to it, and holds the timeout back until the compile has stalled or
+# exited. The drivers compile one program at a time, so a new stall record is the current
+# compile's.
+STALL_CLOCK_HOOK = '''"""Start a compile's subprocess timeout once the compile has stalled or exited."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+_wrapper = os.environ.get("JCA_CONTROL_COMPILER_WRAPPER")
+_communicate = subprocess.Popen.communicate
+_seen = 0
+
+
+def _stalls():
+    log = Path(_wrapper).parent.parent / "compiles.jsonl"
+    if not log.exists():
+        return 0
+    lines = log.read_text(encoding="utf-8").splitlines(keepends=True)
+    return sum(json.loads(line).get("stalled") is True for line in lines if line.endswith("\\n"))
+
+
+def communicate(self, input=None, timeout=None):
+    global _seen
+    if timeout is not None and os.path.realpath(self.args[0]) == _wrapper:
+        while self.poll() is None and _stalls() == _seen:
+            time.sleep(0.01)
+        _seen = _stalls()
+    return _communicate(self, input, timeout)
+
+
+if _wrapper:
+    subprocess.Popen.communicate = communicate
+'''
+
+# Ends a run whose stall is never recorded or never capped; a passing run does not wait for it.
+STALL_HANG_LIMIT_S = 120
+
+
 def run_cli(args, *, cwd=HERE, env=None, script=None):
     target = REPLAY_CONTROLS if script is None else script
     return replay_test_support.run_python(
@@ -1992,9 +2034,18 @@ if sys.argv[1:2] == ["--_supervise"]:
 
 
 def test_stall_timeout(work, compiler, fixed_driver):
+    hook_dir = work / "stall_clock"
+    hook_dir.mkdir()
+    (hook_dir / "sitecustomize.py").write_text(STALL_CLOCK_HOOK, encoding="utf-8")
+
+    def run_stall_cli(args, *, env=None, **kwargs):
+        env = dict(os.environ if env is None else env)
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(hook_dir), env.get("PYTHONPATH")]))
+        return run_cli(["--timeout", STALL_HANG_LIMIT_S, *args], env=env, **kwargs)
+
     # 1. Absent by default; an inherited JCA_COMPILER_TIMEOUT_S does not leak into runs.
     leaked_env = dict(os.environ, JCA_COMPILER_TIMEOUT_S="0.2")
-    res_default = run_cli([
+    res_default = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--program", "alpha",
@@ -2005,7 +2056,7 @@ def test_stall_timeout(work, compiler, fixed_driver):
     assert "stall_timeout=" not in res_default.stdout, res_default.stdout
     assert "no answer within 1 s" in res_default.stdout, res_default.stdout
 
-    res_default_json = run_cli([
+    res_default_json = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--program", "alpha",
@@ -2042,7 +2093,7 @@ with TemporaryDirectory() as tmp:
 print("long timeout driver finished")
 ''', encoding="utf-8")
 
-    res_text = run_cli([
+    res_text = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2054,7 +2105,7 @@ print("long timeout driver finished")
     assert "mode=stall, stall_timeout=0.5 s," in res_text.stdout, res_text.stdout
     assert "no answer within 0.5 s" in res_text.stdout, res_text.stdout
 
-    res_json = run_cli([
+    res_json = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2073,7 +2124,7 @@ print("long timeout driver finished")
     assert any("no answer within 0.5 s" in d for d in differing[0]["differences"]), differing
 
     # Integer value formats without a trailing .0 in text output.
-    res_int = run_cli([
+    res_int = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "1",
@@ -2085,7 +2136,7 @@ print("long timeout driver finished")
     assert "no answer within 1 s" in res_int.stdout, res_int.stdout
 
     # 3. Strict mode also honors --stall-timeout through replay_support.guard().
-    res_strict = run_cli([
+    res_strict = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2125,7 +2176,7 @@ with TemporaryDirectory() as tmp:
 print("no timeout driver finished")
 ''', encoding="utf-8")
 
-    res_notimeout = run_cli([
+    res_notimeout = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2144,7 +2195,7 @@ print("no timeout driver finished")
         for d in p["differences"]
     ), notimeout_data["report"]
 
-    res_notimeout_strict = run_cli([
+    res_notimeout_strict = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2188,7 +2239,7 @@ print("no timeout driver finished")
             raise AssertionError(f"expected ValueError for {bad_kw!r}")
 
     # 5. Runtime cap acknowledgment catches missing or partial support and follows Python's
-    # real import resolution (with a short outer --timeout so any regression returns promptly).
+    # real import resolution.
     support_src = REPLAY_SUPPORT.read_text(encoding="utf-8")
     old_support = support_src.replace(
         "def _env_compiler_timeout_s():",
@@ -2241,15 +2292,14 @@ print("no timeout driver finished")
     _git_commit_support(support_src, "full support")
 
     # 5a. --compare-base against old support (no cap) and partial support (skips timeout=None)
-    # refuses before sleeping instead of hanging until --timeout 5.
+    # refuses before sleeping instead of hanging until --timeout.
     for rev, drv in ((old_rev, "jca/agent-collab/long_timeout_driver.py"),
                      (partial_rev, "jca/agent-collab/no_timeout_driver.py")):
-        res_bad_base = run_cli(
+        res_bad_base = run_stall_cli(
             [
                 "--compiler", str(compiler),
                 "--mode", "stall",
                 "--stall-timeout", "0.5",
-                "--timeout", "5",
                 "--program", "alpha",
                 "--compare-base", rev,
                 "--json",
@@ -2266,14 +2316,21 @@ print("no timeout driver finished")
         assert any("was not applied by replay_support.compiler_timeout" in e for e in bad_base["errors"]), bad_base
         assert good_wt["errors"] == [] and good_wt["injected"][0]["stalled"] is True, good_wt
 
-    # 5b. --compare-base against full support succeeds on both legs under --check-timeout 60000.
-    res_new_base = run_cli(
+    # 5b. --compare-base against full support succeeds on both legs under --check-timeout 60000,
+    # even when the compile alone outlasts the 0.5 s stall, as it can on a loaded box.
+    slow_source = STANDIN_COMPILER.replace(
+        "args = sys.argv[1:]\n", "args = sys.argv[1:]\ntime.sleep(1)\n", 1
+    )
+    assert slow_source != STANDIN_COMPILER
+    slow_compiler = work / "slow_standin_compiler"
+    slow_compiler.write_text(slow_source, encoding="utf-8")
+    slow_compiler.chmod(0o755)
+    res_new_base = run_stall_cli(
         [
-            "--compiler", str(compiler),
+            "--compiler", str(slow_compiler),
             "--mode", "stall",
             "--stall-timeout", "0.5",
             "--check-timeout", "60000",
-            "--timeout", "5",
             "--program", "alpha",
             "--compare-base", "HEAD",
             "--json",
@@ -2317,11 +2374,10 @@ with TemporaryDirectory() as tmp:
     subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True)
 ''', encoding="utf-8")
     spoof_env = dict(os.environ, JCA_COMPILER_TIMEOUT_APPLIED_S="0.1")
-    res_nested = run_cli([
+    res_nested = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
-        "--timeout", "5",
         "--program", "unique",
         "--json",
         str(nested_driver),
@@ -2343,11 +2399,10 @@ with TemporaryDirectory() as tmp:
 
     normal_env = dict(os.environ)
     normal_env.pop("PYTHONSAFEPATH", None)
-    res_shadow = run_cli([
+    res_shadow = run_stall_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
-        "--timeout", "5",
         "--program", "alpha",
         "--json",
         str(shadow_driver),
@@ -2359,11 +2414,10 @@ with TemporaryDirectory() as tmp:
 
     if sys.version_info >= (3, 11):
         safepath_env = dict(normal_env, PYTHONSAFEPATH="1")
-        res_safepath = run_cli([
+        res_safepath = run_stall_cli([
             "--compiler", str(compiler),
             "--mode", "stall",
             "--stall-timeout", "0.5",
-            "--timeout", "5",
             "--program", "alpha",
             "--json",
             str(shadow_driver),
