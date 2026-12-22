@@ -3077,6 +3077,12 @@ class RejectionKindTest(unittest.TestCase):
             f"The right-hand side of let rec {long_id} is not a value: "
             "a function, a constructor applied to values, or another variable\n"
         )
+        early_letrec = (
+            'File "p.gadt", line 1, characters 0-30:\n'
+            "The right-hand side of let rec x is not a value: "
+            "evaluating it needs x before x is defined\n"
+        )
+        self.assertEqual(evaluate.classify_rejection(early_letrec), "value_restriction")
         long_gen = (
             f'File "p.gadt", line 1, characters 0-180:\n'
             f"The definition of {long_id} is not a value, "

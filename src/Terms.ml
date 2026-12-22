@@ -257,6 +257,73 @@ let expr_loc = function
 let clause_loc (pat, _, exp) =
   loc_union (pat_loc pat) (expr_loc exp)
 
+module NameMap = Map.Make (String)
+
+(* How evaluating a value uses a variable whose own value may not exist yet,
+   from the least demanding use to the most. *)
+type use =
+| Stored    (* put in a constructor or given another name *)
+| Returned  (* the result is the variable itself *)
+| Inspected (* the evaluation reads what the variable holds *)
+
+let join_uses = NameMap.union (fun _ a b -> Some (max a b))
+
+(* The uses in a subexpression whose own result is used as [u] says. *)
+let used_as u = NameMap.map (fun v ->
+    match u, v with
+    | Inspected, _ | _, Inspected -> Inspected
+    | Stored, _ | _, Stored -> Stored
+    | Returned, Returned -> Returned)
+
+let rec inspects_scrutinee = function
+  | One _ | PVar _ -> false
+  | PAnd (p, q, _) -> inspects_scrutinee p || inspects_scrutinee q
+  | Zero | PCons _ -> true
+
+(* The use of every variable that evaluating the expression reaches. A
+   function's body is not evaluated, so its variables have none. A pattern
+   variable passes its own use on to the expression it is bound to: this
+   finds a variable behind any chain of local names. [opens p] tells that
+   the [let] of [p] also opens an existential package. *)
+let rec evaluation_uses ~opens e =
+  let uses = evaluation_uses ~opens and all_uses = all_uses ~opens in
+  match e with
+  | Num _ | String _ | Lam _ | ExLam _ | Hole _ | AssertFalse _ ->
+    NameMap.empty
+  | Var (x, _) -> NameMap.singleton x Returned
+  | Cons (_, args, _) -> used_as Stored (all_uses args)
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) ->
+    used_as Inspected (uses a)
+  | NumAdd (a, b, _) -> used_as Inspected (all_uses [a; b])
+  | AssertLeq (a, b, e, _) | AssertEqty (a, b, e, _) ->
+    join_uses (used_as Inspected (all_uses [a; b])) (uses e)
+  | Letin (_, p, e1, e2, _) -> binding_uses ~opens ~opened:(opens p) e1 [p, uses e2]
+  | Letrec (_, _, x, e1, e2, loc) ->
+    NameMap.remove x (binding_uses ~opens e1 [PVar (x, loc), uses e2])
+  | App (Lam (_, cls, _), arg, _) ->
+    binding_uses ~opens arg (List.map (fun (p, guards, body) ->
+        let operands = List.concat_map (fun (a, b) -> [a; b]) guards in
+        p, join_uses (used_as Inspected (all_uses operands))
+          (uses body)) cls)
+  | App (f, arg, _) -> used_as Inspected (all_uses [f; arg])
+
+and all_uses ~opens es =
+  List.fold_left (fun uses e -> join_uses uses (evaluation_uses ~opens e))
+    NameMap.empty es
+
+(* [scopes] pairs each pattern [e] is matched against with the uses in the
+   code under it. *)
+and binding_uses ~opens ?(opened = false) e scopes =
+  let use_of_e, uses = List.fold_left (fun (use_of_e, uses) (p, scope) ->
+      let vars = pat_vars [] p in
+      let own = if opened || inspects_scrutinee p then Inspected else Stored in
+      List.fold_left (fun u x ->
+          Option.fold ~none:u ~some:(max u) (NameMap.find_opt x scope))
+        (max use_of_e own) vars,
+      join_uses uses (NameMap.filter (fun x _ -> not (List.mem x vars)) scope))
+      (Stored, NameMap.empty) scopes in
+  join_uses (used_as use_of_e (evaluation_uses ~opens e)) uses
+
 (* The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
    and literals, with arithmetic on values, and with a [let] or a [match] of
    values around values: a [match] is the application of a [function] to its
@@ -271,7 +338,7 @@ let rec is_value = function
   | NumCoef (_, a, _) -> is_value a
   | Cons (_, args, _) -> List.for_all is_value args
   | Letin (_, _, e1, e2, _) -> is_value e1 && is_value e2
-  | Letrec (_, _, x, e1, e2, _) -> is_rec_value x e1 && is_value e2
+  | Letrec (_, _, x, e1, e2, _) -> rec_value_error x e1 = None && is_value e2
   | App (Lam (_, cls, _), arg, _) ->
     is_value arg && List.for_all (fun (_, guards, body) ->
         List.for_all (fun (a, b) -> is_value a && is_value b) guards &&
@@ -280,21 +347,26 @@ let rec is_value = function
     false
 
 (* What [let rec x] may bind, the [v] of [μx.v]: a function, or a
-   constructor applied to values, where a variable may be [x] itself. Another
-   variable alone is an alias of a value. [x] alone defines nothing, unless
-   a local binding around it has taken the name. *)
-and is_rec_value x e = rec_value (Some x) e
+   constructor applied to values, or another variable, which is an alias of
+   a value. Its evaluation may store [x], as cyclic values do. If it
+   returned [x], the definition would say [x = x], which holds at every
+   type, an empty one included. If it inspected [x], the types of the parts
+   of [x] would rest on [x] having its type already (#1082). *)
+and rec_value_error ?(opens = fun _ -> false) x e =
+  let error reason =
+    Some ("The right-hand side of let rec " ^ x ^ " is not a value: " ^ reason) in
+  if not (is_rec_form e) then
+    error "a function, a constructor applied to values, or another variable"
+  else match NameMap.find_opt x (evaluation_uses ~opens e) with
+    | Some (Returned | Inspected) ->
+      error ("evaluating it needs " ^ x ^ " before " ^ x ^ " is defined")
+    | Some Stored | None -> None
 
-and rec_value self = function
-  | Lam _ | ExLam _ | Hole _ -> true
-  | Var (y, _) -> self <> Some y
+and is_rec_form = function
+  | Lam _ | ExLam _ | Hole _ | Var _ -> true
   | Cons (_, args, _) -> List.for_all is_value args
-  | Letin (_, p, e1, e2, _) ->
-    let shadowed = match self with
-      | Some x -> List.mem x (pat_vars [] p) | None -> false in
-    is_value e1 && rec_value (if shadowed then None else self) e2
-  | Letrec (_, _, y, e1, e2, _) ->
-    is_rec_value y e1 && rec_value (if self = Some y then None else self) e2
+  | Letin (_, _, e1, e2, _) -> is_value e1 && is_rec_form e2
+  | Letrec (_, _, y, e1, e2, _) -> rec_value_error y e1 = None && is_rec_form e2
   | Num _ | String _ | NumAdd _ | NumCoef _ | App _ | AssertFalse _
   | RuntimeFailure _ | AssertLeq _ | AssertEqty _ -> false
 
@@ -307,17 +379,14 @@ let rec non_value_letrec = function
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
     first_non_value_letrec [a; b; c]
   | Letrec (_, _, x, e1, e2, loc) ->
-    if is_rec_value x e1 then first_non_value_letrec [e1; e2] else Some (x, loc)
+    (match rec_value_error x e1 with
+     | Some msg -> Some (msg, loc)
+     | None -> first_non_value_letrec [e1; e2])
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
     first_non_value_letrec (List.concat_map (fun (_, guards, body) ->
         List.concat_map (fun (a, b) -> [a; b]) guards @ [body]) cls)
 
 and first_non_value_letrec es = List.find_map non_value_letrec es
-
-let non_value_letrec_msg x =
-  "The right-hand side of let rec " ^ x ^
-  " is not a value: a function, a constructor applied to values, or \
-   another variable"
 
 let non_value_generalized_msg x vs =
   "The definition of " ^ x ^ " is not a value, so its type cannot be \

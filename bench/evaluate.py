@@ -70,8 +70,8 @@ skipping `Strategies reached:` lines), capped at 160 characters;
 `budget_hints` records the emitted budget-limit parameters (see below);
 and `rejection_kind` classifies the full compiler output before `detail`
 is truncated to 160 characters: `value_restriction`
-for exact full-line matches of the two value-restriction templates in
-`src/Terms.ml` (`non_value_letrec_msg`, `non_value_generalized_msg`),
+for exact full-line matches of the value-restriction templates in
+`src/Terms.ml` (the two of `rec_value_error`, `non_value_generalized_msg`),
 `parse_error` for a line equal to "Syntax error" or starting with
 "Syntax error: " or "Lexer error: " (`src/InvarGenT.ml`, `src/Parser.mly`,
 `src/Lexer.mll`), and `search_failure` for all other non-checker refusals.
@@ -696,7 +696,8 @@ def checker_failure(out):
 REJECTION_KINDS = frozenset({"value_restriction", "parse_error", "search_failure"})
 _NON_VALUE_LETREC = re.compile(
     r"^The right-hand side of let rec \S+ is not a value: "
-    r"a function, a constructor applied to values, or another variable$"
+    r"(?:a function, a constructor applied to values, or another variable"
+    r"|evaluating it needs \S+ before \S+ is defined)$"
 )
 _NON_VALUE_GENERALIZED = re.compile(
     r"^The definition of \S+ is not a value, "
@@ -715,6 +716,9 @@ def classify_rejection(out):
     ...     'The right-hand side of let rec ' + 'x' * 150
     ...     + ' is not a value: a function, a constructor applied to values, or another variable\n'
     ... )
+    'value_restriction'
+    >>> classify_rejection('The right-hand side of let rec x is not a value: '
+    ...                    'evaluating it needs x before x is defined\n')
     'value_restriction'
     >>> classify_rejection(
     ...     'The definition of ' + 'x' * 150
