@@ -444,6 +444,14 @@ index-only: `liquid_tower_harder` `[1648,1663)`, `liquid_tower_showposts`
 `[2340,2355)`, `liquid_gauss_harder_annotated` `[2738,2753)` and
 `liquid_gauss_harder_annotated_inplace` `[2824,2839)`). Against base `cd36141f`
 on `macbook-pro`, index-only sites rose from 47 to 55, and no other row changed.
+[#1038](https://github.com/lukstafi/invargent/issues/1038) kept the report of a
+guard that a branch returns through a discarded `e1;` operand. The swap guard
+`j <= i`, reached through `loop2 1 1;`, moved from `unavailable` to
+`no_guard_needed` in `liquid_fft` `[5249,5255)`, `liquid_fft_full`
+`[5323,5329)`, `liquid_fft_full_asserted` `[5401,5407)` and
+`liquid_fft_simpler` `[5327,5333)`. Its then branch is `()`, which checks
+without a guard. Against base `8a45d99a` on `mac-studio`, unavailable sites fell
+from 69 to 65 of 294, and no other row changed.
 
 ## Constraint shapes (FSCD E1)
 
