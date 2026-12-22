@@ -231,18 +231,28 @@ class BuildPaperTest(unittest.TestCase):
 
     def test_pdf_bytes_ignore_directory_and_inherited_date(self):
         # paper.pdf is committed, so an unchanged paper must rebuild to the
-        # same bytes. The inherited dates stand in for two build times and
-        # differ in the month, which acmart prints.
+        # same bytes. The inherited dates stand in for two build times.
+        # TeX's own date is checked apart from the bytes: without
+        # FORCE_SOURCE_DATE it is today's in both builds, and acmart prints
+        # its month.
         pdfs = []
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as td:
             for name, epoch in (("a", "1700000000"), ("nested/b", "1800000000")):
                 work = Path(td) / name
                 _prepare_workdir(work)
-                env = dict(os.environ, SOURCE_DATE_EPOCH=epoch, FORCE_SOURCE_DATE="1")
+                (work / "paper.tex").write_text(
+                    MINIMAL_ACMART_TEX.replace(
+                        "Hello.", "Hello.\\typeout{TeX date \\the\\year-\\the\\month-\\the\\day.}"),
+                    encoding="utf-8")
+                env = dict(os.environ, SOURCE_DATE_EPOCH=epoch)
+                env.pop("FORCE_SOURCE_DATE", None)
                 proc = subprocess.run(
                     ["sh", "build-paper.sh", str(ROOT)], cwd=work, env=env,
                     capture_output=True, text=True, timeout=120)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(
+                    "TeX date 2026-12-1.",
+                    (work / "paper.log").read_text(encoding="utf-8", errors="replace"))
                 pdfs.append((work / "paper.pdf").read_bytes())
         self.assertTrue(pdfs[0] == pdfs[1], "two builds of one paper differ")
 
