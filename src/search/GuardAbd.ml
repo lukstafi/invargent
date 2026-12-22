@@ -408,9 +408,11 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       | s -> subsort (typ_sort t) s in
     (* A type that clause-local equations give the existential [v] can mention
        variables bound to the right of [v], which no other clause sees.
-       Replace such an index by its definition [concl_num] over variables in
-       scope at [v]. Put a fresh parameter for any other such subterm, so
-       that every clause constrains the same witness. *)
+       Replace such an index by a definition from [concl_num] over variables
+       in scope at [v]. Put a fresh parameter for any other such subterm, so
+       that every clause constrains the same witness. The first clause to
+       define an index fixes it, as for a type already in scope, so clauses
+       that agree only under their own premises are refused. *)
     let scoped_witness ~concl_num v t =
       let inner u = prob.q.cmp_v u v = Right_of in
       if not (VarSet.exists inner (fvs_typ t)) then t
