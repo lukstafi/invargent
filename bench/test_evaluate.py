@@ -7070,7 +7070,8 @@ class ParityTallyTest(unittest.TestCase):
                        "# add_flags: " + added]
 
             def header(path):
-                return [line for line in read_text(path).splitlines() if line.startswith("# ")]
+                return [line for line in read_text(path).splitlines()
+                        if line.startswith("# ") and not line.startswith("# date: ")]
 
             single = os.path.join(scratch, "single.csv")
             plain = os.path.join(scratch, "plain.csv")
@@ -7134,6 +7135,8 @@ class ParityTallyTest(unittest.TestCase):
                 (["--add-flag", "-trace"], "reserved: use --cli-pass-counts"),
                 (["--add-flag", "-no_check"], "reserved: the tally sets it"),
                 (["--add-flag", "-check_log log"], "reserved: it changes"),
+                (["--add-flag", "-horn_check_answer"], "reserved: it changes"),
+                (["--add-flag", "-show_extypes"], "reserved: it changes"),
                 (["--add-flag", "--no-build"], "expected one argument"),
                 (["--add-flag", "-auto", "--suite-pass-counts", counts],
                  "cannot be combined with suite pass counts"),
