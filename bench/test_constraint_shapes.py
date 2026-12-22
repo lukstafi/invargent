@@ -30,6 +30,7 @@ if str(BENCH_DIR) not in sys.path:
 
 import constraint_shapes as cs  # noqa: E402
 import evaluate  # noqa: E402
+import recorded_flags  # noqa: E402
 
 
 PROBE_BIN = Path(os.environ.get("SHAPE_PROBE_BIN", str(cs.DEFAULT_PROBE_BIN)))
@@ -777,6 +778,16 @@ class CompilerParitySpotTests(unittest.TestCase):
             for field, binary in (("probe_bin", probe), ("main_bin", main)):
                 self.assertEqual(info[field]["path"], str(binary))
                 self.assertEqual(info[field]["sha256"], evaluate.file_sha256(binary))
+
+    def test_regeneration_records_every_flag(self) -> None:
+        recorded_flags.check_flags_recorded(
+            self, cs.build_parser(), cs.regeneration_command, "bench/constraint_shapes.py",
+            read_only_with={"--main-bin": ["--parity"]},
+            not_replayed={
+                "--help",  # exits before a run
+                "--verify-pin",  # restates the default; the command records --no-verify-pin
+            },
+        )
 
     def test_regeneration_builds_only_default_inputs(self) -> None:
         parser = cs.build_parser()

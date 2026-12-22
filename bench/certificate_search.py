@@ -2928,6 +2928,16 @@ def resolve_probe_bin(args: argparse.Namespace) -> Path:
     return Path(args.probe_bin).resolve()
 
 
+def _limit_words(flag: str, value: float) -> list[str]:
+    """Words that parse back to exactly this time limit.
+
+    argparse can take a separate word such as `-1e-05` or `-inf` for an option, so a
+    negative limit is joined to its flag.
+    """
+    text = repr(value).removesuffix(".0")
+    return [f"{flag}={text}"] if text.startswith("-") else [flag, text]
+
+
 def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     """Replay from the repository root with the inputs this run read.
 
@@ -2970,9 +2980,9 @@ def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
         cmd.append("--verify-stubs")
     if args.lean_replay:
         cmd.append("--lean-replay")
-    cmd.extend(["--instance-timeout", f"{args.instance_timeout:g}"])
+    cmd.extend(_limit_words("--instance-timeout", args.instance_timeout))
     if args.budget_control_timeout != 1.0:
-        cmd.extend(["--budget-control-timeout", f"{args.budget_control_timeout:g}"])
+        cmd.extend(_limit_words("--budget-control-timeout", args.budget_control_timeout))
     parts.append(shlex.join(cmd))
     return " && ".join(parts)
 
