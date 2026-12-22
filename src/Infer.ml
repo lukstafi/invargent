@@ -8092,6 +8092,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   let has_index_sorts = program_has_index_sorts prog in
   reset_user_constructors ();
   check_type_declarations prog;
+  let declarations = program_declarations prog in
   let run_with accept on_commit =
     let declared = Hashtbl.create 32 in
     let family_counts = family_constructor_counts prog in
@@ -8116,7 +8117,6 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | IValConstr (_, name, vs, phi, args, c_n, c_args, _, _) ->
             Hashtbl.replace cns_table name (vs, phi, args, c_n, c_args)
           | _ -> ()) items in
-    let declarations = program_declarations prog in
     Option.iter (fun emit -> emit (Item_declarations declarations)) on_item_event;
     record_typ_sorts declarations;
     let on_commit items =
@@ -9208,7 +9208,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   match accept with
   | Some accept -> run_with accept extra_commit
   | None when check ->
-    Checker.with_session ~declarations:(program_declarations prog) (fun session ->
+    Checker.with_session ~declarations (fun session ->
         let on_commit items =
           Checker.commit_items session items;
           extra_commit items in
