@@ -363,6 +363,8 @@ class FaultStudy(unittest.TestCase):
              patch.object(regen.subprocess, "run", execute), \
              patch.object(regen.invariant_replay, "replay_results", lambda *args: None), \
              patch.object(regen.ev, "file_sha256", lambda path: "0" * 64), \
+             patch.object(regen.ev, "check_auto_winners",
+                          self.double("check_auto_winners", fail=fail)), \
              patch.object(regen.search_faults, "check_patches",
                           self.double("check_patches", fail=fail)), \
              redirect_stderr(io.StringIO()):
@@ -374,12 +376,12 @@ class FaultStudy(unittest.TestCase):
 
     def test_default_run_is_unchanged(self):
         _, plain, receipt = self.host(False)
-        self.assertEqual(self.steps, [])
+        self.assertEqual(self.steps, ["check_auto_winners"])
         self.assertEqual(plain[0], ["dune", "build", "src/Main.exe"])
         self.assertEqual(sum("--round-trip" in cmd for cmd in plain), 1)
         self.assertEqual(set(receipt["sha256"]), set(regen.files_for_comparison(False)))
         _, studied, receipt = self.host(True)
-        self.assertEqual(self.steps, ["check_patches", "study"])
+        self.assertEqual(self.steps, ["check_patches", "check_auto_winners", "study"])
         self.assertEqual(studied[0], [*plain[0], "src/FaultProbe.exe"])
         self.assertEqual(studied[1:], plain[1:])
         self.assertEqual(set(receipt["sha256"]),
@@ -394,6 +396,13 @@ class FaultStudy(unittest.TestCase):
         self.assertEqual(error, "check_patches failed")
         self.assertFalse(out.exists())
         self.assertEqual(commands, [])
+
+    def test_changed_auto_winner_stops_before_the_ablation(self):
+        out, commands, error = self.host(False, fail="check_auto_winners")
+        self.assertEqual(error, "check_auto_winners failed")
+        self.assertEqual(self.arguments, (out / "results.csv",))
+        self.assertEqual(len(commands), 2)
+        self.assertNotIn("--ablation", commands[1])
 
     def test_subset_measures_its_own_ablation_sample(self):
         _, plain, _ = self.host(False, subset=True)

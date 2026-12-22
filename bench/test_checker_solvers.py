@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from checker_solvers import check, compare, main, transcript
+from evaluate import one_search
 
 
 def query(steps):
@@ -110,6 +111,7 @@ class CheckerSolvers(unittest.TestCase):
               mock.patch("checker_solvers.ev") as ev,
               mock.patch("checker_solvers.check", side_effect=run)):
             ev.load_programs.return_value = [(name, "", "", "", "") for name in ("ok", "later")]
+            ev.one_search = one_search
             ev.read_fixture.return_value = b"", "digest"
             ev.toolchain.return_value = []
             with self.assertRaises(SystemExit) as exit_status:
@@ -120,6 +122,20 @@ class CheckerSolvers(unittest.TestCase):
                 "later: different SMT contexts or query sequences",
                 "last matched query 2 (z3_only)  z3=unsat  cvc5=unknown ((:reason-unknown incomplete))",
                 "first differing command 9", "  z3    <end of stream>", "  cvc5  (push 1)"])
+
+    def test_auto_row_runs_the_winning_settings(self):
+        with (tempfile.TemporaryDirectory() as scratch,
+              mock.patch("sys.argv", ["checker_solvers.py", scratch]),
+              mock.patch("sys.stdout", new_callable=io.StringIO),
+              mock.patch("checker_solvers.ev") as ev,
+              mock.patch("checker_solvers.check",
+                         return_value=("accepted", transcript(SAT))) as run):
+            ev.load_programs.return_value = [["capped_pair", "sprint", "-auto", "", ""]]
+            ev.one_search = one_search
+            ev.read_fixture.return_value = b"", "digest"
+            ev.toolchain.return_value = []
+            main()
+        self.assertEqual({call.args[2] for call in run.call_args_list}, {"-iterations_timeout 24"})
 
     def test_interrupted(self):
         for log in (SAT.replace("; -> sat", ""), SAT.replace("(pop 1)", ""),

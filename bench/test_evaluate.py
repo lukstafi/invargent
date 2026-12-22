@@ -5546,6 +5546,34 @@ class FloorDivisionControlsTest(unittest.TestCase):
                 '  fixture "prog_exact";\n'
                 ']\n'
             )
+            # An -auto row takes its search flags from the settings table.
+            auto_tsv = "prog\tdsolve\t-full_annot -auto\t\t\n"
+            auto_ml = ok_ml.replace("true", "true ~prefer_guess:true")
+            settings = Path(scratch, "auto_settings.tsv")
+            for table, message in (
+                ("# comment\n\nprog\t4\t-prefer_guess\n", None),
+                ("prog\t4\t-prefer_bound_to_local\n", 'prog: expected "-full_annot -prefer_guess"'),
+                ("", "prog: -auto without an entry"),
+                (None, "prog: -auto without an entry"),
+                ("prog\t4\t-prefer_guess\nq\t2\t-prefer_guess\n", "q: auto_settings.tsv has an entry"),
+                ("prog\t4\t-prefer_guess\nprog\t4\t-prefer_guess\n", "duplicate settings for prog"),
+                ("prog\t1\t-prefer_guess\n", "line 1: expected program, attempt"),
+                ("prog\t04\t-prefer_guess\n", "line 1: expected program, attempt"),
+                ("prog\t4\t\n", "line 1: expected program, attempt"),
+                ("prog\t4\n", "line 1: expected program, attempt"),
+            ):
+                settings.unlink(missing_ok=True)
+                if table is not None:
+                    settings.write_text(table, encoding="utf-8")
+                with self.subTest(table=table):
+                    res_auto = run_check(auto_ml, auto_tsv)
+                    if message is None:
+                        self.assertEqual(res_auto.returncode, 0, res_auto.stderr)
+                    else:
+                        self.assertEqual(res_auto.returncode, 1, res_auto.stderr)
+                        self.assertIn(message, res_auto.stderr)
+            settings.unlink()
+
             res_mismatch = run_check(mismatch_ml, ok_tsv)
             self.assertNotEqual(res_mismatch.returncode, 0)
             self.assertIn(
@@ -5962,6 +5990,115 @@ class SelectionValidationTest(unittest.TestCase):
             self.assertIn("selection matches no programs", proc.stderr)
             self.assertEqual(read_text(existing_csv), "sentinel\n")
             self.assertFalse(os.path.exists(dune_trap))
+
+
+class AutoRowTest(unittest.TestCase):
+    ROW = ["non_pointwise_leq", "gadt", "-full_annot -auto", "", "a note"]
+    WINNER = "InvarGenT: Auto settings: -prefer_guess (attempt 3)\n"
+    ATTEMPTS = ("InvarGenT: Auto attempt 1 (initial): timeout (1.250s)\n"
+                "InvarGenT: Auto attempt 2 (-prefer_bound_to_local): failed (0.500s)\n"
+                "InvarGenT: Auto attempt 3 (-prefer_guess): ok (0.125s)\n")
+
+    def test_one_search_replaces_auto_alone(self):
+        plain = ["p", "sprint", "-full_annot", "cyclic", ""]
+        self.assertEqual(evaluate.one_search([plain, self.ROW]), [
+            plain, ["non_pointwise_leq", "gadt", "-full_annot -prefer_guess", "", "a note"]])
+        with self.assertRaisesRegex(ValueError, "p: no entry in bench/auto_settings.tsv"):
+            evaluate.one_search([["p", "sprint", "-auto", "", ""]])
+        # An artifact of a run without -auto rows has no table.
+        with mock.patch.object(evaluate, "load_auto_settings", side_effect=FileNotFoundError):
+            self.assertEqual(evaluate.one_search([plain]), [plain])
+        rows = evaluate.load_programs()
+        auto = {row[0] for row in rows if "-auto" in row[2].split()}
+        self.assertEqual(auto, set(evaluate.load_auto_settings()))
+        self.assertEqual(
+            {old[0] for old, new in zip(rows, evaluate.one_search(rows)) if old != new}, auto)
+
+    def evaluate(self, first, *, entry="inferred"):
+        """Evaluate ROW on a compiler whose first run prints `first`."""
+        commands = []
+
+        def fake_run_split(cmd, timeout, cwd=None, stdin=None):
+            if cmd[0] == evaluate.EXE:
+                commands.append(cmd)
+                if "-horn" in cmd:
+                    Path(cwd, cmd[cmd.index("-horn") + 1]).write_text(
+                        SYNTHETIC_HORN_EXPORT, encoding="utf-8")
+                if "-no_sig" not in cmd:
+                    Path(cwd, "non_pointwise_leq.gadti").write_text(
+                        SYNTHETIC_GADTI, encoding="utf-8")
+                    return 0, first, "", 2.0
+                return 0, "", "", 0.01
+            return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", "", 0.01
+
+        args = types.SimpleNamespace(infer_timeout=180, answer_timeout=None, chc_timeout=60,
+                                     check_timeout=60000, entry=entry, export_only=False,
+                                     compiler=None, keep=False)
+        with mock.patch.object(evaluate, "run_split", side_effect=fake_run_split):
+            return evaluate.evaluate(self.ROW, args, ["spacer", "spacer_int"]), commands
+
+    def test_main_table_records_the_winner_and_reuses_it(self):
+        checker = "Checker: 7 obligations, 1 solver queries (0 quantified), 0.004s\n"
+        res, commands = self.evaluate(self.ATTEMPTS + self.WINNER + checker)
+        self.assertNotIn("tool_error", res)
+        self.assertEqual([res[c] for c in ("flags", *evaluate.AUTO_COLUMNS, "infer_time")],
+                         ["-full_annot -auto", "3", "-prefer_guess", "1.750", "2.00"])
+        self.assertIn("-auto", commands[0])
+        self.assertGreater(len(commands), 3)
+        for cmd in commands[1:]:
+            self.assertNotIn("-auto", cmd)
+            self.assertIn("-prefer_guess", cmd)
+            self.assertIn("-full_annot", cmd)
+        # Without -time the compiler prints no attempt lines.
+        res, commands = self.evaluate(self.WINNER, entry="any")
+        self.assertEqual((res["auto_attempt"], res.get("auto_failed_time")), ("3", None))
+        self.assertNotIn("-auto", sum(commands[1:], []))
+        for out, message in ((self.ATTEMPTS + checker, "one line of -auto settings, found 0"),
+                             (2 * self.WINNER + checker, "one line of -auto settings, found 2"),
+                             (self.WINNER.replace("3", "0") + checker, "found 0"),
+                             (self.WINNER + checker, "each of the 3 -auto attempts, found 0")):
+            with self.subTest(message=message):
+                self.assertIn(message, self.evaluate(out)[0]["tool_error"])
+
+    def test_every_ablation_mode_runs_the_winning_settings(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            def table(name, *options):
+                proc = run_evaluate(["--no-build", *options, "--out", scratch,
+                                     *([] if options == ("--recheck",) else ["capped_pair"])])
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                _, _, rows = evaluate.read_csv_with_header(Path(scratch, name))
+                self.assertTrue(rows)
+                self.assertEqual({r["flags"] for r in rows}, {"-iterations_timeout 24"})
+                return rows
+            # Without the settings, this program is rejected.
+            for row in (*table("ablation_single_pass.csv", "--ablation-single-pass"),
+                        *table("ablation.csv", "--ablation-full"),
+                        *table("ablation.csv", "--recheck")):
+                self.assertEqual(row["baseline"], "accepts")
+            self.assertEqual(table("reached.csv", "--reached-only")[0]["verdict"], "accepts")
+
+    def test_a_changed_winner_is_refused(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            path = Path(scratch, "results.csv")
+            header = "program,flags,auto_attempt,auto_settings\nbroader_guard,,,\n"
+            path.write_text(header + "capped_pair,-auto,5,-iterations_timeout 24\n")
+            evaluate.check_auto_winners(path)
+            for row in ("capped_pair,-auto,5,-prefer_guess", "capped_pair,-auto,4,-iterations_timeout 24",
+                        "capped_pair,-auto,,", "broader_guard2,-auto,2,-prefer_guess"):
+                path.write_text(header + row + "\n")
+                with self.subTest(row=row), self.assertRaisesRegex(ValueError, "-auto won with"):
+                    evaluate.check_auto_winners(path)
+
+    def test_floor_division_runs_the_winning_settings(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch, \
+             mock.patch.object(floor_division, "run_one", side_effect=RuntimeError) as run, \
+             mock.patch.object(sys, "argv", ["floor_division.py", "--no-build", "--out", scratch,
+                                             "liquid_fft_simpler"]), \
+             self.assertRaises(RuntimeError):
+            floor_division.main()
+        self.assertTrue(run.call_args_list)
+        for call in run.call_args_list:
+            self.assertEqual(call.args[1], ["-same_with_assertions"])
 
 
 class CheckerTimeoutTest(unittest.TestCase):
@@ -7158,11 +7295,11 @@ class ParityTallyTest(unittest.TestCase):
         return compiler, calls_log, mode_file
 
     def _run_override_tally(self, scratch, compiler, calls_log, *args):
-        """Run the CLI on four fixtures; return the process and the logged argvs by fixture.
+        """Run the CLI on five fixtures; return the process and the logged argvs by fixture.
 
         Without overrides, `broader_guard` has no flags, `issue2` has two bare
-        ones, `moving_native_menu` has `-num_abduction_timeout 40` and is in
-        `must_decide`, and `liquid_bsearch_simpler_exact` is an expected
+        ones, `capped_pair` has `-iterations_timeout 24` (its manifest row has
+        `-auto`), `moving_native_menu` is in `must_decide`, and `liquid_bsearch_simpler_exact` is an expected
         rejection that gets an unchecked rerun.
         """
         if os.path.exists(calls_log):
@@ -7170,7 +7307,8 @@ class ParityTallyTest(unittest.TestCase):
         proc = subprocess.run(
             [sys.executable, "-B", PARITY_TALLY_PY, "--no-build", "--compiler", compiler,
              "--jobs", "1", "--check-timeout", "45000", *args,
-             "broader_guard", "issue2", "moving_native_menu", "liquid_bsearch_simpler_exact"],
+             "broader_guard", "issue2", "capped_pair", "moving_native_menu",
+             "liquid_bsearch_simpler_exact"],
             cwd=ROOT, capture_output=True, text=True, timeout=60,
         )
         calls = collections.defaultdict(list)
@@ -7190,31 +7328,34 @@ class ParityTallyTest(unittest.TestCase):
             plain_calls = {
                 "broader_guard": ["-check_timeout 45000"],
                 "issue2": ["-full_annot -keep_assert_false -check_timeout 45000"],
-                "moving_native_menu": ["-num_abduction_timeout 40 -check_timeout 0"],
+                "capped_pair": ["-iterations_timeout 24 -check_timeout 45000"],
+                "moving_native_menu": ["-check_timeout 0"],
                 "liquid_bsearch_simpler_exact": [
                     "-check_timeout 45000", "-check_timeout 45000 -no_check"],
             }
             # `-full_annot` is dropped from the one row that has it, the valued
             # option is replaced, and `must_decide` keeps `-check_timeout 0`.
             overrides = [
-                "--drop-flag", "-full_annot", "--drop-flag=-num_abduction_timeout",
-                "--add-flag", "-auto", "--add-flag", "-num_abduction_timeout  60",
+                "--drop-flag", "-full_annot", "--drop-flag=-iterations_timeout",
+                "--add-flag", "-auto", "--add-flag", "-iterations_timeout  60",
             ]
-            added = "-auto -num_abduction_timeout 60"
+            added = "-auto -iterations_timeout 60"
             changed_flags = {
                 "broader_guard": added,
                 "issue2": "-keep_assert_false " + added,
+                "capped_pair": added,
                 "moving_native_menu": added,
                 "liquid_bsearch_simpler_exact": added,
             }
             changed_calls = {
                 "broader_guard": [added + " -check_timeout 45000"],
                 "issue2": [f"-keep_assert_false {added} -check_timeout 45000"],
+                "capped_pair": [added + " -check_timeout 45000"],
                 "moving_native_menu": [added + " -check_timeout 0"],
                 "liquid_bsearch_simpler_exact": [
                     added + " -check_timeout 45000", added + " -check_timeout 45000 -no_check"],
             }
-            headers = ["# drop_flags: -full_annot -num_abduction_timeout",
+            headers = ["# drop_flags: -full_annot -iterations_timeout",
                        "# add_flags: " + added]
 
             def header(path):
@@ -7238,7 +7379,7 @@ class ParityTallyTest(unittest.TestCase):
                              header(plain))
             self.assertEqual([line for line in header(single) if line in headers], headers)
             diff = run_compare(plain, single)
-            self.assertIn("input changed: flags ('' -> '-auto -num_abduction_timeout 60')",
+            self.assertIn("input changed: flags ('' -> '-auto -iterations_timeout 60')",
                           diff.stdout)
 
             out_dir = os.path.join(scratch, "compare")
@@ -7256,11 +7397,11 @@ class ParityTallyTest(unittest.TestCase):
 
             # A row that already has the added option and value runs as before.
             proc, calls = self._run_override_tally(
-                scratch, compiler, calls_log, "--add-flag=-num_abduction_timeout 40")
+                scratch, compiler, calls_log, "--add-flag=-iterations_timeout 24")
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(calls["moving_native_menu"], plain_calls["moving_native_menu"])
+            self.assertEqual(calls["capped_pair"], plain_calls["capped_pair"])
             self.assertEqual(calls["broader_guard"],
-                             ["-num_abduction_timeout 40 -check_timeout 45000"])
+                             ["-iterations_timeout 24 -check_timeout 45000"])
 
     def test_flag_overrides_refuse_before_any_fixture_runs(self):
         with tempfile.TemporaryDirectory(
@@ -7278,7 +7419,7 @@ class ParityTallyTest(unittest.TestCase):
                 (["--add-flag", "-auto", "--add-flag", "-auto"], "-auto given twice"),
                 (["--drop-flag", "-auto", "--drop-flag", "-auto"], "-auto given twice"),
                 (["--drop-flag", "-auto", "--add-flag", "-auto"], "both dropped and added"),
-                (["--drop-flag", "-num_abduction_timeout 40"], "without a value"),
+                (["--drop-flag", "-iterations_timeout 24"], "without a value"),
                 (["--add-flag", "-check_timeout 5"], "reserved: use --check-timeout"),
                 (["--add-flag", "-trace"], "reserved: use --cli-pass-counts"),
                 (["--add-flag", "-no_check"], "reserved: the tally sets it"),
@@ -7298,9 +7439,9 @@ class ParityTallyTest(unittest.TestCase):
                 (["--add-flag", "-iterations_timeout x"], "wrong argument 'x'"),
                 (["--add-flag", "-auto 5"], "-auto takes no value"),
                 (["--drop-flag", "-prefer_guess"], "no selected fixture has -prefer_guess"),
-                (["--add-flag", "-num_abduction_timeout 60"],
-                 "-num_abduction_timeout has another value in moving_native_menu (40); "
-                 "add --drop-flag=-num_abduction_timeout to replace it"),
+                (["--add-flag", "-iterations_timeout 60"],
+                 "-iterations_timeout has another value in capped_pair (24); "
+                 "add --drop-flag=-iterations_timeout to replace it"),
             )
             out = os.path.join(scratch, "out")
             for status, cases in ((2, usage), (1, compiler_or_rows)):

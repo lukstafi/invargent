@@ -154,7 +154,7 @@ def load_validated_manifest(
     """Load the manifest with duplicate, tier, fixture, and flag checks."""
     mpath = manifest_path or PINNED_MANIFEST
     edir = examples_dir or (ROOT / "examples")
-    raw_rows = evaluate.load_programs(str(mpath))
+    raw_rows = evaluate.one_search(evaluate.load_programs(str(mpath)))
     if not raw_rows:
         raise ValueError(f"{mpath}: manifest has no program rows")
     seen: set[str] = set()

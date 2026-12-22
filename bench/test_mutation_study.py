@@ -69,6 +69,15 @@ test (f 8)
             with self.assertRaisesRegex(ValueError, "probe failed"):
                 study.make_plan()
 
+    def test_auto_row_is_planned_under_the_winning_settings(self):
+        published = [{"program": "capped_pair", "invargent": "accepts"}]
+        with (patch.object(study.ev, "read_csv_with_header", return_value=([], [], published)),
+              patch.object(study.ev, "load_programs",
+                           return_value=[["capped_pair", "sprint", "-auto", "", ""]]),
+              patch.object(study, "probe", return_value=(0, [])) as probe):
+            self.assertIn(",-iterations_timeout 24,", study.make_plan())
+            self.assertEqual(probe.call_args.args[2], ["-iterations_timeout", "24"])
+
     def test_retry_only_failed_compiles(self):
         cases = [dict(program="x", edit="literal", start=str(i), end=str(i+1), compile=c)
                  for i, c in enumerate(["failed", "ok", ""])]
@@ -243,6 +252,21 @@ class Reporting(unittest.TestCase):
         ]
         self._write_csv(mut_dir / "annotated.csv", retry_header, study.RESULT_FIELDS, retry_rows)
         return eval_path, mut_dir, eval_header, eval_fields, eval_rows, plan_rows, primary_header, primary_rows, retry_header, retry_rows
+
+    def test_auto_row_agrees_through_its_winner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            eval_path, mut_dir, header, fields, rows, *_ = self._make_cohort(Path(directory))
+            fields = [*fields, "auto_settings"]
+            for settings, agrees in (("-full_annot", True), ("-prefer_guess", False), ("", False)):
+                self._write_csv(eval_path, header, fields, [
+                    [*row[:3], "-auto", row[4], settings] if row[0] == "d1" else [*row, ""]
+                    for row in rows])
+                with self.subTest(settings=settings):
+                    if agrees:
+                        study.report(eval_path, mut_dir)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "mismatch for d1: flags differ"):
+                            study.report(eval_path, mut_dir)
 
     def test_coverage_tables_and_cli(self):
         expected = "\n".join([

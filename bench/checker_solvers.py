@@ -175,7 +175,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path)
     args = parser.parse_args()
-    rows = ev.load_programs()
+    rows = ev.one_search(ev.load_programs())
     names = [r[0] for r in rows]
     if not names or len(set(names)) != len(names) or not all(re.fullmatch(r"\w+", n) for n in names):
         parser.error("expected distinct fixture names")

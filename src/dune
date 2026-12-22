@@ -147,6 +147,7 @@
   (glob_files ../jca/agent-collab/*.gadt)
   (glob_files ../bench/floor/*.gadt)
   ../bench/programs.tsv
+  ../bench/auto_settings.tsv
   ../bench/evaluate.py
   ../bench/parity_tally.py
   (env_var INVARGENT_TEST_SLICE)
@@ -158,13 +159,14 @@
  (modules CheckProgramFlags)
  (package invargent)
  (libraries compiler-libs.common invargent_test_manifest)
- (deps FixtureRegistry.ml ../bench/programs.tsv)
+ (deps FixtureRegistry.ml ../bench/programs.tsv ../bench/auto_settings.tsv)
  (action (run %{test} FixtureRegistry.ml ../bench/programs.tsv)))
 
 (cram
  (applies_to fixture_registry)
  (package invargent)
- (deps CheckProgramFlags.exe FixtureRegistry.ml ../bench/programs.tsv))
+ (deps CheckProgramFlags.exe FixtureRegistry.ml ../bench/programs.tsv
+  ../bench/auto_settings.tsv))
 
 (cram
  (applies_to coefficient_overflow)
@@ -212,6 +214,7 @@
   ../bench/constraint_shapes.py
   ../bench/evaluate.py
   ../bench/recorded_flags.py
+  ../bench/auto_settings.tsv
   ../bench/programs_0014e1ea.tsv
   (source_tree ../bench/examples_0014e1ea)
   ../jca/paper/programs/example43.gadt
@@ -240,13 +243,13 @@
  (alias runtest)
  (deps ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py
        ../bench/suite_options.py
-       ../bench/README.md ../bench/results/guard_holes.tsv)
+       ../bench/auto_settings.tsv ../bench/README.md ../bench/results/guard_holes.tsv)
  (action (run python3 -B ../bench/test_guard_holes.py --probe-bin %{exe:GuardProbe.exe})))
 
 (rule
  (alias runtest)
  (deps ../bench/test_checker_solvers.py ../bench/checker_solvers.py
-       ../bench/evaluate.py ../tools/diff_check_logs.py)
+       ../bench/evaluate.py ../bench/auto_settings.tsv ../tools/diff_check_logs.py)
  (action (run python3 -B ../bench/test_checker_solvers.py)))
 
 (alias
@@ -256,6 +259,7 @@
 (rule
  (alias mutation-check)
  (deps ../bench/test_mutation_study.py ../bench/mutation_study.py ../bench/evaluate.py
+       ../bench/auto_settings.tsv
        ../bench/suite_options.py
        ../bench/results/mutation/plan.csv ../bench/results/mutation/results.csv
        ../bench/results/mutation/annotated.csv ../examples/liquid_bsearch2_harder4_exact.gadt)
@@ -265,7 +269,8 @@
 (rule
  (alias search-faults-check)
  (deps ../bench/test_search_faults.py ../bench/search_faults.py ../bench/mutation_study.py
-       ../bench/evaluate.py ../bench/programs.tsv ../bench/results/ablation.csv
+       ../bench/evaluate.py ../bench/programs.tsv ../bench/auto_settings.tsv
+       ../bench/results/ablation.csv
        (glob_files ../bench/search_faults/*)
        ../bench/results/search_faults/results.csv
        ../examples/liquid_bsearch2_harder4_exact.gadt

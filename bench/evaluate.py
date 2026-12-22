@@ -45,6 +45,16 @@ quantified count. Only the obligation count and elapsed seconds enter the
 table. We ignore per-item times, both query counts and later Horn checks.
 Other outcomes leave both fields blank.
 
+A row of the manifest with `-auto` runs under it here and in --round-trip. A
+success must print one `AUTO_SETTINGS` line, whose settings and attempt number
+go to `auto_settings` ("initial" when attempt 1 wins) and `auto_attempt`. A
+run with -time also prints one `AUTO_ATTEMPT` line per attempt, and
+`auto_failed_time` adds the seconds of all but the last. `infer_time` covers
+every attempt, and `checker_time` the winning one alone. The runs that follow
+on the same program use the settings that won. The ablation needs one search
+per program, so it takes the settings from bench/auto_settings.tsv
+(`one_search`), and its `flags` column holds them.
+
 The CSV records a checker verdict on success with checking enabled. A negative
 status means a signal killed the process. On the initial compiler run it records
 `invargent = "killed"` with `detail = "signal N"`, leaving `checker_verdict`,
@@ -152,8 +162,8 @@ and fails closed if any required provenance field is missing, duplicated,
 or differs from the live checkout: `invargent`, `compiler_sha256`, `box`
 (comparing names with any trailing `.local` stripped), `strategies`,
 `ablation_flags`, `ablation_mode`, `limit`, and every recorded program's
-normalized `flags` and `tags` in bench/programs.tsv and `fixture_sha256` in
-examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
+normalized `flags` and `tags` in bench/programs.tsv (with `-auto` replaced
+from bench/auto_settings.tsv) and `fixture_sha256` in examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
 `load average` to match (ablation runs with `-no_check`). Legacy
 ablation.csv files without these provenance fields are refused.
 The `first_outcome` column and leading `# recheck ...:` lines must occur
@@ -498,6 +508,63 @@ def load_programs(path=None):
                 parse_tags(parts[3], program=parts[0])
                 rows.append(parts)
     return rows
+
+
+def settle_flags(flags, settings):
+    """Replace -auto in a flag list by the settings that won."""
+    return ([flag for flag in flags if flag != "-auto"]
+            + ([] if settings == "initial" else settings.split()))
+
+
+def load_auto_settings(path=None):
+    """Read bench/auto_settings.tsv into {program: (attempt, settings)}.
+
+    `CheckProgramFlags` checks the table against the manifest and the suite.
+    """
+    if path is None:
+        path = os.path.join(ROOT, "bench", "auto_settings.tsv")
+    table = {}
+    for line in read_text(path).splitlines():
+        if line.strip() and not line.startswith("#"):
+            program, attempt, settings = line.split("\t")
+            if program in table:
+                raise ValueError("%s: duplicate program %r" % (path, program))
+            table[program] = (attempt, normalize_flags(settings))
+    return table
+
+
+def one_search(rows):
+    """Replace -auto in manifest rows by the settings recorded as winning.
+
+    With -auto, switching a strategy off or editing the program can move the
+    answer to another attempt, so a study that varies either fixes the search.
+    """
+    if not any("-auto" in row[2].split() for row in rows):
+        return rows
+    table = load_auto_settings()
+    settled = []
+    for row in rows:
+        flags = row[2].split()
+        if "-auto" in flags:
+            if row[0] not in table:
+                raise ValueError("%s: no entry in bench/auto_settings.tsv" % row[0])
+            row = [*row[:2], " ".join(settle_flags(flags, table[row[0]][1])), *row[3:]]
+        settled.append(row)
+    return settled
+
+
+def check_auto_winners(results):
+    """Refuse a results.csv whose -auto rows did not win as recorded.
+
+    The ablation and the other studies would then measure another search.
+    """
+    table = load_auto_settings()
+    for row in read_csv_with_header(results, strict=True)[2]:
+        if "-auto" in row["flags"].split():
+            won = row["auto_attempt"], row["auto_settings"]
+            if won != table.get(row["program"]):
+                raise ValueError("%s: -auto won with %r, but bench/auto_settings.tsv has %r"
+                                 % (row["program"], won, table.get(row["program"])))
 
 
 def select_programs(all_rows, programs=None, tiers=None):
@@ -1554,6 +1621,15 @@ def evaluate(row, args, solvers):
                 option_error = cli_option_error(stdout, stderr)
             out = join_output(stdout, stderr)
         res["infer_time"] = "%.2f" % secs
+        if status == 0 and "-auto" in flags:
+            res["auto_settings"], res["auto_attempt"] = auto_winner(out)
+            if measure_checker:
+                seconds = [float(s) for s in AUTO_ATTEMPT.findall(out)]
+                if len(seconds) != int(res["auto_attempt"]):
+                    raise ToolError("expected one line for each of the %s -auto attempts, found %d"
+                                    % (res["auto_attempt"], len(seconds)))
+                res["auto_failed_time"] = "%.3f" % sum(seconds[:-1])
+            flags = settle_flags(flags, res["auto_settings"])
         if status is None:
             res["invargent"] = "timeout"
         elif status < 0:
@@ -1678,7 +1754,9 @@ ROUND_TRIP_LINES = (
     ("less_general", re.compile(r"^The interface \S+ requires a more general type for .+$")),
     ("contract_undecided", re.compile(r"^The interface \S+ could not be verified for .+$")),
 )
-AUTO_SETTINGS = re.compile(r"^InvarGenT: Auto settings: (.+) \(attempt [0-9]+\)$", re.M)
+AUTO_SETTINGS = re.compile(r"^InvarGenT: Auto settings: (.+) \(attempt ([1-9][0-9]*)\)$", re.M)
+AUTO_ATTEMPT = re.compile(
+    r"^InvarGenT: Auto attempt [0-9]+ \(.+\): (?:ok|failed|timeout) \(([0-9]+\.[0-9]{3})s\)$", re.M)
 ROUND_TRIP_FAILURES = (*(kind for kind, _ in ROUND_TRIP_LINES),
                        "refuted", "undecided", "timeout", "killed", "other")
 
@@ -1715,6 +1793,14 @@ def round_trip_outcome(status, out):
     return "other", rejection_detail(out)
 
 
+def auto_winner(out):
+    """The settings and the attempt number of a successful -auto run."""
+    winners = AUTO_SETTINGS.findall(out)
+    if len(winners) != 1:
+        raise ToolError(f"expected one line of -auto settings, found {len(winners)}")
+    return winners[0]
+
+
 def verify_flags(flags, out):
     r"""The flags of the `-verify` run that follows a successful run of `flags`.
 
@@ -1730,11 +1816,7 @@ def verify_flags(flags, out):
     """
     if "-auto" not in flags:
         return flags
-    settings = AUTO_SETTINGS.findall(out)
-    if len(settings) != 1:
-        raise ToolError(f"expected one line of -auto settings, found {len(settings)}")
-    return ([flag for flag in flags if flag != "-auto"]
-            + ([] if settings[0] == "initial" else settings[0].split()))
+    return settle_flags(flags, auto_winner(out)[0])
 
 
 def round_trip(row, args):
@@ -2398,7 +2480,7 @@ def verify_ablation_inputs(path, by_name):
 def recheck_timeouts(args):
     """Rerun timed-out cells and add strategy cells for recovered defaults."""
     path = os.path.join(args.out, "ablation.csv")
-    by_name = {fields[0]: fields for fields in load_programs()}
+    by_name = {fields[0]: fields for fields in one_search(load_programs())}
     prior_header, records, names, sources, hashes, infer_timeout, ablation_full = (
         verify_ablation_inputs(path, by_name)
     )
@@ -2980,6 +3062,7 @@ COLUMNS = ["program", "tier", "invargent", "infer_time", "checker_time", "obliga
            "existential", "quantified", "answer_solves", "answer_solves_time",
            "answer_solves_int", "answer_solves_int_time",
            "dsolve_annotation_lines", "liquidhaskell_annotation_lines"]
+AUTO_COLUMNS = ["auto_attempt", "auto_settings", "auto_failed_time"]
 METRIC_COLUMNS = ["checker_verdict", "rejection_kind", "source_lines",
                   "existential_markers", "assertion_hints", "definitions",
                   "existential_signature"]
@@ -3713,6 +3796,8 @@ def main():
             )
 
     all_rows = load_programs()
+    if args.ablation or args.reached_only:
+        all_rows = one_search(all_rows)
     try:
         rows = select_programs(all_rows, args.programs, args.tier)
     except ValueError as e:
@@ -3795,7 +3880,8 @@ def main():
         write_entry_any(results, solvers, tc, args)
         return
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
-        + ["flags", "fixture_sha256", "note", "detail", "budget_hints"] + METRIC_COLUMNS
+        + ["flags"] + AUTO_COLUMNS \
+        + ["fixture_sha256", "note", "detail", "budget_hints"] + METRIC_COLUMNS
     limits = limits_line(args)
     with open(os.path.join(args.out, "results.csv"), "w", encoding="utf-8", newline="") as f:
         for l in tc + [limits]:

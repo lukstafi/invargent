@@ -255,6 +255,16 @@ class HistoricalAndManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cs.load_validated_manifest(bad_flag, ex)
 
+            # Shapes describe one search, so -auto becomes the settings that won.
+            auto = Path(td) / "auto.tsv"
+            auto.write_text("capped_pair\tsprint\t-auto\t\t\n", encoding="utf-8")
+            (ex / "capped_pair.gadt").write_text("let x = 1\n", encoding="utf-8")
+            (row,) = cs.load_validated_manifest(auto, ex)
+            self.assertEqual(row["flags"], ["-iterations_timeout", "24"])
+            auto.write_text("a\tgadt\t-auto\t\t\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cs.load_validated_manifest(auto, ex)
+
             # Non-integer flag argument rejected
             bad_arg = Path(td) / "bad_arg.tsv"
             bad_arg.write_text("a\tgadt\t-iterations_timeout abc\t\t\n", encoding="utf-8")

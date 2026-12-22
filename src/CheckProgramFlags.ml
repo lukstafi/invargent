@@ -11,17 +11,25 @@
    reads neither the contents of fixture programs nor suite code, tiers,
    and notes.
 
+   A row with the flag "-auto" is compared through [auto_settings.tsv] beside
+   the manifest (3 columns, tab-separated: program, attempt, settings). The
+   fixture must list the row's other flags and these settings. The attempt
+   must be at least 2: a program that succeeds at attempt 1 needs no "-auto".
+   Every "-auto" row must have one entry, and every entry such a row. The file
+   may be absent when no row says "-auto".
+
    Division controls stay outside the manifest. [<base>_exact] declares
    exact division, and [<base>_existential_floor] declares floor division
    with an existential result. Each control must pair with an existing
-   [<base>] row and use its compiler flags.
+   [<base>] row and use its compiler flags, or the settings that win for it.
 
    [--list] also reads the literal [expected_rejections] and [must_decide]
    lists in the registry. An expected rejection must name a nonempty issue
    because the listing reserves the empty field for fixtures with no expected
    rejection. It prints the union of fixture and manifest names
    with their suite status, manifest membership, flags, expected-rejection
-   issue, and required-verdict bit. *)
+   issue, and required-verdict bit. The flags are those of one search: the
+   settings that win stand in for "-auto". *)
 open Asttypes
 open Parsetree
 
@@ -193,6 +201,28 @@ let flags_match expected words =
       | _ -> false in
   read [] words
 
+(* The attempt is only checked for form here. The suite compares it with the
+   one [-auto] reports. *)
+let read_auto_settings ~report path =
+  let entries = Hashtbl.create 16 in
+  if Sys.file_exists path then
+    In_channel.with_open_text path In_channel.input_lines
+    |> List.iteri (fun i line ->
+        if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
+          match String.split_on_char '\t' line with
+          | [name; attempt; settings]
+            when name <> "" && String.trim settings <> ""
+                 && (match int_of_string_opt attempt with
+                     | Some n -> n >= 2 && string_of_int n = attempt
+                     | None -> false) ->
+            if Hashtbl.mem entries name then
+              report (Printf.sprintf "duplicate settings for %s in %s" name path);
+            Hashtbl.replace entries name
+              (String.split_on_char ' ' settings |> List.filter ((<>) ""))
+          | _ -> report (Printf.sprintf "%s line %d: expected program, attempt (at least 2) and settings"
+                           path (i + 1)));
+  entries
+
 let show_flags flags =
   flags
   |> List.concat_map (function flag, None -> [flag] | flag, Some value -> [flag; value])
@@ -224,6 +254,9 @@ let () =
           Some (kind, String.sub name 0 (String.length name - String.length suffix))
         else None)
       ["_exact", "exact"; "_existential_floor", "existential-floor"] in
+  let auto_settings = read_auto_settings ~report:(report "%s")
+      (Filename.concat (Filename.dirname table) "auto_settings.tsv") in
+  let auto_rows = Hashtbl.create 16 in
   ProgramManifest.iter_rows ~report:(report "%s") table (fun name flags tags ->
       (match control name with
        | Some (kind, _) ->
@@ -234,10 +267,23 @@ let () =
       let expected = expected_flags name (Hashtbl.find_all fixtures name) in
       let actual = String.split_on_char ' ' (String.trim flags)
                    |> List.filter ((<>) "") in
+      let actual =
+        match List.partition ((=) "-auto") actual with
+        | [], _ -> actual
+        | _ :: extra, others ->
+          Hashtbl.replace auto_rows name ();
+          if extra <> [] then report "%s: repeated -auto" name;
+          (match Hashtbl.find_opt auto_settings name with
+           | Some settings -> others @ settings
+           | None -> report "%s: -auto without an entry in auto_settings.tsv" name; others) in
       Hashtbl.replace rows name actual;
       if not (flags_match expected actual) then
         report "%s: expected \"%s\", found \"%s\"" name
           (show_flags expected) (String.concat " " actual));
+  Hashtbl.iter (fun name _ ->
+      if not (Hashtbl.mem auto_rows name) then
+        report "%s: auto_settings.tsv has an entry, but the row lacks -auto" name)
+    auto_settings;
   Hashtbl.to_seq_keys fixtures |> List.of_seq |> List.sort_uniq String.compare
   |> List.iter (fun name ->
       if not (Hashtbl.mem rows name) then

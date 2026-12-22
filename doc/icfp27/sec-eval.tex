@@ -35,7 +35,7 @@ The programs do contain three other things that a reader should know of.
 \begin{itemize}
 \item \emph{Existential markers.} \NAllMarkers{} accepted programs use \texttt{efunction} or one of its variants. The keyword says that a result is packaged and gives no type~(\S\ref{sec:ov-filter}). Among the eleven whole DSolve programs, \NMainMarkers{} use it.
 \item \emph{Assertions.} \NAllHints{} accepted programs contain an assertion of an inequality or a type equality. An assertion is checked, and it also tells the search a fact it may use.
-\item \emph{Options.} \NNondefaultFlags{} programs are run with a search option that differs from the default, such as a larger bound on iterations. The eleven whole DSolve programs run with defaults.
+\item \emph{Options.} \NSteeredPrograms{} programs are run with a search option that differs from the default, such as a larger bound on iterations. \NOtherOptionPrograms{} more set only an option for dead code or for type annotations in the generated code. The eleven whole DSolve programs run with defaults.
 \end{itemize}
 Primitives are declared with their types in every tool we compare, and those declarations are not counted for any of them.
 

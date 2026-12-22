@@ -406,7 +406,7 @@ def main(argv=None):
             return 0
         # Read first, so that a malformed baseline does not cost a corpus run.
         base = read_report(BASELINE) if args.baseline else None
-        selection = ev.select_programs(ev.load_programs(), args.programs)
+        selection = ev.select_programs(ev.one_search(ev.load_programs()), args.programs)
         subprocess.run(["dune", "build", "src/GuardProbe.exe"], cwd=ev.ROOT, check=True)
         head = run(selection, 2 if args.jobs is None else args.jobs)
         if base is None:

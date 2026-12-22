@@ -155,6 +155,7 @@ def run(out, subset, mutation, faults):
     limits = ("--infer-timeout", "180", "--check-timeout", "60000")
     checked = (*limits, "--answer-timeout", "900", "--chc-timeout", "60", "--solvers", SOLVERS)
     evaluate(*checked, *selected)
+    ev.check_auto_winners(out / "results.csv")
     evaluate("--ablation", "--infer-timeout", "180", *selected)
     evaluate("--recheck", jobs=1)
     if faults:

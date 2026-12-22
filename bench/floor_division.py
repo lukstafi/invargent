@@ -365,6 +365,7 @@ def find_output_collisions(output_paths, runnable, *, examples_dir=None, floor_d
         floor_dir = FLOOR
     inputs = [
         os.path.join(ev.ROOT, "bench", "programs.tsv"),
+        os.path.join(ev.ROOT, "bench", "auto_settings.tsv"),
         os.path.join(ev.ROOT, "bench", "dsolve.tsv"),
         os.path.join(ev.ROOT, "dune"),
         os.path.join(ev.ROOT, "dune-project"),
@@ -404,7 +405,7 @@ def main():
     args = ap.parse_args()
     if args.check_timeout < 0:
         ap.error("--check-timeout must be non-negative")
-    all_rows = ev.load_programs()
+    all_rows = ev.one_search(ev.load_programs())
     try:
         selected = ev.select_programs(all_rows, args.programs, ["dsolve"])
     except ValueError as e:

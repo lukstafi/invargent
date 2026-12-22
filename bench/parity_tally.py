@@ -283,7 +283,7 @@ def suite_revision():
     if subprocess.check_output([
         "git", "status", "--porcelain", "--untracked-files=normal", "--",
         "src", "examples", "bench/floor",
-        "bench/programs.tsv", "dune", "dune-project",
+        "bench/programs.tsv", "bench/auto_settings.tsv", "dune", "dune-project",
     ], cwd=root):
         raise ValueError("suite pass counts require clean compiler, test and fixture inputs")
     return revision
@@ -1065,6 +1065,7 @@ def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
     inputs.extend([
         FIXTURE_REGISTRY,
         os.path.join(ev.ROOT, "bench", "programs.tsv"),
+        os.path.join(ev.ROOT, "bench", "auto_settings.tsv"),
         os.path.join(ev.ROOT, "dune"),
         os.path.join(ev.ROOT, "dune-project"),
         CHECK_FLAGS_EXE,
