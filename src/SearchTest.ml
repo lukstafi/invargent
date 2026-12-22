@@ -2727,6 +2727,36 @@ let check_half : ∀x. Num x → Bool = fun x ->
               Ex (vars_of_list [x; y], And [
                   Impl (boxed x :: low, A [le (c 1) (lin x)]);
                   Impl (boxed y :: high, A [le (lin y) (c 0)])])))));
+        "a premise's type does not silence a sibling" >:: (fun () ->
+            let p = typ "p" in
+            let given t prem = is p t :: prem in
+            let bool = TCons (CNam "Bool", []) and zero = TCons (CNam "Integer", [num (c 0)]) in
+            let both_orders check a b = check [a; b]; check [b; a] in
+            let one_type clauses =
+              fails (Ex (vars_of_list [p; r], All (VarSet.singleton n,
+                Ex (vars_of_list [i; j], And clauses)))) in
+            both_orders one_type
+              (Impl (given bool low, A [is r (integer i); eq (lin i) (c 0)]))
+              (Impl (given zero high, A [is r (integer j); eq (lin j) (c 1)]));
+            let live arms = checks (All (VarSet.singleton n,
+              Ex (VarSet.singleton p, And arms))) in
+            both_orders live
+              (Impl (given bool low, ArmCheck dummy_loc))
+              (Impl (given zero high, ArmCheck dummy_loc)));
+        "an index whose definition overflows gets a verdict" >:: (fun () ->
+            let doubled = All (VarSet.singleton m, And [
+                A [le (c 1) (lin m)];
+                Ex (VarSet.singleton r, All (VarSet.singleton n,
+                  Ex (VarSet.singleton i, Impl (low, A [
+                      is r (TCons (CNam "Integer", [num (NumDefs.Lin (2, 1, i))]));
+                      eq (lin i) (c max_int)]))))]) in
+            let overflow = "numeric coefficient overflow" in
+            assert_equal (GuardAbd.Undecided overflow) (check doubled);
+            assert_equal (GuardAbd.Undecided overflow)
+              (GA.check_else_negation ~env ~comparisons:[leq (lin m) (c 5)] (problem doubled));
+            assert_equal (GuardAbd.Undecided_abd overflow)
+              (GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[]
+                 (problem doubled)));
         "a guard that kills one clause removes the conflict" >:: (fun () ->
             checks ~extra_guard:[leq (lin n) (c 0)] (scoped [first (c 0); second (c 1)]));
         "bounds without a definition share one index" >:: (fun () ->

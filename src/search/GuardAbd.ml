@@ -453,12 +453,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 | concl_sep ->
                   VarMap.fold (fun v (t, lc) acc ->
                       let t' = subst_typ acc t in
+                      (* A type fixed by the premise is assumed, not chosen.
+                         Lifting it would refute the premises of siblings
+                         that assume another type. *)
                       if prob.q.uni_v v || VarMap.mem v acc
+                         || VarMap.mem v prem_sep.cnj_typ
                          || VarSet.mem v (fvs_typ t') then acc
                       else
-                      (* A type fixed by the premise is assumed, not chosen. *)
                       let t' =
-                        if var_sort v <> Type_sort || VarMap.mem v prem_sep.cnj_typ then t'
+                        if var_sort v <> Type_sort then t'
                         else scoped_witness ~concl_num:concl_sep.cnj_num v t' in
                       if sort_compatible v t'
                          && VarSet.for_all (fun u ->
@@ -471,7 +474,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                         (* Unification substitutes once. An entry left
                            mentioning [v] would let a later clause bind [v]
                            again and lose this witness. *)
-                        update_sb ~more_sb:(VarMap.singleton v (t', lc)) acc)
+                        update_one_sb v (t', lc) acc)
                       else acc) concl_sep.cnj_typ sb)
             sb pos_brs in
         if !changed then fixpoint sb' else sb' in
@@ -1201,6 +1204,16 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                   let ex_verdict = check_quantified_group ~max_rows prob ex_clauses in
                   combine_verdicts uni_verdict ex_verdict, prep.arm_feas
 
+  (* Lifting a witness and propagating a definition both scale coefficients
+     outside the checks that catch overflow themselves. *)
+  let or_on_overflow undecided f =
+    try f () with Failure msg when msg = "int_of_big_int" ->
+      undecided "numeric coefficient overflow"
+
+  let check_branches_aux ~env ~extra_guard prob =
+    or_on_overflow (fun r -> Undecided r, []) (fun () ->
+        check_branches_aux ~env ~extra_guard prob)
+
   let check_branches ~(env : NumEnv.t) ~extra_guard prob =
     let v, arm_feas = check_branches_aux ~env ~extra_guard prob in
     if arm_feas = [] then v
@@ -1263,6 +1276,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               arm_lists @ [unk]
             else arm_lists in
           combine_verdicts verdict (combine_arm_feas_disjunction arm_lists)
+
+  let check_else_negation ~env ~comparisons else_prob =
+    or_on_overflow (fun r -> Undecided r) (fun () ->
+        check_else_negation ~env ~comparisons else_prob)
 
   (* Integer complements of one forbidden cell's linear atoms over [guard_vars]. *)
   let cell_complements ~guard_vars cell =
@@ -1609,4 +1626,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                         match !hit_limit with
                         | Some r -> Undecided_abd r
                         | None -> Failed "no satisfiable comparison guard suffices"
+
+  let abduce ~env ~guard_vars ~entry_prem ?else_prob then_prob =
+    or_on_overflow (fun r -> Undecided_abd r) (fun () ->
+        abduce ~env ~guard_vars ~entry_prem ?else_prob then_prob)
 end
