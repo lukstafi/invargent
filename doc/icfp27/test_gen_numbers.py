@@ -357,6 +357,10 @@ def _parse_workflow_apt_tex_packages(text):
 
 
 class CheckerLinesTest(unittest.TestCase):
+    # The runtest rule passes the toplevel of the compiler dune builds with,
+    # which need not be the first `ocaml` on PATH. A direct run uses PATH.
+    OCAML = os.environ.get("INVARGENT_OCAML", "ocaml")
+
     def test_counts_nonblank_lines_outside_ocaml_comments(self):
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
             src = Path(tmp) / "src"
@@ -371,7 +375,7 @@ class CheckerLinesTest(unittest.TestCase):
                 'let mul = "(* "\n'
                 'let literal = {|\n\n(* text *)\n|}', encoding="utf-8")
             proc = subprocess.run(
-                ["ocaml", str(DOC_DIR / "count_checker.ml"), tmp],
+                [self.OCAML, str(DOC_DIR / "count_checker.ml"), tmp],
                 capture_output=True, text=True, timeout=30)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout, "\\newcommand{\\NCheckerLines}{6}\n")
@@ -379,10 +383,11 @@ class CheckerLinesTest(unittest.TestCase):
     def test_committed_count_matches_checker_sources(self):
         # The paper prints this count. Before this comparison, an edit to the
         # checker left it stale until the artifact was packaged (#995).
-        if shutil.which("ocaml") is None:
+        # Only a direct run may skip: a toplevel named by the rule must run.
+        if "INVARGENT_OCAML" not in os.environ and shutil.which("ocaml") is None:
             self.skipTest("ocaml is not on PATH, so checker-lines.tex is not compared")
         proc = subprocess.run(
-            ["ocaml", str(DOC_DIR / "count_checker.ml"), str(ROOT)],
+            [self.OCAML, str(DOC_DIR / "count_checker.ml"), str(ROOT)],
             capture_output=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
         # Bytes, as package_artifact.py compares them: a CRLF copy is stale too.
