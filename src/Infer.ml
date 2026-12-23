@@ -4086,15 +4086,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let shared_uses = lazy (
           let loops = if identity <> None || VarSet.is_empty result then [] else returning in
           let atoms, lets = Lazy.force item_atoms in
-          (* A definition whose predicate the search solves can take what it
-             needs as its own precondition, unless it holds the hole. *)
-          let known =
-            enclosing_predicates (List.map (fun (i, _, _) -> i) loops) item_cn in
-          let atoms = List.filter (function
-              | Asserted under, _ ->
-                List.for_all (function
-                    | PredVarU (i, _, _) -> List.mem i known | _ -> true) under
-              | (Premise | Alternative), _ -> true) atoms in
           let in_scope = List.fold_left (fun acc o ->
               VarSet.union acc (match Lazy.force o with
                   | Evaluated cn | Entered_let (cn, _, _, _) ->
@@ -4113,6 +4104,24 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 VarSet.iter (fun w -> hosts := VarMap.add w v !hosts) !fresh;
                 VarMap.add v (t, dummy_loc) sb)
               (fvs_formula (List.map snd atoms)) VarMap.empty in
+          (* The definitions whose predicate the search solves, other than
+             those that hold the hole. Their types are still open, and their
+             own equations give the structure. *)
+          let known =
+            enclosing_predicates (List.map (fun (i, _, _) -> i) loops) item_cn in
+          let inferred = function
+            | Asserted under ->
+              List.filter_map (function
+                  | PredVarU (i, t, _) when not (List.mem i known) -> Some t
+                  | _ -> None) under
+            | Premise | Alternative -> [] in
+          let structure =
+            match unify ~use_quants:false entry_q
+                    (List.filter_map (fun (pos, a) -> match a with
+                         | Eqty _ when inferred pos <> [] -> Some (subst_atom structure a)
+                         | _ -> None) atoms) with
+            | exception Contradiction _ -> structure
+            | sep -> update_sb ~more_sb:sep.cnj_typ structure in
           let source a = match a with
             | Terms.A _ ->
               let vs = fvs_atom a in
@@ -4129,9 +4138,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     Some {formal; actual = instance use; required = subst_typ structure use}
                   | _ -> None) atoms) loops in
           let atoms = List.concat_map (fun (pos, a) ->
-              let pos = match pos with
-                | Asserted under -> Asserted (List.map solved under)
-                | Premise | Alternative -> pos in
               match a with
               | Eqty _ | Terms.A _ ->
                 let source = source a in
@@ -4140,6 +4146,28 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    | Eqty (t1, t2, lc) -> index_equations lc [] (t1, t2)
                    | a -> [a])
               | _ -> []) atoms in
+          (* Such a local can take what it needs of its own arguments as its
+             precondition. [own] collects the indices equated with one of
+             them. A written binder is not open to a precondition. *)
+          let seen = VarSet.fold (fun v acc ->
+              VarSet.union acc (fvs_typ (instance (TVar v)))) in_scope VarSet.empty in
+          let negotiable vs =
+            VarSet.filter (fun v -> not (VarSet.mem v seen || q.uni_v v)) vs in
+          let rec equated own =
+            let own' = List.fold_left (fun own (_, (_, a)) -> match a with
+                | Terms.A (Num_atom (NumDefs.Eq _))
+                  when not (VarSet.disjoint own (fvs_atom a)) ->
+                  VarSet.union own (negotiable (fvs_atom a))
+                | _ -> own) own atoms in
+            if VarSet.equal own own' then own else equated own' in
+          let own = equated (negotiable (fvs_typs (List.concat_map (fun (pos, _) ->
+              List.concat_map (fun t -> arg_types (subst_typ structure t)) (inferred pos))
+              atoms))) in
+          let atoms = List.filter_map (fun (pos, (source, a)) ->
+              if inferred pos <> [] && not (VarSet.disjoint own (fvs_atom a)) then None else
+                Some ((match pos with
+                    | Asserted under -> Asserted (List.map solved under)
+                    | Premise | Alternative -> pos), (source, a))) atoms in
           {uses; atoms; lets; hosts = !hosts}) in
         let calls = List.map (fun (i, (vs, phi)) ->
             if not (List.mem_assoc i locals) then i, (vs, phi) else

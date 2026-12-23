@@ -9908,6 +9908,13 @@ datacons Least : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Least i
       (* An inferred local takes what it needs as its own precondition. *)
       offered "let rec h y = need_le y (g y) in ()";
       offered "let rec h y = g y in ()";
+      offered "let rec h y = assert num y <= (g y); () in ()";
+      (* It cannot take one that none of its arguments bears on. *)
+      List.iter (withheld assertion (needs_more "n ≤ 0"))
+        ["let w = g x in let rec h u = assert num x <= w; () in h ()";
+         "let w = g x in let rec h u = assert num x <= w; () in ()";
+         "let rec h u = assert num x <= (g x); () in h ()"];
+      withheld assertion Num_deadcode "let w = g x in let rec h u = assert num 1 <= w; () in h ()";
       (* The local's written type fixes its result. *)
       let fixed ?(premise = "") use = header ^
         {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
