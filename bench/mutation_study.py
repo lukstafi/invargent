@@ -19,7 +19,10 @@ exact cohort agreement between evaluation and plan (program set, acceptance
 partition, `fixture_sha256` and flag tokens), exact `plan_sha256` and
 matching `compiler_sha256` across primary and replay runs, the `# retry:`
 marker on annotated.csv only, candidate-to-sample counts, exact row-key
-coverage, and valid stage transitions. It does not read bench/programs.tsv,
+coverage, and valid stage transitions. Every accepted mutant must run or
+fail to link in its last table, as the paper's generator requires. A retry
+that never ran therefore stops the report. Neither tool counts the retry of
+an original, so that one may end in any valid outcome. The report does not read bench/programs.tsv,
 live `.gadt` fixtures, `detail` diagnostics or Git history, and writes no
 files; Markdown tables go to stdout only after all checks pass.
 
@@ -452,6 +455,12 @@ def report(evaluation=RESULTS / "results.csv", mutation_dir=PLAN.parent):
         raise ValueError("mutation cohort mismatch: compiler_sha256 changed between primary and retry")
 
     effective = {**primary, **retry}
+    # Keep this rule equal to mutation_counts in doc/icfp27/gen_numbers.py.
+    # A looser one passes a study that the paper then refuses.
+    unaccounted = sorted(k for k in edits if primary[k]["verdict"] == "accepted"
+                         and not effective[k]["runtime"] and effective[k]["link"] != "failed")
+    if unaccounted:
+        raise ValueError(f"unaccounted accepted mutant {unaccounted[0]}")
     edits_by_program = {program: 0 for program in originals}
     for key in edits:
         edits_by_program[key[0]] += 1

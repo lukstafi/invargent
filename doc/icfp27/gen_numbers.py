@@ -15,7 +15,9 @@ integer seconds. The Horn answer and model check budget is unused.
 Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
 toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, round_trip.csv,
 cross_host.json,
-the three CSVs in mutation/, and the four CSVs in search_faults/. --results-dir relocates these
+the three CSVs in mutation/, and the four CSVs in search_faults/. The invargent line of
+toolchain.txt must be a clean 40-digit commit, since the paper prints its first digits.
+results.csv must have the verdict, time and model columns of each required solver. --results-dir relocates these
 files. For a fresh evaluation without pre_witness.csv, checker_solvers.csv, round_trip.csv,
 cross_host.json, mutation/, or search_faults/, the corresponding historical data still come from
 <root>/bench/results. The manifests stay in bench/{dsolve,liquidhaskell}.tsv and
@@ -1764,7 +1766,8 @@ def main():
         sys.exit("gen_numbers.py: %s" % e)
     # bench/evaluate.py writes a solver's columns only when the solver is
     # installed. A table without one of them is not the table of the paper.
-    missing = [s for s in SOLVERS if s not in fieldnames]
+    missing = [c for s in SOLVERS for c in (s, s + "_time", s + "_model")
+               if c not in fieldnames]
     if missing:
         sys.exit("gen_numbers.py: results.csv has no column for %s: rerun "
                  "bench/evaluate.py with every solver installed (bench/setup.sh)"
@@ -1834,6 +1837,9 @@ def main():
             if ":" in line:
                 k, v = line.split(":", 1)
                 toolchain[k.strip()] = v.strip()
+    if not re.fullmatch("[0-9a-f]{40}", toolchain.get("invargent", "")):
+        sys.exit("gen_numbers.py: toolchain.txt must name a full, clean compiler commit, "
+                 "found %r" % toolchain.get("invargent"))
 
     macros = []
 
@@ -1987,7 +1993,7 @@ def main():
     parse_err_programs = sorted(r["program"] for r in rows if rejection_kind(r) == "parse_error")
     define("ParseErrorList",
            ", ".join(r"\texttt{%s}" % brk(p) for p in parse_err_programs))
-    define("ResultsCommit", toolchain.get("invargent", "?")[:7])
+    define("ResultsCommit", toolchain["invargent"][:7])
     for name, count in mutation.items():
         define("Mutation" + name, count)
     for name, count in ablation_other.items():

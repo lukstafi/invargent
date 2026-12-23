@@ -10,7 +10,10 @@ and all other existing nodes. Use a stable parent without descriptor aliases
 or concurrent writers. Inside the new directory the evaluator alone rewrites
 its own regular ablation files for the serial recheck. Dune manages _build.
 The opt-in search-fault study creates four absent CSVs in a new subdirectory.
-The paper's generator must accept them, or the half fails.
+The paper's generator must accept them, or the half fails. The opt-in
+mutation study creates three absent CSVs in another new subdirectory.
+mutation_study.py --report must accept them, and on a full run the paper's
+generator too, or the half fails.
 
 A failed half has no usable receipt. Start again in a fresh directory.
 Compare only intact copies from successful runs. Only exit zero gives a
@@ -50,6 +53,7 @@ SAMPLE = ("liquid_bsearch",)
 FAULT_SAMPLE = ("liquid_bsearch2_simpler",)
 FAULT_FILES = tuple(f"search_faults/{name}.csv" for name in
                     ("baseline", "ablation_other_type", "results", "annotated"))
+MUTATION_FILES = tuple(f"mutation/{name}.csv" for name in ("plan", "results", "annotated"))
 SOLVERS = "spacer,spacer_int,eldarica,golem"
 
 
@@ -85,7 +89,24 @@ def files_for_comparison(subset):
     return (*PUBLICATION, *(path for _, path in repeats(subset)))
 
 
-def run_study(out):
+def recorded_studies(directory, receipt):
+    """The files of the optional studies this half made.
+
+    A half without a study has neither its directory nor its digests. Skipping
+    a study with files but no digests, as in a run from before the receipt
+    covered them, would pass those files unchecked.
+    """
+    recorded = []
+    for study, files in (("search_faults", FAULT_FILES), ("mutation", MUTATION_FILES)):
+        missing = [path for path in files if path not in receipt["sha256"]]
+        if not missing:
+            recorded.extend(files)
+        elif len(missing) < len(files) or os.path.lexists(directory / study):
+            raise ValueError(f"{directory}: run.json has no digest for {', '.join(missing)}")
+    return recorded
+
+
+def run_study(out, subset):
     directory = out / "mutation"
     directory.mkdir()
     plan = directory / "plan.csv"
@@ -96,6 +117,10 @@ def run_study(out):
         with (directory / filename).open("x", encoding="utf-8", newline="") as stream:
             with redirect_stdout(stream):
                 mutation_study.run_study(plan_text, retry, plan)
+    mutation_study.report(results, directory)
+    # The paper needs the match failures of only_guarded_arm, which SAMPLE lacks.
+    if not subset:
+        gen_numbers.mutation_counts(directory)
 
 
 def refuse_tool_errors(path):
@@ -178,9 +203,10 @@ def run(out, subset, mutation, faults):
         with redirect_stdout(stream):
             invariant_replay.replay_results(out, out / "results.csv", revision)
     if mutation:
-        run_study(out)
+        run_study(out, subset)
     check_checkout(revision)
-    files = (*files_for_comparison(subset), *(FAULT_FILES if faults else ()))
+    files = (*files_for_comparison(subset), *(FAULT_FILES if faults else ()),
+             *(MUTATION_FILES if mutation else ()))
     receipt = dict(measured_revision=revision, platform=sys.platform, subset=subset,
                    sha256={path: ev.file_sha256(out / path) for path in files})
     read_tables(out, receipt)
@@ -255,8 +281,7 @@ def load_run(directory, platform):
     receipt = json.loads((directory / "run.json").read_text(encoding="utf-8"))
     if receipt["platform"] != platform:
         raise ValueError(f"{directory}: expected {platform}")
-    recorded = [path for path in FAULT_FILES if path in receipt["sha256"]]
-    for path in (*files_for_comparison(receipt["subset"]), *recorded):
+    for path in (*files_for_comparison(receipt["subset"]), *recorded_studies(directory, receipt)):
         if ev.file_sha256(directory / path) != receipt["sha256"][path]:
             raise ValueError(f"{directory / path}: changed since run")
     return receipt, *read_tables(directory, receipt)
@@ -301,7 +326,7 @@ def summarize(mac, linux, baseline=None, published=None):
                    repeats_seconds=dict(mac=mac_times, linux=linux_times))
     if published:
         publication = commit(published)
-        for path in (*PUBLICATION, *(p for p in FAULT_FILES if p in first["sha256"])):
+        for path in (*PUBLICATION, *recorded_studies(mac, first)):
             if git("show", f"{publication}:bench/results/{path}") != (mac / path).read_bytes():
                 raise ValueError(f"{path} differs from publication {publication}")
         summary["publication_revision"] = publication

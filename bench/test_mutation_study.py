@@ -247,8 +247,7 @@ class Reporting(unittest.TestCase):
         ]
         retry_rows = [
             ["d1", "literal", "20", "21", "accepted", "ok", "failed", "", "link err"],
-            # A timed-out replay leaves the primary acceptance intact.
-            ["s1", "premise", "15", "20", "timeout", "", "", "", ""],
+            ["s1", "premise", "15", "20", "accepted", "ok", "ok", "ok", ""],
         ]
         self._write_csv(mut_dir / "annotated.csv", retry_header, study.RESULT_FIELDS, retry_rows)
         return eval_path, mut_dir, eval_header, eval_fields, eval_rows, plan_rows, primary_header, primary_rows, retry_header, retry_rows
@@ -421,6 +420,18 @@ class Reporting(unittest.TestCase):
                    for r in prows]
             self._write_csv(mut_dir / "results.csv", ph, study.RESULT_FIELDS, bad)
 
+        def retry_ends(verdict, *stages):
+            def mutate(_ev, mut_dir, _eh, _ef, _er, _pr, _ph, _prows, rh, rrows):
+                self._write_csv(mut_dir / "annotated.csv", rh, study.RESULT_FIELDS,
+                                [*rrows[:-1], [*rrows[-1][:4], verdict, *stages, ""]])
+            return mutate
+
+        def primary_compile_timeout(_ev, mut_dir, _eh, _ef, _er, _pr, ph, prows, _rh, _rrows):
+            # Only a failed compile is retried, so this row has no second chance.
+            bad = [r if r[:2] != ["d1", "guard"] else [*r[:5], "timeout", "", "", ""]
+                   for r in prows]
+            self._write_csv(mut_dir / "results.csv", ph, study.RESULT_FIELDS, bad)
+
         def bad_plan_counts(_ev, mut_dir, _eh, _ef, _er, plan_rows, _ph, _prows, _rh, _rrows):
             bad = [r if r[:2] != ["d1", "original"] else [*r[:6], "2", *r[7:]] for r in plan_rows]
             self._write_csv(mut_dir / "plan.csv", [], study.PLAN_FIELDS, bad)
@@ -439,6 +450,13 @@ class Reporting(unittest.TestCase):
             ("original tool_error", baseline_tool_error, "inconsistent stages"),
             ("excluded tool_error", excluded_tool_error, "inconsistent stages"),
             ("plan counts mismatch", bad_plan_counts, "sample count"),
+            *((f"retry {verdict} {compiled}", retry_ends(verdict, compiled, "", ""),
+               r"unaccounted accepted mutant \('s1', 'premise'")
+              for verdict, compiled in (("timeout", ""), ("tool_error", ""),
+                                        ("search_failure", ""), ("accepted", "failed"),
+                                        ("accepted", "timeout"))),
+            ("primary compile timeout", primary_compile_timeout,
+             r"unaccounted accepted mutant \('d1', 'guard'"),
         ]:
             with self.subTest(case=label):
                 run_bad(fn, pattern)
