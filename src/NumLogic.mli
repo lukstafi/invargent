@@ -200,13 +200,6 @@ val equal_2w :
   ((mon * Num.num) list * Num.num * Defs.loc) ->
   ((mon * Num.num) list * Num.num * Defs.loc) *
   ((mon * Num.num) list * Num.num * Defs.loc) -> bool
-(** {!equal_2w} up to the order of the two rows. *)
-val same_pair_2w :
-  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
-  ((mon * Num.num) list * Num.num * Defs.loc) *
-  ((mon * Num.num) list * Num.num * Defs.loc) ->
-  ((mon * Num.num) list * Num.num * Defs.loc) *
-  ((mon * Num.num) list * Num.num * Defs.loc) -> bool
 val compare_w :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   (mon * Num.num) list * Num.num * Defs.loc ->
@@ -510,6 +503,8 @@ module type SideTable =
     type key
     type t
     val build : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w list -> t
+    (** A table of these rows as they are, without the rows they chain to. *)
+    val of_closed : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w list -> t
     val find_opt : t -> key -> (Num.num * Defs.loc) option
     val fold : (key -> Num.num * Defs.loc -> 'a -> 'a) -> t -> 'a -> 'a
     val unsplit :

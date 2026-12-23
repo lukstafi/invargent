@@ -759,6 +759,20 @@ let c2_disjelim_and_neg_tests =
       expect "j≤max (m, 2 i + k)"
         (answer ~target_vs:(vars_of_list [i; j])
            [ "j = m"; "j <= n ∧ n <= 2 i + k" ]);
+      (* One half-space can have two scales: within a supplier, or between
+         two of them in either order. *)
+      let answer ?contract = answer ?contract ~target_vs:(vars_of_list [i; j]) in
+      expect "j≤max ((2/3) n, k)" (answer [ "3 j <= 2 n"; "3 j <= i ∧ i <= 3 k" ]);
+      let third = "j≤max (n, (1/3) k + (-1/3))" in
+      let cleared = "3 j <= 2 m + 1 ∧ 2 m + 2 <= k" in
+      expect third (answer [ "j = n"; cleared; "3 j <= i ∧ i + 2 <= k" ]);
+      expect third (answer [ "j = n"; cleared; "j <= i ∧ 3 i + 1 <= k" ]);
+      expect third (answer [ "j = n"; "j <= i ∧ 3 i + 1 <= k"; cleared ]);
+      (* The tighter offset wins, whichever scale has it. *)
+      expect third (answer [ "j = n"; cleared ^ " ∧ j <= i ∧ 3 i <= k" ]);
+      assert_equal ~msg:"no contract, one scale" ~printer:string_of_int 0
+        (count "j≤max (n, (1/3) k + (-2/3))"
+           (answer ~contract:VarSet.empty [ "j = n"; "3 j <= i ∧ i + 2 <= k" ]));
       let saved = !SearchConfig.max_subopti_postcond in
       Fun.protect ~finally:(fun () -> SearchConfig.max_subopti_postcond := saved)
         (fun () ->

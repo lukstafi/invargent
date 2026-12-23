@@ -128,11 +128,13 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           lazconcat_map add_kas eq_trs in
       let c_eqn0 =
         if knobs.revert_csts then revert_cst ~cmp_v qcmp_v uni_v c_eqn0 else c_eqn0 in
+      let same_pair (u1, v1) (u2, v2) =
+        equal_2w ~cmp_v (u1, v1) (u2, v2) || equal_2w ~cmp_v (u1, v1) (v2, u2) in
       let keep_live_extrema eqs live src =
         if src = [] || live = [] then []
         else
           let src' = List.map (subst_2w ~cmp_v eqs) src in
-          List.filter (fun p -> List.exists (same_pair_2w ~cmp_v p) src') live in
+          List.filter (fun p -> List.exists (same_pair p) src') live in
       (* [new_trs] restarts the rotations [eq_trs]. *)
       let rec loop validation ~new_trs eq_trs
           eqs_acc0 ineqs_acc0 optis_acc suboptis_acc

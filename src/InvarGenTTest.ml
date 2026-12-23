@@ -23544,6 +23544,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            ["liquid_simplex_step_3a", ["-prefer_bound_to_local"; "-only_off_by_1"];
             "liquid_simplex_step_5a", [];
             "liquid_simplex", ["-full_annot"];
+            "liquid_gauss_rowMax_2", [];
             "liquid_heapsort_heapify_simpler", [];
             "liquid_heapsort_heapify_simpler2", [];
             "liquid_heapsort_heapify_simpler3", []]);

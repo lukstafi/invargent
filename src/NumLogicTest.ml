@@ -1502,6 +1502,23 @@ let tests = "NumLogic" >::: [
           ("fold must keep exact 2*max_int when normalized row fits in int, got "
            ^ Num.string_of_num scaled_cst)
           (Num.eq_num two_m scaled_cst));
+      "#1110: of_closed keeps the tighter offset and adds no row" >:: (fun () ->
+        let cmp_v = make_cmp q in
+        let rows s = let _, ineqn, _, _ = split_flatten ~cmp_v (numeric_formula s) in ineqn in
+        let check msg (module T : SideTable) =
+          let listed s = List.sort compare (T.fold (fun key (cst, lc) acc ->
+              let vars, cst, _ = T.unsplit ~cmp_v (key, cst, lc) in
+              Format.asprintf "%a" pr_w (vars, cst, dummy_loc) :: acc)
+              (T.of_closed ~cmp_v (rows s)) []) in
+          let expected s = List.sort compare (List.map (fun (vars, cst, _) ->
+              Format.asprintf "%a" pr_w (vars, cst, dummy_loc)) (rows s)) in
+          let same got want =
+            assert_equal ~msg ~printer:(String.concat "; ") (expected want) (listed got) in
+          same "i + 1 ≤ n ∧ i + 2 ≤ n" "i + 2 ≤ n";
+          same "i + 2 ≤ n ∧ i + 1 ≤ n" "i + 2 ≤ n";
+          same "i ≤ j ∧ j ≤ n" "i ≤ j ∧ j ≤ n" in
+        check "TermSideTable" (module TermSideTable);
+        check "ExactSideTable" (module ExactSideTable));
       "transitive_cl keeps tighter direct and transitive inequality edges" >:: (fun () ->
         let check_direct label atoms =
           let out = transitive_cl q atoms in

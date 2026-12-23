@@ -573,9 +573,24 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
     let cleared = if on_contract w then norm_by_gcd (norm_by_lcd w) else w in
     if equal_w ~cmp_v w cleared then [w] else [w; cleared] in
   let chained = List.map (concat_map spellings) faces in
+  let respelled = not (List.for_all2 (fun face rows ->
+      List.compare_lengths face rows = 0) faces chained) in
+  (* Chaining at two scales writes one half-space as several rows, and the
+     suppliers are compared row by row. So keep one row of each, with a
+     leading coefficient of one or minus one. *)
+  let close_at_one_scale rows =
+    let (module S : SideTable) =
+      choose_side_table (List.for_all row_vars_fit_sides rows) in
+    S.fold (fun key (cst, lc) closed ->
+        (match S.unsplit ~cmp_v (key, cst, lc) with
+         | (_, k) :: _, _, _ as w -> mult (!/1 // abs_num k) w
+         | w -> w) :: closed) (S.build ~cmp_v rows) [] in
+  let sub_rows =
+    if respelled then List.map close_at_one_scale chained else faces in
   let (module SubS : SideTable) = choose_side_table
-      (List.for_all (List.for_all row_vars_fit_sides) chained) in
-  let ptopes_ineqs = List.map (SubS.build ~cmp_v) chained in
+      (List.for_all (List.for_all row_vars_fit_sides) sub_rows) in
+  let ptopes_ineqs = List.map
+      (if respelled then SubS.of_closed ~cmp_v else SubS.build ~cmp_v) sub_rows in
   let add_subopti_cand c suboptis =
     match c with
     | Left (([], _, _), _, _) -> suboptis
@@ -690,23 +705,10 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                         suboptis))
              [] suboptis)
         suboptis (List.tl ptopes_ineqs) in
-  (* An arm that no face reaches at its own scale comes from a cleared one,
-     whether or not a contract's variable is left in it. *)
-  let own_ineqs =
-    if List.for_all2 (fun face rows -> List.compare_lengths face rows = 0)
-        faces chained
-    then None
-    else Some (List.map (SubS.build ~cmp_v) faces) in
-  let from_cleared w_key (_, w_c, _) = match own_ineqs with
-    | None -> false
-    | Some own ->
-      not (List.exists (fun ptope ->
-          ptope_mem (module SubS) ptope w_key w_c) own) in
   let suboptis = map_some
       (function
         | Left _ -> None
-        | Right (w1, w2, w1_key, w2_key, _) ->
-          Some ((w1, w2), from_cleared w1_key w1 || from_cleared w2_key w2))
+        | Right (w1, w2, _, _, _) -> Some (w1, w2))
       suboptis in
   (* A pair bounds a result only when the result has the same coefficient in
      both arms, so scale the arms to a coefficient of one. *)
@@ -720,14 +722,8 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
       let scale (vars, _, _ as w) =
         mult (!/1 // abs_num (List.assoc (Coord.of_var v) vars)) w in
       scale w1, scale w2 in
-  let own = map_some (fun (pair, cleared) ->
-      if cleared then None else Some pair) suboptis in
-  let suboptis = List.fold_right (fun (pair, cleared) kept ->
-      if not cleared then pair :: kept else
-        let pair = unit_result pair in
-        let same = same_pair_2w ~cmp_v pair in
-        if List.exists same own || List.exists same kept then kept
-        else pair :: kept) suboptis [] in
+  let suboptis =
+    if respelled then List.map unit_result suboptis else suboptis in
   let suboptis, opt_ineqn =
     partition_map_some
       (validate ~equation:false common_equations ineqn) suboptis in

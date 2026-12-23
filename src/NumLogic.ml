@@ -634,9 +634,6 @@ let equal_w ~cmp_v w1 w2 = zero_p (diff ~cmp_v w1 w2)
 let equal_2w ~cmp_v (w1, w2) (w3, w4) =
   equal_w ~cmp_v w1 w3 && equal_w ~cmp_v w2 w4
 
-let same_pair_2w ~cmp_v (w1, w2) pair =
-  equal_2w ~cmp_v (w1, w2) pair || equal_2w ~cmp_v (w2, w1) pair
-
 let compare_w ~cmp_v w1 w2 =
   match diff ~cmp_v w1 w2 with
   | [], cst, _ -> Num.compare_num cst !/0
@@ -1491,6 +1488,7 @@ module type SideTable = sig
   type key
   type t
   val build : cmp_v:(var_name -> var_name -> int) -> w list -> t
+  val of_closed : cmp_v:(var_name -> var_name -> int) -> w list -> t
   val find_opt : t -> key -> (num * loc) option
   val fold : (key -> num * loc -> 'a -> 'a) -> t -> 'a -> 'a
   val unsplit : cmp_v:(var_name -> var_name -> int) -> key * num * loc -> w
@@ -1519,6 +1517,14 @@ module TermSideTable : SideTable = struct
   type t = (var_name -> var_name -> int) * (key, num * loc) Hashtbl.t
   let build ~cmp_v ws =
     cmp_v, ineq_transitive_cl ~cmp_v (List.map expand_sides_cst ws)
+  let of_closed ~cmp_v ws =
+    let edges = Hashtbl.create 8 in
+    List.iter (fun w ->
+        let t1, t2, cst, loc = expand_sides_cst w in
+        match Hashtbl.find_opt edges (t1, t2) with
+        | Some (old_cst, _) when old_cst >=/ cst -> ()
+        | _ -> Hashtbl.replace edges (t1, t2) (cst, loc)) ws;
+    cmp_v, edges
   let find_opt (_, edges) k = Hashtbl.find_opt edges k
   let unsplit = unexpand_sides_cst
   let fold f (cmp_v, edges) acc =
@@ -1530,6 +1536,13 @@ module ExactSideTable : SideTable = struct
   type t = (var_name -> var_name -> int) * (num * loc) CombPairMap.t
   let build ~cmp_v ws =
     cmp_v, w_transitive_cl (List.map split_sides_w ws)
+  let of_closed ~cmp_v ws =
+    cmp_v, List.fold_left (fun edges w ->
+        let left, right, cst, loc = split_sides_w w in
+        CombPairMap.update (left, right) (function
+            | Some (old_cst, _) as known when old_cst >=/ cst -> known
+            | _ -> Some (cst, loc)) edges)
+      CombPairMap.empty ws
   let find_opt (_, edges) k = CombPairMap.find_opt k edges
   let unsplit = unsplit_sides_w
   let fold f (cmp_v, edges) acc =
