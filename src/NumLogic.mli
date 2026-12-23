@@ -346,14 +346,13 @@ val expand_atom :
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 (** Outcome of fractional [min_int] scale recovery for one candidate row.
-    [Scale_blocked loc] means a source witnessed the candidate (in both bound
+    [Scale_blocked] means a source witnessed the candidate (in both bound
     directions for an equation) yet neither a scaled image nor (for equations)
-    a two-summand integer split spelling could be published, with [loc]
-    spanning the candidate and witnessing source. *)
+    a two-summand integer split spelling could be published. *)
 type source_scale_result =
   | Scale_recovered of w
   | Scale_miss
-  | Scale_blocked of Defs.loc
+  | Scale_blocked
 
 (** Recover a fractional comparison under the solved bindings of one export
     site, keeping candidate coordinates fixed.
@@ -406,8 +405,8 @@ val source_scale_detail :
 val source_scale_opt :
   (equ:bool -> w -> source_scale_result) -> equ:bool -> w -> w option
 
-(** Strict publication adapter raising a located numeric [Terms.NoAnswer]
-    with {!NumDefs.source_range_error_msg} on [Scale_blocked]. *)
+(** Strict publication adapter raising {!NumDefs.Coefficient_overflow} on
+    [Scale_blocked]. *)
 val source_scale_strict :
   (equ:bool -> w -> source_scale_result) -> equ:bool -> w -> w option
 

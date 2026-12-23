@@ -1859,6 +1859,19 @@ let check_half : ∀x. Num x → Bool = fun x ->
          assert_bool "solver limit after reachable assert must surface" f.limit;
          assert_equal ~msg:"surfacing limit keeps retry round" ~printer:string_of_int 9 !round
        | _ -> assert_failure "expected surfacing Abort limit");
+      round := 3;
+      (match
+         preserving_reachable_assert
+           ~get_round:(fun () -> !round) ~set_round:(fun r -> round := r)
+           ~is_limit:(fun _ -> false) reach_orig
+           (fun () -> round := 7; raise NumDefs.Coefficient_overflow)
+       with
+       | Search_impl.Backtrack (f, _) ->
+         assert_bool "overflow in the retry restores reachable assert"
+           (Problem.is_reachable_assert f.exn);
+         assert_equal ~msg:"overflow in the retry restores saved round"
+           ~printer:string_of_int 3 !round
+       | _ -> assert_failure "expected restored Backtrack after overflow");
       (* keeping: catches Coefficient_overflow and ordinary failures while
          keeping retry's last_round; surfaces limit after reachable assert. *)
       round := 2;
@@ -2364,6 +2377,27 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "whitelists written fractional atom" (allow frac);
       assert_bool "rejects unwritten fractional atom" (not (allow other_frac));
       assert_bool "integral atom is not in written_frac allowlist" (not (allow integ)));
+
+    "#1107: a rigid witness whose modulus overflows is refused" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") and k = VNam (Int_sort, "k") in
+      let op, _ = Infer.prenexize
+          (Infer.All (vars_of_list [n; m], Ex (VarSet.singleton k, A []))) in
+      let refused label a b msg =
+        let q, _ = Quantifier.create op in
+        let concl = [A (Num_atom (NumDefs.Eq
+                                    (Lin (1, 1, k), Add [Lin (1, a, n); Lin (1, b, m)], dummy_loc)))] in
+        let br : Problem.raw_branch = {is_nonrec = true; prem = []; concl} in
+        match SearchChecks.check_rigid_branches q ~max_rows:1000 ~brs:[br]
+                ~rol:Problem.Pred.Map.empty ~sol:Problem.Pred.Map.empty [] with
+        | () -> assert_failure (label ^ ": expected a refusal")
+        | exception NoAnswer (Num_sort, found, None, _) ->
+          assert_equal ~msg:label ~printer:Fun.id msg found in
+      let msg = "Residual integer divisibility constraint not implied by branch premise" in
+      refused "small modulus" 2 3 msg;
+      (* The modulus is the product of the coprime denominators. *)
+      refused "overflowing modulus" (1 lsl 40) ((1 lsl 40) - 1) msg);
 
     "#349 PR2: SearchChecks.check_recursive_guards refutes leaving step and preserves fresh IDs" >:: (fun () ->
       let open Defs in

@@ -389,8 +389,6 @@ exception Not_enum
 let constructor_subst ~apply vs phi =
   try separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi
   with NumDefs.Coefficient_overflow -> VarMap.empty,phi
-     | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg ->
-       VarMap.empty, phi
 
 let extract_phantom_enumerations = function
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
@@ -3605,8 +3603,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     try
       let requires, pending = bind requires groups in
       if List.for_all (discharged requires) pending then Some requires else None
-    with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
-       | NumDefs.Coefficient_overflow | Failure _ -> None in
+    with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _ -> None in
   let report_resolved ?max_rows h ~given ~given_sep ~requires ~extra_scrut =
     let typ_sb = given_sep.cnj_typ in
     let requires_sep = unify ~use_quants:false empty_q (subst_formula typ_sb requires) in
@@ -3760,8 +3757,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     (* A requirement that the given facts already imply says nothing. *)
     let requires =
       try unimplied ?max_rows given requires
-      with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
-         | NumDefs.Coefficient_overflow | Failure _ -> requires in
+      with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _ -> requires in
     let goal = name_typ goal in
     let nice_scrut = Option.map name_typ raw_scrut in
     let nice_binding b =
@@ -4353,8 +4349,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         with
         | Contradiction _ | Not_found -> `No_match
         | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `Inconclusive
-        | NumDefs.Coefficient_overflow -> `Inconclusive
-        | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> `Inconclusive in
+        | NumDefs.Coefficient_overflow -> `Inconclusive in
     let find_accessor_call v =
       let eligible = ref [] in
       let unmet_precond = ref [] in
@@ -6675,7 +6670,6 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
         else Unavailable
   with Not_found | Terms.Contradiction _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> Unavailable
      | NumDefs.Coefficient_overflow -> Unavailable
-     | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
   NumDefs.locate_size_limit (cns_str name) lc @@ fun () ->
@@ -6803,9 +6797,6 @@ let with_numeric_range_error expr f =
   try f () with
   | NumDefs.Coefficient_overflow ->
     raise (NoAnswer (Num_sort, NumDefs.source_range_error_msg, None, expr_loc expr))
-  | NoAnswer (Num_sort, msg, None, lc)
-    when msg = NumDefs.source_range_error_msg && lc = dummy_loc ->
-    raise (NoAnswer (Num_sort, msg, None, expr_loc expr))
 
 let finish_with_meta = function
   | Direct (fc, solved) -> fc, lazy [], solved
@@ -6847,8 +6838,6 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
          with NumDefs.Coefficient_overflow ->
            (* Keep an already-writable existential constraint when inlining
               its equalities would overflow a min_int coefficient. *)
-           VarMap.empty, phi
-            | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg ->
            VarMap.empty, phi in
        let ty = List.map (subst_typ sb) ty in
        let pvs = List.map
@@ -7047,16 +7036,12 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
                                 | Ok ans -> Keep ans
                                 | Error { exn = (NoAnswer _ | Contradiction _); _ } ->
                                   try_proposals ()
-                                | Error { exn = NumDefs.Coefficient_overflow; _ } ->
-                                  Fail fail
                                 | Error e -> Fail e) in
                         if p.ctx.enabled Strategy.complement_proofs then
                           Problem ({ p with bounds = Prove_complements (ambiguous, bands) }, function
                               | Ok ans -> Keep ans
                               | Error { exn = (NoAnswer _ | Contradiction _); _ } ->
                                 after_complement ()
-                              | Error { exn = NumDefs.Coefficient_overflow; _ } ->
-                                Fail fail
                               | Error e -> Fail e)
                         else
                           after_complement ()
@@ -7672,8 +7657,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
 
   let num_sat cnj =
     cnj = [] ||
-    (try NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows cnj
-     with NumDefs.Projection_limit _ | NumDefs.Coefficient_overflow | Failure _ -> true) in
+    NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows cnj in
   let extend_num prem_num extra =
     if extra = [] then prem_num
     else
@@ -9251,9 +9235,6 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   ask = On_failure (fun p fail ->
                       match List.assoc_opt y p.ctx.gamma, written_sch, fail.exn with
                       | Some old, None, NoAnswer _ ->
-                        Some (fun () ->
-                            Answer (direct_answer (build_alias_candidate docu pat y lc written_sch loc x old)))
-                      | Some old, None, NumDefs.Coefficient_overflow ->
                         Some (fun () ->
                             Answer (direct_answer (build_alias_candidate docu pat y lc written_sch loc x old)))
                       | _ -> None);

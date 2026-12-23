@@ -932,7 +932,6 @@ let implies_projected ~max_rows ~keep_vars premise goal =
   try entails_exists ~charge:(row_charge (Some max_rows)) ~hidden premise goal with
   | Projection_limit _ | Nonlinear_elimination -> false
   | Coefficient_overflow -> false
-  | Terms.NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg -> false
 
 let specializes_rigid ~max_rows q ~is_rigid ~can_elim premise body =
   let rigid = VarSet.filter is_rigid (fvs_formula (premise @ body)) in

@@ -265,24 +265,18 @@ let r3_min_int_tests =
          "z = 2 x - 2 y ∧ 1/2 ≤ " ^ min_s ^ " z ∧ " ^ min_s ^ " z ≤ 1/2";
          (* #1030: a cycle of three bounds binds [z] as an equation does. *)
          "z ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z ∧ 1/2 = " ^ min_s ^ " z"];
-      (* An unpublishable fractional reconstruction raises a located numeric
-         NoAnswer in both separation modes and in disjelim. *)
-      let loc7 = at 7 in
-      let expected_exn =
-        Terms.NoAnswer (Num_sort, "Numeric inference exceeded the source coefficient range",
-                        None, loc7) in
+      (* An unpublishable fractional reconstruction raises the overflow in
+         both separation modes and in disjelim, for [Search] to locate. *)
       let blocked =
-        replace_loc loc7 (parse_num_formula ("z = 2 x - 2 y ∧ 1/" ^ max_s ^ " = " ^ min_s ^ " z")) in
+        parse_num_formula ("z = 2 x - 2 y ∧ 1/" ^ max_s ^ " = " ^ min_s ^ " z") in
       List.iter (fun apply ->
-          assert_raises expected_exn
+          assert_raises Coefficient_overflow
             (fun () -> ignore (N.separate_subst empty_q ~keep:xy ~apply blocked)))
         [false; true];
-      let guard = replace_loc loc7 (parse_num_formula "0 ≤ y") in
-      let opp = replace_loc loc7 (parse_num_formula "y ≤ 0") in
-      match N.disjelim empty_q ~previous:[] ~target_vs:xy ~preserve:xy ~bvs:xy ~param_bvs:xy
-              ~guess:false ~initstep:false [[], blocked @ guard; [], blocked @ opp] with
-      | Error (exn, _) -> assert_equal expected_exn exn
-      | Ok _ -> assert_failure "expected located NoAnswer from disjelim on unpublishable equation");
+      let guard = parse_num_formula "0 ≤ y" and opp = parse_num_formula "y ≤ 0" in
+      assert_raises Coefficient_overflow (fun () ->
+          ignore (N.disjelim empty_q ~previous:[] ~target_vs:xy ~preserve:xy ~bvs:xy ~param_bvs:xy
+                    ~guess:false ~initstep:false [[], blocked @ guard; [], blocked @ opp])));
 
     "#959: negative-premise simplification ignores blocked fractional overflow in dead cell" >:: (fun () ->
       let min_s = string_of_int min_int and max_s = string_of_int max_int in

@@ -4811,6 +4811,17 @@ let r = (f 20, f 3)
 |hole} in
       let _, annot = infer_source ~check:true (program "10 + -1 * u") in
       check_and_run annot);
+  "#1107: a hole whose given facts overflow is unavailable, and its neighbour is reported" >:: (fun () ->
+      (* Eliminating the hidden [k] from the report scales [max_int k] by 3. *)
+      let rs, _ = run_hole_obs_test (Printf.sprintf {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+datatype G : int
+datacons D : ∀k, m, n[k = 3 m ∧ %d k ≤ n]. Integer n ⟶ G n
+datacons E : ∀n. Integer n ⟶ G n
+let f = function D x -> positive ? | E x -> positive ?
+|hole} max_int) in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      assert_hole_unavail "overflow" "source coefficient range" (List.hd rs);
+      assert_hole_goal_req "neighbour" (Some "Integer i") ["0 ≤ i"] (List.nth rs 1));
   "#774: a scalar call discharges both arithmetic operands" >:: (fun () ->
       let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let f = fun u -> let b = positive (? + ?) in (fun x -> x) b

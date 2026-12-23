@@ -2097,6 +2097,22 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
       assert_equal ~printer:string_of_int
         (sigma_count_before + 2) (Hashtbl.length Terms.sigma));
 
+  "#1107: index arithmetic past the source range reads without an overflow" >:: (fun () ->
+      (* The read-back of a regenerated interface expects only errors of the
+         reader itself. [low] is [min_int], whose opposite does not fit. *)
+      reset_state ();
+      let low = Printf.sprintf "-2 * %d" (1 lsl 61) and high = string_of_int max_int in
+      List.iter (fun atom ->
+          let text = Printf.sprintf "val f : ∀k, n[%s]. Integer n → Integer k\n" atom in
+          assert_equal ~msg:atom ~printer:string_of_int 1
+            (List.length (Interface.parse_string text).Interface.values))
+        ["k = n - " ^ low ^ " * n";
+         "k = -(" ^ low ^ " * n)";
+         "k = " ^ high ^ " n + " ^ high ^ " n";
+         "k = " ^ high ^ " * " ^ high ^ " * n";
+         "k = min (" ^ low ^ " * n, " ^ low ^ ")";
+         "k ≤ max (" ^ low ^ " * n, " ^ high ^ " * " ^ high ^ ")"]);
+
   "#989: Interface scheme check matches existential arguments by role, not parameter order" >::
     (fun () ->
       let saved_fname = !Defs.current_file_name in
