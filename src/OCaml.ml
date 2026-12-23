@@ -735,7 +735,8 @@ let expr_types owner e =
    OCaml allows in an identifier, so 'a is not a mention of a type a. A word
    counts when it is the OCaml name of a type declared earlier: the text
    cannot mean a later one. In the text of a value, the name of a
-   constructor stands for its type. A word in a comment, a string or a
+   constructor stands for its type. The export declares a type with all of
+   its constructors, at the first declaration of either. A word in a comment, a string or a
    module path counts too, and may add a type that the text does not need.
    A value that uses an external type only through a record field is missed. *)
 let with_needs ctx constrs prog =
@@ -757,31 +758,36 @@ let with_needs ctx constrs prog =
     List.fold_left (fun acc ty -> CNames.union (cns_typ ty) acc) CNames.empty tys in
   let exprs es =
     List.fold_left (fun acc e -> CNames.union (expr_types owner e) acc) CNames.empty es in
+  let constructors_of c_n = try List.assoc c_n constrs with Not_found -> [] in
+  let declare c_n (types, constructors) =
+    if List.exists (fun (_, declared) -> declared = c_n) types then types, constructors
+    else
+      (type_name c_n, c_n) :: types,
+      List.map (fun (_, k, _, _, _, _) -> constructor_name ctx k, c_n)
+        (constructors_of c_n) @ constructors in
   let _, _, items =
     List.fold_left (fun (types, constructors, items) item ->
-        let types', constructors', needs = match item with
+        let names = types, constructors in
+        let (types', constructors'), needs = match item with
           | ITypConstr (_, c_n, _, _) ->
-            let cns = try List.assoc c_n constrs with Not_found -> [] in
-            (type_name c_n, c_n) :: types, constructors,
+            declare c_n names,
             all_types (concat_map (fun (_, _, _, _, args, c_args) ->
-                TCons (c_n, c_args) :: args) cns)
+                TCons (c_n, c_args) :: args) (constructors_of c_n))
           | IPrimTyp (_, c_n, _, text, _) ->
+            let types', constructors' = declare c_n names in
             let heads = Lexer.add_external_constructors text Strings.empty in
-            (type_name c_n, c_n) :: types,
-            List.map (fun k -> k, c_n) (Strings.elements heads) @ constructors,
+            (types', List.map (fun k -> k, c_n) (Strings.elements heads) @ constructors'),
             named types text
-          | IValConstr (_, k, _, _, _, c_n, _, _, _) ->
-            types, (constructor_name ctx k, c_n) :: constructors, CNames.empty
+          | IValConstr (_, _, _, _, _, c_n, _, _, _) -> declare c_n names, CNames.empty
           | IPrimVal (_, _, (_, _, ty), (Left text | Right text), _) ->
-            types, constructors,
-            CNames.union (cns_typ ty) (named (types @ constructors) text)
+            names, CNames.union (cns_typ ty) (named (types @ constructors) text)
           | ILetRecVal (_, _, e, (_, _, ty), tests, _, _, _) ->
-            types, constructors, CNames.union (cns_typ ty) (exprs (e :: tests))
+            names, CNames.union (cns_typ ty) (exprs (e :: tests))
           | ILetVal (_, p, e, (_, _, ty), schemes, _, _, _) ->
-            types, constructors,
+            names,
             CNames.union (all_types (ty :: List.map (fun (_, (_, _, ty)) -> ty) schemes))
               (exprs [Letin (None, p, e, e, dummy_loc)])
-          | IOrderDecl _ | ILatticeDecl _ -> types, constructors, CNames.empty in
+          | IOrderDecl _ | ILatticeDecl _ -> names, CNames.empty in
         types', constructors', (item, needs) :: items) ([], [], []) prog in
   List.rev items
 

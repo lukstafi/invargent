@@ -18737,6 +18737,22 @@ external type B = "int option"|} value) in
           [ "in its type", {|external let f : T → Bool = "fun _ -> true"|};
             "in its OCaml text", {|external let f : ∀a. a → Bool = "fun q -> let Q (a, _) = Obj.magic q in a = x"|};
             "in its expression", "let f = fun y → let g = function Q (a, b) → True in True" ]);
+      (* The export declares a type together with all of its constructors. *)
+      "#1113: OCaml text sees a constructor and its type together" >::: (
+        List.map (fun (label, source) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              ignore (compile_exported_ml ~run_suffix:"let () = assert f" annot)))
+          [ "from the type on", {|datatype T
+external let f : Bool = "Q [] = Q []"
+datatype U
+external type P = "u list"
+datacons Q : P ⟶ T|};
+            "from the constructor on", {|datacons Q : P ⟶ T
+external let f : Bool = "Option.is_none (None : t option)"
+datatype T
+datatype U
+external type P = "u list"|} ]);
       "#1113: a type parameter in an external type names no type" >:: (fun () ->
         (* If ['a] named [A], then [f] would need [A], and [Option] would
            move up with it and capture the type in the text of [g]. *)
