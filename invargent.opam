@@ -7,7 +7,7 @@ license: "GPL-2.0-or-later"
 homepage: "https://github.com/lukstafi/invargent"
 bug-reports: "https://github.com/lukstafi/invargent/issues"
 depends: [
-  "dune" {>= "3.0"}
+  "dune" {>= "3.1"}
   "ocaml" {>= "5.5"}
   "num"
   "ounit2" {with-test}

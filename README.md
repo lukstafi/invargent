@@ -59,6 +59,7 @@ dune build @pdf         # build doc/invargent-manual.pdf and check the frozen de
 dune build @manual-check # replay the manual's CLI transcripts and check numeric defaults against -help
 dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers (needs OCaml, Python 3 and the TeX packages below)
 dune build @paper-check # check the same build in a sandbox without updating the draft files
+dune build @paper-lag   # warn if paper.pdf was built from other inputs (needs Python 3, not TeX)
 dune build @doc-private # build the API documentation and module index into _build/default/_doc/_html with odoc warnings fatal
 dune clean              # remove the build directory
 ```
@@ -86,6 +87,10 @@ sudo apt-get install latexmk texlive-latex-base texlive-latex-recommended \
 ```
 
 `@paper` and `@pdf` give TeX a fixed date, so rebuilding unchanged sources with the same TeX installation gives the same bytes. Another installation may change them. `pdfinfo doc/icfp27/paper.pdf` names the TeX Live version behind the committed paper in its `Producer` field.
+
+The committed `paper.pdf` can lag its sources, because only one machine, `mac-studio`, rebuilds it. `@paper` therefore writes `doc/icfp27/paper.pdf.sha256`, the digests of the PDF and of the inputs listed in `doc/icfp27/paper-inputs.sexp`. `dune build @paper-lag` compares them with the current files, and CI runs it on every pull request and every push to `master`. A mismatch puts a warning on the run that names the changed inputs, but the run still passes, so you can land a change to the inputs from any machine.
+
+To clear the warning, run `dune build @paper` on `mac-studio` and commit the PDF and its digest file together, along with any generated TeX that changed. On any other machine, leave the warning up. If you ran `@paper` there, undo its PDF with `git restore doc/icfp27/paper.pdf doc/icfp27/paper.pdf.sha256` and commit the generated TeX. A digest file committed without its PDF warns too.
 
 pdfLaTeX stops at the first file it cannot find. When the build fails, `doc/icfp27/build-paper.sh` names every required paper package whose file `kpsewhich` cannot find, so one install covers them all. Without `libertine`, `inconsolata` or `newtx`, `acmart` would fall back to Computer Modern with only a warning. The script fails the build on that warning too. The build reads `fontname` and `mmap` when they are present, but does not need them. It never needs `mweights`, which the LaTeX kernel has replaced since its 2020-02-02 release. The script checks for none of the three. The list comes from the files that pdfLaTeX's `-recorder` log names in a full TeX Live 2025 build, each mapped to its package. A build that had only `scheme-basic` and this list produced the same 33 pages in the same fonts. A new `\usepackage` in the draft adds its package here and to the script's list.
 
