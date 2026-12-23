@@ -149,7 +149,7 @@ liquid_dotprod	690	696	if	no_guard_needed
 liquid_dotprod_simpler			baseline	accepted		
 liquid_dotprod_simpler	717	723	if	no_guard_needed		
 liquid_fft			baseline	accepted		
-liquid_fft	2510	2517	if	no_guard_needed		
+liquid_fft	2510	2517	if	undecided		
 liquid_fft	3010	3021	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft	4310	4317	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft	4645	4656	if	no_guard_needed		
@@ -161,7 +161,7 @@ liquid_fft_ffor			baseline	accepted
 liquid_fft_ffor	150	156	if	index_only		
 liquid_fft_full			baseline	accepted		
 liquid_fft_full	2237	2243	if	index_only		
-liquid_fft_full	2584	2591	if	no_guard_needed		
+liquid_fft_full	2584	2591	if	undecided		
 liquid_fft_full	3084	3095	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_full	4384	4391	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_full	4719	4730	if	no_guard_needed		
@@ -174,7 +174,7 @@ liquid_fft_full	6384	6391	if	unavailable		"hole requirement depends on an invoke
 liquid_fft_full	6920	6927	if	failed		
 liquid_fft_full_asserted			baseline	accepted		
 liquid_fft_full_asserted	2237	2243	if	index_only		
-liquid_fft_full_asserted	2662	2669	if	no_guard_needed		
+liquid_fft_full_asserted	2662	2669	if	undecided		
 liquid_fft_full_asserted	3162	3173	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_full_asserted	4462	4469	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_full_asserted	4797	4808	if	no_guard_needed		
@@ -186,7 +186,7 @@ liquid_fft_full_asserted	6051	6059	if	index_only
 liquid_fft_full_asserted	6462	6469	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_full_asserted	6998	7005	if	failed		
 liquid_fft_simpler			baseline	accepted		
-liquid_fft_simpler	2588	2595	if	no_guard_needed		
+liquid_fft_simpler	2588	2595	if	undecided		
 liquid_fft_simpler	3088	3099	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_simpler	4388	4395	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_fft_simpler	4723	4734	if	no_guard_needed		
@@ -290,26 +290,26 @@ liquid_heapsort_heapsort	1445	1451	if	index_only
 liquid_heapsort_heapsort_simpler			baseline	accepted		
 liquid_heapsort_heapsort_simpler	1440	1446	if	index_only		
 liquid_isort			baseline	accepted		
-liquid_isort	1010	1025	if	no_guard_needed		
+liquid_isort	1010	1025	if	undecided		
 liquid_isort	1078	1088	if	no_guard_needed		
 liquid_isort_full			baseline	accepted		
 liquid_isort_full	1026	1032	if	no_guard_needed		
 liquid_isort_full	1163	1185	if	failed		
 liquid_isort_full	1244	1254	if	no_guard_needed		
 liquid_isort_harder			baseline	accepted		
-liquid_isort_harder	1025	1039	if	no_guard_needed		
+liquid_isort_harder	1025	1039	if	undecided		
 liquid_isort_harder	1092	1102	if	no_guard_needed		
 liquid_isort_simpler			baseline	accepted		
-liquid_isort_simpler	1007	1021	if	no_guard_needed		
+liquid_isort_simpler	1007	1021	if	undecided		
 liquid_isort_simpler	1074	1084	if	no_guard_needed		
 liquid_isort_simpler1			baseline	accepted		
-liquid_isort_simpler1	998	1019	if	no_guard_needed		
+liquid_isort_simpler1	998	1019	if	undecided		
 liquid_isort_simpler1	1072	1078	if	no_guard_needed		
 liquid_isort_simpler2			baseline	accepted		
-liquid_isort_simpler2	1045	1053	if	no_guard_needed		
+liquid_isort_simpler2	1045	1053	if	undecided		
 liquid_isort_simpler2	1106	1112	if	no_guard_needed		
 liquid_isort_simpler3			baseline	accepted		
-liquid_isort_simpler3	1012	1027	if	no_guard_needed		
+liquid_isort_simpler3	1012	1027	if	undecided		
 liquid_isort_simpler3	1080	1090	if	no_guard_needed		
 liquid_matmult			baseline	accepted		
 liquid_matmult	1369	1380	if	undecided		

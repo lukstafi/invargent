@@ -10265,7 +10265,17 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           assert_equal ~msg:source ~printer (Holes.Guard_not_needed, None) (report source);
           ignore (infer_source (splice source "0 <= 1")));
       (* The other arm's own loop leaves its result unknown, not different. *)
-      not_needed (loop "if ? then () else (let rec h j = if j <= 0 then g (k + 1) else h (j - 1) in h k)"));
+      let own_loop = loop
+          "if ? then () else (let rec h j = if j <= 0 then g (k + 1) else h (j - 1) in h k)" in
+      let printer (outcome, reason) =
+        (match outcome with
+         | Holes.Guard_undecided -> "undecided: "
+         | Holes.Guard_not_needed -> "not needed: "
+         | _ -> "other: ") ^ Option.value ~default:"none" reason in
+      assert_equal ~msg:own_loop ~printer
+        (Holes.Guard_undecided,
+         Some "the result differs between recursive calls unless a guard fixes it") (report own_loop);
+      ignore (infer_source (splice own_loop "1 <= k")));
   "#1105 guard: a caller's assertion is checked under its own premises" >:: (fun () ->
       let program ?(caller = "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ") use =
         recursive_guard ~caller ~use "g (k - 1) + 1" in
@@ -10290,11 +10300,17 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         assert_equal ~msg:source ~printer:(Option.value ~default:"none") (Some reason) g.guard_reason;
         assert_equal ~msg:source None g.guard_edit in
       let unverified = undecided "could not verify the caller's requirements on the identity result" in
-      List.iter (fun use ->
-          unverified (program use);
-          ignore (infer_source (replace_once ~sub:"?" ~by:"1 <= k" (program use))))
-        ["let rec h : ∀m[1 ≤ m]. Integer m → () = fun y -> assert num 1 <= (g y); () in ()";
-         "let rec h y = assert num 1 <= (g y); () in ()"];
+      let typed_by_guard source =
+        ignore (infer_source (replace_once ~sub:"?" ~by:"1 <= k" source)) in
+      let inferred = program "let rec h y = assert num 1 <= (g y); () in ()" in
+      unverified inferred;
+      typed_by_guard inferred;
+      (* The [else] arm gives the identity too, and that check settles this
+         caller. *)
+      let written = program
+          "let rec h : ∀m[1 ≤ m]. Integer m → () = fun y -> assert num 1 <= (g y); () in ()" in
+      undecided "the recursive branch needs a guard to return the result of the else branch" written;
+      typed_by_guard written;
       (* Inference would narrow the caller, which breaks its later use. *)
       let narrowed guard source =
         undecided "the caller's requirements would narrow the inferred type of f" source;
@@ -10345,6 +10361,345 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
        | _ -> assert_failure "an odd argument is not twice a witness");
       withheld (undecided ^ "quantified integer obligation could not be certified") Num_deadcode
         "let z = pick () in let rec h : ∀m. Integer m → () = fun y -> assert num y <= z + (g x); () in ()");
+  "#1103 guard: branches that give different results are not reported as needing no guard" >:: (fun () ->
+      let splice source guard = replace_once ~sub:"?" ~by:guard source in
+      let printer (_, reason) = Option.value ~default:"none" reason in
+      let expect outcome reason source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source None g.Holes.guard_edit;
+        assert_equal ~msg:source ~printer (outcome, reason) (g.guard_outcome, g.guard_reason) in
+      let types source guard = ignore (infer_source (splice source guard)) in
+      let refused source (guard, expected) =
+        assert_rejects (guard ^ " in " ^ source) expected (splice source guard) in
+      let refused_all ?(above = Num_abduction) ?(below = Num_abduction)
+          ?(at = Num_abduction) source =
+        List.iter (refused source) ["1 <= k", above; "k <= 4", below; "0 <= k && k <= 0", at] in
+      let untypable ?above ?below ?at source =
+        expect Holes.Guard_failed
+          (Some "no comparison of the indices in scope lets inference type the definition: \
+                 the result differs between the branches") source;
+        refused_all ?above ?below ?at source in
+      let undecided =
+        expect Holes.Guard_undecided
+          (Some "the result differs between the branches unless a guard or a parameter's \
+                 type fixes it") in
+      let repaired source good bad = undecided source; types source good; refused source bad in
+      let not_needed ?(guards = ["1 <= k"; "k <= 4"; "0 <= k && k <= 0"]) source =
+        expect Holes.Guard_not_needed None source;
+        List.iter (types source) guards in
+      let follows source good bad =
+        expect Holes.Guard_undecided
+          (Some "the recursive branch needs a guard to return the result of the else branch")
+          source;
+        types source good;
+        refused source bad in
+      let loop arms = "let f x = let rec g k = " ^ arms ^ " in g x" in
+      let curried arms = "let f x y = let rec g k m = " ^ arms ^ " in g x y" in
+      (* The arms disagree within one call. *)
+      untypable ~above:Num_budget ~below:Num_budget (loop "if ? then k else k + 1");
+      untypable ~above:Num_budget ~below:Num_budget ~at:Num_budget
+        (loop "if ? then (let _ = g (k - 1) in k) else k + 1");
+      untypable (loop "if ? then (k, 1) else (k, 2)");
+      repaired (loop "if x <= k then (if ? then g (k - 1) else k) else x")
+        "x + 1 <= k" ("1 <= k", Num_deadcode);
+      repaired (loop "if ? then k else 0") "0 <= k && k <= 0" ("1 <= k", Num_deadcode);
+      (* A bounded argument leaves room for a guard, though the arms differ
+         at every value of it. *)
+      repaired (loop "assert num 0 <= k; assert num k <= 1; if ? then k + 1 else k")
+        "1 <= k" ("x <= k && k <= x", Num_abduction);
+      repaired ("external max0 : ∀k. Integer k → ∃i[i = max (k, 0)]. Integer i\n"
+                ^ loop "if ? then g (k - 1) else (let y = max0 k in y)")
+        "1 <= k" ("k <= 4", Num_budget);
+      (* An operand's goal is an [Integer] already. *)
+      let operand arms = "let f k = let _ = (" ^ arms ^ ") + k in ()" in
+      undecided (operand "if ? then k else k + 1");
+      refused_all ~above:Num_budget ~below:Num_budget (operand "if ? then k else k + 1");
+      not_needed ~guards:["1 <= k"; "k <= 4"] (operand "if ? then k else k");
+      (* Two bounds fix a callee's result as an equation does. *)
+      let succ = "external succ : ∀n, m[n + 1 ≤ m ∧ m ≤ n + 1]. Integer n → Integer m\n" in
+      let zero = "external zero : ∀n, m[0 ≤ m ∧ m ≤ 0]. Integer n → Integer m\n" in
+      let refused_by_bounds ?above ?below ?at source =
+        undecided source;
+        refused_all ?above ?below ?at source in
+      refused_by_bounds ~above:Num_budget ~below:Num_deadcode
+        (succ ^ loop "if ? then k else succ k");
+      refused_by_bounds ~above:Num_budget ~below:Num_budget ~at:Num_budget
+        (succ ^ loop "if ? then succ k else k");
+      refused_by_bounds (zero ^ loop "if ? then g (k - 1) + 1 else zero k");
+      not_needed (succ ^ loop "if ? then succ k else k + 1");
+      not_needed (succ ^ loop "if ? then g (k - 1) + 1 else succ k");
+      (* One bound does not fix the result, but can rule out the other arm's. *)
+      let bigger = "external bigger : ∀n, m[n + 1 ≤ m]. Integer n → Integer m\n" in
+      let pos = "external pos : ∀n, m[0 ≤ m]. Integer n → Integer m\n" in
+      refused_by_bounds ~above:Num_budget ~below:Num_deadcode
+        (bigger ^ loop "if ? then k else bigger k");
+      refused_by_bounds ~above:Num_budget ~below:Num_budget
+        (bigger ^ operand "if ? then k else bigger k");
+      refused_by_bounds ~above:Num_budget ~below:Num_budget ~at:Num_budget
+        (pos ^ loop "if ? then 0 - 1 else pos k");
+      undecided (bigger ^ "let f : ∀n. Integer n → Integer n = fun k -> if ? then k else bigger k");
+      (* Nor does an unrelated index with one bound hide a difference, or
+         make one. *)
+      undecided (succ ^ pos ^ loop "if ? then k else (let i = pos k in succ k)");
+      (* The comparison keeps a bound that the check does not decide. No guard
+         types the first five. *)
+      let open_ source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source Holes.Guard_undecided g.Holes.guard_outcome;
+        assert_equal ~msg:source None g.guard_edit in
+      let nonlinear = "external nonlinear : ∀n, m[n * n + 1 ≤ m]. Integer n → Integer m\n" in
+      let less = "external less : ∀i, j[i + 1 ≤ j]. Integer i → Integer j → ()\n" in
+      let returns arm = "let f : ∀n. Integer n → Integer n = fun k -> if ? then k else " ^ arm in
+      let refused_open ?above ?below ?at source =
+        open_ source;
+        refused_all ?above ?below ?at source in
+      List.iter (fun source ->
+          open_ source;
+          refused source ("0 <= k && k <= 0", Num_abduction))
+        [nonlinear ^ returns "nonlinear k";
+         nonlinear ^ returns "(let i = nonlinear k in i + 0)"];
+      refused_open ~below:Num_deadcode (bigger ^ returns "(match (bigger k, 1) with (a, b) -> a)");
+      refused_open (less ^ loop "if ? then 0 else (let y = g (k - 1) in less y 0; 0)");
+      refused_open (less ^ loop "if ? then g (k - 1) + 1 else (let y = g (k - 1) in less k y; k)");
+      (* The bound reaches the result through other bounds and equations. *)
+      let close = nonlinear ^ "external close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j\n" in
+      List.iter open_
+        [close ^ returns "close (nonlinear k)";
+         close ^ returns "(match (nonlinear k, 1) with (a, b) -> close a)";
+         close ^ returns "close (match (nonlinear k, 1) with (a, b) -> a)";
+         close ^ returns "(match (close (nonlinear k), 1) with (a, b) -> a)";
+         close ^ returns "(let (a, b) = (nonlinear k, 1) in close a)";
+         nonlinear ^ loop "if ? then g (k - 1) + 1 else (let y = g (k - 1) in let i = nonlinear y in k)";
+         nonlinear ^ loop "if ? then g (k - 1) + 1 else nonlinear k";
+         (* Every guard types this one, but the check does not decide the bound. *)
+         nonlinear ^ returns "(match (nonlinear k, 1) with (a, b) -> k)"];
+      (* A bound on the result of a recursive call stays when the calls follow
+         the argument, though its indices are known then. *)
+      let pick = "external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n" in
+      let follows_argument arms =
+        pick ^ "let f : ∀n. Integer n → Integer n = fun x -> let rec g k = " ^ arms ^ " in g x" in
+      let above_call = follows_argument "if ? then g (k - 1) + 1 else pick (k + 1) (g k)" in
+      open_ above_call;
+      List.iter (fun guard -> refused above_call (guard, Num_abduction))
+        ["1 <= k"; "0 <= k && k <= 0"];
+      refused_open (follows_argument "if ? then pick (g (k + 1)) (g k) else k");
+      refused_open ~above:Num_budget ~below:Num_budget
+        (pick ^ "let rec f : ∀n. Integer n → Integer n = fun k ->\n\
+                 if ? then f (k - 1) + 1 else pick (k + 1) (f k)");
+      (* So does one that reaches the result only through other bounds and
+         equations, even between known indices. *)
+      let chain = pick ^
+        "external same : ∀n. Integer n → Integer n\n\
+         external above : ∀i, j, m[i ≤ j ∧ j ≤ m]. Integer i → Integer j → Integer m\n\
+         external above2 : ∀i, j, l, m[l ≤ m ∧ j ≤ l ∧ i ≤ j].\n\
+         \  Integer i → Integer j → Integer l → Integer m\n" in
+      List.iter (fun arm -> refused_open (chain ^ returns arm))
+        ["pick (k + 1) k"; "same (pick (k + 1) k)"; "above (k + 1) k"; "above2 (k + 1) k k";
+         "(match (pick (k + 1) k, 1) with (a, b) -> a)";
+         "(let (a, b) = (pick (k + 1) k, 1) in a)"];
+      (* Each instance of the loop's own precondition has variables of its
+         own. The bound on [g k] in one stays all the same. *)
+      let own arm = loop ("assert num 0 <= k; if ? then g (k + 1) - 1 else (let _ = " ^ arm ^ " in k)") in
+      let nested = own "g (g k - k - 1)" in
+      expect Holes.Guard_failed (Some "no satisfiable comparison guard suffices") nested;
+      refused_all ~above:Num_budget nested;
+      not_needed (own "g 0");
+      (* Another use of the callee, within known indices, hides none. Uses of
+         a local wrapper share the location of the bound inside it. *)
+      let two_uses = loop "if ? then g (k - 1) + 1 else (less 0 1; less k (g k); k)" in
+      open_ (less ^ two_uses);
+      open_ (less ^ "let f : ∀n. Integer n → Integer n = fun x ->\n\
+                     let rec lss i j = less i j in let rec g k =\n\
+                     if ? then g (k - 1) + 1 else (lss 0 1; lss k (g k); k) in g x");
+      (* The arms return no index, but a call in one does, and the rest of the
+         loop fixes it. *)
+      refused_open ~above:Num_budget ~below:Num_budget ~at:Num_budget
+        (less ^ loop "(let _ = (if ? then () else (let y = g (k - 1) in less y 0)) in\n\
+                      \  if k <= 0 then 0 else g (k - 1))");
+      (* The same holds however the enclosing definition is typed: by a type
+         variable that its argument shares, by inference at the toplevel, or
+         by a written type. A helper can pass the result on. *)
+      let first_call = "let _ = (if ? then () else less 1 (g 0)) in " in
+      let last_call = "if ? then g (k - 1) + 1 else (less k (g k); k)" in
+      let written = "let rec g : ∀n. Integer n → Integer n = fun k -> " in
+      List.iter (fun body -> refused_open (less ^ body))
+        [loop (first_call ^ "k");
+         "let rec g k = " ^ first_call ^ "k";
+         loop ("let rec h y = g y in let _ = (if ? then () else less 1 (h 0)) in k")];
+      refused_open ~above:Type_abduction ~below:Type_abduction ~at:Type_abduction
+        (less ^ "let rec g : ∀a. a → a = fun k -> " ^ first_call ^ "k");
+      refused_open ~above:Num_budget ~below:Num_budget (less ^ written ^ last_call);
+      refused_open ~above:Num_budget ~below:Num_budget
+        (less ^ "let f x = " ^ written ^ last_call ^ " in g x");
+      not_needed (less ^ written ^ "if ? then g (k - 1) + 1 else (less k (g (k + 1)); k)");
+      (* A call's type can tie its result to its argument, so a bound on the
+         argument stays, but only where the result matters. *)
+      let exactly = "external exactly : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j\n" in
+      refused_open ~above:(needs_more "0 ≤ n") ~below:Num_deadcode
+        (exactly ^ written ^ "if ? then g (k - 1) + 1 else g (exactly 0)");
+      List.iter (fun source -> open_ source; types source "0 <= k")
+        [less ^ exactly ^ written ^ "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)";
+         less ^ exactly ^ loop "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)"];
+      not_needed ~guards:["k <= 4"]
+        ("external up : ∀n. Integer n → ∃m[n + 1 ≤ m]. Integer m\n\
+          let rec g : ∀n[0 ≤ n]. Integer n → Integer n = fun k ->\n\
+          \  if ? then g (k + 1) - 1 else (let _ = g (k - 5) in k)");
+      (* A helper beside the loop cannot pass on the loop's result. *)
+      not_needed ~guards:["1 <= j"; "n <= i"]
+        ("external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
+          external div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k\n\
+          let f n = let rec l j = j + 1 in let rec g i j = if ? then () else\n\
+          \  (let u = l (div2 n) in need_pos (u + n); g (i + 1) u) in g 1 1");
+      (* A bound in the contract of the enclosing definition can restrict the
+         result too. *)
+      let bounded =
+        "external equal : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j → ()\n\
+         let rec g : ∀n, m[m ≤ 0]. Integer n → Integer m = fun k ->\n\
+         let rec h : ∀n. Integer n → Integer n = fun j ->\n\
+         \  if ? then j else (equal (g j) j; j) in g k" in
+      open_ bounded;
+      types bounded "1 <= j";
+      (* No bound can restrict a result without an index. *)
+      not_needed (nonlinear ^ loop "if ? then () else (let i = nonlinear k in g (k - 1))");
+      (* The check decides a single linear bound. *)
+      not_needed (pos ^ loop "if ? then g (k - 1) + 1 else (let i = pos k in k + 1)");
+      not_needed ~guards:["1 <= k"; "k <= 4"]
+        (bigger ^ loop "if ? then g (k - 1) else bigger k");
+      not_needed (bigger ^ loop "if ? then k + 1 else bigger k");
+      not_needed (bigger ^ operand "if ? then k + 1 else bigger k");
+      not_needed (pos ^ loop "if ? then 5 else pos k");
+      (* A requirement of the [else] arm is no disagreement, nor hides one. *)
+      let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
+      not_needed ~guards:["k <= 0"] (need_pos ^ loop "if ? then k else (need_pos k; k)");
+      undecided (need_pos ^ loop "if ? then k else (need_pos k; k + 1)");
+      (* The recursive arm types with a result equal to the argument, but the
+         other arm gives another result. *)
+      List.iter (fun base -> untypable (loop ("if ? then g (k - 1) + 1 else " ^ base)))
+        ["0"; "x"; "k + k"];
+      (* The result can follow the arguments as the [else] arm asks. *)
+      List.iter (fun base -> not_needed (loop ("if ? then g (k - 1) + 1 else " ^ base)))
+        ["k"; "k + 1"];
+      (* Nothing says what a definition local to an arm returns, so the check
+         cannot take the result of the other arms for its own. No guard types
+         the first two. A guard types the last, but the check cannot tell. *)
+      let pick = "external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n" in
+      let none_suffices = expect Holes.Guard_failed
+          (Some "no satisfiable comparison guard suffices") in
+      let helper_refused ~above ~below ~at body =
+        let source = pick ^ curried
+            ("if ? then g (k - 1) (m - 1) + 2 else (if k <= 0 then k + m else (" ^ body ^ "))") in
+        none_suffices source;
+        refused_all ~above ~below ~at source in
+      helper_refused ~above:Unreachable_arm ~below:Num_budget ~at:Num_budget
+        "let rec h i j = pick i j in let z = g k m in h (z + 1) z";
+      helper_refused ~above:Type_abduction ~below:Type_abduction ~at:Type_abduction
+        "let rec h j = True in h k";
+      let harmless = loop "if ? then g (k - 1) + 1 else (let rec h j = j in h k)" in
+      expect Holes.Guard_undecided
+        (Some "branch contains an unresolved local recursive definition") harmless;
+      types harmless "0 <= k && k <= 0";
+      (* A result proposed for the calls has to meet the requirements of the
+         [else] arm too. *)
+      let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
+      refused_open ~above:Num_budget ~below:Num_budget
+        (need_pos ^ loop "if ? then g (k - 1) + 1 else (need_pos 0; k + 1)");
+      (* An inner [if] has one index for its result, though the check finds one
+         in each branch. *)
+      List.iter (fun source ->
+          none_suffices (pick ^ source);
+          refused_all (pick ^ source))
+        [loop "if ? then g (k - 1) + 2 else\n\
+               \  pick (if x <= 0 then g (k - 1) else g (k - 2)) (k + k)";
+         curried "if ? then g (k - 1) m + 1 else\n\
+                  \  pick (if m <= 0 then g (k - 1) (m - 1) else g (k - 1) (m + 1)) (k + m)"];
+      (* So no result is proposed to arms with branches, nor to a loop of two
+         arguments, even where one would do. A [let] is no branch, though it
+         may open the package of any existential type in scope. *)
+      List.iter (fun source ->
+          open_ source;
+          types source "0 <= k && k <= 0")
+        [loop "if ? then g (k - 1) + 1 else (if k <= 0 then k + 1 else g (k - 1) + 1)";
+         loop "if ? then g (k - 1) + 1 else (if k <= 0 then g (k - 1) + 1 else k + 1)"];
+      let sum = curried "if ? then g (k - 1) m + 1 else k + m" in
+      none_suffices sum;
+      types sum "1 <= k";
+      not_needed
+        ("external some : ∀n. Integer n → ∃k[0 ≤ k]. Integer k\n\
+          external less : ∀n. Integer n → ∃k[k ≤ n]. Integer k\n"
+         ^ loop "if ? then (let y = g (k - 1) in y + 1) else (let z = k + 1 in z)");
+      (* No arm of the [else] arm may be dead. *)
+      let dead = loop
+          "if ? then g 0 else (if 0 <= k then x - 1 else (if 0 <= k then g 0 else g (k - 1)))" in
+      expect Holes.Guard_undecided
+        (Some "existential integer witness could not be discharged") dead;
+      refused dead ("x <= k", Unreachable_arm);
+      refused_open ~above:Unreachable_arm ~below:Unreachable_arm ~at:Unreachable_arm
+        (loop "if ? then g (k - 1) + 1 else\n\
+               \  (match k with z when z + 1 <= k -> z + 1 | _ -> k + 1)");
+      (* The calls can return one sum, so the direct comparison fails only
+         because it holds that sum fixed. No result is proposed here either. *)
+      let sum_loop arm = pick ^ "let f : ∀n, m. Integer n → Integer m → () =\n\
+                                \  let rec g k m = if ? then g (k + 1) (m - 1) else " ^ arm ^ " in\n\
+                                \  fun x y -> let _ = g x y in ()" in
+      let two_values = "pick (if m <= 0 then k + m - 2 else k + m) (k + m)" in
+      let budget_open ?(above = Num_budget) =
+        refused_open ~above ~below:Num_budget ~at:Num_budget in
+      budget_open ~above:Unreachable_arm
+        (sum_loop ("(if k <= 0 then k + m else " ^ two_values ^ ")"));
+      budget_open (sum_loop two_values);
+      (* Nor is one type assumed for the two parameters. *)
+      budget_open (pick ^ "let f x y = let rec g k m = if ? then k else\n\
+                           \  (let _ = pick (if y <= 0 then y - 1 else y) y in m) in ()");
+      List.iter (fun source ->
+          open_ source;
+          types source "0 <= k && k <= 0")
+        [curried "if ? then g (k + 1) (m - 1) else (if k <= 0 then k + m else g k (m - 1) + 1)";
+         curried "if ? then g (k + 1) (m - 1) else (if k <= 0 then g k (m - 1) + 1 else k + m)"];
+      not_needed ~guards:["1 <= k"; "k <= 4"] (sum_loop "k + m");
+      (* A comparison that decides [k <= 0] would leave a nested arm dead. *)
+      not_needed ~guards:["x <= k"; "k + 1 <= x"]
+        (loop "if ? then g (k - 1) else (if k <= 0 then 0 else g (k - 1))");
+      (* The caller's written type refuses that result. *)
+      let written = "let f : ∀n. Integer n → Integer n = fun x -> \
+                     let rec g k = if ? then g (k - 1) + 1 else k + 1 in g x" in
+      undecided written;
+      refused_all written;
+      (* A requirement of the recursive arm, or of the loop it calls, still
+         needs its guard. *)
+      follows (need_pos ^ loop "if ? then (need_pos k; g (k - 1) + 1) else k + 1")
+        "1 <= k" ("k <= 4", Num_abduction);
+      follows (loop "assert num 0 <= k; if ? then g (k - 1) + 1 else k + 1")
+        "1 <= k" ("k <= 4", Num_abduction);
+      not_needed ~guards:["1 <= k"; "k <= 4"]
+        (loop "assert num 0 <= k; if ? then g (k + 1) - 1 else k + 1");
+      (* The identity retry still finds this one's edit. *)
+      let _, identity = single_guard
+          (need_pos ^ loop "if ? then (need_pos k; g (k - 1) + 1) else k") in
+      assert_equal (Some "1 <= k") identity.Holes.guard_edit;
+      (* Inference gives both parameters one type. *)
+      not_needed ~guards:["1 <= k"; "k <= 4"] (curried "if ? then k else m");
+      (* The check cannot pass an opened package to the recursive call, which
+         says nothing of the result. *)
+      not_needed ~guards:["n <= k"]
+        "external div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k\n\
+         let f n = let rec g k j = if ? then () else (let i = div2 n in g (k + 1) i) in g 1 1";
+      let package arms =
+        "external div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k\n\
+         let f n = let rec g k j = if ? then " ^ arms ^ " in g 1 1" in
+      not_needed ~guards:["n <= k"]
+        (package "0 else (let i = div2 n in let u = g (k + 1) i in 0)");
+      open_ (package "0 else (let i = div2 n in let u = g (k + 1) i in 1)");
+      open_ (package "k else (let i = div2 n in let u = g (k + 1) i in k + 1)");
+      not_needed ~guards:["1 <= i"; "n <= i"]
+        "let f n = let rec l j k = eif j <= k then j + k else l (j - k) k in\n\
+         let rec g i j = if ? then () else (let u = l j n in g (i + 1) u) in g 1 1";
+      (* A constant guard types the program once an arm may be dead. *)
+      let dead = !Defs.nodeadcode in
+      Defs.nodeadcode := false;
+      Fun.protect ~finally:(fun () -> Defs.nodeadcode := dead) (fun () ->
+          let source = loop "if ? then k else k + 1" in
+          expect Holes.Guard_not_needed None source;
+          types source "0 <= 1"));
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
       let withheld source =
         let r, g = single_guard source in
