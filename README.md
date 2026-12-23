@@ -64,6 +64,8 @@ dune build @doc-private # build the API documentation and module index into _bui
 dune clean              # remove the build directory
 ```
 
+These builds check that every row the numeric solver adds or solves is sorted by the variable order in use, and stop with `Unsorted_row` when one is not. `dune build --profile release` leaves the check out.
+
 Edit the [manual](doc/invargent-manual.tex) in LaTeX. `dune build @pdf` runs LuaLaTeX through `latexmk` so readers can copy the Unicode symbols in code examples. On Debian or Ubuntu, install `texlive-luatex` even if `lualatex` is already on your PATH. It supplies `luaotfload-tool`. The `lmodern` package and its font dependency supply the Latin Modern setup. If you cannot install these packages, download the `invargent-manual` artifact from a successful [Paper check run](https://github.com/lukstafi/invargent/actions/workflows/paper.yml) for your revision. The [design document](doc/invargent.pdf) describes the 2015 solver with amendments from December 2026 on orders, lattices, written type schemes and the iteration schedule. `@pdf` checks [its source](doc/invargent.tex) with pdfLaTeX in a sandbox and leaves the archived PDF in place.
 
 CI runs `@manual-check` on slice 1. To run it locally, put Python 3, OCaml, Z3 and a `timeout` command with `-k` support on your path.

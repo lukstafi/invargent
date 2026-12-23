@@ -148,6 +148,10 @@ val pr_w_formula : Format.formatter -> w_atom list -> unit
 val mult :
   Num.num ->
   ('a * Num.num) list * Num.num * 'b -> ('a * Num.num) list * Num.num * 'b
+(** Raised by {!sum_w} and the solver on a row that is not sorted by the
+    variable order they are given. A release build leaves the check out. *)
+exception Unsorted_row of string
+
 val sum_w :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   (mon * Num.num) list * Num.num * Defs.loc ->

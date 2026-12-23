@@ -50,8 +50,9 @@ type signal =
     Then it calls [observe] and raises [refuse culprit].
 
     The probe does not report its own budget stops, and only [Out_of_memory],
-    [Stack_overflow], [Sys.Break] and [Defs.Attempt_timeout] (bare or wrapped
-    in [Fun.Finally_raised]) escape it. *)
+    [Stack_overflow], [Sys.Break], [NumLogic.Unsorted_row] and
+    [Defs.Attempt_timeout] (bare or wrapped in [Fun.Finally_raised]) escape
+    it. *)
 val run :
   ?probe_unsolvable:('br -> bool) ->
   sort:Defs.sort ->

@@ -599,6 +599,49 @@ let product_tests =
   ]
 
 let tests = "NumLogic" >::: [
+  "#1106: a row sorted under another order is refused" >:: (fun () ->
+    skip_if (not BuildProfile.check_rows) "a release build leaves the check out";
+    let flipped a b = compare b a in
+    let row cmp_v k = norm_w ~cmp_v
+        ([Coord.of_var (VNam (Num_sort, "a")), !/k;
+          Coord.of_var (VNam (Num_sort, "b")), !/k], !/0, dummy_loc) in
+    let refused what f =
+      match f () with
+      | exception Unsorted_row _ -> ()
+      | _ -> assert_failure (what ^ ": expected Unsorted_row") in
+    let sum = sum_w ~cmp_v:compare in
+    assert_bool "rows in the given order cancel"
+      (zero_p (sum (row compare 1) (row compare (-1))));
+    refused "second row" (fun () -> sum (row compare 1) (row flipped (-1)));
+    refused "first row" (fun () -> sum (row flipped 1) (row compare (-1)));
+    refused "with a constant" (fun () -> sum (row flipped 1) ([], !/1, dummy_loc));
+    let solve = solve ~cmp_v:compare ~cmp_w:(order_rows compare) in
+    let w = row flipped 1 in
+    ignore (solve ~eqn:[row compare 1] (fun _ -> false));
+    refused "solve ~eqn" (fun () -> solve ~eqn:[w] (fun _ -> false));
+    refused "solve ~ineqn" (fun () -> solve ~ineqn:[w] (fun _ -> false));
+    refused "solve ~optis" (fun () -> solve ~optis:[row compare 1, w] (fun _ -> false));
+    refused "solve ~suboptis" (fun () -> solve ~suboptis:[w, row compare 1] (fun _ -> false));
+    refused "solve ~cnj'" (fun () -> solve ~cnj':[Leq_w w] (fun _ -> false)));
+  "#1106: abduction probes let Unsorted_row escape" >:: (fun () ->
+    let open Invargent_search in
+    let run ?probe_unsolvable attempt =
+      match JointAbd.run ?probe_unsolvable
+              ~sort:Num_sort ~limit:0 ~observe:ignore ~note:ignore
+              ~taut:(fun _ -> false) ~cut:ignore
+              ~attempt:(fun ~discard:_ ~validation:_ _ _ -> attempt ())
+              ~refuse:(fun _ -> Failure "refused")
+              ~discard:[] ~validation:() () [()] with
+      | exception Unsorted_row _ -> ()
+      | _ -> assert_failure "expected Unsorted_row" in
+    run ~probe_unsolvable:(fun _ -> raise (Unsorted_row "probe"))
+      (fun () -> JointAbd.Out_of_budget);
+    (* The scan and the revisit come before the default probe. *)
+    let calls = ref 0 in
+    run (fun () ->
+        incr calls;
+        if !calls <= 2 then JointAbd.Out_of_budget
+        else raise (Unsorted_row "default probe")));
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
     let v = VNam (Int_sort, "i") and m = max_int in
     assert_equal (Lin (1,1,v)) (scale_term m 2 (Lin (2,m,v)));

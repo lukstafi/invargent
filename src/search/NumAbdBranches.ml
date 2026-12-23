@@ -968,9 +968,11 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
               match VarSet.mem x hidden, VarSet.mem y hidden with
               | true, false -> -1 | false, true -> 1 | _ -> compare x y in
             let elim_cmp_w = order_rows elim_cmp_v in
+            let resort cmp_v = List.map (norm_w ~cmp_v) in
             let visible m _ = not (mon_has_any hidden m) in
             let p_eqs, p_ineqs, _, _ =
-              solve ~charge ~eqn:d_eqn ~ineqn:d_ineqn
+              solve ~charge ~eqn:(resort elim_cmp_v d_eqn)
+                ~ineqn:(resort elim_cmp_v d_ineqn)
                 ~cmp_v:elim_cmp_v ~cmp_w:elim_cmp_w (fun _ -> false) in
             let exact_witness =
               VarSet.for_all (fun h ->
@@ -983,15 +985,16 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                 p_hidden in
             if not exact_witness then false
             else
-              let p_vis_eqn = unsubst (MonMap.filter visible p_eqs)
-              and p_vis_ineqn = unsolve (MonMap.filter visible p_ineqs) in
+              let p_vis_eqn = resort cmp_v (unsubst (MonMap.filter visible p_eqs))
+              and p_vis_ineqn = resort cmp_v (unsolve (MonMap.filter visible p_ineqs)) in
               let pc_vis_eqn, pc_vis_ineqn =
                 try
                   let pc_eqs, pc_ineqs, _, _ =
-                    solve ~charge ~eqn:(d_eqn @ c_eqn) ~ineqn:(d_ineqn @ c_ineqn)
+                    solve ~charge ~eqn:(resort elim_cmp_v (d_eqn @ c_eqn))
+                      ~ineqn:(resort elim_cmp_v (d_ineqn @ c_ineqn))
                       ~cmp_v:elim_cmp_v ~cmp_w:elim_cmp_w (fun _ -> false) in
-                  unsubst (MonMap.filter visible pc_eqs),
-                  unsolve (MonMap.filter visible pc_ineqs)
+                  resort cmp_v (unsubst (MonMap.filter visible pc_eqs)),
+                  resort cmp_v (unsolve (MonMap.filter visible pc_ineqs))
                 with Terms.Contradiction _ ->
                   [([], !/1, dummy_loc)], [] in
               let j_eqs, j_ineqs, _, _ =
@@ -1076,7 +1079,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           true
         | JointAbd.Unsolved | JointAbd.Out_of_budget | JointAbd.Solved _ -> false
         | exception (Out_of_memory | Stack_overflow | Sys.Break | Defs.Attempt_timeout
-                      | Fun.Finally_raised Defs.Attempt_timeout as exn) ->
+                      | NumLogic.Unsorted_row _ | Fun.Finally_raised Defs.Attempt_timeout as exn) ->
           raise exn
         | exception _ -> false) in
   let probe_unsolvable b =

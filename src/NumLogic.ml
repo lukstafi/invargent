@@ -386,12 +386,24 @@ let mult c (vars, cst, loc as w) =
   | Int 1 -> w
   | _ -> List.map (fun (v, k) -> v, scale_coeff c k) vars, scale_coeff c cst, loc
 
+exception Unsorted_row of string
+
+let rec sorted_mons cmp_m = function
+  | [] | [_] -> true
+  | (m1, _) :: ((m2, _) :: _ as rest) -> cmp_m m1 m2 < 0 && sorted_mons cmp_m rest
+
+(* Each caller guards this with [BuildProfile.check_rows], a constant that
+   lets a release build drop the whole check. *)
+let require_sorted ~cmp_m user mons rows =
+  if not (sorted_mons cmp_m mons) then
+    raise (Unsorted_row (Format.asprintf
+        "%s: a row is not sorted by the given variable order:@ %a" user
+        (pr_sep_list ";" pr_w) rows))
+
+(* Both rows must be sorted by [cmp_v], as [norm_w] leaves them. A row sorted
+   by another order would leave terms uncancelled. *)
 let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
   let loc = loc_union loc1 loc2 in
-  (* Alternative in case arguments were not normalized:  *)
-  (* let vars = map_reduce ~cmp_k:cmp_v (+/) (!/0) (vars1 @ vars2) in *)
-  (* We normalize [w] combinations prior to operating on them. *)
-  (* FIXME: recover normalization guarantee. *)
   let cmp_m = cmp_mon cmp_v in
   let cmp (x,_) (y,_) = cmp_m x y in
   let vars = union_merge cmp
@@ -400,6 +412,9 @@ let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
              "sum_w: order mism:@ w1=%a@ w2=%a@\n%!" pr_w w1 pr_w w2;
          assert (v1=v2); v1, k1+/k2)
       vars1 vars2 in
+  (* The merge keeps the order of each row, so its result is sorted only if
+     both rows are. *)
+  if BuildProfile.check_rows then require_sorted ~cmp_m "sum_w" vars [w1; w2];
   let vars =
     List.filter (fun (_,k) -> k <>/ !/0) vars in
   vars, add_const cst1 cst2, loc
@@ -1707,6 +1722,20 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     ?reduce_pending
     ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
     ~cmp_v ~cmp_w uni_v =
+  (* The first term of a row becomes its pivot, so a row sorted by another
+     order would be solved for the wrong variable. *)
+  if BuildProfile.check_rows then begin
+    let cmp_m = cmp_mon cmp_v in
+    let row (mons, _, _ as w) = require_sorted ~cmp_m "solve" mons [w] in
+    let pair (w1, w2) = row w1; row w2 in
+    List.iter row eqn;
+    List.iter row ineqn;
+    List.iter pair optis;
+    List.iter pair suboptis;
+    List.iter (function
+        | Eq_w w | Leq_w w -> row w
+        | Opti_w w12 | Subopti_w w12 -> pair w12) cnj'
+  end;
   let round_int = round_int && not strict in
   let storeable, use_quants, bvs = match use_quants with
     | Ignore_viol -> false, false, VarSet.empty
@@ -2508,13 +2537,10 @@ let state_cmp_w = order_rows state_cmp_v
 
 let state_ordered ~cmp_v (eqs, ineqs, optis, suboptis) =
   let cmp_m = cmp_mon cmp_v in
-  let rec sorted_mons = function
-    | [] | [_] -> true
-    | (m1, _) :: ((m2, _) :: _ as rest) -> cmp_m m1 m2 < 0 && sorted_mons rest in
-  let sorted_w (mons, _, _) = sorted_mons mons in
+  let sorted_w (mons, _, _) = sorted_mons cmp_m mons in
   let pivoted m mons =
     (match mons with [] -> true | (m0, _) :: _ -> cmp_m m m0 < 0) &&
-    sorted_mons mons in
+    sorted_mons cmp_m mons in
   MonMap.for_all (fun m (mons, _, _) -> pivoted m mons) eqs &&
   MonMap.for_all (fun m (wl, wr) ->
       CombMap.for_all (fun mons _ -> pivoted m mons) wl &&
