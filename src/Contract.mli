@@ -17,6 +17,14 @@ type outcome =
   | Undetermined of string
     (** A solver, projection, or witness limit prevented deciding entailment. *)
 
+(** Where a verdict's [written] scheme comes from: a source annotation or a
+    [.gadti] interface file (#989). An interface refusal is [annotated] when a
+    rigid source annotation fixes the published scheme. Otherwise the search
+    chose that scheme, also under an annotation with [_] (#1057). *)
+type refusal_origin =
+  | Source
+  | Interface of { file : string; annotated : bool }
+
 type verdict = {
   name : string;
   loc : Defs.loc;
@@ -24,6 +32,7 @@ type verdict = {
   written : Terms.typ_scheme;
   published : Terms.typ_scheme;
   flexible : bool;
+  origin : refusal_origin;
   outcome : outcome;
 }
 
@@ -118,27 +127,20 @@ val covers_written_domain : Terms.typ_scheme -> Terms.typ_scheme -> bool
 
 (** Check every written scheme of [source] (top-level and local, including
     [LetRecVal] tests in an empty outer scope) against [items]. Verdicts are
-    returned innermost first. *)
+    returned innermost first, with the origin [Source]. *)
 val check_item :
   ?solved:item_solved ->
   Terms.struct_item -> Terms.annot_item list -> verdict list
 
-(** Whether a contract refusal comes from a source annotation or a [.gadti]
-    interface file (#989). An interface refusal is [annotated] when a rigid
-    source annotation fixes the published scheme. Otherwise the search chose
-    that scheme, also under an annotation with [_] (#1057). *)
-type refusal_origin =
-  | Source
-  | Interface of { file : string; annotated : bool }
-
 (** Render a failing refusal message for non-satisfied rigid verdicts
-    (innermost first). *)
+    (innermost first). Each verdict is worded for its own origin and followed
+    by the advice for that origin; neighbours with the same advice print it
+    once, after the last of them (#1112). *)
 val format_refusal : verdict list -> string
 
-(** Like {!format_refusal}, with explicit origin and optional package
-    definitions for printing unactivated interface existentials. *)
+(** Like {!format_refusal}, with optional package definitions for printing
+    unactivated interface existentials. *)
 val format_refusal_with :
-  origin:refusal_origin ->
   ?extra_packages:
     (Terms.cns_name *
      (Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list)) list ->
@@ -148,10 +150,9 @@ val format_refusal_with :
     is [Strengthened] or [Undetermined]. *)
 val refuse : verdict list -> unit
 
-(** Like {!refuse}, with explicit origin and optional package definitions for
-    printing unactivated interface existentials. *)
+(** Like {!refuse}, with optional package definitions for printing
+    unactivated interface existentials. *)
 val refuse_with :
-  origin:refusal_origin ->
   ?extra_packages:
     (Terms.cns_name *
      (Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list)) list ->
