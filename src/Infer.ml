@@ -3301,7 +3301,6 @@ type shared_use = {
   formal : typ; (** The local's own type. *)
   actual : typ; (** The use's type, as the search solved it. *)
   required : typ; (** The use's type, its indices left to the item's atoms. *)
-  beneath : formula; (** The premises the use stands under. *)
 }
 
 (* The search's answer for an index outside the hole's scope may already
@@ -4126,9 +4125,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let uses = List.concat_map (fun (i, arrow, uses) ->
               let formal = subst_typ cnj_typ arrow in
               List.filter_map (function
-                  | Asserted under, PredVarU (j, use, _) when i = j && List.mem use uses ->
-                    Some {formal; actual = instance use; required = subst_typ structure use;
-                          beneath = List.map solved under}
+                  | Asserted _, PredVarU (j, use, _) when i = j && List.mem use uses ->
+                    Some {formal; actual = instance use; required = subst_typ structure use}
                   | _ -> None) atoms) loops in
           let atoms = List.concat_map (fun (pos, a) ->
               let pos = match pos with
@@ -4902,12 +4900,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                       then Eqty (f, a, h.hole_loc) :: args else args) formal actual
                | _ -> args, formal in
              (* Uses that one requirement relates are checked together. *)
-             let groups = List.fold_left (fun groups {formal; actual; required; beneath} ->
+             let groups = List.fold_left (fun groups {formal; actual; required} ->
                  let result = return_type (resolve required) in
                  let connected = connected_by open_vars (indices (fvs_typ result)) atoms in
                  if List.for_all (fun (pos, _) -> pos = Premise) connected then groups else
                  let args, formal = tie [] (resolve formal) (resolve actual) in
-                 let link = premises beneath, Eqty (formal, result, h.hole_loc) in
+                 let link = Eqty (formal, result, h.hole_loc) in
                  match List.partition (fun (c, _, _) -> c = connected) groups with
                  | (_, args', links) :: _, rest ->
                    (connected, args :: args', link :: links) :: rest
@@ -4935,7 +4933,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                (* The arms and the call against [atoms], each under its
                   premises. *)
                let settle atoms =
-                 let atoms = links @ atoms in
+                 let atoms = List.map (fun link -> [], link) links @ atoms in
                  let vs = List.fold_left (fun acc (under, a) ->
                      VarSet.union acc (fvs_formula (a :: under))) outer atoms in
                  let univ, ex = VarSet.partition fixed (VarSet.diff vs ex_enclosing) in
@@ -4963,7 +4961,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                          if u = under then Some a else None) atoms)))
                      (List.sort_uniq compare (List.map fst atoms)) in
                  let caller = All (inner_univ, Ex (inner_ex, And clauses)) in
-                 let links = List.map snd links in
                  (* An arm that checks at every value of the result index, as
                     a bare recursive call does, leaves the requirement to the
                     other arm. *)
