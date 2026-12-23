@@ -252,11 +252,6 @@ let rec forward_value target e =
                Option.fold ~none:field ~some:(fun t -> forward_value t field) target)
                names targets, lc), lc)
 
-(* A function around [f] would hide that [let rec f = let q = f in q] is no
-   value. Such a definition gets no target, and [let_rec_error] refuses it. *)
-let recursive_target target x e loc =
-  if let_rec_error x e loc = None then target else None
-
 let unwind_app expr =
   let rec aux args = function
     | App (f, a, _) -> aux (a :: args) f
@@ -271,11 +266,11 @@ let unwind_app expr =
 
    [locals] holds the local names whose bare use is no package, innermost first:
    a [let] has opened what it binds, and an argument cannot be existential. It
-   also holds a recursive name inside its own definition, since packing a bare
-   use would hide it from [let_rec_error], and an unwritten local [let rec],
-   which can be an alias of one. Such a name can still be a function or a tuple
-   that holds packages. A recursive name comes with the target of its written
-   type, if any: a self-call has that type already and stays a tail call. *)
+   also holds a recursive name inside its own definition, whose result it cannot
+   be, and an unwritten local [let rec], which can be an alias of a local name.
+   Such a name can still be a function or a tuple that holds packages. A
+   recursive name comes with the target of its written type, if any: a self-call
+   has that type already and stays a tail call. *)
 let normalize_with_target ?target ?recursive e =
   (*[* Format.printf
     "normalize_expr: e=@\n%a@\n%!" pr_uexpr e; *]*)
@@ -348,8 +343,7 @@ let normalize_with_target ?target ?recursive e =
         | Some (Package _) -> List.filter (fun (y, _) -> y <> x) locals
         | _ -> (x, None) :: locals in
       Letrec (docu, sch, x,
-              aux ?target:(recursive_target written x e1 lc)
-                ~locals:(within written x locals) None e1,
+              aux ?target:written ~locals:(within written x locals) None e1,
               aux ?target ~locals:after k' e2, lc)
     | _, _, Letin (docu, p, e1, e2, lc) ->
       Letin (docu, p, aux ~locals None e1,
@@ -367,7 +361,7 @@ let normalize_with_target ?target ?recursive e =
     p, List.map (fun (e1,e2) -> aux ~locals None e1, aux ~locals None e2) guards,
     aux ?target ~locals k' e in
   let locals = match recursive with
-    | Some (x, target) -> within target x []
+    | Some x -> within target x []
     | None -> [] in
   let e = aux ?target ~locals None e in
   !new_ex_types, e
@@ -526,10 +520,23 @@ let extract_phantom_enumerations = function
        with Not_found -> Hashtbl.add phantom_enumeration c_name [])
     | _ -> ()
 
+(* The thesis gives [let rec x = e] a meaning only for a value [e], as
+   [μx.v]. This is the first right-hand side in the item that is none. *)
+let item_non_value = function
+  | LetRecVal (_, x, e, _, tests, lc) ->
+    (match let_rec_error x e lc with
+     | Some _ as error -> error
+     | None -> List.find_map (fun e -> non_value_letrec e) tests)
+  | LetVal (_, _, e, _, _) -> non_value_letrec e
+  | _ -> None
+
 let normalize_item item =
   let name, loc = struct_item_name_loc item in
   NumDefs.locate_size_limit name loc @@ fun () ->
   match item with
+  (* [forward_value] could put a function around the use of a recursive name that
+     makes this item no value. [infer_prog] refuses the item as it is written. *)
+  | item when item_non_value item <> None -> [], item
   | (OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
     extract_phantom_enumerations item;
     (*[* Format.printf "phantom %d enumerations after: %a@\n"
@@ -539,10 +546,8 @@ let normalize_item item =
         pr_cns name (pr_sep_list "," pr_cns) enum) phantom_enumeration; *]*)
     [], item
   | LetRecVal (docu, x, e, ty, tes, lc) ->
-    let target = signature_target ty in
     let extys, e =
-      normalize_with_target ?target:(recursive_target target x e lc)
-        ~recursive:(x, target) e in
+      normalize_with_target ?target:(signature_target ty) ~recursive:x e in
     let extys, tes = fold_map
         (fun extys e ->
            let more_extys, e = normalize_expr e in
@@ -6767,11 +6772,10 @@ let program_declarations (prog : program) =
       | _ -> None) prog
 
 let written_result_is_package defsig =
-  let rec returns_package = function
-    | Package _ -> true
-    | Result t -> returns_package t
-    | Fields _ -> false in
-  Option.fold ~none:false ~some:returns_package (signature_target defsig)
+  match defsig with
+  | Some { scheme = (_, _, ty); _ } ->
+    (match return_type ty with TCons (Extype _, _) -> true | _ -> false)
+  | None -> false
 
 type item_context = {
   source : (int * Defs.loc) list * Terms.struct_item;
@@ -8577,19 +8581,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?guard_solver ?open_guard_inputs
     ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) solver prog =
-  (* The thesis gives [let rec x = e] a meaning only for a value [e], as
-     [μx.v]. Refuse any other right-hand side before typing anything: a
-     generalized non-value can be used at two instances of its type (#261). *)
+  (* Refuse a [let rec] of a non-value before typing anything: a generalized
+     non-value can be used at two instances of its type (#261). *)
   List.iter (fun (_, item) ->
-      let refuse = function
-        | Some (msg, lc) -> raise (Report_toplevel (msg, Some lc))
-        | None -> () in
-      match item with
-      | LetRecVal (_, x, e, _, tests, lc) ->
-        refuse (let_rec_error x e lc);
-        refuse (List.find_map (fun e -> non_value_letrec e) tests)
-      | LetVal (_, _, e, _, _) -> refuse (non_value_letrec e)
-      | _ -> ()) prog;
+      Option.iter (fun (msg, lc) -> raise (Report_toplevel (msg, Some lc)))
+        (item_non_value item)) prog;
   (* Typing drops code it skips, such as the continuation of a [let] over
      [assert false], so a hole there would vanish from the annotated
      program. A program with a hole is typed only for its reports (#432). *)

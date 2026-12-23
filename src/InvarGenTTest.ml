@@ -22966,11 +22966,17 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
 
            "#1111: recursive values and self-calls are left alone" >:: (fun () ->
              List.iter (fun source ->
-                 refused source "before" (infer ("datatype Empty\n" ^ source)))
+                 let x = if contains source "rec p" then "p" else "f" in
+                 refused source
+                   (Printf.sprintf "let rec %s is not a value: evaluating it needs %s before" x x)
+                   (infer ("datatype Empty\n" ^ source)))
                ["let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = f\n";
                 "let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = let q = f in q\n";
                 "let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = let (q as r) = f in q\n";
                 "let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = let rec q = (let y = f in y) in q\n";
+                (* The forwarding of [q] must not hide the use of [f]. *)
+                "let rec f = let rec q : Integer 1 → ∃k[1 ≤ k]. Integer k = f in q\n";
+                "let rec f : Integer 1 → Integer 1 = let rec q : Integer 1 → ∃k[1 ≤ k]. Integer k = f in let (a, b) = (q, 1) in fun x -> x\n";
                 "let z = let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = let q = f in q in 0\n";
                 "let rec p : (∃k[1 ≤ k]. Empty, Integer 1) = p\n";
                 "let rec p : (∃k[1 ≤ k]. Empty, Integer 1) = let q = p in q\n"];
