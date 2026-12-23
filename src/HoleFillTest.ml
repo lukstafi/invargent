@@ -87,7 +87,8 @@ let infer ?on_holes source =
 let outcome_of_failure = function
   | exn when Invargent_search.SearchChecks.is_solver_limit
         (Defs.save_solver_flags ()) exn -> Gave_up
-  | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Mismatch
+  | Terms.Contradiction
+      (Defs.Type_sort, ("Type mismatch" | "Occurs check fail"), _, _) -> Mismatch
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     Out_of_range
   | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
@@ -195,8 +196,10 @@ let report_of source =
      | rs -> assert_failure
                (Printf.sprintf "%d reports for %s" (List.length rs) source))
 
-(** The report and the verdict on it. *)
-let judge source =
+(** The report and the verdict on it. The [open_fillings] use the variables in
+    the scope of the hole. A report of "any type" admits them, and a refusal
+    is needless only when inference accepts them too. *)
+let judge ?(open_fillings = []) source =
   match report_of source with
   | None -> None
   | Some r ->
@@ -204,7 +207,8 @@ let judge source =
     let report = show_report r in
     let verdict = match r.Holes.status with
       | Holes.Unavailable _ ->
-        if List.for_all (fun (_, filling, _) -> fill source filling = Accepted) fillings
+        if List.for_all (fun filling -> fill source filling = Accepted)
+            (List.map (fun (_, filling, _) -> filling) fillings @ open_fillings)
         then Refuses_needlessly else Refused
       | Holes.Unreached | Holes.Unsolved ->
         assert_failure (Printf.sprintf "%s: %s" source report)
@@ -217,7 +221,9 @@ let judge source =
         let accepted = names (fun (_, _, o) -> o = Accepted) in
         let some_integer = List.exists (fun i -> List.mem i accepted) integers in
         let lost = names (fun (_, admitted, o) ->
-            admitted && (o = Mismatch || o = Out_of_range && some_integer)) in
+            admitted && (o = Mismatch || o = Out_of_range && some_integer))
+          @ if not r.Holes.any_type then []
+          else List.filter (fun filling -> fill source filling = Mismatch) open_fillings in
         let excluded = names (fun (_, admitted, o) ->
             not admitted && o = Accepted) in
         let show = String.concat " " in
@@ -274,6 +280,30 @@ let uses g x =
   let bind, name = alias g x in
   place g (bind ^ use g name ^ if g.int 4 = 0 then use g name else "")
 
+(* The definition of a function, and a use that passes it the result of the
+   recursive function [g], or that relates two such results. About half of the
+   functions ignore what they take or give it back (#1099). *)
+let passed g =
+  let result = pick g ["(g True)"; "(g k)"; "(g (fun z -> z))"] in
+  let bind, x = pick g ["", result; "", result; sp "let r = %s in " result, "r"] in
+  let name = pick g ["h"; "h"; ""] in
+  let called body = if name = "" then "", sp "(%s)" body
+    else sp "let rec h = %s in " body, name in
+  let helper, callee = called (pick g [
+      "fun x -> 0"; "fun _ -> 0"; "fun x -> x"; "fun x -> (x, 0)";
+      "fun x -> let m = fun y -> x in 0";
+      "fun x -> positive x"; "fun x -> x + 1"; "fun x -> Two (x, 0)";
+      "fun x -> let (_, _) = x in 0"; "fun x -> let _ = positive (neg x) in 0"]) in
+  let use = pick g [
+      sp "let _ = %s %s in " callee x; sp "let _ = %s %s in " callee x;
+      sp "let q = %s %s in " callee x;
+      sp "let m = fun y -> %s %s in " callee x;
+      sp "let _ = %s (fun y -> %s) in " callee x;
+      sp "let _ = Two (%s, %s) in " x result;
+      sp "let _ = Two (%s, (g 0)) in " x;
+      "let m = fun x -> Two (x, g x) in "] in
+  helper, bind ^ use
+
 let maybe_rec g = pick g [""; " rec"]
 let hole_result g = pick g [
     "?"; "?"; "?"; "(?, 0)"; "(fun z -> ?)"; "(match u with True -> ? | False -> 0)"]
@@ -307,6 +337,7 @@ let item_use = "#1100: a use that only the item's constraint shows"
 type family = {
   name : string;
   numeric_guard : bool;
+  open_fillings : string list;  (** See {!judge}. *)
   generate : gen -> string;
   marks : string;  (** The {!mark} of each program in the fixed run. *)
   known : (string * (string * verdict) list) list;
@@ -314,30 +345,47 @@ type family = {
 }
 
 let families = [
-  { name = "a bound hole"; numeric_guard = true;
+  { name = "a bound hole"; numeric_guard = true; open_fillings = [];
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in %s0" (maybe_rec g) (uses g "h"));
     marks = "rrrr=rr-rrrrr-rrr=-r-=rr=rrr==";
     known = [] };
-  { name = "a local function's result"; numeric_guard = true;
+  { name = "a local function's result"; numeric_guard = true; open_fillings = [];
     generate = (fun g ->
       sp "let f = fun u -> let%s g = fun k -> %s in %s0"
         (maybe_rec g) (hole_result g) (uses g "(g True)"));
     marks = "----=r=rr=---rr-rr==r--r-==rrr";
     known = [] };
-  { name = "a local recursive call"; numeric_guard = true;
+  { name = "a local recursive call"; numeric_guard = true; open_fillings = [];
     generate = (fun g ->
       sp "let f = fun u -> let rec g = fun k -> %s%s in %s"
         (uses g "(g True)") (hole_result g)
         (pick g ["g True"; "g"; "let _ = g True in 0"]));
     marks = "rrr---rr=-=r=r-rrr--=r-=r-rrr-";
     known = [] };
-  { name = "a toplevel recursive call"; numeric_guard = false;
+  { name = "a recursive result passed on"; numeric_guard = false;
+    open_fillings = ["k"; "(k, k)"];
+    generate = (fun g ->
+      let helper, use = passed g in
+      sp "let f = fun u -> %slet rec g = fun k -> %s%s in %s"
+        helper use (hole_result g) (pick g ["g True"; "g"; "let _ = g True in 0"]));
+    marks = "!--=r==rr=rrrr==!r===rrrrrr-=r";
+    known = [
+      (* The call is an argument of a local function, which refuses the hole
+         for that reason alone. *)
+      wide_refusal, [
+        {|let f = fun u -> let rec h = fun x -> let m = fun y -> x in 0 in let rec g = fun k -> let _ = h (g True) in ? in g|},
+        Refuses_needlessly;
+        {|let f = fun u -> let rec g = fun k -> let _ = (fun x -> (x, 0)) (g k) in ? in g|},
+        Refuses_needlessly;
+      ];
+    ] };
+  { name = "a toplevel recursive call"; numeric_guard = false; open_fillings = [];
     generate = (fun g ->
       sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
     marks = "-=-=-=======-====r=----===-===";
     known = [] };
-  { name = "a callback's argument"; numeric_guard = true;
+  { name = "a callback's argument"; numeric_guard = true; open_fillings = [];
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in let%s g = fun b -> %s in let _ = g (fun x -> %s) in 0"
         (maybe_rec g) (maybe_rec g)
@@ -358,7 +406,7 @@ let families = [
         Refuses_needlessly;
       ];
     ] };
-  { name = "an argument"; numeric_guard = true;
+  { name = "an argument"; numeric_guard = true; open_fillings = [];
     generate = (fun g ->
       sp "let f = fun u -> (fun x -> %s0) ?" (uses g "x"));
     marks = "=-====rr-====-=-=-r=r===r====!";
@@ -368,7 +416,7 @@ let families = [
         Refuses_needlessly;
       ];
     ] };
-  { name = "a choice's arms"; numeric_guard = true;
+  { name = "a choice's arms"; numeric_guard = true; open_fillings = [];
     generate = (fun g -> sp "let f = fun u v -> (fun x -> %s) ?" (choice g 1));
     marks = "==-====-======================";
     known = [] };
@@ -415,6 +463,9 @@ let named = [
     "Integer n", Unsettled;
     {|let f = fun u -> let _ = positive ? in 0|},
     "Integer n, 0 ≤ n", Agrees;
+    (* A recursive result whose use asks nothing (#1099). *)
+    {|let f = fun u -> let rec g = fun k -> let _ = (fun x -> 0) (g 0) in ? in g 1|},
+    "any type", Agrees;
   ];
   item_use, [
     {|let f = fun u -> let rec g = fun k -> ? in g 1 + 1|},
@@ -490,8 +541,8 @@ let list_entries title = function
   | [] -> []
   | entries -> [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
 
-let judge_all sources =
-  List.map (fun source -> source, Option.map snd (judge source)) sources
+let judge_all { open_fillings; _ } sources =
+  List.map (fun source -> source, Option.map snd (judge ~open_fillings source)) sources
 
 let disagreements judged =
   List.filter_map (function
@@ -504,7 +555,7 @@ let known_entries family = List.concat_map snd family.known
 let fixed_seed = 3 and fixed_count = 30
 
 let check_family family =
-  let judged = judge_all (programs ~seed:fixed_seed ~count:fixed_count family) in
+  let judged = judge_all family (programs ~seed:fixed_seed ~count:fixed_count family) in
   let found = disagreements judged and known = known_entries family in
   let without entries = List.filter (fun entry -> not (List.mem entry entries)) in
   let marks = String.of_seq (Seq.map (fun (_, v) -> mark v) (List.to_seq judged)) in
@@ -534,7 +585,7 @@ let sweep_family family =
       | seed, count when count > 0 -> seed, count
       | _ | exception (Scanf.Scan_failure _ | Failure _ | End_of_file) ->
         assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
-    let judged = judge_all (programs ~seed ~count family) in
+    let judged = judge_all family (programs ~seed ~count family) in
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
     Printf.printf "%s: %d programs judged\n%!" family.name

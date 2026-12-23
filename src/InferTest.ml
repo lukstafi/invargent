@@ -1121,6 +1121,7 @@ let tests = "Infer" >::: [
           hole_requires = ref [];
           hole_arm_requires = ref [];
           hole_obs_unavailable = ref None;
+          hole_recursive_use = ref false;
           hole_gamma = [];
           hole_outer = [];
           hole_cases = None;

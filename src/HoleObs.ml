@@ -124,6 +124,10 @@ end) = struct
     hole_arm_requires : arm_requirement list ref;
     (** The report decides whether these bind the hole (#1032). *)
     hole_obs_unavailable : string option ref;
+    hole_recursive_use : bool ref;
+    (** The program uses a recursive call's result that carries the hole
+        (#1031). The report decides whether the use constrains the hole
+        (#1099). *)
     hole_gamma : (string * typ_scheme) list;
     hole_outer : (string * typ_scheme) list;
     hole_cases : (typ * Holes.split_site) option;
@@ -190,8 +194,11 @@ end) = struct
      to a global without a precondition can pass the result on. A trusted
      scalar result or a straight-line lambda that ignores its argument
      ends the flow of that argument.
-     Discovery refuses a hole whose value leaves a local function through a
-     recursive call's result that the program uses (#1031). Within its own
+     Discovery marks a hole whose value leaves a local function through a
+     recursive call's result that the program uses (#1031). [Infer.hole_reports]
+     refuses a marked hole unless the item's constraint shows that nothing
+     constrains it (#1099). A marked guard hole or case split is always
+     refused. Within its own
      definition a function's name is an inner reference, and [Ov_recur] stands
      for what applying one gives, through aliases and partial applications.
      Each such call has a fresh instance of the function's scheme, so an
@@ -205,14 +212,16 @@ end) = struct
      closure over it is read even when it is never called: the arms of a
      function share a type, a written type constrains what a definition
      returns, and a guard constrains its operands.
-     Some refusals are wider than needed. A function that ignores the result, or
+     Some marks are wider than needed. A function that ignores the result, or
      only returns it, still counts as a use. So does unpacking a tuple bound to
-     a name, and a second argument to a global function that took the result. A
-     captured hole is refused after arithmetic too, although its type is not
-     generalized. When the used value is a function, be it a recursive call's
-     result or the recursive function itself, every hole written in it or
-     reached through its captures is refused, even one it does not return. The
-     same goes for a function whose application gives the used value.
+     a name, and a second argument to a global function that took the result.
+     The constraint clears these when the hole can have any type. A hole with a
+     type of its own stays refused: a captured hole after arithmetic, for
+     instance, although its type is not generalized. When the used value is a
+     function, be it a recursive call's result or the recursive function itself,
+     every hole written in it or reached through its captures is marked, even
+     one it does not return. The same goes for a function whose application
+     gives the used value.
      Two cases stay outside: the recursive calls of a toplevel definition,
      whose name the graph does not bind, and the type [()] a sequence or a unit
      pattern gives a discarded result. For an expression hole that the graph
@@ -2113,7 +2122,7 @@ end) = struct
             when not used && (args = 0 || arms_return_lambda args arms shadowed) -> ()
         | _ ->
           iter_vals_holes ~on_recur:(resolve_recur ~used:true 0) all
-            (set_hole_unavailable obs_recursive_use_msg) [escape v]
+            (fun h -> h.hole_recursive_use := true) [escape v]
       end
     and resolve_recur ~used args r =
       if not r.rr_written then
