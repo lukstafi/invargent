@@ -152,6 +152,8 @@ let () =
     fail_cli "Cannot combine -only-name and -only-test.";
   if only_exact <> [] && only_test <> [] then
     fail_cli "Cannot combine -only-exact and -only-test.";
+  if !listing = Some `Names && only_test <> [] then
+    fail_cli "Cannot combine -list-names and -only-test.";
   let all_cases = collect_cases suite in
   List.iter (fun pat ->
       if pat = "" then fail_cli "Empty pattern for -only-name.";

@@ -364,7 +364,14 @@ def parse_slice(text):
     return int(match[1]), int(match[2])
 
 
+def check_unique(rows):
+    if len({row[0] for row in rows}) != len(rows):
+        raise ValueError("duplicate program name")
+
+
 def slice_rows(rows, part):
+    # Two slices could each take one of two equal names.
+    check_unique(rows)
     k, n = part
     selected = sorted(rows, key=lambda row: row[0])[k - 1::n]
     if not selected:
@@ -373,8 +380,7 @@ def slice_rows(rows, part):
 
 
 def run(rows, jobs):
-    if len({row[0] for row in rows}) != len(rows):
-        raise ValueError("duplicate program name")
+    check_unique(rows)
     baselines = collections.Counter()
     outcomes = collections.Counter()
     unavailable_reasons = collections.Counter()

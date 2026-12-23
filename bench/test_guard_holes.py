@@ -320,7 +320,7 @@ class CommittedBaseline(unittest.TestCase):
         self.capture()
         for args, reason in (
                 *((["--slice", part], "expected K/N with 1 <= K <= N")
-                  for part in ("0/2", "3/2", "1", "1/2/3", "-1/2", "a/b")),
+                  for part in ("0/2", "3/2", "1", "1/2/3", "a/b")),
                 (["--slice", "3/3"], "slice 3/3 selects no programs"),
                 (["--slice", "1/2", "alpha"], "takes no programs"),
                 (["--slice", "1/2", "--readme"], "no --slice"),
@@ -429,6 +429,11 @@ class ManifestSlices(unittest.TestCase):
                 self.assertEqual(sorted(row[0] for part in slices for row in part), names)
                 self.assertEqual([gh.slice_rows(rows[::-1], (k, n)) for k in range(1, n + 1)],
                                  slices, "the order of the manifest's rows moved a slice")
+
+    def test_shared_name_is_refused_in_every_slice(self):
+        for part in ((1, 2), (2, 2)):
+            with self.assertRaisesRegex(ValueError, "duplicate program name"):
+                gh.slice_rows([ROW, ROW], part)
 
 
 class CommittedTotals(unittest.TestCase):

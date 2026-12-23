@@ -10443,7 +10443,13 @@ let tests =
             if List.mem name [short; "InvarGenT:pointwise_rbtree_rotate"] then
               assert_equal ~msg:name ~printer [path]
                 (listed_tests ["-only-exact"; name]))
-          paths names);
+          paths names;
+        let status, printed, message =
+          list_tests ["-list-names"; "-only-test"; List.hd paths] in
+        assert_equal ~msg:message (Unix.WEXITED 2) status;
+        assert_equal ~printer [] printed;
+        assert_bool message
+          (contains message "Cannot combine -list-names and -only-test"));
       "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
         let msg = "Quantifier violation" in
         let loc = Defs.dummy_loc in
