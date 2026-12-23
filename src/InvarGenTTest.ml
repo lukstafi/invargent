@@ -18660,7 +18660,7 @@ datatype T : int
 datacons A : ∀n[0 ≤ n]. Ex1 * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
 let get = function A (e, i) -> let j = i in e|},
             "let () = assert (get (A (7, (Ex1 3 : ex1'))) = 7)" ]);
-      "#1113: an external type brings along the earlier types its text names" >::: (
+      "#1113: an external type follows the earlier types its text names" >::: (
         List.map (fun (label, source, run_suffix) ->
             label >:: (fun () ->
               let _, annot = infer_source ~check:true source in
@@ -18685,24 +18685,69 @@ datatype U
 external type P = "u list"
 datacons UU : U|},
             "let () = assert (Q [UU] <> Q [])";
-            (* [A] names OCaml's own [option], which [Option] would capture
-               if [B] brought it into their group. *)
+            (* [A] and [x] name OCaml's own [option], which the declared
+               [Option] would capture if it moved ahead of them. *)
             "a type its text does not name stays behind", {|datatype T
 external type A = "int option"
 datatype Option
 external type B = "int"
 datacons NN : Option
 datacons Q : A * B ⟶ T|},
-            "let () = assert (Q (Some 1, 2) <> Q (None, 2))" ]);
+            "let () = assert (Q (Some 1, 2) <> Q (None, 2))";
+            "a standard type of the same name", {|datatype T
+external type A = "int option"
+external let x : A = "(Some 1 : int option)"
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "int option"
+datacons Q : A * B ⟶ T|},
+            "let () = assert (x = Some 1 && Q (x, NN) = Q (Some 1, (NN : int option)))";
+            "a standard type, after the constructor", {|datacons Q : A * B ⟶ T
+datatype T
+external type A = "int option"
+external let x : A = "(Some 1 : int option)"
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "int option"|},
+            "let () = assert (x = Some 1 && Q (x, NN) = Q (Some 1, (NN : int option)))";
+            "an inherited row", {|datatype T
+external type U = "[ `A ]"
+external type P = "[ u | `B ]"
+datacons Q : U * P ⟶ T|},
+            "let () = assert (Q (`A, `A) <> Q (`A, `B))";
+            "types that need each other", {|datatype T
+datatype U
+external type P = "u list"
+datacons UU : T ⟶ U
+datacons Q : P ⟶ T|},
+            "let () = assert (Q [UU (Q [])] <> Q [])" ]);
+      "#1113: a value keeps the types it needs in view" >::: (
+        List.map (fun (label, value) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|datatype T
+datacons Q : A * B ⟶ T
+external type A = "int option"
+external let x : A = "(Some 1 : int option)"
+%s
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "int option"|} value) in
+              ignore (compile_exported_ml
+                        ~run_suffix:"let () = assert (f (Q (x, NN)))" annot)))
+          [ "in its type", {|external let f : T → Bool = "fun _ -> true"|};
+            "in its OCaml text", {|external let f : ∀a. a → Bool = "fun q -> let Q (a, _) = Obj.magic q in a = x"|};
+            "in its expression", "let f = fun y → let g = function Q (a, b) → True in True" ]);
       "#1113: a type parameter in an external type names no type" >:: (fun () ->
-        let _, annot = infer_source ~check:true {|datatype T : type
+        (* If ['a] named [A], then [f] would need [A], and [Option] would
+           move up with it and capture the type in the text of [g]. *)
+        let _, annot = infer_source ~check:true {|datatype T
+datacons Q : L Bool ⟶ T
+external let f : T → Bool = "fun _ -> true"
+external let g : Bool = "(Some 1 : int option) <> None"
+datatype Option
 datatype A : type
-external type L : type = "'a list"
-datacons AA : ∀a. a ⟶ A a
-datacons Q : ∀a. L a ⟶ T a|} in
-        let ml = compile_exported_ml annot in
-        assert_bool ("type a stays out of the group of t:\n" ^ ml)
-          (contains ml "\ntype _ a ="));
+external type L : type = "'a list"|} in
+        ignore (compile_exported_ml ~run_suffix:"let () = assert (g && f (Q [g]))" annot));
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
