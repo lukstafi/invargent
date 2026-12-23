@@ -722,6 +722,40 @@ let c2_disjelim_and_neg_tests =
                Terms.pr_to_str NumDefs.pr_formula rot2)
               (NumLogic.implies_cnj (NumLogic.satisfiable_exn rot2) diag)));
 
+    "#1110: a result keeps its maximum bound under a contract" >:: (fun () ->
+      let n = iv "n" and m = iv "m" and l = iv "l" in
+      (* [n] sorts before [k], so a row over both is scaled to [n]. *)
+      let q = q_of_order ~unis:[] [m, 0; k, 1; l, 2; n, 3; j, 4; i, 5] in
+      let answer ?(contract = vars_of_list [n; k; m]) brs =
+        disjelim_ok "contract"
+          (N.disjelim q ~target_vs:(VarSet.singleton i)
+             ~preserve:(vars_of_list [i; j; k; l; m; n])
+             ~bvs:(VarSet.diff (vars_of_list [i; j; k; l; m; n]) contract)
+             ~param_bvs:(vars_of_list [n; k; m]) ~guess:false ~initstep:false
+             (List.map (fun br -> [], parse_num_formula br) brs)) in
+      let count bound ans = List.length (List.filter (function
+          | Subopti _ as a -> formula_str [a] = bound
+          | _ -> false) ans) in
+      let expect bound ans =
+        assert_equal ~msg:("times " ^ bound ^ " is in " ^ formula_str ans)
+          ~printer:string_of_int 1 (count bound ans) in
+      let doubled = [ "i = n ∧ 0 <= n"; "i = 2 n + 1 ∧ 0 <= n ∧ 2 n + 2 <= k" ] in
+      expect "i≤max (n, k + -1)" (answer doubled);
+      (* Inference keeps its own spelling of the faces. *)
+      assert_equal ~msg:"no contract" ~printer:string_of_int 0
+        (count "i≤max (n, k + -1)" (answer ~contract:VarSet.empty doubled));
+      expect "i≤max (j, (1/2) k)" (answer [ "i = j"; "i <= n ∧ 2 n <= k" ]);
+      expect "i≤max (j, (2/3) k)" (answer [ "i = j"; "0 <= i ∧ 3 i <= 2 k" ]);
+      expect "i≤max (j, (1/3) k + (-1/3))"
+        (answer [ "i = j"; "3 i <= 2 n + 1 ∧ 2 n + 2 <= k" ]);
+      let saved = !SearchConfig.max_subopti_postcond in
+      Fun.protect ~finally:(fun () -> SearchConfig.max_subopti_postcond := saved)
+        (fun () ->
+           SearchConfig.max_subopti_postcond := 1;
+           (* [max (l - 1, k - 1)] follows, and sorts first. *)
+           expect "i≤max (j, k + -1)"
+             (answer [ "i = j ∧ j + 1 <= l"; "i + 1 <= k ∧ j + 1 <= l" ])));
+
     "c2: NumNeg respects guard budget hooks" >:: (fun () ->
       let q = q_of_order ~unis:[] [i, 0; j, 1] in
       let sat s = NumLogic.satisfiable_exn (parse_num_formula s) in
