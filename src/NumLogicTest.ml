@@ -599,6 +599,73 @@ let product_tests =
   ]
 
 let tests = "NumLogic" >::: [
+  "#1106: a row sorted under another order is refused" >:: (fun () ->
+    skip_if (not BuildProfile.check_rows) "a release build leaves the check out";
+    let flipped a b = compare b a in
+    let row cmp_v k = norm_w ~cmp_v
+        ([Coord.of_var (VNam (Num_sort, "a")), !/k;
+          Coord.of_var (VNam (Num_sort, "b")), !/k], !/0, dummy_loc) in
+    let refused what f =
+      match f () with
+      | exception Unsorted_row _ -> ()
+      | _ -> assert_failure (what ^ ": expected Unsorted_row") in
+    let sum = sum_w ~cmp_v:compare in
+    assert_bool "rows in the given order cancel"
+      (zero_p (sum (row compare 1) (row compare (-1))));
+    refused "second row" (fun () -> sum (row compare 1) (row flipped (-1)));
+    refused "first row" (fun () -> sum (row flipped 1) (row compare (-1)));
+    refused "with a constant" (fun () -> sum (row flipped 1) ([], !/1, dummy_loc));
+    let solve = solve ~cmp_v:compare ~cmp_w:(order_rows compare) in
+    let w = row flipped 1 in
+    ignore (solve ~eqn:[row compare 1] (fun _ -> false));
+    refused "solve ~eqn" (fun () -> solve ~eqn:[w] (fun _ -> false));
+    refused "solve ~ineqn" (fun () -> solve ~ineqn:[w] (fun _ -> false));
+    refused "solve ~optis" (fun () -> solve ~optis:[row compare 1, w] (fun _ -> false));
+    refused "solve ~suboptis" (fun () -> solve ~suboptis:[w, row compare 1] (fun _ -> false));
+    refused "solve ~cnj'" (fun () -> solve ~cnj':[Leq_w w] (fun _ -> false));
+    let a_is_b, _, _, _ = NumLogic.solve ~eqn:[sum_w ~cmp_v:flipped w
+          ([Coord.of_var (VNam (Num_sort, "a")), !/(-2)], !/0, dummy_loc)]
+        ~cmp_v:flipped ~cmp_w:(order_rows flipped) (fun _ -> false)
+    and _, bounds, _, _ = NumLogic.solve ~ineqn:[w]
+        ~cmp_v:flipped ~cmp_w:(order_rows flipped) (fun _ -> false) in
+    refused "solve ~eqs" (fun () -> solve ~eqs:a_is_b (fun _ -> false));
+    refused "solve ~eqs'" (fun () -> solve ~eqs':a_is_b (fun _ -> false));
+    refused "solve ~ineqs" (fun () -> solve ~ineqs:bounds (fun _ -> false));
+    let implies = implies_ineq ~charge:ignore ~cmp_v:compare ~cmp_w:(order_rows compare) in
+    refused "implies_ineq, row" (fun () -> implies MonMap.empty w);
+    refused "implies_ineq, bounds" (fun () -> implies bounds (row compare 1)));
+  "#1106: revert_uni returns bindings in the caller's order" >:: (fun () ->
+    let v name = VNam (Num_sort, name) in
+    let u = v "u" and x = v "x" and r = v "r" in
+    let place v0 = if v0 = u then 0 else if v0 = x then 1 else 2 in
+    let cmp_v v1 v2 = compare (place v1) (place v2) in
+    let row terms = norm_w ~cmp_v
+        (List.map (fun (v, k) -> Coord.of_var v, !/k) terms, !/0, dummy_loc) in
+    let sb = Invargent_search.NumCands.revert_uni ~cmp_v ~cmp_w:(order_rows cmp_v)
+        ~uni_v:(fun v -> v = u || v = r) ~bvs:VarSet.empty
+        ~rigid_params:(VarSet.singleton r) [row [u, 1; r, -1; x, -1]] in
+    let expected, _, _ = row [x, 1; r, 1]
+    and vars, _, _ = MonMap.find (Coord.of_var u) sb in
+    assert_bool "u = x + r, sorted as x, r" (vars = expected));
+  "#1106: abduction probes let Unsorted_row escape" >:: (fun () ->
+    let open Invargent_search in
+    let run ?probe_unsolvable attempt =
+      match JointAbd.run ?probe_unsolvable
+              ~sort:Num_sort ~limit:0 ~observe:ignore ~note:ignore
+              ~taut:(fun _ -> false) ~cut:ignore
+              ~attempt:(fun ~discard:_ ~validation:_ _ _ -> attempt ())
+              ~refuse:(fun _ -> Failure "refused")
+              ~discard:[] ~validation:() () [()] with
+      | exception Unsorted_row _ -> ()
+      | _ -> assert_failure "expected Unsorted_row" in
+    run ~probe_unsolvable:(fun _ -> raise (Unsorted_row "probe"))
+      (fun () -> JointAbd.Out_of_budget);
+    (* The scan and the revisit come before the default probe. *)
+    let calls = ref 0 in
+    run (fun () ->
+        incr calls;
+        if !calls <= 2 then JointAbd.Out_of_budget
+        else raise (Unsorted_row "default probe")));
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
     let v = VNam (Int_sort, "i") and m = max_int in
     assert_equal (Lin (1,1,v)) (scale_term m 2 (Lin (2,m,v)));

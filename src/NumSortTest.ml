@@ -1164,6 +1164,32 @@ let c3_abd_tests =
       check ~limit:4 ~discard:[parse_num_formula "k = i"]
         "0 = max(n, m) ∧ 1 = max(j, m) ∧ m <= -1" "n = 0 ∧ j = 1 ∧ k = i" "i + 1 = j + k + n");
 
+    "#1106: the rigid-precondition probe re-sorts its candidates" >::: (
+      let i = iv "i" and j = iv "j" and k = iv "k" and m = iv "m" in
+      (* Only [k] and [i] are comparable, so an order places [i] and [j] as it
+         meets them. The branch meets [k] first. The probe reads only the
+         premises over rigid parameters, and there it meets [i] first. *)
+      let q = {
+        empty_q with
+        cmp_v = (fun x y ->
+            if x = k && y = i then Left_of
+            else if x = i && y = k then Right_of
+            else Same_quant);
+        uni_v = (fun _ -> true);
+      } in
+      (* Neither goal follows from its premise, and there is no parameter to
+         constrain. *)
+      let refuses name prem goal = name >:: (fun () ->
+          let call = mk_abd_call ~rigid_params:(vars_of_list [i; j; m]) () in
+          match N.abd ~settings:(SearchWiring.settings_of_globals ()) q call
+                  ~discard:[] ~negatives:[]
+                  [true, [], parse_num_formula prem, parse_num_formula goal] with
+          | Error (Terms.NoAnswer (Num_sort, _, _, _), _) -> ()
+          | Error (e, _) -> assert_failure (Printexc.to_string e)
+          | Ok _ -> assert_failure "expected a refusal") in
+      [refuses "projection" "k ≤ j ∧ i ≤ j ∧ m ≤ i + j" "m = i + j";
+       refuses "substitution" "k ≤ j ∧ i ≤ j ∧ m = j" "m ≤ i + j"]);
+
     "c3: #383 real seeded-probe control through Native_num_sort.abd" >:: (fun () ->
       (* Dead extremum arm keeps sibling live under nodeadcode; zero fail budget
          stops main search; seeded probe finds branch solvable and keeps num_fail set. *)

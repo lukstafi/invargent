@@ -386,12 +386,24 @@ let mult c (vars, cst, loc as w) =
   | Int 1 -> w
   | _ -> List.map (fun (v, k) -> v, scale_coeff c k) vars, scale_coeff c cst, loc
 
+exception Unsorted_row of string
+
+let rec sorted_mons cmp_m = function
+  | [] | [_] -> true
+  | (m1, _) :: ((m2, _) :: _ as rest) -> cmp_m m1 m2 < 0 && sorted_mons cmp_m rest
+
+(* Each caller guards this with [BuildProfile.check_rows], a constant that
+   lets a release build drop the whole check. *)
+let require_sorted ~cmp_m user mons rows =
+  if not (sorted_mons cmp_m mons) then
+    raise (Unsorted_row (Format.asprintf
+        "%s: a row is not sorted by the given variable order:@ %a" user
+        (pr_sep_list ";" pr_w) rows))
+
+(* Both rows must be sorted by [cmp_v], as [norm_w] leaves them. A row sorted
+   by another order would leave terms uncancelled. *)
 let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
   let loc = loc_union loc1 loc2 in
-  (* Alternative in case arguments were not normalized:  *)
-  (* let vars = map_reduce ~cmp_k:cmp_v (+/) (!/0) (vars1 @ vars2) in *)
-  (* We normalize [w] combinations prior to operating on them. *)
-  (* FIXME: recover normalization guarantee. *)
   let cmp_m = cmp_mon cmp_v in
   let cmp (x,_) (y,_) = cmp_m x y in
   let vars = union_merge cmp
@@ -400,6 +412,9 @@ let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
              "sum_w: order mism:@ w1=%a@ w2=%a@\n%!" pr_w w1 pr_w w2;
          assert (v1=v2); v1, k1+/k2)
       vars1 vars2 in
+  (* The merge keeps the order of each row, so its result is sorted only if
+     both rows are. *)
+  if BuildProfile.check_rows then require_sorted ~cmp_m "sum_w" vars [w1; w2];
   let vars =
     List.filter (fun (_,k) -> k <>/ !/0) vars in
   vars, add_const cst1 cst2, loc
@@ -1964,6 +1979,31 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   (solved_eqs, ineqs, optis, suboptis), eqn0, ineqn0, WSet.elements (wset_of_list implicits),
   !quant_viol_cnj, (optis1, more_ineqn)
 
+let state_ordered ~cmp_v (eqs, ineqs, optis, suboptis) =
+  let cmp_m = cmp_mon cmp_v in
+  let sorted_w (mons, _, _) = sorted_mons cmp_m mons in
+  let pivoted m mons =
+    (match mons with [] -> true | (m0, _) :: _ -> cmp_m m m0 < 0) &&
+    sorted_mons cmp_m mons in
+  MonMap.for_all (fun m (mons, _, _) -> pivoted m mons) eqs &&
+  MonMap.for_all (fun m (wl, wr) ->
+      CombMap.for_all (fun mons _ -> pivoted m mons) wl &&
+      CombMap.for_all (fun mons _ -> pivoted m mons) wr)
+    ineqs &&
+  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) optis &&
+  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) suboptis
+
+(* The first term of a row becomes its pivot, and solved rows are reused under
+   the pivots they have. Rows sorted by another order would be solved for the
+   wrong variables. *)
+let require_ordered ~cmp_v user state rows =
+  let cmp_m = cmp_mon cmp_v in
+  List.iter (fun (mons, _, _ as w) -> require_sorted ~cmp_m user mons [w]) rows;
+  if not (state_ordered ~cmp_v state) then
+    raise (Unsorted_row (Format.asprintf
+        "%s: a state is not solved in the given variable order:@ %a" user
+        pr_state state))
+
 type num_solution = w_subst * ineqs * optis * suboptis
 
 type solve_eqn_result = {
@@ -1980,6 +2020,13 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
     ?(eqs=MonMap.empty) ?(ineqs=MonMap.empty) ?(eqs'=MonMap.empty)
     ?(optis=[]) ?(suboptis=[]) ?(eqn=[]) ?(ineqn=[]) ?(cnj=[]) ?(cnj'=[])
     ~cmp_v ~cmp_w uni_v =
+  if BuildProfile.check_rows then begin
+    let rows = List.concat_map (function
+        | Eq_w w | Leq_w w -> [w]
+        | Opti_w (w1, w2) | Subopti_w (w1, w2) -> [w1; w2]) cnj' in
+    require_ordered ~cmp_v "solve" (eqs, ineqs, optis, suboptis) (eqn @ ineqn @ rows);
+    require_ordered ~cmp_v "solve" (eqs', MonMap.empty, [], []) []
+  end;
   let all_implicit = ref [] in
   let all_eqn = ref [] in
   let all_ineqn = ref [] in
@@ -2329,6 +2376,8 @@ let implies ?round_int ?charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eq
 (* A streamlined portion of the [solve] algorithm dealing with
    inequalities. *)
 let implies_ineq ~charge ~cmp_v ~cmp_w ineqs ineq =
+  if BuildProfile.check_rows then
+    require_ordered ~cmp_v "implies_ineq" (MonMap.empty, ineqs, [], []) [ineq];
   let project v (vars, cst, loc as lhs) rhs =
     if equal_w ~cmp_v lhs rhs
     then
@@ -2505,23 +2554,6 @@ let formula_of_state (eqs, ineqs, optis, suboptis) =
 (* Solved numeric states use the unrestricted variable order of make_cmp. *)
 let state_cmp_v v1 v2 = compare v2 v1
 let state_cmp_w = order_rows state_cmp_v
-
-let state_ordered ~cmp_v (eqs, ineqs, optis, suboptis) =
-  let cmp_m = cmp_mon cmp_v in
-  let rec sorted_mons = function
-    | [] | [_] -> true
-    | (m1, _) :: ((m2, _) :: _ as rest) -> cmp_m m1 m2 < 0 && sorted_mons rest in
-  let sorted_w (mons, _, _) = sorted_mons mons in
-  let pivoted m mons =
-    (match mons with [] -> true | (m0, _) :: _ -> cmp_m m m0 < 0) &&
-    sorted_mons mons in
-  MonMap.for_all (fun m (mons, _, _) -> pivoted m mons) eqs &&
-  MonMap.for_all (fun m (wl, wr) ->
-      CombMap.for_all (fun mons _ -> pivoted m mons) wl &&
-      CombMap.for_all (fun mons _ -> pivoted m mons) wr)
-    ineqs &&
-  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) optis &&
-  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) suboptis
 
 (* Normalize and re-solve an imported state only when its stored pivots or
    monomial lists do not already follow [cmp_v] (for example, a [holds] state

@@ -344,14 +344,17 @@ module Make
               fun n ->
                 rows := !rows + n;
                 if !rows > 256 then raise (NumLogic.Projection_limit Rows) in
+            (* A candidate comes sorted by the branch's order. Two orders can
+               place incomparable variables differently. *)
+            let reduce eqs w = NumLogic.subst_w ~cmp_v eqs (NumLogic.norm_w ~cmp_v w) in
             let holds_leq (eqs, ineqs) w =
-              let w' = NumLogic.subst_w ~cmp_v eqs w in
+              let w' = reduce eqs w in
               NumLogic.taut_w false w'
               || (let charge = local_charge () in
                   try NumLogic.implies_ineq ~charge ~cmp_v ~cmp_w ineqs w'
                   with NumLogic.Projection_limit _ -> false) in
             let holds_eq (eqs, ineqs) w =
-              let w' = NumLogic.subst_w ~cmp_v eqs w in
+              let w' = reduce eqs w in
               NumLogic.zero_p w'
               || (let charge = local_charge () in
                   try

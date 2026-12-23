@@ -12,6 +12,7 @@
   Defs
   OrderClosure
   NumDefs
+  BuildProfile
   NumLogic
   NumLinear
   NumQuery
@@ -30,6 +31,17 @@
   Checker
   Horn)
  (libraries num unix))
+
+; A literal, so that ocamlopt drops the guarded checks from a release build.
+(rule
+ (target BuildProfile.ml)
+ (enabled_if (<> %{profile} release))
+ (action (write-file %{target} "let check_rows = true\n")))
+
+(rule
+ (target BuildProfile.ml)
+ (enabled_if (= %{profile} release))
+ (action (write-file %{target} "let check_rows = false\n")))
 
 ; Inference, tracing, strategy, runtime state, contracts, and cycles.
 ; [invargent_search] does not depend on this library, enforcing at compile

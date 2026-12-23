@@ -34,6 +34,11 @@ type signal =
   | Timeout_cleared  (** A clean probe showed the budget did not cause the refusal. *)
   | Failed  (** The fail limit was exhausted and the probe was inconclusive. *)
 
+(** Exceptions that no probe may read as an inconclusive answer:
+    [Out_of_memory], [Stack_overflow], [Sys.Break], [NumLogic.Unsorted_row] and
+    [Defs.Attempt_timeout] (bare or wrapped in [Fun.Finally_raised]). *)
+val must_escape : exn -> bool
+
 (** [run ?probe_unsolvable ~sort ~limit ~observe ~note ~taut ~cut ~attempt
     ~refuse ~discard ~validation init branches] solves [branches] jointly from
     [init].
@@ -49,9 +54,8 @@ type signal =
     running [attempt] from [init] with the original discards and validation.
     Then it calls [observe] and raises [refuse culprit].
 
-    The probe does not report its own budget stops, and only [Out_of_memory],
-    [Stack_overflow], [Sys.Break] and [Defs.Attempt_timeout] (bare or wrapped
-    in [Fun.Finally_raised]) escape it. *)
+    The probe does not report its own budget stops, and only the exceptions of
+    {!must_escape} escape it. *)
 val run :
   ?probe_unsolvable:('br -> bool) ->
   sort:Defs.sort ->
