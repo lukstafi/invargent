@@ -616,7 +616,9 @@ class GenNumbersCliTest(unittest.TestCase):
             refuse("no failures", rows=[
                 dict(r, round_trip="verified") if r in accepted else r for r in rows])
 
-            table = _serialize_csv(header, fields, rows)
+            # Only a verified row can also be cut right after its outcome.
+            cut = next(r for r in accepted if r["round_trip"] == "verified")
+            table = _serialize_csv(header, fields, [*(r for r in rows if r is not cut), cut])
             last = table.rstrip().rsplit(b"\n", 1)[1]
             outcome = last.index(b"verified") + len(b"verified")
             for end in (outcome, len(last) - 1):
@@ -624,7 +626,7 @@ class GenNumbersCliTest(unittest.TestCase):
                     path.write_bytes(table[:table.rindex(last) + end])
                     proc = _run_gen_numbers(args)
                     self.assertNotEqual(proc.returncode, 0)
-                    self.assertIn("round_trip.csv: incomplete row for " + rows[-1]["program"],
+                    self.assertIn("round_trip.csv: incomplete row for " + cut["program"],
                                   proc.stderr)
 
             outcomes = ["verified", "timeout", "refuted", "timeout"]
@@ -1413,6 +1415,8 @@ class GenNumbersCliTest(unittest.TestCase):
                   if line.startswith(r"\item[C2 "))
         self.assertIn(r"\NClaimSteeredPrograms{}", c2)
         self.assertNotIn(r"\NSteeredPrograms", c2)
+        self.assertIn(r"\NClaimHints{}", c2)
+        self.assertNotIn(r"\NAll", c2)
 
         # Write out the winning settings, then move two rows to -auto as the
         # evaluator would record them. The published table may have such rows.
@@ -1424,10 +1428,11 @@ class GenNumbersCliTest(unittest.TestCase):
                    and set(r["flags"].split()) - gen_numbers.OTHER_OPTIONS]
         self.assertLess(len(claimed), chosen)
         moved = [r for r in claimed if r["flags"] == "-prefer_guess"][:2]
-        # A Sprint row on -auto must leave C2's counts alone.
+        # A Sprint row on -auto with an assertion must leave C2's counts alone.
         sprint = next(r for r in rows if r["program"] == "capped_pair")
+        self.assertEqual(sprint["assertion_hints"], "0")
         sprint.update(auto_settings=sprint["flags"], auto_attempt="5", auto_failed_time="0.250",
-                      flags="-auto")
+                      flags="-auto", assertion_hints="1")
         for row in moved:
             row.update(flags="-auto", auto_settings="-prefer_guess", auto_attempt="4",
                        auto_failed_time="0.250")
@@ -1441,6 +1446,8 @@ class GenNumbersCliTest(unittest.TestCase):
                               macros["OtherOptionPrograms"], "0.8"])
             self.assertEqual([got["ClaimSteeredPrograms"], got["ClaimAutoPrograms"]],
                              [str(len(claimed) - 2), "2"])
+            self.assertEqual([got["AllHints"], got["ClaimHints"]],
+                             [str(int(macros["AllHints"]) + 1), macros["ClaimHints"]])
             for change, message in (
                     ({"auto_settings": "-prefer_bound_to_local"}, "but -auto won with"),
                     ({"auto_settings": "initial", "auto_attempt": "1"}, "but -auto won with"),

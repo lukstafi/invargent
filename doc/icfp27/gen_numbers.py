@@ -60,10 +60,11 @@ Programs with options fall into three counts. SteeredPrograms have a search
 option we chose, AutoPrograms only -auto among the search options, and
 OtherOptionPrograms only options in OTHER_OPTIONS. These count the whole
 benchmark set. ClaimSteeredPrograms and ClaimAutoPrograms count the accepted
-programs of the DSolve and GADT tiers, for C2. An option this script does
-not know counts as chosen. An -auto row must be an acceptance with an attempt
-number, the settings that won and the time of the failed attempts, and the
-ablation must have run it under those settings.
+programs of the DSolve and GADT tiers, for C2. ClaimHints counts those with
+an assertion. An option this script does not know counts as chosen. An -auto
+row must be an acceptance with an attempt number, the settings that won and
+the time of the failed attempts, and the ablation must have run it under
+those settings.
 
 The checker's cost reads checker_time and infer_time on accepted rows: the
 two totals, the median check, and the two longest checks with their sum.
@@ -1973,8 +1974,10 @@ def main():
     for name, count in option_counts(rows).items():
         define(name, count)
     # C2 speaks of the accepted programs of these two tiers.
-    claimed = option_counts([r for r in rows if r["tier"] in ("dsolve", "gadt")
-                             and r["invargent"] == "accepts"])
+    claimed_rows = [r for r in rows if r["tier"] in ("dsolve", "gadt")
+                    and r["invargent"] == "accepts"]
+    define("ClaimHints", recorded(claimed_rows, "assertion_hints", programs_with))
+    claimed = option_counts(claimed_rows)
     define("ClaimSteeredPrograms", claimed["SteeredPrograms"])
     define("ClaimAutoPrograms", claimed["AutoPrograms"])
     define("AutoFailedTime", "%.1f" % sum(float(r.get("auto_failed_time") or 0) for r in rows))
