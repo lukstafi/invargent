@@ -53,6 +53,11 @@ Report check (`--expect-differs`, any injecting mode in report mode):
   under its own label, the program and its driver options. `--compare-base` checks both runs.
 - It does not read the reason under a row, reject further `differs` rows, or tell apart
   compiles with equal labels. A program that differs without the injection satisfies it.
+
+Exit status of a completed run: 0 without errors, 2 when an injection matched no compile or did
+not take effect, and 1 for any other error (a timeout, a failed launch, a failing driver, a
+missing `differs` row). An injected compile whose compiler does not start is a failed launch.
+The kind recorded with each error decides, never its text.
 """
 import argparse
 from collections import Counter
@@ -85,7 +90,6 @@ from replay_instrumented import validate_executable_file
 MODES = ("none", "reject", "export", "tamper", "stall", "drop")
 TAMPER_ON = ("stdin", "always")
 
-_UNNAMED_PREFIX = "--expect-differs: "
 _PROGRAM_ROW_RE = re.compile(r"^  (same|differs)\s+([0-9]+(?:\.[0-9]+)?) s  (.*)$")
 _UNFINISHED_PREFIX = "            then left unfinished: "
 _DETAIL_PREFIX = "            "
@@ -240,6 +244,12 @@ class Target:
         }
 
 
+@dataclass(frozen=True)
+class ControlError:
+    kind: str  # "timeout", "launch", "driver", "injection" or "report"
+    message: str
+
+
 @dataclass
 class ControlResult:
     label: str
@@ -278,7 +288,7 @@ class ControlResult:
             "ocaml_runs": self.ocaml_runs,
             "ml_writes": self.ml_writes,
             "report": self.report,
-            "errors": self.errors,
+            "errors": [e.message for e in self.errors],
         }
         if include_output:
             data["stdout"] = self.stdout
@@ -1400,45 +1410,53 @@ def run_control(
     report = parse_report(stdout)
 
     errors = []
+
+    def fail(kind, message):
+        errors.append(ControlError(kind, message))
+
     if timed_out:
-        errors.append(f"driver timed out after {timeout} s")
+        fail("timeout", f"driver timed out after {timeout} s")
     if driver_launch_error is not None:
-        errors.append(f"failed to launch driver: {driver_launch_error}")
+        fail("launch", f"failed to launch driver: {driver_launch_error}")
     for entry in launch_errors:
-        errors.append(f"failed to launch {entry['kind']}: {entry['error']}")
+        fail("launch", f"failed to launch {entry['kind']}: {entry['error']}")
     for entry in compiles:
         if entry.get("launch_error"):
-            errors.append(
+            fail(
+                "launch",
                 f"failed to launch compiler on compile #{entry['compile_index']} "
-                f"({entry['filename']}): {entry['launch_error']}"
+                f"({entry['filename']}): {entry['launch_error']}",
             )
     for entry in ocaml_runs:
         if entry.get("launch_error"):
-            errors.append(
-                f"failed to launch ocaml on run #{entry['id']}: {entry['launch_error']}"
-            )
+            fail("launch", f"failed to launch ocaml on run #{entry['id']}: {entry['launch_error']}")
     if not strict and not timed_out and driver_launch_error is None and returncode != 0:
-        errors.append(f"driver exited with {returncode}")
+        fail("driver", f"driver exited with {returncode}")
     if mode != "none":
         if not injected:
-            errors.append(
+            fail(
+                "injection",
                 f"injection target {target.to_dict()} matched 0 compiles "
-                f"(saw: {_summarize_observed_compiles(compiles)})"
+                f"(saw: {_summarize_observed_compiles(compiles)})",
             )
         else:
             for entry in injected:
                 if entry.get("injected_ok") is not True and not entry.get("launch_error"):
                     reason = entry.get("reason") or "injection did not complete"
-                    errors.append(
+                    fail(
+                        "injection",
                         f"injection {mode} on compile #{entry['compile_index']} "
-                        f"({entry['filename']}) failed: {reason}"
+                        f"({entry['filename']}) failed: {reason}",
                     )
     if expect_differs and not errors:
         if report is None:
-            errors.append(f"{_UNNAMED_PREFIX}the driver printed no report")
+            fail("report", "--expect-differs: the driver printed no report")
         else:
             for missing in _missing_differs(injected, report):
-                errors.append(f"{_UNNAMED_PREFIX}no `differs` row in the report names {missing}")
+                fail(
+                    "report",
+                    f"--expect-differs: no `differs` row in the report names {missing}",
+                )
 
     return ControlResult(
         label=label,
@@ -1534,7 +1552,7 @@ def format_result(result, *, show_output=False):
     if result.errors:
         lines.append("Errors:")
         for err in result.errors:
-            lines.append(f"  ! {err}")
+            lines.append(f"  ! {err.message}")
         if not show_output:
             tail = (result.stderr or result.stdout).splitlines()[-15:]
             if tail:
@@ -1840,11 +1858,7 @@ def main(argv=None):
         print("\n\n".join(format_result(r, show_output=args.show_output) for r in results))
 
     if any(r.errors for r in results):
-        # A missed report exits 1 even when the program it names contains the marker.
-        has_injection_error = any(
-            "injection " in err and not err.startswith(_UNNAMED_PREFIX)
-            for r in results for err in r.errors
-        )
+        has_injection_error = any(e.kind == "injection" for r in results for e in r.errors)
         sys.exit(2 if has_injection_error else 1)
     sys.exit(0)
 
