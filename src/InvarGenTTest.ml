@@ -1899,24 +1899,28 @@ let assert_available_split_cli ?(run = false) ~expected_patterns ~fills src =
   let _, annot = infer_source ~check:true filled in
   if run then check_and_run annot
 
-let run_hole_obs_stats src =
+(* Reports come before the definition's answer. With [unanswered], they are
+   returned also when the solver then finds none. *)
+let run_hole_obs_stats ?(unanswered = false) src =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = Infer.normalize_program
       (InvarGenT.parse (Lexing.from_string src)) in
   let reports = ref [] and stats = ref HoleObs.empty_obs_stats in
-  ignore (Infer.infer_prog ~check:false
-            ~on_holes:(fun rs -> reports := rs @ !reports)
-            ~on_hole_obs:(fun s -> stats := HoleObs.add_obs_stats !stats s)
-            (selected_solve []) program);
+  (try
+     ignore (Infer.infer_prog ~check:false
+               ~on_holes:(fun rs -> reports := rs @ !reports)
+               ~on_hole_obs:(fun s -> stats := HoleObs.add_obs_stats !stats s)
+               (selected_solve []) program)
+   with Terms.NoAnswer _ when unanswered -> ());
   List.sort Holes.compare_reports !reports, !stats
 
 (* [Infer.constr_gen_expr_with_arities] skips the body of a let bound to
    [runtime_failure e] or [assert false], so [on_holes] omits its holes.
    The CLI's [InvarGenT.report_holes] compares reports with parsed locations
    and adds missing holes in committed definitions as [Holes.Unreached]. *)
-let run_hole_obs_test src =
-  let reports, stats = run_hole_obs_stats src in
+let run_hole_obs_test ?unanswered src =
+  let reports, stats = run_hole_obs_stats ?unanswered src in
   reports, stats.HoleObs.obs_visits
 
 (* Snapshot all printed split fields before a subsequent run resets [Terms.sigma]. *)
@@ -4660,9 +4664,10 @@ external let id : ∀a. a → a = "fun x -> x"
       let r = function y when " ^ guard ^ " -> (assert num " ^ bound ^ " <= h; True) | _ -> True in True" in
    let unpack = "fun b -> match b with MkP x -> let rec h = ? in let _ = Two (h, x) in " in
    (* The reports of a program's holes in source order. *)
-   List.map (fun (label, program, expected) ->
+   let any = `Kept ("any type", []) in
+   let check (label, program, expected) =
        label >:: (fun () ->
-           let rs, _ = run_hole_obs_test ({hole|datatype Two : type
+           let rs, _ = run_hole_obs_test ~unanswered:true ({hole|datatype Two : type
 datacons Two : ∀a. a * a ⟶ Two a
 external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 |hole} ^ program ^ "\n") in
@@ -4673,7 +4678,8 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
                  (* The recovered bound is not a fact about the hole's context. *)
                  List.iter (fun req -> assert_bool (label ^ ": " ^ req ^ " is given")
                                (not (List.mem req (Holes.atoms_str r.Holes.given)))) reqs)
-             rs expected)) [
+             rs expected) in
+   List.map check [
      "calls at different argument types",
      "let f = fun u -> let rec g = fun k -> ? in let _ = g True in g 1",
      [`Kept ("any type", [])];
@@ -4713,6 +4719,12 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "bound on another variable",
      "let f = fun x -> let p = ? in assert num x <= 5; assert num p <= 3; 0",
      [`Kept ("Integer k", ["k ≤ 3"])];
+     "bound through a pair",
+     "let f = fun x -> let p = ? in let (a, _) = (p, 0) in assert num a <= 3; 0",
+     [`Kept ("Integer n", ["n ≤ 3"])];
+     "bound on a recursive result through a pair",
+     "let rec g = fun u -> let (a, _) = (g True, 0) in assert num a <= 3; ?",
+     [`Kept ("Integer n", ["n ≤ 3"])];
      "bound by another variable",
      "let f = fun x -> let p = ? in assert num p <= x; 0",
      [`Kept ("Integer k", ["k ≤ n"])];
@@ -4748,160 +4760,25 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "calls at a pair of equals, then at a pair",
      pair_uses ^ "let rec g = fun k -> let _ = equal (g 0) in let _ = loose (g 0) in ?",
      [`Kept ("(c, c)", [])];
-     "calls at a pair, then at written types",
-     "let f : ∀a, b. a → b → Bool = fun u v -> let rec h = ? in let (_, _) = h in let _ = Two (h, (u, v)) in True",
+     "calls at a pair, then at the arguments",
+     "let f = fun u v -> let rec h = ? in let (_, _) = h in let _ = Two (h, (u, v)) in True",
      [`Kept ("(a, b)", [])];
-     "calls at written types, then at a pair",
-     "let f : ∀a, b. a → b → Bool = fun u v -> let rec h = ? in let _ = Two (h, (u, v)) in let (_, _) = h in True",
+     "calls at the arguments, then at a pair",
+     "let f = fun u v -> let rec h = ? in let _ = Two (h, (u, v)) in let (_, _) = h in True",
      [`Kept ("(a, b)", [])];
+     "call at an argument's lattice index",
+     "lattice A ≤ B\ndatatype Cap : lattice\ndatatype Check\ndatacons Need : ∀e. Cap e ⟶ Check\n\
+      let f = fun u -> let _ = Need u in let rec h = ? in let _ = Two (h, u) in True",
+     [`Kept ("Cap e", ["e = f"])];
      "two uses that the enclosing calls fix differently",
      "let rec g = fun k -> let _ = Two (g 0, (1, 2)) in let rec h = ? in (h + 1, h + 1)",
      [`Refused "later use"];
      "two uses that the enclosing calls fix alike",
      "let rec g = fun k -> let _ = Two (g 0, (1, 1)) in let rec h = ? in (h + 1, h + 1)",
      [`Kept ("Integer (n + -1)", ["n + -1 = k + -1"; "n + -1 = 0"])];
-     "calls that bound a written index together",
-     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
-     [`Refused "later use"];
-     (* A written precondition and a pattern are premises of the bound. *)
-     "calls that bound a written index under an unrelated precondition",
-     "let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
-     [`Refused "later use"];
-     "calls that bound a written index under a pattern",
-     "let f : ∀a, n[0 ≤ n]. (a, Integer n) → Bool = fun w -> match w with (x, u) -> \
-      let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
-     [`Refused "later use"];
-     "calls that bound a written index through another hole",
-     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let v = ? in \
-      let _ = Two (h, u) in let _ = assert num h <= v; True in assert num v <= 3; True",
-     [`Refused "later use"; `Kept ("Integer i", ["k ≤ i"; "i ≤ 3"])];
-     (* A choice of [k] between [n] and [3] meets this. Finding one takes a
-        proof. *)
-     "calls that bound it through another hole as the scheme does",
-     "let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let rec h = ? in let v = ? in \
-      let _ = Two (h, u) in let _ = assert num h <= v; True in assert num v <= 3; True",
-     [`Refused "later use"; `Kept ("Integer i", ["k ≤ i"; "i ≤ 3"])];
-     (* Each condition has a witness for some written indices only. *)
-     "calls that leave a written index even",
-     "let f : ∀n. Integer n → Bool = " ^ even,
-     [`Refused "later use"; `Kept ("Integer k", [])];
-     "calls that leave a written index a square",
-     square ^ "let f : ∀n. Integer n → Bool = " ^ need,
-     [`Refused "later use"];
-     "calls that need an order witness",
-     crown ^ "let f : ∀o[o ≤ R ∧ o ≤ S]. Level o → Bool = " ^ need,
-     [`Refused "later use"];
-     "calls that need a complement",
-     complement ^ "let f : ∀e. Cap e → Bool = " ^ need,
-     [`Refused "later use"];
-     (* Every written index has a witness here, but showing that takes a proof
-        and not a substitution, so the hole is refused all the same. *)
-     "calls that leave an even written index even",
-     "let f : ∀n. Integer (2 n) → Bool = " ^ even,
-     [`Refused "later use"; `Kept ("Integer k", [])];
-     "calls that leave a written square a square",
-     square ^ "let f : ∀n. Integer (n * n) → Bool = " ^ need,
-     [`Refused "later use"];
-     "calls that need an order witness the scheme gives",
-     crown ^ "let f : ∀o[o ≤ Q]. Level o → Bool = " ^ need,
-     [`Refused "later use"];
-     (* These need no witness, or an equation gives it. *)
-     "calls that define a variable by a written index",
-     "let f : ∀n. Integer (n + 1) → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let _ = Two (h, ? + 1) in True",
-     [`Kept ("Integer (n + 1)", []); `Kept ("Integer k", [])];
-     "calls that name the root of a written square",
-     "datatype Check\ndatacons Need : ∀m, k[m = k * k]. Integer m * Integer k ⟶ Check\n\
-      let f : ∀m, n[m = n * n]. Integer m → Integer n → Bool = fun u v -> \
-      let rec h = ? in let _ = Two (h, u) in let _ = Need (h, v) in True",
-     [`Kept ("Integer m", [])];
-     "calls at the order that the scheme bounds",
-     "order P ≤ Q\ndatatype Level : order\ndatatype Check\n\
-      datacons Need : ∀o[o ≤ Q]. Level o ⟶ Check\n\
-      let f : ∀o[o ≤ Q]. Level o → Bool = " ^ need,
-     [`Kept ("Level o", ["o = p"; "p ≤ Q"])];
      "calls that need a complement the scheme gives",
      complement ^ "let f : ∀e[e = \\bot]. Cap e → Bool = " ^ need,
      [`Kept ("Cap ⊥", [])];
-     (* The bound on [clamp]'s result does not reach the written index. *)
-     "calls that bound an index beside a written one",
-     "external let clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k = \"fun x -> x\"\n\
-      let f : ∀n. Integer n → Bool = fun u -> let rec g = fun k -> \
-      let _ = assert num (g 0) <= 3; 0 in clamp ? in let _ = Two (u, u) in True",
-     [`Kept ("Integer i", ["j=max (i, 0)"; "m ≤ 3"; "m=max (i, 0)"])];
-     (* The calls do not choose what a pattern opens, whether the premises of
-        its constructor name it or not, and wherever the hole stands. *)
-     "calls that equate a pattern's order with a written one",
-     "order P ≤ Q\ndatatype Level : order\ndatatype Box : order\n\
-      datacons MkBox : ∀o, p[o ≤ p]. Level o * Level p ⟶ Box p\n\
-      let f : ∀p, q. Box p → Level q → Bool = fun b y -> match b with MkBox (x, z) -> " ^ meet,
-     [`Refused "later use"];
-     "calls that equate a pattern's lattice index with a written one",
-     "lattice P ≤ Q\ndatatype Cap : lattice\ndatatype Box : lattice\n\
-      datacons MkBox : ∀e, f[e ≤ f]. Cap e * Cap f ⟶ Box f\n\
-      let f : ∀f, g. Box f → Cap g → Bool = fun b y -> match b with MkBox (x, z) -> " ^ meet,
-     [`Refused "later use"];
-     "calls that equate a pattern's number with a written one",
-     pack ^ "let f : ∀n. Pack → Integer n → Bool = fun b y -> match b with MkP x -> " ^ meet,
-     [`Refused "later use"];
-     "calls that equate a later pattern's number with a written one",
-     pack ^ "let f : ∀n. Pack → Integer n → Bool = fun b y -> \
-             let rec h = ? in match b with MkP x -> let _ = Two (h, x) in let _ = Two (h, y) in True",
-     [`Refused "later use"];
-     "calls that equate a later pattern's type with a written one",
-     "datatype Pack\ndatacons MkP : ∀a. a ⟶ Pack\nlet f : ∀b. Pack → b → Bool = fun b y -> \
-      let rec h = ? in match b with MkP x -> let _ = Two (h, x) in let _ = Two (h, y) in True",
-     [`Refused "later use"];
-     "call at a pattern's number",
-     pack ^ "let f : ∀n. Pack → Integer n → Bool = fun b y -> match b with MkP x -> \
-             let rec h = ? in let _ = Two (h, x) in True",
-     [`Kept ("Integer k", [])];
-     (* The caller packs the index, also where no signature is written. *)
-     "calls that fix a packed number under a signature",
-     pack ^ "let f : Pack → Bool = " ^ unpack ^ "let _ = Two (h, 3) in True",
-     [`Refused "later use"];
-     "calls that fix a packed number",
-     pack ^ "let f = " ^ unpack ^ "let _ = Two (h, 3) in True",
-     [`Refused "later use"];
-     "calls that bound a packed number under a signature",
-     pack ^ "let f : Pack → Bool = " ^ unpack ^ "assert num h <= 3; True",
-     [`Refused "later use"];
-     "calls that bound a packed number",
-     pack ^ "let f = " ^ unpack ^ "assert num h <= 3; True",
-     [`Refused "later use"];
-     "calls that fix a packed type",
-     "datatype Pack\ndatacons MkP : ∀a. a ⟶ Pack\nlet f = " ^ unpack ^ "let _ = Two (h, True) in True",
-     [`Refused "later use"];
-     "call at a packed number",
-     pack ^ "let f = " ^ unpack ^ "True",
-     [`Kept ("Integer n", [])];
-     "call at a packed type",
-     "datatype Pack\ndatacons MkP : ∀a. a ⟶ Pack\nlet f = " ^ unpack ^ "True",
-     [`Kept ("a", [])];
-     (* A definition can still be used at the written index alone. *)
-     "calls that fix a local function's argument to a written index",
-     local ^ "m u",
-     [`Kept ("Integer n", [])];
-     (* The facts at the hole mention the argument here, so it is not
-        substituted, although [m u] would allow it. *)
-     "calls that fix an argument the facts bound to a written index",
-     "let f : ∀n. Integer n → Bool = fun u -> let rec m = fun v -> match v with y when v <= 10 -> \
-      let rec h = ? in let _ = Two (h, v) in let _ = Two (h, u) in True | _ -> True in m u",
-     [`Refused "later use"];
-     "calls that a local function's caller contradicts",
-     local ^ "m 3",
-     [`Refused "later use"];
-     "calls that bound a written index as the scheme does",
-     "let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
-     [`Kept ("Integer n", [])];
-     "call at a written type",
-     "let f : ∀a. a → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in True",
-     [`Kept ("a", [])];
-     "calls that fix a written type",
-     "let f : ∀a. a → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let _ = Two (h, True) in True",
-     [`Refused "later use"];
-     "calls that fix a written index",
-     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let _ = Two (h, 3) in True",
-     [`Refused "later use"];
      "many calls that fix nothing",
      "let f = fun u -> let rec g = fun k -> ? in "
      ^ String.concat "" (List.init 70 (fun _ -> "let _ = g True in ")) ^ "0",
@@ -4915,24 +4792,6 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "assertion under the hole's own guard",
      "let f = fun u -> match u with y when u <= 10 -> (let p = ? in assert num p <= 3; 0) | _ -> 0",
      [`Kept ("Integer k", ["k ≤ 3"])];
-     (* The written index can be 4. *)
-     "calls that bound a written index under a guard",
-     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let m = function y when u <= 10 -> (assert num h <= 3; True) | _ -> True in True",
-     [`Refused "later use"];
-     "calls that bound a written index as the guard does",
-     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let m = function y when u <= 10 -> (assert num h <= 12; True) | _ -> True in True",
-     [`Kept ("Integer n", [])];
-     (* One value must meet every implication, and at 5 both guards hold. *)
-     "bounds under overlapping guards that no value meets",
-     guards "0 <= u" "4",
-     [`Refused "later use"];
-     "bounds under overlapping guards that one value meets",
-     guards "0 <= u" "3",
-     [`Kept ("Integer k", ["0 ≤ n ⟹ 3 ≤ k"; "n ≤ 10 ⟹ k ≤ 3"])];
-     (* A value exists here, but it depends on the written index. *)
-     "bounds under guards that never overlap",
-     guards "11 <= u" "4",
-     [`Refused "later use"];
      "call under a guard that may fail",
      "let rec g = fun k -> let _ = (match k with y when k <= 10 -> positive (g 0) | _ -> True) in ?",
      [`Refused "unresolved branch"];
@@ -4942,7 +4801,185 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "written scheme",
      "let rec g : ∀n. Integer n → Integer n = fun k -> let _ = positive (g 0) in ?",
      [`Kept ("Integer n", [])];
-   ]);
+   ] @ [
+   (* The callers choose an index here, or a type: the scheme is written, or a
+      constructor pattern opens what they packed. Nothing is then read from the
+      rest of the item, and the reports are those of the hole's own context.
+      What the uses ask for could exclude some callers, and the solver cannot
+      always tell. *)
+   "callers choose an index" >::: List.map check [
+     "calls at a pair, then at written types",
+     "let f : ∀a, b. a → b → Bool = fun u v -> let rec h = ? in let (_, _) = h in let _ = Two (h, (u, v)) in True",
+     [any];
+     "calls at written types, then at a pair",
+     "let f : ∀a, b. a → b → Bool = fun u v -> let rec h = ? in let _ = Two (h, (u, v)) in let (_, _) = h in True",
+     [any];
+     "calls that bound a written index together",
+     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
+     [any];
+     "calls that bound a written index under an unrelated precondition",
+     "let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
+     [any];
+     "calls that bound a written index under a pattern",
+     "let f : ∀a, n[0 ≤ n]. (a, Integer n) → Bool = fun w -> match w with (x, u) -> \
+      let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
+     [any];
+     "calls that bound a written index through another hole",
+     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let v = ? in \
+      let _ = Two (h, u) in let _ = assert num h <= v; True in assert num v <= 3; True",
+     [any; `Kept ("Integer k", [])];
+     "calls that bound it through another hole as the scheme does",
+     "let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let rec h = ? in let v = ? in \
+      let _ = Two (h, u) in let _ = assert num h <= v; True in assert num v <= 3; True",
+     [any; `Kept ("Integer k", [])];
+     "calls that leave a written index even",
+     "let f : ∀n. Integer n → Bool = " ^ even,
+     [any; `Kept ("Integer k", [])];
+     "calls that leave a written index a square",
+     square ^ "let f : ∀n. Integer n → Bool = " ^ need,
+     [any];
+     "calls that need an order witness",
+     crown ^ "let f : ∀o[o ≤ R ∧ o ≤ S]. Level o → Bool = " ^ need,
+     [any];
+     "calls that need a complement",
+     complement ^ "let f : ∀e. Cap e → Bool = " ^ need,
+     [any];
+     "calls that leave an even written index even",
+     "let f : ∀n. Integer (2 n) → Bool = " ^ even,
+     [any; `Kept ("Integer k", [])];
+     "calls that leave a written square a square",
+     square ^ "let f : ∀n. Integer (n * n) → Bool = " ^ need,
+     [any];
+     "calls that need an order witness the scheme gives",
+     crown ^ "let f : ∀o[o ≤ Q]. Level o → Bool = " ^ need,
+     [any];
+     "calls that define a variable by a written index",
+     "let f : ∀n. Integer (n + 1) → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let _ = Two (h, ? + 1) in True",
+     [any; `Kept ("Integer k", [])];
+     "calls that name the root of a written square",
+     "datatype Check\ndatacons Need : ∀m, k[m = k * k]. Integer m * Integer k ⟶ Check\n\
+      let f : ∀m, n[m = n * n]. Integer m → Integer n → Bool = fun u v -> \
+      let rec h = ? in let _ = Two (h, u) in let _ = Need (h, v) in True",
+     [any];
+     "calls at the order that the scheme bounds",
+     "order P ≤ Q\ndatatype Level : order\ndatatype Check\n\
+      datacons Need : ∀o[o ≤ Q]. Level o ⟶ Check\n\
+      let f : ∀o[o ≤ Q]. Level o → Bool = " ^ need,
+     [any];
+     "calls that bound an index beside a written one",
+     "external let clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k = \"fun x -> x\"\n\
+      let f : ∀n. Integer n → Bool = fun u -> let rec g = fun k -> \
+      let _ = assert num (g 0) <= 3; 0 in clamp ? in let _ = Two (u, u) in True",
+     [`Kept ("Integer i", ["j=max (i, 0)"])];
+     "calls that equate a pattern's order with a written one",
+     "order P ≤ Q\ndatatype Level : order\ndatatype Box : order\n\
+      datacons MkBox : ∀o, p[o ≤ p]. Level o * Level p ⟶ Box p\n\
+      let f : ∀p, q. Box p → Level q → Bool = fun b y -> match b with MkBox (x, z) -> " ^ meet,
+     [any];
+     "calls that equate a pattern's lattice index with a written one",
+     "lattice P ≤ Q\ndatatype Cap : lattice\ndatatype Box : lattice\n\
+      datacons MkBox : ∀e, f[e ≤ f]. Cap e * Cap f ⟶ Box f\n\
+      let f : ∀f, g. Box f → Cap g → Bool = fun b y -> match b with MkBox (x, z) -> " ^ meet,
+     [any];
+     "calls that equate a pattern's number with a written one",
+     pack ^ "let f : ∀n. Pack → Integer n → Bool = fun b y -> match b with MkP x -> " ^ meet,
+     [any];
+     "calls that equate a later pattern's number with a written one",
+     pack ^ "let f : ∀n. Pack → Integer n → Bool = fun b y -> \
+             let rec h = ? in match b with MkP x -> let _ = Two (h, x) in let _ = Two (h, y) in True",
+     [any];
+     "calls that equate a later pattern's type with a written one",
+     "datatype Pack\ndatacons MkP : ∀a. a ⟶ Pack\nlet f : ∀b. Pack → b → Bool = fun b y -> \
+      let rec h = ? in match b with MkP x -> let _ = Two (h, x) in let _ = Two (h, y) in True",
+     [any];
+     "call at a pattern's number",
+     pack ^ "let f : ∀n. Pack → Integer n → Bool = fun b y -> match b with MkP x -> \
+             let rec h = ? in let _ = Two (h, x) in True",
+     [any];
+     "calls that fix a packed number under a signature",
+     pack ^ "let f : Pack → Bool = " ^ unpack ^ "let _ = Two (h, 3) in True",
+     [any];
+     "calls that fix a packed number",
+     pack ^ "let f = " ^ unpack ^ "let _ = Two (h, 3) in True",
+     [any];
+     "calls that bound a packed number under a signature",
+     pack ^ "let f : Pack → Bool = " ^ unpack ^ "assert num h <= 3; True",
+     [any];
+     "calls that bound a packed number",
+     pack ^ "let f = " ^ unpack ^ "assert num h <= 3; True",
+     [any];
+     "calls that fix a packed type",
+     "datatype Pack\ndatacons MkP : ∀a. a ⟶ Pack\nlet f = " ^ unpack ^ "let _ = Two (h, True) in True",
+     [any];
+     "call at a packed number",
+     pack ^ "let f = " ^ unpack ^ "True",
+     [any];
+     "call at a packed type",
+     "datatype Pack\ndatacons MkP : ∀a. a ⟶ Pack\nlet f = " ^ unpack ^ "True",
+     [any];
+     "calls that fix a local function's argument to a written index",
+     local ^ "m u",
+     [any];
+     "calls that fix an argument the facts bound to a written index",
+     "let f : ∀n. Integer n → Bool = fun u -> let rec m = fun v -> match v with y when v <= 10 -> \
+      let rec h = ? in let _ = Two (h, v) in let _ = Two (h, u) in True | _ -> True in m u",
+     [any];
+     "calls that a local function's caller contradicts",
+     local ^ "m 3",
+     [any];
+     "calls that bound a written index as the scheme does",
+     "let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
+     [any];
+     "call at a written type",
+     "let f : ∀a. a → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in True",
+     [any];
+     "calls that fix a written type",
+     "let f : ∀a. a → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let _ = Two (h, True) in True",
+     [any];
+     "calls that fix a written index",
+     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let _ = Two (h, 3) in True",
+     [any];
+     "calls that bound a written index under a guard",
+     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let m = function y when u <= 10 -> (assert num h <= 3; True) | _ -> True in True",
+     [any];
+     "calls that bound a written index as the guard does",
+     "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in let m = function y when u <= 10 -> (assert num h <= 12; True) | _ -> True in True",
+     [any];
+     "bounds under overlapping guards that no value meets",
+     guards "0 <= u" "4",
+     [any];
+     "bounds under overlapping guards that one value meets",
+     guards "0 <= u" "3",
+     [any];
+     "bounds under guards that never overlap",
+     guards "11 <= u" "4",
+     [any];
+     (* No integer meets both constructors, which the solver leaves open. *)
+     "calls at bounds on a square under overlapping guards",
+     "datatype Check\ndatacons Small : ∀k[k * k ≤ 3]. Integer k ⟶ Check\n\
+      datacons Large : ∀k[2 ≤ k * k]. Integer k ⟶ Check\n\
+      let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in \
+      let m = function y when u <= 10 -> Small h | _ -> Small 0 in \
+      let r = function y when 0 <= u -> Large h | _ -> Large 2 in True",
+     [any];
+     "calls at an empty integer strip under overlapping guards",
+     "datatype Check\ndatacons Small : ∀i[0 ≤ i ∧ i ≤ 40]. Integer i ⟶ Check\n\
+      datacons Large : ∀i, l[1 ≤ 100 i + -101 l ∧ 100 i + -101 l ≤ 60]. Integer i * Integer l ⟶ Check\n\
+      let f : ∀n. Integer n → Bool = fun u -> let v = ? + 0 in let rec h = ? in \
+      let m = function y when u <= 10 -> Small h | _ -> Small 0 in \
+      let r = function y when 0 <= u -> Large (h, v) | _ -> Large (61, 60) in True",
+     [`Kept ("Integer k", []); any];
+     "calls that fix a number packed in a pair",
+     "datatype Pack\ndatacons MkP : ∀k. (Integer k, Bool) ⟶ Pack\nlet f = fun b -> match b with MkP (x, _) -> \
+      let rec h = ? in let _ = Two (h, x) in let _ = Two (h, 3) in True",
+     [any];
+     "assertion under a signature",
+     "let f : ∀n. Integer n → Bool = fun u -> let p = ? in assert num p <= 3; True",
+     [`Kept ("Integer k", [])];
+     "call beside a local signature",
+     "let f = fun u -> let rec h = ? in let rec m : ∀k. Integer k → Bool = fun v -> let _ = Two (h, v) in True in True",
+     [any];
+   ]]);
   ("#888: ignored local argument" >:::
    List.map (fun (label, body) ->
        label >:: (fun () ->

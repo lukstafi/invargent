@@ -3877,11 +3877,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           if VarSet.exists hidden (fvs_formula (premise @ conclusion)) then raise Unstated;
           if conclusion = [] then None else Some {Holes.premise; conclusion} in
     try
-      (* An arm can repeat what the hole's own context requires. *)
-      let typ_sb, facts = entry requires in
-      let groups = List.filter (fun r ->
-          r.ar_premise = None || List.exists contradiction r.ar_atoms
-          || unproved facts (drop_reflexive (subst_formula typ_sb r.ar_atoms)) <> []) groups in
       let requires, pending = bind requires groups in
       Some (requires, List.filter_map (implication (entry requires)) pending)
     with Unstated | Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _ -> None in
@@ -5700,11 +5695,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        the bounds on that type. A call has a fresh instance of the scheme, so
        its equations do not reach the hole's own type.
      The first list holds plain facts, and the second holds the bounds that
-     have a premise, for [settle_arm_requires]. The function says whether
-     what the report then states leaves the callers their choices. The answer
-     is [None] when no one type states what the calls require together. A bound
-     that is itself a premise, or that comes from opening a package, requires
-     nothing. *)
+     have a premise, for [settle_arm_requires]. The answer is [None] when no
+     one type states what the calls require together. A bound that is itself a
+     premise, or that comes from opening a package, requires nothing.
+     Nothing is read in an item with a variable that its callers choose. The
+     requirements could narrow that variable, and the solver cannot always
+     tell. Such a variable belongs to a written scheme, or a constructor pattern
+     opens it, since a caller packed it. The report is then the graph's. *)
   let item_requires ?max_rows h given_sep =
     let atoms, lets = Lazy.force solved_item in
     let solve t = subst_typ given_sep.cnj_typ (subst_typ sb t) in
@@ -5716,19 +5713,27 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let asserted = List.filter_map (function
         | Asserted under, (Terms.A _ as a) -> Some (under, a)
         | _ -> None) atoms in
-    (* A bound on a written index restricts the definition's callers. The
-       hole cannot choose that index. *)
-    let rigid = List.fold_left (fun acc o -> match Lazy.force o with
-        | Rigid vs -> VarSet.fold (fun v acc ->
-            VarSet.union acc (fvs_typ (solve (TVar v)))) vs acc
-        | _ -> acc) (if written then body_names else VarSet.empty) h.hole_scope in
+    let written_scheme = written && not (VarSet.is_empty body_names)
+      || List.exists (fun o -> match Lazy.force o with
+          | Rigid vs -> not (VarSet.is_empty vs)
+          | _ -> false) h.hole_scope in
+    (* A tuple pattern only names the components of a type. *)
+    let components = List.fold_left (fun vs -> function
+        | Premise, Eqty (TCons (CNam "Tuple", args), _, _) ->
+          add_vars (List.filter_map var_of_typ args) vs
+        | _ -> vs) VarSet.empty (fst (Lazy.force item_atoms)) in
+    let opened v = q.uni_v v && not (VarSet.mem v lets) && not (VarSet.mem v components)
+                   && not (List.exists (fun (bound, _, _, _) -> VarSet.mem v bound)
+                             (Lazy.force definitions)) in
+    if written_scheme
+    || List.exists (fun (_, a) -> VarSet.exists opened (fvs_atom a)) atoms
+    then Some ([], []) else
     (* [passed] holds the variables of the definitions called on the way to
        [ty], where they belong to another instance than the hole's. The
        [conditions] of those definitions are given at the hole, so alone they
        require nothing, but they can relate [ty] to a bound. *)
     let bounds passed conditions equations ty =
-      let indices = VarSet.filter (fun v ->
-          var_sort v <> Type_sort && not (VarSet.mem v rigid)) (fvs_typ ty) in
+      let indices = VarSet.filter (fun v -> var_sort v <> Type_sort) (fvs_typ ty) in
       if VarSet.is_empty indices then [] else
       let found = connected_by (fun (_, a) ->
           VarSet.filter (fun v ->
@@ -5935,57 +5940,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           irredundant (if unimplied ?max_rows (sep_formula others) [a] = [] then kept
                        else a :: kept) rest in
       let requires = equal_types @ List.rev (irredundant [] (List.map snd plain)) in
-      (* The calls cannot fix what the definition's callers choose: the
-         variables of a written scheme, and those that a pattern opens, since a
-         caller packed them. So no condition may be left on these once the
-         variables that equations define are substituted, unless the facts at
-         the hole imply it. The calls do not choose a variable of the hole's
-         scope or facts either, so it is not substituted. A variable that an
-         inferred definition generalizes is one that its calls do choose.
-         [stated] is everything the report requires, the conclusions of
-         implications included. The hole must meet them together, so one value
-         then serves every caller. A condition that some value could still meet
-         for each caller refuses the hole too.
-         Where no call contributes, nothing is checked, and the report may
-         state bounds that no value meets. *)
-      let allowed stated =
-        calls = [] ||
-        try match check_conjunction_sat empty_q stated with
-          | Error () -> false
-          | Ok (sep, _) ->
-            let facts = sep_formula given_sep in
-            let given_vs = fvs_formula facts in
-            let generalized v = List.exists (fun (bound, _, _, _) ->
-                VarSet.mem v bound) (Lazy.force definitions) in
-            let chosen v = VarSet.mem v rigid
-                           || q.uni_v v && not (VarSet.mem v lets || generalized v) in
-            let protected_ v =
-              chosen v || VarSet.mem v given_vs || fixed v && not (generalized v) in
-            let type_vs = VarSet.filter (fun v -> var_sort v = Type_sort)
-                (VarMap.fold (fun v (t, _) vs ->
-                     VarSet.add v (VarSet.union (fvs_typ t) vs)) sep.cnj_typ rigid) in
-            let image v = var_of_typ (subst_typ sep.cnj_typ (TVar v)) in
-            let types_apart = VarSet.for_all (fun v ->
-                not (chosen v)
-                || image v <> None
-                   && VarSet.for_all (fun w ->
-                       w = v || not (protected_ w) || image w <> image v) type_vs) type_vs in
-            let atoms = sep_formula sep in
-            let private_set = VarSet.filter (fun v -> not (protected_ v)) (fvs_formula atoms) in
-            let private_set, atoms = Contract.elim_linear_private ~private_set atoms in
-            let _, atoms = Contract.elim_direct_ord_lat ~private_set atoms in
-            let connected = facts @ atoms in
-            let near = fvs_formula
-                (connected_undirected (VarSet.filter chosen (fvs_formula connected)) connected) in
-            let left = List.filter (fun a ->
-                not (VarSet.disjoint near (fvs_atom a))) (drop_reflexive atoms) in
-            types_apart
-            && match Contract.unimplied_checked facts left with
-            | Contract.Unimplied rest -> rest = []
-            | Contract.Unsat_premise -> true
-            | Contract.Limit _ -> false
-        with Contradiction _ | NumLogic.Projection_limit _
-           | NumLogic.Nonlinear_elimination | NumDefs.Coefficient_overflow -> false in
       match check_conjunction_sat empty_q requires with
       | Error () -> None
       | Ok (sep, _) ->
@@ -6008,21 +5962,20 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         else
           (* Where a call's variable equals one of the scheme's, the report
              keeps the scheme's name. *)
-          let names = VarSet.union rigid nice_names in
           let ren = VarSet.fold (fun v ren ->
               match var_of_typ (subst_typ sep.cnj_typ (TVar v)) with
-              | Some w when var_sort v = Type_sort && not (VarSet.mem w names)
+              | Some w when var_sort v = Type_sort && not (VarSet.mem w nice_names)
                             && not (VarMap.mem w ren) -> VarMap.add w v ren
-              | _ -> ren) names VarMap.empty in
+              | _ -> ren) nice_names VarMap.empty in
           Some (hvsubst_formula ren requires,
                 List.map (fun (under, a) ->
                     let under = hvsubst_formula ren under in
-                    let outer = VarSet.union in_scope (VarSet.union names
+                    let outer = VarSet.union in_scope (VarSet.union nice_names
                         (VarSet.union (fvs_typ goal) (fvs_formula (sep_formula given_sep)))) in
                     {ar_premise = Some under;
+                     (* These are the components that a tuple pattern names. *)
                      ar_binders = VarSet.diff (fvs_formula under) outer;
-                     ar_atoms = hvsubst_formula ren [a]}) conditional,
-                allowed)
+                     ar_atoms = hvsubst_formula ren [a]}) conditional)
     with Exit | Contradiction _ | NumLogic.Projection_limit _
        | NumDefs.Coefficient_overflow -> None in
   let report h =
@@ -6039,9 +5992,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let base_given_sep = unify ~use_quants:false empty_q base_given in
     let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
     match if plain then item_requires ?max_rows h base_given_sep
-      else Some ([], [], fun _ -> true) with
+      else Some ([], []) with
     | None -> refuse obs_later_use_msg
-    | Some (requires, premised, allowed) ->
+    | Some (requires, premised) ->
     let base_requires = requires @ base_requires in
     let arm_requires = List.map (fun r ->
         {r with ar_premise = Option.map resolve r.ar_premise;
@@ -6051,10 +6004,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     (* A guard that ignores the implication could break it, and taking the
        conclusion for a fact would demand too much of the branches. *)
     | Some (_, _ :: _) when h.hole_guard <> None -> refuse obs_ambiguous_msg
-    | Some (base_requires, conditional)
-      when not (allowed (List.concat_map (fun i -> i.Holes.conclusion) conditional
-                         @ base_requires)) ->
-      refuse obs_later_use_msg
     | Some (base_requires, conditional) ->
     let primary, alternative = match h.hole_guard with
       | Some gh -> guard_entry h gh base_given_sep base_requires
