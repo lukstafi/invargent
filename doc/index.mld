@@ -12,6 +12,7 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/Defs/index.html}[Defs]} — Definitions shared across every sort (locations, variable names, sorts).
 - {{:../invargent_shared@c32d1b4d57ae/OrderClosure/index.html}[OrderClosure]} — Located transitive-closure kernel shared by the order and lattice sorts.
 - {{:../invargent_shared@c32d1b4d57ae/NumDefs/index.html}[NumDefs]} — Definitions for the numeric sort (monomials, linear terms, numeric atoms).
+- {{:../invargent_shared@c32d1b4d57ae/BuildProfile/index.html}[BuildProfile]} — Whether this build checks the order of numeric rows (every profile but release).
 - {{:../invargent_shared@c32d1b4d57ae/NumLogic/index.html}[NumLogic]} — Stateless row algebra and Fourier-Motzkin elimination kernel for the numeric sort.
 - {{:../invargent_shared@c32d1b4d57ae/NumLinear/index.html}[NumLinear]} — Stateless linear polytope, cycle-fibre, and hidden-opening helpers over [NumLogic].
 - {{:../invargent_shared@c32d1b4d57ae/NumQuery/index.html}[NumQuery]} — Stateless numeric projection, quantified-clause, witness, and recursive-step checks over [NumLogic].
