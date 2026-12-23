@@ -23474,7 +23474,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false ~verif_ml:false
                           ~interface_mode:InvarGenT.Update r_file)));
         ];
-      "#1110: a contract keeps the witness its branch already implies" >:::
+      "#1110: the search under a contract finds what inference found" >:::
         (let binary =
            "datatype Binary : int\n\
             datacons Zero : Binary 0\n\
@@ -23521,7 +23521,33 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              let weaker =
                replace_once ~sub:(guard ^ "2") ~by:(guard ^ "3") (target "avl_tree") in
              refused "the inferred type needs more:\n  k ≤ n + 2" (example "avl_tree") weaker);
-         ]);
+           "a guard weaker than the helpers' bound needs is refused" >:: (fun () ->
+             let weaker =
+               replace_once ~sub:"∀k, n[2 ≤ k ∧" ~by:"∀k, n[1 ≤ k ∧"
+                 (target "liquid_simplex_step_5a") in
+             refused "2 ≤ k" (example "liquid_simplex_step_5a") weaker);
+           "a guard weaker than the maximum needs is refused" >:: (fun () ->
+             let weaker =
+               replace_once ~sub:"a[i ≤ k ∧" ~by:"a[i ≤ k + 1 ∧"
+                 (target "liquid_heapsort_heapify_simpler3") in
+             refused "i ≤ k" (example "liquid_heapsort_heapify_simpler3") weaker);
+         ] @
+         List.map (fun (name, flags) ->
+             name ^ " verifies against its interface" >:: (fun () ->
+               with_export_dir ~prefix:"invargent_1110_" (fun dir ->
+                   let st, out, _ =
+                     verify_interface ~streams:Merged dir ("-no_ml" :: flags)
+                       (example name) (target name) in
+                   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st)))
+           (* [liquid_heapsort] and [liquid_heapsort_heapify] verify too, in about
+              a minute each. [bench/results/round_trip.csv] covers them. *)
+           ["liquid_simplex_step_3a", ["-prefer_bound_to_local"; "-only_off_by_1"];
+            "liquid_simplex_step_5a", [];
+            "liquid_simplex", ["-full_annot"];
+            "liquid_gauss_rowMax_2", [];
+            "liquid_heapsort_heapify_simpler", [];
+            "liquid_heapsort_heapify_simpler2", [];
+            "liquid_heapsort_heapify_simpler3", []]);
       "#1042: a returned package takes the identity of the written result" >:::
         (let producers =
            "external let g : ∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k = \"fun n -> n\"\n\

@@ -643,10 +643,32 @@ let tests = "NumLogic" >::: [
         (List.map (fun (v, k) -> Coord.of_var v, !/k) terms, !/0, dummy_loc) in
     let sb = Invargent_search.NumCands.revert_uni ~cmp_v ~cmp_w:(order_rows cmp_v)
         ~uni_v:(fun v -> v = u || v = r) ~bvs:VarSet.empty
-        ~rigid_params:(VarSet.singleton r) [row [u, 1; r, -1; x, -1]] in
+        ~rigid_params:(VarSet.singleton r) ~nonparam_vars:VarSet.empty
+        [row [u, 1; r, -1; x, -1]] in
     let expected, _, _ = row [x, 1; r, 1]
     and vars, _, _ = MonMap.find (Coord.of_var u) sb in
     assert_bool "u = x + r, sorted as x, r" (vars = expected));
+  "#1110: revert_uni moves a bound from a helper's variable to the contract's" >:: (fun () ->
+    let v name = VNam (Num_sort, name) in
+    let local = v "l" and helper = v "h" and contract = v "r" and param = v "p" in
+    let row terms = norm_w ~cmp_v:compare
+        (List.map (fun (v, k) -> Coord.of_var v, !/k) terms, !/0, dummy_loc) in
+    let revert rigid_params eqn =
+      Invargent_search.NumCands.revert_uni ~cmp_v:compare ~cmp_w:(order_rows compare)
+        ~uni_v:(fun v -> v = local || v = contract) ~bvs:(VarSet.singleton param)
+        ~rigid_params ~nonparam_vars:(VarSet.singleton helper) eqn in
+    let expect label sb v w =
+      match MonMap.find_opt (Coord.of_var v) sb with
+      | Some (vars, _, _) -> assert_bool label (vars = [Coord.of_var w, !/1])
+      | None -> assert_failure (label ^ ": no binding") in
+    let rigid = VarSet.singleton contract in
+    expect "helper to contract" (revert rigid [row [helper, 1; contract, -1]])
+      helper contract;
+    expect "local to helper" (revert rigid [row [local, 1; helper, -1]]) local helper;
+    expect "helper to parameter" (revert rigid [row [helper, 1; param, -1]])
+      helper param;
+    assert_bool "without a contract, a helper's variable stays"
+      (MonMap.is_empty (revert VarSet.empty [row [helper, 1; param, -1]])));
   "#1106: abduction probes let Unsorted_row escape" >:: (fun () ->
     let open Invargent_search in
     let run ?probe_unsolvable attempt =
@@ -1480,6 +1502,23 @@ let tests = "NumLogic" >::: [
           ("fold must keep exact 2*max_int when normalized row fits in int, got "
            ^ Num.string_of_num scaled_cst)
           (Num.eq_num two_m scaled_cst));
+      "#1110: of_closed keeps the tighter offset and adds no row" >:: (fun () ->
+        let cmp_v = make_cmp q in
+        let rows s = let _, ineqn, _, _ = split_flatten ~cmp_v (numeric_formula s) in ineqn in
+        let check msg (module T : SideTable) =
+          let listed s = List.sort compare (T.fold (fun key (cst, lc) acc ->
+              let vars, cst, _ = T.unsplit ~cmp_v (key, cst, lc) in
+              Format.asprintf "%a" pr_w (vars, cst, dummy_loc) :: acc)
+              (T.of_closed ~cmp_v (rows s)) []) in
+          let expected s = List.sort compare (List.map (fun (vars, cst, _) ->
+              Format.asprintf "%a" pr_w (vars, cst, dummy_loc)) (rows s)) in
+          let same got want =
+            assert_equal ~msg ~printer:(String.concat "; ") (expected want) (listed got) in
+          same "i + 1 ≤ n ∧ i + 2 ≤ n" "i + 2 ≤ n";
+          same "i + 2 ≤ n ∧ i + 1 ≤ n" "i + 2 ≤ n";
+          same "i ≤ j ∧ j ≤ n" "i ≤ j ∧ j ≤ n" in
+        check "TermSideTable" (module TermSideTable);
+        check "ExactSideTable" (module ExactSideTable));
       "transitive_cl keeps tighter direct and transitive inequality edges" >:: (fun () ->
         let check_direct label atoms =
           let out = transitive_cl q atoms in

@@ -145,10 +145,17 @@ let complete_ineqs ~cmp_v ineqs =
     ineqn;
   res
 
-let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ?(rigid_params = VarSet.empty) eqn =
+(* The lowest tier is rewritten first. A variable of a helper's opened
+   postcondition means nothing outside the branch that opened it, so under a
+   contract a bound moves from it to the contract's variables. The other
+   direction would propose a bound that the definition cannot state. *)
+let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ?(rigid_params = VarSet.empty)
+    ~nonparam_vars eqn =
+  let contract = not (VarSet.is_empty rigid_params) in
   let tier v =
-    if not (uni_v v) || VarSet.mem v bvs then 2
-    else if VarSet.mem v rigid_params then 1
+    if contract && VarSet.mem v nonparam_vars then 1
+    else if not (uni_v v) || VarSet.mem v bvs then 3
+    else if VarSet.mem v rigid_params then 2
     else 0 in
   let order v1 v2 =
     let c = compare (tier v1) (tier v2) in
@@ -158,8 +165,8 @@ let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ?(rigid_params = VarSet.empty) eqn =
   let rev_sb, _, _, _ = solve ~eqn ~cmp_v:order ~cmp_w uni_v in
   (* The caller substitutes these bindings under its own order. *)
   MonMap.map (norm_w ~cmp_v) (MonMap.filter (fun m (vars, _, _) ->
-      let m_tier = List.fold_left (fun acc v -> min acc (tier v)) 2 (Coord.var_list m) in
-      m_tier < 2 &&
+      let m_tier = List.fold_left (fun acc v -> min acc (tier v)) 3 (Coord.var_list m) in
+      m_tier < 3 &&
       not (List.exists (fun (m', _) ->
           List.exists (fun v' -> tier v' <= m_tier) (Coord.var_list m')) vars)) rev_sb)
 

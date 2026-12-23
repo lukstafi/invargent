@@ -923,7 +923,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
             let rev_sb =
               if d_eqn = [] then MonMap.empty
               else
-                try revert_uni ~cmp_v ~cmp_w ~uni_v:q.uni_v ~bvs ~rigid_params d_eqn
+                try revert_uni ~cmp_v ~cmp_w ~uni_v:q.uni_v ~bvs ~rigid_params
+                      ~nonparam_vars d_eqn
                 with Terms.Contradiction _ -> MonMap.empty in
             let pairs =
               if MonMap.is_empty rev_sb then pairs

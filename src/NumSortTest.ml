@@ -722,6 +722,65 @@ let c2_disjelim_and_neg_tests =
                Terms.pr_to_str NumDefs.pr_formula rot2)
               (NumLogic.implies_cnj (NumLogic.satisfiable_exn rot2) diag)));
 
+    "#1110: a result keeps its maximum bound under a contract" >:: (fun () ->
+      let n = iv "n" and m = iv "m" and l = iv "l" in
+      (* [n] sorts before [k], so a row over both is scaled to [n]. *)
+      let q = q_of_order ~unis:[] [m, 0; k, 1; l, 2; n, 3; j, 4; i, 5] in
+      let answer ?(contract = vars_of_list [n; k; m])
+          ?(target_vs = VarSet.singleton i) brs =
+        disjelim_ok "contract"
+          (N.disjelim q ~target_vs
+             ~preserve:(vars_of_list [i; j; k; l; m; n])
+             ~bvs:(VarSet.diff (vars_of_list [i; j; k; l; m; n]) contract)
+             ~param_bvs:(vars_of_list [n; k; m]) ~guess:false ~initstep:false
+             (List.map (fun br -> [], parse_num_formula br) brs)) in
+      let count bound ans = List.length (List.filter (function
+          | Subopti _ as a -> formula_str [a] = bound
+          | _ -> false) ans) in
+      let expect bound ans =
+        assert_equal ~msg:("times " ^ bound ^ " is in " ^ formula_str ans)
+          ~printer:string_of_int 1 (count bound ans) in
+      let doubled = [ "i = n ∧ 0 <= n"; "i = 2 n + 1 ∧ 0 <= n ∧ 2 n + 2 <= k" ] in
+      expect "i≤max (n, k + -1)" (answer doubled);
+      (* Inference keeps its own spelling of the faces. *)
+      assert_equal ~msg:"no contract" ~printer:string_of_int 0
+        (count "i≤max (n, k + -1)" (answer ~contract:VarSet.empty doubled));
+      expect "i≤max (j, (1/2) k)" (answer [ "i = j"; "i <= n ∧ 2 n <= k" ]);
+      expect "i≤max (j, (2/3) k)" (answer [ "i = j"; "0 <= i ∧ 3 i <= 2 k" ]);
+      expect "i≤max (j, (1/3) k + (-1/3))"
+        (answer [ "i = j"; "3 i <= 2 n + 1 ∧ 2 n + 2 <= k" ]);
+      (* The chain can remove the contract's variable. *)
+      let contract = VarSet.singleton m in
+      expect "i≤max (n, (1/3) k + (-1/3))"
+        (answer ~contract [ "i = n"; "3 i <= 2 m + 1 ∧ 2 m + 2 <= k" ]);
+      expect "i≤max (n, k)"
+        (answer ~contract [ "i = n"; "3 i <= 2 m ∧ 2 m <= 3 k" ]);
+      (* [i] sorts first, and the bound is on [j]. *)
+      expect "j≤max (m, 2 i + k)"
+        (answer ~target_vs:(vars_of_list [i; j])
+           [ "j = m"; "j <= n ∧ n <= 2 i + k" ]);
+      (* One half-space can have two scales: within a supplier, or between
+         two of them in either order. *)
+      let answer ?contract = answer ?contract ~target_vs:(vars_of_list [i; j]) in
+      expect "j≤max ((2/3) n, k)" (answer [ "3 j <= 2 n"; "3 j <= i ∧ i <= 3 k" ]);
+      let third = "j≤max (n, (1/3) k + (-1/3))" in
+      let cleared = "3 j <= 2 m + 1 ∧ 2 m + 2 <= k" in
+      expect third (answer [ "j = n"; cleared; "3 j <= i ∧ i + 2 <= k" ]);
+      expect third (answer [ "j = n"; cleared; "j <= i ∧ 3 i + 1 <= k" ]);
+      expect third (answer [ "j = n"; "j <= i ∧ 3 i + 1 <= k"; cleared ]);
+      (* The tighter offset wins, whichever scale has it. *)
+      expect third (answer [ "j = n"; cleared ^ " ∧ j <= i ∧ 3 i <= k" ]);
+      assert_equal ~msg:"no contract, one scale" ~printer:string_of_int 0
+        (count "j≤max (n, (1/3) k + (-2/3))"
+           (answer ~contract:VarSet.empty [ "j = n"; "3 j <= i ∧ i + 2 <= k" ]));
+      let saved = !SearchConfig.max_subopti_postcond in
+      Fun.protect ~finally:(fun () -> SearchConfig.max_subopti_postcond := saved)
+        (fun () ->
+           SearchConfig.max_subopti_postcond := 1;
+           (* [max (l - 1, k - 1)] follows, and sorts first. *)
+           expect "i≤max (j, k + -1)"
+             (answer [ "i = j ∧ j + 1 <= l"; "i + 1 <= k ∧ j + 1 <= l" ])));
+
     "c2: NumNeg respects guard budget hooks" >:: (fun () ->
       let q = q_of_order ~unis:[] [i, 0; j, 1] in
       let sat s = NumLogic.satisfiable_exn (parse_num_formula s) in

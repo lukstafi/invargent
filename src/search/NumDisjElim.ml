@@ -561,9 +561,36 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                optis))) in
   let optis = list_take knobs.max_opti_postcond optis in
   (* Generating subopti atoms. *)
+  (* Faces chain when their sides match literally: [2 n + 2 <= i] continues
+     [r <= 2 n + 1] to [r <= i - 1], and [n + 1 <= (1/2) i] does not. The
+     variable order decides which of the two a row is, and a contract's names
+     decide the order of its variables. So chain a row over a contract's
+     variables also with its denominators cleared. A row over a helper's own
+     has only the scale that inference gives it. *)
+  let contract_vs = VarSet.diff param_bvs bvs in
+  let on_contract w = not (VarSet.disjoint (fvs_w w) contract_vs) in
+  let spellings w =
+    let cleared = if on_contract w then norm_by_gcd (norm_by_lcd w) else w in
+    if equal_w ~cmp_v w cleared then [w] else [w; cleared] in
+  let chained = List.map (concat_map spellings) faces in
+  let respelled = not (List.for_all2 (fun face rows ->
+      List.compare_lengths face rows = 0) faces chained) in
+  (* Chaining at two scales writes one half-space as several rows, and the
+     suppliers are compared row by row. So keep one row of each, with a
+     leading coefficient of one or minus one. *)
+  let close_at_one_scale rows =
+    let (module S : SideTable) =
+      choose_side_table (List.for_all row_vars_fit_sides rows) in
+    S.fold (fun key (cst, lc) closed ->
+        (match S.unsplit ~cmp_v (key, cst, lc) with
+         | (_, k) :: _, _, _ as w -> mult (!/1 // abs_num k) w
+         | w -> w) :: closed) (S.build ~cmp_v rows) [] in
+  let sub_rows =
+    if respelled then List.map close_at_one_scale chained else faces in
   let (module SubS : SideTable) = choose_side_table
-      (List.for_all (List.for_all row_vars_fit_sides) faces) in
-  let ptopes_ineqs = List.map (SubS.build ~cmp_v) faces in
+      (List.for_all (List.for_all row_vars_fit_sides) sub_rows) in
+  let ptopes_ineqs = List.map
+      (if respelled then SubS.of_closed ~cmp_v else SubS.build ~cmp_v) sub_rows in
   let add_subopti_cand c suboptis =
     match c with
     | Left (([], _, _), _, _) -> suboptis
@@ -683,6 +710,20 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
         | Left _ -> None
         | Right (w1, w2, _, _, _) -> Some (w1, w2))
       suboptis in
+  (* A pair bounds a result only when the result has the same coefficient in
+     both arms, so scale the arms to a coefficient of one. *)
+  let unit_result (w1, w2 as pair) =
+    let shared = match direct_opti pair with
+      | Some (_, vs, _, _, _) -> VarSet.inter vs target_vs
+      | None -> VarSet.empty in
+    match VarSet.min_elt_opt shared with
+    | None -> pair
+    | Some v ->
+      let scale (vars, _, _ as w) =
+        mult (!/1 // abs_num (List.assoc (Coord.of_var v) vars)) w in
+      scale w1, scale w2 in
+  let suboptis =
+    if respelled then List.map unit_result suboptis else suboptis in
   let suboptis, opt_ineqn =
     partition_map_some
       (validate ~equation:false common_equations ineqn) suboptis in
@@ -708,7 +749,26 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
     let known = with_params suboptis in
     map_some (fun (pair, params) ->
         if deferred known pair params then None else Some pair) known in
-  let suboptis = list_take knobs.max_subopti_postcond suboptis in
+  (* A contract's variables and their copies in an opened package give the
+     same bound many spellings. Do not let the implied ones use up the
+     limit. *)
+  let over_contract (w1, w2) = on_contract w1 || on_contract w2 in
+  let limit = knobs.max_subopti_postcond in
+  let suboptis =
+    if limit > 0 && List.length suboptis > limit &&
+       List.exists over_contract suboptis then
+      let eqs, ineqs, _, _ =
+        solve ~eqn:common_equations ~ineqn ~cmp_v ~cmp_w q.uni_v in
+      let rec strongest kept = function
+        | pair :: rest ->
+          let implied = over_contract pair && List.exists (fun known ->
+              implies ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [known]
+                [] [] [] [pair]) (kept @ rest) in
+          strongest (if implied then kept else pair :: kept) rest
+        | [] -> List.rev kept in
+      strongest [] suboptis
+    else suboptis in
+  let suboptis = list_take limit suboptis in
   (* A supplier may already state an extremum that the face search missed.
      Only keep public bounds on the result that hold in every region. *)
   let summary = lazy (

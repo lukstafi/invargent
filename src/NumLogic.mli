@@ -503,6 +503,8 @@ module type SideTable =
     type key
     type t
     val build : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w list -> t
+    (** A table of these rows as they are, without the rows they chain to. *)
+    val of_closed : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w list -> t
     val find_opt : t -> key -> (Num.num * Defs.loc) option
     val fold : (key -> Num.num * Defs.loc -> 'a -> 'a) -> t -> 'a -> 'a
     val unsplit :
