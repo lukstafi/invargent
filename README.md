@@ -166,6 +166,8 @@ The test executable takes ounit2's options after `--`, plus `-only-name <substri
 
 Two `RationalSimplex` cases skip by default because their searches run for minutes. `INVARGENT_SIMPLEX_STOPS=1 dune exec src/Tests.exe -- -only-name '#1055: validation stops'` runs them.
 
+The `HoleFill` cases check typed-hole reports against inference. Each case generates small programs with one hole, fills the hole with a boolean, integers, a pair and a function, and compares what inference accepts with what the report admits. `src/HoleFillTest.ml` lists the known disagreements by issue, and a case fails when its list is out of date in either direction. `INVARGENT_HOLE_SWEEP=SEED/COUNT dune exec src/Tests.exe -- -only-name '#1100: wide sweep'` draws up to COUNT programs per family from another seed. It fails with every disagreement that the lists lack, including new programs with a known cause.
+
 CI pins z3 5.4.1 because resource counts depend on the solver version. Before changing the pin or the default `-check_rlimit`, run these two tests with the proposed settings.
 
 ```sh
