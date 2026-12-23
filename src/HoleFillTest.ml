@@ -115,8 +115,8 @@ let admits r ty =
 type verdict =
   | Agrees
   | Unsettled
-  (** Inference accepted no filling that the report admits, so the rest of
-      the program may be what it refuses. *)
+  (** Inference accepted no filling, and gave up on every one that the report
+      admits. *)
   | Refused  (** The hole has no report, and some filling is not accepted. *)
   | Admits of string  (** Names from {!fillings}, separated by spaces. *)
   | Excludes of string
@@ -180,8 +180,7 @@ let judge source =
             not admitted && o = Accepted) in
         let show = String.concat " " in
         (match lost, excluded with
-         | _ when accepted = [] -> Unsettled
-         | [], [] -> Agrees
+         | [], [] -> if accepted = [] then Unsettled else Agrees
          | _, [] -> Admits (show lost)
          | [], _ -> Excludes (show excluded)
          | _ -> Admits_and_excludes (show lost, show excluded)) in
@@ -263,7 +262,7 @@ let families = [
   { name = "a bound hole"; numeric_guard = true;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in %s0" (maybe_rec g) (uses g "h"));
-    marks = "rrrr!rr-rrrrr-rrr!-r-!rr!?rr!=";
+    marks = "rrrr!rr-rrrrr-rrr!-r-!rr!!rr!=";
     known = [
       later_use, [
         {|let f = fun u -> let rec h = ? in let m = function y when h <= 3 -> True | _ -> False in 0|},
@@ -274,6 +273,8 @@ let families = [
         Admits "bool pair fun";
         {|let f = fun u -> let rec h = ? in let rec a = h in let _ = Two (a, 0) in 0|},
         Admits "bool -1 4 pair fun";
+        {|let f = fun u -> let rec h = ? in let rec a = h in let _ = Two (a, 0) in let (_, _) = a in 0|},
+        Admits "bool pair fun";
         {|let f = fun u -> let rec h = ? in let _ = Two (h, 0) in 0|},
         Admits "bool -1 4 pair fun";
       ];
@@ -303,7 +304,7 @@ let families = [
   { name = "a toplevel recursive call"; numeric_guard = false;
     generate = (fun g ->
       sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
-    marks = "-!-!-===!===-!===?!----===-=!!";
+    marks = "-!-!-===!===-!===!!----===-=!!";
     known = [
       toplevel_call, [
         {|let rec g = fun u -> let _ = (g True) 0 in ?|},
@@ -314,6 +315,8 @@ let families = [
         Admits "bool -1 4 pair fun";
         {|let rec g = fun u -> let (a, _) = ((g True), 0) in let _ = Two (a, 0) in ?|},
         Admits "-1 4";
+        {|let rec g = fun u -> let _ = (g True) + 1 in let (_, _) = (g True) in ?|},
+        Admits "bool pair fun";
         {|let rec g = fun u -> let _ = positive (g True) in ?|},
         Admits "bool -1 pair fun";
         {|let rec g = fun u -> let _ = (g True) + 1 in ?|},
@@ -397,6 +400,9 @@ let named = [
   toplevel_call, [
     {|let rec g = fun k -> let _ = positive (g 0) in ?|},
     "any type", Admits "bool -1 pair fun";
+    (* No type meets both uses, so every filling is a mismatch. *)
+    {|let rec g = fun u -> let _ = (g True) 0 in let _ = (g True) + 1 in ?|},
+    "any type", Admits "bool -1 0 4 pair fun";
   ];
   asserted_bound, [
     {|let f = fun u -> let p = ? in assert num p <= 3; 0|},
