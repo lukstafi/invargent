@@ -119,16 +119,50 @@ let sites ~mutations items tokens =
   |> Holes.json_list in
   if mutations then Printf.sprintf "[%d,%s]" !test_count ranges else ranges
 
+(* The options whose readers lie in the inference, the checker or the hole
+   report, which the probe calls itself. [InvarGenT.process_file] reads the
+   others, or they print to standard output, where a caller expects one JSON
+   value, or nothing reads them. An option of the compiler missing here is
+   refused, and bench/test_guard_holes.py fails until it is classified. The
+   [mutations] mode only parses: it takes the same options so that a manifest
+   row's flags can be passed unchanged. *)
+let honoured = [
+  "-full_annot"; "-not_annotating_fun"; "-annotating_letin"; "-show_extypes";
+  "-keep_assert_false"; "-allow_dead_code"; "-force_no_dead_code";
+  "-term_abduction_timeout"; "-term_abduction_fail";
+  "-convergence_step"; "-early_postcond_abd"; "-iterations_timeout";
+  "-num_abduction_rotations"; "-num_prune_at"; "-num_abduction_timeout";
+  "-num_abduction_candidates"; "-num_abduction_fail"; "-num_search_rows";
+  "-guard_abduction_work"; "-no_num_abduction"; "-more_general_num";
+  "-affine_penalty"; "-reward_constrn";
+  "-complexity_penalty"; "-concl_abd_penalty"; "-abd_lin_thres_scaling";
+  "-abd_pow_scaling"; "-prefer_bound_to_local"; "-prefer_bound_to_outer";
+  "-only_off_by_1"; "-same_with_assertions"; "-stronger_pruning";
+  "-richer_answers"; "-prefer_guess"; "-more_existential";
+  "-postcond_rotations"; "-postcond_opti_limit"; "-postcond_subopti_limit";
+  "-disable"; "-no_cycles";
+  "-check_solver"; "-check_log"; "-check_rlimit"; "-check_timeout";
+  "-reached"; "-trace"; "-trace_answers";
+]
+
+let refusal = function
+  | "-auto" ->
+    "the probe runs one search. \
+     Pass the winning settings in bench/auto_settings.tsv instead"
+  | "-inform" | "-time" | "-check_verbose" | "-list_strategies" ->
+    "the probe's standard output is one JSON value"
+  | "-no_alien_prem" | "-passing_ineq_trs" ->
+    "the probe's search, like the compiler's, does not read this setting"
+  | _ -> "the probe takes only options of the inference and the checker it calls"
+
 let () =
   let options, _ = InvarGenT.cli_options () in
-  (* The probe calls the inference below [process_file], where the -auto
-     schedule runs, so it would measure one search under the initial settings. *)
-  let options = List.map (function
-      | ("-auto" as name, _, _), _ ->
-        let doc = "not supported: the probe runs one search. \
-                   Pass the winning settings in bench/auto_settings.tsv instead" in
-        name, Arg.Unit (fun () -> raise (Arg.Bad (name ^ " is " ^ doc))), " Is " ^ doc
-      | option, _ -> option) options in
+  let options = List.map (fun (((name, _, _) as option), _) ->
+      if List.mem name honoured then option
+      else
+        let doc = "not supported: " ^ refusal name in
+        name, Arg.Unit (fun () -> raise (Arg.Bad (name ^ " is " ^ doc))), " Is " ^ doc)
+      options in
   let args = ref [] in
   Arg.parse options (fun s -> args := s :: !args)
     "GuardProbe (baseline|report|check|mutations) NAME [fixture flags]";
