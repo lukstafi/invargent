@@ -1347,7 +1347,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       incr next_oe_id;
       let oe_fvs, (oe_lo, oe_hi) = match oe_kind with
         | Oe_cns _ | Oe_abort -> [], (max_int, 0)
-        | Oe_hole h -> [], (h.hole_id, h.hole_id)
+        | Oe_hole h ->
+          (* A closure around a guard hole captures what the detached
+             branches use, so that discovery can find it (#1102). *)
+          Option.fold ~none:[] ~some:(fun gh -> gh.gh_uses) h.hole_guard,
+          (h.hole_id, h.hole_id)
         | Oe_var (x, _) | Oe_global_alias (x, _) -> [x], (max_int, 0)
         | Oe_seq (es, ret) ->
           let all = match ret with Some e -> e :: es | None -> es in
@@ -4056,6 +4060,17 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let lets = ref VarSet.empty in
     let atoms = positioned_atoms ~lets [] item_cn in
     atoms, !lets) in
+  (* The solution of the item's type equations, and the variables that its
+     other atoms constrain. The check of a guard's branches enforces [NotEx]. *)
+  let item_types = lazy (
+    let eqs, rest = List.partition (function Eqty _ -> true | _ -> false)
+        (List.map (fun (_, a) -> subst_atom sb a) (fst (Lazy.force item_atoms))) in
+    match unify ~use_quants:false empty_q eqs with
+    | exception (Contradiction _ | NoAnswer _) -> None
+    | {cnj_typ; _} ->
+      let rest = List.filter (function NotEx _ -> false | _ -> true) rest in
+      Some ((fun t -> subst_typ cnj_typ (subst_typ sb t)),
+            fvs_formula (subst_formula cnj_typ rest))) in
   let single_hole h =
     List.for_all (fun o -> o.hole_loc = h.hole_loc) observations in
   let plain_entry = {local_preconds = []; open_result = VarSet.empty;
@@ -4071,11 +4086,34 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let fresh = ref VarSet.empty in
     let links = resolve ~generalized:fresh (List.concat_map (fun o ->
         match Lazy.force o with Local_precond (a, _) -> [a] | _ -> []) h.hole_scope) in
+    (* The solved link of an enclosing lambda states nothing, yet its
+       variables count as given, and the branches cannot choose a type that
+       mentions one. They may choose the result's type when nothing else in
+       the item depends on it: neither an atom, such as a caller's assertion,
+       nor another hole, whose branches could choose differently or constrain
+       a local that they use (#1102). *)
+    let free_result () =
+      match subst_typ sb h.hole_goal with
+      | TVar v when var_sort v = Type_sort ->
+        (match Lazy.force item_types with
+         | None -> false
+         | Some (solve, fixed) ->
+           let dependent o =
+             let used = match o.hole_guard with
+               | None -> []
+               | Some gh -> List.filter_map (fun x ->
+                   Option.map (fun (_, _, ty) -> ty) (List.assoc_opt x o.hole_gamma)) gh.gh_uses in
+             fvs_typs (List.map solve (o.hole_goal :: used)) in
+           match solve (TVar v) with
+           | TVar v ->
+             not (VarSet.mem v fixed)
+             && List.for_all (fun o ->
+                 o.hole_loc = h.hole_loc || not (VarSet.mem v (dependent o))) observations
+           | _ -> false)
+      | _ -> false in
     if locals = [] then
-      (* The solved link of an enclosing lambda states nothing, yet its
-         variables would count as given, and the branches could not choose a
-         result type that no use of the lambda fixes (#1102). *)
-      (given_sep, {plain_entry with local_preconds = drop_reflexive links}), None
+      let links = if free_result () then drop_reflexive links else links in
+      (given_sep, {plain_entry with local_preconds = links}), None
     else
     (* The search marks the predicate's own generalized variables universal
        too. A hole may determine their structure, but cannot specialize a
