@@ -47,6 +47,8 @@ suffice</a></li>
 equations during abduction</a></li>
 <li><a href="#printing" id="toc-printing">Preserving the checked bound
 in the exported interface</a></li>
+<li><a href="#search-budget" id="toc-search-budget">The search budget on
+the erased rate</a></li>
 </ul>
 </nav>
 <p>Two safe calls to the same function can disagree about what a child
@@ -344,6 +346,22 @@ generated signatures matched byte for byte. The comparison driver takes
 the InvarGenT executable and optionally <code>--before-equations</code>
 with a binary from <code>752520c</code>. <a
 href="thesis-review-15.py">Runnable checks</a></p>
+</section>
+<section id="search-budget" class="level2">
+<h2>The search budget on the erased rate</h2>
+<p>The driver’s <code>erased_rate</code> replaces the bound
+<code>n≤max(j,-k+m+20)</code> with <code>n≤max(j,m+16)</code>. On
+mac-studio, revision <code>4158333</code> reported numerical abduction
+failure and suggested raising <code>-num_abduction_timeout</code>. With
+the candidate cap, <code>-trace</code> recorded twelve first searches
+using all 100,000 candidate work items, and the failure named
+<code>-num_abduction_timeout</code>,
+<code>-num_abduction_candidates</code> and
+<code>-num_abduction_fail</code>. The two-client control with the rate
+intact passed the checker, and its generated OCaml ran. <a
+href="thesis-review-15.py">Driver</a> · <a
+href="https://github.com/lukstafi/invargent/issues/43">Search
+limits</a></p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

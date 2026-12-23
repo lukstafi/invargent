@@ -46,12 +46,15 @@ function scanParagraph(lines, start, math) {
   return end;
 }
 
-function check(file, markdown) {
+// Split a source into lines with its fenced code blanked out. Return them
+// with the set of lines that begin inside display math, and an error for
+// an unclosed fence. check_headings.cjs shares this scan.
+function scan(file, markdown) {
   const errors = [];
   const where = i => file + ':' + (i + 1);
   const lines = markdown.split(/\r?\n/);
   const math = new Set();
-  // Blank out fenced code. A display that opens before a fence-like line
+  // A display that opens before a fence-like line
   // contains it, and a fence that opens first contains the delimiters. So
   // the text after a fence is scanned afresh.
   for (let i = 0, end = 0; i < lines.length; i++) {
@@ -73,6 +76,11 @@ function check(file, markdown) {
     }
     end = i + 1;
   }
+  return {lines, math, errors, where};
+}
+
+function check(file, markdown) {
+  const {lines, math, errors, where} = scan(file, markdown);
   // A line of math can open with a minus sign and is no list item.
   const isItem = i => !math.has(i) && item.test(lines[i]);
   lines.forEach((_, i) => {
@@ -83,19 +91,25 @@ function check(file, markdown) {
   return errors;
 }
 
-module.exports = check;
-
-if (require.main === module) {
+function* readSources() {
   const jca = path.join(__dirname, '..');
-  const errors = [];
-  let sources = 0;
   for (const dir of ['.', 'agent-collab', 'agent-collab/reviews', 'agent-collab/refined-datatypes']) {
     for (const name of fs.readdirSync(path.join(jca, dir)).sort()) {
       if (!name.endsWith('.md')) continue;
       const file = path.posix.join(dir, name);
-      errors.push(...check(file, fs.readFileSync(path.join(jca, file), 'utf8')));
-      sources++;
+      yield [file, fs.readFileSync(path.join(jca, file), 'utf8')];
     }
+  }
+}
+
+module.exports = Object.assign(check, {scan, readSources});
+
+if (require.main === module) {
+  const errors = [];
+  let sources = 0;
+  for (const [file, markdown] of readSources()) {
+    errors.push(...check(file, markdown));
+    sources++;
   }
   console.log('Checked list boundaries in %d Markdown sources', sources);
   for (const error of errors) console.error(error);
