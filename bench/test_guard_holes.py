@@ -192,6 +192,19 @@ class SplitReports(unittest.TestCase):
         self.assertEqual((proc.returncode, proc.stdout), (2, ""))
         self.assertIn("base-1.tsv: example is also in ", proc.stderr)
 
+    def test_repeated_options_add_parts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory, name) for name in ("b1", "h1", "b2", "h2")]
+            for path, body in zip(paths, (BASELINE, BASELINE.replace("accepted", "refuted"),
+                                          self.OTHER, self.OTHER)):
+                path.write_text(HEADER + body, encoding="utf-8")
+            b1, h1, b2, h2 = paths
+            proc = subprocess.run(
+                [sys.executable, "-B", gh.__file__, "--compare", b1, "--head", h1,
+                 "--compare", b2, "--head", h2], capture_output=True, text=True, timeout=15)
+        self.assertEqual((proc.returncode, proc.stdout), (
+            1, "example baseline: baseline verdict changed ('accepted' -> 'refuted')\n"), proc.stderr)
+
     def test_strict_reads_every_part(self):
         whole = [BASELINE + SITE + self.OTHER + SUMMARY]
         for last, status in ((SUMMARY, 0), ("", 2)):

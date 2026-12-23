@@ -424,10 +424,11 @@ def main(argv=None):
     parser.add_argument("--slice", type=parse_slice, metavar="K/N",
                         help="run the K-th of N slices that together cover the manifest")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--compare", nargs="+", metavar="REPORT",
+    # A repeated --compare or --head adds reports: replacing them would skip a pair unseen.
+    modes.add_argument("--compare", nargs="+", action="extend", metavar="REPORT",
                        help="compare two saved guard-hole TSV reports, BASE and HEAD; "
                             "with --head, every REPORT is a part of the base")
-    parser.add_argument("--head", nargs="+", metavar="REPORT",
+    parser.add_argument("--head", nargs="+", action="extend", metavar="REPORT",
                         help="the parts of the head report for --compare")
     modes.add_argument("--baseline", action="store_true",
                        help="run this build and compare it with the committed baseline")
