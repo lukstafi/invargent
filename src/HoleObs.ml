@@ -82,6 +82,9 @@ end) = struct
     gh_then_holes : bool;
     gh_else : (cnstrnt * (int * int) * bool) option;
     gh_ex_link : (int * int * typ * loc) option;
+    gh_else_open : (var_name * cnstrnt) option;
+    (** The [else] arm of a plain [if], with a result variable of its own in
+        place of the hole's goal. *)
     gh_contracts : (int * typ_scheme option Lazy.t) list;
     (** Structural contracts of the local definitions complete at the hole,
         each composed only from contracts completed before it (#1037).
@@ -98,6 +101,11 @@ end) = struct
     gh_instances : (VarSet.t * string) list ref;
     (** The variables of each scheme the definition instantiates, with the
         name of the function or constructor. *)
+    gh_calls : loc list ref;
+    (** The uses of each recursive definition within its own body. *)
+    gh_passing : int list;
+    (** The predicates of the inferred definitions that hold the hole, or are
+        nested in one that does. What they return can depend on the hole. *)
   }
 
   (* What an arm of a choice requires of a hole (#1032). *)
