@@ -150,17 +150,18 @@ let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ?(rigid_params = VarSet.empty) eqn =
     if not (uni_v v) || VarSet.mem v bvs then 2
     else if VarSet.mem v rigid_params then 1
     else 0 in
-  let cmp_v v1 v2 =
+  let order v1 v2 =
     let c = compare (tier v1) (tier v2) in
     if c <> 0 then c else cmp_v v1 v2 in
-  let cmp_w = order_rows cmp_v in
-  let eqn = List.map (norm_w ~cmp_v) eqn in
-  let rev_sb, _, _, _ = solve ~eqn ~cmp_v ~cmp_w uni_v in
-  MonMap.filter (fun m (vars, _, _) ->
+  let cmp_w = order_rows order in
+  let eqn = List.map (norm_w ~cmp_v:order) eqn in
+  let rev_sb, _, _, _ = solve ~eqn ~cmp_v:order ~cmp_w uni_v in
+  (* The caller substitutes these bindings under its own order. *)
+  MonMap.map (norm_w ~cmp_v) (MonMap.filter (fun m (vars, _, _) ->
       let m_tier = List.fold_left (fun acc v -> min acc (tier v)) 2 (Coord.var_list m) in
       m_tier < 2 &&
       not (List.exists (fun (m', _) ->
-          List.exists (fun v' -> tier v' <= m_tier) (Coord.var_list m')) vars)) rev_sb
+          List.exists (fun v' -> tier v' <= m_tier) (Coord.var_list m')) vars)) rev_sb)
 
 let revert_cst ~cmp_v qcmp_v uni_v eqn =
   let c_eqn, eqn = partition_map

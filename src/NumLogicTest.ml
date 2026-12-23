@@ -622,7 +622,28 @@ let tests = "NumLogic" >::: [
     refused "solve ~ineqn" (fun () -> solve ~ineqn:[w] (fun _ -> false));
     refused "solve ~optis" (fun () -> solve ~optis:[row compare 1, w] (fun _ -> false));
     refused "solve ~suboptis" (fun () -> solve ~suboptis:[w, row compare 1] (fun _ -> false));
-    refused "solve ~cnj'" (fun () -> solve ~cnj':[Leq_w w] (fun _ -> false)));
+    refused "solve ~cnj'" (fun () -> solve ~cnj':[Leq_w w] (fun _ -> false));
+    let a_is_b, _, _, _ = NumLogic.solve ~eqn:[sum_w ~cmp_v:flipped w
+          ([Coord.of_var (VNam (Num_sort, "a")), !/(-2)], !/0, dummy_loc)]
+        ~cmp_v:flipped ~cmp_w:(order_rows flipped) (fun _ -> false)
+    and _, bounds, _, _ = NumLogic.solve ~ineqn:[w]
+        ~cmp_v:flipped ~cmp_w:(order_rows flipped) (fun _ -> false) in
+    refused "solve ~eqs" (fun () -> solve ~eqs:a_is_b (fun _ -> false));
+    refused "solve ~eqs'" (fun () -> solve ~eqs':a_is_b (fun _ -> false));
+    refused "solve ~ineqs" (fun () -> solve ~ineqs:bounds (fun _ -> false)));
+  "#1106: revert_uni returns bindings in the caller's order" >:: (fun () ->
+    let v name = VNam (Num_sort, name) in
+    let u = v "u" and x = v "x" and r = v "r" in
+    let place v0 = if v0 = u then 0 else if v0 = x then 1 else 2 in
+    let cmp_v v1 v2 = compare (place v1) (place v2) in
+    let row terms = norm_w ~cmp_v
+        (List.map (fun (v, k) -> Coord.of_var v, !/k) terms, !/0, dummy_loc) in
+    let sb = Invargent_search.NumCands.revert_uni ~cmp_v ~cmp_w:(order_rows cmp_v)
+        ~uni_v:(fun v -> v = u || v = r) ~bvs:VarSet.empty
+        ~rigid_params:(VarSet.singleton r) [row [u, 1; r, -1; x, -1]] in
+    let expected, _, _ = row [x, 1; r, 1]
+    and vars, _, _ = MonMap.find (Coord.of_var u) sb in
+    assert_bool "u = x + r, sorted as x, r" (vars = expected));
   "#1106: abduction probes let Unsorted_row escape" >:: (fun () ->
     let open Invargent_search in
     let run ?probe_unsolvable attempt =

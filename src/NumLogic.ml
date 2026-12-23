@@ -1722,20 +1722,6 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     ?reduce_pending
     ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
     ~cmp_v ~cmp_w uni_v =
-  (* The first term of a row becomes its pivot, so a row sorted by another
-     order would be solved for the wrong variable. *)
-  if BuildProfile.check_rows then begin
-    let cmp_m = cmp_mon cmp_v in
-    let row (mons, _, _ as w) = require_sorted ~cmp_m "solve" mons [w] in
-    let pair (w1, w2) = row w1; row w2 in
-    List.iter row eqn;
-    List.iter row ineqn;
-    List.iter pair optis;
-    List.iter pair suboptis;
-    List.iter (function
-        | Eq_w w | Leq_w w -> row w
-        | Opti_w w12 | Subopti_w w12 -> pair w12) cnj'
-  end;
   let round_int = round_int && not strict in
   let storeable, use_quants, bvs = match use_quants with
     | Ignore_viol -> false, false, VarSet.empty
@@ -1993,6 +1979,20 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   (solved_eqs, ineqs, optis, suboptis), eqn0, ineqn0, WSet.elements (wset_of_list implicits),
   !quant_viol_cnj, (optis1, more_ineqn)
 
+let state_ordered ~cmp_v (eqs, ineqs, optis, suboptis) =
+  let cmp_m = cmp_mon cmp_v in
+  let sorted_w (mons, _, _) = sorted_mons cmp_m mons in
+  let pivoted m mons =
+    (match mons with [] -> true | (m0, _) :: _ -> cmp_m m m0 < 0) &&
+    sorted_mons cmp_m mons in
+  MonMap.for_all (fun m (mons, _, _) -> pivoted m mons) eqs &&
+  MonMap.for_all (fun m (wl, wr) ->
+      CombMap.for_all (fun mons _ -> pivoted m mons) wl &&
+      CombMap.for_all (fun mons _ -> pivoted m mons) wr)
+    ineqs &&
+  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) optis &&
+  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) suboptis
+
 type num_solution = w_subst * ineqs * optis * suboptis
 
 type solve_eqn_result = {
@@ -2009,6 +2009,24 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
     ?(eqs=MonMap.empty) ?(ineqs=MonMap.empty) ?(eqs'=MonMap.empty)
     ?(optis=[]) ?(suboptis=[]) ?(eqn=[]) ?(ineqn=[]) ?(cnj=[]) ?(cnj'=[])
     ~cmp_v ~cmp_w uni_v =
+  (* The first term of a row becomes its pivot, and solved rows are reused
+     under the pivots they have. Rows sorted by another order would be solved
+     for the wrong variables. *)
+  if BuildProfile.check_rows then begin
+    let cmp_m = cmp_mon cmp_v in
+    let row (mons, _, _ as w) = require_sorted ~cmp_m "solve" mons [w] in
+    List.iter row eqn;
+    List.iter row ineqn;
+    List.iter (function
+        | Eq_w w | Leq_w w -> row w
+        | Opti_w (w1, w2) | Subopti_w (w1, w2) -> row w1; row w2) cnj';
+    List.iter (fun state ->
+        if not (state_ordered ~cmp_v state) then
+          raise (Unsorted_row (Format.asprintf
+              "solve: a state is not solved in the given variable order:@ %a"
+              pr_state state)))
+      [eqs, ineqs, optis, suboptis; eqs', MonMap.empty, [], []]
+  end;
   let all_implicit = ref [] in
   let all_eqn = ref [] in
   let all_ineqn = ref [] in
@@ -2534,20 +2552,6 @@ let formula_of_state (eqs, ineqs, optis, suboptis) =
 (* Solved numeric states use the unrestricted variable order of make_cmp. *)
 let state_cmp_v v1 v2 = compare v2 v1
 let state_cmp_w = order_rows state_cmp_v
-
-let state_ordered ~cmp_v (eqs, ineqs, optis, suboptis) =
-  let cmp_m = cmp_mon cmp_v in
-  let sorted_w (mons, _, _) = sorted_mons cmp_m mons in
-  let pivoted m mons =
-    (match mons with [] -> true | (m0, _) :: _ -> cmp_m m m0 < 0) &&
-    sorted_mons cmp_m mons in
-  MonMap.for_all (fun m (mons, _, _) -> pivoted m mons) eqs &&
-  MonMap.for_all (fun m (wl, wr) ->
-      CombMap.for_all (fun mons _ -> pivoted m mons) wl &&
-      CombMap.for_all (fun mons _ -> pivoted m mons) wr)
-    ineqs &&
-  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) optis &&
-  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) suboptis
 
 (* Normalize and re-solve an imported state only when its stored pivots or
    monomial lists do not already follow [cmp_v] (for example, a [holds] state
