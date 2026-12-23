@@ -4071,7 +4071,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let fresh = ref VarSet.empty in
     let links = resolve ~generalized:fresh (List.concat_map (fun o ->
         match Lazy.force o with Local_precond (a, _) -> [a] | _ -> []) h.hole_scope) in
-    if locals = [] then (given_sep, {plain_entry with local_preconds = links}), None else
+    if locals = [] then
+      (* The solved link of an enclosing lambda states nothing, yet its
+         variables would count as given, and the branches could not choose a
+         result type that no use of the lambda fixes (#1102). *)
+      (given_sep, {plain_entry with local_preconds = drop_reflexive links}), None
+    else
     (* The search marks the predicate's own generalized variables universal
        too. A hole may determine their structure, but cannot specialize a
        written binder or a pattern witness. Prefer those representatives. *)

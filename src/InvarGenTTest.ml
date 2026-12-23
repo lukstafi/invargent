@@ -9501,15 +9501,111 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
         (* The operand names a result computed outside its own frame. *)
         guard ^ "let p = g () in p; ()", "unresolved branch";
       ]);
-  "#1038 refusal: a guard's closure captured by a branch, with or without a sequence" >:: (fun () ->
-      (* This is what still masks liquid_simplex_step_6a at 2584: entering
-         the branch refuses the captured guard before any operand runs. *)
-      let guard = "let f : ∀n. Integer n → Bool → () = fun x b -> \
-        let g = fun () -> if ? then need_pos x else () in " in
+  "#1102 guard: a branch that captures the guard's closure keeps its report" >:: (fun () ->
+      let guard = "let g = fun () -> if ? then need_pos x else () in " in
+      (* Defining the closure inside the branch gives the same report, but
+         for the hole's position in the first line. *)
+      let same_report_as_inside ?(guard=guard) use =
+        let report body =
+          let r, g = single_guard (seq_branch_guard body) in
+          let shown = Format.asprintf "%a" (Holes.pr_report ?source:None) r in
+          List.tl (String.split_on_char '\n' shown), r, g in
+        let inside, _, _ = report ("if b then (" ^ guard ^ use ^ ") else ()") in
+        let captured, r, g = report (guard ^ "if b then (" ^ use ^ ") else ()") in
+        assert_equal ~msg:use ~printer:(String.concat "\n") inside captured;
+        r, g in
+      List.iter (fun use ->
+          let r, g = same_report_as_inside use in
+          assert_equal ~msg:use Holes.Goal r.Holes.status;
+          assert_equal ~msg:use [] r.requires;
+          assert_equal ~msg:use (Some "1 <= x") g.Holes.guard_edit;
+          let spliced = apply_guard (seq_branch_guard (guard ^ "if b then (" ^ use ^ ") else ()")) in
+          let _, annot = infer_source (spliced ^ "let run_pos = f 2 True\nlet run_zero = f 0 True\n") in
+          check_and_run annot)
+        [ "g (); ()";
+          "let _ = g () in ()";
+          "g ()";
+          (* The operand's call is reached through a second closure. *)
+          "let h = fun k -> k () in h g; ()";
+          (* So is this one, from a branch nested in a loop. *)
+          "let rec l i = if i <= 3 then (g (); l (i + 1)) else () in l 0; ()" ];
+      (* The branch sits in the closure too. *)
+      let guard = "let g = fun () -> if b then (if ? then need_pos x else ()) else () in " in
+      let _, g = same_report_as_inside ~guard "g (); ()" in
+      assert_equal (Some "1 <= x") g.Holes.guard_edit;
+      (* A loop's branches capture the loop, whose body holds the guard. *)
+      let _, g = single_guard (seq_guard_header ^ "let f : ∀n. Integer n → () = fun x -> \
+        let rec g k = let h = fun () -> if ? then need_pos k else () in \
+        if k <= 5 then (h (); g (k + 1)) else () in g x\n") in
+      assert_equal (Some "1 <= k") g.Holes.guard_edit);
+  "#1102 guard: a result that no use fixes is the branches' to choose" >:: (fun () ->
+      List.iter (fun body ->
+          let _, g = single_guard (seq_branch_guard body) in
+          assert_equal ~msg:body (Some "1 <= x") g.Holes.guard_edit)
+        [ "let g = fun () -> if ? then need_pos x else () in let _ = g () in ()";
+          "let g = fun () -> fun u -> if ? then need_pos x else () in let _ = g () 1 in ()";
+          "let g = fun () -> if ? then need_pos x else () in ()" ];
+      let _, g = single_guard (seq_branch_guard
+          "let g = fun () -> if ? then need_pos x else 0 in let _ = g () in ()") in
+      assert_equal None g.Holes.guard_edit;
+      assert_equal (Some (Holes.Else_fails (Some "Type mismatch"))) g.else_status;
+      (* The guarded branches never see that [k] has the type of the result. *)
+      let _, g = single_guard (seq_branch_guard
+          "let h = fun k -> let g = fun () -> if ? then need_pos x else () in \
+           let _ = (if b then g () else k) in () in ()") in
+      assert_quantifier_refusal g;
+      (* Nor can the branches choose a written binder. *)
+      let _, g = single_guard (seq_branch_guard
+          "let rec m : ∀a. a → a = fun y -> \
+           let g = fun () -> if ? then need_pos x else () in g () in ()") in
+      assert_quantifier_refusal g;
+      (* Without a signature nothing fixes the type of [x], in a branch or not. *)
+      List.iter (fun use ->
+          let _, g = single_guard (seq_guard_header ^
+            "let f b x = let g = fun () -> if ? then need_pos x else () in " ^ use ^ "\n") in
+          assert_quantifier_refusal g)
+        ["(); g ()"; "if b then (g (); ()) else ()"]);
+  "#1102 refusal: what a branch's use of a captured closure can still lose" >:: (fun () ->
+      let def = "let f : ∀n. Integer n → Bool → () = fun x b -> " in
+      let guard = def ^ "let g = fun () -> if ? then need_pos x else () in " in
+      let number = "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" ^
+        def ^ "let g = fun () -> if ? then x else 1 in " in
       assert_seq_refusals [
-        guard ^ "if b then (g (); ()) else ()", "unresolved branch";
-        guard ^ "if b then (let _ = g () in ()) else ()", "unresolved branch";
-      ]);
+        (* A callback of the caller, invoked in the branch. *)
+        def ^ "let run = fun k -> if b then (k (); ()) else () in \
+          run (fun () -> if ? then need_pos x else ())", "unresolved branch";
+        def ^ "let run = fun k -> let m = fun () -> k () in if b then (m (); ()) else () in \
+          run (fun () -> if ? then need_pos x else ())", "unresolved branch";
+        (* Uses of the guard's result inside the branch and after it. *)
+        number ^ "if b then (let _ = positive (g ()) in ()) else ()", "invoked local closure";
+        number ^ "if b then (let r = g () in let _ = positive r in ()) else ()", "later use";
+        number ^ "let r = (if b then g () else 1) in let _ = positive r in ()", "unresolved branch";
+        number ^ "if b then (let m = fun () -> g () in let _ = positive (m ()) in ()) else ()",
+        "invoked local closure";
+        (* The branch captures the result, not the closure. *)
+        guard ^ "let r = g () in if b then r else ()", "unresolved branch";
+        (* A closure that leaves the branch. *)
+        guard ^ "let c = (if b then g else (fun () -> ())) in c ()", "unresolved branch";
+        number ^ "let c = (if b then (fun () -> positive (g ())) else (fun () -> True)) in ()",
+        "unresolved branch";
+        (* A closure that nothing calls, built before the branch or in it. *)
+        number ^ "let m = fun () -> positive (g ()) in if b then (let _ = g () in ()) else ()",
+        "unresolved branch";
+        number ^ "if b then (let m = fun () -> positive (g ()) in ()) else ()", "unresolved branch";
+        (* An arm that no value reaches is typed all the same. *)
+        number ^ "match b with _ -> (let _ = g () in ()) | True -> (let _ = positive (g ()) in ())",
+        "unresolved branch";
+        (* A hole that a call encloses could take a requirement from [k]. *)
+        def ^ "let g = fun k -> k ? in if b then (g need_pos; ()) else ()", "unresolved branch";
+      ];
+      (* The branches of another guard are not replayed. *)
+      let two = seq_guard_header ^ guard ^
+        "if b then (g (); ()) else (if ? then need_pos (g ()) else ())\n" in
+      match fst (run_hole_obs_test two) with
+      | [captured; other] ->
+        assert_hole_unavail "a use in detached branches" "detached branches of a guard hole" captured;
+        assert_equal Holes.Goal other.Holes.status
+      | rs -> assert_failure (Printf.sprintf "expected two holes, got %d" (List.length rs)));
   "#773 guard: inferred countdown checks every input and recursive call" >:: (fun () ->
       let check name operand body =
         let source = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
@@ -10354,6 +10450,12 @@ external let any : ∀a. a → () = "fun _ -> ()"
     ~forced_row:"row_op_aux2 i i' j;" (fun r g ->
       assert_integer_locals r ["i"; "i'"; "j"];
       assert_guard_bounds 4 g);
+  (* The branches of row_op_aux3 capture row_op_aux2, which runs the loop that
+     holds this guard. The report equals that of a call outside every branch
+     (#1102). *)
+  guard_mask_case "liquid_simplex_step_6a" 2584 "j + 1 <= n" (fun masked ->
+      let _, g = single_guard masked in
+      assert_guard_bounds 6 g);
   simplex_inner "liquid_simplex_step_6a_3" 2715 "norm a i j" (fun _ g ->
       assert_guard_bounds 5 g);
   tower_guard "liquid_tower_harder" 1648;

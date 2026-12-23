@@ -163,7 +163,10 @@ end) = struct
        RHS captures any outer variable or forms an alias cycle (collection
        skips its body), caller-dependent closures crossing a branch choice,
        refutable [let], or branching/aborting sibling, outer holes captured
-       into, applied to, or returned from a branch, holes in refutable/later
+       into, applied to, or returned from a branch (an unattached guard hole
+       in the body of a captured closure that does not depend on its caller
+       keeps its report, #1102, unless code that discovery does not replay
+       can reach it), holes in refutable/later
        guards or shadowed arms under an enclosing call or constructor,
        non-enclosing [Oe_abort], refutable [let], or non-tail choice [Lam]
        during collection, bare constrained functions ([Ov_cns_ref]) invoked
@@ -537,7 +540,8 @@ end) = struct
         recorded in
     (* The roots share one [seen] table, so a graph several roots capture
        is traversed once. *)
-    let iter_vals_holes ?(on_recur = ignore) allowed f vs =
+    let iter_vals_holes ?(on_recur = ignore) ?on_result allowed f vs =
+      let on_result = Option.value ~default:f on_result in
       let seen = Hashtbl.create 8 in
       let rec visit = function
         | Ov_none | Ov_unknown | Ov_hole _ | Ov_exhausted | Ov_cns_ref _ -> ()
@@ -545,7 +549,7 @@ end) = struct
         | Ov_recur r -> on_recur r
         | Ov_result (h, Escaped) ->
           let lo, hi = allowed in
-          if lo <= h.hole_id && h.hole_id <= hi then f h
+          if lo <= h.hole_id && h.hole_id <= hi then on_result h
         | Ov_rec_def (rd, _) ->
           if not (Hashtbl.mem seen rd.rd_id) then begin
             Hashtbl.add seen rd.rd_id ();
@@ -569,6 +573,36 @@ end) = struct
     let use_recur r = if not r.rr_written then r.rr_used <- true in
     let mark_val_holes_unavailable msg allowed v =
       iter_vals_holes ~on_recur:use_recur allowed (set_hole_unavailable msg) [v] in
+    (* A branch may call a closure it captures as if it had defined it
+       there (#1102). That suits an unattached guard in the closure's body:
+       no call encloses it, so its report depends only on where its result
+       goes, which the walk of each arm follows. Every other hole the value
+       reaches is refused: an attached one could be charged with a callback
+       that only this branch supplies, and a result was computed outside the
+       branch. A closure that depends on its caller is refused whole.
+       Returns whether the arms can reach such a guard. *)
+    let entered = Hashtbl.create 8 in
+    let refuse_entered ?except msg vs =
+      iter_vals_holes (1, max_int) (fun h ->
+          if Hashtbl.mem entered h.hole_id && except <> Some h.hole_id then
+            set_hole_unavailable msg h) vs in
+    (* Code that the walks do not replay can still use an admitted guard:
+       the detached branches of another guard, a shadowed arm, or a closure
+       that nothing calls. *)
+    let detached_uses = ref [] in
+    let built_lams = Hashtbl.create 32 in
+    let enter_captured msg allowed v =
+      let found = ref false in
+      let refuse = set_hole_unavailable msg in
+      (match v with
+       | (Ov_lam _ | Ov_rec_def _ | Ov_cns_rec _) when not (obs_val_caller_dep v) ->
+         iter_vals_holes ~on_recur:use_recur ~on_result:refuse allowed (fun h ->
+             if !(h.hole_seq_eligible) then begin
+               found := true;
+               Hashtbl.replace entered h.hole_id ()
+             end else refuse h) [v]
+       | _ -> mark_val_holes_unavailable msg allowed v);
+      !found in
     let merge_intervals ivs =
       let sorted = List.sort (fun (a1, b1) (a2, b2) ->
           let c = compare a1 a2 in if c <> 0 then c else compare b1 b2) ivs in
@@ -1493,6 +1527,8 @@ end) = struct
                 match List.assoc_opt x env with
                 | Some (Ov_result (h', _)) when h'.hole_id <> h.hole_id && Option.is_some h'.hole_guard ->
                   later_use h'
+                | Some v when obs_val_has_holes v ->
+                  detached_uses := (h.hole_id, v) :: !detached_uses
                 | _ -> ())
               gh.gh_uses)
           h.hole_guard;
@@ -1578,6 +1614,7 @@ end) = struct
       | Oe_global_alias (x, _) -> lookup_var env x None, false
       | Oe_lam (_, arms, shadowed_arms) ->
         let v = intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env in
+        if obs_val_has_holes v then Hashtbl.replace built_lams (obs_val_id v) v;
         (* One that reaches a recursive result can constrain it even when it
            is never called. *)
         if has_holes allowed oe || captures_recur env oe then
@@ -1886,31 +1923,39 @@ end) = struct
                   end else begin
                     (* Cutoff for outer holes at a branch choice: mark any outer
                        hole reachable through captured or argument closures as
-                       [Unavailable], and taint caller-dependent closures inside
+                       [Unavailable], except the guards [enter_captured]
+                       admits, and taint caller-dependent closures inside
                        conditional arms and guards so a caller that cannot enter
                        that alternative cannot attach its callback requirements to
                        a lexical hole inside it. *)
                     if any_holes then begin
-                      List.iter (fun (_, cv) ->
-                          mark_val_holes_unavailable obs_ambiguous_msg eff_allowed cv)
-                        cap_env;
+                      let guarding = List.filter
+                          (enter_captured obs_ambiguous_msg eff_allowed) (List.map snd cap_env) in
+                      let captures_guard env oe =
+                        guarding <> [] && List.exists (fun x ->
+                            match List.assoc_opt x env with
+                            | Some v -> List.memq v guarding
+                            | None -> false) oe.oe_fvs in
                       mark_val_holes_unavailable obs_ambiguous_msg eff_allowed v2;
                       let arm_results =
                         List.mapi (fun idx arm ->
                             let env' = bind_obs_env cap_env arm.oa_whole arm.oa_other v2 in
                             if List.exists (fun oe ->
-                                has_holes eff_allowed oe || captures_recur env' oe)
+                                has_holes eff_allowed oe || captures_recur env' oe
+                                || captures_guard env' oe)
                                 (arm_oes arm)
                             then begin
                               visit_arm eff_allowed lam_oe_id idx arm;
                               let carries env oe = captures_result env oe || captures_recur env oe in
-                              walk_choice_arm ~carries ~eff_unused ~rel_pos:body_rel_pos eff_allowed env' idx arm
+                              walk_choice_arm ~carries ~captures_guard ~eff_unused ~rel_pos:body_rel_pos eff_allowed env' idx arm
                             end else Ov_none)
                           arms in
                       List.iter (record joined_results lam_oe_id) arm_results;
-                      (* An arm that reaches a recursive result was walked, and
-                         its own result says whether it returns one. *)
-                      let unread = List.filter (fun v -> not (reaches_recur v))
+                      (* An arm that reaches a recursive result or a captured
+                         guard was walked, and its own result says whether it
+                         returns one. *)
+                      let unread = List.filter (fun v ->
+                          not (reaches_recur v || List.memq v guarding))
                           (v2 :: List.map snd cap_env) in
                       intern_ambiguous (arm_results @ unread), true
                     end else
@@ -1924,22 +1969,25 @@ end) = struct
              | _ -> ());
             res, br
           end
-    and walk_sub ?(carries = captures_result) ~eff_unused ~rel_pos allowed env sub =
-      if has_holes allowed sub || carries env sub then
+    and walk_sub ?(carries = captures_result) ?(captures_guard = fun _ _ -> false)
+        ~eff_unused ~rel_pos allowed env sub =
+      (* A captured guard lies outside the range of [sub]. *)
+      if captures_guard env sub then fst (walk ~eff_unused ~rel_pos allowed env sub)
+      else if has_holes allowed sub || carries env sub then
         fst (walk ~eff_unused ~rel_pos (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub)
       else Ov_none
     (* The comparisons of a guard constrain their operands. *)
-    and walk_guard ?carries allowed env g =
-      use_recurs (walk_sub ?carries ~eff_unused:false ~rel_pos:Pos_consumed allowed env g)
-    and walk_choice_arm ?carries ~eff_unused ~rel_pos allowed env' idx arm =
+    and walk_guard ?carries ?captures_guard allowed env g =
+      use_recurs (walk_sub ?carries ?captures_guard ~eff_unused:false ~rel_pos:Pos_consumed allowed env g)
+    and walk_choice_arm ?carries ?captures_guard ~eff_unused ~rel_pos allowed env' idx arm =
       let tainted = lazy (taint_caller_dep env') in
       (match arm.oa_first_guard with
        | Some g ->
          let g_env = if idx = 0 && not arm.oa_has_prem then env' else Lazy.force tainted in
-         walk_guard ?carries allowed g_env g
+         walk_guard ?carries ?captures_guard allowed g_env g
        | None -> ());
-      List.iter (walk_guard ?carries allowed (Lazy.force tainted)) arm.oa_later_guards;
-      walk_sub ?carries ~eff_unused ~rel_pos allowed (Lazy.force tainted) arm.oa_body in
+      List.iter (walk_guard ?carries ?captures_guard allowed (Lazy.force tainted)) arm.oa_later_guards;
+      walk_sub ?carries ?captures_guard ~eff_unused ~rel_pos allowed (Lazy.force tainted) arm.oa_body in
     (* A returned function can reach the caller through an alias. Defer its
        actual captures, even when its own body has no lexical hole. *)
     let returned = Hashtbl.create 8 in
@@ -1988,6 +2036,21 @@ end) = struct
           List.iter (walk_unapplied_arm ~joined ~eff_unused:lam_unused lam_oe_id false allowed env 1) shadowed_arms)
         batch
     done;
+    if Hashtbl.length entered > 0 then begin
+      List.iter (fun (hid, v) -> refuse_entered ~except:hid obs_detached_guard_msg [v])
+        !detached_uses;
+      Hashtbl.iter (fun _ -> function
+          | Ov_lam (_, lam_oe_id, arms, shadowed_arms, caps, _, _) ->
+            let refuse_captures arm =
+              refuse_entered obs_ambiguous_msg (List.filter_map (fun (x, v) ->
+                  if not (List.mem x arm.oa_vars)
+                  && List.exists (fun oe -> List.mem x oe.oe_fvs) (arm_oes arm)
+                  then Some v else None) caps) in
+            List.iteri (fun idx arm ->
+                if not (Hashtbl.mem visited_arms (lam_oe_id, idx)) then refuse_captures arm) arms;
+            List.iter refuse_captures shadowed_arms
+          | _ -> ()) built_lams
+    end;
     Hashtbl.iter (fun hid h ->
         if Hashtbl.mem consumed_reach hid then
           set_hole_unavailable obs_indirect_target_msg h)
