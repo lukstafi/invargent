@@ -514,6 +514,7 @@ let at_zero = only (Pick 0)
                                       capture_output=True, timeout=60)
                 self.assertEqual((proc.returncode, proc.stdout), (2, b""))
                 self.assertIn(b"-auto is not supported: the probe runs one search", proc.stderr)
+                self.assertNotIn(b"Retry a failed inference", proc.stderr)
         # Only -auto itself is refused, not an option that starts with it.
         self.assertEqual(gh.probe("check", [*ROW[:2], "-auto_timeout 5", "", ""], MAXIMUM),
                          "accepted")

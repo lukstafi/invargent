@@ -124,10 +124,10 @@ let () =
   (* The probe calls the inference below [process_file], where the -auto
      schedule runs, so it would measure one search under the initial settings. *)
   let options = List.map (function
-      | ("-auto" as name, _, doc), _ ->
-        name, Arg.Unit (fun () -> raise (Arg.Bad
-          "-auto is not supported: the probe runs one search. \
-           Pass the winning settings in bench/auto_settings.tsv instead")), doc
+      | ("-auto" as name, _, _), _ ->
+        let doc = "not supported: the probe runs one search. \
+                   Pass the winning settings in bench/auto_settings.tsv instead" in
+        name, Arg.Unit (fun () -> raise (Arg.Bad (name ^ " is " ^ doc))), " Is " ^ doc
       | option, _ -> option) options in
   let args = ref [] in
   Arg.parse options (fun s -> args := s :: !args)
