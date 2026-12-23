@@ -1,0 +1,499 @@
+(** Fills typed holes and compares the outcome with their reports (#1100).
+
+    A hole's report says what may stand in its place. Each program here has
+    one hole. The test infers the program with the hole, then with each of
+    {!fillings} in its place, and looks for three disagreements:
+    - {!Admits}: the report admits a filling that inference refuses, so it
+      lost a requirement;
+    - {!Excludes}: the report excludes a filling that inference accepts, so
+      it states too much;
+    - {!Refuses_needlessly}: the hole has no report although inference
+      accepts every filling.
+
+    Inference may also stop without having found the filling wrong. {!fill}
+    keeps that outcome apart, and it never makes a disagreement.
+
+    {!named} and {!families} list the known disagreements by cause. A case
+    fails when a program disagrees and its entry does not say so, and when an
+    entry's program no longer disagrees that way. A fix therefore removes the
+    entries it closes. Each family also pins how many of its reports agree
+    with inference, so a fix cannot close a gap by refusing holes that had a
+    correct report.
+
+    The test covers a [?] that stands for an expression. It leaves out guard
+    holes and case splits, whose reports have no goal to fill. It runs
+    without the checker. A lost requirement that every filling meets goes
+    unseen. *)
+
+open OUnit
+
+(* A [let rec] takes only a value on its right, and a number is not one, so
+   the integer fillings are names. *)
+let prelude = {|datatype Two : type
+datacons Two : ∀a. a * a ⟶ Two a
+external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let neg : ∀n. Integer n → Integer (-n) = "fun x -> -x"
+external let id : ∀a. a → a = "fun x -> x"
+external let minus : Integer (-1) = "-1"
+external let zero : Integer 0 = "0"
+external let four : Integer 4 = "4"
+|}
+
+(* Each filling's name in the lists below, its source and its type. *)
+let fillings =
+  let open Terms in
+  let bool = TCons (CNam "Bool", []) in
+  let integer n = TCons (CNam "Integer", [num (NumDefs.Cst (n, 1))]) in
+  let a = TVar (Defs.VNam (Defs.Type_sort, "filling")) in
+  ["bool", "True", bool;
+   "-1", "minus", integer (-1);
+   "0", "zero", integer 0;
+   "4", "four", integer 4;
+   "pair", "(1, True)", TCons (CNam "Tuple", [integer 1; bool]);
+   "fun", "(fun z -> z)", Fun (a, a)]
+
+let integers = ["-1"; "0"; "4"]
+
+type outcome =
+  | Accepted
+  | Mismatch
+  | Out_of_range
+  (** No numeric answer. This blames the filling only when inference accepts
+      another integer in its place. *)
+  | Gave_up
+
+(* Every program below needs a small part of this. The limit keeps a wide
+   sweep from hanging. *)
+let cpu_seconds = 10
+
+let infer ?on_holes source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let program = InvarGenT.parse (Lexing.from_string (prelude ^ source ^ "\n")) in
+  InvarGenT.with_attempt_timeout cpu_seconds (fun () ->
+      ignore (InvarGenT.infer ~check:false ?on_holes
+                (Infer.normalize_program program)))
+
+(* A message missing here fails the case, so that a new reason to refuse a
+   program is classified before it can hide a lost requirement. *)
+let outcome_of_failure = function
+  | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Mismatch
+  | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
+    Out_of_range
+  | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
+    when List.mem msg [
+        "term abduction failed"; "Answers do not converge";
+        "Quantifier violation"; "Unreachable match arm";
+        "Recursive call leaves the guard domain"]
+      || String.starts_with ~prefix:"A branch discarded as dead code" msg ->
+    Gave_up
+  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> Gave_up
+  | exn -> raise exn
+
+let fill source filling =
+  match String.split_on_char '?' source with
+  | [before; after] ->
+    let filled = before ^ filling ^ after in
+    (match infer filled with
+     | () -> Accepted
+     | exception exn ->
+       try outcome_of_failure exn with exn ->
+         assert_failure (Printf.sprintf "%s\nin %s" (Printexc.to_string exn) filled))
+  | _ -> invalid_arg ("HoleFillTest.fill: not one hole in " ^ source)
+
+(* A filling fits when its type can equal the goal under the facts the report
+   states. The goal of "any type" is a variable, which equals any type. *)
+let admits r ty =
+  match r.Holes.goal with
+  | None -> assert_failure "a report without a goal"
+  | Some goal ->
+    Result.is_ok (Infer.check_conjunction_sat Defs.empty_q
+                    (Terms.Eqty (goal, ty, Defs.dummy_loc) :: r.requires @ r.given))
+
+type verdict =
+  | Agrees
+  | Unsettled
+  (** Inference accepted no filling that the report admits, so the rest of
+      the program may be what it refuses. *)
+  | Refused  (** The hole has no report, and some filling is not accepted. *)
+  | Admits of string  (** Names from {!fillings}, separated by spaces. *)
+  | Excludes of string
+  | Refuses_needlessly
+
+let show_verdict = function
+  | Agrees -> "Agrees"
+  | Unsettled -> "Unsettled"
+  | Refused -> "Refused"
+  | Admits names -> Printf.sprintf "Admits %S" names
+  | Excludes names -> Printf.sprintf "Excludes %S" names
+  | Refuses_needlessly -> "Refuses_needlessly"
+
+let is_disagreement = function
+  | Admits _ | Excludes _ | Refuses_needlessly -> true
+  | Agrees | Unsettled | Refused -> false
+
+let show_report r =
+  String.concat ", " (Holes.goal_str r :: Holes.atoms_str r.Holes.requires)
+
+(** The report and the verdict on it, or [None] when inference does not
+    finish the program with its hole. *)
+let judge source =
+  let reports = ref [] in
+  match infer ~on_holes:(fun rs -> reports := rs @ !reports) source with
+  | exception (Terms.Contradiction _ | Terms.NoAnswer _ | Defs.Attempt_timeout
+              | Fun.Finally_raised Defs.Attempt_timeout) -> None
+  | () ->
+    let r = match !reports with
+      | [r] -> r
+      | rs -> assert_failure
+                (Printf.sprintf "%d reports for %s" (List.length rs) source) in
+    (* Filling the hole resets the state that prints the report's variables. *)
+    let report = show_report r in
+    let verdict = match r.Holes.status with
+      | Holes.Unavailable _ ->
+        if List.for_all (fun (_, filling, _) -> fill source filling = Accepted) fillings
+        then Refuses_needlessly else Refused
+      | Holes.Unreached | Holes.Unsolved ->
+        assert_failure (Printf.sprintf "%s: %s" source report)
+      | Holes.Goal ->
+        let admitted = List.map (fun (_, _, ty) -> admits r ty) fillings in
+        let results = List.map2 (fun admitted (name, filling, _) ->
+            name, admitted, fill source filling) admitted fillings in
+        let names p = List.filter_map (fun ((name, _, _) as result) ->
+            if p result then Some name else None) results in
+        let accepted = names (fun (_, _, o) -> o = Accepted) in
+        let some_integer = List.exists (fun i -> List.mem i accepted) integers in
+        let lost = names (fun (_, admitted, o) ->
+            admitted && (o = Mismatch || o = Out_of_range && some_integer)) in
+        let excluded = names (fun (_, admitted, o) ->
+            not admitted && o = Accepted) in
+        if accepted <> [] && lost <> [] then Admits (String.concat " " lost)
+        else if excluded <> [] then Excludes (String.concat " " excluded)
+        else if accepted = [] then Unsettled
+        else Agrees in
+    Some (report, verdict)
+
+(** {2 Programs} *)
+
+type gen = {
+  int : int -> int;
+  numeric_guard : bool;  (** Whether [u] may be compared with a number. *)
+}
+
+let sp = Printf.sprintf
+let pick g choices = List.nth choices (g.int (List.length choices))
+
+(* Each statement ends where the next one starts, so they concatenate. *)
+let use g x = match g.int 11 with
+  | 0 | 1 -> sp "let _ = positive %s in " x
+  | 2 -> sp "let _ = %s + 1 in " x
+  | 3 -> sp "assert num %s <= 3; " x
+  | 4 -> sp "let _ = Two (%s, 0) in " x
+  | 5 -> sp "let (_, _) = %s in " x
+  | 6 -> sp "let _ = %s 0 in " x
+  | 7 -> sp "let _ = (if %s then 0 else 1) in " x
+  | 8 -> sp "let m = function y when %s <= 3 -> True | _ -> False in " x
+  | 9 -> sp "let _ = (fun z -> z + 1) %s in " x
+  | _ -> sp "let _ = %s in " x
+
+(* [let rec] takes no call on its right, so only a name gets such an alias. *)
+let alias g x =
+  let is_name = not (String.contains x ' ') in
+  match g.int 8 with
+  | 0 -> sp "let a = %s in " x, "a"
+  | 1 -> sp "let (a, _) = (%s, 0) in " x, "a"
+  | 2 -> sp "let a = id %s in " x, "a"
+  | 3 when is_name -> sp "let rec a = %s in " x, "a"
+  | 3 -> sp "let b = %s in let rec a = b in " x, "a"
+  | _ -> "", x
+
+let place g body = match g.int 9 with
+  | 0 -> sp "let m = fun y -> (%s0) in " body
+  | 1 -> sp "let m = fun y -> (%s0) in let _ = m 0 in " body
+  | 2 -> sp "let _ = (match u with True -> (%s0) | False -> 0) in " body
+  | 3 when g.numeric_guard ->
+    sp "let _ = (match u with y when u <= 10 -> (%s0) | _ -> 0) in " body
+  | _ -> body
+
+let uses g x =
+  let bind, name = alias g x in
+  place g (bind ^ use g name ^ if g.int 4 = 0 then use g name else "")
+
+let maybe_rec g = pick g [""; " rec"]
+let hole_result g = pick g [
+    "?"; "?"; "?"; "(?, 0)"; "(fun z -> ?)"; "(match u with True -> ? | False -> 0)"]
+let callback g = pick g [
+    "positive x"; "x + 1"; "x"; "0"; "(x, 0)"; "(if x then 0 else 1)"]
+
+(* The causes of the known disagreements. Those that name no issue are wider
+   refusals that the header of [HoleObs.ml] states as its boundary. *)
+let later_use = "#1100: a later use of a local let rec"
+let toplevel_call = "#1100: a toplevel function's own recursive call"
+let asserted_bound = "#1100: an assert num on a let-bound hole"
+let uncalled = "#1100: a use inside a local function that nothing calls"
+let recursive_alias = "#1099: a use behind a let rec alias of a recursive result"
+let unresolved_branch = "#1101: a function with a branch"
+let wide_refusal = "a refusal wider than needed"
+let correct = "a correct report, which a fix must keep"
+
+type family = {
+  name : string;
+  numeric_guard : bool;
+  generate : gen -> string;
+  agreeing : int;
+  (** How many of the fixed run's programs get the verdict {!Agrees}. *)
+  known : (string * (string * verdict) list) list;
+  (** The fixed run's disagreements, by cause. *)
+}
+
+let families = [
+  { name = "a bound hole"; numeric_guard = true;
+    generate = (fun g ->
+      sp "let f = fun u -> let%s h = ? in %s0" (maybe_rec g) (uses g "h"));
+    agreeing = 1;
+    known = [
+      later_use, [
+        {|let f = fun u -> let rec h = ? in let m = function y when h <= 3 -> True | _ -> False in 0|},
+        Admits "bool pair fun";
+        {|let f = fun u -> let rec h = ? in let m = fun y -> (let _ = (fun z -> z + 1) h in 0) in 0|},
+        Admits "bool pair fun";
+        {|let f = fun u -> let rec h = ? in let rec a = h in let _ = a + 1 in 0|},
+        Admits "bool pair fun";
+        {|let f = fun u -> let rec h = ? in let rec a = h in let _ = Two (a, 0) in 0|},
+        Admits "bool -1 4 pair fun";
+        {|let f = fun u -> let rec h = ? in let _ = Two (h, 0) in 0|},
+        Admits "bool -1 4 pair fun";
+      ];
+    ] };
+  { name = "a local function's result"; numeric_guard = true;
+    generate = (fun g ->
+      sp "let f = fun u -> let%s g = fun k -> %s in %s0"
+        (maybe_rec g) (hole_result g) (uses g "(g True)"));
+    agreeing = 5;
+    known = [
+      later_use, [
+        {|let f = fun u -> let rec g = fun k -> ? in let m = fun y -> (let _ = positive (g True) in let _ = (g True) + 1 in 0) in 0|},
+        Admits "bool -1 pair fun";
+      ];
+      asserted_bound, [
+        {|let f = fun u -> let g = fun k -> ? in let _ = (g True) + 1 in assert num (g True) <= 3; 0|},
+        Admits "4";
+      ];
+    ] };
+  { name = "a local recursive call"; numeric_guard = true;
+    generate = (fun g ->
+      sp "let f = fun u -> let rec g = fun k -> %s%s in %s"
+        (uses g "(g True)") (hole_result g)
+        (pick g ["g True"; "g"; "let _ = g True in 0"]));
+    agreeing = 5;
+    known = [] };
+  { name = "a toplevel recursive call"; numeric_guard = false;
+    generate = (fun g ->
+      sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
+    agreeing = 13;
+    known = [
+      toplevel_call, [
+        {|let rec g = fun u -> let _ = (g True) 0 in ?|},
+        Admits "bool -1 0 4 pair";
+        {|let rec g = fun u -> let _ = positive (g True) in let _ = positive (g True) in ?|},
+        Admits "bool -1 pair fun";
+        {|let rec g = fun u -> let _ = Two ((g True), 0) in ?|},
+        Admits "bool -1 4 pair fun";
+        {|let rec g = fun u -> let (a, _) = ((g True), 0) in let _ = Two (a, 0) in ?|},
+        Admits "-1 4";
+        {|let rec g = fun u -> let _ = positive (g True) in ?|},
+        Admits "bool -1 pair fun";
+        {|let rec g = fun u -> let _ = (g True) + 1 in ?|},
+        Admits "bool pair fun";
+        {|let rec g = fun u -> let _ = (match u with True -> (let m = function y when (g True) <= 3 -> True | _ -> False in 0) | False -> 0) in ?|},
+        Admits "bool pair fun";
+      ];
+    ] };
+  { name = "a callback's argument"; numeric_guard = true;
+    generate = (fun g ->
+      sp "let f = fun u -> let%s h = ? in let%s g = fun b -> %s in let _ = g (fun x -> %s) in 0"
+        (maybe_rec g) (maybe_rec g)
+        (pick g ["b h"; "b h"; "b (id h)"; "(let _ = b h in 0)"; "(b h, 0)"])
+        (callback g));
+    agreeing = 9;
+    known = [
+      later_use, [
+        {|let f = fun u -> let rec h = ? in let rec g = fun b -> (let _ = b h in 0) in let _ = g (fun x -> x + 1) in 0|},
+        Admits "fun";
+        {|let f = fun u -> let rec h = ? in let rec g = fun b -> b h in let _ = g (fun x -> x + 1) in 0|},
+        Admits "bool pair fun";
+      ];
+      wide_refusal, [
+        {|let f = fun u -> let h = ? in let rec g = fun b -> b h in let _ = g (fun x -> (x, 0)) in 0|},
+        Refuses_needlessly;
+        {|let f = fun u -> let h = ? in let rec g = fun b -> b h in let _ = g (fun x -> x) in 0|},
+        Refuses_needlessly;
+        {|let f = fun u -> let rec h = ? in let rec g = fun b -> b (id h) in let _ = g (fun x -> x) in 0|},
+        Refuses_needlessly;
+        {|let f = fun u -> let h = ? in let g = fun b -> (b h, 0) in let _ = g (fun x -> (x, 0)) in 0|},
+        Refuses_needlessly;
+        {|let f = fun u -> let h = ? in let rec g = fun b -> b (id h) in let _ = g (fun x -> (x, 0)) in 0|},
+        Refuses_needlessly;
+      ];
+    ] };
+  { name = "an argument"; numeric_guard = true;
+    generate = (fun g ->
+      sp "let f = fun u -> (fun x -> %s0) ?" (uses g "x"));
+    agreeing = 18;
+    known = [
+      uncalled, [
+        {|let f = fun u -> (fun x -> let m = fun y -> (let a = id x in let _ = positive a in 0) in 0) ?|},
+        Admits "-1";
+      ];
+      unresolved_branch, [
+        {|let f = fun u -> (fun x -> let _ = (match u with True -> (let a = x in let _ = a in 0) | False -> 0) in 0) ?|},
+        Refuses_needlessly;
+      ];
+    ] };
+]
+
+(* The issues' own programs, each with its report as well as its verdict.
+   Refusals and correct reports are pinned here too. *)
+let named = [
+  correct, [
+    {|let f = fun u -> let rec g = fun k -> ? in g 1|},
+    "any type", Agrees;
+    {|let f = fun u -> let rec h = ? in 0|},
+    "any type", Agrees;
+    {|let f = fun u -> let g = fun k -> ? in g 1 + 1|},
+    "Integer (n + -1)", Agrees;
+    (* Inference gives up on every filling that fits, so only the report is
+       pinned. *)
+    {|let rec len = fun k -> match k with True -> ? | False -> let r = len True in r + 1|},
+    "Integer n", Unsettled;
+    {|let f = fun u -> let _ = positive ? in 0|},
+    "Integer n, 0 ≤ n", Agrees;
+  ];
+  later_use, [
+    {|let f = fun u -> let rec g = fun k -> ? in g 1 + 1|},
+    "any type", Admits "bool pair fun";
+    {|let f = fun u -> let rec h = ? in h + 1|},
+    "any type", Admits "bool pair fun";
+    (* The report is wrong, but inference gives up on what it admits wrongly,
+       so the verdict misses the loss. *)
+    {|let f = fun u -> let rec h = ? in let g = fun b -> b h in g (fun x -> x + 1)|},
+    "any type", Agrees;
+    {|let f = fun u -> let rec g = fun a -> fun b -> b ? in let _ = g 0 (fun x -> positive x) in 0|},
+    "s", Admits "bool -1 pair fun";
+  ];
+  toplevel_call, [
+    {|let rec g = fun k -> let _ = positive (g 0) in ?|},
+    "any type", Admits "bool -1 pair fun";
+  ];
+  asserted_bound, [
+    {|let f = fun u -> let p = ? in assert num p <= 3; 0|},
+    "Integer n", Admits "4";
+  ];
+  uncalled, [
+    {|let f = fun u -> let h = ? in let m = fun y -> positive h in 0|},
+    "Integer n", Admits "-1";
+  ];
+  recursive_alias, [
+    {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
+    "any type", Admits "fun";
+  ];
+  unresolved_branch, [
+    {|let f = fun u -> (fun x -> match u with True -> positive x | False -> True) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    {|let f = fun u -> (fun x -> neg x) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    {|let f = fun u -> (fun x -> match u with y when u <= 10 -> positive x | _ -> True) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+  ];
+]
+
+(* A family draws from a state of its own, so that a change to one leaves the
+   others' programs alone. A new compiler may change what [Random] draws or
+   the order it evaluates arguments in, and then the lists need their new
+   programs. A wide sweep stops when a family runs dry. *)
+let programs ~seed ~count { name; numeric_guard; generate; _ } =
+  let state = Random.State.make [| seed; Hashtbl.hash name |] in
+  let g = { int = Random.State.int state; numeric_guard } in
+  let seen = Hashtbl.create count in
+  let rec draw found misses =
+    if List.length found = count || misses = 1000 then List.rev found
+    else
+      let source = generate g in
+      if Hashtbl.mem seen source then draw found (misses + 1)
+      else (
+        Hashtbl.add seen source ();
+        draw (source :: found) 0) in
+  draw [] 0
+
+(** {2 Cases} *)
+
+let show_entry (source, verdict) =
+  Printf.sprintf "  {|%s|},\n  %s;" source (show_verdict verdict)
+
+let list_entries title = function
+  | [] -> []
+  | entries -> [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
+
+(* The programs that inference finishes, with their verdicts. *)
+let judge_all sources =
+  List.filter_map (fun source ->
+      Option.map (fun (_, verdict) -> source, verdict) (judge source)) sources
+
+let disagreements = List.filter (fun (_, verdict) -> is_disagreement verdict)
+let known_entries family = List.concat_map snd family.known
+
+(* Of the seeds tried, 3 reaches the most causes in so few programs. *)
+let fixed_seed = 3 and fixed_count = 30
+
+let check_family family =
+  let judged = judge_all (programs ~seed:fixed_seed ~count:fixed_count family) in
+  let found = disagreements judged and known = known_entries family in
+  let without entries = List.filter (fun entry -> not (List.mem entry entries)) in
+  let agreeing = List.length (List.filter (fun (_, v) -> v = Agrees) judged) in
+  let problems =
+    list_entries "Disagreements that [known] lacks" (without known found)
+    @ list_entries "Entries of [known] that no longer hold; remove a closed one"
+      (without found known)
+    @ if agreeing = family.agreeing then []
+    else [Printf.sprintf "%d reports agree with inference, but [agreeing] is %d"
+            agreeing family.agreeing] in
+  if problems <> [] then assert_failure (String.concat "\n" problems)
+
+let sweep_variable = "INVARGENT_HOLE_SWEEP"
+
+let sweep_family family =
+  match Sys.getenv_opt sweep_variable with
+  | None | Some "" ->
+    skip_if true ("a wide sweep; set " ^ sweep_variable ^ "=SEED/COUNT to run it")
+  | Some spec ->
+    let seed, count =
+      try Scanf.sscanf spec "%d/%d%!" (fun seed count -> seed, count)
+      with Scanf.Scan_failure _ | Failure _ | End_of_file ->
+        assert_failure (sweep_variable ^ " takes SEED/COUNT, not " ^ spec) in
+    let judged = judge_all (programs ~seed ~count family) in
+    let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
+        (disagreements judged) in
+    Printf.printf "%s: %d programs judged\n%!" family.name (List.length judged);
+    if found <> [] then
+      assert_failure (String.concat "\n" (list_entries
+        (Printf.sprintf "%d disagreements outside the fixed run's list"
+           (List.length found))
+        (List.sort (fun (a, _) (b, _) ->
+             compare (String.length a, a) (String.length b, b)) found)))
+
+let check_named cause (source, report, verdict) =
+  match judge source with
+  | None -> assert_failure ("inference does not finish " ^ source)
+  | Some found ->
+    assert_equal ~msg:(cause ^ "\n" ^ source)
+      ~printer:(fun (report, verdict) -> report ^ " -- " ^ show_verdict verdict)
+      (report, verdict) found
+
+let tests = "HoleFill" >::: [
+    "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
+        cause >:: (fun () -> List.iter (check_named cause) entries)) named;
+    "#1100: fixed run" >::: List.map (fun family ->
+        family.name >:: (fun () -> check_family family)) families;
+    "#1100: wide sweep" >::: List.map (fun family ->
+        family.name >:: (fun () -> sweep_family family)) families;
+  ]

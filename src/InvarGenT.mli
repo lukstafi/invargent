@@ -41,6 +41,12 @@ type auto_outcome = {
   attempts : auto_attempt list;
 }
 
+(** Runs the function and raises [Defs.Attempt_timeout] once it has taken
+    that many seconds of OCaml CPU time (0 disables the limit). Inside a
+    [Fun.protect] finalizer the exception arrives wrapped in
+    [Fun.Finally_raised]. *)
+val with_attempt_timeout : int -> (unit -> 'a) -> 'a
+
 val snapshot_auto_config : unit -> auto_config
 val auto_schedule :
   has_pos_assertions:bool ->
