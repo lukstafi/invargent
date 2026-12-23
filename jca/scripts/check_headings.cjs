@@ -3,8 +3,9 @@
 // Pandoc.
 //
 // Read every source that check_lists.cjs reads, except those in the
-// unpublished set below. The page has the same name with .html, or
-// index.html for README.md. A source without its page is an error.
+// unpublished set below. The page has the same name with .html, except
+// where the builder registers another name. A source without its page is
+// an error.
 //
 // Read a heading as an unindented line of one to six "#", a space and text
 // made only of:
@@ -18,11 +19,11 @@
 // ellipses and no-break spaces equal their ASCII spellings.
 //
 // Report, as a form this check cannot read: other text in a heading, "##"
-// anywhere else, a "#" between blanks that does not start an unindented
-// line, a line underlined with "=" or "-" (in a list item or block quote
-// too), and an HTML heading tag. So a heading in a list item, block quote
-// or definition is reported, and so is an indented code block with a "# "
-// comment, which must be fenced.
+// anywhere else, a "#" before a blank and after a blank or ">", a line
+// underlined with "=" or "-" (in a list item or block quote too), and an
+// HTML heading tag. So a heading in a list item, block quote or definition
+// is reported, and so is an indented code block with a "# " comment, which
+// must be fenced.
 //
 // Skip a YAML block that opens the file, and the fenced code and display
 // math that check_lists.cjs finds. It takes a fence at any indentation, so
@@ -38,6 +39,12 @@ const {scan, readSources} = require('./check_lists.cjs');
 
 // The builder registers no page for these.
 const unpublished = new Set(['agent-collab/thesis-review-34-40-instrumented.md']);
+
+// build_agent_collab_html.sh gives this source a page of another name.
+const renamed = new Map([
+  ['agent-collab/refined-datatypes/README.md', 'agent-collab/refined-datatypes/index.html'],
+]);
+const pageOf = file => renamed.get(file) ?? file.replace(/\.md$/, '.html');
 
 const plain = /[^\\`$*_{}[\]<&@#~^]+/.source;
 const inline = new RegExp([
@@ -93,7 +100,7 @@ function check(file, markdown, html) {
     const line = lines[i];
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (!heading) {
-      if (/##|(?:^|\s)#(?:\s|$)/.test(line) ||
+      if (/##|(?:^|[\s>])#(?:\s|$)/.test(line) ||
           (/^[\s>]*(=+|-+)\s*$/.test(line) && i > start && /[^\s>]/.test(lines[i - 1])) ||
           /<h[1-6]\b/i.test(line)) {
         errors.push(where(i) + ': cannot read this heading form: ' + line.trim());
@@ -117,7 +124,7 @@ function check(file, markdown, html) {
   return {errors, headings};
 }
 
-module.exports = check;
+module.exports = Object.assign(check, {pageOf});
 
 if (require.main === module) {
   const jca = path.join(__dirname, '..');
@@ -126,7 +133,7 @@ if (require.main === module) {
   let headings = 0;
   for (const [file, markdown] of readSources()) {
     if (unpublished.has(file)) continue;
-    const page = file.replace(/README\.md$/, 'index.md').replace(/\.md$/, '.html');
+    const page = pageOf(file);
     if (!fs.existsSync(path.join(jca, page))) {
       errors.push(file + ': no committed page ' + page);
       continue;

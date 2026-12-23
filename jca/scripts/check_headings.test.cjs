@@ -13,6 +13,16 @@ test('a heading whose section the page lacks is reported', () => {
     '<h1>Note</h1><h2>Kept</h2>'), [missing(5, '## Added later {#later}')]);
 });
 
+test('a source is compared with the page that its builder writes', () => {
+  for (const [file, page] of [
+    ['agent-collab/refined-datatypes/README.md', 'agent-collab/refined-datatypes/index.html'],
+    ['agent-collab/reviews/README.md', 'agent-collab/reviews/README.html'],
+    ['agent-collab/reviews/round-README.md', 'agent-collab/reviews/round-README.html'],
+  ]) {
+    assert.equal(check.pageOf(file), page);
+  }
+});
+
 test('a heading of another level, out of order or repeated needs its own section', () => {
   assert.deepEqual(errors(['## A'], '<h3>A</h3>'), [missing(1, '## A')]);
   assert.deepEqual(errors(['## A', '', '## B'], '<h2>B</h2><h2>A</h2>'), [missing(3, '## B')]);
@@ -57,7 +67,7 @@ test('a heading form outside the list is reported even where the page has the te
     const heading = ('## ' + text).trim();
     assert.deepEqual(errors([heading], '<h2>' + text + '</h2>'), [unread(1, heading)]);
   }
-  for (const line of [' ## A', '    # A', '> ## A', '- ## A', '1. ## A', '(a) # A', ':   ## A',
+  for (const line of [' ## A', '    # A', '> ## A', '># A', '>># A', '- ## A', '1. ## A', '(a) # A', ':   ## A',
     '<!-- c -->## A', '##A', '####### A',
     '<h2>A</h2>', 'Text <H3 id="a">A</H3>']) {
     assert.deepEqual(errors([line], '<h2>A</h2>'), [unread(1, line.trim())]);
