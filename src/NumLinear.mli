@@ -102,8 +102,9 @@ val make_lp_reduce_stats : unit -> lp_reduce_stats
     Once the reducer finds its premises infeasible, the solver call is
     contradictory. The reducer then returns every later batch unchanged, and
     the solver derives the contradiction itself. Build a new reducer for each
-    region. The test runs once per incoming batch and level. Pruning works in
-    the homogenized cone and does not test feasibility. *)
+    region. The test runs before incoming rows are filtered. Pruning works in
+    the homogenized cone and does not test feasibility, since a test there
+    doubles the work on satisfiable regions (#29). *)
 val make_pending_reducer :
   mode:lp_reduce_mode ->
   pivot_budget:int ->
