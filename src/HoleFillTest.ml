@@ -16,9 +16,9 @@
     {!named} and {!families} list the known disagreements by cause. A case
     fails when a program disagrees and its entry does not say so, and when an
     entry's program no longer disagrees that way. A fix therefore removes the
-    entries it closes. Each family also pins how many of its reports agree
-    with inference, so a fix cannot close a gap by refusing holes that had a
-    correct report.
+    entries it closes. Each family also pins the {!mark} of every program it
+    draws, so a fix cannot close a gap by refusing holes that had a correct
+    report.
 
     The test covers a [?] that stands for an expression. It leaves out guard
     holes and case splits, whose reports have no goal to fill. It runs
@@ -69,6 +69,7 @@ let cpu_seconds = 10
 let infer ?on_holes source =
   Terms.reset_state ();
   Infer.reset_state ();
+  Defs.clear_solver_flags ();
   let program = InvarGenT.parse (Lexing.from_string (prelude ^ source ^ "\n")) in
   InvarGenT.with_attempt_timeout cpu_seconds (fun () ->
       ignore (InvarGenT.infer ~check:false ?on_holes
@@ -77,13 +78,14 @@ let infer ?on_holes source =
 (* A message missing here fails the case, so that a new reason to refuse a
    program is classified before it can hide a lost requirement. *)
 let outcome_of_failure = function
+  | exn when Invargent_search.SearchChecks.is_solver_limit
+        (Defs.save_solver_flags ()) exn -> Gave_up
   | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Mismatch
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     Out_of_range
   | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
     when List.mem msg [
-        "term abduction failed"; "Answers do not converge";
-        "Quantifier violation"; "Unreachable match arm";
+        "term abduction failed"; "Quantifier violation"; "Unreachable match arm";
         "Recursive call leaves the guard domain"]
       || String.starts_with ~prefix:"A branch discarded as dead code" msg ->
     Gave_up
@@ -118,6 +120,7 @@ type verdict =
   | Refused  (** The hole has no report, and some filling is not accepted. *)
   | Admits of string  (** Names from {!fillings}, separated by spaces. *)
   | Excludes of string
+  | Admits_and_excludes of string * string
   | Refuses_needlessly
 
 let show_verdict = function
@@ -126,11 +129,19 @@ let show_verdict = function
   | Refused -> "Refused"
   | Admits names -> Printf.sprintf "Admits %S" names
   | Excludes names -> Printf.sprintf "Excludes %S" names
+  | Admits_and_excludes (admitted, excluded) ->
+    Printf.sprintf "Admits_and_excludes (%S, %S)" admitted excluded
   | Refuses_needlessly -> "Refuses_needlessly"
 
-let is_disagreement = function
-  | Admits _ | Excludes _ | Refuses_needlessly -> true
-  | Agrees | Unsettled | Refused -> false
+(** One character for each program a family draws. *)
+let mark = function
+  | None -> '-'  (** Inference does not finish the program with its hole. *)
+  | Some Agrees -> '='
+  | Some Unsettled -> '?'
+  | Some Refused -> 'r'
+  | Some (Admits _ | Excludes _ | Admits_and_excludes _ | Refuses_needlessly) -> '!'
+
+let is_disagreement verdict = mark (Some verdict) = '!'
 
 let show_report r =
   String.concat ", " (Holes.goal_str r :: Holes.atoms_str r.Holes.requires)
@@ -167,10 +178,13 @@ let judge source =
             admitted && (o = Mismatch || o = Out_of_range && some_integer)) in
         let excluded = names (fun (_, admitted, o) ->
             not admitted && o = Accepted) in
-        if accepted <> [] && lost <> [] then Admits (String.concat " " lost)
-        else if excluded <> [] then Excludes (String.concat " " excluded)
-        else if accepted = [] then Unsettled
-        else Agrees in
+        let show = String.concat " " in
+        (match lost, excluded with
+         | _ when accepted = [] -> Unsettled
+         | [], [] -> Agrees
+         | _, [] -> Admits (show lost)
+         | [], _ -> Excludes (show excluded)
+         | _ -> Admits_and_excludes (show lost, show excluded)) in
     Some (report, verdict)
 
 (** {2 Programs} *)
@@ -240,8 +254,7 @@ type family = {
   name : string;
   numeric_guard : bool;
   generate : gen -> string;
-  agreeing : int;
-  (** How many of the fixed run's programs get the verdict {!Agrees}. *)
+  marks : string;  (** The {!mark} of each program in the fixed run. *)
   known : (string * (string * verdict) list) list;
   (** The fixed run's disagreements, by cause. *)
 }
@@ -250,7 +263,7 @@ let families = [
   { name = "a bound hole"; numeric_guard = true;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in %s0" (maybe_rec g) (uses g "h"));
-    agreeing = 1;
+    marks = "rrrr!rr-rrrrr-rrr!-r-!rr!?rr!=";
     known = [
       later_use, [
         {|let f = fun u -> let rec h = ? in let m = function y when h <= 3 -> True | _ -> False in 0|},
@@ -269,7 +282,7 @@ let families = [
     generate = (fun g ->
       sp "let f = fun u -> let%s g = fun k -> %s in %s0"
         (maybe_rec g) (hole_result g) (uses g "(g True)"));
-    agreeing = 5;
+    marks = "----=r=rr!---rr-rr=!r--r-==rrr";
     known = [
       later_use, [
         {|let f = fun u -> let rec g = fun k -> ? in let m = fun y -> (let _ = positive (g True) in let _ = (g True) + 1 in 0) in 0|},
@@ -285,12 +298,12 @@ let families = [
       sp "let f = fun u -> let rec g = fun k -> %s%s in %s"
         (uses g "(g True)") (hole_result g)
         (pick g ["g True"; "g"; "let _ = g True in 0"]));
-    agreeing = 5;
+    marks = "rrr---rr=-=r=r-rrr--=r-=r-rrr-";
     known = [] };
   { name = "a toplevel recursive call"; numeric_guard = false;
     generate = (fun g ->
       sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
-    agreeing = 13;
+    marks = "-!-!-===!===-!===?!----===-=!!";
     known = [
       toplevel_call, [
         {|let rec g = fun u -> let _ = (g True) 0 in ?|},
@@ -315,7 +328,7 @@ let families = [
         (maybe_rec g) (maybe_rec g)
         (pick g ["b h"; "b h"; "b (id h)"; "(let _ = b h in 0)"; "(b h, 0)"])
         (callback g));
-    agreeing = 9;
+    marks = "!!--=!!-r-===--rr!r-===!-!=r-=";
     known = [
       later_use, [
         {|let f = fun u -> let rec h = ? in let rec g = fun b -> (let _ = b h in 0) in let _ = g (fun x -> x + 1) in 0|},
@@ -339,7 +352,7 @@ let families = [
   { name = "an argument"; numeric_guard = true;
     generate = (fun g ->
       sp "let f = fun u -> (fun x -> %s0) ?" (uses g "x"));
-    agreeing = 18;
+    marks = "=-====rr-==!=-=-=-r=r===r====!";
     known = [
       uncalled, [
         {|let f = fun u -> (fun x -> let m = fun y -> (let a = id x in let _ = positive a in 0) in 0) ?|},
@@ -434,12 +447,14 @@ let list_entries title = function
   | [] -> []
   | entries -> [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
 
-(* The programs that inference finishes, with their verdicts. *)
 let judge_all sources =
-  List.filter_map (fun source ->
-      Option.map (fun (_, verdict) -> source, verdict) (judge source)) sources
+  List.map (fun source -> source, Option.map snd (judge source)) sources
 
-let disagreements = List.filter (fun (_, verdict) -> is_disagreement verdict)
+let disagreements judged =
+  List.filter_map (function
+      | source, Some verdict when is_disagreement verdict -> Some (source, verdict)
+      | _ -> None) judged
+
 let known_entries family = List.concat_map snd family.known
 
 (* Of the seeds tried, 3 reaches the most causes in so few programs. *)
@@ -449,14 +464,19 @@ let check_family family =
   let judged = judge_all (programs ~seed:fixed_seed ~count:fixed_count family) in
   let found = disagreements judged and known = known_entries family in
   let without entries = List.filter (fun entry -> not (List.mem entry entries)) in
-  let agreeing = List.length (List.filter (fun (_, v) -> v = Agrees) judged) in
+  let marks = String.of_seq (Seq.map (fun (_, v) -> mark v) (List.to_seq judged)) in
+  let changed =
+    if marks = family.marks then []
+    else
+      Printf.sprintf "[marks] is now %S:" marks
+      :: List.concat (List.mapi (fun i (source, _) ->
+          let was = if i < String.length family.marks then family.marks.[i] else ' ' in
+          if was = marks.[i] then []
+          else [Printf.sprintf "  '%c' became '%c': %s" was marks.[i] source]) judged) in
   let problems =
     list_entries "Disagreements that [known] lacks" (without known found)
-    @ list_entries "Entries of [known] that no longer hold; remove a closed one"
-      (without found known)
-    @ if agreeing = family.agreeing then []
-    else [Printf.sprintf "%d reports agree with inference, but [agreeing] is %d"
-            agreeing family.agreeing] in
+    @ list_entries "Entries of [known] that no longer hold" (without found known)
+    @ changed in
   if problems <> [] then assert_failure (String.concat "\n" problems)
 
 let sweep_variable = "INVARGENT_HOLE_SWEEP"
@@ -467,13 +487,15 @@ let sweep_family family =
     skip_if true ("a wide sweep; set " ^ sweep_variable ^ "=SEED/COUNT to run it")
   | Some spec ->
     let seed, count =
-      try Scanf.sscanf spec "%d/%d%!" (fun seed count -> seed, count)
-      with Scanf.Scan_failure _ | Failure _ | End_of_file ->
-        assert_failure (sweep_variable ^ " takes SEED/COUNT, not " ^ spec) in
+      match Scanf.sscanf spec "%d/%d%!" (fun seed count -> seed, count) with
+      | seed, count when count > 0 -> seed, count
+      | _ | exception (Scanf.Scan_failure _ | Failure _ | End_of_file) ->
+        assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
     let judged = judge_all (programs ~seed ~count family) in
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
-    Printf.printf "%s: %d programs judged\n%!" family.name (List.length judged);
+    Printf.printf "%s: %d programs judged\n%!" family.name
+      (List.length (List.filter (fun (_, v) -> v <> None) judged));
     if found <> [] then
       assert_failure (String.concat "\n" (list_entries
         (Printf.sprintf "%d disagreements outside the fixed run's list"
