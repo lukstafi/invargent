@@ -285,7 +285,11 @@ When the existential result type of a definition is written, or read from the
 \tmverbatim{.gadti} file by \tmverbatim{-verify} or \tmverbatim{-update}, a
 \tmverbatim{function} or a plain value can also return the existential result
 of a call, or a toplevel value of an existential type. The result is then
-unpacked and repackaged as the written type.
+unpacked and repackaged as the written type. The same happens to an
+existential type in a tuple, and to one that a returned function gives.
+A returned function is wrapped in another that repackages its result, and
+the wrapper keeps the order of effects: each partial application still runs
+when its argument is given.
 
 An inferred signature can simplify an existential constraint when two
 parameters coincide or one bound implies another. The checker verifies that
