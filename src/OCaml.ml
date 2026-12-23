@@ -218,7 +218,6 @@ type ocaml_ctx = {
   prim_typs : CNames.t;
   user_constructors : Strings.t;
   type_expansions : string list;
-  type_needs : CNames.t CNameMap.t;
   next_var : int ref;
 }
 
@@ -596,6 +595,21 @@ let make_constr_info ctx c_n vs args c_args =
     Hashtbl.fold (fun _ id acc -> id :: acc) local_tvars vs_ids in
   { c_vs; c_args = c_args_oty; c_res = c_res_oty }
 
+(* Extract every [ITypConstr] and [IPrimTyp] in [prog] up to and including the
+   declaration of [c_n], preserving their source order so an [IPrimTyp] whose
+   opaque OCaml expansion mentions an earlier type keeps that type ahead of it. *)
+let extract_typ_decls_up_to c_n prog =
+  let rec aux typs others = function
+    | [] -> None
+    | ((ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)) as item) :: rest
+      when n = c_n ->
+      Some (List.rev (item :: typs), List.rev_append others rest)
+    | ((ITypConstr _ | IPrimTyp _) as item) :: rest ->
+      aux (item :: typs) others rest
+    | item :: rest ->
+      aux typs (item :: others) rest in
+  aux [] [] prog
+
 (* A constructor's package field needs the package's own type declared with
    the datatype: the parser places that declaration just before the
    constructor, so usually after the datatype (#1041). *)
@@ -605,10 +619,7 @@ let cns_typ =
             with fold_tcons = (fun n cns -> add (CNam n) cns);
                  fold_exty = (fun i cns -> add (Extype i) cns)}
 
-(* A group holds the types that its members need. An external type's own
-   prerequisites precede the group (see [order_declarations]), except for
-   those that need the group in turn. *)
-let collect_type_group ctx defined first_item rest =
+let collect_type_group type_needs defined first_item rest =
   let rec step acc defined defining prog =
     match prog with
     | [] ->
@@ -625,7 +636,7 @@ let collect_type_group ctx defined first_item rest =
                                   (List.map cns_str (CNames.elements defining)) ^
                                 " near type constructor " ^ cns_str c_n,
                                 Some loc));
-      let more_defs = CNameMap.find c_n ctx.type_needs in
+      let more_defs = CNameMap.find c_n type_needs in
       let defined' = CNames.add c_n defined in
       let defining' =
         CNames.diff
@@ -665,7 +676,6 @@ let build_ocaml_ctx constrs prog =
   let ctx = {
     user_constructors;
     type_expansions;
-    type_needs = CNameMap.empty;
     constrs = Hashtbl.create 64;
     datatype_constrs = Hashtbl.create 32;
     prim_typs;
@@ -700,6 +710,11 @@ let constructor_name ctx = function
   | CNam name -> name
   | Extype _ as k -> synthesized_name ctx (cns_str k)
 
+let builtin_type = function
+  | CNam "Array" -> true
+  | CNam "Ref" -> true
+  | _ -> false
+
 (* The types that an exported expression names, in annotations and through
    the constructors that belong to them. *)
 let expr_types owner e =
@@ -728,140 +743,209 @@ let expr_types owner e =
           body) acc cls in
   aux CNames.empty e
 
-(* Pair each item with the types that must be declared for it: those in its
-   types and expressions, and those that its OCaml text may name.
+let needs_of_types needs items =
+  List.fold_left2 (fun acc needs item -> match item with
+      | ITypConstr (_, c_n, _, _) | IPrimTyp (_, c_n, _, _, _) -> CNameMap.add c_n needs acc
+      | _ -> acc) CNameMap.empty needs items
 
-   The text is not parsed. It is split into words, runs of the characters
-   OCaml allows in an identifier, so 'a is not a mention of a type a. A word
-   counts when it is the OCaml name of a type declared earlier: the text
-   cannot mean a later one. In the text of a value, the name of a
-   constructor stands for its type. The export declares a type with all of
-   its constructors, at the first declaration of either. A word in a comment, a string or a
-   module path counts too, and may add a type that the text does not need.
-   A value that uses an external type only through a record field is missed. *)
-let with_needs ctx constrs prog =
+(* The order in which declarations are printed when no text asks for
+   another. A type brings the types of its constructor fields into its
+   group. A constructor may precede its type, and then brings every type
+   declaration up to that type along. Each group is paired with the types
+   printed before it. *)
+let rec print_order type_needs defined = function
+  | [] -> []
+  | (IValConstr (_, _, _, _, _, c_n, _, _, _) as item) :: prog ->
+    (match if CNames.mem c_n defined then None else extract_typ_decls_up_to c_n prog with
+     | Some (typ_items, rest) ->
+       print_order type_needs defined (typ_items @ item :: rest)
+     | None -> (defined, [item]) :: print_order type_needs defined prog)
+  | ((ITypConstr _ | IPrimTyp _) as item) :: prog ->
+    let group, defined', rest = collect_type_group type_needs defined item prog in
+    (defined, group) :: print_order type_needs defined' rest
+  | item :: prog -> (defined, [item]) :: print_order type_needs defined prog
+
+(* The types that OCaml 5.5 has in scope at the start of a file. *)
+let standard_types = strings_of_list
+    ["array"; "atomic_loc"; "bool"; "bytes"; "char"; "continuation"; "eff"; "exn";
+     "extension_constructor"; "float"; "floatarray"; "format"; "format4"; "format6";
+     "fpclass"; "iarray"; "in_channel"; "int"; "int32"; "int64"; "lazy_t"; "list";
+     "nativeint"; "open_flag"; "option"; "out_channel"; "ref"; "result"; "string"; "unit"]
+
+(* The strongly connected components of the graph of [preds], each listed
+   after those it depends on and otherwise as early as its first node. *)
+let components preds =
+  let n = Array.length preds in
+  let index = Array.make n (-1) and low = Array.make n 0 in
+  let count = ref 0 and stack = ref [] and closed = Array.make n false in
+  let result = ref [] in
+  let rec visit i =
+    index.(i) <- !count; low.(i) <- !count; incr count;
+    stack := i :: !stack;
+    IntSet.iter (fun j ->
+        if index.(j) < 0 then visit j;
+        if not closed.(j) then low.(i) <- min low.(i) low.(j)) preds.(i);
+    if low.(i) = index.(i) then begin
+      let rec pop component = match !stack with
+        | j :: rest ->
+          stack := rest; closed.(j) <- true;
+          if j = i then j :: component else pop (j :: component)
+        | [] -> assert false in
+      result := List.sort compare (pop []) :: !result
+    end in
+  for i = 0 to n - 1 do if index.(i) < 0 then visit i done;
+  List.rev !result
+
+(* Order the declarations so that an external type follows the earlier types
+   that its OCaml text names (#1113), while each name in an OCaml text still
+   refers to what it does in the source. Names are resolved in source order,
+   where a type and its constructors are in view from the first declaration
+   of either. Three rules then constrain the order:
+
+   - An item comes after the types it uses.
+   - Any other declaration of a name that a text uses stays on its side of
+     that text: before the declaration that the name refers to, or after the
+     text. When the name refers to none, every declaration of it comes after
+     the text, where it cannot capture a standard type or constructor.
+   - Values keep their relative order.
+
+   Types that need each other form one group. Otherwise an item stays at its
+   place in the source, after the items that must precede it.
+
+   Boundary. The text is not parsed. It is split into words, runs of the
+   characters OCaml allows in an identifier, so 'a is not a use of a type a.
+   A word in a comment, a string, a label or a module path counts as a use.
+   A use of an external type that shows only through a record field is
+   missed. When the rules contradict each other, the result is the order of
+   [print_order] alone, and [ocamlc] may reject the export.
+
+   The sort runs only when that order prints an external type before an
+   earlier type that its text names, and OCaml has no standard type of that
+   name. If it has one, the export compiles with the standard type, and the
+   OCaml text of values may rely on that.
+
+   Returns the items and the types that each type needs in its group. *)
+let order_items ctx constrs defined prog =
+  let constructors_of c_n = try List.assoc c_n constrs with Not_found -> [] in
+  let items = Array.of_list prog in
+  let indexed = List.mapi (fun i item -> i, item) prog in
+  let types = List.filter_map (function
+      | i, (ITypConstr (_, c_n, _, _) | IPrimTyp (_, c_n, _, _, _)) -> Some (c_n, i)
+      | _ -> None) indexed in
   let owners = List.filter_map (function
-      | IValConstr (_, k, _, _, _, c_n, _, _, _) -> Some (k, c_n)
-      | _ -> None) prog in
-  let owner k = List.assoc_opt k owners in
-  let named names text =
+      | _, IValConstr (_, k, _, _, _, c_n, _, _, _) -> Some (k, c_n)
+      | _ -> None) indexed in
+  let in_view_from c_n = fst (List.find (function
+      | _, (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)
+           | IValConstr (_, _, _, _, _, n, _, _, _)) -> n = c_n
+      | _ -> false) indexed) in
+  (* The OCaml types and constructors that the export declares: the name,
+     the place from which it is in view, and the type it belongs to. *)
+  let types_in_view, constructors_in_view =
+    List.fold_left (fun (ts, ks) (c_n, i) ->
+        let declares names = List.map (fun name -> name, (in_view_from c_n, c_n)) names in
+        match items.(i), constructors_of c_n with
+        | IPrimTyp (_, _, _, text, _), _ ->
+          declares [type_name c_n] @ ts,
+          declares (Strings.elements (Lexer.add_external_constructors text Strings.empty)) @ ks
+        | _, [] when builtin_type c_n -> ts, ks
+        | _, [] ->
+          declares [type_name c_n] @ ts,
+          declares [synthesized_name ctx (cns_str c_n ^ "_phantom")] @ ks
+        | _, cns ->
+          declares [type_name c_n] @ ts,
+          declares (List.map (fun (_, k, _, _, _, _) -> constructor_name ctx k) cns) @ ks)
+      ([], []) types in
+  let words text =
     let identifier_char = function
       | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '\'' | '\128'..'\255' -> true
       | _ -> false in
-    let words =
-      String.map (fun c -> if identifier_char c then c else ' ') text
-      |> String.split_on_char ' ' |> strings_of_list in
-    List.fold_left (fun acc (name, c_n) ->
-        if Strings.mem name words then CNames.add c_n acc else acc)
-      CNames.empty names in
+    String.map (fun c -> if identifier_char c then c else ' ') text
+    |> String.split_on_char ' ' |> strings_of_list in
+  (* Pairs of a type or a text and a type that must follow it. *)
+  let sides = ref [] in
+  let index c_n = List.assoc c_n types in
+  let resolve i ?self names text =
+    Strings.fold (fun word uses ->
+        let declared = List.filter_map (fun (name, (from, c_n)) ->
+            if name = word && Some c_n <> self then Some (from, c_n) else None) names in
+        let earlier, later = List.partition (fun (from, _) -> from < i) declared in
+        List.iter (fun (_, c_n) -> sides := (i, index c_n) :: !sides) later;
+        match List.rev (List.sort compare earlier) with
+        | [] -> uses
+        | (_, c_n) :: hidden ->
+          List.iter (fun (_, c) -> sides := (index c, index c_n) :: !sides) hidden;
+          CNames.add c_n uses) (words text) CNames.empty in
   let all_types tys =
     List.fold_left (fun acc ty -> CNames.union (cns_typ ty) acc) CNames.empty tys in
   let exprs es =
-    List.fold_left (fun acc e -> CNames.union (expr_types owner e) acc) CNames.empty es in
-  let constructors_of c_n = try List.assoc c_n constrs with Not_found -> [] in
-  let declare c_n (types, constructors) =
-    if List.exists (fun (_, declared) -> declared = c_n) types then types, constructors
+    List.fold_left (fun acc e ->
+        CNames.union (expr_types (fun k -> List.assoc_opt k owners) e) acc) CNames.empty es in
+  let needs = List.map (function
+      | _, ITypConstr (_, c_n, _, _) ->
+        all_types (concat_map (fun (_, _, _, _, args, c_args) ->
+            TCons (c_n, c_args) :: args) (constructors_of c_n))
+      | i, IPrimTyp (_, c_n, _, text, _) -> resolve i ~self:c_n types_in_view text
+      | _, IValConstr (_, _, _, _, _, c_n, _, _, _) -> CNames.singleton c_n
+      | i, IPrimVal (_, _, (_, _, ty), (Left text | Right text), _) ->
+        CNames.union (cns_typ ty) (resolve i (types_in_view @ constructors_in_view) text)
+      | _, ILetRecVal (_, _, e, (_, _, ty), tests, _, _, _) ->
+        CNames.union (cns_typ ty) (exprs (e :: tests))
+      | _, ILetVal (_, p, e, (_, _, ty), schemes, _, _, _) ->
+        CNames.union (all_types (ty :: List.map (fun (_, (_, _, ty)) -> ty) schemes))
+          (exprs [Letin (None, p, e, e, dummy_loc)])
+      | _, (IOrderDecl _ | ILatticeDecl _) -> CNames.empty) indexed in
+  let field_needs = needs_of_types
+      (List.map2 (fun item needs -> match item with
+           | IPrimTyp _ -> CNames.empty
+           | _ -> needs) prog needs) prog in
+  let all_needs = needs_of_types needs prog in
+  let groups = print_order field_needs defined prog in
+  let names_unprinted_type (before, group) =
+    let printed = List.fold_left (fun printed -> function
+        | ITypConstr (_, c_n, _, _) | IPrimTyp (_, c_n, _, _, _) -> CNames.add c_n printed
+        | _ -> printed) before group in
+    List.exists (function
+        | IPrimTyp (_, c_n, _, _, _) ->
+          CNames.exists (fun c ->
+              not (CNames.mem c printed || Strings.mem (type_name c) standard_types))
+            (CNameMap.find c_n all_needs)
+        | _ -> false) group in
+  let sorted () =
+    let preds = Array.make (Array.length items) IntSet.empty in
+    let precede i j = if i <> j then preds.(j) <- IntSet.add i preds.(j) in
+    let last_value = ref None in
+    List.iteri (fun i needs ->
+        CNames.iter (fun c_n ->
+            Option.iter (fun t -> precede t i) (List.assoc_opt c_n types)) needs;
+        match items.(i) with
+        | IPrimVal _ | ILetRecVal _ | ILetVal _ ->
+          Option.iter (fun previous -> precede previous i) !last_value;
+          last_value := Some i
+        | IValConstr (_, _, _, _, _, c_n, _, _, _) ->
+          (* A constructor is declared with its type. *)
+          Option.iter (precede i) (List.assoc_opt c_n types)
+        | _ -> ()) needs;
+    List.iter (fun (i, j) -> precede i j) !sides;
+    let components = components preds in
+    let component = Array.make (Array.length items) 0 in
+    List.iteri (fun k -> List.iter (fun i -> component.(i) <- k)) components;
+    let is_value i = match items.(i) with
+      | IPrimVal _ | ILetRecVal _ | ILetVal _ -> true
+      | _ -> false in
+    if List.exists (fun is -> List.compare_length_with is 1 > 0 && List.exists is_value is)
+        components
+    || List.exists (fun (i, j) -> i <> j && component.(i) = component.(j)) !sides
+    then None
     else
-      (type_name c_n, c_n) :: types,
-      List.map (fun (_, k, _, _, _, _) -> constructor_name ctx k, c_n)
-        (constructors_of c_n) @ constructors in
-  let _, _, items =
-    List.fold_left (fun (types, constructors, items) item ->
-        let names = types, constructors in
-        let (types', constructors'), needs = match item with
-          | ITypConstr (_, c_n, _, _) ->
-            declare c_n names,
-            all_types (concat_map (fun (_, _, _, _, args, c_args) ->
-                TCons (c_n, c_args) :: args) (constructors_of c_n))
-          | IPrimTyp (_, c_n, _, text, _) ->
-            let types', constructors' = declare c_n names in
-            let heads = Lexer.add_external_constructors text Strings.empty in
-            (types', List.map (fun k -> k, c_n) (Strings.elements heads) @ constructors'),
-            named types text
-          | IValConstr (_, _, _, _, _, c_n, _, _, _) -> declare c_n names, CNames.empty
-          | IPrimVal (_, _, (_, _, ty), (Left text | Right text), _) ->
-            names, CNames.union (cns_typ ty) (named (types @ constructors) text)
-          | ILetRecVal (_, _, e, (_, _, ty), tests, _, _, _) ->
-            names, CNames.union (cns_typ ty) (exprs (e :: tests))
-          | ILetVal (_, p, e, (_, _, ty), schemes, _, _, _) ->
-            names,
-            CNames.union (all_types (ty :: List.map (fun (_, (_, _, ty)) -> ty) schemes))
-              (exprs [Letin (None, p, e, e, dummy_loc)])
-          | IOrderDecl _ | ILatticeDecl _ -> names, CNames.empty in
-        types', constructors', (item, needs) :: items) ([], [], []) prog in
-  List.rev items
-
-(* Place each type after the types that the text of an external type in its
-   group names, unless those need it in turn (#1113). They cannot simply share
-   its group: a polymorphic variant that inherits from u needs u complete.
-
-   The type moves down rather than its prerequisites up, so that no other
-   OCaml text loses sight of a type, or sees one declared later in place of
-   a standard type of that name. A value that needs the type stops the move.
-   The earlier type declarations are then brought up, all of them and in
-   source order. A constructor that precedes its type does the same. *)
-let order_declarations type_needs defined prog =
-  let needs c = Option.value ~default:CNames.empty (CNameMap.find_opt c type_needs) in
-  let closure c =
-    let rec reach c seen =
-      if CNames.mem c seen then seen
-      else CNames.fold reach (needs c) (CNames.add c seen) in
-    reach c CNames.empty in
-  let is_type = function
-    | (ITypConstr _ | IPrimTyp _), _ -> true
-    | _ -> false in
-  let external_types = List.fold_left (fun acc -> function
-      | IPrimTyp (_, c, _, _, _), _ -> CNames.add c acc
-      | _ -> acc) CNames.empty prog in
-  let rec go defined = function
-    | [] -> []
-    | (IValConstr (_, _, _, _, _, c_n, _, _, _), _ as item) :: rest
-      when not (CNames.mem c_n defined) ->
-      let rec up_to types others = function
-        | ((ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)), _ as decl) :: rest
-          when n = c_n ->
-          go defined (List.rev_append types (decl :: item :: List.rev_append others rest))
-        | decl :: rest when is_type decl -> up_to (decl :: types) others rest
-        | other :: rest -> up_to types (other :: others) rest
-        | [] -> item :: go defined (List.rev others) in
-      up_to [] [] rest
-    | ((ITypConstr (_, c_n, _, _) | IPrimTyp (_, c_n, _, _, _)), _ as item) :: rest
-      when not (CNames.mem c_n defined) ->
-      let group = closure c_n in
-      let depends c = CNames.mem c_n (closure c) in
-      let before =
-        CNames.fold (fun c -> CNames.union (needs c))
-          (CNames.inter group external_types) CNames.empty
-        |> CNames.filter (fun c -> not (CNames.mem c defined || depends c)) in
-      if CNames.is_empty before then item :: go (CNames.union group defined) rest
-      else
-        (* [constructors] of the type stay after it. *)
-        let rec down before passed constructors rest =
-          if CNames.is_empty before then
-            List.rev_append passed (item :: List.rev_append constructors rest)
-          else match rest with
-            | [] -> assert false
-            | (IValConstr (_, _, _, _, _, n, _, _, _), _ as cn) :: rest when n = c_n ->
-              down before passed (cn :: constructors) rest
-            | ((ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)), _ as decl) :: rest ->
-              down (CNames.remove n before) (decl :: passed) constructors rest
-            | (_, value_needs) :: _ when CNames.exists depends value_needs ->
-              up before passed constructors [] rest
-            | other :: rest -> down before (other :: passed) constructors rest
-        and up before passed constructors others = function
-          | ((ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)), _ as decl) :: rest
-            when not (CNames.is_empty before) ->
-            let before = CNames.remove n before in
-            if depends n then up before passed constructors (decl :: others) rest
-            else up before (decl :: passed) constructors others rest
-          | other :: rest when not (CNames.is_empty before) ->
-            up before passed constructors (other :: others) rest
-          | rest ->
-            List.rev_append passed
-              (item :: List.rev_append constructors (List.rev_append others rest)) in
-        go defined (down before [] [] rest)
-    | item :: rest -> item :: go defined rest in
-  go defined prog
+      let is_constructor = function IValConstr _ -> true | _ -> false in
+      Some (concat_map (fun is ->
+          let constructors, types =
+            List.partition is_constructor (List.map (fun i -> items.(i)) is) in
+          types @ constructors) components) in
+  match if List.exists names_unprinted_type groups then sorted () else None with
+  | Some prog -> prog, all_needs
+  | None -> concat_map snd groups, field_needs
 
 let bools = [true, "true"; false, "false"]
 
@@ -1369,11 +1453,6 @@ let pr_ty_vars ppf sorts =
       (pr_sep_list "," pp_print_string)
       (List.mapi (fun i _ -> external_type_var i) sorts)
 
-let builtin_type = function
-  | CNam "Array" -> true
-  | CNam "Ref" -> true
-  | _ -> false
-
 let pr_typ_item ctx ~kw constrs ppf = function
   | ITypConstr (docu, c_n, sorts, _) ->
     (match docu with
@@ -1401,7 +1480,7 @@ let pr_typ_item ctx ~kw constrs ppf = function
       kw pr_ty_vars sorts pr_tycns c_n expansion
   | _ -> assert false
 
-let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog =
+let rec pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined defining shadowable prog =
   (*[*
   if prog<>[] then
     Format.printf "OCaml-pr_struct_items:@ item=%a@ defining=%s@\n%!"
@@ -1414,16 +1493,16 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>(* order@ %a *)@]@\n" OrderDefs.pr_chains chains;
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined defining shadowable prog
   | ILatticeDecl (docu, chains, _)::prog ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>(* lattice@ %a *)@]@\n" LatticeDefs.pr_chains chains;
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined defining shadowable prog
   | ((ITypConstr _ | IPrimTyp _) as first_item)::prog ->
     assert (CNames.is_empty defining);
-    let group, defined', rest = collect_type_group ctx defined first_item prog in
+    let group, defined', rest = collect_type_group type_needs defined first_item prog in
     (* An [IPrimTyp] can shadow every earlier type, every sibling in the same
        mutual [type ... and ...] group, and itself (when it aliases a type
        whose constructors come from an earlier scope). *)
@@ -1434,7 +1513,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     List.iteri (fun idx item ->
         pr_typ_item ctx ~kw:(if idx = 0 then "type" else "and") constrs ppf item) group;
     altsyn := false;
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined' CNames.empty shadowable' rest
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined' CNames.empty shadowable' rest
   | IPrimVal (docu, name, tysch, Left ext_def, _)::prog ->
     altsyn := true;
     (match docu with
@@ -1445,7 +1524,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     assert (CNames.is_empty defining);
     altsyn := false;
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined CNames.empty shadowable prog
   | IPrimVal (docu, name, (_,_,ty as tysch), Right ext_def, _)::prog ->
     assert (CNames.is_empty defining);
     altsyn := true;
@@ -1468,7 +1547,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     assert (CNames.is_empty defining);
     altsyn := false;
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined CNames.empty shadowable prog
   | ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _, _)::prog ->
     assert (CNames.is_empty defining);
     let _, vs_ids, scope_tvars, id_names, oty =
@@ -1486,7 +1565,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
       (value_name name) pr_typscheme (tysch, false)
       (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) expr;
     assert (CNames.is_empty defining);
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined CNames.empty shadowable prog
   | ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _)::prog ->
     assert (CNames.is_empty defining);
     let vdef = match p with
@@ -1529,7 +1608,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
           match check_pat ~anchored:vdef ctx IntMap.empty p oty with
           | _, bindings -> bindings @ env
           | exception Ocaml_type_clash _ -> env in
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined CNames.empty shadowable prog
   | ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _, _)::prog ->
     assert (CNames.is_empty defining);
     let _, vs_ids, scope_tvars, id_names, oty =
@@ -1557,10 +1636,10 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
       (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) expr
       (pr_line_list "" (pr_test_line ctx funtys lettys)) tests;
     assert (CNames.is_empty defining);
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined CNames.empty shadowable prog
   | IValConstr (_, name, vs, _, args, c_n, c_args, _, _)::prog ->
     Hashtbl.replace ctx.constrs name (make_constr_info ctx c_n vs args c_args);
-    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog
+    pr_struct_items ~funtys ~lettys ctx type_needs constrs env ppf defined defining shadowable prog
   | [] -> ()
 
 let pr_ml ~funtys ~lettys ppf prog =
@@ -1587,12 +1666,6 @@ let pr_ml ~funtys ~lettys ppf prog =
     (pr_sep_list "|" (fun ppf (n,cs) -> fprintf ppf "%s(#=%d) "
                          (cns_str n) (List.length cs))) constrs; *]*)
   let init_defined = CNames.diff init_types declared in
-  let items = with_needs ctx constrs prog in
-  let type_needs = List.fold_left (fun acc -> function
-      | (ITypConstr (_, c_n, _, _) | IPrimTyp (_, c_n, _, _, _)), needs ->
-        CNameMap.add c_n needs acc
-      | _ -> acc) CNameMap.empty items in
-  let ctx = {ctx with type_needs} in
-  let prog = List.map fst (order_declarations type_needs init_defined items) in
+  let prog, type_needs = order_items ctx constrs init_defined prog in
   fprintf ppf "type num = float@\ntype integer = int@\n";
-  pr_struct_items ~funtys ~lettys ctx constrs [] ppf init_defined CNames.empty CNames.empty prog
+  pr_struct_items ~funtys ~lettys ctx type_needs constrs [] ppf init_defined CNames.empty CNames.empty prog

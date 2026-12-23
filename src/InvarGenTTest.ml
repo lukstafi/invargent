@@ -18685,85 +18685,156 @@ datatype U
 external type P = "u list"
 datacons UU : U|},
             "let () = assert (Q [UU] <> Q [])";
-            (* [A] and [x] name OCaml's own [option], which the declared
-               [Option] would capture if it moved ahead of them. *)
-            "a type its text does not name stays behind", {|datatype T
-external type A = "int option"
-datatype Option
-external type B = "int"
-datacons NN : Option
-datacons Q : A * B ⟶ T|},
-            "let () = assert (Q (Some 1, 2) <> Q (None, 2))";
-            "a standard type of the same name", {|datatype T
-external type A = "int option"
-external let x : A = "(Some 1 : int option)"
-datatype Option : type
-datacons NN : ∀a. Option a
-external type B = "int option"
-datacons Q : A * B ⟶ T|},
-            "let () = assert (x = Some 1 && Q (x, NN) = Q (Some 1, (NN : int option)))";
-            "a standard type, after the constructor", {|datacons Q : A * B ⟶ T
-datatype T
-external type A = "int option"
-external let x : A = "(Some 1 : int option)"
-datatype Option : type
-datacons NN : ∀a. Option a
-external type B = "int option"|},
-            "let () = assert (x = Some 1 && Q (x, NN) = Q (Some 1, (NN : int option)))";
             "an inherited row", {|datatype T
 external type U = "[ `A ]"
 external type P = "[ u | `B ]"
-datacons Q : U * P ⟶ T|},
-            "let () = assert (Q (`A, `A) <> Q (`A, `B))";
+datacons Q : P ⟶ T|},
+            "let () = assert (Q `A <> Q `B)";
             "types that need each other", {|datatype T
 datatype U
 external type P = "u list"
 datacons UU : T ⟶ U
 datacons Q : P ⟶ T|},
             "let () = assert (Q [UU (Q [])] <> Q [])" ]);
-      "#1113: a value keeps the types it needs in view" >::: (
-        List.map (fun (label, value) ->
-            label >:: (fun () ->
-              let _, annot = infer_source ~check:true (Printf.sprintf {|datatype T
-datacons Q : A * B ⟶ T
-external type A = "int option"
-external let x : A = "(Some 1 : int option)"
-%s
-datatype Option : type
-datacons NN : ∀a. Option a
-external type B = "int option"|} value) in
-              ignore (compile_exported_ml
-                        ~run_suffix:"let () = assert (f (Q (x, NN)))" annot)))
-          [ "in its type", {|external let f : T → Bool = "fun _ -> true"|};
-            "in its OCaml text", {|external let f : ∀a. a → Bool = "fun q -> let Q (a, _) = Obj.magic q in a = x"|};
-            "in its expression", "let f = fun y → let g = function Q (a, b) → True in True" ]);
-      (* The export declares a type together with all of its constructors. *)
-      "#1113: OCaml text sees a constructor and its type together" >::: (
-        List.map (fun (label, source) ->
+      "#1113: OCaml text keeps its meaning when declarations move" >::: (
+        List.map (fun (label, source, run_suffix) ->
             label >:: (fun () ->
               let _, annot = infer_source ~check:true source in
-              ignore (compile_exported_ml ~run_suffix:"let () = assert f" annot)))
-          [ "from the type on", {|datatype T
-external let f : Bool = "Q [] = Q []"
+              ignore (compile_exported_ml ~run_suffix annot)))
+          [ (* [A] and [x] name OCaml's own [option], and [B] the declared one. *)
+            "a standard type of the same name", {|datatype T
+external type A = "int option"
+external let y : Bool = "true"
+external let x : A = "if y then (Some 1 : int option) else None"
+datatype U
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "u option"
+datacons Q : A * B ⟶ T|},
+            "let () = assert (x = Some 1 && Q (x, NN) = Q (Some 1, (NN : u option)))";
+            "a standard type, after the constructor", {|datacons Q : A * B ⟶ T
+datatype T
+external type A = "int option"
+external let x : A = "(Some 1 : int option)"
+datatype U
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "u option"|},
+            "let () = assert (x = Some 1 && Q (x, NN) = Q (Some 1, (NN : u option)))";
+            "an alias beside types that need each other", {|datatype T
+external type A = "int option"
+external let x : A = "(Some 1 : int option)"
+datatype U
+datatype Option : type
+datacons NN : ∀a. T ⟶ Option a
+external type B = "u option"
+datacons Q : A * B ⟶ T|},
+            "let q f = Q (x, NN f)
+             let () = assert (x = Some 1)";
+            "an alias that needs the type", {|datatype T
+external type A = "t * int option"
+datatype Option
 datatype U
 external type P = "u list"
-datacons Q : P ⟶ T|};
-            "from the constructor on", {|datacons Q : P ⟶ T
-external let f : Bool = "Option.is_none (None : t option)"
-datatype T
-datatype U
-external type P = "u list"|} ]);
-      "#1113: a type parameter in an external type names no type" >:: (fun () ->
-        (* If ['a] named [A], then [f] would need [A], and [Option] would
-           move up with it and capture the type in the text of [g]. *)
-        let _, annot = infer_source ~check:true {|datatype T
-datacons Q : L Bool ⟶ T
+datacons Q : P ⟶ T
+external let make : T → A = "fun v -> (v, Some 1)"|},
+            "let () = assert (make (Q []) = (Q [], Some 1))";
+            "a value that needs the type", {|datatype T
 external let f : T → Bool = "fun _ -> true"
 external let g : Bool = "(Some 1 : int option) <> None"
 datatype Option
+datatype U
+external type P = "u list"
+datacons Q : P ⟶ T|},
+            "let () = assert (g && f (Q []))";
+            "a constructor declared twice", {|datatype T
+datacons Q : P ⟶ T
+external type X = "Q of bool"
+datatype U
+external type P = "u list"
+external let f : Bool = "let _ = Q true in true"|},
+            "let () = assert (f && Q true = Q true)";
+            "a constructor declared twice, the later type first", {|datatype V
+datatype T
+datacons Q : T
+external type X = "Q of bool"
+datatype U
+external type P = "u list"
+datacons VV : X * P ⟶ V
+external let f : Bool = "let _ = Q true in true"|},
+            "let () = assert (f && VV (Q true, []) = VV (Q true, []))" ]);
+      (* [x] has to precede [Option], which [P] needs, and [f] precedes [x].
+         So the export prints [f] ahead of [P], after the type it needs. *)
+      "#1113: a value that moves takes the types it needs along" >::: (
+        List.map (fun (label, declarations) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|datatype P
+%s
+external let x : Bool = "(Some 1 : int option) <> None"
+datatype U
+datatype Option : type
+external type B = "u option"
+datacons PP : B ⟶ P|} declarations) in
+              ignore (compile_exported_ml ~run_suffix:"let () = assert (f && x)" annot)))
+          [ "in its type", {|datatype T
+datacons Q : T
+external let g : T → Bool = "fun _ -> true"
+let f = True|};
+            "in its OCaml text", {|datatype T
+datacons Q : T
+external let f : Bool = "(None : t list option) = None"|};
+            "a constructor in its OCaml text", {|datatype T
+external let f : Bool = "Q = Q"
+datacons Q : T|};
+            "a type whose constructor comes first", {|datacons Q : T
+external let f : Bool = "([] : t list) = []"
+datatype T|};
+            "in its expression", {|datatype T
+datacons Q : T
+let f = let g = function Q → True in True|} ]);
+      "#1113: declarations keep their order" >::: (
+        List.map (fun (label, source, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              ignore (compile_exported_ml ~run_suffix annot)))
+          [ (* The values rely on the standard type that [B] gets. *)
+            "when a text names only standard types", {|datatype T
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "int option"
+datacons Q : B ⟶ T
+external let b : B = "Some 1"|},
+            "let () = assert (Q b = Q (Some 1))";
+            "when a standard type is named beside a cycle", {|datatype T
+external type A = "int option"
+external let x : A = "Some 1"
+datatype Option : type
+datacons NN : ∀a. T ⟶ Option a
+external type B = "int option"
+datacons Q : A * B ⟶ T|},
+            "let () = assert (Q (x, None) = Q (Some 1, None))";
+            (* The labels ask for [U] and [Option] before [T], which [f]
+               needs, but the text of [f] has to precede [Option]. *)
+            "when the rules contradict each other", {|datatype T
+external let f : T → Bool = "fun _ -> (Some 1 : int option) <> None"
+datatype U
+datatype Option
+external type B = "{ option : int; u : int }"
+datacons Q : B ⟶ T|},
+            "let () = assert (f (Q { option = 1; u = 2 }))" ]);
+      "#1113: a type parameter in an external type names no type" >:: (fun () ->
+        (* [P] makes the export sort the declarations. If ['a] named [A],
+           then [T] would need [A] through [L]. *)
+        let _, annot = infer_source ~check:true {|datatype T
+datatype U
 datatype A : type
-external type L : type = "'a list"|} in
-        ignore (compile_exported_ml ~run_suffix:"let () = assert (g && f (Q [g]))" annot));
+external type L : type = "'a list"
+external type P = "u list"
+datacons Q : L Bool ⟶ T
+datacons R : P ⟶ T|} in
+        let ml = compile_exported_ml annot in
+        assert_bool ("type a stays after t:\n" ^ ml)
+          (contains (before_first ~sub:"\ntype _ a =" ml) "\ntype t ="));
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
