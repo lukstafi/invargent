@@ -131,6 +131,9 @@ def test_patch_applicability_and_isolation():
         r40_rows = ri.check_patch_series("ea0cf2c", ("thesis-review-40-rows.patch",))
         assert r40_rows["revision"] == ri.PINNED_REVISIONS["ea0cf2c"]
         assert r40_rows["status"] == "reproduced", r40_rows
+    elif os.environ.get("GITHUB_ACTIONS") == "true":
+        # CI's job clones the full history, so a skip there would hide a broken check.
+        raise AssertionError("the pinned historical commits are missing from CI's checkout")
     else:
         print("Skipped pinned historical commit checks (shallow checkout without historical objects).", flush=True)
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Offline tests for install-paper-deps.sh.
+"""Offline tests for install-apt-packages.sh and the two scripts that call it.
 
 The installer runs with a PATH of one directory. It holds stand-ins for
-`sudo` and `mktemp` and links to the real `cat` and `rm`, the only other
-programs the installer runs, so a missing or unusable stand-in fails the
+`sudo` and `mktemp` and links to the real `bash`, `cat` and `rm`, the only
+other programs the installer runs, so a missing or unusable stand-in fails the
 test instead of reaching the host's `sudo`. The `sudo` stand-in records each
 command and exits with the next status of a plan. It runs nothing, so no
 test reaches apt or the network. The tests run a copy of the installer that
@@ -20,7 +20,9 @@ import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
-INSTALLER = HERE / "install-paper-deps.sh"
+INSTALLER = HERE / "install-apt-packages.sh"
+PAPER = HERE / "install-paper-deps.sh"
+SETUP_OCAML = HERE / "install-setup-ocaml-deps.sh"
 SOURCE_OS_RELEASE = ". /etc/os-release\n"
 
 SUDO = f"""#!{sys.executable}
@@ -65,14 +67,14 @@ def find_bash():
 BASH = find_bash()
 # Ubuntu runners have bash 5, so a skip there would hide a broken test.
 if BASH is None and os.environ.get("GITHUB_ACTIONS") == "true":
-    raise SystemExit("install-paper-deps.sh tests need bash 4.4 or later on the runner")
+    raise SystemExit("install-apt-packages.sh tests need bash 4.4 or later on the runner")
 
 
 @unittest.skipIf(BASH is None, "the installer needs bash 4.4 or later")
-class InstallPaperDeps(unittest.TestCase):
-    def run_installer(self, plan, codename="noble"):
-        """Run the installer with `latexmk` added and return the process and its sudo calls."""
-        work = Path(tempfile.mkdtemp(prefix="install-paper-deps-"))
+class InstallAptPackages(unittest.TestCase):
+    def run_installer(self, plan, codename="noble", caller=PAPER, args=("latexmk",)):
+        """Run `caller`, which runs the installer, and return the process and its sudo calls."""
+        work = Path(tempfile.mkdtemp(prefix="install-apt-packages-"))
         self.addCleanup(shutil.rmtree, work)
         bin_dir = work / "bin"
         bin_dir.mkdir()
@@ -81,20 +83,23 @@ class InstallPaperDeps(unittest.TestCase):
             (bin_dir / name).chmod(0o755)
         for name in ("cat", "rm"):
             (bin_dir / name).symlink_to(shutil.which(name))
+        (bin_dir / "bash").symlink_to(BASH)
         os_release = work / "os-release"
         os_release.write_text(f"ID=ubuntu\nVERSION_CODENAME={codename}\n", encoding="utf-8")
         script = INSTALLER.read_text(encoding="utf-8")
         self.assertEqual(script.count(SOURCE_OS_RELEASE), 1)
-        installer = work / "install-paper-deps.sh"
+        installer = work / INSTALLER.name
         installer.write_text(script.replace(SOURCE_OS_RELEASE, f". {shlex.quote(str(os_release))}\n"),
                              encoding="utf-8")
+        installer.chmod(0o755)
+        shutil.copy2(caller, work / caller.name)
         tmpdir = work / "tmp"
         tmpdir.mkdir()
         (work / "plan").write_text(" ".join(map(str, plan)), encoding="utf-8")
         env = dict(os.environ, PATH=str(bin_dir),
                    STUB_LOG=str(work / "log"), STUB_PLAN=str(work / "plan"),
                    STUB_TMPDIR=str(tmpdir))
-        proc = subprocess.run([BASH, str(installer), "latexmk"], env=env,
+        proc = subprocess.run([BASH, str(work / caller.name), *args], env=env,
                               capture_output=True, text=True, timeout=60)
         log = work / "log"
         calls = ([json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
@@ -130,6 +135,16 @@ class InstallPaperDeps(unittest.TestCase):
         self.assertEqual(calls[2]["argv"][:2], ["DEBIAN_FRONTEND=noninteractive", "apt-get"])
         self.assert_packages(calls[2])
         self.assertNotIn("::warning::", proc.stdout)
+
+    def test_setup_ocaml_packages(self):
+        proc, calls = self.run_installer([], caller=SETUP_OCAML, args=())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.steps(calls),
+                         ["update 60s runner", "download 120s runner", "install - runner"])
+        for call in calls[1:]:
+            self.assertEqual(call["argv"][-7:], [
+                "bubblewrap", "musl-tools", "rsync", "darcs", "g++-multilib",
+                "gcc-multilib", "mercurial"])
 
     def test_failed_update_retries_from_the_archive(self):
         proc, calls = self.run_installer([100])

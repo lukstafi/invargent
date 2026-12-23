@@ -19,6 +19,7 @@ on:
       - 'bench/liquidhaskell.tsv'
       - '.github/workflows/paper.yml'
       - '.github/scripts/install-paper-deps.sh'
+      - '.github/scripts/install-apt-packages.sh'
   workflow_dispatch:
 
 permissions:
