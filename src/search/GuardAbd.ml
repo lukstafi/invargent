@@ -302,6 +302,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     concl_num : NumDefs.formula;
     prem_feas : feasibility;
     prem_sep : sep_formula;
+    (* The variables of the premise outside [prem_num], without the types
+       already fixed for the witnesses, which [prem_sep] repeats. *)
+    prem_other_vs : VarSet.t;
     concl_sep : sep_formula;
   }
 
@@ -641,6 +644,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                             concl_num = concl_sep.cnj_num;
                             prem_feas;
                             prem_sep;
+                            prem_other_vs = fvs_formula (unsep_formulas
+                                { prem_sep with cnj_num = [];
+                                  cnj_typ = VarMap.filter (fun v _ ->
+                                      not (VarMap.mem v global_ex_sb)) prem_sep.cnj_typ });
                             concl_sep;
                           } in
                           go (cl :: clauses) negs non_num_err unk_dead rest in
@@ -814,25 +821,37 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     | Checks, Checks -> Checks
 
   (* Verify that non-numeric (order/lattice) existential witnesses are not
-     inconsistently constrained across clauses or against inner universals. *)
+     inconsistently constrained across clauses or against inner universals.
+     The definitions that the clauses give are the only witnesses tried. *)
   let check_non_num_existentials q live_clauses =
     List.fold_left (fun acc (Sort.Sort (module S)) ->
         match acc with
         | Fails _ -> acc
         | _ ->
-          let with_parts = List.filter_map (fun cl ->
-              let part = S.part cl.concl_sep in
-              if part = [] then None
-              else
-                let vs = fvs_formula (S.formula_of_sort part) in
-                let ex_vs = VarSet.filter (fun v -> not (q.uni_v v)) vs in
-                Some (cl, part, ex_vs)) live_clauses in
-          let ex_counts = Hashtbl.create 8 in
-          List.iter (fun (_, _, ex_vs) ->
-              VarSet.iter (fun v ->
-                  let c = Option.value (Hashtbl.find_opt ex_counts v) ~default:0 in
-                  Hashtbl.replace ex_counts v (c + 1)) ex_vs)
-            with_parts;
+          let ex_part part = VarSet.filter (fun v -> not (q.uni_v v))
+              (fvs_formula (S.formula_of_sort part)) in
+          let count_ex parts =
+            let counts = Hashtbl.create 8 in
+            List.iter (VarSet.iter (fun v ->
+                let c = Option.value (Hashtbl.find_opt counts v) ~default:0 in
+                Hashtbl.replace counts v (c + 1))) parts;
+            counts in
+          let parts = List.filter_map (fun cl ->
+              match S.part cl.concl_sep with
+              | [] -> None | part -> Some (cl, part)) live_clauses in
+          let assumed = List.fold_left (fun vs (cl, _) ->
+              VarSet.union vs (ex_part (S.part cl.prem_sep))) VarSet.empty parts in
+          (* Eliminate the witnesses that one clause alone defines. Such a
+             witness can hide that two clauses fix a shared one. *)
+          let with_parts =
+            let counts = count_ex (List.map (fun (_, part) -> ex_part part) parts) in
+            List.map (fun (cl, part) ->
+                let shared = VarSet.filter (fun v ->
+                    Hashtbl.find counts v > 1) (ex_part part) in
+                let _, part = S.separate_subst q
+                    ~keep:(VarSet.union assumed shared) ~apply:true part in
+                cl, part, ex_part part) parts in
+          let ex_counts = count_ex (List.map (fun (_, _, ex_vs) -> ex_vs) with_parts) in
           let needs_joint (cl, part, ex_vs) =
             let cl_sort_unis = VarSet.filter q.uni_v
                 (fvs_formula (S.formula_of_sort (S.part cl.prem_sep @ part))) in
@@ -843,29 +862,38 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           let affected = List.filter needs_joint with_parts in
           if affected = [] then acc
           else
-            (* If every affected clause's non-numeric conclusion is already
-               entailed by its own premise without choosing a witness, no
-               existential choice is needed. *)
-            let all_entailed = List.for_all (fun (cl, part, _) ->
+            let combined = List.concat_map (fun (_, part, _) -> part) affected in
+            let entailed_under sb = List.for_all (fun (cl, part, _) ->
                 match S.satisfiable (S.part cl.prem_sep) with
                 | Left _ -> true
-                | Right st -> S.implies_cnj st part) affected in
-            if all_entailed then acc
+                | Right st ->
+                  S.implies_cnj st
+                    (S.project (subst_formula sb (S.formula_of_sort part)))) affected in
+            (* Either the premises entail the conclusions without choosing a
+               witness, or they do once each witness takes its definition,
+               which mentions only variables in scope at the witness. *)
+            if entailed_under VarMap.empty
+            || entailed_under
+                (fst (S.separate_subst q ~keep:assumed ~apply:true combined)) then acc
             else
               let affected_ex = List.fold_left (fun s (_, _, ev) ->
                   VarSet.union s ev) VarSet.empty affected in
               let all_prem_sat = List.for_all (fun (cl, _, _) ->
                   cl.prem_feas = Feas_sat) affected in
-              let all_prem_unis_right_of_ex = List.for_all (fun (cl, _, _) ->
-                  let prem_num_vs = NumDefs.fvs_formula cl.prem_num in
-                  let prem_unis = VarSet.filter q.uni_v
-                      (VarSet.union prem_num_vs (fvs_formula (unsep_formulas cl.prem_sep))) in
-                  VarSet.for_all q.uni_v prem_num_vs
-                  && VarSet.for_all (fun u ->
-                      VarSet.for_all (fun e -> q.cmp_v e u = Left_of) affected_ex)
-                    prem_unis) affected in
-              if all_prem_sat && all_prem_unis_right_of_ex then
-                let combined = List.concat_map (fun (_, part, _) -> part) affected in
+              (* One choice of the witnesses must meet every conclusion if
+                 the premises can hold whatever the witnesses are. They may
+                 hold at different values, so no conclusion may mention a
+                 variable of a premise. *)
+              let prem_vs = List.fold_left (fun vs (cl, _, _) ->
+                  VarSet.union vs (VarSet.union (NumDefs.fvs_formula cl.prem_num)
+                    cl.prem_other_vs)) VarSet.empty affected in
+              let conclusions_hold_jointly =
+                VarSet.disjoint prem_vs (fvs_formula (S.formula_of_sort combined))
+                && VarSet.for_all (fun u ->
+                    q.uni_v u
+                    && VarSet.for_all (fun e -> q.cmp_v e u = Left_of) affected_ex)
+                  prem_vs in
+              if all_prem_sat && conclusions_hold_jointly then
                 match S.satisfiable combined with
                 | Left _ ->
                   Fails (Some "no non-numeric witness satisfies the branch constraints")
@@ -929,6 +957,35 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       | NumLogic.Nonlinear_elimination -> Undecided "nonlinear elimination limit"
       | NumDefs.Coefficient_overflow ->
         Undecided "numeric coefficient overflow"
+
+  (* The integer variables [witnesses] solve the clauses over the rationals.
+     Rounding each witness down turns the left side of [Σ cᵢ·xᵢ ≤ b] into an
+     integer, and raises it by less than the sum of [|cᵢ|] over the negative
+     [cᵢ]. When that sum is at most 1 and [b] is an integer, the row still
+     holds. No premise mentions a witness, and a witness rounded down depends
+     on the same universals, so rows that all pass this test certify integer
+     witnesses. An equation is two rows. *)
+  let survives_rounding witnesses clauses =
+    let row (ms, cst, _) =
+      let raised = List.fold_left (fun sum -> function
+          | NumLogic.V [v], c when VarSet.mem v witnesses && Num.sign_num c < 0 ->
+            Num.sub_num sum c
+          | _ -> sum) (Num.num_of_int 0) ms in
+      Num.is_integer_num cst
+      && List.for_all (function
+          | NumLogic.V [v], c -> var_sort v = Int_sort && Num.is_integer_num c
+          | _ -> false) ms
+      && Num.le_num raised (Num.num_of_int 1) in
+    let normal w = NumLogic.norm_by_gcd (NumLogic.norm_by_lcd w) in
+    List.for_all (fun cl ->
+        List.for_all (fun a ->
+            VarSet.disjoint witnesses (NumDefs.fvs_atom a)
+            || (not (NumDefs.is_nonlinear_atom a)
+                && match NumLogic.flatten ~cmp_v:compare a with
+                | NumLogic.Leq_w w -> row (normal w)
+                | NumLogic.Eq_w w ->
+                  row (normal w) && row (NumLogic.mult (Num.num_of_int (-1)) (normal w))
+                | _ -> false)) cl.concl_num) clauses
 
   (* Check clauses with remaining existential witnesses jointly under
      [prob.prefix], requiring sort-correct integer witnesses before returning
@@ -1109,7 +1166,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 let init_int =
                   VarSet.filter (fun v -> var_sort v = Int_sort) forall_vs in
                 close init_int int_exists in
-            if VarSet.is_empty uncertified_int_exists then Checks
+            if survives_rounding uncertified_int_exists clauses then Checks
             else
               let refuted = List.exists (fun cl ->
                   cl.prem_feas = Feas_sat

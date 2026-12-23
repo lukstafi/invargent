@@ -2178,11 +2178,17 @@ let check_identity_edit source =
   let _, annot = infer_source (spliced ^ "let positive = f 2\nlet zero = f 0\n") in
   check_and_run annot
 
-let check_identity_refusal source =
+(* [unverified]: the loop keeps its argument, and the check cannot settle
+   what a caller needs of it. *)
+let check_identity_refusal ?(unverified = false) source =
   let r, g = single_guard source in
   assert_equal ~msg:source None g.guard_edit;
-  assert_equal Holes.Guard_failed g.guard_outcome;
-  assert_equal (Some "no satisfiable comparison guard suffices") g.guard_reason;
+  assert_equal ~msg:source ~printer:(fun (_, reason) -> Option.value ~default:"none" reason)
+    (if unverified then
+       Holes.Guard_undecided,
+       Some "could not verify the caller's requirements on the identity result"
+     else Holes.Guard_failed, Some "no satisfiable comparison guard suffices")
+    (g.guard_outcome, g.guard_reason);
   assert_equal [] r.given;
   r
 
@@ -2216,8 +2222,8 @@ let check_guard_offered ?(edit = "1 <= k") ?(run = "let positive = f 2\nlet zero
 let assert_rejects_spliced ?(expected = Num_deadcode) msg source =
   assert_rejects msg expected (replace_once ~sub:"?" ~by:"1 <= k" source)
 
-let check_identity_refusal_spliced ?expected msg source =
-  ignore (check_identity_refusal source);
+let check_identity_refusal_spliced ?unverified ?expected msg source =
+  ignore (check_identity_refusal ?unverified source);
   assert_rejects_spliced ?expected msg source
 
 let assert_guard_bounds count g =
@@ -9722,7 +9728,8 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
   "#878 guard: a private caller index cannot witness identity" >:: (fun () ->
       let caller = "external plus : ∀n, m[n+1≤m]. Integer n → Integer m\n\
                     let f : ∀n. Integer n → Integer n = fun x -> " in
-      ignore (check_identity_refusal (recursive_guard ~caller ~use:"g (plus x)" "g (k - 1) + 1")));
+      ignore (check_identity_refusal ~unverified:true
+                (recursive_guard ~caller ~use:"g (plus x)" "g (k - 1) + 1")));
   "#878 guard: a private result index cannot discard a caller assertion" >:: (fun () ->
       let caller = "let f : ∀n. Integer n → () = fun x -> " in
       let source = recursive_guard ~caller ~use:"assert num (x + 1) <= (g x); ()"
@@ -9747,8 +9754,8 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let pinned_outside = "let z = pick () in let rec h : ∀m. Integer m → () = fun y -> \
                             assert num y <= z + (g x); assert num z + (g x) <= y; () in ()" in
       let refused ?(caller = "let f : ∀n. Integer n → () = fun x -> ")
-          ?(step = "g (k - 1) + 1") ?expected msg use =
-        check_identity_refusal_spliced ?expected msg (recursive_guard ~caller ~use step) in
+          ?(step = "g (k - 1) + 1") ?unverified ?expected msg use =
+        check_identity_refusal_spliced ?unverified ?expected msg (recursive_guard ~caller ~use step) in
       (* One call's assertion cannot discharge another's. *)
       refused "the second call needs a larger result"
         "assert num x <= (g x); assert num (x + 1) <= (g x); ()";
@@ -9773,7 +9780,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       refused ~caller:later ~expected:(Source "the inferred type needs more:\n  n = m")
         "a later parameter can differ" "fun y -> assert num (g x) <= y; assert num y <= (g x); ()";
       (* A witness bound before the binder cannot depend on it. *)
-      refused ~caller:(pick ^ "let f : ∀n. Integer n → () = fun x -> ")
+      refused ~unverified:true ~caller:(pick ^ "let f : ∀n. Integer n → () = fun x -> ")
         "the witness precedes the binder" pinned_outside;
       (* A caller's assertion cannot repair a step that breaks identity. *)
       refused ~step:"g (k - 1) + 2" "the step adds one too many"
@@ -9787,7 +9794,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
   "#878 guard: a later caller can quantify its own result" >:: (fun () ->
       let source = recursive_guard
           ~use:"let rec h : ∀a. Integer 0 → a = fun _ -> g 1 in ()" "g (k - 1) + 1" in
-      ignore (check_identity_refusal source);
+      ignore (check_identity_refusal ~unverified:true source);
       assert_rigid_refuses ~expected_name:"h" ~expected_atom:"a = (Integer 1)"
         (replace_once ~sub:"?" ~by:"1 <= k" source));
   "#878 guard: a curried arrow is outside the unary retry" >:: (fun () ->
@@ -9876,10 +9883,15 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       refused (sum "assert num (x + 1) <= (g x 0); ()");
       not_needed (sum "assert num (x + 1) <= (g (x + 1) 0); ()");
       refused (sum "assert num (x + 2) <= (g (x + 1) 0); ()");
-      (* The caller's precondition proves this one, but the check omits it. *)
-      let positive = sum ~scope:"∀n[1 ≤ n]" "assert num 1 <= (g x 0); ()" in
-      unverified positive;
-      ignore (infer_source (splice positive "1 <= m"));
+      (* The caller's precondition proves the first, and only the first. *)
+      let positive bound =
+        sum ~scope:"∀n[1 ≤ n]" ("assert num " ^ bound ^ " <= (g x 0); ()") in
+      not_needed (positive "1");
+      check_guard_withheld ~edit:"1 <= m" (needs_more "2 ≤ n") (positive "2")
+        ~reason:"could not verify the caller's requirements on the result the arms force";
+      (* A witness that only a bound fixes. *)
+      not_needed (sum ~header:"external plus : ∀n, m[n + 1 ≤ m]. Integer n → Integer m\n"
+                    "let _ = g (plus x) 0 in ()");
       refused
         (sum ~header:"external plus : ∀n, m[n + 1 ≤ m]. Integer n → Integer m\n"
            ~result:"Integer n" "g (plus x) 0");
@@ -9896,6 +9908,85 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           ignore (infer_source (splice source "0 <= 1")));
       (* The other arm's own loop leaves its result unknown, not different. *)
       not_needed (loop "if ? then () else (let rec h j = if j <= 0 then g (k + 1) else h (j - 1) in h k)"));
+  "#1105 guard: a caller's assertion is checked under its own premises" >:: (fun () ->
+      let program ?(caller = "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ") use =
+        recursive_guard ~caller ~use "g (k - 1) + 1" in
+      let refused ?caller expected use =
+        check_guard_withheld expected (program ?caller use)
+          ~reason:"no satisfiable comparison guard suffices" in
+      let offered = check_guard_offered ~run:"let positive = f 2\n" in
+      let below premise = "let rec h : ∀m" ^ premise ^ ". Integer m → () = fun y -> \
+                           assert num y <= (g x); () in " in
+      offered (program "assert num 1 <= (g x); ()");
+      offered (program (below "[m ≤ 1]" ^ "()"));
+      refused (needs_more "2 ≤ n") "assert num 2 <= (g x); ()";
+      refused (needs_more "1 ≤ n") ~caller:"let f : ∀n[0 ≤ n]. Integer n → () = fun x -> "
+        "assert num 1 <= (g x); ()";
+      refused Num_budget "assert num 1 <= (g x); assert num 1 <= (g 0); ()";
+      (* One local's premise does not serve another. *)
+      refused (needs_more "m ≤ n") (below "[m ≤ 1]" ^ below "" ^ "()");
+      (* The report does not say that no guard exists where it cannot tell. *)
+      let undecided reason source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source Holes.Guard_undecided g.Holes.guard_outcome;
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none") (Some reason) g.guard_reason;
+        assert_equal ~msg:source None g.guard_edit in
+      let unverified = undecided "could not verify the caller's requirements on the identity result" in
+      List.iter (fun use ->
+          unverified (program use);
+          ignore (infer_source (replace_once ~sub:"?" ~by:"1 <= k" (program use))))
+        ["let rec h : ∀m[1 ≤ m]. Integer m → () = fun y -> assert num 1 <= (g y); () in ()";
+         "let rec h y = assert num 1 <= (g y); () in ()"];
+      (* Inference would narrow the caller, which breaks its later use. *)
+      let narrowed guard source =
+        undecided "the caller's requirements would narrow the inferred type of f" source;
+        let spliced = replace_once ~sub:"?" ~by:guard source in
+        assert_scheme "∀n[1 ≤ n]. Integer n → ()" "f" spliced;
+        assert_rejects source Num_abduction (spliced ^ "let zero = f 0\n") in
+      let sum use = "let f x = let rec g k m = if ? then g (k + 1) (m - 1) else k + m in " ^ use ^ "\n" in
+      narrowed "1 <= k" (program ~caller:"let f x = " "assert num 1 <= (g x); ()");
+      narrowed "1 <= m" (sum "assert num 1 <= (g x 0); ()");
+      (* Every index is 2i + 3j, which inference finds and the check does
+         not. *)
+      let combined = "external pick : ∀m. () → Integer m = \"fun () -> 0\"\n"
+        ^ program ~caller:"let f x = "
+          "let i = pick () in let j = pick () in \
+           assert num (g x) <= 2*i + 3*j; assert num 2*i + 3*j <= (g x); ()" in
+      undecided "existential integer witness could not be discharged" combined;
+      assert_scheme "∀n. Integer n → ()" "f" (replace_once ~sub:"?" ~by:"1 <= k" combined);
+      let _, g = single_guard (sum "assert num (x + 1) <= (g (x + 1) 0); ()") in
+      assert_equal Holes.Guard_not_needed g.Holes.guard_outcome);
+  "#1105 guard: an integer witness that only bounds fix keeps the edit" >:: (fun () ->
+      let program ?(step = "g (k - 1)") use =
+        recursive_guard ~base:"0" ~use step
+          ~caller:({hole|external let pick : ∀m. () → Integer m = "fun () -> 0"
+external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
+|hole} ^ written_unit_caller) in
+      List.iter (fun use -> check_guard_offered (program use))
+        ["let z = pick () in assert num x <= z + (g x); ()";
+         "let z = pick () in let w = pick () in assert num x <= z + (g x); assert num z <= w; \
+          assert num w <= x; ()";
+         "let z = pick () in let rec h : ∀m[m ≤ 3]. Integer m → () = fun y -> \
+          assert num y <= z + (g x); () in ()"];
+      check_guard_offered
+        (program ~step:"(if k <= x then g (k - 1) else 0)" "assert num 0 <= (g x); ()");
+      let withheld reason expected use =
+        check_guard_withheld ~reason expected (program use) in
+      withheld "a caller's assertion fails on the shared result" Num_deadcode
+        "let z = pick () in assert num x <= z + (g x); assert num z + (g x) + 1 <= x; ()";
+      let undecided = "a caller's assertion on the shared result is undecided: " in
+      let even = program
+          "let z = pick () in assert num x <= (twice z) + (g x); assert num (twice z) + (g x) <= x; ()" in
+      let _, g = single_guard even in
+      assert_equal ~msg:even ~printer:(Option.value ~default:"none")
+        (Some (undecided ^ "existential integer witness could not be discharged")) g.Holes.guard_reason;
+      assert_equal ~msg:even None g.guard_edit;
+      (match infer_source (replace_once ~sub:"?" ~by:"1 <= k" even) with
+       | exception Terms.NoAnswer (Num_sort, msg, _, _) ->
+         assert_bool msg (contains msg "integer divisibility")
+       | _ -> assert_failure "an odd argument is not twice a witness");
+      withheld (undecided ^ "quantified integer obligation could not be certified") Num_deadcode
+        "let z = pick () in let rec h : ∀m. Integer m → () = fun y -> assert num y <= z + (g x); () in ()");
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
       let withheld source =
         let r, g = single_guard source in
@@ -10431,6 +10522,7 @@ external let need_both : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Integer i → Integer j �
       let header = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0); print_string \"used \""
 external let any : ∀a. a → () = "fun _ -> ()"
 |hole} in
+      let package = "external let some : ∀a. a → ∃k[0 ≤ k]. Integer k = \"fun _ -> 0\"\n" in
       let guard call =
         "let rec g k j = if ? then (if 0 <= k then " ^ call ^ " else ()) else () in g 0 x; ()" in
       let assert_open r name = match monomorphic_local r name with
@@ -10459,7 +10551,12 @@ external let any : ∀a. a → () = "fun _ -> ()"
          "let f x = let rec h1 c y = if c <= 0 then need_pos y else h1 (c - 1) y in " ^
          "let rec h2 c y = if c <= 0 then h1 3 y else h2 (c - 1) y in " ^ guard "h2 k j";
          "let f x = let rec h c y = (let rec inner d z = if d <= 0 then need_pos z else h (d - 1) z in inner c y) in " ^
-         guard "h k j"];
+         guard "h k j";
+         (* A let that opens no package hides no use (#1105). *)
+         "let f x = let rec h1 y = need_pos y in let rec h2 y = (let z = y in h1 z) in " ^ guard "h2 j";
+         "let f x = let rec h1 y = need_pos y in let rec h2 y = (let z = y in let w = z in h1 w) in " ^ guard "h2 j";
+         "let f x = let rec h1 y = need_pos y in " ^ guard "(let z = j in h1 z)";
+         package ^ "let f x = let rec h y = (let z = x + 0 in need_pos y) in " ^ guard "h j"];
       (* [h1] forces the type of [z], which it captures, and [h2] passes that on. *)
       let r, _ = single_guard (header ^ "let f x z = let rec g k j = (let rec h1 y = (if y <= 0 then need_pos z else ()) in let rec h2 y = h1 y in if ? then (h2 k; need_pos j) else ()) in g 1 x; ()\n") in
       assert_integer_locals r ["k"; "j"; "z"];
@@ -10483,7 +10580,9 @@ external let any : ∀a. a → () = "fun _ -> ()"
          "let rec f x = need_pos x; let rec h y = f y in " ^ guard "h j";
          "let f x = let rec g k j = (let rec h y = g 0 y in if ? then (if 0 <= k then h j else ()) else need_pos k) in g 1 x; ()";
          (* A written scheme is the whole contract of its helper. *)
-         "let f x = let rec w : ∀a[_]. a → () = fun y -> need_pos y in let rec h y = w y in " ^ guard "h j"];
+         "let f x = let rec w : ∀a[_]. a → () = fun y -> need_pos y in let rec h y = w y in " ^ guard "h j";
+         (* The continuation of a let that opens a package has other types. *)
+         package ^ "let f x = let rec h y = (let z = some () in need_pos y) in " ^ guard "h j"];
       (* A composed contract cannot bind a written binder. *)
       let written = "let f : ∀a. a → () = fun x -> let rec h1 " in
       List.iter (fun body ->
@@ -15014,6 +15113,16 @@ let _ = emit ((match 3 with z -> emit z); z)
       run_example
         ~description:"two excluded guards need the same interior package parameter"
         (take_fixture "interior_interval");
+      "a bound from a local helper's callee chooses the complement (#1105)" >:: (fun () ->
+        (* Only the inequality in the contract of [lift] says that [w] is at
+           least 5, so that excluding the second guard means [r <= 3]. *)
+        let source = input_file (example_path "interior_interval" ^ ".gadt")
+          |> replace_once ~sub:"let prior = run B d in"
+            ~by:"let rec lift v = keep v in let w = lift 5 in let prior = run B d in"
+          |> replace_once ~sub:"4 <= r && r <= 5" ~by:"4 <= r && r <= w" in
+        let _, annot = infer_source
+            ("external let keep : ∀i, j[i ≤ j]. Integer i → Integer j = \"fun n -> n\"\n" ^ source) in
+        check_and_run annot);
       run_example
         ~description:"two interior forbidden bands constrain one recursive call"
         (take_fixture "guarded_interval_bands");
