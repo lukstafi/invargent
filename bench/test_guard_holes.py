@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -28,6 +29,34 @@ HEADER = "program\tstart\tend\tkind\toutcome\tedit\tunavailable_reason\n"
 BASELINE = "example\t\t\tbaseline\taccepted\t\t\n"
 SITE = "example\t1\t4\tif\taccepted\tb <= a\t\n"
 SUMMARY = "# eligible=1 offered=1 accepted=1 index_only=0 undecided=0\n"
+
+# GuardProbe honours an option that the inference, the checker or the hole
+# report reads. It refuses one that only the compiler's driver reads, since the
+# probe bypasses the driver, and one that prints to standard output.
+HONOURED = frozenset("""
+    -full_annot -not_annotating_fun -annotating_letin -show_extypes
+    -keep_assert_false -allow_dead_code -force_no_dead_code
+    -term_abduction_timeout -term_abduction_fail -no_alien_prem
+    -convergence_step -early_postcond_abd -iterations_timeout
+    -num_abduction_rotations -num_prune_at -num_abduction_timeout
+    -num_abduction_candidates -num_abduction_fail -num_search_rows
+    -guard_abduction_work -no_num_abduction -more_general_num -passing_ineq_trs
+    -affine_penalty -reward_constrn -complexity_penalty -concl_abd_penalty
+    -abd_lin_thres_scaling -abd_pow_scaling
+    -prefer_bound_to_local -prefer_bound_to_outer -only_off_by_1
+    -same_with_assertions -stronger_pruning -richer_answers -prefer_guess
+    -more_existential
+    -postcond_rotations -postcond_opti_limit -postcond_subopti_limit
+    -disable -no_cycles
+    -check_solver -check_log -check_rlimit -check_timeout
+    -reached -trace -trace_answers
+""".split())
+REFUSED = frozenset("""
+    -auto -auto_timeout -verify -update -holes_json -no_check
+    -no_sig -no_ml -overwrite_ml -ml_file -no_verif -let_in_fallback
+    -horn -horn_entry -horn_int -horn_check_answer -horn_model
+    -inform -time -check_verbose -list_strategies
+""".split())
 
 
 def compare(before, after, *options):
@@ -507,17 +536,30 @@ let at_zero = only (Pick 0)
         self.assertEqual(tally, "# unavailable reasons {}")
         self.assertIn("eligible=1 offered=1 accepted=0", summary)
 
-    def test_probe_refuses_auto(self):
-        for mode in ("baseline", "report", "check", "mutations"):
-            with self.subTest(mode=mode):
-                proc = subprocess.run([gh.PROBE, mode, "example", "-auto"], input=MAXIMUM,
-                                      capture_output=True, timeout=60)
-                self.assertEqual((proc.returncode, proc.stdout), (2, b""))
-                self.assertIn(b"-auto is not supported: the probe runs one search", proc.stderr)
-                self.assertNotIn(b"Retry a failed inference", proc.stderr)
-        # Only -auto itself is refused, not an option that starts with it.
-        self.assertEqual(gh.probe("check", [*ROW[:2], "-auto_timeout 5", "", ""], MAXIMUM),
-                         "accepted")
+    def test_every_compiler_option_is_honoured_or_refused(self):
+        help_text = subprocess.run([gh.PROBE, "-help"], capture_output=True, text=True,
+                                   encoding="utf-8", check=True, timeout=60).stdout
+        docs = {}
+        for line in help_text.splitlines()[1:]:
+            option = re.match(r"  (-\S+) +(.*)", line)
+            self.assertIsNotNone(option, f"not an option line: {line!r}")
+            docs[option[1]] = option[2]
+        for name in ("-help", "--help"):
+            del docs[name]
+        self.assertEqual(HONOURED & REFUSED, set())
+        self.assertEqual(docs.keys(), HONOURED | REFUSED,
+                         "add a new option to HONOURED (and to GuardProbe's list) or to REFUSED")
+        refused = {name for name, doc in docs.items() if doc.startswith("Is not supported: ")}
+        self.assertEqual(refused, REFUSED)
+
+    def test_probe_refuses_options_it_would_ignore(self):
+        for name in sorted(REFUSED):
+            for mode in ("baseline", "report", "check", "mutations"):
+                with self.subTest(name=name, mode=mode):
+                    proc = subprocess.run([gh.PROBE, mode, "example", name], input=MAXIMUM,
+                                          capture_output=True, timeout=60)
+                    self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+                    self.assertIn(f": {name} is not supported: the probe".encode(), proc.stderr)
 
     def test_malformed_edits_fail_closed(self):
         site, = gh.probe("baseline", ROW, MAXIMUM)
