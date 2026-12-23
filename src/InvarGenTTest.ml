@@ -4781,7 +4781,19 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Kept ("Cap ⊥", [])];
      "many calls that fix nothing",
      "let f = fun u -> let rec g = fun k -> ? in "
-     ^ String.concat "" (List.init 70 (fun _ -> "let _ = g True in ")) ^ "0",
+     ^ String.concat "" (List.init 70 (fun _ -> "let _ = g True in ")) ^ "g 1 + 1",
+     [`Kept ("Integer (n + -1)", [])];
+     (* The search for calls stops at a limit here, and the report is then
+        that of the hole's own context. *)
+     "definitions that double the paths to a hole",
+     "let f = fun u -> let rec h = ? in let rec a0 = h in let rec b0 = h in "
+     ^ String.concat "" (List.init 5 (fun i -> Printf.sprintf
+         "let rec a%d = Two (a%d, b%d) in let rec b%d = Two (a%d, b%d) in " (i + 1) i i (i + 1) i i))
+     ^ "let _ = Two (a5, b5) in 0",
+     [`Kept ("any type", [])];
+     "a long chain of definitions",
+     "let f = fun u -> let rec h0 = ? in "
+     ^ String.concat "" (List.init 70 (fun i -> Printf.sprintf "let rec h%d = h%d in " (i + 1) i)) ^ "0",
      [`Kept ("any type", [])];
      "assertion under a guard that may fail",
      "let f = fun u -> let p = ? in let m = function y when u <= 10 -> (assert num p <= 3; 0) | _ -> 0 in 0",

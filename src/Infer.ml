@@ -5701,7 +5701,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      Nothing is read in an item with a variable that its callers choose. The
      requirements could narrow that variable, and the solver cannot always
      tell. Such a variable belongs to a written scheme, or a constructor pattern
-     opens it, since a caller packed it. The report is then the graph's. *)
+     opens it, since a caller packed it. The report is then the graph's, as it
+     is where a limit stops the reading: there is no telling whether the calls
+     conflict. *)
   let item_requires ?max_rows h given_sep =
     let atoms, lets = Lazy.force solved_item in
     let solve t = subst_typ given_sep.cnj_typ (subst_typ sb t) in
@@ -5976,8 +5978,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                      (* These are the components that a tuple pattern names. *)
                      ar_binders = VarSet.diff (fvs_formula under) outer;
                      ar_atoms = hvsubst_formula ren [a]}) conditional)
-    with Exit | Contradiction _ | NumLogic.Projection_limit _
-       | NumDefs.Coefficient_overflow -> None in
+    with
+    | Contradiction _ -> None
+    | Exit | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
+    | NumDefs.Coefficient_overflow -> Some ([], []) in
   let report h =
     let refuse = refused h.hole_loc in
     match !(h.hole_obs_unavailable) with
