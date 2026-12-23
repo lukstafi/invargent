@@ -9813,6 +9813,40 @@ let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
           check_guard_withheld Not_converging (program "g (k - 1) 0" use)
             ~reason:"recursive calls cannot share a result that depends on their argument")
         ["g x 1"; "let a = g x 0 in g x 1"]);
+  "#1104 guard: an arm that cannot run must still type" >:: (fun () -> with_nodeadcode false @@ fun () ->
+      let header =
+        {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
+external let need_five : Integer 5 → () = "fun _ -> ()"
+|hole} in
+      let rejected scheme body =
+        let source = header ^ "let f : " ^ scheme ^ " = " ^ body ^ "\n" in
+        let _, g = single_guard ~reports:refused_guard_reports source in
+        assert_equal ~msg:source None g.Holes.guard_edit;
+        let shown = Option.value ~default:"" g.guard_reason ^
+          (match g.else_status with Some (Holes.Else_fails (Some msg)) -> msg | _ -> "") in
+        assert_bool (source ^ shown) (contains shown "an arm that cannot run does not type");
+        assert_rejects source (Source "the inferred type needs more:")
+          (replace_once ~sub:"?" ~by:"1 <= k" source) in
+      let offered body =
+        check_guard_offered ~run:"" (header ^ "let f " ^ body ^ "\n") in
+      let polymorphic = "∀a. a → ()" and beside = "∀a, n. a → Integer n → ()" in
+      (* In either arm of the guard, in a local loop or at the top. *)
+      let loop arms = "fun x -> let rec g k = if ? then " ^ arms ^ " in g 1; ()" in
+      rejected polymorphic (loop "(need_pos k; if 1 <= 0 then need_pos x else ()) else ()");
+      rejected polymorphic (loop "(need_pos k; if k <= 0 then need_pos x else ()) else ()");
+      rejected polymorphic (loop "need_pos k else (if 1 <= 0 then need_pos x else ())");
+      let top arm = "fun x k -> if ? then (need_pos k; if k <= 0 then " ^ arm ^ " else ()) else ()" in
+      rejected beside (top "need_pos x");
+      rejected beside (top "(need_five k; need_pos x)");
+      rejected beside (top "(let z = x in need_pos z)");
+      (* An index obligation holds where nothing runs. *)
+      let written = ": " ^ beside ^ " = " in
+      List.iter (fun arm -> offered (written ^ top arm))
+        ["need_pos k"; "need_five k"; "(let z = k + 1 in need_pos z)";
+         "(let rec h i = need_pos i in h k)"];
+      (* A dead arm may use what is live where it stands. *)
+      offered (": ∀n. Integer n → () = " ^
+               loop "(need_pos k; if k <= 0 then need_pos x else ()) else ()"));
   "#1104 guard: what a caller needs of the shared result decides the edit" >:: (fun () ->
       let header = {hole|external let need_le : ∀i, j[i ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
 external let need_zero : Integer 0 → () = "fun _ -> ()"
