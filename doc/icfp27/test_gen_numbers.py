@@ -420,15 +420,59 @@ class GenNumbersCliTest(unittest.TestCase):
                         tmp, buf.getvalue().encode("utf-8"), out_name="out-" + solver
                     )
                     self.assertNotEqual(proc.returncode, 0, solver)
-                    self.assertIn("has no column for %s:" % solver, proc.stderr)
+                    self.assertIn("has no column for %s, %s_time, %s_model:" % ((solver,) * 3),
+                                  proc.stderr)
                     self.assertIn("rerun bench/evaluate.py", proc.stderr)
                     self.assertNotIn("Traceback", proc.stderr)
             with self.subTest(solver="empty"):
                 proc, _ = _run_gen_numbers_on_raw(tmp, b"", out_name="out-empty")
                 self.assertNotEqual(proc.returncode, 0)
-                self.assertIn("has no column for spacer, spacer_int, eldarica:", proc.stderr)
+                self.assertIn("has no column for spacer, spacer_time, spacer_model, "
+                              "spacer_int, spacer_int_time, spacer_int_model, "
+                              "eldarica, eldarica_time, eldarica_model:", proc.stderr)
                 self.assertIn("rerun bench/evaluate.py", proc.stderr)
                 self.assertNotIn("Traceback", proc.stderr)
+
+    def test_refuses_missing_solver_column_on_the_committed_table(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            for solver in ("spacer", "spacer_int", "eldarica"):
+                for column in (solver, solver + "_time", solver + "_model"):
+                    with self.subTest(column=column):
+                        proc, out_dir = _run_gen_numbers_on_rows(
+                            tmp, header, [c for c in cols if c != column], rows,
+                            out_name="out-" + column)
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn(f"gen_numbers.py: results.csv has no column for {column}:",
+                                      proc.stderr)
+                        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_results_commit_is_clean(self):
+        # floor_division.csv is the only other table read for this revision
+        # when there is no cross-host summary, so the two agree in each case.
+        toolchain = (ROOT / "bench/results/toolchain.txt").read_bytes()
+        floor = (ROOT / "bench/results/floor_division.csv").read_bytes()
+        commit = re.search(rb"^invargent: (.*)$", toolchain, re.M).group(1)
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            for i, (value, clean) in enumerate((
+                    (commit, True), (commit + b" (uncommitted changes)", False),
+                    (b"unknown", False), (commit[:12], False), (None, False))):
+                with self.subTest(value=value):
+                    line = b"" if value is None else b"invargent: " + value
+                    proc, out_dir = _run_gen_numbers_on_results(
+                        tmp, label=f"commit-{i}", toolchain_bytes=toolchain.replace(b"invargent: " + commit, line),
+                        floor_bytes=floor.replace(commit, value or commit),
+                        drop_files=("cross_host.json",))
+                    if clean:
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        macros = _parse_tex_macros(
+                            (out_dir / "numbers.tex").read_text(encoding="utf-8"))
+                        self.assertEqual(macros["ResultsCommit"], commit[:7].decode())
+                    else:
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn("toolchain.txt must name a full, clean compiler commit",
+                                      proc.stderr)
+                        self.assertEqual(list(out_dir.iterdir()), [])
 
     def test_floor_division_counts(self):
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
@@ -807,6 +851,38 @@ class GenNumbersCliTest(unittest.TestCase):
                 new = self._mutation_counts_agree(tmp)
                 self.assertEqual(new, dict(
                     old, MutationErrors=str(int(old["MutationErrors"]) + 1)))
+
+    def test_mutation_unaccounted_mutant(self):
+        # --report must not pass a study that the paper's numbers then refuse.
+        unstarted = dict(compile="", link="", runtime="")
+        endings = {
+            "retry timeout": dict(verdict="timeout", **unstarted),
+            "retry tool error": dict(verdict="tool_error", **unstarted),
+            "retry refused": dict(verdict="search_failure", **unstarted),
+            "retry compile failed": dict(compile="failed", link="", runtime=""),
+            "retry compile timeout": dict(compile="timeout", link="", runtime=""),
+            "retry link timeout": dict(link="timeout", runtime=""),
+        }
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            path = self._mutation_archive(tmp) / "annotated.csv"
+            header, cols, rows = _read_csv_with_header(path)
+
+            def end(edit, fields):
+                target = next(r for r in rows if r["edit"] == edit)
+                path.write_bytes(_serialize_csv(
+                    header, cols, [dict(r, **fields) if r is target else r for r in rows]))
+                return target
+
+            for case, fields in endings.items():
+                with self.subTest(case=case):
+                    target = end("literal", fields)
+                    for proc in self._run_mutation_tools(tmp):
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn(f"unaccounted accepted mutant ({target['program']!r}, "
+                                      "'literal'", proc.stderr)
+            with self.subTest(case="an original's retry"):
+                end("original", endings["retry timeout"])
+                self._mutation_counts_agree(tmp)
 
     def test_mutation_link_failure_after_retry(self):
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:

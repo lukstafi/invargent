@@ -223,24 +223,27 @@ class Regeneration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed since run"):
             regen.summarize(self.mac, self.linux)
 
-    def record_faults(self, directory):
-        (directory / "search_faults").mkdir()
+    STUDY_FILES = (*regen.FAULT_FILES, *regen.MUTATION_FILES)
+
+    def record_studies(self, directory):
+        for study in ("search_faults", "mutation"):
+            (directory / study).mkdir()
         receipt = json.loads((directory / "run.json").read_text(encoding="utf-8"))
-        for path in regen.FAULT_FILES:
+        for path in self.STUDY_FILES:
             (directory / path).write_text(path, encoding="utf-8")
             receipt["sha256"][path] = regen.ev.file_sha256(directory / path)
         (directory / "run.json").write_text(json.dumps(receipt), encoding="utf-8")
 
-    def test_fault_files_are_verified_and_published(self):
+    def test_study_files_are_verified_and_published(self):
         sample(self.linux, "linux")
-        self.record_faults(self.mac)
+        self.record_studies(self.mac)
         with self.publication(), redirect_stderr(io.StringIO()):
             regen.summarize(self.mac, self.linux, published="new")
-        for changed in regen.FAULT_FILES:
+        for changed in self.STUDY_FILES:
             with self.subTest(changed=changed), self.publication(changed):
                 with self.assertRaisesRegex(ValueError, f"{changed} differs from publication"):
                     regen.summarize(self.mac, self.linux, published="new")
-        for path in regen.FAULT_FILES:
+        for path in self.STUDY_FILES:
             with self.subTest(path=path):
                 original = (self.mac / path).read_bytes()
                 (self.mac / path).write_bytes(b"edited")
@@ -387,7 +390,7 @@ class FaultStudy(unittest.TestCase):
         self.assertNotIn("-prefer_guess", commands[2])
         self.assertFalse(any("-auto" in cmd for cmd in commands))
 
-    def host(self, faults, *, subset=False, fail=None):
+    def host(self, faults, *, subset=False, fail=None, mutation=False):
         """Run one half with every command recorded and none executed."""
         out = Path(tempfile.mkdtemp(dir=self.root)) / "half"
         commands = []
@@ -399,7 +402,8 @@ class FaultStudy(unittest.TestCase):
         with patch.multiple(regen, commit=lambda ref: "a" * 40,
                             check_checkout=lambda revision: None, check_versions=lambda: None,
                             read_tables=lambda *args: None,
-                            run_fault_study=self.double("study", fail=fail)), \
+                            run_fault_study=self.double("study", fail=fail),
+                            run_study=self.double("mutation", fail=fail)), \
              patch.object(regen.subprocess, "run", execute), \
              patch.object(regen.invariant_replay, "replay_results", lambda *args: None), \
              patch.object(regen.ev, "file_sha256", lambda path: "0" * 64), \
@@ -409,7 +413,7 @@ class FaultStudy(unittest.TestCase):
                           self.double("check_patches", fail=fail)), \
              redirect_stderr(io.StringIO()):
             try:
-                regen.run(out, subset, False, faults)
+                regen.run(out, subset, mutation, faults)
             except ValueError as exc:
                 return out, commands, str(exc)
         return out, commands, json.loads((out / "run.json").read_text(encoding="utf-8"))
@@ -426,6 +430,39 @@ class FaultStudy(unittest.TestCase):
         self.assertEqual(studied[1:], plain[1:])
         self.assertEqual(set(receipt["sha256"]),
                          {*regen.files_for_comparison(False), *regen.FAULT_FILES})
+
+    def test_mutation_files_enter_the_receipt(self):
+        out, commands, receipt = self.host(False, mutation=True)
+        self.assertEqual(self.steps, ["check_auto_winners", "mutation"])
+        self.assertEqual(commands[0], ["dune", "build", "src/Main.exe", "src/GuardProbe.exe"])
+        self.assertEqual(set(receipt["sha256"]),
+                         {*regen.files_for_comparison(False), *regen.MUTATION_FILES})
+        out, _, error = self.host(False, mutation=True, fail="mutation")
+        self.assertEqual(error, "mutation failed")
+        self.assertFalse((out / "run.json").exists())
+
+    def mutation_study(self, subset, fail=None):
+        """Run the mutation step with doubles for the study and its two readers."""
+        out = Path(tempfile.mkdtemp(dir=self.root))
+        self.steps.clear()
+        with patch.multiple(regen.mutation_study, make_plan=self.double("plan", "plan\n"),
+                            run_study=self.double("run_study"),
+                            report=self.double("report", fail=fail)), \
+             patch.object(regen.gen_numbers, "mutation_counts",
+                          self.double("mutation_counts", fail=fail)):
+            regen.run_study(out, subset)
+        self.assertTrue(all((out / path).is_file() for path in regen.MUTATION_FILES))
+
+    def test_mutation_study_is_checked(self):
+        measured = ["plan", "run_study", "run_study"]
+        self.mutation_study(False)
+        self.assertEqual(self.steps, [*measured, "report", "mutation_counts"])
+        self.mutation_study(True)
+        self.assertEqual(self.steps, [*measured, "report"])
+        for name in ("report", "mutation_counts"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, f"{name} failed"):
+                    self.mutation_study(False, fail=name)
 
     def test_failed_study_leaves_no_receipt(self):
         out, commands, error = self.host(True, fail="study")
