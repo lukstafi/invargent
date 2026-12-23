@@ -96,7 +96,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
       let d_ineqn' = List.filter (not % taut_w false) d_ineqn' in
       let d_eqn' = d_implicits @ d_eqn' in
       let zero = [], !/0, dummy_loc in
-      let rev_sb = revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ~rigid_params d_eqn' in
+      let rev_sb = revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ~rigid_params ~nonparam_vars d_eqn' in
       let c_eqn0 = List.map (subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb) c_eqn'
       and c_ineqn0 = List.map (subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb) c_ineqn'
       and c_optis0 = List.map (subst_if_qv_2w ~uni_v ~bvs:param_bvs ~cmp_v rev_sb) c_optis'

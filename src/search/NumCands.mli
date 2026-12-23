@@ -46,6 +46,7 @@ val revert_uni :
   uni_v:(Defs.var_name -> bool) ->
   bvs:Defs.VarSet.t ->
   ?rigid_params:Defs.VarSet.t ->
+  nonparam_vars:Defs.VarSet.t ->
   NumLogic.w list -> NumLogic.w_subst
 
 val revert_cst :
