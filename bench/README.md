@@ -200,8 +200,11 @@ target. The next run on two hosts will therefore change the following.
 - **`ablation.csv`.** The four rows whose search changes are the three without
   a flag and `liquid_tower_harder`, which wins with
   `-prefer_bound_to_local -only_off_by_1` instead of `-prefer_bound_to_local`.
-  Only `limit_result_keys` changes outcomes: under the default
-  `-num_abduction_timeout` it also needs `fixed_for_retry` and `unsplit_retry`.
+  Only `limit_result_keys` changes outcomes: it is now also refused with
+  `fixed_for_retry` or `unsplit_retry` off. Both refusals come from the
+  `-guard_abduction_work` limit, and `budget_hints` names it (#1109). The
+  `exclude_bands` cell stays `rejects`, and its hint changes from
+  `-num_abduction_timeout` to `-guard_abduction_work`.
 - **`round_trip.csv` and `entry_any.csv`.** Only `flags` cells and times
   change. All fourteen programs still pass the round trip.
 - **`search_faults/` and `checker_solvers.csv`.** Measure both again. The first
@@ -214,6 +217,14 @@ target. The next run on two hosts will therefore change the following.
   options in the introduction, the evaluation setup and the conclusion. #982
   has the wording. The table of formerly undecided programs marks a change of
   flags on `limit_result_keys`.
+  After the sentence on `unsplit_retry` and `keep_discarded_retry` in
+  `sec-eval.tex`, explain the two new cells:
+
+  ```tex
+  \texttt{limit\_\allowbreak result\_\allowbreak keys} changes under \texttt{fixed\_\allowbreak for\_\allowbreak retry} and \texttt{unsplit\_\allowbreak retry} because of a limit: its answer needs neither.
+  With either retry off, most failed attempts search about three times as far, and the attempts together exhaust the numeric work limit they share before the one that succeeds.
+  With \texttt{-num\_abduction\_timeout 40}, the search accepts the program at the same type with either retry off.
+  ```
 - **The artifact.** `package_artifact.py` packs `auto_settings.tsv` once
   `results.csv` has `-auto` rows.
 
