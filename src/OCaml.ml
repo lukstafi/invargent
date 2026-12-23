@@ -15,16 +15,20 @@ open Aux
 
 let altsyn = ref false
 
-(* Locally abstract types and concrete type constructors share OCaml's
-   namespace. Map a, a', ... to the successive available names in that
-   sequence so an escape cannot collide with another binder. *)
-let concrete_names = ref Strings.empty
+module CNameMap = Map.Make (struct type t = cns_name let compare = compare end)
+
+(* The OCaml name of each concrete type constructor of the program. *)
+let type_names = ref CNameMap.empty
 
 let rec available_name taken name =
   if taken name then available_name taken (name ^ "'") else name
 
+(* Locally abstract types and concrete type constructors share OCaml's
+   namespace. Map a, a', ... to the successive available names in that
+   sequence so an escape cannot collide with another binder. *)
 let local_type_name name =
-  let available = available_name (fun n -> Strings.mem n !concrete_names) in
+  let available = available_name (fun n ->
+      n = "unit" || CNameMap.exists (fun _ concrete -> n = concrete) !type_names) in
   let rec escape name =
     let n = String.length name in
     if n > 0 && name.[n-1] = '\'' then
@@ -58,9 +62,26 @@ let reserved_word = function
 
 (* Ordinary datatype names and locally abstract types start with a letter,
    so a leading [_] keeps Match distinct from Match_ and Match'. *)
-let type_name c =
+let default_type_name c =
   let name = String.uncapitalize_ascii (cns_str c) in
   if reserved_word name then "_" ^ name else name
+
+(* A package type gives way to a declared type: Ex1 is a legal datatype
+   name, and embedded OCaml calls that datatype ex1. Renamed packages stay
+   distinct from each other, since their names differ before the primes. *)
+let choose_type_names types =
+  let packages, declared =
+    CNames.partition (function Extype _ -> true | CNam _ -> false) types in
+  let add name c = CNameMap.add c (name c) in
+  let names = CNames.fold (add default_type_name) declared CNameMap.empty in
+  let taken n = CNameMap.exists (fun _ declared -> n = declared) names in
+  CNames.fold (add (fun c -> available_name taken (default_type_name c)))
+    packages names
+
+let type_name c =
+  match CNameMap.find_opt c !type_names with
+  | Some name -> name
+  | None -> default_type_name c
 
 (* OCaml's raw identifier [\#val] denotes [val] itself, leaving [val_],
    [val'] and even [_val] in embedded OCaml free to denote other values. *)
@@ -1433,8 +1454,7 @@ let pr_ml ~funtys ~lettys ppf prog =
   let declared = List.fold_left (fun types -> function
       | ITypConstr (_, name, _, _) | IPrimTyp (_, name, _, _, _) -> CNames.add name types
       | _ -> types) CNames.empty prog in
-  concrete_names := CNames.fold (fun name -> Strings.add (type_name name))
-      (CNames.union init_types declared) (Strings.singleton "unit");
+  type_names := choose_type_names (CNames.union init_types declared);
   let constrs = List.filter_map
       (function
         | IValConstr (docu, name, vs, phi, args, c_n, c_args, _, _) ->

@@ -18693,6 +18693,32 @@ datacons W : ∀n[0≤n]. Integer n ⟶ V n|},
             "let () = match M (Ex2 (W 3, Ex1 (N true))) with
                | M (Ex2 (W 3, Ex1 (N b))) -> assert b
                | _ -> assert false" ]);
+      "#1113: a package type gives way to a declared type of its name" >::: (
+        List.map (fun (label, source, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              ignore (compile_exported_ml ~run_suffix annot)))
+          [ "value", {|datatype Ex1
+datacons Ex1 : Ex1
+external let q : Bool → (∃i[0 ≤ i ∧ i ≤ 5]. Integer i) = "fun _ -> 1"
+external let g : Ex1 → Bool = "function Ex1 -> true"|},
+            "let Ex1' n = (q true : ex1')
+             let () = assert (n = 1 && g (Ex1 : ex1))";
+            (* The first replacement name is declared too, and embedded
+               OCaml still calls the datatype [ex1]. *)
+            "constructor field", {|datatype Ex1'
+datatype Ex1
+datacons Ex1 : Ex1
+datatype T : int
+external type P = "ex1 list"
+datacons A : ∀n[0 ≤ n]. P * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function A (p, i) -> let j = i in p|},
+            "let () = assert (get (A ([Ex1], (Ex1' 3 : ex1''))) = [Ex1])";
+            "external type", {|external type Ex1 = "int"
+datatype T : int
+datacons A : ∀n[0 ≤ n]. Ex1 * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function A (e, i) -> let j = i in e|},
+            "let () = assert (get (A (7, (Ex1 3 : ex1'))) = 7)" ]);
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
