@@ -251,6 +251,22 @@ class Regeneration(unittest.TestCase):
                     regen.load_run(self.mac, "darwin")
                 (self.mac / path).write_bytes(original)
 
+    def test_study_without_digests_is_refused(self):
+        # The receipt before #1114 left out the mutation files the run had made.
+        self.record_studies(self.mac)
+        receipt = json.loads((self.mac / "run.json").read_text(encoding="utf-8"))
+        for study, files in (("search_faults", regen.FAULT_FILES),
+                             ("mutation", regen.MUTATION_FILES)):
+            for dropped in (files, files[-1:]):
+                with self.subTest(study=study, dropped=dropped):
+                    sha256 = {path: digest for path, digest in receipt["sha256"].items()
+                              if path not in dropped}
+                    (self.mac / "run.json").write_text(json.dumps(receipt | {"sha256": sha256}),
+                                                       encoding="utf-8")
+                    with self.assertRaisesRegex(
+                            ValueError, "run.json has no digest for " + ", ".join(dropped)):
+                        regen.load_run(self.mac, "darwin")
+
     def test_missing_timeout(self):
         with patch("shutil.which", return_value=None), patch.object(regen.ev, "toolchain") as tc:
             with self.assertRaisesRegex(ValueError, "timeout"):
@@ -436,7 +452,8 @@ class FaultStudy(unittest.TestCase):
         self.assertEqual(self.steps, ["check_auto_winners", "mutation"])
         self.assertEqual(commands[0], ["dune", "build", "src/Main.exe", "src/GuardProbe.exe"])
         self.assertEqual(set(receipt["sha256"]),
-                         {*regen.files_for_comparison(False), *regen.MUTATION_FILES})
+                         {*regen.files_for_comparison(False), "mutation/plan.csv",
+                          "mutation/results.csv", "mutation/annotated.csv"})
         out, _, error = self.host(False, mutation=True, fail="mutation")
         self.assertEqual(error, "mutation failed")
         self.assertFalse((out / "run.json").exists())

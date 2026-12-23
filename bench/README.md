@@ -87,7 +87,8 @@ The commit publishing those results can come later. For example,
 `499e1b93` published measurements of `3f70a1c6`. Reading the tables from
 `3f70a1c6` itself would pick up the previous run.
 
-The command reports baseline changes on stderr. It checks the four CSV
+The command reports baseline changes on stderr. It refuses a half that
+holds a study's files without their digests in `run.json`. It checks the four CSV
 revisions against `toolchain.txt`, including the floor-division check from
 the paper, then uses [compare.py](compare.py) with ablation semantics
 for the ablation table. Each replay must give one nonnegative retry
@@ -462,8 +463,10 @@ python3 -B bench/mutation_study.py --report \
 program's presence, acceptance, flags and source hash, and that `results.csv`
 and `annotated.csv` match `plan.csv` and share one compiler binary. Every
 accepted mutant must run or fail to link in its last table, as in the paper's
-counts. A retry that timed out or failed again stops the report. `--report`
-exits nonzero with no output when it refuses the files.
+counts. A retry that ended before the link step finished stops the report,
+whether it timed out, was refused or failed to compile again. The report
+accepts a program that started and then timed out or crashed, but
+`gen_numbers.py` refuses it. `--report` exits nonzero with no output when it refuses the files.
 
 Of the 322 executions, 72 ran explicit tests. No assertion failed.
 Three edits of `only_guarded_arm` reproduced the original's match failure

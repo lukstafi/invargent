@@ -89,8 +89,21 @@ def files_for_comparison(subset):
     return (*PUBLICATION, *(path for _, path in repeats(subset)))
 
 
-def recorded_studies(receipt):
-    return [path for path in (*FAULT_FILES, *MUTATION_FILES) if path in receipt["sha256"]]
+def recorded_studies(directory, receipt):
+    """The files of the optional studies this half made.
+
+    A half without a study has neither its directory nor its digests. Skipping
+    a study with files but no digests, as in a run from before the receipt
+    covered them, would pass those files unchecked.
+    """
+    recorded = []
+    for study, files in (("search_faults", FAULT_FILES), ("mutation", MUTATION_FILES)):
+        missing = [path for path in files if path not in receipt["sha256"]]
+        if not missing:
+            recorded.extend(files)
+        elif len(missing) < len(files) or os.path.lexists(directory / study):
+            raise ValueError(f"{directory}: run.json has no digest for {', '.join(missing)}")
+    return recorded
 
 
 def run_study(out, subset):
@@ -268,7 +281,7 @@ def load_run(directory, platform):
     receipt = json.loads((directory / "run.json").read_text(encoding="utf-8"))
     if receipt["platform"] != platform:
         raise ValueError(f"{directory}: expected {platform}")
-    for path in (*files_for_comparison(receipt["subset"]), *recorded_studies(receipt)):
+    for path in (*files_for_comparison(receipt["subset"]), *recorded_studies(directory, receipt)):
         if ev.file_sha256(directory / path) != receipt["sha256"][path]:
             raise ValueError(f"{directory / path}: changed since run")
     return receipt, *read_tables(directory, receipt)
@@ -313,7 +326,7 @@ def summarize(mac, linux, baseline=None, published=None):
                    repeats_seconds=dict(mac=mac_times, linux=linux_times))
     if published:
         publication = commit(published)
-        for path in (*PUBLICATION, *recorded_studies(first)):
+        for path in (*PUBLICATION, *recorded_studies(mac, first)):
             if git("show", f"{publication}:bench/results/{path}") != (mac / path).read_bytes():
                 raise ValueError(f"{path} differs from publication {publication}")
         summary["publication_revision"] = publication
