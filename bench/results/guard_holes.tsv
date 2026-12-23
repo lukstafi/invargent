@@ -143,16 +143,16 @@ liquid_bsearch_harder			baseline	accepted
 liquid_bsearch_harder	1105	1113	if	failed		
 liquid_bsearch_simpler			baseline	accepted		
 liquid_bsearch_simpler	1157	1169	when	failed		
-liquid_bsearch_simpler	1429	1439	when	unavailable		"hole requirement depends on an unresolved branch"
+liquid_bsearch_simpler	1429	1439	when	unavailable		"hole requirement depends on a use of a recursive call's result"
 liquid_dotprod			baseline	accepted		
 liquid_dotprod	690	696	if	no_guard_needed		
 liquid_dotprod_simpler			baseline	accepted		
 liquid_dotprod_simpler	717	723	if	no_guard_needed		
 liquid_fft			baseline	accepted		
 liquid_fft	2510	2517	if	no_guard_needed		
-liquid_fft	3010	3021	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_fft	4310	4317	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_fft	4645	4656	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_fft	3010	3021	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_fft	4310	4317	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_fft	4645	4656	if	no_guard_needed		
 liquid_fft	4999	5006	if	no_guard_needed		
 liquid_fft	5135	5141	eif	unsolved		
 liquid_fft	5218	5224	if	no_guard_needed		
@@ -162,9 +162,9 @@ liquid_fft_ffor	150	156	if	index_only
 liquid_fft_full			baseline	accepted		
 liquid_fft_full	2237	2243	if	index_only		
 liquid_fft_full	2584	2591	if	no_guard_needed		
-liquid_fft_full	3084	3095	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_fft_full	4384	4391	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_fft_full	4719	4730	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_fft_full	3084	3095	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_fft_full	4384	4391	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_fft_full	4719	4730	if	no_guard_needed		
 liquid_fft_full	5073	5080	if	no_guard_needed		
 liquid_fft_full	5209	5215	eif	unsolved		
 liquid_fft_full	5292	5298	if	no_guard_needed		
@@ -175,9 +175,9 @@ liquid_fft_full	6920	6927	if	failed
 liquid_fft_full_asserted			baseline	accepted		
 liquid_fft_full_asserted	2237	2243	if	index_only		
 liquid_fft_full_asserted	2662	2669	if	no_guard_needed		
-liquid_fft_full_asserted	3162	3173	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_fft_full_asserted	4462	4469	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_fft_full_asserted	4797	4808	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_fft_full_asserted	3162	3173	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_fft_full_asserted	4462	4469	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_fft_full_asserted	4797	4808	if	no_guard_needed		
 liquid_fft_full_asserted	5151	5158	if	no_guard_needed		
 liquid_fft_full_asserted	5287	5293	eif	unsolved		
 liquid_fft_full_asserted	5370	5376	if	no_guard_needed		
@@ -187,9 +187,9 @@ liquid_fft_full_asserted	6462	6469	if	unavailable		"hole requirement depends on 
 liquid_fft_full_asserted	6998	7005	if	failed		
 liquid_fft_simpler			baseline	accepted		
 liquid_fft_simpler	2588	2595	if	no_guard_needed		
-liquid_fft_simpler	3088	3099	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_fft_simpler	4388	4395	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_fft_simpler	4723	4734	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_fft_simpler	3088	3099	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_fft_simpler	4388	4395	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_fft_simpler	4723	4734	if	no_guard_needed		
 liquid_fft_simpler	5077	5084	if	no_guard_needed		
 liquid_fft_simpler	5213	5219	eif	unsolved		
 liquid_fft_simpler	5296	5302	if	no_guard_needed		
@@ -205,7 +205,7 @@ liquid_gauss	2719	2729	if	index_only
 liquid_gauss	2925	2935	if	index_only		
 liquid_gauss	3174	3184	eif	unsolved		
 liquid_gauss	3353	3363	if	failed		
-liquid_gauss	3543	3553	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_gauss	3543	3553	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
 liquid_gauss2			baseline	accepted		
 liquid_gauss2	2053	2068	if	index_only		
 liquid_gauss2	2340	2355	if	index_only		
@@ -213,7 +213,7 @@ liquid_gauss2	2719	2729	if	index_only
 liquid_gauss2	2925	2935	if	index_only		
 liquid_gauss2	3144	3154	eif	unsolved		
 liquid_gauss2	3323	3333	if	failed		
-liquid_gauss2	3517	3527	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_gauss2	3517	3527	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
 liquid_gauss_asserted			baseline	accepted		
 liquid_gauss_asserted	2053	2068	if	index_only		
 liquid_gauss_asserted	2340	2355	if	index_only		
@@ -221,7 +221,7 @@ liquid_gauss_asserted	2719	2729	if	index_only
 liquid_gauss_asserted	2925	2935	if	index_only		
 liquid_gauss_asserted	3184	3194	eif	unsolved		
 liquid_gauss_asserted	3363	3373	if	failed		
-liquid_gauss_asserted	3557	3567	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_gauss_asserted	3557	3567	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
 liquid_gauss_harder			baseline	inference_failed		
 liquid_gauss_harder_annotated			baseline	accepted		
 liquid_gauss_harder_annotated	2451	2466	if	index_only		
@@ -230,7 +230,7 @@ liquid_gauss_harder_annotated	3117	3127	if	index_only
 liquid_gauss_harder_annotated	3323	3333	if	index_only		
 liquid_gauss_harder_annotated	3749	3759	eif	unsolved		
 liquid_gauss_harder_annotated	3995	4005	if	undecided		
-liquid_gauss_harder_annotated	4142	4152	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_gauss_harder_annotated	4142	4152	if	index_only		
 liquid_gauss_harder_annotated_inplace			baseline	accepted		
 liquid_gauss_harder_annotated_inplace	2537	2552	if	index_only		
 liquid_gauss_harder_annotated_inplace	2824	2839	if	index_only		
@@ -238,7 +238,7 @@ liquid_gauss_harder_annotated_inplace	3203	3213	if	index_only
 liquid_gauss_harder_annotated_inplace	3409	3419	if	index_only		
 liquid_gauss_harder_annotated_inplace	3865	3875	eif	unsolved		
 liquid_gauss_harder_annotated_inplace	4066	4076	if	undecided		
-liquid_gauss_harder_annotated_inplace	4206	4216	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_gauss_harder_annotated_inplace	4206	4216	if	index_only		
 liquid_gauss_harder_asserted			baseline	accepted		
 liquid_gauss_harder_asserted	2053	2068	if	index_only		
 liquid_gauss_harder_asserted	2340	2355	if	index_only		
@@ -246,7 +246,7 @@ liquid_gauss_harder_asserted	2719	2729	if	index_only
 liquid_gauss_harder_asserted	2925	2935	if	index_only		
 liquid_gauss_harder_asserted	3250	3260	eif	unsolved		
 liquid_gauss_harder_asserted	3451	3461	if	failed		
-liquid_gauss_harder_asserted	3591	3601	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_gauss_harder_asserted	3591	3601	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
 liquid_gauss_rowElim			baseline	accepted		
 liquid_gauss_rowElim	2024	2034	if	index_only		
 liquid_gauss_rowMax_2			baseline	accepted		
@@ -257,11 +257,11 @@ liquid_gauss_rowSwap			baseline	accepted
 liquid_gauss_simpler			baseline	accepted		
 liquid_gauss_simpler	2716	2726	eif	unsolved		
 liquid_gauss_simpler	2895	2905	if	failed		
-liquid_gauss_simpler	3089	3099	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_gauss_simpler	3089	3099	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
 liquid_gauss_simpler_asserted			baseline	accepted		
 liquid_gauss_simpler_asserted	2771	2781	eif	unsolved		
 liquid_gauss_simpler_asserted	2950	2960	if	failed		
-liquid_gauss_simpler_asserted	3140	3150	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_gauss_simpler_asserted	3140	3150	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
 liquid_heapsort			baseline	accepted		
 liquid_heapsort	1406	1422	eif	unsolved		
 liquid_heapsort	1546	1563	eif	unsolved		
@@ -313,13 +313,13 @@ liquid_isort_simpler3	1012	1027	if	no_guard_needed
 liquid_isort_simpler3	1080	1090	if	no_guard_needed		
 liquid_matmult			baseline	accepted		
 liquid_matmult	1369	1380	if	undecided		
-liquid_matmult	1426	1437	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_matmult	1426	1437	if	unavailable		"hole requirement depends on a use of a recursive call's result"
 liquid_matmult	1794	1804	if	undecided		
-liquid_matmult	1847	1857	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_matmult	1912	1922	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_matmult	1847	1857	if	undecided		
+liquid_matmult	1912	1922	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_queen			baseline	accepted		
-liquid_queen	1242	1253	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_queen	1423	1433	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_queen	1242	1253	if	no_guard_needed		
+liquid_queen	1423	1433	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_queen	1825	1833	if	unavailable		"hole requirement depends on an unresolved branch"
 liquid_queen	1942	1957	if	unavailable		"hole requirement depends on an unresolved branch"
 liquid_queen_simpler			baseline	accepted		
@@ -330,7 +330,7 @@ liquid_queen_simpler	1868	1883	if	unavailable		"hole requirement depends on an u
 liquid_quicksort			baseline	untranslated		
 liquid_simplex			baseline	accepted		
 liquid_simplex	1395	1417	if	failed		
-liquid_simplex	1606	1628	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_simplex	1606	1628	if	index_only		
 liquid_simplex	1746	1768	if	failed		
 liquid_simplex	1917	1939	if	failed		
 liquid_simplex	2142	2164	if	failed		
@@ -341,22 +341,22 @@ liquid_simplex	2933	2956	eif	unsolved
 liquid_simplex	3284	3306	eif	unsolved		
 liquid_simplex_harder			baseline	accepted		
 liquid_simplex_harder	1472	1482	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_simplex_harder	1683	1693	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_simplex_harder	1817	1827	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_simplex_harder	1683	1693	if	unavailable		"hole requirement depends on an invoked local closure"
+liquid_simplex_harder	1817	1827	if	unavailable		"hole requirement depends on an invoked local closure"
 liquid_simplex_harder	1990	2001	eif	unsolved		
 liquid_simplex_harder	2194	2205	eif	unsolved		
 liquid_simplex_harder	2521	2531	eif	unsolved		
-liquid_simplex_harder	2775	2785	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_simplex_harder	3002	3012	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_simplex_harder	3280	3291	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_simplex_harder	3306	3324	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_simplex_harder	2775	2785	if	index_only		
+liquid_simplex_harder	3002	3012	if	index_only		
+liquid_simplex_harder	3280	3291	if	index_only		
+liquid_simplex_harder	3306	3324	if	index_only		
 liquid_simplex_step_2			baseline	accepted		
 liquid_simplex_step_2	1416	1426	if	failed		
-liquid_simplex_step_2	1633	1655	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_simplex_step_2	1633	1655	if	index_only		
 liquid_simplex_step_2	1773	1795	if	failed		
 liquid_simplex_step_2a			baseline	accepted		
 liquid_simplex_step_2a	1416	1426	if	failed		
-liquid_simplex_step_2a	1716	1726	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_simplex_step_2a	1716	1726	if	unavailable		"hole requirement depends on a use of a recursive call's result"
 liquid_simplex_step_2a	1850	1860	if	unavailable		"hole requirement depends on a use of a recursive call's result"
 liquid_simplex_step_3			baseline	accepted		
 liquid_simplex_step_3	1682	1693	eif	failed		
@@ -382,7 +382,7 @@ liquid_simplex_step_6_3	2610	2633	if	failed
 liquid_simplex_step_6_3	2646	2664	if	failed		
 liquid_simplex_step_6a			baseline	accepted		
 liquid_simplex_step_6a	2357	2367	if	index_only		
-liquid_simplex_step_6a	2584	2594	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_simplex_step_6a	2584	2594	if	index_only		
 liquid_simplex_step_6a	2862	2873	if	index_only		
 liquid_simplex_step_6a	2888	2906	if	index_only		
 liquid_simplex_step_6a_1			baseline	accepted		
@@ -395,11 +395,11 @@ liquid_simplex_step_6a_3	2715	2733	if	index_only
 liquid_simplex_step_7a			baseline	accepted		
 liquid_tower			baseline	accepted		
 liquid_tower	1277	1292	if	index_only		
-liquid_tower	1772	1787	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_tower	1772	1787	if	index_only		
 liquid_tower	2104	2110	if	else_failed		
 liquid_tower_asserted			baseline	accepted		
 liquid_tower_asserted	1277	1292	if	index_only		
-liquid_tower_asserted	1772	1787	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_tower_asserted	1772	1787	if	index_only		
 liquid_tower_asserted	2132	2138	if	else_failed		
 liquid_tower_harder			baseline	accepted		
 liquid_tower_harder	1139	1154	if	index_only		
