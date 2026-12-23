@@ -18812,16 +18812,39 @@ datatype Option : type
 datacons NN : ∀a. T ⟶ Option a
 external type B = "int option"
 datacons Q : A * B ⟶ T|},
-            "let () = assert (Q (x, None) = Q (Some 1, None))";
-            (* The labels ask for [U] and [Option] before [T], which [f]
-               needs, but the text of [f] has to precede [Option]. *)
-            "when the rules contradict each other", {|datatype T
-external let f : T → Bool = "fun _ -> (Some 1 : int option) <> None"
+            "let () = assert (Q (x, None) = Q (Some 1, None))" ]);
+      (* If [B] made the export sort the declarations, [A] would mean the
+         declared [option], and [x] would not compile. *)
+      "#1113: a word that may not be a reference changes no order" >::: (
+        List.map (fun (label, text) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|datatype U
+datatype Option : type
+datacons NN : ∀a. Option a
+external type A = "int option"
+datatype T
+external type B = "%s"
+datacons Q : A * B ⟶ U
+external let x : A = "Some 1"|} text) in
+              ignore (compile_exported_ml ~run_suffix:"let () = assert (x = Some 1)" annot)))
+          [ "a comment", "int (* t *)"; "an attribute", "int [@note: t]";
+            "a label", "{ t : int }"; "a module path", "Obj . t"; "a tag", "[ `t ]" ]);
+      (* [T] needs [Option] through [B]. The standard [option] in another
+         text has to precede [Option], but that item needs [T]. *)
+      "#1113: contradictory rules leave the order alone" >::: (
+        List.map (fun (label, fields, item) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|datatype T
+%s
 datatype U
-datatype Option
-external type B = "{ option : int; u : int }"
-datacons Q : B ⟶ T|},
-            "let () = assert (f (Q { option = 1; u = 2 }))" ]);
+datatype Option : type
+external type B = "u option"
+datacons Q : %s ⟶ T|} item fields) in
+              let ml = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
+              assert_bool ("t comes first:\n" ^ ml)
+                (contains (before_first ~sub:"\ntype u =" ml) "\ntype t =")))
+          [ "a value", "B", {|external let f : T → Bool = "fun _ -> (Some 1 : int option) <> None"|};
+            "a type", "A * B", {|external type A = "t * int option"|} ]);
       "#1113: a type parameter in an external type names no type" >:: (fun () ->
         (* [P] makes the export sort the declarations. If ['a] named [A],
            then [T] would need [A] through [L]. *)

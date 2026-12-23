@@ -772,6 +772,29 @@ let standard_types = strings_of_list
      "fpclass"; "iarray"; "in_channel"; "int"; "int32"; "int64"; "lazy_t"; "list";
      "nativeint"; "open_flag"; "option"; "out_channel"; "ref"; "result"; "string"; "unit"]
 
+let identifier_char = function
+  | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '\'' | '\128'..'\255' -> true
+  | _ -> false
+
+(* Whether the text of an external type certainly refers to the type [name]
+   that is in scope there. A word next to a colon, a dot, a backquote or a
+   hash may be a label, a part of a module path, a tag or a class. Nothing
+   is certain in a text with a comment, an attribute or an extension. *)
+let certainly_names text name =
+  let n = String.length text and m = String.length name in
+  let blank c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012' in
+  let rec neighbour step i =
+    if i < 0 || i >= n then ' '
+    else if blank text.[i] then neighbour step (i + step) else text.[i] in
+  let is_name i =
+    String.sub text i m = name
+    && not (i > 0 && identifier_char text.[i-1])
+    && not (i + m < n && identifier_char text.[i+m])
+    && not (List.mem (neighbour (-1) (i - 1)) ['.'; '`'; '#'])
+    && neighbour 1 (i + m) <> ':' in
+  not (List.exists (contains text) ["(*"; "[@"; "[%"; "{%"])
+  && List.exists is_name (List.init (max 0 (n - m + 1)) Fun.id)
+
 (* The strongly connected components of the graph of [preds], each listed
    after those it depends on and otherwise as early as its first node. *)
 let components preds =
@@ -819,10 +842,10 @@ let components preds =
    missed. When the rules contradict each other, the result is the order of
    [print_order] alone, and [ocamlc] may reject the export.
 
-   The sort runs only when that order prints an external type before an
-   earlier type that its text names, and OCaml has no standard type of that
-   name. If it has one, the export compiles with the standard type, and the
-   OCaml text of values may rely on that.
+   The sort runs only when that order cannot compile: it prints an external
+   type before an earlier type that the text certainly names, and OCaml has
+   no standard type of that name. So an export that compiles never changes,
+   even where it gives a name the standard type instead of the declared one.
 
    Returns the items and the types that each type needs in its group. *)
 let order_items ctx constrs defined prog =
@@ -857,9 +880,6 @@ let order_items ctx constrs defined prog =
           declares (List.map (fun (_, k, _, _, _, _) -> constructor_name ctx k) cns) @ ks)
       ([], []) types in
   let words text =
-    let identifier_char = function
-      | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '\'' | '\128'..'\255' -> true
-      | _ -> false in
     String.map (fun c -> if identifier_char c then c else ' ') text
     |> String.split_on_char ' ' |> strings_of_list in
   (* Pairs of a type or a text and a type that must follow it. *)
@@ -901,14 +921,15 @@ let order_items ctx constrs defined prog =
            | _ -> needs) prog needs) prog in
   let all_needs = needs_of_types needs prog in
   let groups = print_order field_needs defined prog in
-  let names_unprinted_type (before, group) =
+  let refers_to_unprinted_type (before, group) =
     let printed = List.fold_left (fun printed -> function
         | ITypConstr (_, c_n, _, _) | IPrimTyp (_, c_n, _, _, _) -> CNames.add c_n printed
         | _ -> printed) before group in
     List.exists (function
-        | IPrimTyp (_, c_n, _, _, _) ->
+        | IPrimTyp (_, c_n, _, text, _) ->
           CNames.exists (fun c ->
-              not (CNames.mem c printed || Strings.mem (type_name c) standard_types))
+              not (CNames.mem c printed || Strings.mem (type_name c) standard_types)
+              && certainly_names text (type_name c))
             (CNameMap.find c_n all_needs)
         | _ -> false) group in
   let sorted () =
@@ -943,7 +964,7 @@ let order_items ctx constrs defined prog =
           let constructors, types =
             List.partition is_constructor (List.map (fun i -> items.(i)) is) in
           types @ constructors) components) in
-  match if List.exists names_unprinted_type groups then sorted () else None with
+  match if List.exists refers_to_unprinted_type groups then sorted () else None with
   | Some prog -> prog, all_needs
   | None -> concat_map snd groups, field_needs
 
