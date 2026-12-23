@@ -2873,6 +2873,24 @@ let check_half : ∀x. Num x → Bool = fun x ->
               either_order fails (clause low o bot) (clause high p top);
               either_order checks (clause low o bot) (clause ~result:s high p top);
               either_order checks (clause low o bot) (clause (low @ high) p top);
+              (* A witness satisfies each pair of clauses below, so that they
+                 conflict together refutes neither. In the first, the
+                 premises hold at different values of [u]. In the others, a
+                 witness keeps one premise from holding. *)
+              let e = VNam (sort, "e") and f = VNam (sort, "f") in
+              let unrefuted outer inner a b = List.iter (fun clauses ->
+                  match check (Ex (vars_of_list outer, All (vars_of_list inner,
+                    Ex (vars_of_list [o; p], And clauses)))) with
+                  | GuardAbd.Fails _ -> assert_failure "refuted clauses that a witness satisfies"
+                  | GuardAbd.Checks | GuardAbd.Undecided _ -> ()) [[a; b]; [b; a]] in
+              let at_value v bound =
+                Impl ([atom u bound], A [atom e (`Var f); atom v (`Var u); atom v bound]) in
+              unrefuted [e; f] [u] (at_value o bot) (at_value p top);
+              let chosen premise v bound =
+                Impl (premise, A [atom e (`Var v); atom v bound]) in
+              unrefuted [e; f] [n] (chosen (atom f bot :: low) o bot) (chosen (atom f top :: high) p top);
+              let typed name prem = is r (TCons (CNam name, [])) :: prem in
+              unrefuted [e; r] [n] (chosen (typed "Bool" low) o bot) (chosen (typed "Int" high) p top);
               (* The result precedes [u]. *)
               assert_bool "an index cannot follow a later universal"
                 (check (program ~vs:[n; u] [clause low o (`Var u); clause high p (`Var u)])

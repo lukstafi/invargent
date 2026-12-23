@@ -302,6 +302,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     concl_num : NumDefs.formula;
     prem_feas : feasibility;
     prem_sep : sep_formula;
+    (* The variables of the premise outside [prem_num], without the types
+       already fixed for the witnesses, which [prem_sep] repeats. *)
+    prem_other_vs : VarSet.t;
     concl_sep : sep_formula;
   }
 
@@ -641,6 +644,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                             concl_num = concl_sep.cnj_num;
                             prem_feas;
                             prem_sep;
+                            prem_other_vs = fvs_formula (unsep_formulas
+                                { prem_sep with cnj_num = [];
+                                  cnj_typ = VarMap.filter (fun v _ ->
+                                      not (VarMap.mem v global_ex_sb)) prem_sep.cnj_typ });
                             concl_sep;
                           } in
                           go (cl :: clauses) negs non_num_err unk_dead rest in
@@ -873,15 +880,20 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                   VarSet.union s ev) VarSet.empty affected in
               let all_prem_sat = List.for_all (fun (cl, _, _) ->
                   cl.prem_feas = Feas_sat) affected in
-              let all_prem_unis_right_of_ex = List.for_all (fun (cl, _, _) ->
-                  let prem_num_vs = NumDefs.fvs_formula cl.prem_num in
-                  let prem_unis = VarSet.filter q.uni_v
-                      (VarSet.union prem_num_vs (fvs_formula (unsep_formulas cl.prem_sep))) in
-                  VarSet.for_all q.uni_v prem_num_vs
-                  && VarSet.for_all (fun u ->
-                      VarSet.for_all (fun e -> q.cmp_v e u = Left_of) affected_ex)
-                    prem_unis) affected in
-              if all_prem_sat && all_prem_unis_right_of_ex then
+              (* One choice of the witnesses must meet every conclusion if
+                 the premises can hold whatever the witnesses are. They may
+                 hold at different values, so no conclusion may mention a
+                 variable of a premise. *)
+              let prem_vs = List.fold_left (fun vs (cl, _, _) ->
+                  VarSet.union vs (VarSet.union (NumDefs.fvs_formula cl.prem_num)
+                    cl.prem_other_vs)) VarSet.empty affected in
+              let conclusions_hold_jointly =
+                VarSet.disjoint prem_vs (fvs_formula (S.formula_of_sort combined))
+                && VarSet.for_all (fun u ->
+                    q.uni_v u
+                    && VarSet.for_all (fun e -> q.cmp_v e u = Left_of) affected_ex)
+                  prem_vs in
+              if all_prem_sat && conclusions_hold_jointly then
                 match S.satisfiable combined with
                 | Left _ ->
                   Fails (Some "no non-numeric witness satisfies the branch constraints")

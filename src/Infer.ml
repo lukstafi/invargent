@@ -881,12 +881,12 @@ let ordinary_let = function
     when VarSet.is_empty bs && x = b0 && t = rhs -> Some (b0, c_cn, link, cn)
   | _ -> None
 
-(* The type of a let's RHS, the link that binds it, and the continuation. A
-   let with other alternatives may open a package instead, unless its RHS has
-   a [known_rhs]. *)
+(* The type of a let's RHS, the link that binds it, the let's other
+   alternatives, and the continuation. A let with other alternatives may open
+   a package instead, unless its RHS has a [known_rhs]. *)
 let let_opening = function
-  | Or (v, (_, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: _, sub)
-    when x = v && t = rhs -> Some (rhs, link, sub)
+  | Or (v, (bs, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: others, sub)
+    when VarSet.is_empty bs && x = v && t = rhs -> Some (rhs, link, others, sub)
   | _ -> None
 
 let known_rhs = function
@@ -928,11 +928,11 @@ let necessary_contract ?callees gamma anchor body =
           | Eqty (a, b, _) -> apply a = apply b | _ -> false) prem in
       facts, (implied, part) :: pending
     | Or _ as cn when callees <> None ->
-      (match ordinary_let cn, let_opening cn with
-       | Some (_, _, link, part), _ -> collect acc (cn_and (A link) part)
-       | None, Some (rhs, link, part) ->
+      (match let_opening cn with
+       | Some (_, link, [], part) -> collect acc (cn_and (A [link]) part)
+       | Some (rhs, link, _, part) ->
          facts, ((fun apply -> known_rhs (apply rhs)), cn_and (A [link]) part) :: pending
-       | None, None -> acc)
+       | None -> acc)
     | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc in
   let rec close (facts, pending) =
     let solved = unify ~use_quants:false empty_q facts in
@@ -1007,11 +1007,11 @@ let rec collect_plain_lets ?(under = fun _ -> false) add_atom (facts, openings a
   | Ex (_, part) | Impl ([], part) -> collect_plain_lets ~under add_atom acc part
   | Impl (prem, part) when under prem -> collect_plain_lets ~under add_atom acc part
   | Or _ as cn ->
-    (match ordinary_let cn, let_opening cn with
-     | Some (_, _, link, sub), _ ->
-       collect_plain_lets ~under add_atom acc (cn_and (A link) sub)
-     | None, Some (rhs, link, sub) -> facts, (rhs, link, [], sub) :: openings
-     | None, None -> acc)
+    (match let_opening cn with
+     | Some (_, link, [], sub) ->
+       collect_plain_lets ~under add_atom acc (cn_and (A [link]) sub)
+     | Some (rhs, link, _, sub) -> facts, (rhs, link, [], sub) :: openings
+     | None -> acc)
   | All _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc
 
 (* The facts [collect] gathers from [cn] and from the continuation of each
@@ -4407,33 +4407,30 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               List.rev_append (equations atoms) eqs, chi_calls i calls (A atoms), nested, lets
             | And cns -> List.fold_left level acc cns
             | Ex (_, c) | All (_, c) -> level acc c
-            | Or (b0, ((bs, A [NotEx (rhs, _)], [Eqty (TVar x, t, _)], _) :: rest), _) as c
-              when VarSet.is_empty bs && x = b0 && t = rhs ->
-              eqs, calls, nested, (rhs, rest = [], c) :: lets
-            | (Impl _ | Or _) as c -> eqs, calls, c :: nested, lets
+            | (Impl _ | Or _) as c ->
+              (match let_opening c with
+               | Some opening -> eqs, calls, nested, (opening, c) :: lets
+               | None -> eqs, calls, c :: nested, lets)
             | ArmCheck _ | RigidInhab _ -> acc in
           let rec close (eqs, calls, nested, lets) =
             let known rhs =
               match solve_facts (eqs @ facts) with
               | exception Contradiction _ -> false
-              | sep -> match subst_typ sep.cnj_typ (solve rhs) with
-                | TCons (CNam _, _) | Fun _ -> true
-                | _ -> false in
-            let opened, waiting = List.partition (fun (rhs, plain, _) -> plain || known rhs) lets in
+              | sep -> known_rhs (subst_typ sep.cnj_typ (solve rhs)) in
+            let opened, waiting = List.partition (fun ((rhs, _, others, _), _) ->
+                others = [] || known rhs) lets in
             if opened = [] then (eqs, calls, nested), waiting else
-              close (List.fold_left (fun acc (_, _, c) ->
-                  match c with
-                  | Or (_, ((_, _, [link], _) :: _ as disjs), sub) ->
-                    let eqs, calls, nested, lets = level acc sub in
-                    (* A call inside a disjunct itself is not followed. *)
-                    let disjuncts = List.map (fun (_, c_cn, entered, _) ->
-                        And [c_cn; A entered]) disjs in
-                    link :: eqs, calls, disjuncts @ nested, lets
-                  | _ -> acc) (eqs, calls, nested, waiting) opened) in
+              close (List.fold_left (fun acc ((_, link, others, sub), _) ->
+                  let eqs, calls, nested, lets = level acc sub in
+                  (* A call inside a disjunct itself is not followed. *)
+                  let disjuncts = List.map (fun (_, c_cn, entered, _) ->
+                      And [c_cn; A entered]) others in
+                  link :: eqs, calls, disjuncts @ nested, lets)
+                  (eqs, calls, nested, waiting) opened) in
           let (eqs, calls, nested), waiting = close (level ([], [], [], []) cn) in
           let facts = eqs @ facts in
           List.map (fun t -> t, Some facts) calls @
-          List.concat_map (fun (_, _, c) -> unknown c) waiting @
+          List.concat_map (fun (_, c) -> unknown c) waiting @
           List.concat_map (function
               | Impl (prem, c) ->
                 List.map (fun t -> t, Some facts) (chi_calls i [] (A prem))
