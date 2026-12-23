@@ -1993,6 +1993,17 @@ let state_ordered ~cmp_v (eqs, ineqs, optis, suboptis) =
   List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) optis &&
   List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) suboptis
 
+(* The first term of a row becomes its pivot, and solved rows are reused under
+   the pivots they have. Rows sorted by another order would be solved for the
+   wrong variables. *)
+let require_ordered ~cmp_v user state rows =
+  let cmp_m = cmp_mon cmp_v in
+  List.iter (fun (mons, _, _ as w) -> require_sorted ~cmp_m user mons [w]) rows;
+  if not (state_ordered ~cmp_v state) then
+    raise (Unsorted_row (Format.asprintf
+        "%s: a state is not solved in the given variable order:@ %a" user
+        pr_state state))
+
 type num_solution = w_subst * ineqs * optis * suboptis
 
 type solve_eqn_result = {
@@ -2009,23 +2020,12 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
     ?(eqs=MonMap.empty) ?(ineqs=MonMap.empty) ?(eqs'=MonMap.empty)
     ?(optis=[]) ?(suboptis=[]) ?(eqn=[]) ?(ineqn=[]) ?(cnj=[]) ?(cnj'=[])
     ~cmp_v ~cmp_w uni_v =
-  (* The first term of a row becomes its pivot, and solved rows are reused
-     under the pivots they have. Rows sorted by another order would be solved
-     for the wrong variables. *)
   if BuildProfile.check_rows then begin
-    let cmp_m = cmp_mon cmp_v in
-    let row (mons, _, _ as w) = require_sorted ~cmp_m "solve" mons [w] in
-    List.iter row eqn;
-    List.iter row ineqn;
-    List.iter (function
-        | Eq_w w | Leq_w w -> row w
-        | Opti_w (w1, w2) | Subopti_w (w1, w2) -> row w1; row w2) cnj';
-    List.iter (fun state ->
-        if not (state_ordered ~cmp_v state) then
-          raise (Unsorted_row (Format.asprintf
-              "solve: a state is not solved in the given variable order:@ %a"
-              pr_state state)))
-      [eqs, ineqs, optis, suboptis; eqs', MonMap.empty, [], []]
+    let rows = List.concat_map (function
+        | Eq_w w | Leq_w w -> [w]
+        | Opti_w (w1, w2) | Subopti_w (w1, w2) -> [w1; w2]) cnj' in
+    require_ordered ~cmp_v "solve" (eqs, ineqs, optis, suboptis) (eqn @ ineqn @ rows);
+    require_ordered ~cmp_v "solve" (eqs', MonMap.empty, [], []) []
   end;
   let all_implicit = ref [] in
   let all_eqn = ref [] in
@@ -2376,6 +2376,8 @@ let implies ?round_int ?charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eq
 (* A streamlined portion of the [solve] algorithm dealing with
    inequalities. *)
 let implies_ineq ~charge ~cmp_v ~cmp_w ineqs ineq =
+  if BuildProfile.check_rows then
+    require_ordered ~cmp_v "implies_ineq" (MonMap.empty, ineqs, [], []) [ineq];
   let project v (vars, cst, loc as lhs) rhs =
     if equal_w ~cmp_v lhs rhs
     then

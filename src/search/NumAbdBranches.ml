@@ -1078,10 +1078,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           ctx.flags.deadcode <- ctx.flags.deadcode || scratch_ctx.flags.deadcode;
           true
         | JointAbd.Unsolved | JointAbd.Out_of_budget | JointAbd.Solved _ -> false
-        | exception (Out_of_memory | Stack_overflow | Sys.Break | Defs.Attempt_timeout
-                      | NumLogic.Unsorted_row _ | Fun.Finally_raised Defs.Attempt_timeout as exn) ->
-          raise exn
-        | exception _ -> false) in
+        | exception exn when not (JointAbd.must_escape exn) -> false) in
   let probe_unsolvable b =
     let b' = probe_br b in
     unsolvable_from ~seeded_check:false init_acc b ||

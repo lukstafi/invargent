@@ -630,7 +630,10 @@ let tests = "NumLogic" >::: [
         ~cmp_v:flipped ~cmp_w:(order_rows flipped) (fun _ -> false) in
     refused "solve ~eqs" (fun () -> solve ~eqs:a_is_b (fun _ -> false));
     refused "solve ~eqs'" (fun () -> solve ~eqs':a_is_b (fun _ -> false));
-    refused "solve ~ineqs" (fun () -> solve ~ineqs:bounds (fun _ -> false)));
+    refused "solve ~ineqs" (fun () -> solve ~ineqs:bounds (fun _ -> false));
+    let implies = implies_ineq ~charge:ignore ~cmp_v:compare ~cmp_w:(order_rows compare) in
+    refused "implies_ineq, row" (fun () -> implies MonMap.empty w);
+    refused "implies_ineq, bounds" (fun () -> implies bounds (row compare 1)));
   "#1106: revert_uni returns bindings in the caller's order" >:: (fun () ->
     let v name = VNam (Num_sort, name) in
     let u = v "u" and x = v "x" and r = v "r" in
