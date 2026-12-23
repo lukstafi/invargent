@@ -175,14 +175,24 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                wset_of_list
                  (List.map fst suboptis @ List.map snd suboptis @ ineqn))
             discard in
-        if taut a
-        || NumEnv.search_implies env ~round_int "abd_simple.loop_implies"
-             ~cmp_v ~cmp_w uni_v
-             b_eqs b_ineqs b_optis b_suboptis c_eqn c_ineqn c_optis c_suboptis
-        then
+        let skip_atom () =
           loop validation eq_trs eqs_acc0
             ineqs_acc0 optis_acc suboptis_acc src_optis0 src_suboptis0 c0eqn c0ineqn
-            c0optis c0suboptis
+            c0optis c0suboptis in
+        let redundant =
+          taut a
+          || NumEnv.search_implies env ~round_int "abd_simple.loop_implies"
+               ~cmp_v ~cmp_w uni_v
+               b_eqs b_ineqs b_optis b_suboptis c_eqn c_ineqn c_optis c_suboptis in
+        let a0 = subst_w_atom ~cmp_v eqs_acc0 a in
+        (* An equation redundant in this branch can still be the only choice of
+           a witness that is safe outside it: the inequalities left without the
+           equation can bound the contract's own variables, which
+           [rigid_viol_ok] refuses. *)
+        let try_redundant =
+          redundant && not (VarSet.is_empty rigid_only) &&
+          (match a0 with Eq_w _ -> not (taut a0) | _ -> false) in
+        if redundant && not try_redundant then skip_atom ()
         else
           let passes = ref false in
           let bh_ineqs = complete_ineqs ~cmp_v b_ineqs in
@@ -277,7 +287,6 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
               try_trans validation (acc', [], [], src_optis0, src_suboptis0)
             with
             | Terms.Contradiction _ | Omit_trans -> () in
-          let a0 = subst_w_atom ~cmp_v eqs_acc0 a in
           let try_dominance goal =
             let g1, g2 = subst_2w ~cmp_v d_eqs0 goal in
             let match_arms common other p q =
@@ -314,6 +323,19 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                       (subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb bound))) bounds in
               try_arm g1 g2; try_arm g2 g1 in
           (match a0 with
+           | _ when try_redundant ->
+             (* The branch does not need the equation, so a failed trial gives
+                its fuel back to the search without it. *)
+             let saved_candidates = !candidates
+             and saved_retry_fuel =
+               Option.map (fun p -> p.NumEnv.remaining) ctx.retry in
+             (try try_trans_a a0
+              with NumEnv.Candidates_exhausted | NumEnv.Retry_exhausted -> ());
+             candidates := saved_candidates;
+             (match ctx.retry, saved_retry_fuel with
+              | Some p, Some v -> p.remaining <- v
+              | _ -> ());
+             skip_atom ()
            | Leq_w w ->
              let w = subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb w in
              let cands =
@@ -411,7 +433,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                   loop validation eq_trs eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
                     src_optis0 src_suboptis0 c0eqn c0ineqn c0optis c0suboptis)
               | _ -> ()));
-          if not !passes then
+          if not !passes && not try_redundant then
             match a0 with
             (* Aliases can connect disjoint rows. Only a proof on the
                original branch rules out every rotation (#320). Under a
