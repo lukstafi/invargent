@@ -633,8 +633,9 @@ exception Lp_budget_exhausted
 exception Infeasible_premises
 
 (* The rows of a solver call imply every premise of its reducer, so infeasible
-   premises refute the call. They entail this constant row, on which the solver
-   fails before it pairs another row. *)
+   premises refute the call. They entail this constant row. The solver finishes
+   the transitive bounds of its current row, then fails on this one without
+   pairing another pending row. *)
 let refuted_batch = [[], !/1, dummy_loc], []
 
 type tagged_lin = {

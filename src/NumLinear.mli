@@ -102,8 +102,10 @@ val refuted_batch : NumLogic.w list * NumLogic.w list
     row (preserving bounds that must survive post-projection key filtering
     and integer-coefficient export).
 
-    When the premises are infeasible, the reducer returns {!refuted_batch} and
-    the solver fails on it at once. The test runs before incoming rows are
+    When the premises are infeasible, the reducer returns {!refuted_batch}.
+    The solver finishes the transitive bounds of its current row, which can
+    still charge rows, and then fails without pairing another pending row. So
+    it needs no more rows than it would without the early stop. The test runs before incoming rows are
     filtered. Pruning works in the homogenized cone and does not test
     feasibility, since a test there doubles the work on satisfiable
     regions (#29). *)
