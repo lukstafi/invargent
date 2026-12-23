@@ -324,7 +324,7 @@ liquid_queen	1825	1833	if	unavailable		"hole requirement depends on an unresolve
 liquid_queen	1942	1957	if	unavailable		"hole requirement depends on an unresolved branch"
 liquid_queen_simpler			baseline	accepted		
 liquid_queen_simpler	1181	1192	if	no_guard_needed		
-liquid_queen_simpler	1355	1365	if	failed		
+liquid_queen_simpler	1355	1365	if	index_only		
 liquid_queen_simpler	1742	1750	if	unavailable		"hole requirement depends on an unresolved branch"
 liquid_queen_simpler	1868	1883	if	unavailable		"hole requirement depends on an unresolved branch"
 liquid_quicksort			baseline	untranslated		
