@@ -1761,7 +1761,7 @@ class RoundTripTest(unittest.TestCase):
                 [(r["program"], r["invargent"], r["round_trip"], r["detail"]) for r in rows],
                 [("broader_guard", "accepts", "verified", ""),
                  ("liquid_gauss_rowMax_2", "accepts", "no_answer",
-                  "No answer in type: term abduction failed")])
+                  "No answer in num: numerical abduction failed")])
             self.assertEqual(rows[0]["fixture_sha256"], evaluate.fixture_sha256("broader_guard"))
 
     def outcome(self, first, second, *, flags="", rewrite=False):

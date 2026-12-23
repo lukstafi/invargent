@@ -150,7 +150,7 @@ val answer_packages : answer -> (int * Defs.loc) list
 val answer_scheme : answer -> Terms.typ_scheme option
 val finish_answer : answer -> Proposer.finished_candidate
 
-val has_signature_target : Terms.written_scheme option -> bool
+val written_result_is_package : Terms.written_scheme option -> bool
 val numeric_admission : Terms.formula -> NumDefs.formula
 val export_defs :
   resolve:(Defs.var_name -> Terms.wref) ->

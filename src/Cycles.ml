@@ -1172,7 +1172,7 @@ let nice_cycle_scheme ty domain =
 let direct_cycle_match ~expect_written p =
   match Infer.problem_source p with
   | [], Terms.LetRecVal (docu, x, (Terms.Cons (tag, args, lc) as e), written, tests, loc)
-    when (written <> None) = expect_written && not (Infer.has_signature_target written) ->
+    when (written <> None) = expect_written && not (Infer.written_result_is_package written) ->
     (match direct_cycle x e with
      | None -> None
      | Some (name, params, guard, fields) ->
@@ -1187,7 +1187,7 @@ let program_has_direct_cycle prog =
         Hashtbl.replace cns name (vs, phi, args, c_n, c_args);
         false
       | [], Terms.LetRecVal (_, x, (Terms.Cons _ as e), written, tests, loc)
-        when not (Infer.has_signature_target written) ->
+        when not (Infer.written_result_is_package written) ->
         (match direct_cycle ~lookup x e with
          | None -> false
          | Some (name, params, guard, fields) ->

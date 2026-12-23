@@ -211,14 +211,46 @@ let pack_value k e =
   let lc = expr_loc e in
   Letin (None, PVar ("xcase", lc), e, Cons (Extype k, [Var ("xcase", lc)], lc), lc)
 
+(* Where the written type has packages: at the value itself, after an arrow, or
+   in some fields of a tuple. *)
+type package_target =
+  | Package of int
+  | Result of package_target
+  | Fields of package_target option list
+
+let rec package_target = function
+  | Fun (_, t) -> Option.map (fun t -> Result t) (package_target t)
+  | TCons (Extype id, _) -> Some (Package id)
+  | TCons (CNam "Tuple", ts) ->
+    let fields = List.map package_target ts in
+    if List.for_all Option.is_none fields then None else Some (Fields fields)
+  | _ -> None
+
 let signature_target = function
   | None -> None
-  | Some { scheme = (_, _, ty); _ } ->
-    let rec result depth = function
-      | Fun (_, t) -> result (depth + 1) t
-      | TCons (Extype id, _) -> Some (depth, id)
-      | _ -> None in
-    result 0 ty
+  | Some { scheme = (_, _, ty); _ } -> package_target ty
+
+(* Pack each package of the value [e] again, as the one [target] names in its
+   place. The first [let] evaluates [e], and each further one a partial
+   application, so every effect of [e] and of its applications stays where it
+   was. The names cannot capture: [e] is outside the scope of its [let], and what
+   follows uses only the names bound last. *)
+let rec forward_value target e =
+  let lc = expr_loc e in
+  match target with
+  | Package id -> pack_value id e
+  | Result target ->
+    let f = "xfun" and x = "xarg" in
+    Letin (None, PVar (f, lc), e,
+           Lam ((), [PVar (x, lc), [],
+                     forward_value target (App (Var (f, lc), Var (x, lc), lc))], lc), lc)
+  | Fields targets ->
+    let names = List.mapi (fun i _ -> "xfield" ^ string_of_int (i + 1)) targets in
+    Letin (None, PCons (tuple, List.map (fun x -> PVar (x, lc)) names, lc), e,
+           Cons (tuple, List.map2 (fun x target ->
+               let field = Var (x, lc) in
+               Option.fold ~none:field ~some:(fun t -> forward_value t field) target)
+               names targets, lc), lc)
 
 let unwind_app expr =
   let rec aux args = function
@@ -226,54 +258,61 @@ let unwind_app expr =
     | head -> head, args in
   aux [] expr
 
-(* [target] is the written existential result, as the number of arrows before it
-   and its package. A tail that can already be another package, a callee's or a
-   toplevel value's, is opened and packed again as the written one: two packages
-   never have equal types, and the constructor makes the opened facts prove the
-   written postcondition. Every other tail still needs [efunction] or [ematch].
+(* [target] has the packages of the written type. A tail that can already hold
+   other packages, a callee's or a toplevel value's, has them opened and packed
+   again as the written ones: two packages never have equal types, and the
+   constructor makes the opened facts prove the written postcondition. Every
+   other tail still needs [efunction] or [ematch].
 
    [locals] holds the local names whose bare use is no package, innermost first:
    a [let] has opened what it binds, and an argument cannot be existential. It
-   also holds a recursive name inside its own definition, since packing a bare
-   use would hide it from [let_rec_error], and an unwritten local [let rec],
-   which can be an alias of one. A name comes with the written package its calls
-   return, if any: a self-call has the written type already and stays a tail
-   call. *)
+   also holds a recursive name inside its own definition, whose result it cannot
+   be, and an unwritten local [let rec], which can be an alias of a local name.
+   Such a name can still be a function or a tuple that holds packages. A
+   recursive name comes with the target of its written type, if any: a self-call
+   has that type already and stays a tail call. *)
 let normalize_with_target ?target ?recursive e =
   (*[* Format.printf
     "normalize_expr: e=@\n%a@\n%!" pr_uexpr e; *]*)
   let new_ex_types = ref [] in
-  let returns_other_package id locals e = match unwind_app e with
-    | Var (x, _), [] -> not (List.mem_assoc x locals)
-    | Var (f, _), _ -> List.assoc_opt f locals <> Some (Some id)
-    | _ -> false in
+  let rec applied target args = match target, args with
+    | target, [] -> target
+    | Some (Result target), _ :: args -> applied (Some target) args
+    | _ -> None in
   let bind p locals = List.map (fun x -> x, None) (pat_vars [] p) @ locals in
-  let within target x locals = (x, Option.map snd target) :: locals in
+  let within target x locals = (x, target) :: locals in
+  let holds_other_packages target locals e = match target, unwind_app e with
+    | Package _, (Var (x, _), []) -> not (List.mem_assoc x locals)
+    | _, (Var (f, _), args) ->
+      applied (Option.join (List.assoc_opt f locals)) args <> Some target
+    | _ -> false in
   let rec aux ?target ~locals k' e =
     match k', target, e with
     | Some k, _, e when not (ex_intro_elim e) ->
       pack_value k (aux ~locals None e)
-    | None, Some (0, id), (Var _ | App _) when returns_other_package id locals e ->
-      pack_value id (aux ~locals None e)
+    | None, Some target, (Var _ | App _) when holds_other_packages target locals e ->
+      forward_value target (aux ~locals None e)
     | _, _, ((Var _ | Num _ | String _) as x) -> x
+    | None, Some (Fields targets), Cons (CNam "Tuple", es, lc)
+      when List.compare_lengths targets es = 0 ->
+      Cons (tuple, List.map2 (fun target e -> aux ?target ~locals None e) targets es, lc)
     | _, _, Cons (k, es, lc) -> Cons (k, List.map (aux ~locals None) es, lc)
     | _, _, App (e1, e2, lc) ->
-      let target = match target with
-        | None -> None | Some (depth, id) -> Some (depth + 1, id) in
+      let target = Option.map (fun t -> Result t) target in
       App (aux ?target ~locals k' e1, aux ~locals None e2, lc)
     | _, _, NumAdd (e1, e2, lc) -> NumAdd (aux ~locals None e1, aux ~locals None e2, lc)
     | _, _, NumCoef (x, e, lc) -> NumCoef (x, aux ~locals None e, lc)
     | _, _, Lam ((), cls, lc) ->
       let target = match target with
-        | Some (depth, id) when depth > 0 -> Some (depth - 1, id)
+        | Some (Result target) -> Some target
         | _ -> None in
       Lam ((), List.map (aux_cl ?target ~locals k') cls, lc)
-    | None, Some (1, id), ExLam (_, cls, lc) ->
+    | None, Some (Result (Package id)), ExLam (_, cls, lc) ->
       (* Each branch must pack a witness of the written existential. *)
       Lam ((), List.map (aux_cl ~locals (Some id)) cls, lc)
-    | None, Some (depth, id), ExLam (_, cls, lc) when depth > 1 ->
+    | None, Some (Result (Result _ as target)), ExLam (_, cls, lc) ->
       (* The written package belongs to the last arrow. *)
-      Lam ((), List.map (aux_cl ~target:(depth - 1, id) ~locals None) cls, lc)
+      Lam ((), List.map (aux_cl ~target ~locals None) cls, lc)
     | None, _, ExLam (k, cls, lc) ->
       let chi_id = incr fresh_chi_id; !fresh_chi_id in
       let ety_cn = Extype k in
@@ -301,7 +340,7 @@ let normalize_with_target ?target ?recursive e =
       (* A written existential result is packed as at toplevel. *)
       let written = signature_target sch in
       let after = match written with
-        | Some (0, _) -> List.filter (fun (y, _) -> y <> x) locals
+        | Some (Package _) -> List.filter (fun (y, _) -> y <> x) locals
         | _ -> (x, None) :: locals in
       Letrec (docu, sch, x,
               aux ?target:written ~locals:(within written x locals) None e1,
@@ -479,10 +518,23 @@ let extract_phantom_enumerations = function
        with Not_found -> Hashtbl.add phantom_enumeration c_name [])
     | _ -> ()
 
+(* The thesis gives [let rec x = e] a meaning only for a value [e], as
+   [μx.v]. This is the first right-hand side in the item that is none. *)
+let item_non_value = function
+  | LetRecVal (_, x, e, _, tests, lc) ->
+    (match let_rec_error x e lc with
+     | Some _ as error -> error
+     | None -> List.find_map (fun e -> non_value_letrec e) tests)
+  | LetVal (_, _, e, _, _) -> non_value_letrec e
+  | _ -> None
+
 let normalize_item item =
   let name, loc = struct_item_name_loc item in
   NumDefs.locate_size_limit name loc @@ fun () ->
   match item with
+  (* [forward_value] could put a function around the use of a recursive name that
+     makes this item no value. [infer_prog] refuses the item as it is written. *)
+  | item when item_non_value item <> None -> [], item
   | (OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
     extract_phantom_enumerations item;
     (*[* Format.printf "phantom %d enumerations after: %a@\n"
@@ -6713,7 +6765,11 @@ let program_declarations (prog : program) =
         Some (convert_val_constr docu name vs phi args c_n c_args lc)
       | _ -> None) prog
 
-let has_signature_target defsig = signature_target defsig <> None
+let written_result_is_package defsig =
+  match defsig with
+  | Some { scheme = (_, _, ty); _ } ->
+    (match return_type ty with TCons (Extype _, _) -> true | _ -> false)
+  | None -> false
 
 type item_context = {
   source : (int * Defs.loc) list * Terms.struct_item;
@@ -8509,19 +8565,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?guard_solver ?open_guard_inputs
     ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) solver prog =
-  (* The thesis gives [let rec x = e] a meaning only for a value [e], as
-     [μx.v]. Refuse any other right-hand side before typing anything: a
-     generalized non-value can be used at two instances of its type (#261). *)
+  (* Refuse a [let rec] of a non-value before typing anything: a generalized
+     non-value can be used at two instances of its type (#261). *)
   List.iter (fun (_, item) ->
-      let refuse = function
-        | Some (msg, lc) -> raise (Report_toplevel (msg, Some lc))
-        | None -> () in
-      match item with
-      | LetRecVal (_, x, e, _, tests, lc) ->
-        refuse (let_rec_error x e lc);
-        refuse (List.find_map (fun e -> non_value_letrec e) tests)
-      | LetVal (_, _, e, _, _) -> refuse (non_value_letrec e)
-      | _ -> ()) prog;
+      Option.iter (fun (msg, lc) -> raise (Report_toplevel (msg, Some lc)))
+        (item_non_value item)) prog;
   (* Typing drops code it skips, such as the continuation of a [let] over
      [assert false], so a hole there would vanish from the annotated
      program. A program with a hole is typed only for its reports (#432). *)
@@ -8913,7 +8961,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               else false)) in
         let successor_layer =
           if not (is_rigid_top && pat_loc = None && check_guards &&
-                  new_ex_types = [] && signature_target defsig <> None &&
+                  new_ex_types = [] && written_result_is_package defsig &&
                   struct_item_holes it = []) then []
           else
             let open Proposer in
@@ -9088,7 +9136,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let open Proposer in
         let base_layers = solve_item_layers ~propose_call ~refutation ~admitted ~refute_call () in
         let has_value_pattern_layers =
-          new_ex_types = [] && signature_target defsig = None && lambda_depth e > 0 in
+          new_ex_types = [] && not (written_result_is_package defsig) && lambda_depth e > 0 in
         (* Layer 6: value_patterns on failure. *)
         let layer6 =
           if not has_value_pattern_layers then []

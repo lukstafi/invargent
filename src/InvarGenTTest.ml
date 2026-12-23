@@ -22968,12 +22968,97 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              refused "efunction over function" "Type mismatch"
                (infer "let a = g 3\nlet f : ∀n[1 ≤ n]. Integer n → Bool → Bool → ∃k[1 ≤ k]. Integer k = fun a -> efunction b -> function c -> a\n"));
 
-           "function-valued results and packages inside tuples stay refused" >:: (fun () ->
+           "#1111: tuple fields and returned functions verify and still run alike" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1111_shapes_" (fun dir ->
+                 let source = producers ^
+                   "external let say : ∀n. Integer n → () = \"fun n -> Printf.printf \\\"%d \\\" n\"\n\
+                    let stage x = let u = say 1 in fun y -> let v = say 2 in efunction z -> let w = say 3 in g z\n\
+                    let alias = g\n\
+                    let stages = stage\n\
+                    let partial x = stage x\n\
+                    let pair x = g x, 1\n\
+                    let pairs x = (pair x, g), stage x\n\
+                    let pair_alias = pair\n\
+                    let value = pair 6\n\
+                    let local x = let rec loop = efunction y -> g y in loop, x\n\
+                    let choose b = match b with True -> g | False -> g\n" in
+                 let ml = Filename.concat dir "p.ml" in
+                 let output () =
+                   let ch = open_out_gen [Open_append] 0 ml in
+                   output_string ch
+                     "let shown : 'a -> int = fun p -> Obj.obj (Obj.field (Obj.repr p) 0)\n\
+                      let mark s = print_string (s ^ \" \")\n\
+                      let staged f = let p = f 0 in mark \"a\"; let q = p 0 in mark \"b\"; mark (string_of_int (shown (q 7))); ignore (q 7)\n\
+                      let () = staged stages; mark \"|\"; staged partial; mark \"|\";\n\
+                      let ((x, _), f), p = pairs 4 in mark \"c\"; ignore (p 0 7); mark \"|\";\n\
+                      List.iter (fun n -> mark (string_of_int n))\n\
+                      [shown (alias 2); shown x; shown (f 5); shown (fst (pair_alias 3)); shown (fst value); shown (fst (local 0) 8); shown (choose true 9)]\n";
+                   close_out ch;
+                   let ch = Unix.open_process_in ("ocaml -noinit -w -a " ^ Filename.quote ml) in
+                   let printed = In_channel.input_all ch in
+                   assert_equal ~printer:pr_process_status (Unix.WEXITED 0)
+                     (Unix.close_process_in ch);
+                   printed in
+                 let expected = "1 a 2 b 3 7 3 | 1 a 2 b 3 7 3 | 1 c 2 3 | 2 4 5 3 6 8 9 " in
+                 let src_file = Filename.concat dir "p.gadt" in
+                 write_text_file src_file source;
+                 accepted "infer" (run_invargent_cli [src_file]);
+                 assert_equal ~msg:"inferred" ~printer:Fun.id expected (output ());
+                 Sys.remove ml;
+                 accepted "verify"
+                   (verify dir ~flags:[] source (input_file (Filename.concat dir "p.gadti")));
+                 assert_equal ~msg:"verified" ~printer:Fun.id expected (output ())));
+
+           "#1111: a false interface of a tuple or a returned function is refused" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1111_false_" (fun dir ->
+                 List.iter (fun (body, typ, good, bad) ->
+                     let check post = verify dir (producers ^ body)
+                         (Printf.sprintf "val h : ∀n[1 ≤ n]. %s\n"
+                            (replace_all typ ~sub:"POST" ~by:post)) in
+                     accepted (body ^ good) (check good);
+                     refused (body ^ bad) abduction (check bad))
+                   (List.map (fun (body, typ) ->
+                        body, typ, "∃k[n ≤ k]. Integer k", "∃k[n + 1 ≤ k]. Integer k")
+                      ["let h x = g x, 1\n", "Integer n → (POST, Integer 1)";
+                       "let h = g\n", "Integer n → POST";
+                       "let h x = 1, g\n", "Integer 0 → (Integer 1, (Integer n → POST))"])));
+
+           "#1111: recursive values and self-calls are left alone" >:: (fun () ->
+             List.iter (fun source ->
+                 let x = if contains source "rec p" then "p" else "f" in
+                 refused source
+                   (Printf.sprintf "let rec %s is not a value: evaluating it needs %s before" x x)
+                   (infer ("datatype Empty\n" ^ source)))
+               ["let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = f\n";
+                "let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = let q = f in q\n";
+                "let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = let (q as r) = f in q\n";
+                "let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = let rec q = (let y = f in y) in q\n";
+                (* The forwarding of [q] must not hide the use of [f]. *)
+                "let rec f = let rec q : Integer 1 → ∃k[1 ≤ k]. Integer k = f in q\n";
+                "let rec f : Integer 1 → Integer 1 = let rec q : Integer 1 → ∃k[1 ≤ k]. Integer k = f in let (a, b) = (q, 1) in fun x -> x\n";
+                "let z = let rec f : Integer 1 → ∃k[1 ≤ k]. Empty = let q = f in q in 0\n";
+                "let rec p : (∃k[1 ≤ k]. Empty, Integer 1) = p\n";
+                "let rec p : (∃k[1 ≤ k]. Empty, Integer 1) = let q = p in q\n"];
+             with_export_dir ~prefix:"invargent_1111_tail_" (fun dir ->
+                 let src_file = Filename.concat dir "p.gadt" in
+                 write_text_file src_file
+                   (producers ^
+                    "let rec pair : ∀n[1 ≤ n]. Integer n → (∃k[1 ≤ k]. Integer k, Integer 0) = fun x -> if x <= 1 then g x, 0 else pair (x - 1)\n\
+                     let rec stage : ∀n, m[1 ≤ n]. Integer n → Integer m → ∃k[1 ≤ k]. Integer k = fun x -> if x <= 1 then (fun y -> g x) else stage (x - 1)\n");
+                 accepted "infer" (run_invargent_cli [src_file]);
+                 let text = Aux.one_line (input_file (Filename.concat dir "p.ml")) in
+                 List.iter (fun call ->
+                     assert_bool ("expected a tail call in:\n" ^ text) (contains text call))
+                   ["else pair (x"; "else stage (x"]));
+
+           "packages in other places stay refused" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_bound_" (fun dir ->
                  List.iter (fun body ->
                      let source = producers ^ body in
                      refused body "Type mismatch" (verify dir source (generate dir source)))
-                   ["let h = g\n"; "let h x = big 3\n"; "let h x = g x, 1\n"]));
+                   ["datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\nlet h x = Box (g x)\n";
+                    "let h x = let (a, b) = (g x, 1) in a\n";
+                    "let h = efunction x -> g x, 1\n"]));
 
            "update keeps a forwarding contract that checks and replaces one that does not" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_upd_" (fun dir ->
