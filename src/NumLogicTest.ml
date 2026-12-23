@@ -1884,6 +1884,30 @@ let tests = "NumLogic" >::: [
     check "no tenth sample" None (refuted ~successor:"l<=0 ∧ 1<=l" "4 + -i");
     let last = String.concat " ∧ " (List.init 9 (fun _ -> "l<=0") @ ["1<=l"]) in
     check "every inequality has a first sample" (Some ["i",0]) (refuted ~successor:last "0"));
+  "a rigid successor samples other payloads within the same bound (#1108)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    (* The step fails at every live payload, so [post] alone decides which
+       payload is allowed at both keys 0 and 1. *)
+    let refuted ?(inputs=[Lin (1,1,vi "i")]) ?(domain="i=0") post =
+      refuted_package_bound ~max_rows:8192 ~inputs ~result:(vi "l")
+        ~admission:(numeric_formula (domain ^ " ∧ 0<=x ∧ x<=1"))
+        ~post:(numeric_formula post) ~bands:[numeric_formula "100<=l"]
+        ~required:[] ~successor:(numeric_formula "100<=l") dummy_loc
+      |> Option.map (fun (fixed,payload,_) -> fixed,payload) in
+    let printer = function
+      | None -> "none"
+      | Some (phi,p) -> Format.asprintf "%a at %a" pr_term p pr_formula phi in
+    let at i l = Some ([Eq (Lin (1,1,vi "i"),Cst (i,1),dummy_loc)],Cst (l,1)) in
+    let check msg = assert_equal ~msg ~printer in
+    check "the last sample" (at 0 7) (refuted "7 x<=l");
+    check "one past the last sample" None (refuted "8 x<=l");
+    check "below zero" (at 0 (-3)) (refuted "l<= -3 x");
+    check "every payload is excluded" None (refuted "x<=l ∧ l<=2 x ∧ l<=1");
+    check "fixed inputs" (Some ([],Cst (3,1))) (refuted ~inputs:[] "3 x<=l");
+    check "another input comes before another payload" (at 1 0)
+      (refuted ~domain:"0<=i ∧ i<=1" "0<=l ∧ x<=l+i");
+    check "unbounded inputs leave room for another payload" (at 0 1)
+      (refuted ~domain:"0<=i" "x<=l"));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in
