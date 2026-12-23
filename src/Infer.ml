@@ -3403,6 +3403,25 @@ let rec conjoin_lets cn = match ordinary_let cn, cn with
   | None, Ex (vs, cn) -> Ex (vs, conjoin_lets cn)
   | None, (A _ | Or _ | ArmCheck _ | RigidInhab _) -> cn
 
+(* The witnesses that patterns and package openings bind in the definition of
+   predicate [i], which each call of the definition binds afresh. The binder
+   of an ordinary let names no witness. *)
+let rec pattern_witnesses ?(inside = false) i acc cn =
+  let recur = pattern_witnesses ~inside i in
+  let bind vs acc = if inside then VarSet.union vs acc else acc in
+  match ordinary_let cn, cn with
+  | Some (_, _, _, cn), _ -> recur acc cn
+  | None, (A _ | ArmCheck _ | RigidInhab _) -> acc
+  | None, And cns -> List.fold_left recur acc cns
+  | None, Impl (prem, cn) ->
+    let inside = inside || List.exists (function
+        | PredVarU (j, _, _) -> i = j | _ -> false) prem in
+    pattern_witnesses ~inside i acc cn
+  | None, All (vs, cn) -> recur (bind vs acc) cn
+  | None, Ex (_, cn) -> recur acc cn
+  | None, Or (_, disjs, cn) ->
+    List.fold_left (fun acc (bs, c_cn, _, _) -> recur (bind bs acc) c_cn) (recur acc cn) disjs
+
 (* Every atom of [cn] with its position. A rigid inhabitation check counts as
    an alternative. [lets] collects the binders of ordinary lets. *)
 let rec positioned_atoms ?(pos = Asserted []) ~lets acc cn =
@@ -4168,13 +4187,23 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                       (match gh.gh_else with Some (cn, _, _) -> [cn] | None -> []) in
         (* A call that passes a formal on unchanged, such as a loop bound,
            keeps that formal's variables. This holds only when the type
-           equations in the call's scope, recovered shapes included, equate
-           the actual and the formal. *)
+           equations in the call's scope, recovered shapes included, and the
+           numeric facts on entry equate the actual and the formal. *)
+        let on_entry = given_sep.cnj_num @ entry.cnj_num in
+        (* An exhausted budget leaves an equation unproved. *)
+        let entails phi = lazy (
+          let max_rows = !GuardBudget.search_max_rows in
+          match NumLogic.satisfiable ~max_rows phi with
+          | Left _ | exception NumLogic.Projection_limit _ -> fun _ _ -> false
+          | Right state -> fun a b ->
+            try NumLogic.implies_cnj ~max_rows state
+                  [NumDefs.Eq (NumLogic.num_of a, NumLogic.num_of b, dummy_loc)]
+            with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _ -> false) in
         let solve_facts facts =
           unify ~use_quants:false ~sb:cnj_typ entry_q
             (subst_formula context (subst_formula sb facts)) in
-        let type_eqs = List.filter (function
-            | Eqty (a, b, _) -> typ_is_type a && typ_is_type b
+        let equations = List.filter (function
+            | Eqty _ | Terms.A (Num_atom (NumDefs.Eq _)) -> true
             | _ -> false) in
         (* Each call to [i] with the equations of every enclosing level and of
            its own level, or [None] where a scope is not followed. A level
@@ -4186,7 +4215,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let unknown c = List.map (fun t -> t, None) (chi_calls i [] c) in
           let rec level (eqs, calls, nested, lets as acc) = function
             | A atoms ->
-              List.rev_append (type_eqs atoms) eqs, chi_calls i calls (A atoms), nested, lets
+              List.rev_append (equations atoms) eqs, chi_calls i calls (A atoms), nested, lets
             | And cns -> List.fold_left level acc cns
             | Ex (_, c) | All (_, c) -> level acc c
             | Or (b0, ((bs, A [NotEx (rhs, _)], [Eqty (TVar x, t, _)], _) :: rest), _) as c
@@ -4219,32 +4248,32 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           List.concat_map (function
               | Impl (prem, c) ->
                 List.map (fun t -> t, Some facts) (chi_calls i [] (A prem))
-                @ scoped_calls i (type_eqs prem @ facts) c
+                @ scoped_calls i (equations prem @ facts) c
               | c -> unknown c) nested in
-        let passed_on i arrow =
+        let images vs = fvs_typs (List.map (fun v -> instance (TVar v))
+                                    (VarSet.elements vs)) in
+        let passed_on i arrow vs uses witnesses =
           let formals = arg_types arrow in
           let calls = List.concat_map (scoped_calls i []) arm_cns in
+          (* A formal also has one value when each recursive call passes what
+             every other use passes, as [0] in [g (k - 1) 0] and [g x 0]. *)
+          let varying = VarSet.union witnesses (images (vars_of_list vs)) in
+          let initial = List.filter_map (fun use ->
+              if List.exists (fun (call, _) -> call = use) calls then None
+              else Some (arg_types (instance use))) uses in
+          let common p = match List.map (fun args -> List.nth_opt args p) initial with
+            | Some t :: rest when List.for_all ((=) (Some t)) rest
+                               && VarSet.disjoint (fvs_typ t) varying -> Some t
+            | _ -> None in
           let fixed_at = List.map (fun (call, facts) ->
               match Option.map solve_facts facts with
               | None | exception Contradiction _ -> List.map (fun _ -> false) formals
               | Some sep ->
                 let norm t = subst_typ sep.cnj_typ (solve t) in
-                (* An exhausted budget leaves the argument unproved. *)
-                let state = lazy (
-                  match NumLogic.satisfiable ~max_rows:!GuardBudget.search_max_rows
-                          sep.cnj_num with
-                  | Right state -> Some state
-                  | Left _ -> None
-                  | exception NumLogic.Projection_limit _ -> None) in
-                (* Index arguments also count as equal when the call's
-                   numeric equations entail it, as for [m + 0]. *)
-                let entailed a f =
-                  match Lazy.force state with
-                  | None -> false
-                  | Some state ->
-                    (try NumLogic.implies_cnj ~max_rows:!GuardBudget.search_max_rows state
-                           [NumDefs.Eq (NumLogic.num_of a, NumLogic.num_of f, dummy_loc)]
-                     with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _ -> false) in
+                (* Index arguments also count as equal when the numeric
+                   facts entail it, as for [m + 0], or for the index [j] of
+                   an argument matched with [Box j]. *)
+                let entailed = entails (on_entry @ sep.cnj_num) in
                 let equal actual formal =
                   actual = formal ||
                   match actual, formal with
@@ -4252,19 +4281,28 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     when c1 = c2 && List.compare_lengths args1 args2 = 0 ->
                     let index a = is_numeric_sort (typ_sort a) in
                     List.for_all2 (fun a f ->
-                        a = f || (index a && index f && entailed a f)) args1 args2
+                        a = f || (index a && index f && Lazy.force entailed a f)) args1 args2
                   | _ -> false in
                 let actuals = arg_types (norm call) in
                 List.mapi (fun p formal ->
                     match List.nth_opt actuals p with
-                    | Some actual -> equal actual (norm formal)
+                    | Some actual ->
+                      equal actual (norm formal)
+                      || Option.fold ~none:false ~some:(fun t -> equal actual (norm t)) (common p)
                     | None -> false) formals) calls in
           let keep = List.mapi (fun p _ -> List.for_all (fun f -> List.nth f p) fixed_at)
               formals in
           let vars_where b = List.fold_left2 (fun acc f k ->
               if k = b then VarSet.union acc (fvs_typ f) else acc)
               VarSet.empty formals keep in
-          VarSet.diff (vars_where true) (vars_where false) in
+          let kept = VarSet.diff (vars_where true) (vars_where false) in
+          (* The shape of an argument can name its index apart from the
+             local's own variable for it. *)
+          let same = entails on_entry in
+          let numeric v = is_numeric_sort (var_sort v) in
+          VarSet.union kept (vars_of_list (List.filter (fun v ->
+              numeric v && VarSet.exists (fun w ->
+                  numeric w && Lazy.force same (TVar v) (TVar w)) kept) vs)) in
         let instantiated ~except vs =
           List.fold_left (fun acc u ->
               if VarSet.mem u result || VarSet.mem u except then acc else
@@ -4280,8 +4318,21 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 | Some (vs, _) when List.exists (fun cn -> chi_calls i [] cn <> []) arm_cns ->
                   Some (i, arrow, uses, vs)
                 | _ -> None) returning in
-        let instance_vars = List.fold_left (fun acc (i, arrow, _, vs) ->
-            VarSet.union acc (instantiated ~except:(passed_on i arrow) vs))
+        (* Each call also matches its own patterns. A witness that the type
+           of a binding outside the loop shows is the same at every call. *)
+        let instance_vars = List.fold_left (fun acc (i, arrow, uses, vs) ->
+            let defines_loop (_, (_, phi, _)) = List.exists (function
+                | PredVarU (j, _, _) -> i = j | _ -> false) phi in
+            let rec outside = function
+              | [] -> []
+              | b :: rest -> if defines_loop b then rest else outside rest in
+            let outer = List.fold_left (fun acc (_, sch) ->
+                VarSet.union acc (scheme_fvs sch)) VarSet.empty (outside h.hole_gamma) in
+            let witnesses =
+              VarSet.diff (images (pattern_witnesses i VarSet.empty item_cn)) (images outer) in
+            let fixed = passed_on i arrow vs uses witnesses in
+            VarSet.union acc
+              (VarSet.union (VarSet.diff witnesses fixed) (instantiated ~except:fixed vs)))
             VarSet.empty recursive in
         let loop = match recursive with
           | [i, arrow, uses, vs] ->

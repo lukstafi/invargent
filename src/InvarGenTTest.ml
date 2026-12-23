@@ -9603,9 +9603,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
   (* By design, #960 withholds one kind of edit that would check. When the
      program declares existential types, a [let] whose right-hand side has a
      type still open at the hole hides the calls after it, as in
-     [let y = m in g (k - 1) y]. The comparison of two calls does not rename
-     witnesses bound by patterns inside the local's body, so it can miss a
-     result that follows such a witness. *)
+     [let y = m in g (k - 1) y]. *)
   "#960 guard: stopping-bound loops keep their edits" >:: (fun () ->
       let check source =
         let _, g = single_guard source in
@@ -9770,6 +9768,51 @@ let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
       withheld (written "w") Num_deadcode
         (checks ^ "let z = g y in assert num 0 <= z; \
                    let rec w : ∀i. Integer i → Integer i = fun u -> z in ()"));
+  "#1104 guard: each recursive call matches its own patterns" >:: (fun () ->
+      let boxes ?(sort = "num") () =
+        "datatype Box : " ^ sort ^ "\ndatacons Box : ∀n. Integer n ⟶ Box n\n" in
+      let program ?(header = boxes ()) ?(caller = "let f x = ") ?(use = "g x (Box 0)") body =
+        recursive_guard ~caller:(header ^ caller) ~local:"g k b = match b with Box j -> "
+          ~base:"j" ~use "g (k - 1) b"
+        |> replace_once ~sub:"match b with Box j -> if ? then (need_pos k; g (k - 1) b) else j" ~by:body in
+      let hole step base = "if ? then (need_pos k; " ^ step ^ ") else " ^ base in
+      let matched step base = "match b with Box j -> " ^ hole step base in
+      let withheld ?header ?caller ?use expected body =
+        check_guard_withheld expected (program ?header ?caller ?use body)
+          ~reason:"recursive calls cannot share a result that depends on their argument" in
+      let offered ?header ?caller ?use body =
+        check_guard_offered ~run:"" (program ?header ?caller ?use body) in
+      (* The base arm returns what this call's pattern bound. *)
+      withheld Num_budget (matched "g (k - 1) (Box 5)" "j");
+      withheld Num_budget (matched "g (k - 1) (Box (j + 1))" "j");
+      withheld Num_budget (matched "g (k - 1) (Box 0)" "j") ~use:"g x (Box 1)";
+      offered (matched "g (k - 1) (Box 5)" "3");
+      (* Every call passes the same index, by its binding or by its value. *)
+      offered (matched "g (k - 1) b" "j");
+      offered (matched "g (k - 1) (Box j)" "j");
+      offered (matched "g (k - 1) (Box 0)" "j");
+      let header = boxes ~sort:"int" () in
+      offered ~header (matched "g (k - 1) (Box j)" "j");
+      withheld Num_budget ~header (matched "g (k - 1) (Box 5)" "j");
+      (* A pattern outside the loop is matched once. *)
+      let outside = "let f x c = match c with Box i -> " in
+      offered ~caller:outside (matched "g (k - 1) (Box 5)" "i");
+      withheld Num_budget ~caller:outside (matched "g (k - 1) (Box 5)" "j");
+      (* An opened package binds a witness too. *)
+      let header = "datatype Some\ndatacons Some : ∀n. Integer n ⟶ Some\n" in
+      let opened = "match b with Some j -> " in
+      withheld Num_deadcode ~header ~use:"g x (Some 0)" (opened ^ hole "g (k - 1) (Some 5)" "j");
+      withheld Num_deadcode ~header ~use:"g x (Some 0)" (opened ^ hole "g (k - 1) b" "j");
+      offered ~header ~use:"g x (Some 0)" (opened ^ hole "g (k - 1) (Some 5)" "3"));
+  "#1104 guard: a bound has one value when every call passes the same" >:: (fun () ->
+      let program step use = recursive_guard ~local:"g k m = " ~base:"m" ~use step in
+      check_guard_offered (program "g (k - 1) 0" "g x 0");
+      check_guard_offered (program "g (k - 1) x" "g x x");
+      check_guard_offered (program "g (k - 1) 0" "let a = g x 0 in g x 0");
+      List.iter (fun use ->
+          check_guard_withheld Not_converging (program "g (k - 1) 0" use)
+            ~reason:"recursive calls cannot share a result that depends on their argument")
+        ["g x 1"; "let a = g x 0 in g x 1"]);
   "#1104 guard: what a caller needs of the shared result decides the edit" >:: (fun () ->
       let header = {hole|external let need_le : ∀i, j[i ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
 external let need_zero : Integer 0 → () = "fun _ -> ()"
