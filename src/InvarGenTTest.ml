@@ -14836,11 +14836,15 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + 2)"
           |> replace_all ~sub:"2*r-x\"" ~by:"2*r+2\""
           |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1" in
-        (* The payloads 0 and -1 both break the lower bound, and key 1
+        (* The payloads 0 and -1 both break the bound [-1≤l], and key 1
            excludes both. *)
         let two_excluded = lazy (!!choice
           |> replace_all ~sub:"i=1 ∧ 0≤x ∧ x≤1" ~by:"i=1 ∧ -1≤x ∧ x≤1"
-          |> replace_all ~sub:"0≤l ∧ x≤l ∧ l≤1" ~by:"x≤l ∧ l≤1") in
+          |> replace_all ~sub:"0≤l ∧ x≤l ∧ l≤1" ~by:"-1≤l ∧ x≤l ∧ l≤1"
+          |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (3 j + -2)"
+          |> replace_all ~sub:"min_int/2+1" ~by:"min_int/3+1"
+          |> replace_all ~sub:"max_int/2" ~by:"max_int/3"
+          |> replace_all ~sub:"2*r-x\"" ~by:"3*r-2\"") in
         let neighbor_assert = lazy (
           (!!no_test
            |> replace_all ~sub:"r -> next x r" ~by:"_ -> 1"
