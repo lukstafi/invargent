@@ -505,7 +505,7 @@ and the intact acceptances lost. The `\NSearchFault...` macros in
 
 ## Guard holes
 
-`python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.
+`python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs, or `--slice K/N` to run one part of the manifest. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.
 
 An original program qualifies when inference and `Checker.check_program` both accept it under its manifest flags, with `-auto` replaced by the [winning settings](#the-benchmark-set). Each numeric `if`, `eif` or `when` in a definition or test counts once. A conjunction occupies one source range. The parser copies operands to express the complement of a comparison, so the driver visits only the original operands. It skips Boolean conditions.
 
@@ -521,6 +521,14 @@ Save two runs as TSV and pass them to `python3 -B bench/guard_holes.py --compare
 
 For fresh captures, add `--strict`. If either report lacks the driver's final `# eligible=…` line with all five counts and a terminating newline, the comparison exits 2. The line shows that the driver reached the end of its selection. The comparison does not verify the selection or recount the rows. Omit `--strict` to compare archived excerpts. Both modes reject a recorded nonzero exit.
 
+`--slice K/N` takes every N-th program from the K-th, in the order of their names, so the N slices cover the manifest without overlap. Each run first builds the probe, and dune refuses a second build in a checkout while one is running, so start two slices there a few seconds apart. To compare runs saved in parts, list the base's parts after `--compare` and the head's after `--head`:
+
+```bash
+python3 -B bench/guard_holes.py --strict --compare base-1.tsv base-2.tsv --head head-1.tsv head-2.tsv
+```
+
+The two sides may be split differently, and either may be a single report. Two parts of one side that share a program are invalid input. A part missing from one side shows as rows unique to the other, but the comparison cannot notice a part missing from both.
+
 ### The committed baseline
 
 `results/guard_holes.tsv` holds the expected row of every original program and guard. Compare this checkout with it, from the repository root:
@@ -529,7 +537,7 @@ For fresh captures, add `--strict`. If either report lacks the driver's final `#
 python3 -B bench/guard_holes.py --baseline > /path/to/scratch/run.tsv
 ```
 
-The command builds `GuardProbe`, runs the whole manifest and lists the differences after the totals. Exit 0 means that every row agrees, exit 1 that some row moved, and exit 2 that the run or its input failed. Unlike `--compare`, it also reports a changed `unavailable_reason`. Fixture names restrict both sides to those programs.
+The command builds `GuardProbe`, runs the whole manifest and lists the differences after the totals. Exit 0 means that every row agrees, exit 1 that some row moved, and exit 2 that the run or its input failed. Unlike `--compare`, it also reports a changed `unavailable_reason`. Fixture names restrict both sides to those programs. `--slice` restricts them to its programs too, but also reports the rows of programs that have left the manifest, as a whole run does.
 
 When the moves are intended, record them from the saved run, without running the compiler again:
 
@@ -537,7 +545,7 @@ When the moves are intended, record them from the saved run, without running the
 python3 -B bench/guard_holes.py --record /path/to/scratch/run.tsv
 ```
 
-The command replaces the rows of the programs the run covered, drops programs that have left the manifest and regenerates the totals below. A change that adds a fixture to `programs.tsv` or edits one's source records it the same way, from a run on that fixture's name.
+The command replaces the rows of the programs the run covered, drops programs that have left the manifest and regenerates the totals below. A change that adds a fixture to `programs.tsv` or edits one's source records it the same way, from a run on that fixture's name. Record a run split into slices one report at a time.
 
 The lines at the head of the baseline name the revision, z3 version and machine that first captured the whole corpus. `--record` leaves them alone; `git blame` gives the commit that recorded a later row. To start afresh, delete the file and record a run of the whole manifest on a committed revision.
 
@@ -547,7 +555,7 @@ Branches that record different programs usually merge line by line in the baseli
 python3 -B bench/guard_holes.py --readme
 ```
 
-`bench/test_guard_holes.py`, which `dune test` runs, fails when the totals and the baseline disagree. It does not check that the baseline covers the manifest; a whole run does. It takes its binary as `--probe-bin` and hands every other argument to unittest, so `python3 -B bench/test_guard_holes.py --probe-bin _build/default/src/GuardProbe.exe GuardHoles.test_source_ranges` runs just that test. `bench/test_mutation_study.py` reads `--probe-bin` and `--main-bin` the same way.
+`bench/test_guard_holes.py`, which `dune test` runs, fails when the totals and the baseline disagree. It does not check that the baseline covers the manifest; a whole run does, and so do all the slices of one. It takes its binary as `--probe-bin` and hands every other argument to unittest, so `python3 -B bench/test_guard_holes.py --probe-bin _build/default/src/GuardProbe.exe GuardHoles.test_source_ranges` runs just that test. `bench/test_mutation_study.py` reads `--probe-bin` and `--main-bin` the same way.
 
 ### Totals
 

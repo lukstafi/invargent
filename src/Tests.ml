@@ -94,10 +94,10 @@ let parse_slice str =
   | _ -> fail_cli (Printf.sprintf "Bad slice %S: expected k/n with 1 <= k <= n." str)
 
 (* A copy of OUnitCore.run_test_tt_main (ounit2 2.x) with -only-name,
-   -only-exact and -slice added; keep it in step with upstream. Reads ounit2's
-   options (-runner, -shards, -only-test, -list-test) plus -only-name and
-   -only-exact for position-independent selection by substring and by full
-   name, and exits 1 when a case fails or errors. Its default runner forks worker processes. *)
+   -only-exact, -list-names and -slice added; keep it in step with upstream.
+   Reads ounit2's options (-runner, -shards, -only-test, -list-test) plus
+   -only-name and -only-exact for position-independent selection by substring
+   and by full name, and exits 1 when a case fails or errors. Its default runner forks worker processes. *)
 let () =
   (* A slower machine needs more time for the same verdicts. *)
   (match Sys.getenv_opt "INVARGENT_CHECK_TIMEOUT_MS" with
@@ -115,7 +115,7 @@ let () =
   (* CI splits the suite across jobs by setting INVARGENT_TEST_SLICE, which
      `dune test` passes on to the test. *)
   let slice = ref (Option.map parse_slice (Sys.getenv_opt "INVARGENT_TEST_SLICE")) in
-  let list_test = ref false in
+  let listing = ref None in
   let extra_specs = [
     "-only-test",
     Arg.String (fun str -> only_test := str :: !only_test),
@@ -130,8 +130,11 @@ let () =
     Arg.String (fun str -> slice := Some (parse_slice str)),
     "k/n Run the k-th of n slices that together cover the selected tests.";
     "-list-test",
-    Arg.Set list_test,
+    Arg.Unit (fun () -> listing := Some `Paths),
     " List tests";
+    "-list-names",
+    Arg.Unit (fun () -> listing := Some `Names),
+    " List the selected tests by the full names that -only-exact takes";
   ] in
   let preset =
     match suite with
@@ -157,19 +160,18 @@ let () =
     only_name;
   (* Two cases may carry one name; running both would break the promise that
      an exact name selects a single case. *)
-  List.iter (fun exact ->
-      match List.filter (fun (_, name) -> name = exact) all_cases with
-      | [_] -> ()
-      | [] ->
-        fail_cli (Printf.sprintf
-                    "No test is named -only-exact %S. A full name is a \
-                     -list-test path without its InvarGenT root and list \
-                     positions." exact)
-      | same ->
-        fail_cli (Printf.sprintf "-only-exact %S names %d tests: %s."
-                    exact (List.length same)
-                    (String.concat ", " (List.map fst same))))
-    only_exact;
+  let check_exact exact =
+    match List.filter (fun (_, name) -> name = exact) all_cases with
+    | [_] -> ()
+    | [] ->
+      fail_cli (Printf.sprintf
+                  "No test is named -only-exact %S. -list-names prints the \
+                   full names." exact)
+    | same ->
+      fail_cli (Printf.sprintf "-only-exact %S names %d tests: %s."
+                  exact (List.length same)
+                  (String.concat ", " (List.map fst same))) in
+  List.iter check_exact only_exact;
   if !slice <> None && only_test <> [] then
     fail_cli "Cannot combine -slice (or INVARGENT_TEST_SLICE) with -only-test.";
   let matched =
@@ -194,9 +196,18 @@ let () =
         fail_cli (Printf.sprintf "Slice %d/%d selects no tests." k n);
       sliced in
   let matched_paths = List.map fst matched in
-  if !list_test then
-    List.iter print_endline matched_paths
-  else (
+  match !listing with
+  | Some `Paths -> List.iter print_endline matched_paths
+  | Some `Names ->
+    (* Print nothing unless every line can go back to -only-exact. *)
+    let names = List.map snd matched in
+    List.iter (fun name ->
+        check_exact name;
+        if String.contains name '\n' then
+          fail_cli (Printf.sprintf "-list-names cannot print %S on one line." name))
+      names;
+    List.iter print_endline names
+  | None ->
     let filter_paths =
       if by_name || !slice <> None then matched_paths else only_test in
     let selected =
@@ -221,4 +232,4 @@ let () =
     init_suite_counts !slice;
     let results = OUnitCore.run_test_tt conf logger runner chooser selected in
     if not (OUnitResultSummary.was_successful results) then
-      exit 1)
+      exit 1
