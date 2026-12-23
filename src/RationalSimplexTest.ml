@@ -1004,38 +1004,42 @@ let tests = "RationalSimplex" >::: [
           "126 rows, phase I 355 in 49 runs, phase II 188, 11311 dense, \
            8170 sparse, 4/3 bits, 47x8"]);
 
-    "#29: infeasible premises stop a reducer and leave the contradiction" >:: (fun () ->
+    "#29: infeasible premises refute the solver call within the base's rows" >:: (fun () ->
         (* Names sort in elimination order. *)
         let cmp_v = compare in
         let cmp_w = order_rows cmp_v and cmp_m = cmp_mon cmp_v in
-        let rows_of s =
+        let row s =
           let _, leqs, _, _ = split_flatten ~cmp_v (numeric_formula s) in
-          List.sort cmp_w leqs in
-        let entailed = rows_of "z1 + z2 ≤ 2 y" in
-        let consistent = rows_of "z1 ≤ y ∧ z2 ≤ y ∧ z2 ≤ 3" in
-        let contradictory = "y ≤ z1 ∧ z1 + 1 ≤ y ∧ z2 ≤ 3" in
+          match leqs with [w] -> w | _ -> assert_failure ("not one row: " ^ s) in
+        let rows_of = List.map row in
+        let premises = rows_of ["y ≤ z1"; "z1 + 1 ≤ y"; "z2 ≤ 3"; "x ≤ z2"] in
+        (* The rows a solve without the early stop charges before it fails. Each
+           call has a costlier contradiction that a stop could leave it with. *)
+        let refuted = [
+          2, ["y ≤ w"; "w ≤ 5"; "x ≤ 0"; "1 ≤ x"; "1 ≤ y"; "y ≤ z"; "z ≤ 0"];
+          2, ["y ≤ w"; "w ≤ 0"; "1 ≤ y"; "y ≤ z"; "z ≤ 0"];
+          4, ["y ≤ w"; "w ≤ 5"; "1 ≤ y"; "y ≤ z"; "y ≤ 2 z"; "y ≤ 3 z"; "z ≤ 0"];
+          5, ["y ≤ w"; "w ≤ 5"; "1 ≤ y"; "y ≤ z"; "z ≤ z1"; "z ≤ 2 z1";
+              "z ≤ 3 z1"; "z1 ≤ 0"]] in
         let check name reducer stops =
-          let same label expected (added, pending) =
-            let count (a, p) = Printf.sprintf "%d new, %d pending" a p in
-            assert_equal ~msg:(name ^ " " ^ label) ~printer:count expected
-              (List.length added, List.length pending) in
-          same "prunes before a verdict" (0, 3)
-            (reducer () ~cmp_m MonMap.empty entailed consistent);
-          let reduce = reducer () in
           let added, pending =
-            reduce ~cmp_m MonMap.empty entailed
-              (rows_of (contradictory ^ " ∧ x ≤ z2")) in
-          same "keeps only the premises" (0, 3) (added, pending);
-          assert_bool (name ^ " keeps the contradiction")
-            (List.for_all2 (equal_w ~cmp_v) (rows_of contradictory) pending);
-          same "leaves later batches alone" (1, 3)
-            (reduce ~cmp_m MonMap.empty entailed consistent);
+            reducer () ~cmp_m MonMap.empty (rows_of ["z1 + z2 ≤ 2 y"]) premises in
+          assert_bool (name ^ " returns the refuted batch")
+            ((added, pending) = NumLinear.refuted_batch);
           assert_equal ~msg:(name ^ " stops") ~printer:string_of_int 1 (stops ());
-          match solve ~reduce_pending:(reducer ())
-                  ~cnj:(numeric_formula (contradictory ^ " ∧ x ≤ z2 ∧ z1 + z2 ≤ 2 y"))
-                  ~cmp_v ~cmp_w (fun _ -> false) with
-          | _ -> assert_failure (name ^ " lost the contradiction")
-          | exception Terms.Contradiction _ -> () in
+          List.iteri (fun i (limit, rows) ->
+              let name = Printf.sprintf "%s, call %d" name (i + 1) in
+              let before = stops () in
+              (match solve ~charge:(row_charge (Some limit))
+                       ~reduce_pending:(reducer ()) ~ineqn:(rows_of rows)
+                       ~cmp_v ~cmp_w (fun _ -> false) with
+               | _ -> assert_failure (name ^ " lost the contradiction")
+               | exception Terms.Contradiction _ -> ()
+               | exception Projection_limit Rows ->
+                 assert_failure (name ^ " ran out of rows"));
+              assert_equal ~msg:(name ^ " stops") ~printer:string_of_int
+                (before + 1) (stops ()))
+            refuted in
         let stats = NumLinear.make_lp_reduce_stats () in
         check "Seidel" (fun () -> seidel_reducer ~stats NumLinear.Lp_with_ineqs)
           (fun () -> stats.infeasible_stops);
@@ -1097,8 +1101,8 @@ let tests = "RationalSimplex" >::: [
            simplex 2019 rows, 200904 dense, 0 out of fuel, 0 stopped, \
            phase I 8433 in 1189 runs, phase II 2145" (totals true);
         assert_equal ~printer:Fun.id
-          "36 choices, Seidel 1503 rows, 161763 work, 0 out of fuel, 22 stopped, \
-           simplex 1662 rows, 31791 dense, 0 out of fuel, 33 stopped, \
+          "36 choices, Seidel 1123 rows, 161763 work, 0 out of fuel, 22 stopped, \
+           simplex 675 rows, 31791 dense, 0 out of fuel, 33 stopped, \
            phase I 1518 in 177 runs, phase II 155" (totals false));
 
     "#1055: validation stops of the exact FFT control" >:: (fun () ->

@@ -88,10 +88,13 @@ type lp_reduce_stats = {
   mutable lp_dropped_old : int;
   mutable budget_exhausted : int;
   mutable infeasible_stops : int;
-    (** Reducers that found their premises infeasible, at most one each. *)
+    (** Batches with infeasible premises, at most one in a solver call. *)
 }
 
 val make_lp_reduce_stats : unit -> lp_reduce_stats
+
+(** What a reducer returns for infeasible premises: the row [1 <= 0] alone. *)
+val refuted_batch : NumLogic.w list * NumLogic.w list
 
 (** Build a pure per-region pending-row reducer for {!NumLogic.solve}.
     Rows for which [allow_premise_row] returns [false], or rows that fail
@@ -99,12 +102,11 @@ val make_lp_reduce_stats : unit -> lp_reduce_stats
     row (preserving bounds that must survive post-projection key filtering
     and integer-coefficient export).
 
-    Once the reducer finds its premises infeasible, the solver call is
-    contradictory. The reducer then returns every later batch unchanged, and
-    the solver derives the contradiction itself. Build a new reducer for each
-    region. The test runs before incoming rows are filtered. Pruning works in
-    the homogenized cone and does not test feasibility, since a test there
-    doubles the work on satisfiable regions (#29). *)
+    When the premises are infeasible, the reducer returns {!refuted_batch} and
+    the solver fails on it at once. The test runs before incoming rows are
+    filtered. Pruning works in the homogenized cone and does not test
+    feasibility, since a test there doubles the work on satisfiable
+    regions (#29). *)
 val make_pending_reducer :
   mode:lp_reduce_mode ->
   pivot_budget:int ->

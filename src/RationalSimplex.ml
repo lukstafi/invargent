@@ -14,6 +14,7 @@ open Num
 open NumLogic
 
 exception Budget_exhausted
+exception Infeasible_premises
 
 type stats = {
   mutable calls : int;
@@ -424,11 +425,6 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
     ?(allow_premise_row = fun _ -> true) ?stats () : NumLogic.proj_reducer =
   let budget = ref pivot_budget in
   let stats = match stats with Some s -> s | None -> make_stats () in
-  (* The rows of the solver call imply every premise, so infeasible premises
-     already decide the call. The solver finds the contradiction itself, from
-     the premises alone. *)
-  let infeasible = ref false in
-  let lp_stopped () = !infeasible || !budget <= 0 in
   let lead_mon (mons, _, _) =
     match mons with (m, _) :: _ -> Some m | [] -> None in
   let linearize_row (mons, c, lc) =
@@ -457,10 +453,10 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
       ineqs MonMap.empty in
   fun ~cmp_m ineqs more_ineqn ineqn ->
     if more_ineqn = [] ||
-       (mode <> NumLinear.Scale_only && lp_stopped ()) ||
+       (mode <> NumLinear.Scale_only && !budget <= 0) ||
        List.length more_ineqn + List.length ineqn < min_batch
     then more_ineqn, ineqn
-    else (
+    else try
       stats.calls <- stats.calls + 1;
       let n_new = List.length more_ineqn in
       let n_old = List.length ineqn in
@@ -494,10 +490,6 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
       let drop_item item =
         if item.is_new then keep_new.(item.idx) <- false
         else keep_old.(item.idx) <- false in
-      let drop_entailed item =
-        drop_item item;
-        if item.is_new then stats.lp_dropped_new <- stats.lp_dropped_new + 1
-        else stats.lp_dropped_old <- stats.lp_dropped_old + 1 in
       let tier0_dedup fixed_rows old_items new_items =
         let open NumLinear.Linear in
         let fixed_idx =
@@ -564,14 +556,11 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
           List.filter (fun item -> keep_new.(item.idx)) new_items in
         old_surv, new_surv in
       let lp_filter_batch premises items =
-        if items = [] || premises = [] || lp_stopped () then items
+        if items = [] || premises = [] || !budget <= 0 then items
         else
           try
             match feasible_dict ~budget ~stats premises with
-            | None ->
-              infeasible := true;
-              List.iter drop_entailed items;
-              []
+            | None -> raise Infeasible_premises
             | Some dict ->
               let norm_premises =
                 List.map NumLinear.Linear.normalize_cycle_row premises in
@@ -611,7 +600,7 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
       let premise_lins items =
         List.filter_map (fun x -> if x.can_be_premise then Some x.lin else None) items in
       let lp_prune_subset fixed_rows items =
-        if items = [] || lp_stopped () then items
+        if items = [] || !budget <= 0 then items
         else
           let rec take kept = function
             | [] -> List.rev kept
@@ -637,10 +626,7 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
                   try
                     stats.lp_queries <- stats.lp_queries + 1;
                     match feasible_dict ~budget ~stats others with
-                    | None ->
-                      infeasible := true;
-                      drop_entailed item;
-                      List.rev_append kept rest
+                    | None -> raise Infeasible_premises
                     | Some dict ->
                       match entails_counterexample_dict ~budget ~stats dict item.lin with
                       | None ->
@@ -661,9 +647,6 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
             List.rev (try MonMap.find m !old_by_m with Not_found -> []) in
           let new_L =
             List.rev (try MonMap.find m !new_by_m with Not_found -> []) in
-          (* Infeasible premises entail every row. A level eliminated before
-             theirs adds nothing to the contradiction. *)
-          if !infeasible then List.iter drop_entailed (old_L @ new_L) else
           let fixed_L = ineqs_L @ !ctx_lin in
           let old_surv, new_surv = tier0_dedup ineqs_L old_L new_L in
           let old_surv, new_surv =
@@ -693,4 +676,5 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
           | [] -> List.rev acc
           | x :: xs -> loop (i + 1) (if keep.(i) then x :: acc else acc) xs in
         loop 0 [] rows in
-      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn)
+      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn
+    with Infeasible_premises -> NumLinear.refuted_batch

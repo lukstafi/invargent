@@ -630,6 +630,12 @@ let make_lp_reduce_stats () = {
 }
 
 exception Lp_budget_exhausted
+exception Infeasible_premises
+
+(* The rows of a solver call imply every premise of its reducer, so infeasible
+   premises refute the call. They entail this constant row, on which the solver
+   fails before it pairs another row. *)
+let refuted_batch = [[], !/1, dummy_loc], []
 
 type tagged_lin = {
   idx : int;
@@ -649,11 +655,6 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
     stats.pivots <- stats.pivots + n;
     budget := !budget - n;
     if !budget <= 0 then raise Lp_budget_exhausted in
-  (* The rows of the solver call imply every premise, so infeasible premises
-     already decide the call. The solver finds the contradiction itself, from
-     the premises alone. *)
-  let infeasible = ref false in
-  let lp_stopped () = !infeasible || !budget <= 0 in
   let lead_mon (mons, _, _) =
     match mons with (m, _) :: _ -> Some m | [] -> None in
   let linearize_row w =
@@ -681,10 +682,10 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
       ineqs MonMap.empty in
   fun ~cmp_m ineqs more_ineqn ineqn ->
     if more_ineqn = [] ||
-       (mode <> Scale_only && lp_stopped ()) ||
+       (mode <> Scale_only && !budget <= 0) ||
        List.length more_ineqn + List.length ineqn < min_batch
     then more_ineqn, ineqn
-    else (
+    else try
       stats.calls <- stats.calls + 1;
       let n_new = List.length more_ineqn in
       let n_old = List.length ineqn in
@@ -727,10 +728,6 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
       let drop_item item =
         if item.is_new then keep_new.(item.idx) <- false
         else keep_old.(item.idx) <- false in
-      let drop_entailed item =
-        drop_item item;
-        if item.is_new then stats.lp_dropped_new <- stats.lp_dropped_new + 1
-        else stats.lp_dropped_old <- stats.lp_dropped_old + 1 in
       let tier0_dedup fixed_rows old_items new_items =
         let open CycleLinear in
         let fixed_idx =
@@ -800,7 +797,7 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
           List.filter (fun item -> keep_new.(item.idx)) new_items in
         old_surv, new_surv in
       let lp_filter_batch premises items =
-        if items = [] || premises = [] || lp_stopped () then items
+        if items = [] || premises = [] || !budget <= 0 then items
         else
           Terms.preserving_fresh_ids (fun () ->
               let before_lp = !lp_count in
@@ -808,10 +805,8 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
                 try
                   match cycle_point ~pivot premises with
                   | None ->
-                    infeasible := true;
                     stats.infeasible_stops <- stats.infeasible_stops + 1;
-                    List.iter drop_entailed items;
-                    []
+                    raise Infeasible_premises
                   | Some base_pt ->
                     let ce_check =
                       cycle_entails_counterexample ~lp_count ~pivot ~avoid premises dummy_loc in
@@ -846,7 +841,7 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
       let premise_lins items =
         List.filter_map (fun x -> if x.can_be_premise then Some x.lin else None) items in
       let lp_prune_subset fixed_rows items =
-        if items = [] || lp_stopped () then items
+        if items = [] || !budget <= 0 then items
         else
           Terms.preserving_fresh_ids (fun () ->
               let before_lp = !lp_count in
@@ -885,9 +880,6 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
             List.rev (try MonMap.find m !old_by_m with Not_found -> []) in
           let new_L =
             List.rev (try MonMap.find m !new_by_m with Not_found -> []) in
-          (* Infeasible premises entail every row. A level eliminated before
-             theirs adds nothing to the contradiction. *)
-          if !infeasible then List.iter drop_entailed (old_L @ new_L) else
           let fixed_L = ineqs_L @ !ctx_lin in
           let old_surv, new_surv = tier0_dedup ineqs_L old_L new_L in
           let old_surv, new_surv =
@@ -920,4 +912,5 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
           | [] -> List.rev acc
           | x :: xs -> loop (i + 1) (if keep.(i) then x :: acc else acc) xs in
         loop 0 [] rows in
-      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn)
+      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn
+    with Infeasible_premises -> refuted_batch
