@@ -1268,13 +1268,20 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | TCons (c, [_]) when c = integertype && not (CNames.mem c shadowed_scalars) -> true
     | TCons (c, []) when c = booltype && not (CNames.mem c shadowed_scalars) -> true
     | _ -> false in
-  let rec cns_arg_scalars = function
+  (* Which parameters of an arrow [admits] accepts, and whether its result is
+     a trusted scalar. A type variable as the result gives [open_result]. *)
+  let rec arrow_params ~admits ~open_result = function
     | Fun (arg, r) ->
-      (match cns_arg_scalars r with
-       | Some (rest, ret_sc) -> Some (is_trusted_scalar arg :: rest, ret_sc)
-       | None -> None)
-    | TVar _ -> None
+      Option.map (fun (rest, ret_sc) -> admits arg :: rest, ret_sc)
+        (arrow_params ~admits ~open_result r)
+    | TVar _ -> open_result
     | ret -> Some ([], is_trusted_scalar ret) in
+  let cns_arg_scalars = arrow_params ~admits:is_trusted_scalar ~open_result:None in
+  (* A callee cannot invoke an argument of arbitrary type. *)
+  let unknown_params (vs, _, ty) =
+    arrow_params ty ~open_result:(Some ([], false)) ~admits:(function
+        | TVar v -> List.mem v vs
+        | arg -> is_trusted_scalar arg) in
   let contracts = Hashtbl.create 2 in
   (* Structural contracts of the local definitions completed so far. Guard
      collection may run beside hole observation, and needs [contracts] with
@@ -2223,6 +2230,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_body = body_oe;
         oa_is_neg = false;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
+        oa_binders = bs;
+        oa_pattern = prem;
         oa_premise = None;
       } in
       (pcns, (p, [Hole (Guard Guard_when, q_loc), Num (0, dummy_loc)], Num (0, dummy_loc))), oa
@@ -2236,6 +2245,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_first_guard = None; oa_later_guards = [];
         oa_body = oe_empty; oa_is_neg = false;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
+        oa_binders = bs;
+        oa_pattern = prem;
         oa_premise = None;
       } in
       (pcns, (p, [Hole (Guard Guard_when, q_loc), Num (0, dummy_loc)], Num (0, dummy_loc))), oa
@@ -2345,7 +2356,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       oa_body = body_oe;
       oa_is_neg = is_neg;
       oa_has_prem = refutable;
-      oa_premise = if refutable then None else Some (And [g_concl; A g_cond]);
+      oa_binders = bs;
+      oa_pattern = prem;
+      oa_premise = Some (And [g_concl; A g_cond]);
     } in
     ((if VarSet.is_empty exvs then cn else Ex (exvs, cn)),
      (p, checked_guards, e)), oa in
@@ -2368,7 +2381,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
      | [] ->
        (* A body can be free of holes while one of its tests has some. *)
        on_hole_obs HoleObs.empty_obs_stats
-     | new_holes -> run_obs_graph ~on_hole_obs ~globals:gamma0 new_holes root_oe);
+     | new_holes -> run_obs_graph ~on_hole_obs ~globals:gamma0 ~unknown_params new_holes root_oe);
   (* Keep every variable a hole's report will name (#432). *)
   Option.iter (List.iter (fun h ->
       let observed = List.concat_map (fun o ->
@@ -2385,8 +2398,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let vs = List.fold_left (fun vs (_, (_, _, ty)) -> VarSet.union vs (fvs_typ ty))
           (VarSet.union (fvs_typ h.hole_goal)
              (fvs_formula
-                (List.fold_left (fun acc (premise, atoms) ->
-                     Option.value ~default:[] premise @ atoms @ acc)
+                (List.fold_left (fun acc r ->
+                     Option.value ~default:[] r.ar_premise @ r.ar_atoms @ acc)
                     (observed @ !(h.hole_requires)) !(h.hole_arm_requires)))) h.hole_gamma in
       preserve := VarSet.elements vs @ !preserve)) (Option.map (!) holes);
   cn, elim_extype, !preserve
@@ -3650,17 +3663,17 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             if n1 <> n2 then (if n1 then Left_of else Right_of)
             else empty_q.cmp_v v1 v2
           else if f1 then Right_of else Left_of } in
-  let unavailable loc exn =
+  let refused loc msg =
     {Holes.loc; item; item_scheme = Some scheme;
-     status = Holes.Unavailable (Printexc.to_string exn); goal = None;
-     any_type = false; given = []; requires = []; bindings = []; split = None;
+     status = Holes.Unavailable msg; goal = None;
+     any_type = false; given = []; requires = []; conditional = []; bindings = []; split = None;
      guard = None} in
   let try_report loc f =
     try f () with
     | (Contradiction _ | NoAnswer _ | Report_toplevel _
       | NumDefs.Projection_limit NumDefs.Expansion | Not_found
       | NumDefs.Coefficient_overflow | Failure _ | Invalid_argument _) as exn ->
-      unavailable loc exn in
+      refused loc (Printexc.to_string exn) in
   let drop_reflexive phi =
     List.filter (function
         | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) -> norm_num_term t1 <> norm_num_term t2
@@ -3677,50 +3690,153 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | atom ->
             let plain = replace_loc_atom dummy_loc in
             not (List.exists (fun g -> plain g = plain atom) given)) requires in
+  (* Replace the variables that [hidden] selects by the equations of [num]
+     where they have coefficient 1 or -1. Returns the function that applies
+     the definitions to a formula, and the remaining atoms. *)
+  let define_away hidden num =
+    let defines = function
+      | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
+        (match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
+         | None -> None
+         | Some (vars, cst) ->
+           List.find_map (fun (v, c) ->
+               if not (hidden v) || not (Num.eq_num (Num.abs_num c) (Num.num_of_int 1)) then None
+               else
+                 let rest = List.remove_assoc v vars in
+                 let scale x = Num.div_num (Num.minus_num x) c in
+                 let rest = List.map (fun (w, d) -> w, scale d) rest and cst = scale cst in
+                 (* An integer variable is replaced only by an integral
+                    term, or its integrality would be lost. *)
+                 if var_sort v <> Num_sort &&
+                    not (Num.is_integer_num cst &&
+                         List.for_all (fun (w, d) -> var_sort w <> Num_sort &&
+                                                     Num.is_integer_num d) rest)
+                 then None
+                 else try Some (v, term_of_linear (rest, cst))
+                   with Not_found -> None) vars)
+      | _ -> None in
+    let rec go defs num =
+      match List.find_map (fun a -> Option.map (fun d -> a, d) (defines a)) num with
+      | None -> defs, num
+      | Some (atom, (v, t)) ->
+        let def = VarMap.singleton v (num_term t, dummy_loc) in
+        go (def :: defs) (subst_formula def (List.filter (( != ) atom) num)) in
+    let defs, num = go [] num in
+    (* Combining like terms at each step keeps a chain of definitions small. *)
+    (fun phi -> List.fold_right (fun def phi ->
+         List.map norm_num_atom (subst_formula def phi)) defs phi), num in
   (* Decide what the arms of a choice require of the hole (#1032). An arm
      whose premise already holds binds the hole as straight-line code does.
-     Elsewhere the hole must satisfy an implication, which a report cannot
-     state: [None] refuses the hole unless the premise proves the conclusion
-     or the implication does not depend on the hole.
-     Under [when u <= 10 -> positive x], for instance, [x] may be [10 - u]. *)
+     Elsewhere the hole must satisfy an implication. It is dropped when the
+     premise proves the conclusion or when it does not depend on the hole, and
+     is returned beside the plain requirements otherwise (#1101). Under
+     [when u <= 10 -> positive x], for instance, [x] may be [10 - u].
+     [None] refuses the hole: the premise is unknown, the hole decides whether
+     an [assert false] arm runs, or the implication is not between index facts
+     on variables that the report shows. *)
   let settle_arm_requires ?max_rows h given_sep requires groups =
-    let extend typ_sb phi =
-      let sep = unify ~use_quants:false empty_q (subst_formula typ_sb phi) in
-      update_sb ~more_sb:sep.cnj_typ typ_sb, sep_formula sep @ others phi in
-    (* What [phi] adds to the facts, and whether an implication from
-       [premise] to it depends on the hole. An atom on a variable the facts
-       do not name counts as added. *)
-    let added requires premise phi =
-      let typ_sb, required = extend given_sep.cnj_typ requires in
-      let typ_sb, assumed = extend typ_sb premise in
-      let typ_sb, phi = extend typ_sb phi in
-      let facts = subst_formula typ_sb (sep_formula given_sep @ required @ assumed) in
-      let phi = drop_reflexive (subst_formula typ_sb phi) in
-      let rest = try unimplied ?max_rows facts phi with Contradiction _ -> [] in
-      let goal_vs = fvs_typ (subst_typ typ_sb (subst_typ sb h.hole_goal)) in
-      (* The hole can meet an implication by falsifying its premise, so the
-         conclusion alone does not tell. Only an index that was in scope at
-         the hole is sure not to follow from its value. *)
-      let settled = VarSet.diff (fvs_typs (List.filter_map (function
-          | _, ([], _, ty) -> Some (subst_typ typ_sb (subst_typ sb ty))
-          | _ -> None) h.hole_gamma)) goal_vs in
-      let sides = fvs_formula (drop_reflexive (subst_formula typ_sb assumed) @ rest) in
-      rest, not (VarSet.subset sides settled) in
+    let exception Unstated in
+    let contradiction = function CFalse _ -> true | _ -> false in
+    (* The equations on types come back apart, as a substitution. *)
+    let extend ?(binders = VarSet.empty) typ_sb phi =
+      let sep = unify ~use_quants:false (make_arm_q binders) (subst_formula typ_sb phi) in
+      let typ_sb = update_sb ~more_sb:sep.cnj_typ typ_sb in
+      typ_sb, sep.cnj_typ, subst_formula typ_sb (sep_formula sep @ others phi) in
+    let type_equations selected typ =
+      VarMap.fold (fun v (t, loc) acc ->
+          if selected v then Eqty (TVar v, t, loc) :: acc else acc) typ [] in
+    let local_types typ_sb = fvs_typs (List.filter_map (function
+        | _, ([], _, ty) -> Some (subst_typ typ_sb (subst_typ sb ty))
+        | _ -> None) h.hole_gamma) in
+    let goal_vars typ_sb = fvs_typ (subst_typ typ_sb (subst_typ sb h.hole_goal)) in
+    let entry requires =
+      let typ_sb, _, required = extend given_sep.cnj_typ requires in
+      typ_sb, subst_formula typ_sb (sep_formula given_sep) @ required in
+    let unproved facts phi =
+      try unimplied ?max_rows facts phi with Contradiction _ -> [] in
+    (* What [r]'s premise says once its patterns' variables are defined away,
+       with the substitution that defines them. [None] if the arm cannot run.
+       An equation on the type of an outer variable selects the arm too. *)
+    let premise_of (typ_sb, _) r phi =
+      match extend ~binders:r.ar_binders typ_sb phi with
+      | exception Contradiction _ -> None
+      | typ_sb, typ, assumed ->
+        let in_pattern v = VarSet.mem v r.ar_binders in
+        let defs, num = define_away in_pattern
+            (List.map (fun a -> Terms.A (Num_atom a)) (numeric assumed)) in
+        let refined = type_equations (fun v -> not (in_pattern v)) typ in
+        Some (typ_sb, typ, defs, refined,
+              drop_reflexive (num @ defs (others assumed))) in
+    let holds (_, facts as entry) r =
+      match r.ar_premise with
+      | None -> None
+      | Some phi ->
+        match premise_of entry r phi with
+        | Some (_, typ, defs, [], assumed) when unproved facts assumed = [] ->
+          if List.exists contradiction r.ar_atoms then raise Unstated;
+          Some (defs (subst_formula typ r.ar_atoms))
+        | _ -> None in
     let rec bind requires pending =
-      let held, pending' = List.partition (function
-          | Some premise, _ -> fst (added requires [] premise) = []
-          | None, _ -> false) pending in
+      let entry = entry requires in
+      let held, pending' = List.partition_map (fun r ->
+          match holds entry r with
+          | Some atoms -> Either.Left (r.ar_binders, atoms)
+          | None -> Either.Right r) pending in
       if held = [] then requires, pending
-      else bind (List.concat_map snd held @ requires) pending' in
-    let discharged requires (premise, atoms) =
-      let rest, on_hole = added requires (Option.value ~default:[] premise) atoms in
-      (* With no premise to read, the arm's selection may depend on the hole. *)
-      rest = [] || (premise <> None && not on_hole) in
+      else begin
+        (* No other part of the program can name a pattern's variable. *)
+        List.iter (fun (binders, atoms) -> if not (VarSet.is_empty binders) then
+            let _, typ, left = extend (fst entry) atoms in
+            let left = unproved (snd entry) (drop_reflexive left) in
+            if VarMap.exists (fun v _ -> VarSet.mem v binders) typ
+            || not (VarSet.disjoint binders (fvs_formula left)) then raise Unstated) held;
+        bind (List.concat_map snd held @ requires) pending'
+      end in
+    let names = if h.hole_in_body then body_names else nice_names in
+    let implication (_, facts as entry) r =
+      match premise_of entry r (Option.value ~default:[] r.ar_premise) with
+      | None -> None
+      | Some (typ_sb, _, defs, refined, assumed) ->
+        let dead, atoms = List.partition contradiction r.ar_atoms in
+        let typ_sb, typ, phi = extend typ_sb (defs (subst_formula typ_sb atoms)) in
+        let facts = subst_formula typ_sb facts and assumed = subst_formula typ_sb assumed in
+        let goal_vs = goal_vars typ_sb and local_vs = local_types typ_sb in
+        let in_scope v = VarSet.mem v goal_vs || VarSet.mem v local_vs || VarSet.mem v names in
+        (* A premise that the facts contradict proves the dead arm too. *)
+        let rest = dead @ drop_reflexive (defs phi) in
+        let rest =
+          try unimplied ?max_rows (facts @ assumed) rest with Contradiction _ -> [] in
+        let shapes = type_equations in_scope typ in
+        (* The hole can meet an implication by falsifying its premise, so the
+           conclusion alone does not tell. Only an index that was in scope at
+           the hole is sure not to follow from its value. *)
+        let settled = VarSet.diff local_vs goal_vs in
+        let sides = fvs_formula (refined @ assumed @ shapes @ rest) in
+        if rest = [] && shapes = [] then None
+        else if r.ar_premise = None then raise Unstated
+        else if VarSet.subset sides settled then None
+        else if refined <> [] || shapes <> [] || dead <> [] then raise Unstated
+        else
+          (* What the hole's context defines is replaced on both sides. The
+             conclusion may define variables of its own, but the premise may
+             not: its equations are conditions. *)
+          let hidden v = not (in_scope v) in
+          let split phi =
+            List.map (fun a -> Terms.A (Num_atom a)) (numeric phi), others phi in
+          let context, _ = define_away hidden (fst (split facts)) in
+          let premise = drop_reflexive (context (unproved facts assumed)) in
+          let num, other = split (context rest) in
+          let premise_vs = fvs_formula premise in
+          let own, num = define_away
+              (fun v -> hidden v && not (VarSet.mem v premise_vs)) num in
+          let conclusion = drop_reflexive (num @ own other) in
+          if VarSet.exists hidden (fvs_formula (premise @ conclusion)) then raise Unstated;
+          if conclusion = [] then None else Some {Holes.premise; conclusion} in
     try
       let requires, pending = bind requires groups in
-      if List.for_all (discharged requires) pending then Some requires else None
-    with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _ -> None in
-  let report_resolved ?max_rows h ~given ~given_sep ~requires ~extra_scrut =
+      Some (requires, List.filter_map (implication (entry requires)) pending)
+    with Unstated | Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _ -> None in
+  let report_resolved ?max_rows ?(conditional = []) h ~given ~given_sep ~requires ~extra_scrut =
     let typ_sb = given_sep.cnj_typ in
     let requires_sep = unify ~use_quants:false empty_q (subst_formula typ_sb requires) in
     let typ_sb = update_sb ~more_sb:requires_sep.cnj_typ typ_sb in
@@ -3731,39 +3847,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           if List.exists (fun b -> replace_loc_atom dummy_loc a = replace_loc_atom dummy_loc b) acc
           then acc else a :: acc) [] phi) in
     let simplify_over visible phi =
-      let num = List.map (fun a -> Terms.A (Num_atom a))
-          (numeric (subst_formula typ_sb phi)) in
-      let rec eliminate num =
-        (* An equation where a hidden variable has coefficient 1 or -1
-           defines it. *)
-        let defines = function
-          | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
-            (match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
-             | None -> None
-             | Some (vars, cst) ->
-               List.find_map (fun (v, c) ->
-                   if VarSet.mem v visible || not (Num.eq_num (Num.abs_num c) (Num.num_of_int 1)) then None
-                   else
-                     let rest = List.remove_assoc v vars in
-                     let scale x = Num.div_num (Num.minus_num x) c in
-                     let rest = List.map (fun (w, d) -> w, scale d) rest and cst = scale cst in
-                     (* An integer variable is replaced only by an integral
-                        term, or its integrality would be lost. *)
-                     if var_sort v <> Num_sort &&
-                        not (Num.is_integer_num cst &&
-                             List.for_all (fun (w, d) -> var_sort w <> Num_sort &&
-                                                         Num.is_integer_num d) rest)
-                     then None
-                     else try Some (v, term_of_linear (rest, cst))
-                       with Not_found -> None) vars)
-          | _ -> None in
-        match List.find_map (fun a -> Option.map (fun d -> a, d) (defines a)) num with
-        | None -> num
-        | Some (atom, (v, t)) ->
-          eliminate (subst_formula (VarMap.singleton v (num_term t, dummy_loc))
-                       (List.filter (( != ) atom) num)) in
+      let _, num = define_away (fun v -> not (VarSet.mem v visible))
+          (List.map (fun a -> Terms.A (Num_atom a))
+             (numeric (subst_formula typ_sb phi))) in
       let phi = unique_atoms
-          (drop_reflexive (eliminate num @ others (subst_formula typ_sb phi))) in
+          (drop_reflexive (num @ others (subst_formula typ_sb phi))) in
       (* A ground atom, such as a written lattice premise, is kept: no
          variable connects it, yet it may be what decides the hole. *)
       let kept = snd (connected (VarSet.elements visible) ([], phi)) in
@@ -3891,6 +3979,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       else
         let given = unique_atoms (drop_reflexive given) in
         given, formula_diff (unique_atoms (drop_reflexive requires)) given in
+    let map_sides f = List.map (fun {Holes.premise; conclusion} ->
+        {Holes.premise = f premise; conclusion = f conclusion}) in
+    let sides = List.concat_map (fun {Holes.premise; conclusion} -> premise @ conclusion) in
+    let conditional = map_sides name_formula conditional in
     (* Name the free variables the answer left unnamed, such as the indices of
        pattern variables and captured local-scheme variables, away from the
        names already shown. Local polymorphic binders are named in the next
@@ -3898,7 +3990,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let shown = List.fold_left (fun vs b -> VarSet.union vs (scheme_fvs b.Holes.scheme))
         (VarSet.union
            (match nice_scrut with None -> VarSet.empty | Some s -> fvs_typ s)
-           (VarSet.union (fvs_typ goal) (fvs_formula (given @ requires)))) locals in
+           (VarSet.union (fvs_typ goal)
+              (fvs_formula (given @ requires @ sides conditional)))) locals in
     let unnamed = VarSet.elements (VarSet.filter (function VNam _ -> false | _ -> true) shown) in
     let named = VarSet.filter (function VNam _ -> true | _ -> false) shown in
     (* Index names stay apart from the names of program variables. *)
@@ -3911,6 +4004,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let rn_typ t = norm_num_typ (hvsubst_typ rename t) in
     let rn phi = List.map norm_num_atom (hvsubst_formula rename phi) in
     let goal = rn_typ goal and given = rn given and requires = rn requires in
+    let conditional = List.fold_left (fun acc c ->
+        let plain = map_sides (List.map (replace_loc_atom dummy_loc)) in
+        if List.mem (plain [c]) (List.map (fun c -> plain [c]) acc) then acc
+        else c :: acc) [] (map_sides rn conditional) |> List.rev in
     let scrut_shown = Option.map rn_typ nice_scrut in
     let locals = List.rev_map (fun b ->
         let vs, phi, ty = b.Holes.scheme in
@@ -3926,7 +4023,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         VarSet.union acc (scheme_fvs b.Holes.scheme))
         (add_vars program_names
            (VarSet.union (fvs_typ goal)
-              (VarSet.union (fvs_formula (given @ requires)) scheme_names))) locals) in
+              (VarSet.union (fvs_formula (given @ requires @ sides conditional))
+                 scheme_names))) locals) in
     let locals = List.map (fun b ->
         match b.Holes.scheme with
         | [], _, _ -> b
@@ -3941,12 +4039,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       | TVar v when var_sort v = Type_sort ->
         not goal_rigid
         && not (written && VarSet.mem v (fvs_typ sch_ty))
-        && not (VarSet.mem v (fvs_formula (given @ requires)))
+        && not (VarSet.mem v (fvs_formula (given @ requires @ sides conditional)))
         && not (List.exists (fun b -> let _, _, ty = b.Holes.scheme in
                               VarSet.mem v (fvs_typ ty)) locals)
       | _ -> false in
     {Holes.loc = h.hole_loc; item; item_scheme = Some scheme; status = Holes.Goal;
-     goal = Some goal; any_type; given; requires; bindings = locals @ outer;
+     goal = Some goal; any_type; given; requires; conditional; bindings = locals @ outer;
      split = None; guard = None},
     raw_scrut, scrut_shown, typ_sb, rename, raw_locals, raw_outer, requires_sep in
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
@@ -4639,11 +4737,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        | Ok l, Ok r -> Ok (l ^ " <= " ^ r)
        | Error e, _ | _, Error e -> Error e)
     | _ -> Error "guard atom is not a single comparison" in
-  let report_with_entry ~plain h base_given base_requires (base_given_sep, entry) =
+  let report_with_entry ~plain h base_given base_requires conditional (base_given_sep, entry) =
     let extra_scrut = Option.map fst h.hole_cases in
     let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
     let outer_report, raw_scrut_opt, scrut_shown_opt, typ_sb, rename, raw_locals, raw_outer, requires_sep =
-      report_resolved ?max_rows h ~given:base_given ~given_sep:base_given_sep
+      report_resolved ?max_rows ~conditional h ~given:base_given ~given_sep:base_given_sep
         ~requires:base_requires ~extra_scrut in
     match h.hole_guard with
     | Some gh ->
@@ -5409,12 +5507,19 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 hole_gamma = List.rev_map typ_to_sch env @ h.hole_gamma;
                 hole_cases = None;
               } in
+              (* The arm's own facts can prove a premise or a conclusion. *)
               let arm_r = try_report h.hole_loc (fun () ->
-                  let r, _, _, _, _, _, _, _ =
-                    report_resolved ?max_rows arm_h
-                      ~given:arm_given ~given_sep:arm_sep
-                      ~requires:base_requires ~extra_scrut:None in
-                  r) in
+                  let groups = List.map (fun {Holes.premise; conclusion} ->
+                      {ar_premise = Some premise; ar_binders = VarSet.empty;
+                       ar_atoms = conclusion}) conditional in
+                  match settle_arm_requires ?max_rows arm_h arm_sep base_requires groups with
+                  | None -> refused h.hole_loc obs_ambiguous_msg
+                  | Some (requires, conditional) ->
+                    let r, _, _, _, _, _, _, _ =
+                      report_resolved ?max_rows ~conditional arm_h
+                        ~given:arm_given ~given_sep:arm_sep
+                        ~requires ~extra_scrut:None in
+                    r) in
               pat, Holes.Open arm_r in
           let guard_hole_reason = match site with
             | Holes.Field { guards; _ }
@@ -5455,11 +5560,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         Holes.split = Some { Holes.scrutinee = scrut_shown; site; arms; reason } }
     | _ -> outer_report in
   let report h =
-    let refuse msg =
-      {Holes.loc = h.hole_loc; item; item_scheme = Some scheme;
-       status = Holes.Unavailable msg;
-       goal = None; any_type = false; given = []; requires = [];
-       bindings = []; split = None; guard = None} in
+    let refuse = refused h.hole_loc in
     match !(h.hole_obs_unavailable) with
     | Some msg -> refuse msg
     | None ->
@@ -5471,15 +5572,19 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
     let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
-    let arm_requires = List.map (fun (premise, atoms) ->
-        Option.map resolve premise, resolve atoms) !(h.hole_arm_requires) in
+    let arm_requires = List.map (fun r ->
+        {r with ar_premise = Option.map resolve r.ar_premise;
+                ar_atoms = resolve r.ar_atoms}) !(h.hole_arm_requires) in
     match settle_arm_requires ?max_rows h base_given_sep base_requires arm_requires with
     | None -> refuse obs_ambiguous_msg
-    | Some base_requires ->
+    (* A guard that ignores the implication could break it, and taking the
+       conclusion for a fact would demand too much of the branches. *)
+    | Some (_, _ :: _) when h.hole_guard <> None -> refuse obs_ambiguous_msg
+    | Some (base_requires, conditional) ->
     let primary, alternative = match h.hole_guard with
       | Some gh -> guard_entry h gh base_given_sep base_requires
       | None -> (base_given_sep, plain_entry), None in
-    let run = report_with_entry ~plain h base_given base_requires in
+    let run = report_with_entry ~plain h base_given base_requires conditional in
     let first = run primary in
     match first.guard, alternative with
     | Some ({guard_outcome = Guard_failed; _}
