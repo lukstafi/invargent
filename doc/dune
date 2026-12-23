@@ -47,6 +47,7 @@
 ; No targets, so @all still works without TeX. Rebuild on request so a
 ; deleted manual reappears. The frozen design PDF stays as checked in.
 ; The fixed date (2026-12-01 UTC) makes repeated builds of the manual identical.
+; icfp27/build-paper.sh sets the same date for the paper.
 (rule
  (alias pdf)
  (deps (universe) (sandbox always) invargent-manual.tex invargent.tex)

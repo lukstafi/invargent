@@ -481,6 +481,13 @@ class ManifestSlices(unittest.TestCase):
 
 
 class CommittedTotals(unittest.TestCase):
+    def test_baseline_covers_the_manifest(self):
+        covered = {program for program, start, _ in gh.read_report(gh.BASELINE) if start is None}
+        manifest = {row[0] for row in gh.ev.load_programs()}
+        self.assertEqual(covered, manifest,
+                         "run the new programs with bench/guard_holes.py and pass the report to "
+                         "--record, which also drops programs that left the manifest")
+
     def test_readme_totals_agree_with_the_baseline(self):
         text = gh.BASELINE.read_text(encoding="utf-8")
         rows = gh.read_report(gh.BASELINE)

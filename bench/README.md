@@ -539,7 +539,13 @@ An `unavailable` site's `unavailable_reason` column carries the hole report's ex
 
 Save two runs as TSV and pass them to `python3 -B bench/guard_holes.py --compare base.tsv head.tsv`. The comparison pairs rows by program and byte offsets, using empty offsets for baseline rows. It reports changes in baseline verdicts, edit text and site outcomes, as well as rows unique to either report. Exit 0 means agreement, exit 1 means a difference, and exit 2 means invalid input such as a duplicate key or conflicting guard kinds.
 
-For fresh captures, add `--strict`. If either report lacks the driver's final `# eligible=…` line with all five counts and a terminating newline, the comparison exits 2. The line shows that the driver reached the end of its selection. The comparison does not verify the selection or recount the rows. Omit `--strict` to compare archived excerpts. Both modes reject a recorded nonzero exit.
+For fresh captures, add `--strict` before `--compare`. The reports come directly after `--compare`:
+
+```bash
+python3 -B bench/guard_holes.py --strict --compare base.tsv head.tsv
+```
+
+If either report lacks the driver's final `# eligible=…` line with all five counts and a terminating newline, the comparison exits 2. The line shows that the driver reached the end of its selection. The comparison does not verify the selection or recount the rows. Omit `--strict` to compare archived excerpts. Both modes reject a recorded nonzero exit.
 
 `--slice K/N` takes every N-th program from the K-th, in the order of their names, so the N slices cover the manifest without overlap. Each run first builds the probe, and dune refuses a second build in a checkout while one is running, so start two slices there a few seconds apart. To compare runs saved in parts, list the base's parts after `--compare` and the head's after `--head`:
 
@@ -575,7 +581,7 @@ Branches that record different programs usually merge line by line in the baseli
 python3 -B bench/guard_holes.py --readme
 ```
 
-`bench/test_guard_holes.py`, which `dune test` runs, fails when the totals and the baseline disagree. It does not check that the baseline covers the manifest; a whole run does, and so do all the slices of one. It takes its binary as `--probe-bin` and hands every other argument to unittest, so `python3 -B bench/test_guard_holes.py --probe-bin _build/default/src/GuardProbe.exe GuardHoles.test_source_ranges` runs just that test. `bench/test_mutation_study.py` reads `--probe-bin` and `--main-bin` the same way.
+`bench/test_guard_holes.py`, which `dune test` runs, fails when the totals and the baseline disagree, or when the baseline and the manifest name different programs. It does not notice an edited fixture or a compiler change that moves a row; only a run does. It takes its binary as `--probe-bin` and hands every other argument to unittest, so `python3 -B bench/test_guard_holes.py --probe-bin _build/default/src/GuardProbe.exe GuardHoles.test_source_ranges` runs just that test. `bench/test_mutation_study.py` reads `--probe-bin` and `--main-bin` the same way.
 
 ### Totals
 
@@ -951,7 +957,7 @@ The main InvarGenT run gets 180 s per program, the limit of the review drivers o
 
 The search counts steps and the checker limits Z3 by resources (`-check_rlimit`) backed by `-check_timeout 60000`. The runs on `macbook-pro` (Apple M4 Pro, 14 cores, macOS arm64) and `minix-amd-linux` (AMD Ryzen AI Max+ 395, 32 cores, Ubuntu x86_64) both measured commit `3f70a1c6c5550113b561bb15df7126f96a259957` (#827). Both used four jobs, 180 s per program, 900 s per Horn answer or model check, 60 s per CHC solver, and serial ablation rechecks. Both used Z3 5.4.1, Eldarica 2.3 and Golem 0.9.0.
 
-- All 1,181 paired rows agree on every non-timing field. The 251 manifest rows include 238 checked answers with 2,306 recorded obligations. The two hosts also agree on 127 unconstrained-entry rows, 61 floor-division rows and 742 ablation rows (251 default runs and 491 non-default cells).
+- All paired rows agree on every non-timing field. In [`results/cross_host.json`](results/cross_host.json), `paired_rows` counts them and `paired_by_table` divides them among the manifest, unconstrained-entry, floor-division and ablation tables. In [`numbers.tex`](../doc/icfp27/numbers.tex), `\NAllAccepted` counts the manifest rows with a checked answer, and `\NAblationNondefaultCells` counts the ablation rows other than default runs.
 - The answer checks for `weighted_prefix_cycle` return `undecided` on both hosts. Under `-horn_entry any`, the check with declared index sorts stops at `node`. The integer reading also stops at `ray` (198.33 s on `macbook-pro`, 179.39 s on `minix-amd-linux`).
 - All 12 ablation timeouts recur on serial recheck on both hosts. The two `liquid_bsearch_harder` cells that timed out in the parallel pass of #405 finish below the 180 s cap. Disabling `hidden_witness_bounds` rejects in 60.94 s on `macbook-pro` and 69.89 s on `minix-amd-linux`. Disabling all strategies rejects in 25.68 s and 28.78 s, respectively.
 - On the 40 manifest runs taking at least 1 s on `macbook-pro`, `minix-amd-linux` took a median 1.01× as long (0.86–1.14×). The 18 completed floor-division pairs with the same cutoff had a median ratio of 1.01× (0.98–1.09×). The universal variants of `liquid_bsearch2_harder2`, `liquid_bsearch2_harder3` and `liquid_bsearch2_harder4` timed out on both hosts. The same nine accepted manifest programs took more than 10 s on both hosts.

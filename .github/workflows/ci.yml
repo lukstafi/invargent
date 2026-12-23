@@ -110,7 +110,7 @@ jobs:
         if: matrix.slice == 1
         run: python3 -B .github/scripts/test_install_apt_packages.py
 
-      - name: Check math, local fragments and headings in published JCA notes
+      - name: Check lists, headings, math and local fragments in published JCA notes
         if: matrix.slice == 1
         working-directory: jca/scripts
         run: |

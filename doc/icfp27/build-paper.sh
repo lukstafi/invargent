@@ -20,8 +20,8 @@ printf '%s\n' "$checker_lines" > checker-lines.tex
 # paper.pdf is committed, so the same sources and TeX installation must give the
 # same bytes. pdfTeX derives the PDF dates and /ID from SOURCE_DATE_EPOCH.
 # FORCE_SOURCE_DATE extends it to \month, which acmart prints in the footer as
-# the publication month. This is 2026-12-01 UTC. An inherited value would
-# change the file, so it is overridden.
+# the publication month. This is 2026-12-01 UTC, the date ../dune sets for the
+# manual. An inherited value would change the file, so it is overridden.
 export SOURCE_DATE_EPOCH=1796083200 FORCE_SOURCE_DATE=1
 # -outdir and -auxdir override any .latexmkrc, so paper.log and paper.pdf
 # land here, where the font check and the @paper copy look for them.

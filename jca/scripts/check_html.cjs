@@ -10,7 +10,9 @@
 // So the heuristic misses a list whose lead-in has no colon, or has it
 // inside markup such as <em>. It also misses one-item lists and other
 // markers. check_lists.cjs checks the Markdown source without needing a
-// colon. This heuristic never affects the exit status.
+// colon. The warning remains for lists in block quotes and in indented
+// paragraphs, which check_lists.cjs does not check. It never affects the
+// exit status.
 //
 // Resolve nonempty a[href] fragments against the published page URL and
 // try literal then decoded IDs and named anchors, or the special #top.
