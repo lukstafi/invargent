@@ -1,11 +1,13 @@
 --- a/src/search/NumAbdBranches.ml
 +++ b/src/search/NumAbdBranches.ml
-@@ -1125,27 +1125,5 @@
+@@ -1133,29 +1133,6 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           candidate
         | None -> ans)
      | _ -> ans in
 -  match check_discarded ans with
--  | () -> [], ans_to_num_formula ans
+-  | () ->
+-    let ans_eqs, _, _, _ = ans in
+-    [], ans_to_num_formula ~recover:(recover_with ans_eqs) ans
 -  | exception (Terms.Contradiction _ as e)
 -    when discard_dead && NumEnv.strategy_on env Keep_discarded_retry ->
 -    let saved = NumEnv.save_flags ctx in
@@ -29,4 +31,5 @@
 -                 | Projection_limit _) ->
 -      restore (); raise e
 +  ignore (check_discarded, want_split, kept_dead, kept_dead_budget, brs0, discard0);
-+  [], ans_to_num_formula ans
++  let ans_eqs, _, _, _ = ans in
++  [], ans_to_num_formula ~recover:(recover_with ans_eqs) ans

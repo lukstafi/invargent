@@ -1,7 +1,7 @@
 fault	category	file	patch_sha256	summary
 01_tighten_no_norm_by_lcd	review41	src/NumQuery.ml	0906cf3c216d53bede296e24c468a94ba9582bf721a572198b961953918d2834	Omit norm_by_lcd denominator clearing before rounding strict integer rows in tighten
 02_dropped_residue	historical	src/search/SearchChecks.ml	70fdae1d43f5ffb5bbc037e7b4ebe5815675b974a352cfcdfff5091e0bfbac4a	Skip check_hidden_extrema_num so hidden min/max residuals are neither exported nor rejected
-03_dropped_branch	historical	src/search/NumAbdBranches.ml	357225411690682c487777127aa839b604096926a9cefd9a3dc0a74356a636d2	Skip check_discarded so branches discarded as dead during extremum splitting go unchecked
+03_dropped_branch	historical	src/search/NumAbdBranches.ml	33c90429f698f85f6fb0f46497252abf3812e1b2acf048f94404bf4d93e1a409	Skip check_discarded so branches discarded as dead during extremum splitting go unchecked
 04_erased_reachable_arm	historical	src/Infer.ml	83eb4151e9f229d5434f501c38cf698903a920475992c7b5e1d0357a09ec61e0	Allow guarded real-code arms excluded by guard_context to be erased to assert false
 05_toplevel_hidden_poly	historical	src/Infer.ml	853e698f61de2177fcae9237cebd13dfb817920d333cc87e730096b0534b312f	Skip existential packing of hidden pattern variables in toplevel LetVal exports
 06_abd_no_scope_check	numeric_abduction	src/search/NumAbdSimple.ml	1fa2509a5260f29c671c739d98b8ba52b28efd4f33d28c4f38ab4197fcdc676a	Omit quantifier scope checks no_scope_viol_atom and no_scope_viol in abd_simple
