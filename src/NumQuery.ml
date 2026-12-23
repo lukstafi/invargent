@@ -671,7 +671,7 @@ let witness_at_inputs ~max_rows ~integer value inputs phi loc =
 let constant_witness ~max_rows ~integer value phi loc =
   Option.map fst (witness_at_inputs ~max_rows ~integer value [] phi loc)
 
-(* Inputs to sample for a single successor inequality. *)
+(* Samples, each an input and a payload, for a single successor inequality. *)
 let package_input_samples = 8
 
 let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~required ~successor loc =
@@ -688,21 +688,23 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
     then None else
     let regions = List.filter_map (fun bound ->
         Option.map (fun bad -> bound,bad :: premise) (int_complement bound)) successor in
-    (* Cut a tried input out of its region. The parts are disjoint, so no
-       inequality meets an input twice. Each input takes an integer value,
-       so [a < b] is [a + 1 <= b]. *)
+    (* Cut a tried sample out of its region. The parts are disjoint, so no
+       inequality meets a sample twice. Each coordinate takes an integer
+       value, so [a < b] is [a + 1 <= b]. *)
     let less a b = Leq (add a (Cst (1,1)),b,loc) in
     let rec split region = function
       | Eq (t,at,_) as here :: rest ->
         (less t at :: region) :: (less at t :: region) :: split (here :: region) rest
       | _ -> [] in
     (* Breadth first, so every inequality has its first sample before any
-       has a second. Only a sampled input counts against [left]. An empty
-       region costs one query, and each failed sample adds at most two
-       regions per input. *)
+       has a second. Only a sample counts against [left]. An empty region
+       costs one query, and each failed sample adds at most two regions per
+       input and two for the payload. The payload comes last, so other
+       inputs are queued before other payloads at the same input. *)
+    let opened_result = Lin (1,1,result) in
     let rec search left = function
       | (bound,region) :: rest when left > 0 ->
-        (match witness_at_inputs ~max_rows ~integer:true (Lin (1,1,result)) inputs region loc with
+        (match witness_at_inputs ~max_rows ~integer:true opened_result inputs region loc with
          | None -> search left rest
          | Some (payload,fixed) ->
            (* Keep the input and payload. The recursive call can choose
@@ -714,7 +716,8 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
            if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
            then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
            else search (left - 1)
-               (rest @ List.map (fun part -> bound,part) (split region fixed)))
+               (rest @ List.map (fun part -> bound,part)
+                   (split region (fixed @ [Eq (opened_result,payload,loc)]))))
       | _ -> None in
     search (package_input_samples + List.length regions - 1) regions
   with Not_found | Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
