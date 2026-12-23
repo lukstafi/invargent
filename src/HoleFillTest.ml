@@ -300,13 +300,9 @@ let rec choice g depth =
 
 (* The causes of the known disagreements. Those that name no issue are wider
    refusals that the header of [HoleObs.ml] states as its boundary. *)
-let later_use = "#1100: a later use of a local let rec"
-let toplevel_call = "#1100: a toplevel function's own recursive call"
-let asserted_bound = "#1100: an assert num on a let-bound hole"
-let uncalled = "#1100: a use inside a local function that nothing calls"
-let recursive_alias = "#1099: a use behind a let rec alias of a recursive result"
 let wide_refusal = "a refusal wider than needed"
 let correct = "a correct report, which a fix must keep"
+let item_use = "#1100: a use that only the item's constraint shows"
 
 type family = {
   name : string;
@@ -321,38 +317,14 @@ let families = [
   { name = "a bound hole"; numeric_guard = true;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in %s0" (maybe_rec g) (uses g "h"));
-    marks = "rrrr!rr-rrrrr-rrr!-r-!rr!!rr!=";
-    known = [
-      later_use, [
-        {|let f = fun u -> let rec h = ? in let m = function y when h <= 3 -> True | _ -> False in 0|},
-        Admits "bool pair fun";
-        {|let f = fun u -> let rec h = ? in let m = fun y -> (let _ = (fun z -> z + 1) h in 0) in 0|},
-        Admits "bool pair fun";
-        {|let f = fun u -> let rec h = ? in let rec a = h in let _ = a + 1 in 0|},
-        Admits "bool pair fun";
-        {|let f = fun u -> let rec h = ? in let rec a = h in let _ = Two (a, 0) in 0|},
-        Admits "bool -1 4 pair fun";
-        {|let f = fun u -> let rec h = ? in let rec a = h in let _ = Two (a, 0) in let (_, _) = a in 0|},
-        Admits "bool pair fun";
-        {|let f = fun u -> let rec h = ? in let _ = Two (h, 0) in 0|},
-        Admits "bool -1 4 pair fun";
-      ];
-    ] };
+    marks = "rrrr=rr-rrrrr-rrr=-r-=rr=rrr==";
+    known = [] };
   { name = "a local function's result"; numeric_guard = true;
     generate = (fun g ->
       sp "let f = fun u -> let%s g = fun k -> %s in %s0"
         (maybe_rec g) (hole_result g) (uses g "(g True)"));
-    marks = "----=r=rr!---rr-rr=!r--r-==rrr";
-    known = [
-      later_use, [
-        {|let f = fun u -> let rec g = fun k -> ? in let m = fun y -> (let _ = positive (g True) in let _ = (g True) + 1 in 0) in 0|},
-        Admits "bool -1 pair fun";
-      ];
-      asserted_bound, [
-        {|let f = fun u -> let g = fun k -> ? in let _ = (g True) + 1 in assert num (g True) <= 3; 0|},
-        Admits "4";
-      ];
-    ] };
+    marks = "----=r=rr=---rr-rr==r--r-==rrr";
+    known = [] };
   { name = "a local recursive call"; numeric_guard = true;
     generate = (fun g ->
       sp "let f = fun u -> let rec g = fun k -> %s%s in %s"
@@ -363,41 +335,16 @@ let families = [
   { name = "a toplevel recursive call"; numeric_guard = false;
     generate = (fun g ->
       sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
-    marks = "-!-!-===!===-!===!!----===-=!!";
-    known = [
-      toplevel_call, [
-        {|let rec g = fun u -> let _ = (g True) 0 in ?|},
-        Admits "bool -1 0 4 pair";
-        {|let rec g = fun u -> let _ = positive (g True) in let _ = positive (g True) in ?|},
-        Admits "bool -1 pair fun";
-        {|let rec g = fun u -> let _ = Two ((g True), 0) in ?|},
-        Admits "bool -1 4 pair fun";
-        {|let rec g = fun u -> let (a, _) = ((g True), 0) in let _ = Two (a, 0) in ?|},
-        Admits "-1 4";
-        {|let rec g = fun u -> let _ = (g True) + 1 in let (_, _) = (g True) in ?|},
-        Admits "bool pair fun";
-        {|let rec g = fun u -> let _ = positive (g True) in ?|},
-        Admits "bool -1 pair fun";
-        {|let rec g = fun u -> let _ = (g True) + 1 in ?|},
-        Admits "bool pair fun";
-        {|let rec g = fun u -> let _ = (match u with True -> (let m = function y when (g True) <= 3 -> True | _ -> False in 0) | False -> 0) in ?|},
-        Admits "bool pair fun";
-      ];
-    ] };
+    marks = "-=-=-=======-====r=----===-===";
+    known = [] };
   { name = "a callback's argument"; numeric_guard = true;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in let%s g = fun b -> %s in let _ = g (fun x -> %s) in 0"
         (maybe_rec g) (maybe_rec g)
         (pick g ["b h"; "b h"; "b (id h)"; "(let _ = b h in 0)"; "(b h, 0)"])
         (callback g));
-    marks = "!!--=!!-r-===--rr!r-===!-!=r-=";
+    marks = "!!--=!!-r-===--rr=r-===!-==r-=";
     known = [
-      later_use, [
-        {|let f = fun u -> let rec h = ? in let rec g = fun b -> (let _ = b h in 0) in let _ = g (fun x -> x + 1) in 0|},
-        Admits "fun";
-        {|let f = fun u -> let rec h = ? in let rec g = fun b -> b h in let _ = g (fun x -> x + 1) in 0|},
-        Admits "bool pair fun";
-      ];
       wide_refusal, [
         {|let f = fun u -> let h = ? in let rec g = fun b -> b h in let _ = g (fun x -> (x, 0)) in 0|},
         Refuses_needlessly;
@@ -414,12 +361,8 @@ let families = [
   { name = "an argument"; numeric_guard = true;
     generate = (fun g ->
       sp "let f = fun u -> (fun x -> %s0) ?" (uses g "x"));
-    marks = "=-====rr-==!=-=-=-r=r===r====!";
+    marks = "=-====rr-====-=-=-r=r===r====!";
     known = [
-      uncalled, [
-        {|let f = fun u -> (fun x -> let m = fun y -> (let a = id x in let _ = positive a in 0) in 0) ?|},
-        Admits "-1";
-      ];
       wide_refusal, [
         {|let f = fun u -> (fun x -> let _ = (match u with True -> (let a = x in let _ = a in 0) | False -> 0) in 0) ?|},
         Refuses_needlessly;
@@ -473,36 +416,29 @@ let named = [
     {|let f = fun u -> let _ = positive ? in 0|},
     "Integer n, 0 ≤ n", Agrees;
   ];
-  later_use, [
+  item_use, [
     {|let f = fun u -> let rec g = fun k -> ? in g 1 + 1|},
-    "any type", Admits "bool pair fun";
+    "Integer (n + -1)", Agrees;
     {|let f = fun u -> let rec h = ? in h + 1|},
-    "any type", Admits "bool pair fun";
-    (* The report is wrong, but inference gives up on what it admits wrongly,
-       so the verdict misses the loss. *)
+    "Integer (n + -1)", Agrees;
+    (* Inference gives up on the fillings that do not fit, so the verdict alone
+       would not notice a report of "any type". *)
     {|let f = fun u -> let rec h = ? in let g = fun b -> b h in g (fun x -> x + 1)|},
-    "any type", Agrees;
+    "Integer (n + -1)", Agrees;
     {|let f = fun u -> let rec g = fun a -> fun b -> b ? in let _ = g 0 (fun x -> positive x) in 0|},
-    "s", Admits "bool -1 pair fun";
-  ];
-  toplevel_call, [
+    "Integer n, 0 ≤ n", Agrees;
     {|let rec g = fun k -> let _ = positive (g 0) in ?|},
-    "any type", Admits "bool -1 pair fun";
+    "Integer n, 0 ≤ n", Agrees;
     (* No type meets both uses, so every filling is a mismatch. *)
     {|let rec g = fun u -> let _ = (g True) 0 in let _ = (g True) + 1 in ?|},
-    "any type", Admits "bool -1 0 4 pair fun";
-  ];
-  asserted_bound, [
+    "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u -> let p = ? in assert num p <= 3; 0|},
-    "Integer n", Admits "4";
-  ];
-  uncalled, [
+    "Integer n, n ≤ 3", Agrees;
     {|let f = fun u -> let h = ? in let m = fun y -> positive h in 0|},
-    "Integer n", Admits "-1";
-  ];
-  recursive_alias, [
+    "Integer n, 0 ≤ n", Agrees;
+    (* The program of #1099. *)
     {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
-    "any type", Admits "fun";
+    "Integer n", Agrees;
   ];
   "#1101: a function with a branch", [
     {|let f = fun u -> (fun x -> match u with True -> positive x | False -> True) ?|},

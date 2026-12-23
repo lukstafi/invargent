@@ -215,7 +215,9 @@ end) = struct
      same goes for a function whose application gives the used value.
      Two cases stay outside: the recursive calls of a toplevel definition,
      whose name the graph does not bind, and the type [()] a sequence or a unit
-     pattern gives a discarded result.
+     pattern gives a discarded result. For an expression hole that the graph
+     does not refuse, [Infer.hole_reports] reads what such uses require from
+     the item's constraint (#1100).
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner

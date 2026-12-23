@@ -114,7 +114,8 @@ and report = {
       and what the enclosing [let]s bound. *)
   requires : formula;
   (** What the constructor applications and calls whose arguments hold the
-      hole assert about its value on every path. *)
+      hole, and the rest of the item, assert about its value on every
+      path. *)
   conditional : implication list;
   (** What the arms of a choice assert about the value when their premises
       hold (#1101). A reader that takes [requires] for facts must not add
