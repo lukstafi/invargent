@@ -187,7 +187,6 @@ class CommittedBaseline(unittest.TestCase):
                              encoding="utf-8")
 
     def test_auto_row_runs_the_winning_settings(self):
-        # GuardProbe calls the inference directly, so it would accept -auto and ignore it.
         rows = []
         with patch.object(gh.ev, "load_programs", lambda: [["capped_pair", "sprint", "-auto", "", ""]]), \
              patch.object(gh, "evaluate_fixture",
@@ -507,6 +506,17 @@ let at_zero = only (Pick 0)
         self.assertEqual(site[4:], ["refuted", "b <= a", ""])
         self.assertEqual(tally, "# unavailable reasons {}")
         self.assertIn("eligible=1 offered=1 accepted=0", summary)
+
+    def test_probe_refuses_auto(self):
+        for mode in ("baseline", "report", "check", "mutations"):
+            with self.subTest(mode=mode):
+                proc = subprocess.run([gh.PROBE, mode, "example", "-auto"], input=MAXIMUM,
+                                      capture_output=True, timeout=60)
+                self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+                self.assertIn(b"-auto is not supported: the probe runs one search", proc.stderr)
+        # Only -auto itself is refused, not an option that starts with it.
+        self.assertEqual(gh.probe("check", [*ROW[:2], "-auto_timeout 5", "", ""], MAXIMUM),
+                         "accepted")
 
     def test_malformed_edits_fail_closed(self):
         site, = gh.probe("baseline", ROW, MAXIMUM)

@@ -121,8 +121,16 @@ let sites ~mutations items tokens =
 
 let () =
   let options, _ = InvarGenT.cli_options () in
+  (* The probe calls the inference below [process_file], where the -auto
+     schedule runs, so it would measure one search under the initial settings. *)
+  let options = List.map (function
+      | ("-auto" as name, _, doc), _ ->
+        name, Arg.Unit (fun () -> raise (Arg.Bad
+          "-auto is not supported: the probe runs one search. \
+           Pass the winning settings in bench/auto_settings.tsv instead")), doc
+      | option, _ -> option) options in
   let args = ref [] in
-  Arg.parse (List.map fst options) (fun s -> args := s :: !args)
+  Arg.parse options (fun s -> args := s :: !args)
     "GuardProbe (baseline|report|check|mutations) NAME [fixture flags]";
   let name, mode = match !args with
     | [name; mode] -> name, mode
