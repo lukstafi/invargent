@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Controls for the search-fault catalogue, FaultProbe, and study runner."""
+"""Controls for the search-fault catalogue, FaultProbe, and study runner.
+
+Usage: python3 -B bench/test_search_faults.py [--probe-bin PATH] [--main-bin PATH] [unittest
+arguments...]. The options name the FaultProbe and Main executables.
+"""
 
 import csv
 import io
@@ -13,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import search_faults as sf
+from suite_options import take_binaries, write_wrapper
 
 
 def measured_revision_or_skip(test):
@@ -362,8 +367,38 @@ class ProbeExecution(unittest.TestCase):
         )
 
 
+class CommandLine(unittest.TestCase):
+    TEST = "ProbeExecution.test_cli_checked_distinguishes_same_vs_other_signature"
+
+    def run_suite(self, *arguments):
+        return subprocess.run([sys.executable, "-B", __file__, *arguments],
+                              capture_output=True, text=True, timeout=600)
+
+    @unittest.skipUnless(shutil.which("timeout"), "execution controls need GNU timeout")
+    def test_named_test_runs_binaries_without_an_exe_suffix(self):
+        with tempfile.TemporaryDirectory(prefix="it's ") as directory:
+            probe, main = Path(directory, "probe"), Path(directory, "main")
+            markers = write_wrapper(probe, sf.PROBE_EXE), write_wrapper(main, sf.MAIN_EXE)
+            proc = self.run_suite("--probe-bin", str(probe), "--main-bin", str(main), self.TEST)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Ran 1 test ", proc.stderr)
+            for ran in markers:
+                self.assertTrue(ran.exists(), f"the suite ran another binary: no {ran.name}")
+
+    def test_missing_binary_is_refused_before_any_test(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory, "binary")
+            for option in "--probe-bin", "--main-bin":
+                with self.subTest(option=option):
+                    proc = self.run_suite(option, str(missing), self.TEST)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertIn(f"{option}: not an executable file: {missing}", proc.stderr)
+                    self.assertNotIn("Ran ", proc.stderr)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) > 2 and sys.argv[1].endswith(".exe") and sys.argv[2].endswith(".exe"):
-        sf.PROBE_EXE = Path(sys.argv.pop(1)).resolve()
-        sf.MAIN_EXE = Path(sys.argv.pop(1)).resolve()
-    unittest.main()
+    (probe_bin, main_bin), unittest_argv = take_binaries(
+        sys.argv, "--probe-bin", "--main-bin")
+    sf.PROBE_EXE = probe_bin or sf.PROBE_EXE
+    sf.MAIN_EXE = main_bin or sf.MAIN_EXE
+    unittest.main(argv=unittest_argv)

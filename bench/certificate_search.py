@@ -2864,7 +2864,7 @@ def render_readme(
         "",
         "```sh",
         provenance["regeneration_command"],
-        "python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe",
+        "python3 -B bench/test_certificate_search.py --probe-bin _build/default/src/ShapeProbe.exe",
         "```",
         "",
         f"- **Corpus revision**: `{provenance['corpus_rev']}`",

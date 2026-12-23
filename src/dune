@@ -233,13 +233,14 @@
   ../bench/constraint_shapes.py
   ../bench/evaluate.py
   ../bench/recorded_flags.py
+  ../bench/suite_options.py
   ../bench/programs_0014e1ea.tsv
   (source_tree ../bench/examples_0014e1ea)
   (glob_files ../bench/results/constraint_shapes/*)
   (glob_files ../bench/results/certificate_search/*)
   (source_tree ../examples))
  (action
-  (run python3 -B ../bench/test_certificate_search.py %{exe:ShapeProbe.exe})))
+  (run python3 -B ../bench/test_certificate_search.py --probe-bin %{exe:ShapeProbe.exe})))
 
 (rule
  (alias runtest)
@@ -272,6 +273,7 @@
  (alias search-faults-check)
  (deps ../bench/test_search_faults.py ../bench/search_faults.py ../bench/mutation_study.py
        ../bench/evaluate.py ../bench/programs.tsv ../bench/auto_settings.tsv
+       ../bench/suite_options.py
        ../bench/results/ablation.csv
        (glob_files ../bench/search_faults/*)
        ../bench/results/search_faults/results.csv
@@ -280,7 +282,7 @@
        ../examples/liquid_bsearch2_simpler.gadt
        ../examples/translated_coordinate.gadt
        ../examples/weighted_prefix_cycle.gadt)
- (action (run python3 -B ../bench/test_search_faults.py %{exe:FaultProbe.exe} %{exe:Main.exe})))
+ (action (run python3 -B ../bench/test_search_faults.py --probe-bin %{exe:FaultProbe.exe} --main-bin %{exe:Main.exe})))
 
 (test
  (name CheckNativeLink)
