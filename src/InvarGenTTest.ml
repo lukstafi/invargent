@@ -22272,15 +22272,58 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let sch = [n], [], Terms.Fun (tn, tn) in
                 List.iter (fun (is_annotated, kind, footer) ->
                     let msg = Contract.format_refusal_with
-                        ~origin:(Contract.Interface { file = sig_file; annotated = is_annotated })
                         [Contract.{ name = "f"; loc = Defs.dummy_loc; local = false;
                                     written = sch; published = sch; flexible = false;
+                                    origin = Interface { file = sig_file; annotated = is_annotated };
                                     outcome = Undetermined "limit" }] in
                     assert_equal ~printer:Fun.id
                       ("The interface " ^ sig_file ^ " could not be verified for f (limit):\n\
                        \  interface: ∀n. Integer n → Integer n\n\
                        \  " ^ kind ^ ": ∀n. Integer n → Integer n\n" ^ footer) msg)
                   [false, "inferred", searched; true, "annotated", annotated "f"]));
+
+          "verify words each refusal for its own origin (#1112)" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_1112_" (fun dir ->
+                let src_file = Filename.concat dir "m.gadt" in
+                let sig_file = Filename.concat dir "m.gadti" in
+                let scheme v guard =
+                  "∀" ^ v ^ "[" ^ guard ^ "]. Integer " ^ v ^ " → Integer " ^ v in
+                let pos = "external let pos : " ^ scheme "n" "1 ≤ n" ^ " = \"fun x -> x\"\n" in
+                let source x inferred =
+                  "The written type of " ^ x
+                  ^ " is a contract, and the inferred type needs more:\n  1 ≤ k\n  written: "
+                  ^ scheme "k" "0 ≤ k" ^ "\n  inferred: " ^ inferred in
+                let source_advice =
+                  "The search chose this answer; it does not prove that the written type fails.\n\
+                   Write the atoms in the precondition, or add _ to let inference add them." in
+                let searched = scheme "n" "1 ≤ n ∧ 0 ≤ n" in
+                let interface =
+                  "The interface " ^ sig_file ^ " requires a more general type for f, \
+                   and the inferred type needs more:\n  1 ≤ n\n  interface: "
+                  ^ scheme "n" "0 ≤ n" ^ "\n  inferred: " ^ searched in
+                let interface_advice =
+                  "The search chose this answer; it does not prove that the interface type fails.\n\
+                   Update the interface " ^ sig_file ^ ", or run with -update to regenerate it." in
+                let global x =
+                  "let " ^ x ^ " : " ^ scheme "k" "0 ≤ k" ^ " = fun y -> pos y\n" in
+                List.iter (fun (label, src, expected) ->
+                    write_text_file src_file (pos ^ src);
+                    write_text_file sig_file ("val f : " ^ scheme "n" "0 ≤ n" ^ "\n");
+                    let status, out = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
+                    assert_equal ~msg:(label ^ ": " ^ out) ~printer:pr_process_status
+                      (Unix.WEXITED 2) status;
+                    let expected = String.concat "\n" expected in
+                    assert_bool (Printf.sprintf "%s: expected\n%s\nin:\n%s" label expected out)
+                      (contains out expected))
+                  ["a local contract fails first",
+                   "let f = fun x -> let rec g : " ^ scheme "k" "0 ≤ k"
+                   ^ " = fun y -> pos y in pos (g x)\n",
+                   [source "g" (scheme "k" "1 ≤ k"); source_advice; interface; interface_advice];
+                   (* The typed hole defers every refusal to one message. *)
+                   "the interface fails first",
+                   "let f x = pos x\n" ^ global "g" ^ global "h" ^ "let i : Integer 1 = ?\n",
+                   [interface; interface_advice;
+                    source "g" searched; source "h" searched; source_advice]]));
 
           "verify checks already-annotated definitions and unannotated pattern bindings" >:: (fun () ->
             with_export_dir ~prefix:"invargent_989_pub_" (fun dir ->

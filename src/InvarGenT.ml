@@ -690,9 +690,10 @@ let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
       Contract.check_interface_scheme ~views ~written_packages
         ~written:entry.ve_scheme ~published () in
     if outcome <> Contract.Satisfied then
-      on_verdicts ~annotated ~extra_packages:written_packages
+      on_verdicts ~extra_packages:written_packages
         [Contract.{ name; loc; local = false; written = entry.ve_scheme;
-                    published; flexible = false; outcome }] in
+                    published; flexible = false;
+                    origin = Interface { file = sig_fname; annotated }; outcome }] in
   let checks_at loc = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
   List.iter (function
       | ILetRecVal (_, x, _, sch, _, choices, _, loc) ->
@@ -782,20 +783,14 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     | Infer_default, _ | _, None -> default_source
     | Verify, Some prep ->
       (fun vs ->
-         let failing = List.filter (fun (v : Contract.verdict) ->
-             not v.flexible && v.outcome <> Contract.Satisfied) vs in
          let is_imported (v : Contract.verdict) =
            not v.local && Hashtbl.mem prep.active_imported (v.name, v.loc) in
-         (match on_written_schemes, failing with
-          | Some f, _ -> f vs
-          | None, primary :: _ when is_imported primary ->
-            Contract.refuse_with ~origin:imported_origin vs
-          | None, _ -> Contract.refuse vs);
+         let vs = List.map (fun v ->
+             if is_imported v then { v with Contract.origin = imported_origin } else v) vs in
+         default_source vs;
          (* A caller's callback decides about source contracts only; it
             cannot waive the interface being verified. *)
-         match List.filter is_imported failing with
-         | [] -> ()
-         | imported -> Contract.refuse_with ~origin:imported_origin imported)
+         Contract.refuse (List.filter is_imported vs))
     | Update, Some prep ->
       (fun vs ->
          let failing = List.filter (fun (v : Contract.verdict) ->
@@ -809,11 +804,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     match interface_mode, prep_opt with
     | Verify, Some prep ->
       Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
-              ~on_verdicts:(fun ~annotated ~extra_packages vs ->
+              ~on_verdicts:(fun ~extra_packages vs ->
                   Option.iter (fun f -> f vs) on_written_schemes;
-                  Contract.refuse_with
-                    ~origin:(Contract.Interface { file = sig_fname; annotated })
-                    ~extra_packages vs))
+                  Contract.refuse_with ~extra_packages vs))
     | _ -> None in
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();

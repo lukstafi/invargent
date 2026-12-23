@@ -5686,6 +5686,7 @@ let satisfied_written_verdicts source items =
              verdicts := {
                Contract.name = x; loc; local = true;
                written; published = sch; flexible = false;
+               origin = Contract.Source;
                outcome = Contract.Satisfied;
              } :: !verdicts
            | None -> ());
@@ -5704,6 +5705,7 @@ let satisfied_written_verdicts source items =
          verdicts := {
            Contract.name = top_name; loc = top_loc; local = false;
            written = w.scheme; published = annot_sch; flexible = false;
+           origin = Contract.Source;
            outcome = Contract.Satisfied;
          } :: !verdicts
        | _ -> ());

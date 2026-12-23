@@ -9,6 +9,10 @@ type outcome =
   | Strengthened of Defs.var_name list * Terms.formula
   | Undetermined of string
 
+type refusal_origin =
+  | Source
+  | Interface of { file : string; annotated : bool }
+
 type verdict = {
   name : string;
   loc : Defs.loc;
@@ -16,6 +20,7 @@ type verdict = {
   written : Terms.typ_scheme;
   published : Terms.typ_scheme;
   flexible : bool;
+  origin : refusal_origin;
   outcome : outcome;
 }
 
@@ -1279,6 +1284,7 @@ let check_item ?(solved = empty_item_solved) source items =
           written = written_orig;
           published;
           flexible;
+          origin = Source;
           outcome;
         } in
         let sigma' =
@@ -1368,10 +1374,6 @@ let format_strengthened witnesses atoms =
   | ws ->
     "∃" ^ String.concat ", " (List.map var_str ws) ^ ". " ^ body
 
-type refusal_origin =
-  | Source
-  | Interface of { file : string; annotated : bool }
-
 let with_extra_packages extra_packages f =
   if extra_packages = [] then f ()
   else
@@ -1385,8 +1387,8 @@ let with_extra_packages extra_packages f =
       ~finally:(fun () -> List.iter (Aux.hashtbl_remove_all sigma) added)
       f
 
-let format_one ~origin v =
-  match origin, v.outcome with
+let format_one v =
+  match v.origin, v.outcome with
   | _, Satisfied -> ""
   | Source, Strengthened (witnesses, atoms) ->
     Printf.sprintf
@@ -1434,36 +1436,40 @@ let failing_rigid verdicts =
       | Strengthened _ | Undetermined _ -> true)
     verdicts
 
-let format_refusal_with ~origin ?(extra_packages = []) verdicts =
+let format_advice v =
+  match v.origin with
+  | Source ->
+    "The search chose this answer; it does not prove that the written type fails.\n\
+     Write the atoms in the precondition, or add _ to let inference add them."
+  | Interface { file; annotated = true } ->
+    Printf.sprintf
+      "The source annotation fixes the type of %s; the search did not choose it.\n\
+       Change the annotation, update the interface %s, or run with -update to regenerate the interface."
+      v.name file
+  | Interface { file; annotated = false } ->
+    Printf.sprintf
+      "The search chose this answer; it does not prove that the interface type fails.\n\
+       Update the interface %s, or run with -update to regenerate it."
+      file
+
+let format_refusal_with ?(extra_packages = []) verdicts =
   with_extra_packages extra_packages @@ fun () ->
-  match failing_rigid verdicts with
-  | [] -> ""
-  | primary :: rest ->
-    let parts = format_one ~origin primary :: List.map (format_one ~origin) rest in
-    let footer = match origin with
-      | Source ->
-        "\nThe search chose this answer; it does not prove that the written type fails.\n\
-         Write the atoms in the precondition, or add _ to let inference add them."
-      | Interface { file; annotated = true } ->
-        Printf.sprintf
-          "\nThe source annotation fixes the type of %s; the search did not choose it.\n\
-           Change the annotation, update the interface %s, or run with -update to regenerate the interface."
-          primary.name file
-      | Interface { file; annotated = false } ->
-        Printf.sprintf
-          "\nThe search chose this answer; it does not prove that the interface type fails.\n\
-           Update the interface %s, or run with -update to regenerate it."
-          file in
-    String.concat "\n" parts ^ footer
+  (* Advice that names its definition is not shared with a neighbour. *)
+  let rec lines = function
+    | [] -> []
+    | v :: (next :: _ as rest) when format_advice next = format_advice v ->
+      format_one v :: lines rest
+    | v :: rest -> format_one v :: format_advice v :: lines rest in
+  String.concat "\n" (lines (failing_rigid verdicts))
 
 let format_refusal verdicts =
-  format_refusal_with ~origin:Source verdicts
+  format_refusal_with verdicts
 
-let refuse_with ~origin ?(extra_packages = []) verdicts =
+let refuse_with ?(extra_packages = []) verdicts =
   match failing_rigid verdicts with
   | [] -> ()
   | primary :: _ as failing ->
-    raise (Report_toplevel (format_refusal_with ~origin ~extra_packages failing, Some primary.loc))
+    raise (Report_toplevel (format_refusal_with ~extra_packages failing, Some primary.loc))
 
 let refuse verdicts =
-  refuse_with ~origin:Source verdicts
+  refuse_with verdicts
