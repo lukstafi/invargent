@@ -79,6 +79,11 @@ val norm_num_typ : Terms.typ -> Terms.typ
 val elim_linear_private :
   private_set:Defs.VarSet.t -> Terms.formula -> Defs.VarSet.t * Terms.formula
 
+(** Repeatedly eliminate private order and lattice variables that a direct
+    equation defines. Returns [(remaining_private, rewritten_atoms)]. *)
+val elim_direct_ord_lat :
+  private_set:Defs.VarSet.t -> Terms.formula -> Defs.VarSet.t * Terms.formula
+
 (** Format a [Strengthened (witnesses, atoms)] payload with an explicit [∃]
     binder when [witnesses] is non-empty. *)
 val format_strengthened : Defs.var_name list -> Terms.formula -> string
