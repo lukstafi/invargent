@@ -10,7 +10,7 @@ python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe
 ```
 
 - **Corpus revision**: `0014e1ea1de61a409e738308fa549aa640d03e7c`
-- **Manifest**: `bench/programs.tsv` (Git blob `0f955283812cc1c72067a1a6f2e664537963f3d8`, SHA-256 `e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114`)
+- **Manifest**: `bench/programs_0014e1ea.tsv` (Git blob `0f955283812cc1c72067a1a6f2e664537963f3d8`, SHA-256 `e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114`)
 - **E1 JSONL**: `bench/results/constraint_shapes/e2_one_implication.jsonl` (SHA-256 `5d1b64087c70fa21d08a552aefdc1222eef6d5033d204e8de12edd348f79be08`)
 - **Lean toolchain**: `Lean (version 4.19.0, arm64-apple-darwin23.6.0, commit 6caaee842e94, Release)`
 - **Python**: `3.15.2`

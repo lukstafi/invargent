@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -119,6 +120,27 @@ class ArtifactReconciliationTests(unittest.TestCase):
         self.assertEqual(summary["controls"]["failed"], [])
         self.assertEqual(summary["controls"]["executed"], len(controls))
         self.assertTrue(all(c["status"] == "passed" and c["passed"] is True for c in controls))
+
+    def test_published_manifests_have_the_recorded_hashes(self) -> None:
+        # bench/programs.tsv changes with the suite, so a hash recorded beside that name goes stale.
+        for out_dir in (e2.DEFAULT_E1_DIR, e2.DEFAULT_OUT_DIR):
+            with self.subTest(artifact=out_dir.name):
+                prov = json.loads((out_dir / "provenance.json").read_text(encoding="utf-8"))
+                data = (ROOT / prov["manifest_path"]).read_bytes()
+                sha256 = hashlib.sha256(data).hexdigest()
+                blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+                self.assertEqual(prov["manifest_sha256"], sha256)
+                self.assertEqual(prov["manifest_git_blob"], blob)
+                self.assertIn(
+                    f"- **Manifest**: `{prov['manifest_path']}` "
+                    f"(Git blob `{blob}`, SHA-256 `{sha256}`)",
+                    (out_dir / "README.md").read_text(encoding="utf-8"),
+                )
+        # E1's summary repeats its provenance.
+        e1_dir = e2.DEFAULT_E1_DIR
+        summary = json.loads((e1_dir / "summary.json").read_text(encoding="utf-8"))
+        provenance = json.loads((e1_dir / "provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["provenance"], provenance)
 
     def test_disk_replay_validates_all_18_saved_witnesses(self) -> None:
         res = e2.replay_saved_results(use_lean=RUN_LEAN_REPLAY)

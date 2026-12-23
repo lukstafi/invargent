@@ -11,7 +11,7 @@
   "e1_jsonl_sha256": "5d1b64087c70fa21d08a552aefdc1222eef6d5033d204e8de12edd348f79be08",
   "lean_replayed": true,
   "manifest_git_blob": "0f955283812cc1c72067a1a6f2e664537963f3d8",
-  "manifest_path": "bench/programs.tsv",
+  "manifest_path": "bench/programs_0014e1ea.tsv",
   "manifest_sha256": "e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114",
   "pin_verified": true,
   "regeneration_command": "dune build src/ShapeProbe.exe && (cd lean && lake build) && python3 bench/certificate_search.py --verify-pin --verify-stubs --lean-replay --instance-timeout 30",

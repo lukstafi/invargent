@@ -1,6 +1,6 @@
 # Constraint shapes over the pinned corpus (FSCD E1)
 
-This directory holds the committed measurements and E2 exports for FSCD E1 (#688), generated from the 250-row manifest in [`bench/programs.tsv`](../../programs.tsv) at corpus revision `0014e1ea1de61a409e738308fa549aa640d03e7c`.
+This directory holds the committed measurements and E2 exports for FSCD E1 (#688), generated from the 250-row manifest in [`bench/programs_0014e1ea.tsv`](../../programs_0014e1ea.tsv), the copy of `bench/programs.tsv` at corpus revision `0014e1ea1de61a409e738308fa549aa640d03e7c`.
 
 ## Regeneration and provenance
 
@@ -14,7 +14,7 @@ python3 -B bench/test_constraint_shapes.py
 
 - **Corpus revision**: `0014e1ea1de61a409e738308fa549aa640d03e7c`
 - **Extractor revision**: `727dad90ff3cd6040cac371d079e6b748d4002fc` (see `provenance.json`)
-- **Manifest**: `bench/programs.tsv` (Git blob `0f955283812cc1c72067a1a6f2e664537963f3d8`, SHA-256 `e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114`)
+- **Manifest**: `bench/programs_0014e1ea.tsv` (Git blob `0f955283812cc1c72067a1a6f2e664537963f3d8`, SHA-256 `e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114`). The extractor revision predates this copy, so a run there reads the same bytes from `bench/programs.tsv` and records that name.
 - **Common flags**: `-no_verif -no_ml -check_timeout 60000` plus each row's manifest flags in column order, with a 180 s per-program timeout (matching `bench/evaluate.py`).
 - **Compiler parity**: all 250 manifest rows ran under both `Main.exe` and `ShapeProbe.exe` on identical fixture bytes and flags; all 250 achieved `exact_match` (exit status, outcome category, checker verdict, and `.gadti` contents).
 
