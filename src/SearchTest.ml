@@ -2822,9 +2822,25 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 Impl (low, A [is r (integer i); le (c 1) (lin i)]);
                 Impl (high, A [is r (integer j); le (lin j) (c hi)])] in
             fails (bounded 0);
-            (* An index the numeric check cannot pin stays undecided. *)
-            assert_bool "one index satisfies both bounds"
-              (match check (bounded 1) with GuardAbd.Fails _ -> false | _ -> true));
+            checks (bounded 1));
+        "bounds certify an integer witness only if it can round down" >:: (fun () ->
+            let after rows = All (VarSet.singleton n, Ex (vars_of_list [i; j], A rows)) in
+            let uncertified cn = assert_bool "certified by a rational solution alone"
+                (check cn <> GuardAbd.Checks) in
+            let twice v = NumDefs.Lin (2, 1, v) and sum = NumDefs.Add [lin i; lin j] in
+            checks (after [le (lin n) (lin i)]);
+            checks (after [le (lin n) (lin i); le (lin i) (lin j); le (lin j) (succ (lin n))]);
+            checks (after [le (lin i) (lin j); le sum (lin n)]);
+            checks (after [le (twice i) (lin n)]);
+            (* The rational solution of each system below need not round to
+               an integer one. The first has none when [n] is odd. *)
+            uncertified (after [le (lin n) (twice i); le (twice i) (lin n)]);
+            uncertified (after [le (c 1) sum; le sum (c 1); le (lin i) (lin j); le (lin j) (lin i)]);
+            uncertified (after [le (lin n) (twice i)]);
+            (* A witness bound before [n] cannot follow it. *)
+            let before prem rows = Ex (VarSet.singleton i, All (VarSet.singleton n, Impl (prem, A rows))) in
+            checks (before low [le (lin n) (lin i)]);
+            assert_bool "no witness exceeds every n" (check (before [] [le (lin n) (lin i)]) <> GuardAbd.Checks));
         "a type cannot follow an inner universal" >:: (fun () ->
             fails (scoped [first (lin n)]));
         "one index cannot take two values" >:: (fun () ->
@@ -2845,18 +2861,28 @@ let check_half : ∀x. Num x → Bool = fun x ->
                   Impl (high, A [is s (TCons (CNam "Integer", [num k]))])])) in
             fails (aliased (c 1));
             checks (aliased (c 0)));
-        "an order index is shared too" >:: (fun () ->
-            let o = VNam (Order_sort, "o") and p = VNam (Order_sort, "p") in
-            let indexed v bound = A [
-                is r (TCons (CNam "Ranked", [TVar v]));
-                Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, bound, dummy_loc)))] in
-            (* The order check refuses a witness shared this way without
-               certifying that none exists. *)
-            assert_bool "one order index cannot be both ⊥ and ⊤"
-              (check (Ex (VarSet.singleton r, All (VarSet.singleton n,
-                 Ex (vars_of_list [o; p], And [
-                     Impl (low, indexed o OrderDefs.Bot);
-                     Impl (high, indexed p OrderDefs.Top)])))) <> GuardAbd.Checks));
+        "order and lattice indices are shared too" >:: (fun () ->
+            let shared sort atom bot top =
+              let o = VNam (sort, "o") and p = VNam (sort, "p") and u = VNam (sort, "u") in
+              let clause ?(result = r) prem v bound = Impl (prem, A [
+                  is result (TCons (CNam "Ranked", [TVar v])); atom v bound]) in
+              let program ?(vs = [n]) clauses =
+                Ex (vars_of_list [r; s], All (vars_of_list vs, Ex (vars_of_list [o; p], And clauses))) in
+              let either_order check a b = check (program [a; b]); check (program [b; a]) in
+              either_order checks (clause low o bot) (clause high p bot);
+              either_order fails (clause low o bot) (clause high p top);
+              either_order checks (clause low o bot) (clause ~result:s high p top);
+              either_order checks (clause low o bot) (clause (low @ high) p top);
+              (* The result precedes [u]. *)
+              assert_bool "an index cannot follow a later universal"
+                (check (program ~vs:[n; u] [clause low o (`Var u); clause high p (`Var u)])
+                 <> GuardAbd.Checks) in
+            shared Order_sort (fun v t -> Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v,
+                (match t with `Bot -> OrderDefs.Bot | `Top -> OrderDefs.Top | `Var u -> OrderDefs.OVar u),
+                dummy_loc)))) `Bot `Top;
+            shared Lattice_sort (fun v t -> Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v,
+                (match t with `Bot -> LatticeDefs.Bot | `Top -> LatticeDefs.Top | `Var u -> LatticeDefs.LVar u),
+                dummy_loc)))) `Bot `Top);
         "a guard is still found beside an agreed type" >:: (fun () ->
             let p = problem (All (VarSet.singleton m,
                 And [A [le (c 1) (lin m)]; scoped [first (c 0); second (c 0)]])) in
