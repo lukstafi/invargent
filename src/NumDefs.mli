@@ -164,6 +164,9 @@ val source_fraction_opt : Num.num -> (int * int) option
 (** Raised where an exact rational is converted to source coefficients and
     its reduced numerator or denominator does not fit an [int]. Exact
     arithmetic itself never raises it. *)
+(** A number has no spelling in source coefficients. The numeric layer raises
+    no other exception for this. [Search] and [Infer.with_numeric_range_error]
+    turn it into a [Terms.NoAnswer] with a location. *)
 exception Coefficient_overflow
 
 (** {!source_fraction_opt}, raising {!Coefficient_overflow} for [None]. *)

@@ -1679,6 +1679,19 @@ let tests = "NumLogic" >::: [
       check_lps "root" "0=0" "i=2 ∧ j=0 ∧ k=1" 2;
       check_lps "ray" "1≤n ∧ -n≤m ∧ m≤n" "i=m ∧ j=0 ∧ k=n" 12;
       check_lps "box" "-1≤m ∧ m≤1 ∧ -1≤n ∧ n≤1" "i=m ∧ j=n ∧ k=1" 220);
+  "#1107: satisfiability past the source coefficient range is decided or possible" >:: (fun () ->
+    (* The rational solver has no coefficient limit. The integer pass writes
+       the solved state [n = 3 max_int j] as source atoms to eliminate [x],
+       which does not fit, and an undecided conjunction counts as possible. *)
+    let int name = VNam (Int_sort, name) in
+    let j = int "j" and k = int "k" and n = int "n" and x = VNam (Num_sort, "x") in
+    let atom t u = Eq (Lin (1, 1, t), u, dummy_loc) in
+    let eqs = [atom n (Lin (max_int, 1, k)); atom k (Lin (3, 1, j))] in
+    let state = satisfiable_exn (Leq (Cst (1, 1), Lin (1, 1, j), dummy_loc) :: eqs) in
+    assert_raises Coefficient_overflow (fun () -> formula_of_state state);
+    assert_bool "decided" (implies_cnj state [Leq (Cst (max_int, 1), Lin (1, 1, n), dummy_loc)]);
+    assert_bool "possible"
+      (satisfiable_sorted (Leq (Lin (1, 1, x), Lin (1, 1, n), dummy_loc) :: eqs)));
   "an alias can project a private bound outside the source coefficient range" >:: (fun () ->
     let v n = VNam (Int_sort,n) in
     let hidden = vars_of_list [v "j";v "k";v "m";v "n"] in
@@ -2974,7 +2987,7 @@ let tests = "NumLogic" >::: [
           let rows = List.map (function
               | Scale_recovered w -> w
               | Scale_miss -> assert_failure "missed"
-              | Scale_blocked _ -> assert_failure "blocked") (outcomes source image) in
+              | Scale_blocked -> assert_failure "blocked") (outcomes source image) in
           let first = List.hd rows in
           assert_bool "the source's scale"
             (same expected first || equ && same expected (mult !/(-1) first));
@@ -2985,7 +2998,7 @@ let tests = "NumLogic" >::: [
           List.iter (function
               | Scale_miss -> ()
               | Scale_recovered _ -> assert_failure "recovered"
-              | Scale_blocked _ -> assert_failure "blocked") (outcomes source image)) in
+              | Scale_blocked -> assert_failure "blocked") (outcomes source image)) in
     let half = "1/2 = " ^ low ^ " z" in
     let quarter = "1/4 + " ^ low ^ " y = " ^ low ^ " x" in
     let cycle = "z ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z" in
@@ -3122,15 +3135,9 @@ let tests = "NumLogic" >::: [
     let check_refused name ?(keep = []) parts =
       name >:: (fun () ->
           let keep = vars_of_list (List.map v keep) in
-          let loc = { dummy_loc with
-                      beg_pos = { Lexing.dummy_pos with pos_lnum = 19; pos_cnum = 3 };
-                      end_pos = { Lexing.dummy_pos with pos_lnum = 19; pos_cnum = 27 } } in
-          let input = NumDefs.replace_loc loc (List.concat_map numeric_formula parts) in
-          let expected_exn =
-            Terms.NoAnswer (Num_sort, "Numeric inference exceeded the source coefficient range",
-                            None, loc) in
+          let input = List.concat_map numeric_formula parts in
           List.iter (fun apply ->
-              assert_raises expected_exn
+              assert_raises Coefficient_overflow
                 (fun () -> ignore (separate_subst empty_q ~keep ~apply input)))
             [false; true]) in
     [

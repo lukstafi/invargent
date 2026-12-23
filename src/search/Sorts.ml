@@ -145,9 +145,6 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             try
               S.separate_subst q ~avoid ?keep ~keep_uni ?bvs ~apply part
             with NumDefs.Coefficient_overflow when keep_on_overflow ->
-              VarMap.empty, part
-               | NoAnswer (Num_sort, msg, _, _)
-                 when keep_on_overflow && msg = NumDefs.source_range_error_msg ->
               VarMap.empty, part in
           let sb_s = filter sb_s in
           varmap_merge sb_s sb_acc,

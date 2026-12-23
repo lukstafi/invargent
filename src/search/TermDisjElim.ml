@@ -286,8 +286,6 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             (* Repivoting or substituting an already-writable disjunction
                answer can overflow a min_int bound; keep the incoming part
                verbatim so undirected extrema are not discarded. *)
-            VarMap.empty, part_f
-             | NoAnswer (Num_sort, msg, _, _) when msg = NumDefs.source_range_error_msg ->
             VarMap.empty, part_f in
         sb, S.formula_of_sort f) L.sorts parts) in
     let ty_sb = varmap_of_assoc ty_sb in

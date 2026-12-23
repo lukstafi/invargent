@@ -1177,19 +1177,18 @@ let expand_atom_row equ (_, _, loc as row) =
 type source_scale_result =
   | Scale_recovered of w
   | Scale_miss
-  | Scale_blocked of Defs.loc
+  | Scale_blocked
 
 let source_scale_opt recover ~equ w =
   match recover ~equ w with
   | Scale_recovered row -> Some row
-  | Scale_miss | Scale_blocked _ -> None
+  | Scale_miss | Scale_blocked -> None
 
 let source_scale_strict recover ~equ w =
   match recover ~equ w with
   | Scale_recovered row -> Some row
   | Scale_miss -> None
-  | Scale_blocked loc ->
-    raise (Terms.NoAnswer (Num_sort, NumDefs.source_range_error_msg, None, loc))
+  | Scale_blocked -> raise Coefficient_overflow
 
 (* Keep the checked spelling through expansion. Reapplying [atom_norm_row]
    to a recovered comparison would discard the source scale again. *)
@@ -3064,31 +3063,31 @@ let source_scale_detail ~cmp_v cnj =
           let signs = [[scale, minus_num sign], !/0, loc] in
           List.filter_map (fun (j, eqn) ->
               if feasible eqn signs then Some (j, eqn, signs) else None) intact in
-        equation, loc_union src_loc loc, claim) sources in
-    let single wanted sign = Seq.filter_map (fun (equation, lc, claim) ->
+        equation, claim) sources in
+    let single wanted sign = Seq.filter_map (fun (equation, claim) ->
         if equation <> wanted then None else
         match claim sign with
         | [] -> None
-        | found -> Some (lc, sign, List.map (fun (j, _, _) -> j) found))
+        | found -> Some (sign, List.map (fun (j, _, _) -> j) found))
         (List.to_seq claims) in
     let opposite () =
-      let bounds = List.to_seq (List.filter (fun (equation, _, _) -> not equation) claims) in
-      Seq.concat_map (fun (_, lc1, claim1) ->
+      let bounds = List.to_seq (List.filter (fun (equation, _) -> not equation) claims) in
+      Seq.concat_map (fun (_, claim1) ->
           let above = claim1 !/1 in
           if above = [] then Seq.empty else
-          Seq.filter_map (fun (_, lc2, claim2) ->
+          Seq.filter_map (fun (_, claim2) ->
               let both = List.concat_map (fun (j1, eqn1, signs1) ->
                   List.concat_map (fun (j2, eqn2, signs2) ->
                       if feasible (eqn1 @ eqn2) (signs1 @ signs2) then [j1; j2] else [])
                     (claim2 !/(-1))) above in
-              if both = [] then None else Some (loc_union lc1 lc2, !/1, both)) bounds) bounds in
+              if both = [] then None else Some (!/1, both)) bounds) bounds in
     let witnesses = Seq.memoize (
       if equ then
         Seq.append (single true !/1)
           (Seq.append (single true !/(-1)) (fun () -> opposite () ()))
       else single false !/1) in
     (* A mark that reaches [j] intact leaves [min_int] there. *)
-    let rows = Seq.concat_map (fun (_, sign, js) ->
+    let rows = Seq.concat_map (fun (sign, js) ->
         Seq.map (fun j ->
             mult (sign */ abs_num (!/min_int // coefficient candidate j)) candidate)
           (List.to_seq js)) witnesses in
@@ -3102,7 +3101,7 @@ let source_scale_detail ~cmp_v cnj =
     match witnesses (), first_fit row_fits_atom with
     | Seq.Nil, _ -> Scale_miss
     | _, Some w -> Scale_recovered w
-    | Seq.Cons ((lc, _, _), _), None ->
+    | Seq.Cons _, None ->
       let split =
         if not equ then None else
         match first_fit row_fits_split_eq with
@@ -3110,7 +3109,7 @@ let source_scale_detail ~cmp_v cnj =
         | found -> found in
       match split with
       | Some w -> Scale_recovered w
-      | None -> Scale_blocked lc in
+      | None -> Scale_blocked in
   fun eqs ~equ candidate ->
     if Lazy.force sources = [] || w_has_nonlinear candidate then Scale_miss else
     let ((vars,_,_) as candidate) = norm_w ~cmp_v candidate in

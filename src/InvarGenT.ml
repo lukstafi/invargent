@@ -897,8 +897,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let read_back_failure body =
     match Interface.parse_string ~file:sig_fname (body ^ "\n") with
     | _ -> None
-    | exception ((Report_toplevel _ | Contradiction _ | NoAnswer _
-                 | NumDefs.Coefficient_overflow | Failure _) as exn) ->
+    | exception ((Report_toplevel _ | Contradiction _ | NoAnswer _) as exn) ->
       Some (String.trim (Format.asprintf "%a" pr_exception exn)) in
   let infer_annot attempt_parsed = snd (run_passes [] attempt_parsed None) in
   let run_once attempt_parsed =

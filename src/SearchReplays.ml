@@ -108,7 +108,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
          | Search_impl.Backtrack _ | Search_impl.Abort _ -> keep_original ()
        with
        | (NoAnswer _ | Contradiction _) as exn when is_limit exn -> raise exn
-       | NoAnswer _ | Contradiction _ -> keep_original ())
+       | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow -> keep_original ())
     | _ -> retry ()
 
   let keeping ~orig retry =
@@ -367,7 +367,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                | Attempt_failed _ -> orig
              with
              | (NoAnswer _ | Contradiction _) as exn when is_limit exn -> raise exn
-             | NoAnswer _ | Contradiction _ -> orig)
+             | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow -> orig)
           | _ -> orig in
 
         settings.on_solve_begin ();

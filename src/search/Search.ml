@@ -692,7 +692,11 @@ module Make
                 Ok (ans_res, more_discard, ans_sol)
               with
               | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
-                Error { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn } in
+                Error { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
+              | NumDefs.Coefficient_overflow ->
+                (* Another candidate may avoid the scaling. *)
+                let exn = range_error s (formula_loc ans) in
+                Error { sort = Num_sort; exn; flags; limit = false } in
             match split_res with
             | Error f -> Step_backtrack f
             | Ok (ans_res, more_discard, ans_sol) ->

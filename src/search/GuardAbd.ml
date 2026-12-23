@@ -1212,8 +1212,6 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let stop () = undecided "numeric coefficient overflow" in
     try f () with
     | NumDefs.Coefficient_overflow -> stop ()
-    | NoAnswer (Num_sort, msg, _, _)
-      when msg = NumDefs.source_range_error_msg -> stop ()
 
   let check_branches_aux ~env ~extra_guard prob =
     or_on_overflow (fun r -> Undecided r, []) (fun () ->
