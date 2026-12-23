@@ -2273,6 +2273,39 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_equal ~printer:string_of_int 2 !SearchConfig.last_solve_pass;
           assert_equal ~msg:"post-convergence retry must restore original empty flags"
             empty_solver_flags (Defs.save_solver_flags ());
+          (* 2c'. The retry's first pass returns and its second raises
+                  Coefficient_overflow outside the search's own handlers. The
+                  original refusal, round and flags come back. *)
+          let begins, ends, s_ovf = mk_observers () in
+          let s_ovf = { s_ovf with sort_negatives_after = 2; budget = 6;
+                                   check_negatives = true; term_abd_steps = 700 } in
+          let overflowed = ref false in
+          let r_ovf = { s_ovf with
+                        sort_negatives_after = 1;
+                        on_pass = (fun ~pass_count:_ ~restart:_ ~retry:_ ~supplier:_ round ->
+                            if round = 1 then begin
+                              overflowed := true;
+                              raise NumDefs.Coefficient_overflow
+                            end) } in
+          Defs.restore_solver_flags { empty_solver_flags with deadcode = true };
+          let raised_ovf =
+            try
+              ignore (SearchReplays.For_tests.solve_with_earlier_guard
+                        ~settings:s_ovf ~earlier_guard_settings:(Some r_ovf)
+                        ~check_only:[] ~uses_pos_assertions:false
+                        empty_q [] (Hashtbl.create 1)
+                        [[], [eq_a]; [], [CFalse dummy_loc]]);
+              false
+            with
+            | NoAnswer (Type_sort, msg, _, _) -> msg = Problem.reachable_assert_msg
+            | NumDefs.Coefficient_overflow -> false in
+          assert_bool "the retry must reach the pass that overflows" !overflowed;
+          assert_bool "an overflow in the retry must restore reachable_assert_msg" raised_ovf;
+          assert_equal ~printer:string_of_int 1 !begins;
+          assert_equal [("failed", 2)] !ends;
+          assert_equal ~printer:string_of_int 2 !SearchConfig.last_solve_pass;
+          assert_equal ~msg:"an overflow in the retry must restore original empty flags"
+            empty_solver_flags (Defs.save_solver_flags ());
           (* 2d. Solver limit on retry surfaces instead of restoring reachable-assert. *)
           let begins, ends, s_lim = mk_observers () in
           let s_lim = { s_lim with sort_negatives_after = 2; budget = 6 } in

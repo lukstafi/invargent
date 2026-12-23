@@ -344,17 +344,14 @@ module Make
               fun n ->
                 rows := !rows + n;
                 if !rows > 256 then raise (NumLogic.Projection_limit Rows) in
-            (* A candidate comes sorted by the branch's order. Two orders can
-               place incomparable variables differently. *)
-            let reduce eqs w = NumLogic.subst_w ~cmp_v eqs (NumLogic.norm_w ~cmp_v w) in
             let holds_leq (eqs, ineqs) w =
-              let w' = reduce eqs w in
+              let w' = NumLogic.subst_w ~cmp_v eqs w in
               NumLogic.taut_w false w'
               || (let charge = local_charge () in
                   try NumLogic.implies_ineq ~charge ~cmp_v ~cmp_w ineqs w'
                   with NumLogic.Projection_limit _ -> false) in
             let holds_eq (eqs, ineqs) w =
-              let w' = reduce eqs w in
+              let w' = NumLogic.subst_w ~cmp_v eqs w in
               NumLogic.zero_p w'
               || (let charge = local_charge () in
                   try
@@ -377,15 +374,22 @@ module Make
               match Hashtbl.find_opt cache k with
               | Some res -> res
               | None ->
+                (* A candidate comes sorted by the branch's order. Two orders
+                   can place incomparable variables differently. *)
+                let sorted = NumLogic.norm_w ~cmp_v in
                 let res =
                   match a with
                   | NumLogic.Leq_w w ->
+                    let w = sorted w in
                     List.for_all (fun st -> holds_leq st w) states
                   | NumLogic.Eq_w w ->
+                    let w = sorted w in
                     List.for_all (fun st -> holds_eq st w) states
                   | NumLogic.Subopti_w (w1, w2) ->
+                    let w1 = sorted w1 and w2 = sorted w2 in
                     List.for_all (fun st -> holds_leq st w1 || holds_leq st w2) states
                   | NumLogic.Opti_w (w1, w2) ->
+                    let w1 = sorted w1 and w2 = sorted w2 in
                     List.for_all (fun st ->
                         holds_leq st w1 && holds_leq st w2
                         && (holds_eq st w1 || holds_eq st w2)) states in

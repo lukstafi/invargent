@@ -90,6 +90,14 @@ verified by running and what you verified by reading.
   The suite is green when both slices exit 0 at the same SHA, so report both run directories. Never
   run more than two slices: each takes one of the slots that all workers share. Slices divide only
   the cases of `src/Tests.exe`; the other tests run in both.
+- **CI also runs three scripts that `dune test` does not.** Run them, slot-wrapped, along
+  with the full suite:
+
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B bench/test_evaluate.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B bench/test_regenerate.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/test_diff_check_logs.py
+
+  They can run `dune build` in `_build`, so never start one while a suite slice runs there.
 - **`README.md` is an input of the full suite.** A test in `doc/icfp27/dune` reads it, so a README
   edit invalidates an earlier green, as an edit to the code does. So does an edit to
   `bench/README.md`, which a test in `src/dune` reads.
