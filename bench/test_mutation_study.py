@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import mutation_study as study
-from suite_options import take_binaries, write_wrapper
+from suite_options import run_suite, take_binaries, write_wrapper
 
 
 class Sampling(unittest.TestCase):
@@ -512,17 +512,13 @@ class CommandLine(unittest.TestCase):
     PROBE_TEST = "Sampling.test_sites"
     MAIN_TEST = "Execution.test_checker_refusal"
 
-    def run_suite(self, *arguments):
-        return subprocess.run([sys.executable, "-B", __file__, *arguments],
-                              capture_output=True, text=True, timeout=600)
-
     @unittest.skipUnless(shutil.which("timeout"), "execution controls need GNU timeout")
     def test_named_tests_run_binaries_without_an_exe_suffix(self):
         with tempfile.TemporaryDirectory(prefix="it's ") as directory:
             probe, main = Path(directory, "probe"), Path(directory, "main")
             markers = write_wrapper(probe, study.PROBE), write_wrapper(main, study.ev.EXE)
-            proc = self.run_suite("--probe-bin", str(probe), "--main-bin", str(main),
-                                  self.PROBE_TEST, self.MAIN_TEST)
+            proc = run_suite(__file__, "--probe-bin", str(probe), "--main-bin", str(main),
+                             self.PROBE_TEST, self.MAIN_TEST)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Ran 2 tests ", proc.stderr)
             for ran in markers:
@@ -533,7 +529,7 @@ class CommandLine(unittest.TestCase):
             missing = Path(directory, "binary")
             for option in "--probe-bin", "--main-bin":
                 with self.subTest(option=option):
-                    proc = self.run_suite(option, str(missing), self.PROBE_TEST)
+                    proc = run_suite(__file__, option, str(missing), self.PROBE_TEST)
                     self.assertEqual(proc.returncode, 2, proc.stderr)
                     self.assertIn(f"{option}: not an executable file: {missing}", proc.stderr)
                     self.assertNotIn("Ran ", proc.stderr)

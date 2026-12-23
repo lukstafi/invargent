@@ -73,6 +73,7 @@ import argparse
 from collections import Counter
 import csv
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -2863,7 +2864,7 @@ def render_readme(
         "",
         "```sh",
         provenance["regeneration_command"],
-        "python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe",
+        "python3 -B bench/test_certificate_search.py --probe-bin _build/default/src/ShapeProbe.exe",
         "```",
         "",
         f"- **Corpus revision**: `{provenance['corpus_rev']}`",
@@ -2929,13 +2930,8 @@ def resolve_probe_bin(args: argparse.Namespace) -> Path:
 
 
 def _limit_words(flag: str, value: float) -> list[str]:
-    """Words that parse back to exactly this time limit.
-
-    argparse can take a separate word such as `-1e-05` or `-inf` for an option, so a
-    negative limit is joined to its flag.
-    """
-    text = repr(value).removesuffix(".0")
-    return [f"{flag}={text}"] if text.startswith("-") else [flag, text]
+    """Words that parse back to exactly this time limit."""
+    return [flag, repr(value).removesuffix(".0")]
 
 
 def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
@@ -3231,6 +3227,21 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
     return summary
 
 
+def _time_limit(raw: str) -> float:
+    """A positive finite number of seconds.
+
+    A negative limit would stop every Lean run, and each would be recorded as `limit`, which
+    reads as a real budget stop.
+    """
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError(f"not a positive finite number of seconds: {raw!r}")
+    return value
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="FSCD E2 certificate search & Lean replay")
     p.add_argument("--e1-dir", default=str(DEFAULT_E1_DIR))
@@ -3246,8 +3257,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="Probe the legacy E1 pin. Schema 2 always checks omitted_stubs offline.")
     p.add_argument("--lean-replay", action="store_true")
     p.add_argument("--replay-only", action="store_true")
-    p.add_argument("--instance-timeout", type=float, default=30.0)
-    p.add_argument("--budget-control-timeout", type=float, default=1.0)
+    p.add_argument("--instance-timeout", type=_time_limit, default=30.0)
+    p.add_argument("--budget-control-timeout", type=_time_limit, default=1.0)
     return p
 
 

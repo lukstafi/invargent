@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Unit, reconciliation, stub-check, validation, and negative-control tests for FSCD E2 (#689)."""
+"""Unit, reconciliation, stub-check, validation, and negative-control tests for FSCD E2 (#689).
+
+Usage: python3 -B bench/test_certificate_search.py [--probe-bin PATH] [unittest arguments...]. The
+option names the ShapeProbe executable; without it, SHAPE_PROBE_BIN does, or else the built one.
+"""
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -25,6 +31,7 @@ if str(BENCH_DIR) not in sys.path:
 import certificate_search as e2  # noqa: E402
 import constraint_shapes as cs  # noqa: E402
 import recorded_flags  # noqa: E402
+from suite_options import run_suite, take_binaries, write_wrapper  # noqa: E402
 
 PROBE_BIN = Path(os.environ.get("SHAPE_PROBE_BIN", str(cs.DEFAULT_PROBE_BIN)))
 RUN_LEAN_REPLAY = os.environ.get("E2_LEAN_REPLAY", "0") == "1"
@@ -844,14 +851,28 @@ class RegenerationCommandTests(unittest.TestCase):
             },
         )
 
-    def test_regeneration_records_negative_limits(self) -> None:
+    def test_regeneration_records_exact_limits(self) -> None:
         parser = e2.build_arg_parser()
         for flag in ("--instance-timeout", "--budget-control-timeout"):
-            for value in ("-0.00009999999", "-inf", "-2"):
+            for value in ("0.00009999999", "2", "1e16"):
                 with self.subTest(flag=flag, value=value):
-                    args = parser.parse_args(["--lean-replay", f"{flag}={value}"])
+                    args = parser.parse_args(["--lean-replay", flag, value])
                     steps = _regen_segments(e2._build_regen_command(args, "unchecked"))
                     self.assertEqual(parser.parse_args(steps[-1][2:]), args)
+
+    def test_limits_must_be_positive_and_finite(self) -> None:
+        parser = e2.build_arg_parser()
+        for flag in ("--instance-timeout", "--budget-control-timeout"):
+            for value in ("-1", "0", "-0.0", "nan", "inf", "-inf", "1e999", "soon"):
+                with self.subTest(flag=flag, value=value):
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
+                        parser.parse_args([f"{flag}={value}"])
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn(
+                        f"argument {flag}: not a positive finite number of seconds: {value!r}",
+                        stderr.getvalue(),
+                    )
 
     def test_explicit_default_probe_is_not_rebuilt(self) -> None:
         probe = str(cs.DEFAULT_PROBE_BIN.resolve())
@@ -931,17 +952,37 @@ class LiveControlsTests(unittest.TestCase):
                 self.assertTrue(c["passed"], f"control failed: {c}")
 
 
-def main() -> int:
-    global PROBE_BIN
-    argv = [sys.argv[0]]
-    extra = sys.argv[1:]
-    if extra and not extra[0].startswith("-"):
-        PROBE_BIN = Path(extra[0]).resolve()
-        extra = extra[1:]
-    argv.extend(extra)
-    runner = unittest.main(argv=argv, exit=False, verbosity=2)
-    return 0 if runner.result.wasSuccessful() else 1
+class CommandLineTests(unittest.TestCase):
+    PROBE_TEST = "StubVerificationTests.test_live_shape_probe_verifies_all_17_omitted_stubs"
+    OTHER_TEST = "RegenerationCommandTests.test_limits_must_be_positive_and_finite"
+
+    def test_a_test_name_is_not_taken_for_the_probe(self) -> None:
+        # The second name keeps a suite that swallows the first from running this test again.
+        proc = run_suite(__file__, "CommandLineTests.nope", self.OTHER_TEST)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("has no attribute 'nope'", proc.stderr)
+
+    def test_named_test_runs_a_probe_without_an_exe_suffix(self) -> None:
+        if not PROBE_BIN.is_file():
+            self.skipTest(f"ShapeProbe binary not found at {PROBE_BIN}")
+        with tempfile.TemporaryDirectory(prefix="it's ") as directory:
+            probe = Path(directory, "probe")
+            ran = write_wrapper(probe, PROBE_BIN.absolute())
+            proc = run_suite(__file__, "--probe-bin", str(probe), self.PROBE_TEST)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Ran 1 test ", proc.stderr)
+            self.assertTrue(ran.exists(), "the suite ran another probe")
+
+    def test_missing_probe_is_refused_before_any_test(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory, "probe")
+            proc = run_suite(__file__, f"--probe-bin={missing}", self.OTHER_TEST)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn(f"--probe-bin: not an executable file: {missing}", proc.stderr)
+        self.assertNotIn("Ran ", proc.stderr)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    (probe_bin,), unittest_argv = take_binaries(sys.argv, "--probe-bin")
+    PROBE_BIN = probe_bin or PROBE_BIN
+    unittest.main(argv=unittest_argv, verbosity=2)

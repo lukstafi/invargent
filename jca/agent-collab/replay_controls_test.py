@@ -1638,7 +1638,7 @@ with TemporaryDirectory() as tmp:
     assert comp0.get("launch_error"), comp0
     assert any("failed to launch compiler" in e for e in data_bad_comp["errors"]), data_bad_comp["errors"]
 
-    # A launch error that quotes a path containing `injection ` exits 2, with no new option.
+    # A launch error exits 1 even when it quotes a path that contains `injection `.
     marked_elf = work / "injection compiler"
     shutil.copy2(bad_elf, marked_elf)
     marked_driver = work / "marked_launch_driver.py"
@@ -1648,7 +1648,8 @@ with TemporaryDirectory() as tmp:
     )
     for bad_compiler, driver in ((marked_elf, launch_driver), (bad_elf, marked_driver)):
         res = run_cli(["--compiler", str(bad_compiler), "--mode", "none", "--json", str(driver)])
-        assert res.returncode == 2, (bad_compiler, driver, res.returncode, res.stdout, res.stderr)
+        assert res.returncode == 1, (bad_compiler, driver, res.returncode, res.stdout, res.stderr)
+        assert any("injection " in e for e in json.loads(res.stdout)["errors"]), res.stdout
 
     # Launch failure on ocaml shim (truncated ELF ocaml binary).
     bad_ocaml_dir = work / "bad_ocaml_bin"
@@ -1711,7 +1712,7 @@ with TemporaryDirectory() as tmp:
     finally:
         replay_controls._popen_supervised = orig_popen_sup
     assert res_missing.returncode is None, res_missing
-    assert any("without reporting child status" in e for e in res_missing.errors), res_missing.errors
+    assert any("without reporting child status" in e.message for e in res_missing.errors), res_missing.errors
 
     # 5. Large status payload (128 KiB, generated inside the child to stay well under Linux's
     # per-argv MAX_ARG_STRLEN limit) succeeds without pipe-buffer deadlock across both readers.
@@ -1761,7 +1762,7 @@ with TemporaryDirectory() as tmp:
     finally:
         replay_controls._popen_supervised = orig_popen_sup
     assert res_big.timed_out is False and res_big.returncode is None, res_big
-    assert any(big_msg in e for e in res_big.errors), res_big.errors
+    assert any(big_msg in e.message for e in res_big.errors), res_big.errors
 
     # 6. Refused thread creation cannot break supervision or orphan a lock-holding child,
     # and any post-Popen exception in run_control or _run_supervisor cleans up its group.

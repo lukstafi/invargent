@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import guard_holes as gh
-from suite_options import take_binaries, write_wrapper
+from suite_options import run_suite, take_binaries, write_wrapper
 
 
 ROW = ["example", "sprint", "", "", ""]
@@ -700,15 +700,11 @@ let at_zero = only (Pick 0)
 class CommandLine(unittest.TestCase):
     PROBE_TEST = "GuardHoles.test_malformed_edits_fail_closed"
 
-    def run_suite(self, *arguments):
-        return subprocess.run([sys.executable, "-B", __file__, *arguments],
-                              capture_output=True, text=True, timeout=600)
-
     def test_named_test_runs_a_probe_without_an_exe_suffix(self):
         with tempfile.TemporaryDirectory(prefix="it's ") as directory:
             probe = Path(directory, "probe")
             ran = write_wrapper(probe, gh.PROBE)
-            proc = self.run_suite("--probe-bin", str(probe), self.PROBE_TEST)
+            proc = run_suite(__file__, "--probe-bin", str(probe), self.PROBE_TEST)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Ran 1 test ", proc.stderr)
             self.assertTrue(ran.exists(), "the suite ran another probe")
@@ -716,7 +712,7 @@ class CommandLine(unittest.TestCase):
     def test_missing_probe_is_refused_before_any_test(self):
         with tempfile.TemporaryDirectory() as directory:
             missing = Path(directory, "probe")
-            proc = self.run_suite(f"--probe-bin={missing}", self.PROBE_TEST)
+            proc = run_suite(__file__, f"--probe-bin={missing}", self.PROBE_TEST)
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn(f"--probe-bin: not an executable file: {missing}", proc.stderr)
         self.assertNotIn("Ran ", proc.stderr)

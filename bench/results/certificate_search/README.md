@@ -6,7 +6,7 @@ This directory holds the committed results, controls, and provenance for FSCD E2
 
 ```sh
 dune build src/ShapeProbe.exe && (cd lean && lake build) && python3 bench/certificate_search.py --verify-pin --verify-stubs --lean-replay --instance-timeout 30
-python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe
+python3 -B bench/test_certificate_search.py --probe-bin _build/default/src/ShapeProbe.exe
 ```
 
 - **Corpus revision**: `0014e1ea1de61a409e738308fa549aa640d03e7c`
