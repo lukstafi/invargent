@@ -14,6 +14,7 @@ open Num
 open NumLogic
 
 exception Budget_exhausted
+exception Infeasible_premises
 
 type stats = {
   mutable calls : int;
@@ -21,7 +22,6 @@ type stats = {
   mutable phase1_runs : int;
   mutable phase1_pivots : int;
   mutable infeasible_runs : int;
-  mutable repeated_infeasible_work : int;
   mutable phase2_pivots : int;
   mutable pivot_row_ops : int;
   mutable dense_pivot_work : int;
@@ -42,7 +42,6 @@ let make_stats () = {
   phase1_runs = 0;
   phase1_pivots = 0;
   infeasible_runs = 0;
-  repeated_infeasible_work = 0;
   phase2_pivots = 0;
   pivot_row_ops = 0;
   dense_pivot_work = 0;
@@ -225,13 +224,8 @@ let point_of_dict dict = extract_point dict
 
 let feasible_dict ?budget ?stats (rows : NumLinear.Linear.w list) : dict option =
   Option.iter (fun s -> s.phase1_runs <- s.phase1_runs + 1) stats;
-  let work_before = Option.fold ~none:0 ~some:(fun s -> s.dense_pivot_work) stats in
   let infeasible () =
-    Option.iter (fun s ->
-        if s.infeasible_runs > 0 then
-          s.repeated_infeasible_work <-
-            s.repeated_infeasible_work + s.dense_pivot_work - work_before;
-        s.infeasible_runs <- s.infeasible_runs + 1) stats;
+    Option.iter (fun s -> s.infeasible_runs <- s.infeasible_runs + 1) stats;
     None in
   let vars_set = ref VarSet.empty in
   let active = ref [] in
@@ -462,7 +456,7 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
        (mode <> NumLinear.Scale_only && !budget <= 0) ||
        List.length more_ineqn + List.length ineqn < min_batch
     then more_ineqn, ineqn
-    else (
+    else try
       stats.calls <- stats.calls + 1;
       let n_new = List.length more_ineqn in
       let n_old = List.length ineqn in
@@ -566,7 +560,7 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
         else
           try
             match feasible_dict ~budget ~stats premises with
-            | None -> items
+            | None -> raise Infeasible_premises
             | Some dict ->
               let norm_premises =
                 List.map NumLinear.Linear.normalize_cycle_row premises in
@@ -632,7 +626,7 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
                   try
                     stats.lp_queries <- stats.lp_queries + 1;
                     match feasible_dict ~budget ~stats others with
-                    | None -> take (item :: kept) rest
+                    | None -> raise Infeasible_premises
                     | Some dict ->
                       match entails_counterexample_dict ~budget ~stats dict item.lin with
                       | None ->
@@ -682,4 +676,5 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
           | [] -> List.rev acc
           | x :: xs -> loop (i + 1) (if keep.(i) then x :: acc else acc) xs in
         loop 0 [] rows in
-      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn)
+      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn
+    with Infeasible_premises -> NumLinear.refuted_batch

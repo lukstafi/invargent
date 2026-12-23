@@ -614,6 +614,7 @@ type lp_reduce_stats = {
   mutable lp_dropped_new : int;
   mutable lp_dropped_old : int;
   mutable budget_exhausted : int;
+  mutable infeasible_stops : int;
 }
 
 let make_lp_reduce_stats () = {
@@ -625,9 +626,17 @@ let make_lp_reduce_stats () = {
   lp_dropped_new = 0;
   lp_dropped_old = 0;
   budget_exhausted = 0;
+  infeasible_stops = 0;
 }
 
 exception Lp_budget_exhausted
+exception Infeasible_premises
+
+(* The rows of a solver call imply every premise of its reducer, so infeasible
+   premises refute the call. They entail this constant row. The solver finishes
+   the transitive bounds of its current row, then fails on this one without
+   pairing another pending row. *)
+let refuted_batch = [[], !/1, dummy_loc], []
 
 type tagged_lin = {
   idx : int;
@@ -677,7 +686,7 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
        (mode <> Scale_only && !budget <= 0) ||
        List.length more_ineqn + List.length ineqn < min_batch
     then more_ineqn, ineqn
-    else (
+    else try
       stats.calls <- stats.calls + 1;
       let n_new = List.length more_ineqn in
       let n_old = List.length ineqn in
@@ -796,7 +805,9 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
               let res =
                 try
                   match cycle_point ~pivot premises with
-                  | None -> items
+                  | None ->
+                    stats.infeasible_stops <- stats.infeasible_stops + 1;
+                    raise Infeasible_premises
                   | Some base_pt ->
                     let ce_check =
                       cycle_entails_counterexample ~lp_count ~pivot ~avoid premises dummy_loc in
@@ -902,4 +913,5 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
           | [] -> List.rev acc
           | x :: xs -> loop (i + 1) (if keep.(i) then x :: acc else acc) xs in
         loop 0 [] rows in
-      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn)
+      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn
+    with Infeasible_premises -> refuted_batch

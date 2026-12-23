@@ -24,16 +24,13 @@ exception Budget_exhausted
     [max_num_bits] and [max_den_bits] track peak numerator and denominator
     bit lengths across constraints, right-hand sides, and objectives.
     [infeasible_runs] counts the Phase I runs that proved their premises
-    infeasible, and [repeated_infeasible_work] the dense work of all but the
-    first. Within one reducer the first already decides the solver call,
-    whose rows imply every premise. *)
+    infeasible, at most one in a solver call. *)
 type stats = {
   mutable calls : int;
   mutable lp_queries : int;
   mutable phase1_runs : int;
   mutable phase1_pivots : int;
   mutable infeasible_runs : int;
-  mutable repeated_infeasible_work : int;
   mutable phase2_pivots : int;
   mutable pivot_row_ops : int;
   mutable dense_pivot_work : int;
@@ -93,7 +90,9 @@ val eval_w : Num.num Defs.VarMap.t -> NumLinear.Linear.w -> Num.num
 (** Build a pure per-region pending-row reducer for {!NumLogic.solve} matching
     {!NumLinear.make_pending_reducer}'s stratification, premise-eligibility
     rules ([can_expand_w] and [allow_premise_row]), and fallback semantics,
-    using bounded exact rational simplex in place of Seidel recursion. *)
+    using bounded exact rational simplex in place of Seidel recursion. It
+    also returns {!NumLinear.refuted_batch} for infeasible premises. Pruning
+    tests them too here, since Phase II needs a feasible basis. *)
 val make_pending_reducer :
   mode:NumLinear.lp_reduce_mode ->
   pivot_budget:int ->
