@@ -9,6 +9,10 @@ scheme is inserted and no inferred signature or runtime behaviour is compared.
 For an unavailable hole report, the JSON goal field supplies an opaque
 explanation. The driver groups equal strings without interpreting their prose.
 
+--slice K/N runs every N-th program of the manifest from the K-th, in the order
+of their names. The N slices cover the manifest without overlap, and moving a
+manifest row changes none of them.
+
 --compare reads the seven-column TSV emitted below. Before the exact header it
 skips non-TSV preamble lines. After the header it reads rows, blank lines and
 trailing footers marked by #, EXECUTION SLOT, EXECUTION HOLD, EXECUTION LEG
@@ -19,12 +23,18 @@ rows nor checks which fixtures ran. The comparison pairs baseline verdicts,
 edit strings and site outcomes by byte range. Unavailable explanations and
 footer totals do not affect agreement. It opens no fixtures and runs no
 compiler. Exit 1 means a difference, and exit 2 means invalid input.
+With --head, each side is the union of several reports, which may split the
+manifest differently. Two reports of one side may not share a program. A part
+missing from one side shows as rows unique to the other. A part missing from
+both sides goes unnoticed.
 
 --baseline builds and runs this checkout, then compares its rows with
 bench/results/guard_holes.tsv. It also compares unavailable explanations,
 since the README counts them, and reports a changed guard kind as a difference,
 since the sources may have changed too. Agreement therefore means that --record would
 leave the rows alone. Named programs are compared with their own rows only.
+A slice is compared with the rows of its programs and with those of programs
+that have left the manifest.
 Exit 1 means a difference, and exit 2 means that the run or its input failed.
 
 --record REPORT replaces the baseline rows of the programs a saved report
@@ -123,6 +133,20 @@ def read_report(path, *, strict=False):
         raise ValueError(f"{path}: guard report has no rows")
     if strict and not complete:
         raise ValueError(f"{path}: missing complete # eligible summary line")
+    return rows
+
+
+def read_parts(paths, *, strict=False):
+    """Unite the reports of one side of a comparison."""
+    rows = {}
+    source = {}
+    for path in paths:
+        part = read_report(path, strict=strict)
+        for program in sorted({key[0] for key in part}):
+            if program in source:
+                raise ValueError(f"{path}: {program} is also in {source[program]}")
+            source[program] = path
+        rows.update(part)
     return rows
 
 
@@ -333,9 +357,30 @@ def evaluate_fixture(row):
     return "accepted", [(site, *evaluate_site(row, source, site)) for site in sites]
 
 
-def run(rows, jobs):
+def parse_slice(text):
+    match = re.fullmatch(r"([0-9]+)/([0-9]+)", text)
+    if match is None or not 1 <= int(match[1]) <= int(match[2]):
+        raise argparse.ArgumentTypeError(f"bad slice {text!r}: expected K/N with 1 <= K <= N")
+    return int(match[1]), int(match[2])
+
+
+def check_unique(rows):
     if len({row[0] for row in rows}) != len(rows):
         raise ValueError("duplicate program name")
+
+
+def slice_rows(rows, part):
+    # Two slices could each take one of two equal names.
+    check_unique(rows)
+    k, n = part
+    selected = sorted(rows, key=lambda row: row[0])[k - 1::n]
+    if not selected:
+        raise ValueError(f"slice {k}/{n} selects no programs")
+    return selected
+
+
+def run(rows, jobs):
+    check_unique(rows)
     baselines = collections.Counter()
     outcomes = collections.Counter()
     unavailable_reasons = collections.Counter()
@@ -376,9 +421,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("programs", nargs="*")
     parser.add_argument("--jobs", type=int, help="parallel probes (default: 2)")
+    parser.add_argument("--slice", type=parse_slice, metavar="K/N",
+                        help="run the K-th of N slices that together cover the manifest")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--compare", nargs=2, metavar=("BASE", "HEAD"),
-                       help="compare two saved guard-hole TSV reports")
+    # A repeated --compare or --head adds reports: replacing them would skip a pair unseen.
+    modes.add_argument("--compare", nargs="+", action="extend", metavar="REPORT",
+                       help="compare two saved guard-hole TSV reports, BASE and HEAD; "
+                            "with --head, every REPORT is a part of the base")
+    parser.add_argument("--head", nargs="+", action="extend", metavar="REPORT",
+                        help="the parts of the head report for --compare")
     modes.add_argument("--baseline", action="store_true",
                        help="run this build and compare it with the committed baseline")
     modes.add_argument("--record", metavar="REPORT",
@@ -386,15 +437,23 @@ def main(argv=None):
     modes.add_argument("--readme", action="store_true",
                        help="rewrite the README totals from the baseline")
     parser.add_argument("--strict", action="store_true",
-                        help="require the final summary in both --compare reports")
+                        help="require the final summary in every --compare report")
     args = parser.parse_args(argv)
     if args.strict and not args.compare:
         parser.error("--strict requires --compare")
-    if (args.compare or args.record or args.readme) and (args.programs or args.jobs is not None):
-        parser.error("--compare, --record and --readme take no programs and no --jobs")
+    if args.head and not args.compare:
+        parser.error("--head requires --compare")
+    if args.compare and not args.head and len(args.compare) != 2:
+        parser.error("--compare takes two reports, or the base's parts with --head and the head's")
+    if (args.compare or args.record or args.readme) and (
+            args.programs or args.slice or args.jobs is not None):
+        parser.error("--compare, --record and --readme take no programs, no --slice and no --jobs")
+    if args.slice and args.programs:
+        parser.error("--slice divides the whole manifest and takes no programs")
     try:
         if args.compare:
-            base, head = (read_report(path, strict=args.strict) for path in args.compare)
+            sides = (args.compare, args.head) if args.head else ([path] for path in args.compare)
+            base, head = (read_parts(paths, strict=args.strict) for paths in sides)
             lines, changed = differences(base, head)
             print(*lines, sep="\n")
             return int(changed)
@@ -409,13 +468,19 @@ def main(argv=None):
             return 0
         # Read first, so that a malformed baseline does not cost a corpus run.
         base = read_report(BASELINE) if args.baseline else None
-        selection = ev.select_programs(ev.one_search(ev.load_programs()), args.programs)
+        manifest = ev.one_search(ev.load_programs())
+        selection = (slice_rows(manifest, args.slice) if args.slice
+                     else ev.select_programs(manifest, args.programs))
         subprocess.run(["dune", "build", "src/GuardProbe.exe"], cwd=ev.ROOT, check=True)
         head = run(selection, 2 if args.jobs is None else args.jobs)
         if base is None:
             return 0
         if args.programs:
             base = {key: row for key, row in base.items() if key[0] in args.programs}
+        elif args.slice:
+            # Every slice reports the programs that left the manifest.
+            others = {row[0] for row in manifest} - {row[0] for row in selection}
+            base = {key: row for key, row in base.items() if key[0] not in others}
         lines, changed = differences(base, head, every_field=True)
         # The prefix keeps a saved run readable by --compare and --record.
         print(*("# " + line for line in lines), sep="\n")

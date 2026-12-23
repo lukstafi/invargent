@@ -242,7 +242,7 @@
 (rule
  (alias runtest)
  (deps ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py
-       ../bench/suite_options.py
+       ../bench/suite_options.py ../bench/programs.tsv
        ../bench/auto_settings.tsv ../bench/README.md ../bench/results/guard_holes.tsv)
  (action (run python3 -B ../bench/test_guard_holes.py --probe-bin %{exe:GuardProbe.exe})))
 

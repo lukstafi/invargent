@@ -10424,6 +10424,32 @@ let tests =
           ["-only-name"; short; "-only-exact"; "liquid_gauss"];
         refused "Cannot combine -only-exact and -only-test"
           ["-only-exact"; short; "-only-test"; "InvarGenT:0"]);
+      "-list-names prints for each case the full name that -only-exact takes" >:: (fun () ->
+        let printer = String.concat "\n" in
+        let paths = listed_tests [] in
+        (* The later of two listing options wins over the helper's. *)
+        let names = listed_tests ["-list-names"] in
+        assert_equal ~msg:"one name per case" ~printer:string_of_int
+          (List.length paths) (List.length names);
+        (* -only-exact refuses a name that no case or two cases have, so the
+           names together select every case only if each selects its own. *)
+        let selectors = List.concat_map (fun name -> ["-only-exact"; name]) names in
+        assert_equal ~msg:"the names select every case" ~printer
+          paths (listed_tests selectors);
+        let short = "InvarGenT:liquid_gauss" in
+        assert_equal ~msg:"a selection lists its own names" ~printer
+          [short] (listed_tests ["-only-exact"; short; "-list-names"]);
+        List.iter2 (fun path name ->
+            if List.mem name [short; "InvarGenT:pointwise_rbtree_rotate"] then
+              assert_equal ~msg:name ~printer [path]
+                (listed_tests ["-only-exact"; name]))
+          paths names;
+        let status, printed, message =
+          list_tests ["-list-names"; "-only-test"; List.hd paths] in
+        assert_equal ~msg:message (Unix.WEXITED 2) status;
+        assert_equal ~printer [] printed;
+        assert_bool message
+          (contains message "Cannot combine -list-names and -only-test"));
       "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
         let msg = "Quantifier violation" in
         let loc = Defs.dummy_loc in

@@ -71,8 +71,8 @@ verified by running and what you verified by reading.
   <substring> [-only-name <substring>...]` (`dune exec src/Tests.exe -- -only-name <substring>
   -list-test` previews matching cases and needs no slot). OUnit2's positional `-only-test` paths
   (`InvarGenT:7:InvarGenT:N`) shift when a sibling adds a case, so prefer `-only-name`. Where a
-  case's name is a substring of a sibling's, `-only-exact <full name>` runs that case alone; the full
-  name is the one on its `[time]` line. Iterate on targeted batches. A slot refusal leaves the
+  case's name is a substring of a sibling's, `-only-exact <full name>` runs that case alone; `-list-names`
+  prints the full names. Iterate on targeted batches. A slot refusal leaves the
   suite unrun. Use the test batch's own exit status when recording a result.
 - **The full suite runs under your standing reservation. It needs no `EXECUTION_REQUEST`.**
   This is InvarGenT's exception to the full-suite rule in *Requests*. The separate request

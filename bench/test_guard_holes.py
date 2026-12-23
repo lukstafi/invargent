@@ -186,6 +186,64 @@ class GuardReportComparison(unittest.TestCase):
                 self.assertEqual(proc.stdout, "")
 
 
+class SplitReports(unittest.TestCase):
+    OTHER = "other\t\t\tbaseline\taccepted\t\t\n"
+
+    def compare(self, base, head, *options):
+        """Compare two sides, each a list of report bodies."""
+        with tempfile.TemporaryDirectory() as directory:
+            sides = []
+            for side, bodies in (("base", base), ("head", head)):
+                sides.append([Path(directory, f"{side}-{i}.tsv") for i in range(len(bodies))])
+                for path, body in zip(sides[-1], bodies):
+                    path.write_text(HEADER + body, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, "-B", gh.__file__, *options, "--compare", *sides[0],
+                 "--head", *sides[1]], capture_output=True, text=True, timeout=15)
+
+    def test_sides_may_be_split_differently(self):
+        whole, parts = [BASELINE + SITE + self.OTHER], [self.OTHER, BASELINE + SITE]
+        for base, head in ((whole, parts), (parts, whole), (parts, parts[::-1])):
+            proc = self.compare(base, head)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(proc.stdout, "No baseline, edit or outcome differences.\n")
+
+    def test_a_change_or_a_missing_part_is_a_difference(self):
+        parts = [self.OTHER, BASELINE + SITE]
+        for head, line in (
+                ([self.OTHER, BASELINE + SITE.replace("b <= a", "b < a")],
+                 "example [1,4): edit changed ('b <= a' -> 'b < a')\n"),
+                (parts[1:], "Base only: other baseline\n")):
+            proc = self.compare(parts, head)
+            self.assertEqual((proc.returncode, proc.stdout), (1, line), proc.stderr)
+
+    def test_overlapping_parts_are_refused(self):
+        # The parts share a program but no row.
+        proc = self.compare([BASELINE, SITE], [BASELINE + SITE])
+        self.assertEqual((proc.returncode, proc.stdout), (2, ""))
+        self.assertIn("base-1.tsv: example is also in ", proc.stderr)
+
+    def test_repeated_options_add_parts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory, name) for name in ("b1", "h1", "b2", "h2")]
+            for path, body in zip(paths, (BASELINE, BASELINE.replace("accepted", "refuted"),
+                                          self.OTHER, self.OTHER)):
+                path.write_text(HEADER + body, encoding="utf-8")
+            b1, h1, b2, h2 = paths
+            proc = subprocess.run(
+                [sys.executable, "-B", gh.__file__, "--compare", b1, "--head", h1,
+                 "--compare", b2, "--head", h2], capture_output=True, text=True, timeout=15)
+        self.assertEqual((proc.returncode, proc.stdout), (
+            1, "example baseline: baseline verdict changed ('accepted' -> 'refuted')\n"), proc.stderr)
+
+    def test_strict_reads_every_part(self):
+        whole = [BASELINE + SITE + self.OTHER + SUMMARY]
+        for last, status in ((SUMMARY, 0), ("", 2)):
+            proc = self.compare(whole, [self.OTHER + SUMMARY, BASELINE + SITE + last], "--strict")
+            self.assertEqual(proc.returncode, status, proc.stderr)
+        self.assertIn("head-1.tsv: missing complete # eligible summary line", proc.stderr)
+
+
 class CommittedBaseline(unittest.TestCase):
     """The baseline modes, on a two-program manifest in a scratch directory."""
 
@@ -276,6 +334,48 @@ class CommittedBaseline(unittest.TestCase):
         self.assertIn("# Head only: gamma baseline", out)
         self.assertIn("# Base only: beta [2,9)", out)
 
+    def test_slice_runs_its_programs_by_name(self):
+        self.answers["aardvark"] = self.answers["beta"]
+        for part, programs in (("1/2", ["aardvark", "beta"]), ("2/2", ["alpha"])):
+            status, out, _ = self.main("--slice", part)
+            self.assertEqual(status, 0)
+            self.assertEqual([line.split("\t")[0] for line in out.splitlines()
+                              if "\tbaseline\t" in line], programs)
+
+    def test_slice_reports_manifest_changes(self):
+        self.capture()
+        for part in ("1/2", "2/2"):
+            self.assertEqual(self.main("--baseline", "--slice", part)[0], 0)
+        self.answers["gamma"] = "inference_failed", []
+        del self.answers["beta"]
+        reports = {part: self.main("--baseline", "--slice", part) for part in ("1/2", "2/2")}
+        for part, joined in (("1/2", False), ("2/2", True)):
+            status, out, _ = reports[part]
+            self.assertEqual(status, 1)
+            self.assertIn("# Base only: beta [2,9)", out)
+            self.assertEqual("# Head only: gamma baseline" in out, joined)
+            self.assertNotIn("only: alpha", out)
+            path = self.root / "part.tsv"
+            path.write_text(out, encoding="utf-8")
+            self.assertEqual(self.main("--record", str(path))[0], 0)
+        self.assertEqual(self.main("--baseline")[0], 0)
+
+    def test_refused_selections(self):
+        self.capture()
+        for args, reason in (
+                *((["--slice", part], "expected K/N with 1 <= K <= N")
+                  for part in ("0/2", "3/2", "1", "1/2/3", "a/b")),
+                (["--slice", "3/3"], "slice 3/3 selects no programs"),
+                (["--slice", "1/2", "alpha"], "takes no programs"),
+                (["--slice", "1/2", "--readme"], "no --slice"),
+                (["--compare", "a", "b", "c"], "--compare takes two reports"),
+                (["--compare", "a"], "--compare takes two reports"),
+                (["--baseline", "--head", "a"], "--head requires --compare")):
+            with self.subTest(args=args):
+                status, out, err = self.main(*args)
+                self.assertEqual((status, out), (2, ""))
+                self.assertIn(reason, err)
+
     def test_failed_run_is_not_a_difference(self):
         self.capture()
         with patch.object(gh, "evaluate_fixture", side_effect=RuntimeError("solver died")):
@@ -361,6 +461,23 @@ class CommittedBaseline(unittest.TestCase):
         gh.README.symlink_to(real)
         self.assertIn("not a regular file", self.main("--readme")[2])
         self.assertEqual(real.read_bytes(), before[1])
+
+
+class ManifestSlices(unittest.TestCase):
+    def test_slices_cover_the_manifest_without_overlap(self):
+        rows = gh.ev.load_programs()
+        names = sorted(row[0] for row in rows)
+        for n in (1, 2, 3, 12, len(rows)):
+            with self.subTest(n=n):
+                slices = [gh.slice_rows(rows, (k, n)) for k in range(1, n + 1)]
+                self.assertEqual(sorted(row[0] for part in slices for row in part), names)
+                self.assertEqual([gh.slice_rows(rows[::-1], (k, n)) for k in range(1, n + 1)],
+                                 slices, "the order of the manifest's rows moved a slice")
+
+    def test_shared_name_is_refused_in_every_slice(self):
+        for part in ((1, 2), (2, 2)):
+            with self.assertRaisesRegex(ValueError, "duplicate program name"):
+                gh.slice_rows([ROW, ROW], part)
 
 
 class CommittedTotals(unittest.TestCase):
