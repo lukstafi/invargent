@@ -1831,6 +1831,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
+            hole_recursive_use = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -1953,6 +1954,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
+            hole_recursive_use = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
             hole_seq_eligible = ref false;
@@ -2312,6 +2314,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t2; hole_scope = pattern_scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
+            hole_recursive_use = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -6085,7 +6088,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        the bounds on that type. A call has a fresh instance of the scheme, so
        its equations do not reach the hole's own type.
      The first list holds plain facts, and the second holds the bounds that
-     have a premise, for [settle_arm_requires]. The answer is [None] when no
+     have a premise, for [settle_arm_requires]. The answer is [`Conflict] when no
      one type states what the calls require together. A bound that is itself a
      premise, or that comes from opening a package, requires nothing.
      Nothing is read in an item with a variable that its callers choose. The
@@ -6093,7 +6096,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      tell. Such a variable belongs to a written scheme, or a constructor pattern
      opens it, since a caller packed it. The report is then the graph's, as it
      is where a limit stops the reading: there is no telling whether the calls
-     conflict. *)
+     conflict. Both cases answer [`Skipped], which says nothing about the hole,
+     while [`Read ([], [])] says that nothing was found. *)
   let item_requires ?max_rows h given_sep =
     let atoms, lets = Lazy.force solved_item in
     let solve t = subst_typ given_sep.cnj_typ (subst_typ sb t) in
@@ -6119,7 +6123,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                              (Lazy.force definitions)) in
     if written_scheme
     || List.exists (fun (_, a) -> VarSet.exists opened (fvs_atom a)) atoms
-    then Some ([], []) else
+    then `Skipped else
     (* [passed] holds the variables of the definitions called on the way to
        [ty], where they belong to another instance than the hole's. The
        [conditions] of those definitions are given at the hole, so alone they
@@ -6333,7 +6337,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                        else a :: kept) rest in
       let requires = equal_types @ List.rev (irredundant [] (List.map snd plain)) in
       match check_conjunction_sat empty_q requires with
-      | Error () -> None
+      | Error () -> `Conflict
       | Ok (sep, _) ->
         (* A polymorphic value can meet two calls although it does not meet
            their common type, as [fun x -> x] meets [Integer 0 → Integer n]
@@ -6350,7 +6354,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | [] | [_] -> true
           | _ -> List.for_all (fun ty -> indices ty < 2) types
                  && List.exists (fun ty -> stay_apart (fvs_typ ty)) types in
-        if not combined then None
+        if not combined then `Conflict
         else
           (* Where a call's variable equals one of the scheme's, the report
              keeps the scheme's name. *)
@@ -6359,7 +6363,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               | Some w when var_sort v = Type_sort && not (VarSet.mem w nice_names)
                             && not (VarMap.mem w ren) -> VarMap.add w v ren
               | _ -> ren) nice_names VarMap.empty in
-          Some (hvsubst_formula ren requires,
+          `Read (hvsubst_formula ren requires,
                 List.map (fun (under, a) ->
                     let under = hvsubst_formula ren under in
                     let outer = VarSet.union in_scope (VarSet.union nice_names
@@ -6369,15 +6373,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                      ar_binders = VarSet.diff (fvs_formula under) outer;
                      ar_atoms = hvsubst_formula ren [a]}) conditional)
     with
-    | Contradiction _ -> None
+    | Contradiction _ -> `Conflict
     | Exit | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
-    | NumDefs.Coefficient_overflow -> Some ([], []) in
-  let report h =
+    | NumDefs.Coefficient_overflow -> `Skipped in
+  let is_plain h = h.hole_cases = None && h.hole_guard = None in
+  let report_observed h =
     let refuse = refused h.hole_loc in
-    match !(h.hole_obs_unavailable) with
-    | Some msg -> refuse msg
-    | None ->
-    let plain = h.hole_cases = None && h.hole_guard = None in
+    let plain = is_plain h in
     (* Guards use the lambda links separately. *)
     let facts o =
       if h.hole_guard = None then observed_with_links o else observed (Lazy.force o) in
@@ -6386,9 +6388,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let base_given_sep = unify ~use_quants:false empty_q base_given in
     let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
     match if plain then item_requires ?max_rows h base_given_sep
-      else Some ([], []) with
-    | None -> refuse obs_later_use_msg
-    | Some (requires, premised) ->
+      else `Read ([], []) with
+    | `Conflict -> refuse obs_later_use_msg
+    | `Skipped when !(h.hole_recursive_use) -> refuse obs_recursive_use_msg
+    | (`Skipped | `Read _) as reading ->
+    let requires, premised = match reading with
+      | `Skipped -> [], []
+      | `Read found -> found in
     let base_requires = requires @ base_requires in
     let arm_requires = List.map (fun r ->
         {r with ar_premise = Option.map resolve r.ar_premise;
@@ -6439,6 +6445,85 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        | Some {guard_outcome = Guard_undecided; _}, Some (Result_unknown _), None -> second
        | _ -> first)
     | _ -> first in
+  (* Whether a hole whose type is a variable can have any type, also one that
+     mentions the variables of the definition. A call gives the hole's type at
+     the call's arguments, so [let _ = Two (g True, g 0) in ?] admits [0] but
+     not the parameter of [g].
+     Each call equates its result with the hole's type at those arguments.
+     Nothing constrains the hole when every result is a variable, different
+     arguments give different results, and no result occurs in the arguments
+     it depends on: the equations can then be solved one after another. A
+     result that another definition generalizes is followed to the calls of
+     that definition, unless its variable comes from outside. All the arguments
+     of a call count, since a hole in an inner definition can also use the
+     variables of the outer one.
+     A value of a result's own type stays outside: no hole of a recursive
+     function can be filled with a pair that holds its result. *)
+  let free_at_calls h =
+    match Lazy.force item_types with
+    | None -> false
+    | Some (solve, _) ->
+      (* What a call has for the variable [v], and for the rest of the
+         definition's type. *)
+      let rec at v (found, args as acc) = function
+        | TCons (c, ts), TCons (c', ts')
+          when c = c' && List.compare_lengths ts ts' = 0 ->
+          List.fold_left (at v) acc (List.combine ts ts')
+        | Fun (a, b), Fun (a', b') -> at v (at v acc (a, a')) (b, b')
+        | t, t' when var_of_typ t = Some v -> t' :: found, args
+        | _, t' -> found, t' :: args in
+      let defs = List.map (fun (bound, phi, def, calls) ->
+          let {cnj_typ; _} = unify ~use_quants:false empty_q phi in
+          let vars_in vs = fvs_typs (List.map (fun v ->
+              solve (subst_typ cnj_typ (TVar v))) (VarSet.elements vs)) in
+          let outer = VarSet.diff (fvs_formula phi) bound in
+          def, VarSet.diff (vars_in bound) (vars_in outer),
+          solve (subst_typ cnj_typ def), List.map solve calls)
+          (Lazy.force definitions) in
+      let results = ref [] in
+      let rec follow path v deps =
+        List.for_all (fun (def, bound, ty, calls) ->
+            not (VarSet.mem v bound)
+            || not (List.mem def path) && List.for_all (fun call ->
+                match at v ([], []) (ty, call) with
+                | t :: found, args when List.for_all ((=) t) found ->
+                  (match var_of_typ t with
+                   | None -> false
+                   | Some r ->
+                     match List.assoc_opt r !results with
+                     | Some (equation, _) -> equation = (v, args)
+                     | None ->
+                       let deps = VarSet.union (fvs_typs args) (VarSet.diff deps bound) in
+                       results := (r, ((v, args), deps)) :: !results;
+                       List.compare_length_with !results 64 <= 0
+                       && follow (def :: path) r deps)
+                | _ -> false) calls) defs in
+      let rec solvable = function
+        | [] -> true
+        | results ->
+          let waiting, solved = List.partition (fun (_, (_, deps)) ->
+              List.exists (fun (r, _) -> VarSet.mem r deps) results) results in
+          solved <> [] && solvable waiting in
+      match var_of_typ (solve h.hole_goal) with
+      | Some goal -> follow [] goal VarSet.empty && solvable !results
+      | None -> false in
+  (* A recursive call has its own instance of the hole's type, so a use of its
+     result constrains the hole only through the item's constraint (#1099).
+     Only a hole of any type is cleared. An index could have a bound that
+     [item_requires] misses, since it does not read what a call takes from
+     another definition's inferred precondition. *)
+  let report h =
+    match !(h.hole_obs_unavailable) with
+    | Some msg -> refused h.hole_loc msg
+    | None when not !(h.hole_recursive_use) -> report_observed h
+    | None ->
+      let refusal = refused h.hole_loc obs_recursive_use_msg in
+      if not (is_plain h) then refusal
+      else match try_report h.hole_loc (fun () ->
+          let r = report_observed h in
+          if r.any_type && free_at_calls h then r else refusal) with
+        | {Holes.status = Holes.Goal; _} as r -> r
+        | _ -> refusal in
   let seen = Hashtbl.create 8 in
   List.filter_map (fun h ->
       if Hashtbl.mem seen h.hole_loc then None else (

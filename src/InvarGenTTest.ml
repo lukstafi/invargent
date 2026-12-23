@@ -4270,7 +4270,8 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
    ]);
   ("#1031: holes returned through a recursive call's result" >:::
    (* The reports of a program's holes in source order: [Refused] for a hole whose
-      value the recursive result carries to a use, and [Kept] for any other. *)
+      value the recursive result carries to a use that may constrain it, and
+      [Kept] for any other. *)
    let positive = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 |hole} in
    let refused = `Refused "use of a recursive call's result" in
@@ -4539,7 +4540,7 @@ external let id : ∀a. a → a = "fun x -> x"
      "unused binding", "let rec g = fun k -> let r = g 0 in ? in g 1",
      [any];
      "ignored argument", "let rec g = fun k -> let _ = (fun _ -> 0) (g 0) in ? in g 1",
-     [refused];
+     [any];
      "result discarded after a partial application",
      "let rec g = fun a -> let _ = g 0 0 in fun b -> let _ = positive ? in b in g 1 2",
      [`Kept ("Integer n", ["0 ≤ n"])];
@@ -4547,22 +4548,22 @@ external let id : ∀a. a → a = "fun x -> x"
      [any];
      "forwarded by a function written at the call",
      "let rec g = fun k -> let _ = (fun x -> x) (g 0) in ? in g 1",
-     [refused];
+     [any];
      "forwarded by a recursive function",
      "let rec h = fun x -> x in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
-     [refused];
+     [any];
      "second argument of a function written at the call",
      "let rec g = fun k -> let _ = (fun x y -> y) 0 (g 0) in ? in g 1",
-     [refused];
+     [any];
      "second argument of a recursive function",
      "let rec h = fun x y -> y in let rec g = fun k -> let _ = h 0 (g 0) in ? in g 1",
-     [refused];
+     [any];
      "closure passed to a recursive function that ignores it",
      "let rec h = fun q -> 0 in let rec g = fun k -> let r = g 0 in let _ = h (fun y -> r) in ? in g 1",
-     [refused];
+     [any];
      "recursive function passed to a function that forwards it",
      "let rec h = fun q -> q in let rec g = fun k -> let _ = h g in ? in g 1",
-     [refused];
+     [any];
      "returned by a closure that is never called",
      "let rec g = fun k -> let r = g 0 in let m = fun y -> r in ? in g 1",
      [any];
@@ -4598,7 +4599,7 @@ external let id : ∀a. a → a = "fun x -> x"
      [`Kept ("Integer n", ["0 ≤ n"])];
      "argument a recursive function ignores",
      "let rec h = fun _ -> 0 in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
-     [refused];
+     [any];
      "discarded component of a tuple",
      "let rec g = fun k -> let (_, _) = (g 0, 0) in ? in g 1",
      [any];
@@ -4629,7 +4630,78 @@ external let id : ∀a. a → a = "fun x -> x"
      [`Kept ("Integer k", [])];
      (* A value for each activation would make a new closure at every level. *)
      "closure over the result", "let rec g = fun k -> let r = g k in let _ = g (fun x -> r) in ? in g 1",
+     [any];
+     (* The item's constraint decides what these uses ask of the hole (#1099). *)
+     "argument that a function written at the call never uses",
+     "let rec g = fun k -> let _ = (fun x -> 0) (g 0) in ? in g 1",
+     [any];
+     "bound result that a function written at the call never uses",
+     "let rec g = fun k -> let r = g 0 in let _ = (fun x -> 0) r in ? in g 1",
+     [any];
+     "harmless use beside a requirement on another variable",
+     "let rec g = fun k -> let _ = (fun x -> 0) (g 0) in (fun y -> let _ = positive u in y) ? in g 1",
+     [`Kept ("any type", ["0 ≤ n"])];
+     "harmless use before a constraining one",
+     "let rec g = fun k -> let _ = (fun x -> 0) (g 0) in let _ = positive (g 1) in ? in g 1",
      [refused];
+     "harmless use after a constraining one",
+     "let rec g = fun k -> let _ = positive (g 1) in let _ = (fun x -> 0) (g 0) in ? in g 1",
+     [refused];
+     (* The constraint gives [Integer n] and misses [0 ≤ n]. *)
+     "inferred precondition of a recursive function",
+     "let rec g = fun k -> let rec h = fun x -> positive x in let _ = h (g 0) in ? in g 1",
+     [refused];
+     "result joined with the parameter",
+     "let rec g = fun k -> let _ = Two (g 0, k) in ? in g 1",
+     [refused];
+     "result joined with the parameter it was called with",
+     "let rec g = fun k -> let _ = Two (g k, k) in ? in g 1",
+     [refused];
+     "result joined with the parameter by a recursive function",
+     "let rec g = fun k -> let rec h = fun x -> Two (x, k) in let _ = h (g 0) in ? in g 1",
+     [refused];
+     (* Each filling without a variable fits the next programs. The parameter
+        [k] does not: its type differs between the calls. *)
+     "results of different calls joined",
+     "let rec g = fun k -> let _ = Two (g True, g 0) in ? in g 1",
+     [refused];
+     "result joined with its own argument",
+     "let rec g = fun k -> let m = fun x -> Two (x, g x) in ? in g 1",
+     [refused];
+     "results of different calls joined, hole in an inner function",
+     "let rec g = fun k -> let _ = Two (g True, g 0) in let rec q = fun w -> ? in q in g 1",
+     [refused];
+     "results of equal calls joined",
+     "let rec g = fun k -> let _ = Two (g 0, g 0) in ? in g 1",
+     [any];
+     "result captured by a recursive alias",
+     "let rec g = fun k -> let r = g 0 in let rec a = fun y -> r in let (_, _) = a 0 in (?, 0) in g 1",
+     [any];
+     "result captured by a recursive alias, joined with another call's",
+     "let rec g = fun k -> let r = g 0 in let rec a = fun y -> r in let _ = Two (a 0, g True) in ? in g 1",
+     [refused];
+     "calls that no one type meets",
+     "let rec g = fun k -> let _ = Two (g 0, 0) in let _ = Two (g 0, True) in ? in g 1",
+     [refused];
+     (* A caller of [w] chooses [n], so the constraint is not read. *)
+     "harmless use under a written scheme",
+     "let rec w : ∀n. Integer n → Bool = fun v -> \
+        let rec g = fun k -> let _ = (fun x -> 0) (g 0) in ? in let _ = g 1 in True in w",
+     [refused];
+     "constraining use under a written scheme",
+     "let rec w : ∀n. Integer n → Bool = fun v -> \
+        let rec g = fun k -> let _ = positive (g 0) in ? in let _ = g 1 in True in w",
+     [refused];
+     (* The constraint is not read for a split, whose arms have goals of their own. *)
+     "case split", "let rec g = fun k -> let _ = (fun x -> 0) (g 0) in match k with ? in g True",
+     [refused];
+     "case split after a constraining use",
+     "let rec g = fun k -> let _ = positive (g 0) in match k with ? in g True",
+     [refused];
+     "harmless use beside an unresolved branch",
+     "let rec g = fun a -> let m = function True -> (fun x -> 0) (g 0 True) | False -> 0 in \
+        fun b -> match b with True -> ? | False -> g a b in g",
+     [`Refused "unresolved branch"];
    ] @ [
      "command line" >:: (fun () ->
          let source = positive ^ "let f = fun u -> let rec g = fun k -> let _ = positive (g 0) in ? in g 1\n" in
