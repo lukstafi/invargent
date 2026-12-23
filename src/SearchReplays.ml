@@ -63,33 +63,21 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
       | Ok prob ->
         let env = SearchWiring.num_env () in
         map_check_verdict (Guard_abd_impl.check_branches ~env ~extra_guard:[] prob) in
-    (* Normalization gives every let continuation and nested branch a
-       clause of its own, and the solver picks a type witness per clause.
-       Pairing each clause with each clause of the copy brings any two of
-       their result equations together. *)
-    let gs_check_paired ~copy_vars branch_input =
+    (* The copy of a loop's body only has to agree with the original on the
+       result, so the clauses that show an arm unreachable play no part. *)
+    let gs_check_instances branch_input =
       match prepare_guard_problem branch_input with
       | Error msg -> Infer.Guard_fails (Some msg)
       | Ok prob ->
         let positive (_, concl) =
           not (List.exists (function CFalse _ -> true | _ -> false) concl) in
-        let in_copy (steps, concl) =
-          let vs = fvs_formula (List.concat_map snd steps @ concl) in
-          VarSet.exists (fun v -> VarSet.mem v copy_vars) vs in
-        let copy, original = List.partition in_copy (List.filter positive prob.branches) in
-        let pair cs = List.concat_map (fun (s1, c1) ->
-            List.map (fun (s2, c2) -> s1 @ s2, c1 @ c2) copy) cs in
-        let branches = match original, copy with
-          | _, [] -> original
-          (* No premise separates the instances, so each clause mentions both. *)
-          | [], _ -> pair copy
-          | _ -> pair original in
-        if branches = [] then Infer.Guard_check_undecided "no clause pairs with its copy"
-        else
+        match List.filter positive prob.branches with
+        | [] -> Infer.Guard_check_undecided "no clause gives the result a type"
+        | branches ->
           let env = SearchWiring.num_env () in
           map_check_verdict (Guard_abd_impl.check_branches ~env ~extra_guard:[]
                                { prob with GuardAbd.branches; arms = [] }) in
-    { Infer.gs_abduce; gs_check_else_negation; gs_check_branch; gs_check_paired }
+    { Infer.gs_abduce; gs_check_else_negation; gs_check_branch; gs_check_instances }
 
   let preserving_reachable_assert ~get_round ~set_round ~is_limit orig retry =
     match orig with

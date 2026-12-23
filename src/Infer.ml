@@ -950,8 +950,7 @@ type guard_solver = {
   gs_check_branch :
     guard_branch_input ->
     guard_check_verdict;
-  gs_check_paired :
-    copy_vars:Defs.VarSet.t ->
+  gs_check_instances :
     guard_branch_input ->
     guard_check_verdict;
 }
@@ -3352,31 +3351,23 @@ type unguarded_result =
       scope, unless it is existential. *)
 
 (* A copy of [cn] with the free variables in [ren] renamed and every binder
-   fresh, so that the copy and the original can share one prefix. [fresh]
-   collects the new binders. *)
-let rec freshen_cnstrnt ?(fresh = ref VarSet.empty) ren cn =
-  let recur = freshen_cnstrnt ~fresh in
-  let binders ren vs =
-    let vs, ren = freshen_binders ren vs in
-    fresh := VarSet.union vs !fresh; vs, ren in
-  match cn with
+   fresh, so that the copy and the original can share one prefix. *)
+let rec freshen_cnstrnt ren = function
   | A phi -> A (hvsubst_formula ren phi)
-  | And cns -> And (List.map (recur ren) cns)
-  | Impl (prem, cn) -> Impl (hvsubst_formula ren prem, recur ren cn)
-  | All (vs, cn) -> let vs, ren = binders ren vs in All (vs, recur ren cn)
-  | Ex (vs, cn) -> let vs, ren = binders ren vs in Ex (vs, recur ren cn)
+  | And cns -> And (List.map (freshen_cnstrnt ren) cns)
+  | Impl (prem, cn) -> Impl (hvsubst_formula ren prem, freshen_cnstrnt ren cn)
+  | All (vs, cn) -> let vs, ren = freshen_binders ren vs in All (vs, freshen_cnstrnt ren cn)
+  | Ex (vs, cn) -> let vs, ren = freshen_binders ren vs in Ex (vs, freshen_cnstrnt ren cn)
   | Or (b0, disjs, cn) ->
     (* The prefix binds [b0] where it first meets an unbound one. *)
     let b0, ren = match VarMap.find_opt b0 ren with
       | Some w -> w, ren
-      | None ->
-        let w = freshen_var b0 in
-        fresh := VarSet.add w !fresh; w, VarMap.add b0 w ren in
+      | None -> let w = freshen_var b0 in w, VarMap.add b0 w ren in
     Or (b0, List.map (fun (bs, c_cn, entered, tr) ->
-        let bs, ren = binders ren bs in
-        bs, recur ren c_cn, hvsubst_formula ren entered, tr) disjs,
-        recur ren cn)
-  | ArmCheck _ -> cn
+        let bs, ren = freshen_binders ren bs in
+        bs, freshen_cnstrnt ren c_cn, hvsubst_formula ren entered, tr) disjs,
+        freshen_cnstrnt ren cn)
+  | ArmCheck _ as cn -> cn
   | RigidInhab (phi, lc) -> RigidInhab (hvsubst_formula ren phi, lc)
 and freshen_binders ren vs =
   VarSet.fold (fun v (vs, ren) ->
@@ -4872,10 +4863,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              else
                let copy_vs, ren =
                  freshen_binders VarMap.empty (VarSet.union aliases instance_vars) in
-               let fresh = ref copy_vs in
                let copy = Impl (hvsubst_formula ren entry_prem_raw,
-                                freshen_cnstrnt ~fresh ren joint_body) in
-               match gs.gs_check_paired ~copy_vars:!fresh
+                                freshen_cnstrnt ren joint_body) in
+               match gs.gs_check_instances
                        (wrap_body ~copies:copy_vs ?use_checks (And [joint_body; copy], unres)) with
                | Guard_checks -> Guard_checks, false
                | Guard_fails _ -> Guard_fails (Some recursive_result_msg), true

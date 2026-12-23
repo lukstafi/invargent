@@ -9751,12 +9751,9 @@ let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
       withheld (precondition "need_le") (needs_more "m ≤ 0")
         (checks ^ "assert num y <= y; need_le y (g y)");
       (* The assertion holds of the result, and something else fails. *)
-      withheld (precondition "need_le") (needs_more "m ≤ 0")
-        (checks ^ "let z = g y in assert num 0 <= z; need_le y z");
-      List.iter (withheld "else branch is undecided under the negation \
-                           (existential integer witness could not be discharged)"
-                   (needs_more "m ≤ 0"))
-        [checks ^ "assert num 0 <= (g y); need_le y (g y)";
+      List.iter (withheld (precondition "need_le") (needs_more "m ≤ 0"))
+        [checks ^ "let z = g y in assert num 0 <= z; need_le y z";
+         checks ^ "assert num 0 <= (g y); need_le y (g y)";
          checks ^ "need_le y (g y); assert num 0 <= (g y); ()"];
       withheld (precondition "need_pos") Num_deadcode
         (checks ^ "let z = g y in assert num 0 <= z; need_pos z");
@@ -9897,6 +9894,8 @@ datacons Least : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Least i
       (* No requirement fails without the other. *)
       withheld "the caller's requirements on the shared result fail together" Num_deadcode
         (checks "" "let w = pick () in need_le w (g y); need_pos w");
+      (* A nested call in each arm of the guard. *)
+      offered (checks "" "if y <= 0 then need_le y (g y) else need_le 0 (g 1)");
       (* The report cannot settle this one, and inference accepts it. *)
       offered (checks "" "need_le 1 (plus (g y))");
       (* An inferred local takes what it needs as its own precondition. *)
