@@ -110,32 +110,42 @@ let fill source filling =
          assert_failure (Printf.sprintf "%s\nin %s" (Printexc.to_string exn) filled))
   | _ -> invalid_arg ("HoleFillTest.fill: not one hole in " ^ source)
 
+(* The integers that {!admits} tries for each variable. They reach past every
+   number in the programs below. *)
+let window = List.init 16 (fun i -> i - 4)
+
 (* A filling fits when its type can equal the goal under the facts the report
-   states. The goal of "any type" is a variable, which equals any type. A
-   conditional requirement must be met where its premise can hold (#1101):
-   inference refuses a filling that only other inputs would excuse. Wherever
-   one premise holds, so must the conclusions of all the premises it implies,
-   for the same values of the other parameters. *)
+   states. The goal of "any type" is a variable, which equals any type.
+
+   Inference refuses a filling that only other inputs would excuse, so a
+   conditional requirement must be met wherever its premise can hold (#1101).
+   For each such premise, some values of the variables must make it true
+   together with every implication of the report. At fixed values an atom is
+   true or false, so no premise has to be proved from the others.
+
+   Only values in [window] are tried. When all the right ones lie outside it,
+   a filling is excluded wrongly. If inference accepts that filling, the test
+   fails, so the limit cannot hide a lost requirement. *)
 let admits r ty =
   match r.Holes.goal with
   | None -> assert_failure "a report without a goal"
   | Some goal ->
     let possible phi = Result.is_ok (Infer.check_conjunction_sat Defs.empty_q
         (Terms.Eqty (goal, ty, Defs.dummy_loc) :: phi @ r.requires @ r.given)) in
-    let implied phi atom = match atom with
-      | Terms.A (Terms.Num_atom (NumDefs.Leq _ as a)) ->
-        (match NumDefs.int_complement a with
-         | Some neg -> not (possible (Terms.A (Terms.Num_atom neg) :: phi))
-         | None -> false)
-      | _ -> List.mem (Terms.replace_loc_atom Defs.dummy_loc atom)
-               (List.map (Terms.replace_loc_atom Defs.dummy_loc) phi) in
-    let rec activate phi pending =
-      let active, pending = List.partition (fun c ->
-          List.for_all (implied phi) c.Holes.premise) pending in
-      if active = [] then phi
-      else activate (List.concat_map (fun c -> c.Holes.conclusion) active @ phi) pending in
+    let variables = Defs.VarSet.elements (Terms.fvs_formula
+        (List.concat_map (fun c -> c.Holes.premise @ c.Holes.conclusion) r.conditional)) in
+    let equals v value = Terms.A (Terms.Num_atom (NumDefs.Eq
+        (NumDefs.Lin (1, 1, v), NumDefs.Cst (value, 1), Defs.dummy_loc))) in
+    let met point {Holes.premise; conclusion} =
+      let holds = List.for_all (fun atom -> possible (atom :: point)) in
+      not (holds premise) || holds conclusion in
+    let rec has_point phi = function
+      | [] -> List.for_all (met phi) r.conditional
+      | v :: rest -> List.exists (fun value ->
+          let phi = equals v value :: phi in
+          possible phi && has_point phi rest) window in
     possible [] && List.for_all (fun {Holes.premise; _} ->
-        not (possible premise) || possible (activate premise r.conditional)) r.conditional
+        not (possible premise) || has_point premise variables) r.conditional
 
 type verdict =
   | Agrees
@@ -427,6 +437,25 @@ let same_premise =
 let nested_premises =
   {|let f = fun u v -> (fun x -> match u with y when x <= 5 -> positive v | y when x <= 10 -> below v x | _ -> True) ?|}
 
+(* These programs also exclude [-1], each for its own reason. *)
+let joint = [
+  same_premise; nested_premises;
+  (* A bound on a rational has no complement among the atoms. *)
+  {|datatype Gate : num
+datacons High : ∀z[0 ≤ z]. Gate z
+datacons Other : ∀z. Gate z
+let f = fun u -> (fun x -> match u with High -> positive x | Other -> True) ?|};
+  (* The two index equations say the same in different words. *)
+  {|datatype Gate : int
+datacons Zero : Gate 0
+datacons Twice : ∀n[2 n = 0]. Gate n
+let f = fun u v -> (fun x -> match u with Zero when x <= 5 -> positive v | Twice when x <= 5 -> below v x | _ -> True) ?|};
+  (* One of the last two premises always holds, and neither follows from the
+     first. *)
+  {|let f = fun u v w -> (fun x -> match u with y when x <= 5 && w <= 0 -> below v x | y when x <= 5 && u <= 0 -> positive v | y when x <= 5 && 1 <= u -> positive v | _ -> True) ?|};
+  {|let f = fun u v w -> (fun x -> match u with y when x <= 5 && w <= 0 -> below v x | y when x <= 5 && u <= w -> positive v | y when x <= 5 && w <= u -> positive v | _ -> True) ?|};
+]
+
 (* The issues' own programs, each with its report as well as its verdict.
    Refusals and correct reports are pinned here too. *)
 let named = [
@@ -589,8 +618,8 @@ let check_named cause (source, report, verdict) =
       ~printer:(fun (report, verdict) -> report ^ " -- " ^ show_verdict verdict)
       (report, verdict) found
 
-(* Inference reaches a search limit on [-1] here, so {!judge} would let the
-   report admit it. *)
+(* Inference reaches a search limit on [-1] in most of these programs, so
+   {!judge} would let the report admit it. *)
 let check_joint source =
   match report_of source with
   | None -> assert_failure ("inference does not finish " ^ source)
@@ -601,7 +630,7 @@ let check_joint source =
 
 let tests = "HoleFill" >::: [
     "#1101: one value meets every implication" >:: (fun () ->
-        List.iter check_joint [same_premise; nested_premises]);
+        List.iter check_joint joint);
     "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
     "#1100: fixed run" >::: List.map (fun family ->
