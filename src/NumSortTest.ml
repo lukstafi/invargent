@@ -1143,24 +1143,26 @@ let c3_abd_tests =
 
     "#1110: the trial of a redundant equation costs no candidate work" >:: (fun () ->
       let saved_cands = !SearchConfig.num_abd_candidates_count in
-      Fun.protect ~finally:(fun () -> SearchConfig.num_abd_candidates_count := saved_cands) (fun () ->
-          SearchConfig.num_abd_candidates_count := 0;
-          let settings = SearchWiring.settings_of_globals () in
-          let bvs = VarSet.singleton n in
-          let q = make_bvs_q ~bvs ~unis:[m] in
-          let check rigid_params =
-            let call = mk_abd_call ~bvs ~rigid_params () in
-            (* The live arm of the extremum proves the conclusion. *)
-            let brs = [
-              true, [], parse_num_formula "0 = max(n, m) ∧ m <= -1", parse_num_formula "n = 0";
-            ] in
-            match run_n ~settings q call ~discard:[] ~negatives:[] brs with
-            | Ok ((_, ans), _) ->
-              assert_equal ~printer:(Terms.pr_to_str Terms.pr_formula)
-                [] (List.map (fun a -> Terms.A (Terms.Num_atom a)) ans)
-            | Error (e, _) -> assert_failure (Printexc.to_string e) in
-          check VarSet.empty;
-          check (VarSet.singleton m)));
+      let check ~limit ~discard prem concl answer =
+        Fun.protect ~finally:(fun () -> SearchConfig.num_abd_candidates_count := saved_cands) (fun () ->
+            SearchConfig.num_abd_candidates_count := limit;
+            let settings = SearchWiring.settings_of_globals () in
+            let bvs = vars_of_list [n; j; k; i] in
+            let q = make_bvs_q ~bvs ~unis:[m] in
+            List.iter (fun rigid_params ->
+                let call = mk_abd_call ~bvs ~rigid_params () in
+                match run_n ~settings q call ~discard ~negatives:[]
+                        [true, [], parse_num_formula prem, parse_num_formula concl] with
+                | Ok ((_, ans), _) ->
+                  assert_equal ~printer:Fun.id answer (formula_str ans)
+                | Error (e, _) -> assert_failure (Printexc.to_string e))
+              [VarSet.empty; VarSet.singleton m]) in
+      (* The live arm of each extremum proves its equation. *)
+      check ~limit:0 ~discard:[] "0 = max(n, m) ∧ m <= -1" "n = 0" "";
+      (* The trials run out of work while they prepare a rotation, which the
+         search without them needs to avoid the discarded answer. *)
+      check ~limit:4 ~discard:[parse_num_formula "k = i"]
+        "0 = max(n, m) ∧ 1 = max(j, m) ∧ m <= -1" "n = 0 ∧ j = 1 ∧ k = i" "i + 1 = j + k + n");
 
     "c3: #383 real seeded-probe control through Native_num_sort.abd" >:: (fun () ->
       (* Dead extremum arm keeps sibling live under nodeadcode; zero fail budget

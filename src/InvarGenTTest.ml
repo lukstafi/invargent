@@ -957,6 +957,18 @@ let run_cli_on_source ?(prefix = "invargent_cli_src_") ~streams extra_args sourc
       write_text_file src_file source;
       run_cli ~streams (extra_args @ [src_file]))
 
+(* Status, output and trace of [-verify] of [source] against [interface] in
+   [dir]. The interface must stay as it is. *)
+let verify_interface ~streams dir flags source interface =
+  let src_file = Filename.concat dir "p.gadt" in
+  let sig_file = Filename.concat dir "p.gadti" in
+  write_text_file src_file source;
+  write_text_file sig_file interface;
+  let result = run_cli ~streams ("-verify" :: flags @ [src_file]) in
+  assert_equal ~msg:"verify must leave .gadti bytes unchanged" ~printer:Fun.id
+    interface (input_file sig_file);
+  result
+
 (* Verify [file] in process with a callback that only observes contract
    verdicts; true when the run still refuses with a message naming [needle]. *)
 let observer_refuses file needle =
@@ -22792,19 +22804,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
          let val_f lower =
            binary ^ "val f : ∀k, n. Binary k → Binary n → ∃i[i ≤ n + k ∧ " ^ lower ^
            " ≤ i ∧ k ≤ i]. Binary i\n" in
-         (* Status, output and trace of [-verify] against [interface], which
-            must stay as it is. *)
          let verify source interface =
            with_export_dir ~prefix:"invargent_1110_" (fun dir ->
-               let src_file = Filename.concat dir "p.gadt" in
-               let sig_file = Filename.concat dir "p.gadti" in
-               write_text_file src_file source;
-               write_text_file sig_file interface;
-               let result =
-                 run_cli ~streams:Split ["-verify"; "-no_ml"; "-trace"; src_file] in
-               assert_equal ~msg:"verify must leave .gadti bytes unchanged" ~printer:Fun.id
-                 interface (input_file sig_file);
-               result) in
+               verify_interface ~streams:Split dir ["-no_ml"; "-trace"] source interface) in
          let verifies_in solves source interface =
            let st, out, err = verify source interface in
            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st;
@@ -22862,16 +22864,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              (Unix.WEXITED 2) st;
            assert_bool (Printf.sprintf "%s: expected %S in:\n%s" label needle out)
              (contains out needle) in
-         (* [-verify] of [source] against [interface], which must stay as it is. *)
          let verify dir ?(flags=["-no_ml"]) source interface =
-           let src_file = Filename.concat dir "p.gadt" in
-           let sig_file = Filename.concat dir "p.gadti" in
-           write_text_file src_file source;
-           write_text_file sig_file interface;
-           let result = run_invargent_cli ("-verify" :: flags @ [src_file]) in
-           assert_equal ~msg:"verify must leave .gadti bytes unchanged" ~printer:Fun.id
-             interface (input_file sig_file);
-           result in
+           let status, out, _ = verify_interface ~streams:Merged dir flags source interface in
+           status, out in
          let generate dir source =
            let src_file = Filename.concat dir "p.gadt" in
            write_text_file src_file source;
