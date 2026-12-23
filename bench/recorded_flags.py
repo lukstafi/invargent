@@ -20,7 +20,8 @@ def _words_setting(action: argparse.Action) -> list[str]:
         return [flag]
     if action.choices is not None:
         return [flag, next(str(c) for c in action.choices if c != action.default)]
-    if action.type in (int, float):
+    # A flag that validates its number has a type of its own, but still a numeric default.
+    if action.type in (int, float) or isinstance(action.default, (int, float)):
         # The fraction has more digits than "%g" prints.
         step = 1 if action.type is int else 1 / 3
         return [flag, str((action.default or 0) + step)]

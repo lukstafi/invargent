@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -844,14 +846,28 @@ class RegenerationCommandTests(unittest.TestCase):
             },
         )
 
-    def test_regeneration_records_negative_limits(self) -> None:
+    def test_regeneration_records_exact_limits(self) -> None:
         parser = e2.build_arg_parser()
         for flag in ("--instance-timeout", "--budget-control-timeout"):
-            for value in ("-0.00009999999", "-inf", "-2"):
+            for value in ("0.00009999999", "2", "1e16"):
                 with self.subTest(flag=flag, value=value):
-                    args = parser.parse_args(["--lean-replay", f"{flag}={value}"])
+                    args = parser.parse_args(["--lean-replay", flag, value])
                     steps = _regen_segments(e2._build_regen_command(args, "unchecked"))
                     self.assertEqual(parser.parse_args(steps[-1][2:]), args)
+
+    def test_limits_must_be_positive_and_finite(self) -> None:
+        parser = e2.build_arg_parser()
+        for flag in ("--instance-timeout", "--budget-control-timeout"):
+            for value in ("-1", "0", "-0.0", "nan", "inf", "-inf", "1e999", "soon"):
+                with self.subTest(flag=flag, value=value):
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
+                        parser.parse_args([f"{flag}={value}"])
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn(
+                        f"argument {flag}: not a positive finite number of seconds: {value!r}",
+                        stderr.getvalue(),
+                    )
 
     def test_explicit_default_probe_is_not_rebuilt(self) -> None:
         probe = str(cs.DEFAULT_PROBE_BIN.resolve())
