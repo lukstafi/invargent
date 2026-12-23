@@ -116,6 +116,33 @@ SYNTHETIC_HORN_EXPORT = (
 SYNTHETIC_GADTI = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
 CHECKER_SUMMARY = "Checker: 7 obligations, 3 solver queries, 0.004s\n"
 
+# The compiler options `parity_tally.py --add-flag` accepts. A new option goes
+# here only if a tally run with it still classifies correctly: it may change
+# how the compiler infers or checks, but not which files it reads or writes,
+# what it prints, or which solver decides. Any other option goes to
+# `parity_tally.RESERVED_FLAGS`.
+SEARCH_AND_CHECKER_FLAGS = frozenset("""
+    -auto -auto_timeout
+    -keep_assert_false -allow_dead_code -force_no_dead_code
+    -term_abduction_timeout -term_abduction_fail -no_alien_prem
+    -convergence_step -early_postcond_abd -iterations_timeout
+    -num_abduction_rotations -num_prune_at -num_abduction_timeout
+    -num_abduction_candidates -num_abduction_fail -num_search_rows
+    -guard_abduction_work -no_num_abduction -more_general_num -passing_ineq_trs
+    -affine_penalty -reward_constrn -complexity_penalty -concl_abd_penalty
+    -abd_lin_thres_scaling -abd_pow_scaling
+    -prefer_bound_to_local -prefer_bound_to_outer -only_off_by_1
+    -same_with_assertions -stronger_pruning -richer_answers -prefer_guess
+    -more_existential
+    -postcond_rotations -postcond_opti_limit -postcond_subopti_limit
+    -disable -no_cycles
+    -check_rlimit
+""".split())
+# They annotate the generated OCaml, which the tally's `-no_ml` suppresses.
+# Fixtures carry `-full_annot`, so the tally has to accept it.
+ANNOTATION_FLAGS = frozenset(
+    ("-full_annot", "-not_annotating_fun", "-annotating_letin", "-let_in_fallback"))
+
 
 def temp_parent():
     parent = os.environ.get("RUNNER_TEMP")
@@ -1808,6 +1835,9 @@ class RoundTripTest(unittest.TestCase):
                 self.assertEqual(
                     sorted(path.name for path in work.glob("invargent-round-trip-*/*")),
                     ["liquid_gauss_rowMax_2.gadt", "liquid_gauss_rowMax_2.gadti"] if keep else [])
+                self.assertEqual(
+                    re.findall(r"^Kept liquid_gauss_rowMax_2: (.*)$", proc.stderr, re.M),
+                    [str(path) for path in work.iterdir()])
 
     def test_auto_row_verifies_under_the_winning_settings(self):
         args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000,
@@ -1887,6 +1917,54 @@ echo "val $name : Int" > broader_guard.gadti
                                          evaluate.signature_sha256("val acyclic : Int"))
                         self.assertEqual(rows[3]["outcome"], "rejects")
                         self.assertEqual(rows[3]["budget_hints"], "-num_search_rows")
+
+    def test_keep_prints_the_directory_of_each_run(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "compiler")
+            compiler.write_text("""#!/bin/sh
+[ "$*" != -list_strategies ] || { echo 'cycle_external external strategy'; exit 0; }
+echo 'Strategies reached: cycle_external'
+echo 'val x : Int' > broader_guard.gadti
+""", encoding="utf-8")
+            compiler.chmod(0o755)
+
+            def run(mode, *keep):
+                """Return stderr, the table without its times, and the directories left."""
+                work = Path(scratch, "work" + mode + "".join(keep))
+                work.mkdir()
+                out = Path(scratch, "out" + mode + "".join(keep))
+                proc = run_evaluate([mode, *keep, "--compiler", str(compiler), "--jobs", "2",
+                                     "--out", str(out), "broader_guard"],
+                                    dict(os.environ, TMPDIR=str(work)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                table, = out.iterdir()
+                header, columns, rows = evaluate.read_csv_with_header(table)
+                header = [line for line in header
+                          if not line.startswith(("date:", "load average"))]
+                rows = [{k: v for k, v in row.items() if not k.endswith("time")} for row in rows]
+                return proc.stderr, (header, columns, rows), set(
+                    map(str, work.glob("invargent-ablation-*")))
+
+            default = ["broader_guard"]
+            for mode, labels in (
+                ("--reached-only", default),
+                ("--ablation-single-pass", default + [
+                    "broader_guard -disable all", "broader_guard -disable cycle_external",
+                    "broader_guard -no_cycles"]),
+            ):
+                with self.subTest(mode=mode):
+                    stderr, plain, left = run(mode)
+                    self.assertNotIn("Kept", stderr)
+                    self.assertEqual(left, set())
+                    stderr, kept, left = run(mode, "--keep")
+                    self.assertEqual(kept, plain)
+                    printed = re.findall(r"^Kept (.*): (/.*)$", stderr, re.M)
+                    self.assertEqual(sorted(label for label, _ in printed), labels)
+                    self.assertEqual({path for _, path in printed}, left)
+                    self.assertEqual(len(left), len(labels))
+                    for path in left:
+                        self.assertEqual(sorted(os.listdir(path)),
+                                         ["broader_guard.gadt", "broader_guard.gadti"])
 
     def test_unsupported_no_cycles_is_not_an_inference_rejection(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
@@ -4865,7 +4943,7 @@ class ManifestTagsTest(unittest.TestCase):
             )
         source_bytes, _ = evaluate.read_fixture("fixed_orbit")
         untagged_row = ["planted_written_cycle", "sprint", "-full_annot", "", ""]
-        args = types.SimpleNamespace(infer_timeout=180, compiler=None)
+        args = types.SimpleNamespace(infer_timeout=180, compiler=None, keep=False)
         base = evaluate.infer_alone(untagged_row, args, [], source_bytes)
         self.assertEqual(base["verdict"], "accepts")
         self.assertIn("cycle_written", base["reached"])
@@ -4921,7 +4999,7 @@ class ManifestTagsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-reached-unit-", dir=temp_parent()
         ) as out:
-            args = types.SimpleNamespace(infer_timeout=180, jobs=2, out=out, compiler=None)
+            args = types.SimpleNamespace(infer_timeout=180, jobs=2, out=out, compiler=None, keep=False)
             tc = [
                 "date: 2026-12-09T00:00:00",
                 "invargent: deadbeef",
@@ -5003,7 +5081,7 @@ class ManifestTagsTest(unittest.TestCase):
             )
         selected = ["broader_guard", "fixed_orbit", "separate_precondition"]
         by_name_manifest = {row[0]: row for row in evaluate.load_programs()}
-        direct_args = types.SimpleNamespace(infer_timeout=180, compiler=None)
+        direct_args = types.SimpleNamespace(infer_timeout=180, compiler=None, keep=False)
         direct = {}
         for prog in selected:
             src, _ = evaluate.read_fixture(prog)
@@ -6403,7 +6481,7 @@ class CheckerTimeoutTest(unittest.TestCase):
         with mock.patch.object(evaluate, "run_split", side_effect=fake_run):
             evaluate.infer_alone(
                 ["broader_guard", "sprint", "", "", ""],
-                types.SimpleNamespace(infer_timeout=180, compiler=None),
+                types.SimpleNamespace(infer_timeout=180, compiler=None, keep=False),
                 [],
                 b"let x = 0\n",
             )
@@ -6517,7 +6595,7 @@ class BudgetHintsTest(unittest.TestCase):
 
     def test_infer_alone_and_write_ablation_record_multiple_hints(self):
         row = ["binary_plus_harder", "gadt", "", "", ""]
-        args = types.SimpleNamespace(infer_timeout=180, jobs=1, ablation_full=False, compiler=None)
+        args = types.SimpleNamespace(infer_timeout=180, jobs=1, ablation_full=False, compiler=None, keep=False)
 
         def fake_run(cmd, timeout, cwd=None, stdin=None):
             if "-disable" not in cmd:
@@ -7402,6 +7480,24 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(calls["capped_pair"], plain_calls["capped_pair"])
             self.assertEqual(calls["broader_guard"],
                              ["-iterations_timeout 24 -check_timeout 45000"])
+
+    def test_every_compiler_option_is_classified_for_add_flag(self):
+        help_text = subprocess.run([evaluate.EXE, "-help"], capture_output=True, text=True,
+                                   encoding="utf-8", check=True, timeout=10).stdout
+        names = set()
+        for line in help_text.splitlines()[1:]:
+            option = re.match(r"  (-\S+) ", line)
+            self.assertIsNotNone(option, f"not an option line: {line!r}")
+            names.add(option[1])
+        # `--add-flag` cannot spell a name with two dashes.
+        names.remove("--help")
+        reserved = parity_tally.RESERVED_FLAGS.keys()
+        accepted = SEARCH_AND_CHECKER_FLAGS | ANNOTATION_FLAGS
+        self.assertEqual(reserved & accepted, set(), "options both reserved and accepted")
+        self.assertEqual(names - reserved - accepted, set(),
+                         "new options: add each to RESERVED_FLAGS or SEARCH_AND_CHECKER_FLAGS")
+        self.assertEqual((reserved | accepted) - names, set(),
+                         "classified options that the compiler no longer has")
 
     def test_flag_overrides_refuse_before_any_fixture_runs(self):
         with tempfile.TemporaryDirectory(

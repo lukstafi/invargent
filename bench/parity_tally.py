@@ -193,6 +193,8 @@ TRACE_PASS = re.compile(
 FLAG_NAME = re.compile(r"-[A-Za-z][A-Za-z0-9_]*")
 # Options `--add-flag` refuses: those the tally passes itself, and those that
 # replace the inference run or change the output the tally classifies.
+# `bench/test_evaluate.py` lists the options it accepts, and fails on an option
+# of the compiler that is in neither list.
 RESERVED_FLAGS = {
     "-check_timeout": "use --check-timeout",
     "-trace": "use --cli-pass-counts",
