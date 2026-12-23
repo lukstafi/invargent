@@ -9905,6 +9905,10 @@ datacons Least : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Least i
       offered (checks "" "if y <= 0 then need_le y (g y) else need_le 0 (g 1)");
       (* The report cannot settle this one, and inference accepts it. *)
       offered (checks "" "need_le 1 (plus (g y))");
+      (* A true assertion beside it does not answer for it. *)
+      offered (checks "" "let z = g y in assert num 0 <= z; need_le 1 (plus z)");
+      withheld assertion Num_deadcode
+        (checks "" "let z = g y in assert num 1 <= z; need_le 1 (plus z)");
       (* An inferred local takes what it needs as its own precondition. *)
       offered "let rec h y = need_le y (g y) in ()";
       offered "let rec h y = g y in ()";

@@ -4691,11 +4691,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                | Some (_, [], [TVar v], _, pvs) -> not (List.mem v pvs)
                | Some _ -> false
                | None -> true in
-           let scheme_fvs_raw (vs, phi, ty) =
-             VarSet.diff (VarSet.union (fvs_typ ty) (fvs_formula phi)) (vars_of_list vs) in
            let raw_goal = subst_typ typ_sb (subst_typ sb h.hole_goal) in
            let locals_fvs = List.fold_left (fun acc b ->
-               VarSet.union acc (scheme_fvs_raw b.Holes.scheme))
+               VarSet.union acc (scheme_fvs b.Holes.scheme))
                VarSet.empty raw_locals in
            let use_checks = subst_formula typ_sb use_checks in
            (* An inferred caller may itself return the still-open result.
@@ -5032,12 +5030,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    | None, Guard_fails _ ->
                      Some "the caller's requirements on the shared result fail together"
                    | None, _ -> None in
-                 match msg, List.assoc_opt Assertion alone, together with
-                 | Some _, _, _ -> Some (Guard_fails msg)
-                 | None, Some (Guard_check_undecided msg), _
-                 | None, Some Guard_checks, Guard_check_undecided msg ->
-                   undecided_assertion msg
-                 | None, _, _ -> None in
+                 match msg, List.assoc_opt Assertion alone with
+                 | Some _, _ -> Some (Guard_fails msg)
+                 | None, Some (Guard_check_undecided msg) -> undecided_assertion msg
+                 | None, _ -> None in
              List.fold_left (fun acc group ->
                  if acc <> None then acc else check_group group) None groups in
            let check_joint_if_result comps_raw =
