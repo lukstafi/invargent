@@ -32,6 +32,7 @@ open OUnit
 let prelude = {|datatype Two : type
 datacons Two : ∀a. a * a ⟶ Two a
 external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _ _ -> true"
 external let neg : ∀n. Integer n → Integer (-n) = "fun x -> -x"
 external let id : ∀a. a → a = "fun x -> x"
 datatype Plain : int
@@ -112,15 +113,29 @@ let fill source filling =
 (* A filling fits when its type can equal the goal under the facts the report
    states. The goal of "any type" is a variable, which equals any type. A
    conditional requirement must be met where its premise can hold (#1101):
-   inference refuses a filling that only other inputs would excuse. *)
+   inference refuses a filling that only other inputs would excuse. Wherever
+   one premise holds, so must the conclusions of all the premises it implies,
+   for the same values of the other parameters. *)
 let admits r ty =
   match r.Holes.goal with
   | None -> assert_failure "a report without a goal"
   | Some goal ->
     let possible phi = Result.is_ok (Infer.check_conjunction_sat Defs.empty_q
         (Terms.Eqty (goal, ty, Defs.dummy_loc) :: phi @ r.requires @ r.given)) in
-    possible [] && List.for_all (fun {Holes.premise; conclusion} ->
-        not (possible premise) || possible (premise @ conclusion)) r.conditional
+    let implied phi atom = match atom with
+      | Terms.A (Terms.Num_atom (NumDefs.Leq _ as a)) ->
+        (match NumDefs.int_complement a with
+         | Some neg -> not (possible (Terms.A (Terms.Num_atom neg) :: phi))
+         | None -> false)
+      | _ -> List.mem (Terms.replace_loc_atom Defs.dummy_loc atom)
+               (List.map (Terms.replace_loc_atom Defs.dummy_loc) phi) in
+    let rec activate phi pending =
+      let active, pending = List.partition (fun c ->
+          List.for_all (implied phi) c.Holes.premise) pending in
+      if active = [] then phi
+      else activate (List.concat_map (fun c -> c.Holes.conclusion) active @ phi) pending in
+    possible [] && List.for_all (fun {Holes.premise; _} ->
+        not (possible premise) || possible (activate premise r.conditional)) r.conditional
 
 type verdict =
   | Agrees
@@ -157,18 +172,24 @@ let show_report r =
   String.concat ", " (Holes.goal_str r :: Holes.atoms_str r.Holes.requires
                       @ List.map Holes.implication_str r.Holes.conditional)
 
-(** The report and the verdict on it, or [None] when inference does not
-    finish the program with its hole. *)
-let judge source =
+(** The report on a program's hole, or [None] when inference does not finish
+    the program with its hole. *)
+let report_of source =
   let reports = ref [] in
   match infer ~on_holes:(fun rs -> reports := rs @ !reports) source with
   | exception (Terms.Contradiction _ | Terms.NoAnswer _ | Defs.Attempt_timeout
               | Fun.Finally_raised Defs.Attempt_timeout) -> None
   | () ->
-    let r = match !reports with
-      | [r] -> r
-      | rs -> assert_failure
-                (Printf.sprintf "%d reports for %s" (List.length rs) source) in
+    (match !reports with
+     | [r] -> Some r
+     | rs -> assert_failure
+               (Printf.sprintf "%d reports for %s" (List.length rs) source))
+
+(** The report and the verdict on it. *)
+let judge source =
+  match report_of source with
+  | None -> None
+  | Some r ->
     (* Filling the hole resets the state that prints the report's variables. *)
     let report = show_report r in
     let verdict = match r.Holes.status with
@@ -400,6 +421,12 @@ let families = [
     known = [] };
 ]
 
+(* At [-1] some [v] meets either conclusion, and none meets both. *)
+let same_premise =
+  {|let f = fun u v -> (fun x -> match u with True when x <= 5 -> positive v | False when x <= 5 -> below v x | _ -> True) ?|}
+let nested_premises =
+  {|let f = fun u v -> (fun x -> match u with y when x <= 5 -> positive v | y when x <= 10 -> below v x | _ -> True) ?|}
+
 (* The issues' own programs, each with its report as well as its verdict.
    Refusals and correct reports are pinned here too. *)
 let named = [
@@ -462,6 +489,8 @@ let named = [
     (* Inference accepts [-1] and gives [f] a precondition on [v]. *)
     {|let f = fun u v -> (fun x -> match u with y when x <= v -> positive v | _ -> True) ?|},
     "Integer k, k ≤ n ⟹ 0 ≤ n", Agrees;
+    same_premise, "Integer k, k ≤ 5 ⟹ 0 ≤ n, k ≤ 5 ⟹ n ≤ k", Agrees;
+    nested_premises, "Integer k, k ≤ 5 ⟹ 0 ≤ n, k ≤ 10 ⟹ n ≤ k", Agrees;
     {|let f = fun u -> (fun x -> match u with True -> (fun y -> positive x) | False -> (fun y -> True)) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     {|let f = fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?|},
@@ -560,7 +589,19 @@ let check_named cause (source, report, verdict) =
       ~printer:(fun (report, verdict) -> report ^ " -- " ^ show_verdict verdict)
       (report, verdict) found
 
+(* Inference reaches a search limit on [-1] here, so {!judge} would let the
+   report admit it. *)
+let check_joint source =
+  match report_of source with
+  | None -> assert_failure ("inference does not finish " ^ source)
+  | Some r ->
+    assert_equal ~msg:source ~printer:(String.concat " ") ["0"; "4"]
+      (List.filter_map (fun (name, _, ty) ->
+           if List.mem name integers && admits r ty then Some name else None) fillings)
+
 let tests = "HoleFill" >::: [
+    "#1101: one value meets every implication" >:: (fun () ->
+        List.iter check_joint [same_premise; nested_premises]);
     "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
     "#1100: fixed run" >::: List.map (fun family ->

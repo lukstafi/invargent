@@ -1268,13 +1268,20 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | TCons (c, [_]) when c = integertype && not (CNames.mem c shadowed_scalars) -> true
     | TCons (c, []) when c = booltype && not (CNames.mem c shadowed_scalars) -> true
     | _ -> false in
-  let rec cns_arg_scalars = function
+  (* Which parameters of an arrow [admits] accepts, and whether its result is
+     a trusted scalar. A type variable as the result gives [open_result]. *)
+  let rec arrow_params ~admits ~open_result = function
     | Fun (arg, r) ->
-      (match cns_arg_scalars r with
-       | Some (rest, ret_sc) -> Some (is_trusted_scalar arg :: rest, ret_sc)
-       | None -> None)
-    | TVar _ -> None
+      Option.map (fun (rest, ret_sc) -> admits arg :: rest, ret_sc)
+        (arrow_params ~admits ~open_result r)
+    | TVar _ -> open_result
     | ret -> Some ([], is_trusted_scalar ret) in
+  let cns_arg_scalars = arrow_params ~admits:is_trusted_scalar ~open_result:None in
+  (* A callee cannot invoke an argument of arbitrary type. *)
+  let unknown_params (vs, _, ty) =
+    arrow_params ty ~open_result:(Some ([], false)) ~admits:(function
+        | TVar v -> List.mem v vs
+        | arg -> is_trusted_scalar arg) in
   let contracts = Hashtbl.create 2 in
   (* Structural contracts of the local definitions completed so far. Guard
      collection may run beside hole observation, and needs [contracts] with
@@ -2374,7 +2381,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
      | [] ->
        (* A body can be free of holes while one of its tests has some. *)
        on_hole_obs HoleObs.empty_obs_stats
-     | new_holes -> run_obs_graph ~on_hole_obs ~globals:gamma0 ~scalar_params:cns_arg_scalars new_holes root_oe);
+     | new_holes -> run_obs_graph ~on_hole_obs ~globals:gamma0 ~unknown_params new_holes root_oe);
   (* Keep every variable a hole's report will name (#432). *)
   Option.iter (List.iter (fun h ->
       let observed = List.concat_map (fun o ->

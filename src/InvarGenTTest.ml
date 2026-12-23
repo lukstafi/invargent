@@ -4851,6 +4851,8 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _
 external let neg : ∀n. Integer n → Integer (-n) = "fun x -> -x"
 external let add : ∀m, n. Integer m → Integer n → Integer (m + n) = "fun x y -> x + y"
 external let app : ∀n. Integer n → (Integer n → Bool) → Bool = "fun x f -> f x"
+external let keep : ∀n, a. Integer n → a → a = "fun _ y -> y"
+external let pick : ∀a, n. a → Integer n → a = "fun x _ -> x"
 datatype Plain : int
 datacons Any : ∀n. Integer n ⟶ Plain n
 datacons Nothing : ∀n. Plain n
@@ -4926,6 +4928,13 @@ let f |hole} ^ item ^ "\n") in
      "arm that returns a function without captures",
      "= fun u -> (fun x -> match u with True -> (fun y -> True) | False -> (let _ = positive x in fun y -> True)) ?",
      Some "Integer n", ["0 ≤ n"];
+     "arm that discards a closure over the hole in a tuple",
+     "= fun u -> (fun x -> match u with True -> (let _ = (0, fun y -> x) in (x, 0)) | False -> (0, 0)) ?",
+     Some "Integer 0", [];
+     "arm that returns a nested tuple with a closure over the hole",
+     "= fun u -> (fun x -> match u with True -> (let p = (0, fun y -> positive x) in (p, x)) \
+      | False -> ((0, fun y -> True), 0)) ?",
+     None, [];
      "arm that returns the hole in a tuple",
      "= fun u -> (fun x -> match u with True -> (x, 0) | False -> (0, 0)) ?",
      Some "Integer 0", [];
@@ -4944,6 +4953,15 @@ let f |hole} ^ item ^ "\n") in
      Some "Integer (-n)", [];
      "second scalar argument", "= fun u -> (fun x -> positive (add u x)) ?",
      Some "Integer (-n + k)", ["0 ≤ k"];
+     "scalar argument before a polymorphic result", "= fun u -> (fun x -> keep x 0) ?",
+     Some "Integer n", [];
+     "polymorphic argument after a scalar", "= fun u -> (fun x -> positive (keep 0 x)) ?",
+     Some "Integer n", ["0 ≤ n"];
+     "scalar argument after a polymorphic one", "= fun u -> (fun x -> pick True x) ?",
+     Some "Integer n", [];
+     "closure passed at a polymorphic type",
+     "= fun u -> (fun x -> let k = keep 0 (fun y -> positive x) in True) ?",
+     None, [];
      "unknown callback beside a scalar argument", "= fun u -> (fun x -> app x u) ?",
      None, [];
    ]);
@@ -4989,6 +5007,20 @@ let f : ∀n. Integer n → Tag n → Bool = fun u w ->
       List.iter (fun part -> assert_bool json (contains json part)) [
         {|"requires": [], "conditional_requires": [{"premise": ["n ≤ 10"], "conclusion": ["0 ≤ k"]}], "variables"|};
         {|"requires": ["0 ≤ k"], "variables"|}]);
+  "#1101: a case split keeps an arm that only a conclusion contradicts" >:: (fun () ->
+      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+datatype Sign : int
+datacons Minus : ∀n[n ≤ -1]. Sign n
+datacons Plus : ∀n[0 ≤ n]. Sign n
+let f : ∀n. Integer n → Sign n → Bool = fun u w ->
+  (fun x -> match u with y when x <= u -> positive u | _ -> True) (match w with ?)
+|hole} in
+      match (List.hd rs).Holes.split with
+      | Some {Holes.arms = [_, Holes.Open minus; _, Holes.Open plus]; _} ->
+        (* A value above [u] avoids the obligation. *)
+        assert_hole_goal_req "Minus" (Some "Integer k") ["k ≤ n ⟹ 0 ≤ n"] minus;
+        assert_hole_goal_req "Plus" (Some "Integer k") [] plus
+      | _ -> assert_failure (Format.asprintf "%a" (Holes.pr_report ?source:None) (List.hd rs)));
   "#1032: a hole under a guard that may fail need not meet the arm's requirement" >:: (fun () ->
       let program fill = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun n -> assert (n >= 0); true"
 let f = fun u -> (fun x -> match u with y when u <= 10 -> positive x | _ -> True) (|hole} ^ fill ^ {hole|)

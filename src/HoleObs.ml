@@ -154,7 +154,8 @@ end) = struct
        [Integer] or [Bool] parameter can receive an [Ov_unknown] or [Ov_hole]
        argument. So can a global with no precondition whose first parameter
        is universally quantified or a built-in scalar, including through a
-       single [let k = g] naming that global. Collection also accepts the target hole
+       single [let k = g] naming that global. Each later parameter of these
+       two kinds can too. Collection also accepts the target hole
        itself when it has a single target. Uninvoked closures contribute nothing.
      - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
        as a function, passing callbacks or closures to opaque callees or
@@ -279,6 +280,11 @@ end) = struct
 
   type result_scope = In_spine | Escaped
 
+  (* What a bag holds beside the values it lists, in increasing order: an
+     unknown value or a function, then a function whose body can use a
+     captured variable. *)
+  type bag_rest = Nothing_else | Opaque_part | Closure_part
+
   type obs_val =
     | Ov_none
     | Ov_unknown
@@ -291,7 +297,7 @@ end) = struct
     | Ov_rec_def of rec_def * bool
     (** The flag marks an inner reference: the name within its definition. *)
     | Ov_cns_rec of int * int * (bool list * bool) option * rec_def * obs_val
-    | Ov_bag of int * int list * obs_val list * bool
+    | Ov_bag of int * int list * obs_val list * bag_rest
     | Ov_ambiguous of int * obs_val list
     | Ov_lam of int * int * obs_arm list * obs_arm list * (string * obs_val) list * bool * bool
   and rec_def = {
@@ -369,6 +375,14 @@ end) = struct
     | Ov_cns_rec (_, _, _, _, cur) -> obs_val_caller_dep cur
     | _ -> false
 
+  (* Whether a value holds a function whose body could use a hole through a
+     captured variable. Collection reads its uses only when it is called. *)
+  let hides_uses = function
+    | Ov_lam (_, _, _, _, captured, _, _) -> captured <> []
+    | Ov_rec_def (rd, _) | Ov_cns_rec (_, _, _, rd, _) -> rd.rd_has_capture
+    | Ov_bag (_, _, _, rest) -> rest = Closure_part
+    | _ -> false
+
   let bind_obs_unknown env vars =
     List.fold_left (fun acc x -> (x, Ov_unknown) :: acc) env vars
 
@@ -392,7 +406,8 @@ end) = struct
 
   let collect_bag_info vs =
     let exhausted = ref false in
-    let has_lam = ref false in
+    let rest = ref Nothing_else in
+    let found part = rest := max !rest part in
     let cns_ids = ref [] in
     let hole_vs = ref [] in
     let seen_rec = ref [] in
@@ -403,14 +418,14 @@ end) = struct
         hole_vs := v :: !hole_vs in
     let rec scan = function
       | Ov_none -> ()
-      | Ov_unknown | Ov_hole _ -> has_lam := true
-      | (Ov_result _ | Ov_recur _) as v -> has_lam := true; add_hole v
+      | Ov_unknown | Ov_hole _ -> found Opaque_part
+      | (Ov_result _ | Ov_recur _) as v -> found Opaque_part; add_hole v
       | Ov_exhausted -> exhausted := true
       | Ov_cns_ref (_, cid, _) -> add_cns cid
       | Ov_rec_def (rd, inner) as v ->
         (* The body alone would not show that this is a recursive use. *)
         if inner && rd.rd_has_h && not rd.rd_written then begin
-          has_lam := true;
+          found Opaque_part;
           add_hole v
         end;
         if not (List.mem rd.rd_id !seen_rec) then begin
@@ -422,21 +437,21 @@ end) = struct
         add_cns cid;
         scan (Ov_rec_def (rd, false));
         scan cur
-      | Ov_bag (_, cids, hvs, hl) ->
-        if hl then has_lam := true;
+      | Ov_bag (_, cids, hvs, part) ->
+        found part;
         List.iter add_cns cids;
         List.iter add_hole hvs
       | Ov_ambiguous (_, hvs) ->
-        has_lam := true;
+        found Opaque_part;
         List.iter add_hole hvs
       | Ov_lam (_, _, _, _, _, has_h, _) as v ->
-        has_lam := true;
+        found (if hides_uses v then Closure_part else Opaque_part);
         if has_h then add_hole v in
     List.iter scan vs;
     !exhausted,
     List.sort compare !cns_ids,
     List.sort (fun a b -> compare (obs_val_id a) (obs_val_id b)) !hole_vs,
-    !has_lam
+    !rest
 
   let captured_obs_entries fvs env =
     List.filter_map (fun x ->
@@ -488,10 +503,10 @@ end) = struct
     mutable rs_children : (reached_summary * result_pos) list;
   }
 
-  (* [scalar_params] gives, for a function type, whether each parameter and
-     the result are built-in scalars. *)
+  (* [unknown_params] gives, for the scheme of a function, which parameters
+     admit an unknown argument, and whether the result is a built-in scalar. *)
   let run_obs_graph ?on_hole_obs ?(globals : (string * typ_scheme) list = [])
-      ?(scalar_params = fun _ -> None) recorded root =
+      ?(unknown_params = fun _ -> None) recorded root =
     let visits = ref 0 in
     let coverage_lookups = ref 0 in
     let coverage_pass_checks = ref 0 in
@@ -676,20 +691,20 @@ end) = struct
         let v = Ov_cns_rec (!next_val_id, cns_id, params_opt, rd, cur) in
         Hashtbl.add cns_rec_intern key v;
         v in
-    let intern_bag_parts cns_ids hole_vs has_lam =
-      if cns_ids = [] && hole_vs = [] && not has_lam then Ov_none
+    let intern_bag_parts cns_ids hole_vs rest =
+      if cns_ids = [] && hole_vs = [] && rest = Nothing_else then Ov_none
       else
-        let key = (cns_ids, List.map obs_val_id hole_vs, has_lam) in
+        let key = (cns_ids, List.map obs_val_id hole_vs, rest) in
         match Hashtbl.find_opt bag_intern key with
         | Some v -> v
         | None ->
           incr next_val_id;
-          let v = Ov_bag (!next_val_id, cns_ids, hole_vs, has_lam) in
+          let v = Ov_bag (!next_val_id, cns_ids, hole_vs, rest) in
           Hashtbl.add bag_intern key v;
           v in
     let intern_bag vs =
-      let exhausted, cns_ids, hole_vs, has_lam = collect_bag_info vs in
-      if exhausted then Ov_exhausted else intern_bag_parts cns_ids hole_vs has_lam in
+      let exhausted, cns_ids, hole_vs, rest = collect_bag_info vs in
+      if exhausted then Ov_exhausted else intern_bag_parts cns_ids hole_vs rest in
     let bind_obs_env env whole_names other_names v =
       let env =
         if other_names = [] then env
@@ -734,8 +749,8 @@ end) = struct
     let map_results change =
       let mapped = Hashtbl.create 8 in
       let rec visit = function
-        | Ov_bag (_, ids, vs, hl) ->
-          intern_bag_parts ids (List.map visit vs) hl
+        | Ov_bag (_, ids, vs, rest) ->
+          intern_bag_parts ids (List.map visit vs) rest
         | Ov_ambiguous (_, vs) -> intern_ambiguous (List.map visit vs)
         | Ov_lam (id, oid, arms, shadowed, caps, _, dep) as v ->
           (match Hashtbl.find_opt mapped id with
@@ -868,12 +883,14 @@ end) = struct
       match original_scheme env e with
       | Some (vs, [], Fun (TVar v, _)) -> List.mem v vs
       | _ -> false in
-    (* A global that takes a built-in scalar and has no precondition passes
-       for a constrained one whose only constraint is its type (#1101). *)
-    let scalar_callee env e =
+    (* A global with no precondition whose first parameter admits an unknown
+       argument passes for a constrained one whose only constraint is its
+       type (#1101). The emitted type equations link the argument to the
+       result when the scheme shares their type variable. *)
+    let known_callee env e =
       match e.oe_kind, original_scheme env e with
-      | Oe_seq ({oe_id; oe_kind = Oe_cns _; _} :: _, _), Some (_, [], ty) ->
-        (match scalar_params ty with
+      | Oe_seq ({oe_id; oe_kind = Oe_cns _; _} :: _, _), Some ((_, [], _) as scheme) ->
+        (match unknown_params scheme with
          | Some (true :: _, _) as params -> Some (intern_cns_ref oe_id params)
          | _ -> None)
       | _ -> None in
@@ -985,10 +1002,10 @@ end) = struct
               List.iter scan rd.rd_cap_vals;
               set_unavail obs_ambiguous_msg
             end
-          | Ov_bag (_, cns_ids, _, has_lam) ->
+          | Ov_bag (_, cns_ids, _, rest) ->
             List.iter check_cns_ref cns_ids;
             if cns_ids <> [] then set_unavail obs_external_cb_msg;
-            if has_lam then set_unavail obs_ambiguous_msg
+            if rest <> Nothing_else then set_unavail obs_ambiguous_msg
           | Ov_ambiguous _ | Ov_lam _ ->
             set_unavail obs_ambiguous_msg in
         scan v in
@@ -999,16 +1016,6 @@ end) = struct
           path in
       let has_refut_let let_oe_id =
         List.mem (Step_refut_let let_oe_id) path in
-      (* Whether a value holds a function whose body could use the target
-         through a captured variable. Its uses are collected only when it is
-         called. A bag does not tell a function from an unknown value, so the
-         bags that hold one are listed. *)
-      let hiding_bags = Hashtbl.create 8 in
-      let hides_uses = function
-        | Ov_lam (_, _, _, _, captured, _, _) -> captured <> []
-        | Ov_rec_def (rd, _) | Ov_cns_rec (_, _, _, rd, _) -> rd.rd_has_capture
-        | Ov_bag _ as v -> Hashtbl.mem hiding_bags (obs_val_id v)
-        | _ -> false in
       let rec eval ~tail env oe =
         incr visits;
         match oe.oe_kind with
@@ -1041,10 +1048,7 @@ end) = struct
                 (env_cur, br || b, v :: acc))
               (env, false, []) es in
           ignore env';
-          let bag = intern_bag vals in
-          if List.exists hides_uses vals then
-            Hashtbl.replace hiding_bags (obs_val_id bag) ();
-          bag, branched
+          intern_bag vals, branched
         | Oe_var (x, cns_ref_opt) ->
           lookup_var env x cns_ref_opt, false
         | Oe_global_alias (x, _) -> lookup_var env x None, false
@@ -1101,16 +1105,9 @@ end) = struct
           let v2, b2 = eval ~tail:false env2 e2 in
           let v1 = if b2 then taint_val_for_branch v1 else v1 in
           let v1 =
-            if v1 = Ov_unknown then Option.value ~default:v1 (scalar_callee env e1)
+            if v1 = Ov_unknown then Option.value ~default:v1 (known_callee env e1)
             else v1 in
-          let res, b3 =
-            if v1 = Ov_unknown && polymorphic_argument env e1 then begin
-              (* The callee cannot invoke a value of arbitrary type. The
-                 emitted type equations link the argument to the result
-                 when the scheme shares their type variable. *)
-              check_opaque_arg ~allow_unknown:true v2;
-              Ov_unknown, false
-            end else apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in
+          let res, b3 = apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in
           res, b1 || b2 || b3
       and apply ~immediate_choice ~tail v1 v2 =
         match v1 with
@@ -1136,10 +1133,10 @@ end) = struct
           check_opaque_arg ~allow_unknown:false v2;
           set_unavail obs_ambiguous_msg;
           Ov_unknown, false
-        | Ov_bag (_, cns_ids, _, has_lam) as v ->
+        | Ov_bag (_, cns_ids, _, rest) as v ->
           List.iter check_cns_ref cns_ids;
           if cns_ids <> [] then set_unavail obs_external_cb_msg;
-          if has_lam then set_unavail obs_ambiguous_msg;
+          if rest <> Nothing_else then set_unavail obs_ambiguous_msg;
           check_opaque_arg ~allow_unknown:false v2;
           intern_bag [v; v2], false
         | Ov_ambiguous _ as v ->
@@ -1430,14 +1427,14 @@ end) = struct
         (* Once refused, the source no longer distinguishes calls (#597). *)
         Ov_hole None
       | Ov_recur r -> use_recur r; Ov_unknown
-      | Ov_bag (_, ids, vs, hl) ->
+      | Ov_bag (_, ids, vs, rest) ->
         (* Retire forwarded results here, before opaque argument checks
            can mistake their later use for an unresolved branch. *)
         let keep = function
           | Ov_result (h, Escaped) -> later_use h; false
           | Ov_recur r -> use_recur r; false
           | _ -> true in
-        intern_bag_parts ids (List.filter keep vs) hl
+        intern_bag_parts ids (List.filter keep vs) rest
       | Ov_ambiguous (_, vs) as v ->
         List.iter (function
             | Ov_result (h, Escaped) -> later_use h
