@@ -283,6 +283,21 @@ def run_cli(args, *, cwd=HERE, env=None, script=None):
     )
 
 
+def write_stall_clock_hook(work):
+    hook_dir = work / "stall_clock"
+    hook_dir.mkdir()
+    (hook_dir / "sitecustomize.py").write_text(STALL_CLOCK_HOOK, encoding="utf-8")
+
+
+# Runs every control whose driver compiles under a timeout that a loaded machine can exceed.
+# A control of a real timeout, such as LOCK_SLEEP, uses run_cli.
+def run_stall_cli(work, args, *, env=None, **kwargs):
+    env = dict(os.environ if env is None else env)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(work / "stall_clock"), env.get("PYTHONPATH")]))
+    return run_cli(["--timeout", STALL_HANG_LIMIT_S, *args], env=env, **kwargs)
+
+
 def run_control_checked(*args, **kwargs):
     prev = os.environ.get("PYTHONWARNINGS")
     os.environ["PYTHONWARNINGS"] = replay_test_support.resource_warning_env()["PYTHONWARNINGS"]
@@ -333,7 +348,8 @@ def test_control_diagnostic_on_exception():
 
 def test_modes_and_targeting(work, compiler, fixed_driver):
     # 1. Baseline none mode: 3 compiles, 4 ocaml runs, 0 writable .ml opens.
-    res = run_cli(["--compiler", str(compiler), "--mode", "none", "--json", str(fixed_driver)])
+    res = run_stall_cli(
+        work, ["--compiler", str(compiler), "--mode", "none", "--json", str(fixed_driver)])
     assert res.returncode == 0, res.stdout + res.stderr
     data = json.loads(res.stdout)
     assert len(data["compiles"]) == 3, data
@@ -346,7 +362,7 @@ def test_modes_and_targeting(work, compiler, fixed_driver):
     assert all(p["status"] == "same" for p in data["report"]["programs"]), data["report"]
 
     # 2. reject targeted by program + option: skips alpha -no_ml, rejects alpha -overwrite_ml.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "reject",
         "--program", "alpha",
@@ -367,7 +383,7 @@ def test_modes_and_targeting(work, compiler, fixed_driver):
     assert statuses[0][1] == "same" and statuses[1][1] == "differs" and statuses[2][1] == "same", statuses
 
     # 3. reject with filename (.gadt) and --occurrence all matches both alpha compiles.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "reject",
         "--program", "alpha.gadt",
@@ -476,7 +492,7 @@ with TemporaryDirectory() as tmp:
     assert occ2["ml_existed"] is True and occ2["gadti_existed"] is True, occ2
 
     # 5. tamper (default stdin): file ocaml succeeds, stdin ocaml exits 3, charged to alpha.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "tamper",
         "--program", "alpha",
@@ -496,7 +512,7 @@ with TemporaryDirectory() as tmp:
     assert any("ocaml exited with 3" in d for d in differing[0]["differences"]), differing
 
     # 6. tamper (--tamper-on always --tamper-exit-code 7): both file and stdin ocaml exit 7.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "tamper",
         "--tamper-on", "always",
@@ -515,7 +531,7 @@ with TemporaryDirectory() as tmp:
     assert len(differing) == 1 and any("ocaml exited with 7" in d for d in differing[0]["differences"]), differing
 
     # 7. stall: writes outputs, blocks past 1s timeout, fixed driver runs 0 ocaml probes for alpha.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--program", "alpha",
@@ -534,7 +550,7 @@ with TemporaryDirectory() as tmp:
     assert len(differing) == 1 and any("no answer within 1 s" in d for d in differing[0]["differences"]), differing
 
     # 8. drop: removes .ml after exit 0, driver asserts "no OCaml export" on alpha.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "drop",
         "--program", "alpha",
@@ -824,7 +840,7 @@ else:
 
 def test_fail_closed_errors(work, compiler, fixed_driver):
     # Missed target (nonexistent program) -> exit 2 with observed compiles named.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "reject",
         "--program", "does_not_exist",
@@ -836,7 +852,7 @@ def test_fail_closed_errors(work, compiler, fixed_driver):
     assert any("matched 0 compiles" in e and "alpha.gadt" in e for e in data["errors"]), data["errors"]
 
     # Out-of-range occurrence -> exit 2.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "reject",
         "--program", "alpha",
@@ -850,7 +866,7 @@ def test_fail_closed_errors(work, compiler, fixed_driver):
     assert any("matched 0 compiles" in e for e in data["errors"]), data["errors"]
 
     # drop hitting a -no_ml compile -> exit 2 instead of silently pretending it dropped.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "drop",
         "--program", "alpha",
@@ -863,7 +879,7 @@ def test_fail_closed_errors(work, compiler, fixed_driver):
     assert any("-no_ml" in e for e in data["errors"]), data["errors"]
 
     # export hitting a compile where the real compiler failed -> exit 2.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "export",
         "--program", "alpha",
@@ -877,7 +893,7 @@ def test_fail_closed_errors(work, compiler, fixed_driver):
     assert any("compiler exited with 2" in e for e in data["errors"]), data["errors"]
 
     # stall hitting a failing compile -> exits 2 immediately without stalling.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--program", "alpha",
@@ -892,7 +908,7 @@ def test_fail_closed_errors(work, compiler, fixed_driver):
     assert data["injected"][0].get("stalled") is not True, data["injected"]
 
     # stall on a successful -no_ml compile (interface-only) still stalls cleanly.
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--program", "alpha",
@@ -1004,7 +1020,7 @@ def test_audit_hook(work, compiler):
 def test_check_timeout_and_strict(work, compiler, fixed_driver):
     trace_file = work / "compiler_trace.jsonl"
     env = dict(os.environ, STANDIN_COMPILER_TRACE=str(trace_file))
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "reject",
         "--program", "alpha",
@@ -1025,7 +1041,7 @@ def test_check_timeout_and_strict(work, compiler, fixed_driver):
 
     # --strict leaves JCA_COMPILER_REVISION unset so injected failure exits driver with 1,
     # while replay_controls exits 0 (harness itself succeeded).
-    res = run_cli([
+    res = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "reject",
         "--program", "alpha",
@@ -1117,7 +1133,8 @@ print("fixture=" + fixture)
     log_dir = work / "logs"
     compiler_alias = work / "compiler_alias"
     compiler_alias.symlink_to(compiler)
-    res = run_cli(
+    res = run_stall_cli(
+        work,
         [
             "--compiler", str(compiler_alias),
             "--mode", "reject",
@@ -1161,7 +1178,8 @@ print("fixture=" + fixture)
     assert (log_dir / "worktree.json").is_file() and (log_dir / "worktree.log").is_file()
 
     # --base HEAD with stall exposes the missing `else` on base (runs OCaml on stalled outputs: 3 vs 2).
-    res_base = run_cli(
+    res_base = run_stall_cli(
+        work,
         [
             "--compiler", str(compiler),
             "--mode", "stall",
@@ -1435,7 +1453,8 @@ with TemporaryDirectory() as tmp:
     real_ocaml = Path(shutil.which("ocaml")).resolve()
     (rel_bin / "ocaml").symlink_to(real_ocaml)
     rel_env = dict(os.environ, PATH=f"relbin{os.pathsep}{os.environ.get('PATH', '')}")
-    res_rel = run_cli(
+    res_rel = run_stall_cli(
+        work,
         ["--compiler", str(compiler), "--mode", "none", "--json", str(work / "fixed_driver.py")],
         cwd=rel_bin_root,
         env=rel_env,
@@ -2088,7 +2107,8 @@ if sys.argv[1:2] == ["--_supervise"]:
 
     # Explicit ./invargent selects LOCAL.
     who_ran.unlink(missing_ok=True)
-    res_local = run_cli(
+    res_local = run_stall_cli(
+        work,
         ["--compiler", "./invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
         cwd=local_dir,
         env=comp_env,
@@ -2098,7 +2118,8 @@ if sys.argv[1:2] == ["--_supervise"]:
 
     # Bare invargent from local_dir (with distinct local executable) selects PATH.
     who_ran.unlink(missing_ok=True)
-    res_bare_exec = run_cli(
+    res_bare_exec = run_stall_cli(
+        work,
         ["--compiler", "invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
         cwd=local_dir,
         env=comp_env,
@@ -2108,7 +2129,8 @@ if sys.argv[1:2] == ["--_supervise"]:
 
     # Bare invargent from dir_shadow_cwd (with same-named ./invargent/ directory) selects PATH.
     who_ran.unlink(missing_ok=True)
-    res_bare_dir = run_cli(
+    res_bare_dir = run_stall_cli(
+        work,
         ["--compiler", "invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
         cwd=dir_shadow_cwd,
         env=comp_env,
@@ -2142,18 +2164,9 @@ if sys.argv[1:2] == ["--_supervise"]:
 
 
 def test_stall_timeout(work, compiler, fixed_driver):
-    hook_dir = work / "stall_clock"
-    hook_dir.mkdir()
-    (hook_dir / "sitecustomize.py").write_text(STALL_CLOCK_HOOK, encoding="utf-8")
-
-    def run_stall_cli(args, *, env=None, **kwargs):
-        env = dict(os.environ if env is None else env)
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(hook_dir), env.get("PYTHONPATH")]))
-        return run_cli(["--timeout", STALL_HANG_LIMIT_S, *args], env=env, **kwargs)
-
     # 1. Absent by default; an inherited JCA_COMPILER_TIMEOUT_S does not leak into runs.
     leaked_env = dict(os.environ, JCA_COMPILER_TIMEOUT_S="0.2")
-    res_default = run_stall_cli([
+    res_default = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--program", "alpha",
@@ -2164,7 +2177,7 @@ def test_stall_timeout(work, compiler, fixed_driver):
     assert "stall_timeout=" not in res_default.stdout, res_default.stdout
     assert "no answer within 1 s" in res_default.stdout, res_default.stdout
 
-    res_default_json = run_stall_cli([
+    res_default_json = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--program", "alpha",
@@ -2201,7 +2214,7 @@ with TemporaryDirectory() as tmp:
 print("long timeout driver finished")
 ''', encoding="utf-8")
 
-    res_text = run_stall_cli([
+    res_text = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2213,7 +2226,7 @@ print("long timeout driver finished")
     assert "mode=stall, stall_timeout=0.5 s," in res_text.stdout, res_text.stdout
     assert "no answer within 0.5 s" in res_text.stdout, res_text.stdout
 
-    res_json = run_stall_cli([
+    res_json = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2232,7 +2245,7 @@ print("long timeout driver finished")
     assert any("no answer within 0.5 s" in d for d in differing[0]["differences"]), differing
 
     # Integer value formats without a trailing .0 in text output.
-    res_int = run_stall_cli([
+    res_int = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "1",
@@ -2244,7 +2257,7 @@ print("long timeout driver finished")
     assert "no answer within 1 s" in res_int.stdout, res_int.stdout
 
     # 3. Strict mode also honors --stall-timeout through replay_support.guard().
-    res_strict = run_stall_cli([
+    res_strict = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2284,7 +2297,7 @@ with TemporaryDirectory() as tmp:
 print("no timeout driver finished")
 ''', encoding="utf-8")
 
-    res_notimeout = run_stall_cli([
+    res_notimeout = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2303,7 +2316,7 @@ print("no timeout driver finished")
         for d in p["differences"]
     ), notimeout_data["report"]
 
-    res_notimeout_strict = run_stall_cli([
+    res_notimeout_strict = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2405,6 +2418,7 @@ print("no timeout driver finished")
     for rev, drv in ((old_rev, "jca/agent-collab/long_timeout_driver.py"),
                      (partial_rev, "jca/agent-collab/no_timeout_driver.py")):
         res_bad_base = run_stall_cli(
+            work,
             [
                 "--compiler", str(compiler),
                 "--mode", "stall",
@@ -2435,6 +2449,7 @@ print("no timeout driver finished")
     slow_compiler.write_text(slow_source, encoding="utf-8")
     slow_compiler.chmod(0o755)
     res_new_base = run_stall_cli(
+        work,
         [
             "--compiler", str(slow_compiler),
             "--mode", "stall",
@@ -2483,7 +2498,7 @@ with TemporaryDirectory() as tmp:
     subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True)
 ''', encoding="utf-8")
     spoof_env = dict(os.environ, JCA_COMPILER_TIMEOUT_APPLIED_S="0.1")
-    res_nested = run_stall_cli([
+    res_nested = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2508,7 +2523,7 @@ with TemporaryDirectory() as tmp:
 
     normal_env = dict(os.environ)
     normal_env.pop("PYTHONSAFEPATH", None)
-    res_shadow = run_stall_cli([
+    res_shadow = run_stall_cli(work, [
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
@@ -2523,7 +2538,7 @@ with TemporaryDirectory() as tmp:
 
     if sys.version_info >= (3, 11):
         safepath_env = dict(normal_env, PYTHONSAFEPATH="1")
-        res_safepath = run_stall_cli([
+        res_safepath = run_stall_cli(work, [
             "--compiler", str(compiler),
             "--mode", "stall",
             "--stall-timeout", "0.5",
@@ -2832,6 +2847,7 @@ def main():
         compiler.chmod(0o755)
         fixed_driver = work / "fixed_driver.py"
         fixed_driver.write_text(FIXED_DRIVER, encoding="utf-8")
+        write_stall_clock_hook(work)
 
         test_modes_and_targeting(work, compiler, fixed_driver)
         test_ocaml_attribution(work, compiler)
