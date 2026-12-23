@@ -14828,8 +14828,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -1)"
           |> replace_all ~sub:"2*r-x\"" ~by:"2*r-1\""
           |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1") in
-        (* Payload 0 breaks the lower bound, but key 1 excludes it. Every
-           key allows payload 1, which breaks the upper bound (#1108). *)
+        (* Both payloads break the upper bound. Key 1 excludes payload 0,
+           but every key allows payload 1 (#1108). *)
         let payload_one source = source
           |> replace_all ~sub:"min(i+x + -1,2 + -i + -x)≤0" ~by:"i=1"
           |> replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x≤l ∧ l≤1"
