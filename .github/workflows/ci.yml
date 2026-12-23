@@ -110,6 +110,25 @@ jobs:
           python3 -B jca/agent-collab/replay_all_test.py
           opam exec -- python3 -B jca/agent-collab/replay_controls_test.py
 
+      # The suite below needs Python 3.13.4 or later. The other steps keep the
+      # runner's own Python.
+      - uses: actions/setup-python@v6
+        if: matrix.slice == 1
+        id: python-instrumented
+        with:
+          python-version: "3.13"
+          update-environment: false
+
+      # It checks patches against pinned commits, which need the full history,
+      # and builds no OCaml.
+      - name: Run the instrumented replay self-test
+        if: matrix.slice == 1
+        env:
+          PYTHONWARNINGS: "error::ResourceWarning"
+        run: >-
+          "${{ steps.python-instrumented.outputs.python-path }}" -B
+          jca/agent-collab/replay_instrumented_test.py
+
       - name: Replay the manual's CLI transcripts
         if: matrix.slice == 1
         run: opam exec -- dune build @manual-check
