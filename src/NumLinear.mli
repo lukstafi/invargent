@@ -87,6 +87,8 @@ type lp_reduce_stats = {
   mutable lp_dropped_new : int;
   mutable lp_dropped_old : int;
   mutable budget_exhausted : int;
+  mutable infeasible_stops : int;
+    (** Reducers that found their premises infeasible, at most one each. *)
 }
 
 val make_lp_reduce_stats : unit -> lp_reduce_stats
@@ -95,7 +97,13 @@ val make_lp_reduce_stats : unit -> lp_reduce_stats
     Rows for which [allow_premise_row] returns [false], or rows that fail
     {!NumLogic.can_expand_w}, are never used as premises to drop another
     row (preserving bounds that must survive post-projection key filtering
-    and integer-coefficient export). *)
+    and integer-coefficient export).
+
+    Once the reducer finds its premises infeasible, the solver call is
+    contradictory. The reducer then returns every later batch unchanged, and
+    the solver derives the contradiction itself. Build a new reducer for each
+    region. The test runs once per incoming batch and level. Pruning works in
+    the homogenized cone and does not test feasibility. *)
 val make_pending_reducer :
   mode:lp_reduce_mode ->
   pivot_budget:int ->

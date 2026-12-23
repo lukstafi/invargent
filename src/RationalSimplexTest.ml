@@ -54,9 +54,9 @@ exception Found_stop of captured_proj
 let build_affine_validity_dual = affine_validity_dual
 
 (* Run [solve_with] under a row [limit], telling the rows it charged from the
-   batch the limit refused. *)
-let count_rows ?limit solve_with =
-  let used = ref 0 in
+   batch the limit refused. [used] also keeps the count for a caller that
+   catches a contradiction. *)
+let count_rows ?(used = ref 0) ?limit solve_with =
   let refused = ref 0 in
   let charge n =
     match limit with
@@ -410,9 +410,9 @@ let capture_validation_stops fixture_name count =
               if List.length !stops = count then raise Captured)) });
   List.rev !stops
 
-let replay ?reduce_pending (input : NumEnv.solve_input) =
+let replay ?used ?reduce_pending (input : NumEnv.solve_input) =
   let eqs, ineqs, optis, suboptis = input.state in
-  count_rows ~limit:8192 (fun charge ->
+  count_rows ?used ~limit:8192 (fun charge ->
       solve ~charge ?reduce_pending ~eqs ~ineqs ~optis ~suboptis
         ~eqn:input.eqn ~ineqn:input.ineqn ~cmp_v:input.cmp_v
         ~cmp_w:(order_rows input.cmp_v) (fun _ -> false))
@@ -1004,20 +1004,60 @@ let tests = "RationalSimplex" >::: [
           "126 rows, phase I 355 in 49 runs, phase II 188, 11311 dense, \
            8170 sparse, 4/3 bits, 47x8"]);
 
-    "#1055: Phase I spends most on the contradictory choices of heap branch 6" >:: (fun () ->
+    "#29: infeasible premises stop a reducer and leave the contradiction" >:: (fun () ->
+        (* Names sort in elimination order. *)
+        let cmp_v = compare in
+        let cmp_w = order_rows cmp_v and cmp_m = cmp_mon cmp_v in
+        let rows_of s =
+          let _, leqs, _, _ = split_flatten ~cmp_v (numeric_formula s) in
+          List.sort cmp_w leqs in
+        let entailed = rows_of "z1 + z2 ≤ 2 y" in
+        let consistent = rows_of "z1 ≤ y ∧ z2 ≤ y ∧ z2 ≤ 3" in
+        let contradictory = "y ≤ z1 ∧ z1 + 1 ≤ y ∧ z2 ≤ 3" in
+        let check name reducer stops =
+          let same label expected (added, pending) =
+            let count (a, p) = Printf.sprintf "%d new, %d pending" a p in
+            assert_equal ~msg:(name ^ " " ^ label) ~printer:count expected
+              (List.length added, List.length pending) in
+          same "prunes before a verdict" (0, 3)
+            (reducer () ~cmp_m MonMap.empty entailed consistent);
+          let reduce = reducer () in
+          let added, pending =
+            reduce ~cmp_m MonMap.empty entailed
+              (rows_of (contradictory ^ " ∧ x ≤ z2")) in
+          same "keeps only the premises" (0, 3) (added, pending);
+          assert_bool (name ^ " keeps the contradiction")
+            (List.for_all2 (equal_w ~cmp_v) (rows_of contradictory) pending);
+          same "leaves later batches alone" (1, 3)
+            (reduce ~cmp_m MonMap.empty entailed consistent);
+          assert_equal ~msg:(name ^ " stops") ~printer:string_of_int 1 (stops ());
+          match solve ~reduce_pending:(reducer ())
+                  ~cnj:(numeric_formula (contradictory ^ " ∧ x ≤ z2 ∧ z1 + z2 ≤ 2 y"))
+                  ~cmp_v ~cmp_w (fun _ -> false) with
+          | _ -> assert_failure (name ^ " lost the contradiction")
+          | exception Terms.Contradiction _ -> () in
+        let stats = NumLinear.make_lp_reduce_stats () in
+        check "Seidel" (fun () -> seidel_reducer ~stats NumLinear.Lp_with_ineqs)
+          (fun () -> stats.infeasible_stops);
+        let stats = RationalSimplex.make_stats () in
+        check "simplex" (fun () -> simplex_reducer ~stats NumLinear.Lp_with_ineqs)
+          (fun () -> stats.infeasible_runs));
+
+    "#29: both reducers stop at infeasible premises on heap branch 6" >:: (fun () ->
         let replayed = List.mapi (fun i (r : NumEnv.region_solve) ->
             let name = Printf.sprintf "heap choice %d" (i + 1) in
             let allow_premise_row = r.allow_premise_row in
             let run reduce_pending =
-              match replay ~reduce_pending r.input with
-              | result -> Some result
-              | exception Terms.Contradiction _ -> None in
+              let used = ref 0 in
+              match replay ~used ~reduce_pending r.input with
+              | result -> Some result, !used
+              | exception Terms.Contradiction _ -> None, !used in
             let seidel = NumLinear.make_lp_reduce_stats () in
             let simplex = RationalSimplex.make_stats () in
-            let by_seidel =
+            let by_seidel, seidel_rows =
               run (seidel_reducer ~allow_premise_row ~stats:seidel
                      NumLinear.Lp_with_ineqs)
-            and by_simplex =
+            and by_simplex, simplex_rows =
               run (simplex_reducer ~allow_premise_row ~stats:simplex
                      NumLinear.Lp_with_ineqs) in
             let show = Option.fold ~none:"contradiction" ~some:show_rows in
@@ -1031,33 +1071,35 @@ let tests = "RationalSimplex" >::: [
               ~dependent:given ~proj;
             let live = by_simplex <> None in
             if live then assert_smt_satisfiable name given;
-            live, seidel, simplex)
+            live, (seidel, seidel_rows), (simplex, simplex_rows))
             (capture_heap_choices 64) in
         let totals live =
           let choices = List.filter (fun (l, _, _) -> l = live) replayed in
           let sum f = List.fold_left (fun n choice -> n + f choice) 0 choices in
           Printf.sprintf
-            "%d choices, Seidel %d work, %d out of fuel, simplex %d dense, \
-             %d out of fuel, phase I %d in %d runs, phase II %d, \
-             %d runs infeasible, %d dense repeating that verdict"
+            "%d choices, Seidel %d rows, %d work, %d out of fuel, %d stopped, \
+             simplex %d rows, %d dense, %d out of fuel, %d stopped, \
+             phase I %d in %d runs, phase II %d"
             (List.length choices)
-            (sum (fun (_, s, _) -> s.NumLinear.pivots))
-            (sum (fun (_, s, _) -> s.NumLinear.budget_exhausted))
-            (sum (fun (_, _, x) -> x.RationalSimplex.dense_pivot_work))
-            (sum (fun (_, _, x) -> x.RationalSimplex.budget_exhausted))
-            (sum (fun (_, _, x) -> x.RationalSimplex.phase1_pivots))
-            (sum (fun (_, _, x) -> x.RationalSimplex.phase1_runs))
-            (sum (fun (_, _, x) -> x.RationalSimplex.phase2_pivots))
-            (sum (fun (_, _, x) -> x.RationalSimplex.infeasible_runs))
-            (sum (fun (_, _, x) -> x.RationalSimplex.repeated_infeasible_work)) in
+            (sum (fun (_, (_, rows), _) -> rows))
+            (sum (fun (_, (s, _), _) -> s.NumLinear.pivots))
+            (sum (fun (_, (s, _), _) -> s.NumLinear.budget_exhausted))
+            (sum (fun (_, (s, _), _) -> s.NumLinear.infeasible_stops))
+            (sum (fun (_, _, (_, rows)) -> rows))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.dense_pivot_work))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.budget_exhausted))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.infeasible_runs))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.phase1_pivots))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.phase1_runs))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.phase2_pivots)) in
         assert_equal ~printer:Fun.id
-          "28 choices, Seidel 542706 work, 0 out of fuel, simplex 200904 dense, \
-           0 out of fuel, phase I 8433 in 1189 runs, phase II 2145, \
-           0 runs infeasible, 0 dense repeating that verdict" (totals true);
+          "28 choices, Seidel 2019 rows, 542706 work, 0 out of fuel, 0 stopped, \
+           simplex 2019 rows, 200904 dense, 0 out of fuel, 0 stopped, \
+           phase I 8433 in 1189 runs, phase II 2145" (totals true);
         assert_equal ~printer:Fun.id
-          "36 choices, Seidel 224221 work, 0 out of fuel, simplex 3084487 dense, \
-           11 out of fuel, phase I 70158 in 9501 runs, phase II 1033, \
-           8451 runs infeasible, 2941972 dense repeating that verdict" (totals false));
+          "36 choices, Seidel 1503 rows, 161763 work, 0 out of fuel, 22 stopped, \
+           simplex 1662 rows, 31791 dense, 0 out of fuel, 33 stopped, \
+           phase I 1518 in 177 runs, phase II 155" (totals false));
 
     "#1055: validation stops of the exact FFT control" >:: (fun () ->
         check_validation_stops "liquid_fft_full_asserted_exact" [
