@@ -1206,8 +1206,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
 
   (* Lifting a witness and propagating a definition both scale coefficients
      outside the checks that catch overflow themselves. Solving equations can
-     also reach one that no source coefficients state, which is refused with
-     [NoAnswer]. A candidate guard can cause that by keeping its variables. *)
+     also reach one that no source coefficients state. A candidate guard can
+     cause that by keeping its variables. *)
   let or_on_overflow undecided f =
     let stop () = undecided "numeric coefficient overflow" in
     try f () with
