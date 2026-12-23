@@ -31,7 +31,7 @@ if str(BENCH_DIR) not in sys.path:
 import certificate_search as e2  # noqa: E402
 import constraint_shapes as cs  # noqa: E402
 import recorded_flags  # noqa: E402
-from suite_options import take_binaries, write_wrapper  # noqa: E402
+from suite_options import run_suite, take_binaries, write_wrapper  # noqa: E402
 
 PROBE_BIN = Path(os.environ.get("SHAPE_PROBE_BIN", str(cs.DEFAULT_PROBE_BIN)))
 RUN_LEAN_REPLAY = os.environ.get("E2_LEAN_REPLAY", "0") == "1"
@@ -956,13 +956,9 @@ class CommandLineTests(unittest.TestCase):
     PROBE_TEST = "StubVerificationTests.test_live_shape_probe_verifies_all_17_omitted_stubs"
     OTHER_TEST = "RegenerationCommandTests.test_limits_must_be_positive_and_finite"
 
-    def _run_suite(self, *arguments: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-B", __file__, *arguments],
-                              capture_output=True, text=True, timeout=600)
-
     def test_a_test_name_is_not_taken_for_the_probe(self) -> None:
         # The second name keeps a suite that swallows the first from running this test again.
-        proc = self._run_suite("CommandLineTests.nope", self.OTHER_TEST)
+        proc = run_suite(__file__, "CommandLineTests.nope", self.OTHER_TEST)
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("has no attribute 'nope'", proc.stderr)
 
@@ -972,7 +968,7 @@ class CommandLineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="it's ") as directory:
             probe = Path(directory, "probe")
             ran = write_wrapper(probe, PROBE_BIN.absolute())
-            proc = self._run_suite("--probe-bin", str(probe), self.PROBE_TEST)
+            proc = run_suite(__file__, "--probe-bin", str(probe), self.PROBE_TEST)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Ran 1 test ", proc.stderr)
             self.assertTrue(ran.exists(), "the suite ran another probe")
@@ -980,7 +976,7 @@ class CommandLineTests(unittest.TestCase):
     def test_missing_probe_is_refused_before_any_test(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             missing = Path(directory, "probe")
-            proc = self._run_suite(f"--probe-bin={missing}", self.OTHER_TEST)
+            proc = run_suite(__file__, f"--probe-bin={missing}", self.OTHER_TEST)
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn(f"--probe-bin: not an executable file: {missing}", proc.stderr)
         self.assertNotIn("Ran ", proc.stderr)

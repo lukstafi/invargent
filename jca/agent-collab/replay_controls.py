@@ -55,9 +55,9 @@ Report check (`--expect-differs`, any injecting mode in report mode):
   compiles with equal labels. A program that differs without the injection satisfies it.
 
 Exit status of a completed run: 0 without errors, 2 when an injection matched no compile or did
-not take effect, and 1 for any other error (a timeout, a failed launch, a failing driver, a
-missing `differs` row). An injected compile whose compiler does not start is a failed launch.
-The kind recorded with each error decides, never its text.
+not take effect, and 1 for any other error (a timeout, a failed launch, a missing `differs` row,
+or, in report mode, a failing driver). An injected compile whose compiler does not start is a
+failed launch. The kind recorded with each error decides, never its text.
 """
 import argparse
 from collections import Counter

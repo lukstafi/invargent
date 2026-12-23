@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import search_faults as sf
-from suite_options import take_binaries, write_wrapper
+from suite_options import run_suite, take_binaries, write_wrapper
 
 
 def measured_revision_or_skip(test):
@@ -370,16 +370,12 @@ class ProbeExecution(unittest.TestCase):
 class CommandLine(unittest.TestCase):
     TEST = "ProbeExecution.test_cli_checked_distinguishes_same_vs_other_signature"
 
-    def run_suite(self, *arguments):
-        return subprocess.run([sys.executable, "-B", __file__, *arguments],
-                              capture_output=True, text=True, timeout=600)
-
     @unittest.skipUnless(shutil.which("timeout"), "execution controls need GNU timeout")
     def test_named_test_runs_binaries_without_an_exe_suffix(self):
         with tempfile.TemporaryDirectory(prefix="it's ") as directory:
             probe, main = Path(directory, "probe"), Path(directory, "main")
             markers = write_wrapper(probe, sf.PROBE_EXE), write_wrapper(main, sf.MAIN_EXE)
-            proc = self.run_suite("--probe-bin", str(probe), "--main-bin", str(main), self.TEST)
+            proc = run_suite(__file__, "--probe-bin", str(probe), "--main-bin", str(main), self.TEST)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Ran 1 test ", proc.stderr)
             for ran in markers:
@@ -390,7 +386,7 @@ class CommandLine(unittest.TestCase):
             missing = Path(directory, "binary")
             for option in "--probe-bin", "--main-bin":
                 with self.subTest(option=option):
-                    proc = self.run_suite(option, str(missing), self.TEST)
+                    proc = run_suite(__file__, option, str(missing), self.TEST)
                     self.assertEqual(proc.returncode, 2, proc.stderr)
                     self.assertIn(f"{option}: not an executable file: {missing}", proc.stderr)
                     self.assertNotIn("Ran ", proc.stderr)
