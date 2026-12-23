@@ -357,7 +357,7 @@ liquid_simplex_step_2	1773	1795	if	failed
 liquid_simplex_step_2a			baseline	accepted		
 liquid_simplex_step_2a	1416	1426	if	failed		
 liquid_simplex_step_2a	1716	1726	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_simplex_step_2a	1850	1860	if	failed		
+liquid_simplex_step_2a	1850	1860	if	unavailable		"hole requirement depends on a use of a recursive call's result"
 liquid_simplex_step_3			baseline	accepted		
 liquid_simplex_step_3	1682	1693	eif	failed		
 liquid_simplex_step_3_annotated			baseline	accepted		

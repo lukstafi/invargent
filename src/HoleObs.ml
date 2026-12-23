@@ -95,6 +95,9 @@ end) = struct
     gh_asserted : VarSet.t ref;
     (** The left index of each inequality that an [assert num] of the
         definition generated. *)
+    gh_instances : (VarSet.t * string) list ref;
+    (** The variables of each scheme the definition instantiates, with the
+        name of the function or constructor. *)
   }
 
   (* What constraint generation saw at a hole (#432): its expected type, the

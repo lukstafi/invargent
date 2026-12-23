@@ -221,8 +221,7 @@ type guard_solver = {
   gs_check_branch :
     guard_branch_input ->
     guard_check_verdict;
-  gs_check_paired :
-    copy_vars:Defs.VarSet.t ->
+  gs_check_instances :
     guard_branch_input ->
     guard_check_verdict;
 }

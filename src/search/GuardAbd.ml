@@ -489,6 +489,33 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             let scope, prem = unpack steps in
             check_reach ~strict:true ~extra_dom:arm_guard ~sb:global_ex_sb scope prem)
           prob.arms in
+    (* With dead code allowed, inference still types an arm that the indices
+       make unreachable. Its index obligations hold there vacuously, so only
+       the structure of its types is compared, with a fresh variable for
+       every index. *)
+    let dead_arm_error scope prem concl =
+      let unresolved = List.exists (function
+          | PredVarU _ | PredVarB _ -> true | _ -> false) in
+      if prob.nodeadcode || is_negative concl || unresolved (prem @ concl) then None else
+      let erase = typ_map {typ_id_map with
+          map_tvar = (fun v ->
+              TVar (if var_sort v = Type_sort then v else fresh_var (var_sort v)));
+          map_alien = (fun a -> TVar (fresh_var (typ_sort (Alien a))))} in
+      let types = List.filter_map (function
+          | Eqty (a, b, lc) when typ_is_type a && typ_is_type b ->
+            Some (Eqty (erase a, erase b, lc))
+          | _ -> None) in
+      let sb = VarMap.map (fun (t, lc) -> erase t, lc)
+          (VarMap.filter (fun v _ -> var_sort v = Type_sort) global_ex_sb) in
+      match Terms.solve ~use_quants:false ~sb prob.q
+              (types (inherited ~strict:true scope @ prem)) with
+      | exception Contradiction _ -> None
+      | sep ->
+        match Terms.solve ~use_quants:true ~sb:sep.cnj_typ prob.q (types concl) with
+        | exception Contradiction (Type_sort, msg, _, _) ->
+          Some ("an arm that cannot run does not type: " ^ msg)
+        | exception Contradiction _ -> None
+        | _ -> None in
     let rec go clauses negs non_num_err unk_dead = function
       | [] ->
         let prefix = List.map (function
@@ -507,6 +534,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         let reach_feas =
           check_reach ~strict:(not negative) ~sb:global_ex_sb scope prem in
         if reach_feas = Feas_unsat then
+          let non_num_err = match non_num_err with
+            | Some _ -> non_num_err
+            | None -> dead_arm_error scope prem concl in
           go clauses negs non_num_err unk_dead rest
         else
         let prem = if negative then inherited ~strict:false scope @ prem else prem in
