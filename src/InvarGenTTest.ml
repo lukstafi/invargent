@@ -2186,6 +2186,31 @@ let check_identity_refusal source =
 
 (* Writing [1 <= k] for the guard, the edit that [source]'s report
    withholds, is rejected for the [expected] reason. *)
+(* Reports of a program inference may refuse even with its hole. *)
+let refused_guard_reports = guard_reports_from (fun ~on_holes program ->
+    try ignore (infer_program ~check:false ~on_holes program)
+    with Terms.NoAnswer _ | Defs.Report_toplevel _ -> ())
+
+let written_unit_caller = "let f : ∀n. Integer n → () = fun x -> "
+
+let needs_more bound = Source ("the inferred type needs more:\n  " ^ bound)
+
+(* The report withholds the edit for [reason], and inference rejects it. *)
+let check_guard_withheld ?(edit = "1 <= k") ~reason expected source =
+  let r, g = single_guard ~reports:refused_guard_reports source in
+  assert_equal ~msg:source ~printer:(Option.value ~default:"none") (Some reason) g.Holes.guard_reason;
+  assert_equal ~msg:source None g.guard_edit;
+  assert_equal ~msg:source None (Holes.guard_replacement ~source r);
+  assert_rejects source expected (replace_once ~sub:"?" ~by:edit source)
+
+(* The report offers the edit, and the edited program types and runs. *)
+let check_guard_offered ?(edit = "1 <= k") ?(run = "let positive = f 2\nlet zero = f 0\n") source =
+  let _, g = single_guard source in
+  assert_equal ~msg:source ~printer:(Option.value ~default:"none") (Some edit) g.Holes.guard_edit;
+  assert_equal ~msg:source (Some Holes.Else_checks) g.else_status;
+  let _, annot = infer_source (apply_guard source ^ run) in
+  check_and_run annot
+
 let assert_rejects_spliced ?(expected = Num_deadcode) msg source =
   assert_rejects msg expected (replace_once ~sub:"?" ~by:"1 <= k" source)
 
@@ -9701,49 +9726,124 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       check "let y = g x + 1 in ()";
       check "let a = g x in let b = g 1 in ()");
   "#1036 guard: a report blames a caller's assertion only when one fails" >:: (fun () ->
-      (* Inference rejects these edits. The reports stay as they were without
-         the check. Some of the written types fail whatever fills the hole. *)
-      let reports = guard_reports_from (fun ~on_holes program ->
-          try ignore (infer_program ~check:false ~on_holes program)
-          with Terms.NoAnswer _ -> ()) in
       let program ?(before = "") body =
         recursive_guard ~base:"0" "g (k - 1)" ~use:(body ^ " in ()")
             ~caller:({hole|external let copy : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j = "fun x -> x"
 external let need_le : ∀i, j[i ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
 let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
-      let kept ?before body =
-        let source = program ?before body in
-        let _, g = single_guard ~reports source in
-        assert_equal ~msg:source ~printer:(Option.value ~default:"none") None g.Holes.guard_reason;
-        assert_equal ~msg:source (Some Holes.Else_checks) g.else_status;
-        assert_equal ~msg:source (Some "1 <= k") g.guard_edit in
+      let withheld ?before reason expected body =
+        check_guard_withheld ~reason expected (program ?before body) in
+      let typing = "the shared result does not have the type its caller needs" in
+      let precondition x = "the precondition of " ^ x ^ " fails on the shared result" in
+      let written x = "the written type of " ^ x ^ " fails whatever fills the hole" in
       let returns = "let rec h : ∀m. Integer m → Integer m = fun y -> " in
       let checks = "let rec h : ∀m. Integer m → () = fun y -> " in
       (* No program here asserts anything. *)
-      kept (returns ^ "g y");
-      kept (returns ^ "g (copy y)");
-      kept (returns ^ "copy (g y)");
-      kept ~before:"let rec q : ∀i[0 ≤ i ∧ i ≤ 1]. Integer i → Integer i = \
-                    fun v -> if 1 <= v then 1 else 0 in "
+      withheld typing (needs_more "m = 0") (returns ^ "g y");
+      withheld typing (needs_more "m = 0") (returns ^ "g (copy y)");
+      withheld (precondition "copy") (needs_more "m = 0") (returns ^ "copy (g y)");
+      withheld typing Num_deadcode
+        ~before:"let rec q : ∀i[0 ≤ i ∧ i ≤ 1]. Integer i → Integer i = \
+                 fun v -> if 1 <= v then 1 else 0 in "
         "let rec h : ∀m[1 ≤ m]. Integer m → Integer m = fun y -> need_pos y; g y";
-      kept (checks ^ "need_le y (g y)");
+      withheld (precondition "need_le") (needs_more "m ≤ 0") (checks ^ "need_le y (g y)");
       (* The assertion concerns something else. *)
-      kept (returns ^ "assert num y <= y; g y");
-      kept (returns ^ "assert num y <= y; g (copy y)");
-      kept (checks ^ "assert num y <= y; need_le y (g y)");
+      withheld typing (needs_more "m = 0") (returns ^ "assert num y <= y; g y");
+      withheld typing (needs_more "m = 0") (returns ^ "assert num y <= y; g (copy y)");
+      withheld (precondition "need_le") (needs_more "m ≤ 0")
+        (checks ^ "assert num y <= y; need_le y (g y)");
       (* The assertion holds of the result, and something else fails. *)
-      kept (checks ^ "let z = g y in assert num 0 <= z; need_le y z");
-      kept (checks ^ "let z = g y in assert num 0 <= z; need_pos z");
-      let _, g = single_guard (program (checks ^ "assert num 0 <= (g y); need_le y (g y)")) in
-      assert_equal ~printer:(Option.value ~default:"none")
-        (Some "else branch is undecided under the negation \
-               (existential integer witness could not be discharged)") g.Holes.guard_reason;
-      kept (returns ^ "let z = g y in assert num 0 <= z; z + z");
-      kept (checks ^ "let z = g y in assert num 0 <= z; \
-                      let rec w : ∀i. Integer i → Integer i = fun u -> z in ()");
-      (* The search solves these two assertions into the result's type, where
-         the check does not look for them. *)
-      kept (checks ^ "let z = g y in assert num y <= z; assert num z <= y; ()"));
+      withheld (precondition "need_le") (needs_more "m ≤ 0")
+        (checks ^ "let z = g y in assert num 0 <= z; need_le y z");
+      List.iter (withheld "else branch is undecided under the negation \
+                           (existential integer witness could not be discharged)"
+                   (needs_more "m ≤ 0"))
+        [checks ^ "assert num 0 <= (g y); need_le y (g y)";
+         checks ^ "need_le y (g y); assert num 0 <= (g y); ()"];
+      withheld (precondition "need_pos") Num_deadcode
+        (checks ^ "let z = g y in assert num 0 <= z; need_pos z");
+      (* Each use above by itself. *)
+      check_guard_offered (program (checks ^ "assert num 0 <= (g y); ()"));
+      (* The definition fails with the hole still open. *)
+      withheld (written "h") (needs_more "m = 0")
+        (returns ^ "let z = g y in assert num 0 <= z; z + z");
+      withheld (written "w") Num_deadcode
+        (checks ^ "let z = g y in assert num 0 <= z; \
+                   let rec w : ∀i. Integer i → Integer i = fun u -> z in ()"));
+  "#1104 guard: what a caller needs of the shared result decides the edit" >:: (fun () ->
+      let header = {hole|external let need_le : ∀i, j[i ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
+external let need_zero : Integer 0 → () = "fun _ -> ()"
+external let plus : ∀n, m[n + 1 ≤ m]. Integer n → Integer m = "fun x -> x + 1"
+external let pick : ∀m. () → Integer m = "fun () -> 0"
+datatype Least : num
+datacons Least : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Least i
+|hole} in
+      let program ?(caller = written_unit_caller) ?(base = "0") ?(step = "g (k - 1)") use =
+        recursive_guard ~caller:(header ^ caller) ~base ~use step in
+      let withheld ?base ?step reason expected use =
+        check_guard_withheld ~reason expected (program ?base ?step use) in
+      let offered ?caller ?run ?base ?step use =
+        check_guard_offered ?run (program ?caller ?base ?step use) in
+      let checks premise body =
+        "let rec h : ∀m" ^ premise ^ ". Integer m → () = fun y -> " ^ body ^ " in ()" in
+      let returns ?(premise = "") result body =
+        "let rec h : ∀m" ^ premise ^ ". Integer m → " ^ result ^ " = fun y -> " ^ body ^ " in ()" in
+      let assertion = "a caller's assertion fails on the shared result" in
+      let need_le = "the precondition of need_le fails on the shared result" in
+      let bounds = "let z = g y in assert num y <= z; assert num z <= y; ()" in
+      (* A callee's precondition. *)
+      withheld need_le (needs_more "m ≤ 0") (checks "" "need_le y (g y)");
+      offered (checks "[m ≤ 0]" "need_le y (g y)");
+      offered (checks "" "need_le 0 (g y)");
+      offered (checks "" "if 1 <= y then () else need_le y (g y)");
+      (* A constructor's premise is one too. *)
+      withheld "the precondition of Least fails on the shared result" (needs_more "m ≤ 0")
+        (checks "" "let l = Least (y, g y) in ()");
+      offered (checks "[m ≤ 0]" "let l = Least (y, g y) in ()");
+      (* The result is chosen before the local's written binder. *)
+      withheld need_le Num_deadcode ("let w = g x in " ^ checks "" "need_le y w");
+      offered ("let w = g x in " ^ checks "[m ≤ 0]" "need_le y w");
+      (* Without recursion the result follows the call's own argument. *)
+      offered ~base:"k" ~step:"k" (checks "" "need_le y (g y)");
+      withheld ~base:"k" ~step:"k" need_le Num_budget (checks "" "need_le (y + 1) (g y)");
+      (* A written result type. *)
+      withheld "the shared result does not have the type its caller needs" (needs_more "m = 0")
+        (returns "Integer m" "g y");
+      offered (returns ~premise:"[m = 0]" "Integer m" "g y");
+      offered (returns "Integer 0" "g y");
+      offered (checks "" "need_zero (g y)");
+      offered ~base:"x" (returns "Integer n" "g y");
+      (* Two assertions that the search solves into the result's type. *)
+      withheld assertion (needs_more "m = 0") (checks "" bounds);
+      offered (checks "[m = 0]" bounds);
+      offered ~base:"k" ~step:"k" (checks "" bounds);
+      (* No requirement fails without the other. *)
+      withheld "the caller's requirements on the shared result fail together" Num_deadcode
+        (checks "" "let w = pick () in need_le w (g y); need_pos w");
+      (* The report cannot settle this one, and inference accepts it. *)
+      offered (checks "" "need_le 1 (plus (g y))");
+      (* An inferred local takes what it needs as its own precondition. *)
+      offered "let rec h y = need_le y (g y) in ()";
+      offered "let rec h y = g y in ()";
+      (* The local's written type fixes its result. *)
+      let fixed ?(premise = "") use = header ^
+        {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
+let f : ∀n|hole} ^ premise ^ {hole|. Integer n → () = fun x ->
+  let rec g : ∀k. Integer k → Integer 0 = fun k -> if ? then (need_pos k; g (k - 1)) else 0 in |hole}
+        ^ use ^ "\n" in
+      let whatever = "the written type of f fails whatever fills the hole" in
+      check_guard_withheld ~reason:whatever (needs_more "n ≤ 0") (fixed "assert num x <= (g x); ()");
+      check_guard_offered (fixed "assert num 0 <= (g x); ()");
+      check_guard_offered ~run:"let zero = f 0\n"
+        (fixed ~premise:"[n ≤ 0]" "assert num x <= (g x); ()");
+      (* Both formats of the report carry the reason. *)
+      let shown args source expected =
+        let _, out, _, _ = run_hole_cli ~args source in
+        assert_bool out (contains out expected) in
+      let source = program (checks "" "need_le y (g y)") in
+      shown [] source ("edit withheld: " ^ need_le);
+      shown ["-holes_json"] source ("\"reason\": \"" ^ need_le ^ "\"");
+      shown [] (fixed "assert num x <= (g x); ()") ("edit withheld: " ^ whatever));
   "#1035 guard: arms that give a shared result different types withhold the edit" >:: (fun () ->
       let arms ?(base = "0") a b =
         recursive_guard ~caller:"let f = fun b x -> " ~base
