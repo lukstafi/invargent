@@ -37,9 +37,12 @@ jobs:
       # setup-ocaml cannot install musl-tools (actions/runner-images#15501).
       # Remove this step from both jobs and drop apt-fallback once that issue closes.
       - name: Ensure Ubuntu apt sources are present
+        timeout-minutes: 5
         run: .github/scripts/ensure-ubuntu-apt-sources.sh
 
+      # The script allows its downloads about 9 minutes, the retry included.
       - name: Install setup-ocaml's system packages
+        timeout-minutes: 11
         run: .github/scripts/install-setup-ocaml-deps.sh
 
       # With its packages installed, the action takes up to two minutes when it
@@ -151,16 +154,18 @@ jobs:
   jca:
     name: JCA numeric oracle and signature atoms
     runs-on: ubuntu-latest
-    # A retried package download takes up to 9 minutes and the setup step up to
-    # 10. Each check has its own limit, so a hang ends the job sooner.
-    timeout-minutes: 25
+    # The three steps that set up OCaml may take 26 minutes between them. Each
+    # check has its own limit, so a hang ends the job sooner.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Ensure Ubuntu apt sources are present
+        timeout-minutes: 5
         run: .github/scripts/ensure-ubuntu-apt-sources.sh
 
       - name: Install setup-ocaml's system packages
+        timeout-minutes: 11
         run: .github/scripts/install-setup-ocaml-deps.sh
 
       - uses: ocaml/setup-ocaml@v3
