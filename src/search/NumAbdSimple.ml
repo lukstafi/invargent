@@ -135,7 +135,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
         else
           let src' = List.map (subst_2w ~cmp_v eqs) src in
           List.filter (fun p -> List.exists (same_pair p) src') live in
-      let rec loop validation eq_trs
+      (* [new_trs] restarts the rotations [eq_trs]. *)
+      let rec loop validation ~new_trs eq_trs
           eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
           src_optis0 src_suboptis0
           c0eqn c0ineqn c0optis c0suboptis =
@@ -175,19 +176,29 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                wset_of_list
                  (List.map fst suboptis @ List.map snd suboptis @ ineqn))
             discard in
-        if taut a
-        || NumEnv.search_implies env ~round_int "abd_simple.loop_implies"
-             ~cmp_v ~cmp_w uni_v
-             b_eqs b_ineqs b_optis b_suboptis c_eqn c_ineqn c_optis c_suboptis
-        then
-          loop validation eq_trs eqs_acc0
+        let skip_atom () =
+          loop validation ~new_trs eq_trs eqs_acc0
             ineqs_acc0 optis_acc suboptis_acc src_optis0 src_suboptis0 c0eqn c0ineqn
-            c0optis c0suboptis
+            c0optis c0suboptis in
+        let redundant =
+          taut a
+          || NumEnv.search_implies env ~round_int "abd_simple.loop_implies"
+               ~cmp_v ~cmp_w uni_v
+               b_eqs b_ineqs b_optis b_suboptis c_eqn c_ineqn c_optis c_suboptis in
+        let a0 = subst_w_atom ~cmp_v eqs_acc0 a in
+        (* An equation redundant in this branch can still be the only choice of
+           a witness that is safe outside it: the inequalities left without the
+           equation can bound the contract's own variables, which
+           [rigid_viol_ok] refuses. *)
+        let try_redundant =
+          redundant && not (VarSet.is_empty rigid_only) &&
+          (match a0 with Eq_w _ -> not (taut a0) | _ -> false) in
+        if redundant && not try_redundant then skip_atom ()
         else
           let passes = ref false in
           let bh_ineqs = complete_ineqs ~cmp_v b_ineqs in
           let eqs_acc0_components = lazy (eq_components eqs_acc0) in
-          let try_trans validation
+          let try_trans ?(eq_trs = eq_trs) validation
               (((eqs_acc, ineqs_acc, optis_acc, suboptis_acc),
                 new_eqn, new_ineqn, _, _), optin, suboptin, src_optis_in, src_suboptis_in) =
             if aggressive_discard &&
@@ -241,9 +252,9 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
             passes := true;
             let src_optis = keep_live_extrema eqs_acc optis_acc src_optis_in
             and src_suboptis = keep_live_extrema eqs_acc suboptis_acc src_suboptis_in in
-            loop validation eq_trs eqs_acc ineqs_acc optis_acc suboptis_acc
+            loop validation ~new_trs eq_trs eqs_acc ineqs_acc optis_acc suboptis_acc
               src_optis src_suboptis c0eqn c0ineqn c0optis c0suboptis in
-          let try_trans_a ?(source_ext = false) a' =
+          let try_trans_a ?eq_trs ?(source_ext = false) a' =
             spend_candidate ();
             try
               if not (no_scope_viol_atom ~cmp_v:qcmp_v ~upward_of ~bvs a')
@@ -262,7 +273,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
               if not (List.for_all rigid_viol_ok new_viol) then raise Omit_trans;
               let src_optis_in = if source_ext then optin @ src_optis0 else src_optis0
               and src_suboptis_in = if source_ext then suboptin @ src_suboptis0 else src_suboptis0 in
-              try_trans validation (acc, optin, suboptin, src_optis_in, src_suboptis_in)
+              try_trans ?eq_trs validation (acc, optin, suboptin, src_optis_in, src_suboptis_in)
             with
             | Terms.Contradiction _ | Omit_trans -> () in
           let try_trans_ineq (acc', w') =
@@ -277,7 +288,6 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
               try_trans validation (acc', [], [], src_optis0, src_suboptis0)
             with
             | Terms.Contradiction _ | Omit_trans -> () in
-          let a0 = subst_w_atom ~cmp_v eqs_acc0 a in
           let try_dominance goal =
             let g1, g2 = subst_2w ~cmp_v d_eqs0 goal in
             let match_arms common other p q =
@@ -314,6 +324,20 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                       (subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb bound))) bounds in
               try_arm g1 g2; try_arm g2 g1 in
           (match a0 with
+           | _ when try_redundant ->
+             (* The branch does not need the equation, so a failed trial gives
+                its fuel back to the search without it. A lazy rotation that
+                ran out of fuel keeps raising, so the trial forces its own. *)
+             let saved_candidates = !candidates
+             and saved_retry_fuel =
+               Option.map (fun p -> p.NumEnv.remaining) ctx.retry in
+             (try try_trans_a ~eq_trs:(new_trs ()) a0
+              with NumEnv.Candidates_exhausted | NumEnv.Retry_exhausted -> ());
+             candidates := saved_candidates;
+             (match ctx.retry, saved_retry_fuel with
+              | Some p, Some v -> p.remaining <- v
+              | _ -> ());
+             skip_atom ()
            | Leq_w w ->
              let w = subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb w in
              let cands =
@@ -408,10 +432,10 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                      ~eqs_acc0 ~d_eqn' ~d_ineqn'
                      ~try_trans_a:(try_trans_a ~source_ext:true) pair then (
                   passes := true;
-                  loop validation eq_trs eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
+                  loop validation ~new_trs eq_trs eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
                     src_optis0 src_suboptis0 c0eqn c0ineqn c0optis c0suboptis)
               | _ -> ()));
-          if not !passes then
+          if not !passes && not try_redundant then
             match a0 with
             (* Aliases can connect disjoint rows. Only a proof on the
                original branch rules out every rotation (#320). Under a
@@ -487,11 +511,9 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                     big_k
                     (Array.map (fun k -> !/(-1) */ k) big_k))) in
           let ks_eq = laz_of_list ks_eq in
-          let eq_trs = laz_single zero in
-          let add_eq_tr = add_tr ks_eq in
-          let eq_trs = List.fold_left add_eq_tr eq_trs eq_tr_src in
+          let new_trs () = List.fold_left (add_tr ks_eq) (laz_single zero) eq_tr_src in
           try
-            loop validation eq_trs eqs_i ineqs_i optis_i suboptis_i
+            loop validation ~new_trs (new_trs ()) eqs_i ineqs_i optis_i suboptis_i
               src_optis_i src_suboptis_i c_eqn0 c_ineqn0 c_optis0 c_suboptis0
           with Terms.Contradiction _ -> ()
         done;
@@ -500,7 +522,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           let try_fits fit =
             let fitted = fit ~spend_first ~cmp_v samples d_eqs0 c_eqn0 in
             if not (WSet.is_empty fitted) then
-              try loop validation (laz_of_list (WSet.elements fitted)) eqs_i ineqs_i optis_i suboptis_i
+              let new_trs () = laz_of_list (WSet.elements fitted) in
+              try loop validation ~new_trs (new_trs ()) eqs_i ineqs_i optis_i suboptis_i
                   src_optis_i src_suboptis_i c_eqn0 c_ineqn0 c_optis0 c_suboptis0
               with Terms.Contradiction _ -> () in
           try_fits sample_rotations;

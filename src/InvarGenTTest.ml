@@ -957,6 +957,18 @@ let run_cli_on_source ?(prefix = "invargent_cli_src_") ~streams extra_args sourc
       write_text_file src_file source;
       run_cli ~streams (extra_args @ [src_file]))
 
+(* Status, output and trace of [-verify] of [source] against [interface] in
+   [dir]. The interface must stay as it is. *)
+let verify_interface ~streams dir flags source interface =
+  let src_file = Filename.concat dir "p.gadt" in
+  let sig_file = Filename.concat dir "p.gadti" in
+  write_text_file src_file source;
+  write_text_file sig_file interface;
+  let result = run_cli ~streams ("-verify" :: flags @ [src_file]) in
+  assert_equal ~msg:"verify must leave .gadti bytes unchanged" ~printer:Fun.id
+    interface (input_file sig_file);
+  result
+
 (* Verify [file] in process with a callback that only observes contract
    verdicts; true when the run still refuses with a message naming [needle]. *)
 let observer_refuses file needle =
@@ -22809,6 +22821,54 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false ~verif_ml:false
                           ~interface_mode:InvarGenT.Update r_file)));
         ];
+      "#1110: a contract keeps the witness its branch already implies" >:::
+        (let binary =
+           "datatype Binary : int\n\
+            datacons Zero : Binary 0\n\
+            datacons PZero : ∀n[0 ≤ n]. Binary n ⟶ Binary (2 n)\n\
+            datacons POne : ∀n[0 ≤ n]. Binary n ⟶ Binary (2 n + 1)\n" in
+         let val_f lower =
+           binary ^ "val f : ∀k, n. Binary k → Binary n → ∃i[i ≤ n + k ∧ " ^ lower ^
+           " ≤ i ∧ k ≤ i]. Binary i\n" in
+         let verify source interface =
+           with_export_dir ~prefix:"invargent_1110_" (fun dir ->
+               verify_interface ~streams:Split dir ["-no_ml"; "-trace"] source interface) in
+         let verifies_in solves source interface =
+           let st, out, err = verify source interface in
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st;
+           assert_equal ~msg:"solves" ~printer:string_of_int solves
+             (List.length (List.filter (starts_with "TRACE solve ")
+                             (String.split_on_char '\n' err))) in
+         let refused needle source interface =
+           let st, out, _ = verify source interface in
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+           assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
+             (contains out needle) in
+         let example name = input_file (example_path name ^ ".gadt") in
+         let target name = input_file (example_path name ^ ".gadti.target") in
+         [
+           "a join of two numerals verifies in one solve" >:: (fun () ->
+             verifies_in 1
+               (binary ^
+                "let f = efunction\n\
+                 \  | Zero -> (efunction Zero -> Zero | PZero b1 as b -> b | POne b1 as b -> b)\n\
+                 \  | PZero a1 as a -> (efunction Zero -> a)\n\
+                 \  | POne a1 as a -> (efunction Zero -> a)\n")
+               (val_f "n"));
+           "binary_upper_bound verifies in one solve" >:: (fun () ->
+             verifies_in 1 (example "binary_upper_bound") (target "binary_upper_bound"));
+           "avl_tree verifies in one solve per definition" >:: (fun () ->
+             verifies_in 11 (example "avl_tree") (target "avl_tree"));
+           "a postcondition its branch violates is refused" >:: (fun () ->
+             refused "numerical abduction failed"
+               (binary ^ "let f = efunction Zero -> (efunction Zero -> Zero)\n")
+               (val_f "n + 1"));
+           "a guard weaker than the program needs is refused" >:: (fun () ->
+             let guard = "val create :\n   ∀k, n, a[k ≤ n + " in
+             let weaker =
+               replace_once ~sub:(guard ^ "2") ~by:(guard ^ "3") (target "avl_tree") in
+             refused "the inferred type needs more:\n  k ≤ n + 2" (example "avl_tree") weaker);
+         ]);
       "#1042: a returned package takes the identity of the written result" >:::
         (let producers =
            "external let g : ∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k = \"fun n -> n\"\n\
@@ -22830,16 +22890,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              (Unix.WEXITED 2) st;
            assert_bool (Printf.sprintf "%s: expected %S in:\n%s" label needle out)
              (contains out needle) in
-         (* [-verify] of [source] against [interface], which must stay as it is. *)
          let verify dir ?(flags=["-no_ml"]) source interface =
-           let src_file = Filename.concat dir "p.gadt" in
-           let sig_file = Filename.concat dir "p.gadti" in
-           write_text_file src_file source;
-           write_text_file sig_file interface;
-           let result = run_invargent_cli ("-verify" :: flags @ [src_file]) in
-           assert_equal ~msg:"verify must leave .gadti bytes unchanged" ~printer:Fun.id
-             interface (input_file sig_file);
-           result in
+           let status, out, _ = verify_interface ~streams:Merged dir flags source interface in
+           status, out in
          let generate dir source =
            let src_file = Filename.concat dir "p.gadt" in
            write_text_file src_file source;
