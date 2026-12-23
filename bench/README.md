@@ -198,8 +198,8 @@ target. The next run on two hosts will therefore change the following.
   Only `limit_result_keys` changes outcomes: it is now also refused with
   `fixed_for_retry` or `unsplit_retry` off. Both refusals come from the
   `-guard_abduction_work` limit, and `budget_hints` names it (#1109). The
-  `exclude_bands` cell stays `rejects` and now names the same limit, but the
-  program needs that strategy: at 40 steps the refusal comes without the limit.
+  `exclude_bands` cell stays `rejects`, and its hint changes from
+  `-num_abduction_timeout` to `-guard_abduction_work`.
 - **`round_trip.csv` and `entry_any.csv`.** Only `flags` cells and times
   change. All fourteen programs still pass the round trip.
 - **`search_faults/` and `checker_solvers.csv`.** Measure both again. The first
