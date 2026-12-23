@@ -1835,6 +1835,9 @@ class RoundTripTest(unittest.TestCase):
                 self.assertEqual(
                     sorted(path.name for path in work.glob("invargent-round-trip-*/*")),
                     ["liquid_gauss_rowMax_2.gadt", "liquid_gauss_rowMax_2.gadti"] if keep else [])
+                self.assertEqual(
+                    re.findall(r"^Kept liquid_gauss_rowMax_2: (.*)$", proc.stderr, re.M),
+                    [str(path) for path in work.iterdir()])
 
     def test_auto_row_verifies_under_the_winning_settings(self):
         args = types.SimpleNamespace(infer_timeout=180, verify_timeout=360, check_timeout=60000,
@@ -1914,6 +1917,54 @@ echo "val $name : Int" > broader_guard.gadti
                                          evaluate.signature_sha256("val acyclic : Int"))
                         self.assertEqual(rows[3]["outcome"], "rejects")
                         self.assertEqual(rows[3]["budget_hints"], "-num_search_rows")
+
+    def test_keep_prints_the_directory_of_each_run(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = Path(scratch, "compiler")
+            compiler.write_text("""#!/bin/sh
+[ "$*" != -list_strategies ] || { echo 'cycle_external external strategy'; exit 0; }
+echo 'Strategies reached: cycle_external'
+echo 'val x : Int' > broader_guard.gadti
+""", encoding="utf-8")
+            compiler.chmod(0o755)
+
+            def run(mode, *keep):
+                """Return stderr, the table without its times, and the directories left."""
+                work = Path(scratch, "work" + mode + "".join(keep))
+                work.mkdir()
+                out = Path(scratch, "out" + mode + "".join(keep))
+                proc = run_evaluate([mode, *keep, "--compiler", str(compiler), "--jobs", "2",
+                                     "--out", str(out), "broader_guard"],
+                                    dict(os.environ, TMPDIR=str(work)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                table, = out.iterdir()
+                header, columns, rows = evaluate.read_csv_with_header(table)
+                header = [line for line in header
+                          if not line.startswith(("date:", "load average"))]
+                rows = [{k: v for k, v in row.items() if not k.endswith("time")} for row in rows]
+                return proc.stderr, (header, columns, rows), set(
+                    map(str, work.glob("invargent-ablation-*")))
+
+            default = ["broader_guard"]
+            for mode, labels in (
+                ("--reached-only", default),
+                ("--ablation-single-pass", default + [
+                    "broader_guard -disable all", "broader_guard -disable cycle_external",
+                    "broader_guard -no_cycles"]),
+            ):
+                with self.subTest(mode=mode):
+                    stderr, plain, left = run(mode)
+                    self.assertNotIn("Kept", stderr)
+                    self.assertEqual(left, set())
+                    stderr, kept, left = run(mode, "--keep")
+                    self.assertEqual(kept, plain)
+                    printed = re.findall(r"^Kept (.*): (/.*)$", stderr, re.M)
+                    self.assertEqual(sorted(label for label, _ in printed), labels)
+                    self.assertEqual({path for _, path in printed}, left)
+                    self.assertEqual(len(left), len(labels))
+                    for path in left:
+                        self.assertEqual(sorted(os.listdir(path)),
+                                         ["broader_guard.gadt", "broader_guard.gadti"])
 
     def test_unsupported_no_cycles_is_not_an_inference_rejection(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
@@ -4892,7 +4943,7 @@ class ManifestTagsTest(unittest.TestCase):
             )
         source_bytes, _ = evaluate.read_fixture("fixed_orbit")
         untagged_row = ["planted_written_cycle", "sprint", "-full_annot", "", ""]
-        args = types.SimpleNamespace(infer_timeout=180, compiler=None)
+        args = types.SimpleNamespace(infer_timeout=180, compiler=None, keep=False)
         base = evaluate.infer_alone(untagged_row, args, [], source_bytes)
         self.assertEqual(base["verdict"], "accepts")
         self.assertIn("cycle_written", base["reached"])
@@ -4948,7 +4999,7 @@ class ManifestTagsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-reached-unit-", dir=temp_parent()
         ) as out:
-            args = types.SimpleNamespace(infer_timeout=180, jobs=2, out=out, compiler=None)
+            args = types.SimpleNamespace(infer_timeout=180, jobs=2, out=out, compiler=None, keep=False)
             tc = [
                 "date: 2026-12-09T00:00:00",
                 "invargent: deadbeef",
@@ -5030,7 +5081,7 @@ class ManifestTagsTest(unittest.TestCase):
             )
         selected = ["broader_guard", "fixed_orbit", "separate_precondition"]
         by_name_manifest = {row[0]: row for row in evaluate.load_programs()}
-        direct_args = types.SimpleNamespace(infer_timeout=180, compiler=None)
+        direct_args = types.SimpleNamespace(infer_timeout=180, compiler=None, keep=False)
         direct = {}
         for prog in selected:
             src, _ = evaluate.read_fixture(prog)
@@ -6430,7 +6481,7 @@ class CheckerTimeoutTest(unittest.TestCase):
         with mock.patch.object(evaluate, "run_split", side_effect=fake_run):
             evaluate.infer_alone(
                 ["broader_guard", "sprint", "", "", ""],
-                types.SimpleNamespace(infer_timeout=180, compiler=None),
+                types.SimpleNamespace(infer_timeout=180, compiler=None, keep=False),
                 [],
                 b"let x = 0\n",
             )
@@ -6544,7 +6595,7 @@ class BudgetHintsTest(unittest.TestCase):
 
     def test_infer_alone_and_write_ablation_record_multiple_hints(self):
         row = ["binary_plus_harder", "gadt", "", "", ""]
-        args = types.SimpleNamespace(infer_timeout=180, jobs=1, ablation_full=False, compiler=None)
+        args = types.SimpleNamespace(infer_timeout=180, jobs=1, ablation_full=False, compiler=None, keep=False)
 
         def fake_run(cmd, timeout, cwd=None, stdin=None):
             if "-disable" not in cmd:

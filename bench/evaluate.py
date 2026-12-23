@@ -1590,12 +1590,17 @@ def expected_for(res, solver):
     return res.get("any_expected" + reading_suffix(solver), "")
 
 
-def release_workdir(work, res, args):
-    """Remove a program's work directory, or record it in the row under --keep."""
-    if not args.keep:
-        shutil.rmtree(work, ignore_errors=True)
+def release_workdir(work, label, args):
+    """Remove a run's work directory, or print its path under --keep.
+
+    No CSV has a column for the path. An ablation cell can also take two runs,
+    each with its own directory, so `label` names the run.
+    """
+    if args.keep:
+        # One write, since the worker threads share stderr.
+        sys.stderr.write(f"Kept {label}: {work}\n")
     else:
-        res["workdir"] = work
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def evaluate(row, args, solvers):
@@ -1749,7 +1754,7 @@ def evaluate(row, args, solvers):
         res["tool_error"] = str(e)
         return res
     finally:
-        release_workdir(work, res, args)
+        release_workdir(work, name, args)
 
 
 # The search under a contract can take far longer than the inference that
@@ -1864,7 +1869,7 @@ def round_trip(row, args):
     except (OSError, ToolError) as e:
         res["tool_error"] = str(e)
     finally:
-        release_workdir(work, res, args)
+        release_workdir(work, name, args)
     return res
 
 
@@ -2028,12 +2033,13 @@ def infer_alone(row, args, disable, source_bytes):
     reached, the last line of a rejection, and any budget-limit hints the
     rejection printed."""
     name, flags = row[0], row[2].split()
+    variant = ablation_variant_flags(disable)
     work = tempfile.mkdtemp(prefix="invargent-ablation-")
     try:
         with open(os.path.join(work, name + ".gadt"), "wb") as f:
             f.write(source_bytes)
         status, stdout, stderr, secs = run_split(
-            [args.compiler or EXE] + ABLATION_FLAGS + ablation_variant_flags(disable)
+            [args.compiler or EXE] + ABLATION_FLAGS + variant
             + flags + [name + ".gadt"], args.infer_timeout, cwd=work)
         out = join_output(stdout, stderr)
         got = os.path.join(work, name + ".gadti")
@@ -2061,7 +2067,7 @@ def infer_alone(row, args, disable, source_bytes):
         res["reached"] = None if m is None else [s for s in m.group(1).split(",") if s]
         return res
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        release_workdir(work, " ".join([name, *variant]), args)
 
 
 def compare(base, other):
@@ -3679,7 +3685,8 @@ def main():
                     "entry_any.csv and entry_any.md instead of the results files")
     ap.add_argument("--out", default=os.path.join(ROOT, "bench", "results"))
     ap.add_argument("--no-build", action="store_true")
-    ap.add_argument("--keep", action="store_true", help="keep the work directories")
+    ap.add_argument("--keep", action="store_true",
+                    help="keep the work directory of each run and print its path")
     ap.add_argument("--export-only", action="store_true",
                     help="run the compiler and Horn export only and write export_only.csv")
     ap.add_argument("--round-trip", action="store_true",
