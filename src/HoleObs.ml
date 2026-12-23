@@ -100,6 +100,16 @@ end) = struct
         name of the function or constructor. *)
   }
 
+  (* What an arm of a choice requires of a hole (#1032). *)
+  type arm_requirement = {
+    ar_premise : formula option;
+    (** The facts that select the arm; [None] when the graph cannot state
+        them. *)
+    ar_binders : VarSet.t;
+    (** The variables that the patterns of the premise introduce (#1101). *)
+    ar_atoms : formula;
+  }
+
   (* What constraint generation saw at a hole (#432): its expected type, the
      observations of the enclosing patterns, guards and lets, the atoms of the
      constructor applications and calls whose arguments hold it, and the
@@ -111,10 +121,8 @@ end) = struct
     hole_goal : typ;
     hole_scope : guard_observation Lazy.t list;
     hole_requires : formula ref;
-    hole_arm_requires : (formula option * formula) list ref;
-    (** Requirements collected in the arms of a choice, each with the facts
-        that select its arm; [None] when the graph cannot state them. The
-        report decides whether they bind the hole (#1032). *)
+    hole_arm_requires : arm_requirement list ref;
+    (** The report decides whether these bind the hole (#1032). *)
     hole_obs_unavailable : string option ref;
     hole_gamma : (string * typ_scheme) list;
     hole_outer : (string * typ_scheme) list;
@@ -128,9 +136,9 @@ end) = struct
   (* Lightweight evaluation graph built alongside constraint generation when
      holes are present (#470, #543, #675).
      - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
-       every arm of a tail-position choice whose first arm has an
-       irrefutable pattern and a guard, keeping each arm's premise beside
-       what it requires (#1032), lexical (non-caller-dependent)
+       every arm of a tail-position choice whose first arm has a guard or a
+       refutable pattern, keeping each arm's premise beside
+       what it requires (#1032, #1101), lexical (non-caller-dependent)
        closures (including captured known scalars), per-arm replay into
        non-shadowed match arm bodies and refutable [let] bodies for lexical
        holes inside those bodies (one arm at a time, keyed by structural branch
@@ -145,8 +153,8 @@ end) = struct
        tail (#968) or from a discarded operand (#1038). An unshadowed built-in
        [Integer] or [Bool] parameter can receive an [Ov_unknown] or [Ov_hole]
        argument. So can a global with no precondition whose first parameter
-       is universally quantified, including through a single [let k = g]
-       naming that global. Collection also accepts the target hole
+       is universally quantified or a built-in scalar, including through a
+       single [let k = g] naming that global. Collection also accepts the target hole
        itself when it has a single target. Uninvoked closures contribute nothing.
      - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
        as a function, passing callbacks or closures to opaque callees or
@@ -162,6 +170,8 @@ end) = struct
        values returned from sequencing operands (and non-hole values returned
        from consumed sequencing operands, which stay opaque like [d_apply]),
        closures built in a branch or returned at an unused sequence tail,
+       a function with captured variables returned by an arm of a choice, an
+       [assert false] arm that the hole's value may reach (#1101),
        guard results bound before such a sequence and returned by it (#968),
        holes reached through invoked local closures inside [App] or non-tuple
        [Cons] arguments ([Oe_arg_scope], including all ordinary expression
@@ -234,9 +244,13 @@ end) = struct
     oa_body : obs_expr;
     oa_is_neg : bool;
     oa_has_prem : bool;
+    oa_binders : VarSet.t;
+    oa_pattern : formula;
+    (** What a match with the arm's pattern establishes about the scrutinee
+        and the variables [oa_binders] that the pattern introduces. *)
     oa_premise : cnstrnt option;
-    (** What the arm's guards establish for its body, or [None] when a
-        refutable pattern or a guard hole also decides its selection. *)
+    (** What the arm's guards establish for its body, or [None] when a guard
+        hole also decides its selection. *)
   }
   (* The scheme a [let rec] gives its name: inferred, a partial signature, or
      a complete one. *)
@@ -459,11 +473,12 @@ end) = struct
     | Pos_tail
     | Pos_consumed
 
-  (* The arms entered on the way to a collected constraint. [ac_premise] is
-     as in [hole_arm_requires]. *)
+  (* The arms entered on the way to a collected constraint. The premise and
+     the binders are as in [arm_requirement]. *)
   type arm_context = {
     ac_id : int;
     ac_premise : formula option;
+    ac_binders : VarSet.t;
     mutable ac_atoms : formula;
   }
 
@@ -473,7 +488,10 @@ end) = struct
     mutable rs_children : (reached_summary * result_pos) list;
   }
 
-  let run_obs_graph ?on_hole_obs ?(globals : (string * typ_scheme) list = []) recorded root =
+  (* [scalar_params] gives, for a function type, whether each parameter and
+     the result are built-in scalars. *)
+  let run_obs_graph ?on_hole_obs ?(globals : (string * typ_scheme) list = [])
+      ?(scalar_params = fun _ -> None) recorded root =
     let visits = ref 0 in
     let coverage_lookups = ref 0 in
     let coverage_pass_checks = ref 0 in
@@ -838,22 +856,30 @@ end) = struct
       | Oe_seq (_, Some {oe_kind = Oe_var (x, None); _})
           when not (List.mem_assoc x env) -> Some x
       | _ -> None in
-    let polymorphic_argument env e =
-      (* The original scheme tells us what the callee can do with its
-         argument. The local binding remains monomorphic, so discovery
-         must still check later uses of a hole passed through it. *)
+    (* The original scheme tells us what the callee can do with its
+       argument. The local binding remains monomorphic, so discovery
+       must still check later uses of a hole passed through it. *)
+    let original_scheme env e =
       let origin = match e.oe_kind with
         | Oe_seq (_, Some {oe_kind = Oe_global_alias (_, g); _}) -> Some g
         | _ -> global_without_precondition env e in
-      match origin with
-      | Some x ->
-        (match List.assoc_opt x globals with
-         | Some (vs, [], Fun (TVar v, _)) -> List.mem v vs
-         | _ -> false)
-      | None -> false in
+      Option.bind origin (fun x -> List.assoc_opt x globals) in
+    let polymorphic_argument env e =
+      match original_scheme env e with
+      | Some (vs, [], Fun (TVar v, _)) -> List.mem v vs
+      | _ -> false in
+    (* A global that takes a built-in scalar and has no precondition passes
+       for a constrained one whose only constraint is its type (#1101). *)
+    let scalar_callee env e =
+      match e.oe_kind, original_scheme env e with
+      | Oe_seq ({oe_id; oe_kind = Oe_cns _; _} :: _, _), Some (_, [], ty) ->
+        (match scalar_params ty with
+         | Some (true :: _, _) as params -> Some (intern_cns_ref oe_id params)
+         | _ -> None)
+      | _ -> None in
     let collect_for_hole ~path ~single_target env oe =
       let emitted = Hashtbl.create 32 in
-      let every_path = {ac_id = 0; ac_premise = Some []; ac_atoms = []} in
+      let every_path = {ac_id = 0; ac_premise = Some []; ac_binders = VarSet.empty; ac_atoms = []} in
       let arm_contexts = Hashtbl.create 8 in
       let context = ref every_path in
       let collected = Hashtbl.create 32 in
@@ -881,24 +907,28 @@ end) = struct
         let saved = !context in
         context := ctx;
         Fun.protect ~finally:(fun () -> context := saved) f in
-      (* [stage] separates an arm's guards, which run once its pattern
-         matches, from its body. *)
-      let arm_context stage lam_oe_id idx premise =
+      (* [stage] separates what an arm's pattern establishes from what its
+         guards add. [extend] adds the facts of that stage. *)
+      let arm_context stage lam_oe_id idx binders extend =
         let parent = !context in
-        let enter ac_premise =
-          let key = (parent.ac_id, stage, lam_oe_id, idx) in
-          match Hashtbl.find_opt arm_contexts key with
-          | Some ctx -> ctx
-          | None ->
-            let ctx = {ac_id = Hashtbl.length arm_contexts + 1; ac_premise; ac_atoms = []} in
-            Hashtbl.add arm_contexts key ctx;
-            ctx in
-        match parent.ac_premise, premise with
-        | None, _ -> parent
-        | Some _, None -> enter None
-        | Some facts, Some cn ->
-          let facts' = shallow_atoms facts cn in
-          if facts' == facts then parent else enter (Some facts') in
+        match parent.ac_premise with
+        | None -> parent
+        | Some facts ->
+          let ac_premise = extend facts in
+          let unchanged = match ac_premise with
+            | Some facts' -> facts' == facts
+            | None -> false in
+          if unchanged then parent
+          else
+            let key = (parent.ac_id, stage, lam_oe_id, idx) in
+            match Hashtbl.find_opt arm_contexts key with
+            | Some ctx -> ctx
+            | None ->
+              let ctx = {ac_id = Hashtbl.length arm_contexts + 1; ac_premise;
+                         ac_binders = VarSet.union binders parent.ac_binders;
+                         ac_atoms = []} in
+              Hashtbl.add arm_contexts key ctx;
+              ctx in
       let mark_outer_scopes cur emit_scopes =
         let rec drop_to d = function
           | (fd, _) :: rest when fd > d -> drop_to d rest
@@ -969,6 +999,16 @@ end) = struct
           path in
       let has_refut_let let_oe_id =
         List.mem (Step_refut_let let_oe_id) path in
+      (* Whether a value holds a function whose body could use the target
+         through a captured variable. Its uses are collected only when it is
+         called. A bag does not tell a function from an unknown value, so the
+         bags that hold one are listed. *)
+      let hiding_bags = Hashtbl.create 8 in
+      let hides_uses = function
+        | Ov_lam (_, _, _, _, captured, _, _) -> captured <> []
+        | Ov_rec_def (rd, _) | Ov_cns_rec (_, _, _, rd, _) -> rd.rd_has_capture
+        | Ov_bag _ as v -> Hashtbl.mem hiding_bags (obs_val_id v)
+        | _ -> false in
       let rec eval ~tail env oe =
         incr visits;
         match oe.oe_kind with
@@ -1001,7 +1041,10 @@ end) = struct
                 (env_cur, br || b, v :: acc))
               (env, false, []) es in
           ignore env';
-          intern_bag vals, branched
+          let bag = intern_bag vals in
+          if List.exists hides_uses vals then
+            Hashtbl.replace hiding_bags (obs_val_id bag) ();
+          bag, branched
         | Oe_var (x, cns_ref_opt) ->
           lookup_var env x cns_ref_opt, false
         | Oe_global_alias (x, _) -> lookup_var env x None, false
@@ -1057,6 +1100,9 @@ end) = struct
           let env2 = if b1 then taint_caller_dep env else env in
           let v2, b2 = eval ~tail:false env2 e2 in
           let v1 = if b2 then taint_val_for_branch v1 else v1 in
+          let v1 =
+            if v1 = Ov_unknown then Option.value ~default:v1 (scalar_callee env e1)
+            else v1 in
           let res, b3 =
             if v1 = Ov_unknown && polymorphic_argument env e1 then begin
               (* The callee cannot invoke a value of arbitrary type. The
@@ -1134,7 +1180,7 @@ end) = struct
                         r, true
                       | None ->
                         (match arms with
-                         | arm0 :: _ when tail && not arm0.oa_has_prem && arm0.oa_guarded ->
+                         | arm0 :: _ when tail && (arm0.oa_has_prem || arm0.oa_guarded) ->
                            List.iteri (fun idx arm ->
                                eval_choice_arm lam_oe_id idx
                                  (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm)
@@ -1158,21 +1204,28 @@ end) = struct
          its value here. The arm's premise records that it may not run. *)
       and eval_choice_arm lam_oe_id idx env arm =
         let guards = Option.to_list arm.oa_first_guard @ arm.oa_later_guards in
-        (* Typing assumes no comparison while it checks the guards. *)
-        if guards <> [] then
-          in_context
-            (if arm.oa_has_prem then arm_context `Guards lam_oe_id idx None else !context)
-            (fun () -> List.iter (fun g -> ignore (eval ~tail:false env g)) guards);
-        (* An arm that is [assert false] has no use of the hole. *)
-        if not arm.oa_is_neg then
-          in_context (arm_context `Body lam_oe_id idx arm.oa_premise)
-            (fun () -> ignore (eval ~tail:true env arm.oa_body)) in
+        in_context (arm_context `Pattern lam_oe_id idx arm.oa_binders (fun facts ->
+            Some (List.rev_append arm.oa_pattern facts))) (fun () ->
+            (* Typing assumes no comparison while it checks the guards. *)
+            List.iter (fun g -> ignore (eval ~tail:false env g)) guards;
+            in_context (arm_context `Guards lam_oe_id idx VarSet.empty (fun facts ->
+                Option.map (shallow_atoms facts) arm.oa_premise)) (fun () ->
+                (* An arm that is [assert false] requires its premise to fail. *)
+                if arm.oa_is_neg then begin
+                  let ctx = !context in
+                  if ctx == every_path then set_unavail obs_ambiguous_msg
+                  else ctx.ac_atoms <- CFalse dummy_loc :: ctx.ac_atoms
+                end else
+                  let res, _ = eval ~tail:true env arm.oa_body in
+                  if hides_uses res then set_unavail obs_ambiguous_msg)) in
       ignore (eval ~tail:true env oe);
       let arm_requires =
         Hashtbl.fold (fun _ ctx acc -> ctx :: acc) arm_contexts []
         |> List.filter (fun ctx -> ctx.ac_atoms <> [])
         |> List.sort (fun a b -> compare a.ac_id b.ac_id)
-        |> List.map (fun ctx -> ctx.ac_premise, List.rev ctx.ac_atoms) in
+        |> List.map (fun ctx ->
+            {ar_premise = ctx.ac_premise; ar_binders = ctx.ac_binders;
+             ar_atoms = List.rev ctx.ac_atoms}) in
       List.rev every_path.ac_atoms, arm_requires, !unavailable, !visited_attaches in
     let recurs = Hashtbl.create 8 in
     let recur_of ?(written = false) source =

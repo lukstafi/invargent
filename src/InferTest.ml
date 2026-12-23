@@ -1129,7 +1129,7 @@ let tests = "Infer" >::: [
           hole_in_body = true;
           hole_seq_eligible = ref false;
         } in
-      let mk_arm ?(vars = []) ?(guarded = false) ?(has_prem = false) oa_body =
+      let mk_arm ?(vars = []) ?(guarded = false) ?(has_prem = false) ?(pattern = []) oa_body =
         {
           HO.oa_whole = vars;
           oa_other = [];
@@ -1141,6 +1141,8 @@ let tests = "Infer" >::: [
           oa_body;
           oa_is_neg = false;
           oa_has_prem = has_prem;
+          oa_binders = Defs.VarSet.empty;
+          oa_pattern = pattern;
           oa_premise = if has_prem then None else Some [];
         } in
       let atom1 =
@@ -1185,6 +1187,20 @@ let tests = "Infer" >::: [
         (Some HO.obs_ambiguous_msg) !(h2.hole_obs_unavailable);
       assert_equal ~msg:"unavailable hole must emit no requirements"
         [] !(h2.hole_requires);
+      (* A refutable first arm keeps what it requires beside its premise. *)
+      let refutable premise =
+        let h = mk_hole 2 in
+        let arm = {(mk_arm ~vars:["y"] ~has_prem:true ~pattern:[atom2] arm2_body)
+                   with HO.oa_premise = premise} in
+        let lam = mk_oe ~lo:max_int ~hi:0
+            (HO.Oe_lam ([], [arm; mk_arm ~vars:["y"] ~has_prem:true arm1_body], [])) in
+        let app = mk_oe ~lo:2 ~hi:2 (HO.Oe_app (lam, mk_oe ~lo:2 ~hi:2 (HO.Oe_hole h))) in
+        HO.run_obs_graph [h] (mk_oe ~lo:2 ~hi:2 (HO.Oe_attach ([h], [], [], app)));
+        assert_equal ~msg:"refutable arm keeps the hole available" None !(h.hole_obs_unavailable);
+        assert_equal ~msg:"refutable arm states no plain requirement" [] !(h.hole_requires);
+        List.map (fun r -> r.HO.ar_premise, r.HO.ar_atoms) !(h.hole_arm_requires) in
+      assert_equal ~msg:"readable premise" [Some [atom2], [atom1]] (refutable (Some []));
+      assert_equal ~msg:"unknown premise" [None, [atom1]] (refutable None);
       (* 3. The outer pass serves both endpoints. Only the middle hole
          needs the inner collection, which cannot supply the outer atom. *)
       let left = mk_hole 1 and middle = mk_hole 2 and right = mk_hole 3 in

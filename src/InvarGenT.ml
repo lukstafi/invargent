@@ -192,7 +192,7 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = Contract.refuse
       List.filter_map (fun loc ->
           if List.mem loc reached then None
           else Some {Holes.loc; item; item_scheme = None; status;
-                     goal = None; any_type = false; given = []; requires = [];
+                     goal = None; any_type = false; given = []; requires = []; conditional = [];
                      bindings = []; split = None; guard = None}) locs) holed in
   let reports = !reports @ missing in
   let locs = List.concat_map (fun (_, _, locs) -> locs) holed in

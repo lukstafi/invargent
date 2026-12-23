@@ -2033,13 +2033,15 @@ let assert_hole_unavail label substr r =
       (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
          label substr (Format.asprintf "%a" (Holes.pr_report ?source:None) r))
 
+(* [expected_reqs] lists the plain requirements, then the implications. *)
 let assert_hole_goal_req label expected_goal expected_reqs r =
   assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
   Option.iter (fun g ->
       assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
     expected_goal;
   assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
-    (Holes.atoms_str r.Holes.requires)
+    (Holes.atoms_str r.Holes.requires
+     @ List.map Holes.implication_str r.Holes.conditional)
 
 let assert_hole_goal_reqs rs cases =
   List.iter (fun (label, idx, expected_goal, expected_reqs) ->
@@ -4749,7 +4751,7 @@ let h = fun u -> ?
       assert_hole_goal_req "separate definition" (Some "any type") [] (List.nth rs 4));
   ("#1032: the arms of a guarded choice require what they use" >:::
    (* [Some (index, reqs)] is the report of an integer hole; [None] refuses it, because
-      its arm may not run and nothing there proves the requirement. *)
+      its arm may not run and the report cannot state the condition. *)
    let case (label, body, reqs) =
      label >:: (fun () ->
          let rs, _ = run_hole_obs_test ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
@@ -4815,19 +4817,19 @@ let f = fun u v -> (fun x -> |hole} ^ body ^ ") ?\n") in
      Some ("k", []);
      "guard on the hole does not prove the requirement",
      "match u with y when x <= 5 -> positive x | _ -> True",
-     None;
+     Some ("n", ["n ≤ 5 ⟹ 0 ≤ n"]);
      "guard on another value",
      "match u with y when u <= 10 -> positive x | _ -> True",
-     None;
+     Some ("k", ["n ≤ 10 ⟹ 0 ≤ k"]);
      "requirement on the hole and another parameter",
      "match u with y when u <= 10 -> below x v | _ -> True",
-     None;
+     Some ("i", ["k ≤ 10 ⟹ i ≤ n"]);
      "guard on the hole and another parameter",
      "match u with y when x <= v -> positive v | _ -> True",
-     None;
+     Some ("k", ["k ≤ n ⟹ 0 ≤ n"]);
      "guard on the hole, requirement on another parameter",
      "match u with y when x <= 0 -> positive v | _ -> True",
-     None;
+     Some ("k", ["k ≤ 0 ⟹ 0 ≤ n"]);
      "guard on a result bounded by the hole",
      "let w = lower x in match u with y when w <= 0 -> positive v | _ -> True",
      None;
@@ -4836,11 +4838,157 @@ let f = fun u v -> (fun x -> |hole} ^ body ^ ") ?\n") in
      Some ("i", ["0 ≤ i"]);
      "refutable second arm",
      "match u with y when 0 <= 1 -> True | True -> positive x | False -> True",
-     None;
+     Some ("n", ["0 ≤ n"]);
      "refutable second arm selected by the hole",
      "match Wrap x with y when 0 <= 1 -> True | Wrap z -> positive v | Other -> True",
-     None;
+     Some ("k", ["0 ≤ n"]);
    ]);
+  ("#1101: a choice between constructors, and globals without a precondition" >:::
+   let case (label, item, goal, reqs) =
+     label >:: (fun () ->
+         let rs, _ = run_hole_obs_test ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _ _ -> true"
+external let neg : ∀n. Integer n → Integer (-n) = "fun x -> -x"
+external let add : ∀m, n. Integer m → Integer n → Integer (m + n) = "fun x y -> x + y"
+external let app : ∀n. Integer n → (Integer n → Bool) → Bool = "fun x f -> f x"
+datatype Plain : int
+datacons Any : ∀n. Integer n ⟶ Plain n
+datacons Nothing : ∀n. Plain n
+datatype Signed : int
+datacons Natural : ∀n[0 ≤ n]. Integer n ⟶ Signed n
+datacons Negative : ∀n[n ≤ -1]. Signed n
+datatype Chain : int
+datacons End : Chain 0
+datacons Link : ∀n[0 ≤ n]. Integer n * Chain n ⟶ Chain (n + 1)
+datatype Hidden : int
+datacons Box : ∀n, k[0 ≤ k]. Integer k ⟶ Hidden n
+datacons Empty : ∀n. Hidden n
+datatype Ty : type
+datacons TInt : ∀n. Integer n ⟶ Ty (Integer n)
+datacons TBool : Ty Bool
+let f |hole} ^ item ^ "\n") in
+         assert_equal ~printer:string_of_int 1 (List.length rs);
+         let r = List.hd rs in
+         match goal with
+         | None -> assert_hole_unavail label "unresolved branch" r
+         | Some _ -> assert_hole_goal_req label goal reqs r) in
+   List.map case [
+     "Boolean arms",
+     "= fun u -> (fun x -> match u with True -> positive x | False -> True) ?",
+     Some "Integer n", ["0 ≤ n"];
+     "constructor without index facts",
+     "= fun u -> (fun x -> match u with Any k -> positive x | Nothing -> True) ?",
+     Some "Integer k", ["0 ≤ k"];
+     "field that carries the scrutinee's index",
+     "= fun u -> (fun x -> match u with Any k -> below x k | Nothing -> True) ?",
+     Some "Integer k", ["k ≤ n"];
+     "constructor with a bound",
+     "= fun u -> (fun x -> match u with Natural k -> positive x | Negative -> True) ?",
+     Some "Integer k", ["0 ≤ n ⟹ 0 ≤ k"];
+     "bound that the written precondition proves",
+     ": ∀n[n ≤ 0]. Hidden n → Integer n → Bool = \
+      fun u v -> (fun x -> match u with y when v <= 0 -> positive x | _ -> True) ?",
+     Some "Integer k", ["0 ≤ k"];
+     "constructor with an exact index",
+     "= fun u -> (fun x -> match u with End -> positive x | Link (k, r) -> True) ?",
+     Some "Integer k", ["0 = n ⟹ 0 ≤ k"];
+     "nested constructor pattern",
+     "= fun u -> (fun x -> match u with End -> True | Link (k, Link (j, r)) -> positive x | Link (k, End) -> True) ?",
+     Some "Integer k", ["0 ≤ n + -1 ∧ 0 ≤ n + -2 ⟹ 0 ≤ k"];
+     "bound and guard",
+     "= fun u -> (fun x -> match u with Natural k when k <= 3 -> positive x | _ -> True) ?",
+     Some "Integer k", ["0 ≤ n ∧ n ≤ 3 ⟹ 0 ≤ k"];
+     "nested choice under a guard",
+     "= fun u v -> (fun x -> match u with y when u <= 10 -> \
+      (match v with True -> below x u | False -> positive x) | _ -> True) ?",
+     Some "Integer k", ["n ≤ 10 ⟹ k ≤ n"; "n ≤ 10 ⟹ 0 ≤ k"];
+     "scrutinized hole",
+     "= fun u -> (fun x -> match x with Natural k -> positive u | Negative -> True) ?",
+     Some "Signed k", ["0 ≤ k ⟹ 0 ≤ n"];
+     "bound on a hidden field",
+     "= fun u -> (fun x -> match u with Box k -> below x k | Empty -> True) ?",
+     None, [];
+     "constructor that fixes a type",
+     "= fun u -> (fun x -> match u with TInt k -> positive x | TBool -> True) ?",
+     None, [];
+     "choice whose result is bound",
+     "= fun u -> (fun x -> let b = (match u with True -> positive x | False -> True) in b) ?",
+     None, [];
+     "arm that returns a closure over the hole",
+     "= fun u -> (fun x -> match u with True -> (fun y -> positive x) | False -> (fun y -> True)) ?",
+     None, [];
+     "arm that returns a closure over the hole in a tuple",
+     "= fun u -> (fun x -> match u with True -> (0, fun y -> positive x) | False -> (0, fun y -> True)) ?",
+     None, [];
+     "guarded arm that returns a closure over the hole",
+     "= fun u -> (fun x -> match u with y when 0 <= 1 -> (fun y -> positive x) | _ -> (fun y -> True)) ?",
+     None, [];
+     "arm that returns a function without captures",
+     "= fun u -> (fun x -> match u with True -> (fun y -> True) | False -> (let _ = positive x in fun y -> True)) ?",
+     Some "Integer n", ["0 ≤ n"];
+     "arm that returns the hole in a tuple",
+     "= fun u -> (fun x -> match u with True -> (x, 0) | False -> (0, 0)) ?",
+     Some "Integer 0", [];
+     "dead arm under a guard on the hole",
+     "= fun u -> (fun x -> match True with True when x <= 0 -> assert false | _ -> 1) ?",
+     None, [];
+     "dead arm that the hole selects",
+     "= fun u -> (fun x -> match x with Natural k -> 1 | Negative -> assert false) ?",
+     None, [];
+     "dead arm whose guard cannot hold",
+     "= fun u -> (fun x -> match u with y when 1 <= 0 -> assert false | _ -> positive x) ?",
+     Some "Integer n", ["0 ≤ n"];
+     "call without a precondition", "= fun u -> (fun x -> neg x) ?",
+     Some "Integer (-n)", [];
+     "alias of a global without a precondition", "= fun u -> (fun x -> let k = neg in k x) ?",
+     Some "Integer (-n)", [];
+     "second scalar argument", "= fun u -> (fun x -> positive (add u x)) ?",
+     Some "Integer (-n + k)", ["0 ≤ k"];
+     "unknown callback beside a scalar argument", "= fun u -> (fun x -> app x u) ?",
+     None, [];
+   ]);
+  "#1101: a guard hole never abduces from an implication" >:: (fun () ->
+      let guard cond =
+        let reports = ref [] in
+        ignore (infer_program ~check:false ~on_holes:(fun rs -> reports := rs)
+                  (InvarGenT.parse (Lexing.from_string
+                      ({hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f : ∀m, n. Integer m → Integer n → Bool = fun u v -> (fun x -> match v with y when |hole}
+                       ^ cond ^ " -> positive x | _ -> True) (if ? then u else 5)\n"))));
+        List.hd !reports in
+      let r = guard "0 <= 1" in
+      assert_hole_goal_req "decided arm" (Some "Integer k") ["0 ≤ k"] r;
+      assert_equal ~msg:"decided arm" ~printer:(String.concat "; ") ["0 ≤ m"]
+        (match r.Holes.guard with
+         | Some g -> List.map (Holes.one_line NumDefs.pr_atom) g.Holes.comparisons
+         | None -> []);
+      let r = guard "v <= 10" in
+      assert_hole_unavail "undecided arm" "unresolved branch" r;
+      assert_bool "undecided arm: no guard" (r.Holes.guard = None));
+  "#1101: a case split states an implication apart from its facts" >:: (fun () ->
+      let source = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+datatype Tag : int
+datacons Low : ∀n[n ≤ 10]. Tag n
+datacons High : ∀n. Tag n
+let f : ∀n. Integer n → Tag n → Bool = fun u w ->
+  (fun x -> match u with y when u <= 10 -> positive x | _ -> True) (match w with ?)
+|hole} in
+      let rs, _ = run_hole_obs_test source in
+      let r = List.hd rs in
+      let undecided = ["n ≤ 10 ⟹ 0 ≤ k"] in
+      assert_hole_goal_req "whole" (Some "Integer k") undecided r;
+      let text = Format.asprintf "%a" (Holes.pr_report ~source) r in
+      assert_bool text (contains text "\n  conditionally requires: n ≤ 10 ⟹ 0 ≤ k\n");
+      (match r.Holes.split with
+       | Some {Holes.arms = [_, Holes.Open low; _, Holes.Open high]; _} ->
+         (* [Low] proves the premise. *)
+         assert_hole_goal_req "Low" (Some "Integer k") ["0 ≤ k"] low;
+         assert_hole_goal_req "High" (Some "Integer k") undecided high
+       | _ -> assert_failure text);
+      let json = Holes.to_json ~source ~file:"f" rs in
+      List.iter (fun part -> assert_bool json (contains json part)) [
+        {|"requires": [], "conditional_requires": [{"premise": ["n ≤ 10"], "conclusion": ["0 ≤ k"]}], "variables"|};
+        {|"requires": ["0 ≤ k"], "variables"|}]);
   "#1032: a hole under a guard that may fail need not meet the arm's requirement" >:: (fun () ->
       let program fill = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun n -> assert (n >= 0); true"
 let f = fun u -> (fun x -> match u with y when u <= 10 -> positive x | _ -> True) (|hole} ^ fill ^ {hole|)

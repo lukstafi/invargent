@@ -10,6 +10,11 @@
 open Defs
 open Terms
 
+type implication = {
+  premise : formula;
+  conclusion : formula;
+}
+
 type status =
   | Goal
     (** Inference reached the hole and the committed answer typed it. *)
@@ -109,7 +114,11 @@ and report = {
       and what the enclosing [let]s bound. *)
   requires : formula;
   (** What the constructor applications and calls whose arguments hold the
-      hole assert about its value. *)
+      hole assert about its value on every path. *)
+  conditional : implication list;
+  (** What the arms of a choice assert about the value when their premises
+      hold (#1101). A reader that takes [requires] for facts must not add
+      these conclusions to them. *)
   bindings : binding list;
   split : split option;
   (** Present for [match e with ?], [ematch e with ?], [function ?], and
@@ -137,6 +146,10 @@ let one_line pr x =
                           (String.split_on_char '\n' (Buffer.contents buf))))
 
 let atoms_str phi = List.map (one_line pr_atom) phi
+
+let implication_str {premise; conclusion} =
+  let side phi = String.concat " ∧ " (atoms_str phi) in
+  side premise ^ " ⟹ " ^ side conclusion
 
 let goal_str r = match r.status, r.goal with
   | Unreached, _ -> "unreached: typing skipped this code"
@@ -312,6 +325,8 @@ let pr_body ~indent ppf r =
     fprintf ppf "%sgiven: %s@\n" indent (String.concat " ∧ " (atoms_str r.given));
   if r.requires <> [] then
     fprintf ppf "%srequires: %s@\n" indent (String.concat " ∧ " (atoms_str r.requires));
+  List.iter (fun c ->
+      fprintf ppf "%sconditionally requires: %s@\n" indent (implication_str c)) r.conditional;
   List.iter (fun b ->
       if b.local then fprintf ppf "%s%s : %s@\n" indent b.name (one_line pr_typscheme b.scheme))
     r.bindings
@@ -454,6 +469,8 @@ let json_bindings ~show_outer bindings =
         "local", string_of_bool b.local;
       ]) bs)
 
+let json_atoms phi = json_list (List.map json_string (atoms_str phi))
+
 let json_body_fields ~show_outer r = [
   "status", json_string (json_status r.status);
   "goal", (match r.status, r.goal with
@@ -461,10 +478,13 @@ let json_body_fields ~show_outer r = [
       | Unavailable msg, _ -> json_string msg
       | _ -> "null");
   "any_type", string_of_bool r.any_type;
-  "given", json_list (List.map json_string (atoms_str r.given));
-  "requires", json_list (List.map json_string (atoms_str r.requires));
-  "variables", json_bindings ~show_outer r.bindings;
-]
+  "given", json_atoms r.given;
+  "requires", json_atoms r.requires;
+] @ (if r.conditional = [] then [] else [
+    "conditional_requires", json_list (List.map (fun c ->
+        json_object ["premise", json_atoms c.premise;
+                     "conclusion", json_atoms c.conclusion]) r.conditional)])
+  @ ["variables", json_bindings ~show_outer r.bindings]
 
 let json_arm site (inner_pat, arm) =
   let pat = arm_display_pat site inner_pat in

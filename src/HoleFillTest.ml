@@ -34,6 +34,12 @@ datacons Two : ∀a. a * a ⟶ Two a
 external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let neg : ∀n. Integer n → Integer (-n) = "fun x -> -x"
 external let id : ∀a. a → a = "fun x -> x"
+datatype Plain : int
+datacons Any : ∀n. Integer n ⟶ Plain n
+datacons None : ∀n. Plain n
+datatype Signed : int
+datacons Natural : ∀n[0 ≤ n]. Integer n ⟶ Signed n
+datacons Negative : ∀n[n ≤ -1]. Signed n
 external let minus : Integer (-1) = "-1"
 external let zero : Integer 0 = "0"
 external let four : Integer 4 = "4"
@@ -104,13 +110,17 @@ let fill source filling =
   | _ -> invalid_arg ("HoleFillTest.fill: not one hole in " ^ source)
 
 (* A filling fits when its type can equal the goal under the facts the report
-   states. The goal of "any type" is a variable, which equals any type. *)
+   states. The goal of "any type" is a variable, which equals any type. A
+   conditional requirement must be met where its premise can hold (#1101):
+   inference refuses a filling that only other inputs would excuse. *)
 let admits r ty =
   match r.Holes.goal with
   | None -> assert_failure "a report without a goal"
   | Some goal ->
-    Result.is_ok (Infer.check_conjunction_sat Defs.empty_q
-                    (Terms.Eqty (goal, ty, Defs.dummy_loc) :: r.requires @ r.given))
+    let possible phi = Result.is_ok (Infer.check_conjunction_sat Defs.empty_q
+        (Terms.Eqty (goal, ty, Defs.dummy_loc) :: phi @ r.requires @ r.given)) in
+    possible [] && List.for_all (fun {Holes.premise; conclusion} ->
+        not (possible premise) || possible (premise @ conclusion)) r.conditional
 
 type verdict =
   | Agrees
@@ -144,7 +154,8 @@ let mark = function
 let is_disagreement verdict = mark (Some verdict) = '!'
 
 let show_report r =
-  String.concat ", " (Holes.goal_str r :: Holes.atoms_str r.Holes.requires)
+  String.concat ", " (Holes.goal_str r :: Holes.atoms_str r.Holes.requires
+                      @ List.map Holes.implication_str r.Holes.conditional)
 
 (** The report and the verdict on it, or [None] when inference does not
     finish the program with its hole. *)
@@ -238,6 +249,24 @@ let hole_result g = pick g [
 let callback g = pick g [
     "positive x"; "x + 1"; "x"; "0"; "(x, 0)"; "(if x then 0 else 1)"]
 
+(* A choice in tail position, whose arms can use the integer [x]. *)
+let rec choice g depth =
+  let arm () =
+    if depth > 0 && g.int 4 = 0 then sp "(%s)" (choice g (depth - 1))
+    else if g.int 3 = 0 then "0"
+    else sp "(%s0)" (pick g [
+        "let _ = positive x in "; "let _ = positive x in ";
+        "let _ = positive (neg x) in "; "let _ = x + 1 in ";
+        "assert num x <= 3; "; "let _ = Two (x, 0) in ";
+        "let m = function y when x <= 3 -> True | _ -> False in "]) in
+  let scrutinee = pick g ["u"; "v"] in
+  let first, second = pick g [
+      "True", "False"; "Any k", "None"; "Natural k", "Negative";
+      "y when " ^ scrutinee ^ " <= 10", "_"; "y when 0 <= 1", "_";
+      "Any k when k <= 3", "_"] in
+  let one = arm () in
+  sp "match %s with %s -> %s | %s -> %s" scrutinee first one second (arm ())
+
 (* The causes of the known disagreements. Those that name no issue are wider
    refusals that the header of [HoleObs.ml] states as its boundary. *)
 let later_use = "#1100: a later use of a local let rec"
@@ -245,7 +274,6 @@ let toplevel_call = "#1100: a toplevel function's own recursive call"
 let asserted_bound = "#1100: an assert num on a let-bound hole"
 let uncalled = "#1100: a use inside a local function that nothing calls"
 let recursive_alias = "#1099: a use behind a let rec alias of a recursive result"
-let unresolved_branch = "#1101: a function with a branch"
 let wide_refusal = "a refusal wider than needed"
 let correct = "a correct report, which a fix must keep"
 
@@ -361,11 +389,15 @@ let families = [
         {|let f = fun u -> (fun x -> let m = fun y -> (let a = id x in let _ = positive a in 0) in 0) ?|},
         Admits "-1";
       ];
-      unresolved_branch, [
+      wide_refusal, [
         {|let f = fun u -> (fun x -> let _ = (match u with True -> (let a = x in let _ = a in 0) | False -> 0) in 0) ?|},
         Refuses_needlessly;
       ];
     ] };
+  { name = "a choice's arms"; numeric_guard = true;
+    generate = (fun g -> sp "let f = fun u v -> (fun x -> %s) ?" (choice g 1));
+    marks = "==-====-======================";
+    known = [] };
 ]
 
 (* The issues' own programs, each with its report as well as its verdict.
@@ -416,12 +448,23 @@ let named = [
     {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
     "any type", Admits "fun";
   ];
-  unresolved_branch, [
+  "#1101: a function with a branch", [
     {|let f = fun u -> (fun x -> match u with True -> positive x | False -> True) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    "Integer n, 0 ≤ n", Agrees;
     {|let f = fun u -> (fun x -> neg x) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    "Integer (-n)", Agrees;
     {|let f = fun u -> (fun x -> match u with y when u <= 10 -> positive x | _ -> True) ?|},
+    "Integer k, n ≤ 10 ⟹ 0 ≤ k", Agrees;
+    {|let f = fun u -> (fun x -> match u with Any k -> positive x | None -> True) ?|},
+    "Integer k, 0 ≤ k", Agrees;
+    {|let f = fun u -> (fun x -> match u with Natural k -> positive x | Negative -> True) ?|},
+    "Integer k, 0 ≤ n ⟹ 0 ≤ k", Agrees;
+    (* Inference accepts [-1] and gives [f] a precondition on [v]. *)
+    {|let f = fun u v -> (fun x -> match u with y when x <= v -> positive v | _ -> True) ?|},
+    "Integer k, k ≤ n ⟹ 0 ≤ n", Agrees;
+    {|let f = fun u -> (fun x -> match u with True -> (fun y -> positive x) | False -> (fun y -> True)) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    {|let f = fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
   ];
 ]
