@@ -15,16 +15,20 @@ open Aux
 
 let altsyn = ref false
 
-(* Locally abstract types and concrete type constructors share OCaml's
-   namespace. Map a, a', ... to the successive available names in that
-   sequence so an escape cannot collide with another binder. *)
-let concrete_names = ref Strings.empty
+module CNameMap = Map.Make (struct type t = cns_name let compare = compare end)
+
+(* The OCaml name of each concrete type constructor of the program. *)
+let type_names = ref CNameMap.empty
 
 let rec available_name taken name =
   if taken name then available_name taken (name ^ "'") else name
 
+(* Locally abstract types and concrete type constructors share OCaml's
+   namespace. Map a, a', ... to the successive available names in that
+   sequence so an escape cannot collide with another binder. *)
 let local_type_name name =
-  let available = available_name (fun n -> Strings.mem n !concrete_names) in
+  let available = available_name (fun n ->
+      n = "unit" || CNameMap.exists (fun _ concrete -> n = concrete) !type_names) in
   let rec escape name =
     let n = String.length name in
     if n > 0 && name.[n-1] = '\'' then
@@ -58,9 +62,26 @@ let reserved_word = function
 
 (* Ordinary datatype names and locally abstract types start with a letter,
    so a leading [_] keeps Match distinct from Match_ and Match'. *)
-let type_name c =
+let default_type_name c =
   let name = String.uncapitalize_ascii (cns_str c) in
   if reserved_word name then "_" ^ name else name
+
+(* A package type gives way to a declared type: Ex1 is a legal datatype
+   name, and embedded OCaml calls that datatype ex1. Renamed packages stay
+   distinct from each other, since their names differ before the primes. *)
+let choose_type_names types =
+  let packages, declared =
+    CNames.partition (function Extype _ -> true | CNam _ -> false) types in
+  let add name c = CNameMap.add c (name c) in
+  let names = CNames.fold (add default_type_name) declared CNameMap.empty in
+  let taken n = CNameMap.exists (fun _ declared -> n = declared) names in
+  CNames.fold (add (fun c -> available_name taken (default_type_name c)))
+    packages names
+
+let type_name c =
+  match CNameMap.find_opt c !type_names with
+  | Some name -> name
+  | None -> default_type_name c
 
 (* OCaml's raw identifier [\#val] denotes [val] itself, leaving [val_],
    [val'] and even [_val] in embedded OCaml free to denote other values. *)
@@ -197,6 +218,7 @@ type ocaml_ctx = {
   prim_typs : CNames.t;
   user_constructors : Strings.t;
   type_expansions : string list;
+  mentioned_types : CNames.t CNameMap.t;
   next_var : int ref;
 }
 
@@ -598,7 +620,34 @@ let cns_typ =
             with fold_tcons = (fun n cns -> add (CNam n) cns);
                  fold_exty = (fun i cns -> add (Extype i) cns)}
 
-let collect_type_group constrs defined first_item rest =
+(* The types that each external type's OCaml text may name. The text is
+   not parsed. It is split into words, runs of the characters OCaml allows
+   in an identifier, so 'a is not a mention of a type a. A word counts when
+   it is the OCaml name of a type declared earlier: the text cannot mean a
+   later one. A word in a comment, a string or a module path counts too,
+   and may bring along a type that the text does not need. *)
+let mentioned_types prog =
+  let words text =
+    let identifier_char = function
+      | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '\'' | '\128'..'\255' -> true
+      | _ -> false in
+    String.map (fun c -> if identifier_char c then c else ' ') text
+    |> String.split_on_char ' ' |> strings_of_list in
+  let _, mentions = List.fold_left (fun ((earlier, mentions) as acc) -> function
+      | ITypConstr (_, c_n, _, _) -> CNames.add c_n earlier, mentions
+      | IPrimTyp (_, c_n, _, text, _) ->
+        let words = words text in
+        let named = CNames.filter (fun c -> Strings.mem (type_name c) words) earlier in
+        CNames.add c_n earlier, CNameMap.add c_n named mentions
+      | _ -> acc)
+      (CNames.empty, CNameMap.empty) prog in
+  mentions
+
+(* A group holds the types that its members need: those of constructor
+   fields, and those that the text of an external type names (#1113). An
+   earlier type that no text names stays out, since it could capture a
+   standard OCaml name in the text of another member. *)
+let collect_type_group ctx constrs defined first_item rest =
   let rec step acc defined defining prog =
     match prog with
     | [] ->
@@ -608,43 +657,27 @@ let collect_type_group constrs defined first_item rest =
                                   (List.map cns_str (CNames.elements defining)),
                                 None));
       List.rev acc, defined, []
-    | (ITypConstr (_, c_n, _, loc) as item) :: prog ->
+    | ((ITypConstr (_, c_n, _, loc) | IPrimTyp (_, c_n, _, _, loc)) as item) :: prog ->
       if not (CNames.is_empty defining || CNames.mem c_n defining) then
         raise (Report_toplevel ("Undefined type constructor(s) " ^
                                 String.concat ","
                                   (List.map cns_str (CNames.elements defining)) ^
                                 " near type constructor " ^ cns_str c_n,
                                 Some loc));
-      let cns = try List.assoc c_n constrs with Not_found -> [] in
-      let more_defs = List.fold_left
-          (fun cns ty -> CNames.union cns (cns_typ ty)) CNames.empty
-          (concat_map
-             (fun (_, _, _, _, args, c_args) ->
-                let res = TCons (c_n, c_args) in res :: args) cns) in
+      let more_defs = match item with
+        | IPrimTyp _ -> CNameMap.find c_n ctx.mentioned_types
+        | _ ->
+          let cns = try List.assoc c_n constrs with Not_found -> [] in
+          List.fold_left
+            (fun cns ty -> CNames.union cns (cns_typ ty)) CNames.empty
+            (concat_map
+               (fun (_, _, _, _, args, c_args) ->
+                  let res = TCons (c_n, c_args) in res :: args) cns) in
       let defined' = CNames.add c_n defined in
       let defining' =
         CNames.diff
           (CNames.union (CNames.diff more_defs defined) defining)
           defined' in
-      if CNames.is_empty defining' then
-        List.rev (item :: acc), defined', prog
-      else
-        let mutual, prog' = List.partition
-            (function
-              | (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _))
-                when CNames.mem n defining' -> true
-              | _ -> false)
-            prog in
-        step (item :: acc) defined' defining' (mutual @ prog')
-    | (IPrimTyp (_, c_n, _, _, loc) as item) :: prog ->
-      if not (CNames.is_empty defining || CNames.mem c_n defining) then
-        raise (Report_toplevel ("Undefined type constructor(s) " ^
-                                String.concat ","
-                                  (List.map cns_str (CNames.elements defining)) ^
-                                " near type constructor " ^ cns_str c_n,
-                                Some loc));
-      let defined' = CNames.add c_n defined in
-      let defining' = CNames.diff (CNames.remove c_n defining) defined' in
       if CNames.is_empty defining' then
         List.rev (item :: acc), defined', prog
       else
@@ -679,6 +712,7 @@ let build_ocaml_ctx constrs prog =
   let ctx = {
     user_constructors;
     type_expansions;
+    mentioned_types = mentioned_types prog;
     constrs = Hashtbl.create 64;
     datatype_constrs = Hashtbl.create 32;
     prim_typs;
@@ -1273,7 +1307,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog
   | ((ITypConstr _ | IPrimTyp _) as first_item)::prog ->
     assert (CNames.is_empty defining);
-    let group, defined', rest = collect_type_group constrs defined first_item prog in
+    let group, defined', rest = collect_type_group ctx constrs defined first_item prog in
     (* An [IPrimTyp] can shadow every earlier type, every sibling in the same
        mutual [type ... and ...] group, and itself (when it aliases a type
        whose constructors come from an earlier scope). *)
@@ -1433,8 +1467,7 @@ let pr_ml ~funtys ~lettys ppf prog =
   let declared = List.fold_left (fun types -> function
       | ITypConstr (_, name, _, _) | IPrimTyp (_, name, _, _, _) -> CNames.add name types
       | _ -> types) CNames.empty prog in
-  concrete_names := CNames.fold (fun name -> Strings.add (type_name name))
-      (CNames.union init_types declared) (Strings.singleton "unit");
+  type_names := choose_type_names (CNames.union init_types declared);
   let constrs = List.filter_map
       (function
         | IValConstr (docu, name, vs, phi, args, c_n, c_args, _, _) ->

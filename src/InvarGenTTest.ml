@@ -18634,6 +18634,75 @@ datacons W : ∀n[0≤n]. Integer n ⟶ V n|},
             "let () = match M (Ex2 (W 3, Ex1 (N true))) with
                | M (Ex2 (W 3, Ex1 (N b))) -> assert b
                | _ -> assert false" ]);
+      "#1113: a package type gives way to a declared type of its name" >::: (
+        List.map (fun (label, source, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              ignore (compile_exported_ml ~run_suffix annot)))
+          [ "value", {|datatype Ex1
+datacons Ex1 : Ex1
+external let q : Bool → (∃i[0 ≤ i ∧ i ≤ 5]. Integer i) = "fun _ -> 1"
+external let g : Ex1 → Bool = "function Ex1 -> true"|},
+            "let Ex1' n = (q true : ex1')
+             let () = assert (n = 1 && g (Ex1 : ex1))";
+            (* The first replacement name is declared too, and embedded
+               OCaml still calls the datatype [ex1]. *)
+            "constructor field", {|datatype Ex1'
+datatype Ex1
+datacons Ex1 : Ex1
+datatype T : int
+external type P = "ex1 list"
+datacons A : ∀n[0 ≤ n]. P * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function A (p, i) -> let j = i in p|},
+            "let () = assert (get (A ([Ex1], (Ex1' 3 : ex1''))) = [Ex1])";
+            "external type", {|external type Ex1 = "int"
+datatype T : int
+datacons A : ∀n[0 ≤ n]. Ex1 * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
+let get = function A (e, i) -> let j = i in e|},
+            "let () = assert (get (A (7, (Ex1 3 : ex1'))) = 7)" ]);
+      "#1113: an external type brings along the earlier types its text names" >::: (
+        List.map (fun (label, source, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              ignore (compile_exported_ml ~run_suffix annot)))
+          [ "datatype", {|datatype T
+datatype U
+external type P = "u list"
+datacons UU : U
+datacons Q : P ⟶ T
+let x = UU|},
+            "let () = assert (Q [x] = Q [UU])";
+            "through another external type", {|datatype T
+datatype V : type
+external type W = "int v"
+external type P = "w list*bool v"
+datacons VV : ∀a. a ⟶ V a
+datacons Q : P ⟶ T|},
+            "let () = assert (Q ([VV 1], VV true) <> Q ([], VV true))";
+            "constructor before its type", {|datacons Q : P ⟶ T
+datatype T
+datatype U
+external type P = "u list"
+datacons UU : U|},
+            "let () = assert (Q [UU] <> Q [])";
+            (* [A] names OCaml's own [option], which [Option] would capture
+               if [B] brought it into their group. *)
+            "a type its text does not name stays behind", {|datatype T
+external type A = "int option"
+datatype Option
+external type B = "int"
+datacons NN : Option
+datacons Q : A * B ⟶ T|},
+            "let () = assert (Q (Some 1, 2) <> Q (None, 2))" ]);
+      "#1113: a type parameter in an external type names no type" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|datatype T : type
+datatype A : type
+external type L : type = "'a list"
+datacons AA : ∀a. a ⟶ A a
+datacons Q : ∀a. L a ⟶ T a|} in
+        let ml = compile_exported_ml annot in
+        assert_bool ("type a stays out of the group of t:\n" ^ ml)
+          (contains ml "\ntype _ a ="));
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
