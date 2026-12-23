@@ -9806,10 +9806,11 @@ let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
       check_guard_offered (program "g (k - 1) 0" "g x 0");
       check_guard_offered (program "g (k - 1) x" "g x x");
       check_guard_offered (program "g (k - 1) 0" "let a = g x 0 in g x 0");
-      List.iter (fun use ->
-          check_guard_withheld Not_converging (program "g (k - 1) 0" use)
+      List.iter (fun (expected, use) ->
+          check_guard_withheld expected (program "g (k - 1) 0" use)
             ~reason:"recursive calls cannot share a result that depends on their argument")
-        ["g x 1"; "let a = g x 0 in g x 1"]);
+        [Not_converging, "g x 1"; Not_converging, "let a = g x 0 in g x 1";
+         Num_abduction, "let a = g x 1 in g x 0"]);
   "#1104 guard: an arm that cannot run must still type" >:: (fun () -> with_nodeadcode false @@ fun () ->
       let header =
         {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
@@ -9843,7 +9844,12 @@ external let need_five : Integer 5 → () = "fun _ -> ()"
          "(let rec h i = need_pos i in h k)"];
       (* A dead arm may use what is live where it stands. *)
       offered (": ∀n. Integer n → () = " ^
-               loop "(need_pos k; if k <= 0 then need_pos x else ()) else ()"));
+               loop "(need_pos k; if k <= 0 then need_pos x else ()) else ()");
+      (* A live arm fixes the result, and the dead one has another index. *)
+      check_guard_offered ~run:"" (header ^
+        "datatype Box : num\ndatacons Box : ∀n. Integer n ⟶ Box n\n\
+         let f x = let rec g k b = if ? then (need_pos k; if k <= 0 \
+         then (match b with Box j -> j) else g (k - 1) (Box k)) else 0 in g x (Box 0)\n"));
   "#1104 guard: what a caller needs of the shared result decides the edit" >:: (fun () ->
       let header = {hole|external let need_le : ∀i, j[i ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
 external let need_zero : Integer 0 → () = "fun _ -> ()"
@@ -9894,7 +9900,8 @@ datacons Least : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Least i
       (* No requirement fails without the other. *)
       withheld "the caller's requirements on the shared result fail together" Num_deadcode
         (checks "" "let w = pick () in need_le w (g y); need_pos w");
-      (* A nested call in each arm of the guard. *)
+      offered (checks "" "if y <= 0 then (assert num y <= (g y); ()) else ()");
+      (* A call in each arm of the caller's own [if]. *)
       offered (checks "" "if y <= 0 then need_le y (g y) else need_le 0 (g 1)");
       (* The report cannot settle this one, and inference accepts it. *)
       offered (checks "" "need_le 1 (plus (g y))");
