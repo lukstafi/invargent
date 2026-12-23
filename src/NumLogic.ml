@@ -634,6 +634,9 @@ let equal_w ~cmp_v w1 w2 = zero_p (diff ~cmp_v w1 w2)
 let equal_2w ~cmp_v (w1, w2) (w3, w4) =
   equal_w ~cmp_v w1 w3 && equal_w ~cmp_v w2 w4
 
+let same_pair_2w ~cmp_v (w1, w2) pair =
+  equal_2w ~cmp_v (w1, w2) pair || equal_2w ~cmp_v (w2, w1) pair
+
 let compare_w ~cmp_v w1 w2 =
   match diff ~cmp_v w1 w2 with
   | [], cst, _ -> Num.compare_num cst !/0

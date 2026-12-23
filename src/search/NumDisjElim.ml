@@ -690,25 +690,44 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                         suboptis))
              [] suboptis)
         suboptis (List.tl ptopes_ineqs) in
+  (* An arm that no face reaches at its own scale comes from a cleared one,
+     whether or not a contract's variable is left in it. *)
+  let own_ineqs =
+    if List.for_all2 (fun face rows -> List.compare_lengths face rows = 0)
+        faces chained
+    then None
+    else Some (List.map (SubS.build ~cmp_v) faces) in
+  let from_cleared w_key (_, w_c, _) = match own_ineqs with
+    | None -> false
+    | Some own ->
+      not (List.exists (fun ptope ->
+          ptope_mem (module SubS) ptope w_key w_c) own) in
   let suboptis = map_some
       (function
         | Left _ -> None
-        | Right (w1, w2, _, _, _) -> Some (w1, w2))
+        | Right (w1, w2, w1_key, w2_key, _) ->
+          Some ((w1, w2), from_cleared w1_key w1 || from_cleared w2_key w2))
       suboptis in
-  (* The search reads [r <= max(n, (2/3) k)] as a bound on the result [r], and
-     cannot when an arm is scaled to [3 r <= 2 k]. Undo the scaling, which can
-     leave the same pair twice. *)
-  let over_contract (w1, w2) = on_contract w1 || on_contract w2 in
-  let scale_back (vars, _, _ as w) = match vars with
-    | (_, k) :: _ when on_contract w -> mult (!/1 // abs_num k) w
-    | _ -> w in
-  let same_pair (a, b) (c, d) =
-    (equal_w ~cmp_v a c && equal_w ~cmp_v b d) ||
-    (equal_w ~cmp_v a d && equal_w ~cmp_v b c) in
-  let suboptis = List.fold_right (fun (w1, w2) kept ->
-      let pair = scale_back w1, scale_back w2 in
-      if over_contract pair && List.exists (same_pair pair) kept
-      then kept else pair :: kept) suboptis [] in
+  (* A pair bounds a result only when the result has the same coefficient in
+     both arms, so scale the arms to a coefficient of one. *)
+  let unit_result (w1, w2 as pair) =
+    let shared = match direct_opti pair with
+      | Some (_, vs, _, _, _) -> VarSet.inter vs target_vs
+      | None -> VarSet.empty in
+    match VarSet.min_elt_opt shared with
+    | None -> pair
+    | Some v ->
+      let scale (vars, _, _ as w) =
+        mult (!/1 // abs_num (List.assoc (Coord.of_var v) vars)) w in
+      scale w1, scale w2 in
+  let own = map_some (fun (pair, cleared) ->
+      if cleared then None else Some pair) suboptis in
+  let suboptis = List.fold_right (fun (pair, cleared) kept ->
+      if not cleared then pair :: kept else
+        let pair = unit_result pair in
+        let same = same_pair_2w ~cmp_v pair in
+        if List.exists same own || List.exists same kept then kept
+        else pair :: kept) suboptis [] in
   let suboptis, opt_ineqn =
     partition_map_some
       (validate ~equation:false common_equations ineqn) suboptis in
@@ -737,6 +756,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   (* A contract's variables and their copies in an opened package give the
      same bound many spellings. Do not let the implied ones use up the
      limit. *)
+  let over_contract (w1, w2) = on_contract w1 || on_contract w2 in
   let limit = knobs.max_subopti_postcond in
   let suboptis =
     if limit > 0 && List.length suboptis > limit &&

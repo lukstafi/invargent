@@ -200,6 +200,13 @@ val equal_2w :
   ((mon * Num.num) list * Num.num * Defs.loc) ->
   ((mon * Num.num) list * Num.num * Defs.loc) *
   ((mon * Num.num) list * Num.num * Defs.loc) -> bool
+(** {!equal_2w} up to the order of the two rows. *)
+val same_pair_2w :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  ((mon * Num.num) list * Num.num * Defs.loc) *
+  ((mon * Num.num) list * Num.num * Defs.loc) ->
+  ((mon * Num.num) list * Num.num * Defs.loc) *
+  ((mon * Num.num) list * Num.num * Defs.loc) -> bool
 val compare_w :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   (mon * Num.num) list * Num.num * Defs.loc ->

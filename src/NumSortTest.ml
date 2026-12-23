@@ -726,9 +726,10 @@ let c2_disjelim_and_neg_tests =
       let n = iv "n" and m = iv "m" and l = iv "l" in
       (* [n] sorts before [k], so a row over both is scaled to [n]. *)
       let q = q_of_order ~unis:[] [m, 0; k, 1; l, 2; n, 3; j, 4; i, 5] in
-      let answer ?(contract = vars_of_list [n; k; m]) brs =
+      let answer ?(contract = vars_of_list [n; k; m])
+          ?(target_vs = VarSet.singleton i) brs =
         disjelim_ok "contract"
-          (N.disjelim q ~target_vs:(VarSet.singleton i)
+          (N.disjelim q ~target_vs
              ~preserve:(vars_of_list [i; j; k; l; m; n])
              ~bvs:(VarSet.diff (vars_of_list [i; j; k; l; m; n]) contract)
              ~param_bvs:(vars_of_list [n; k; m]) ~guess:false ~initstep:false
@@ -748,6 +749,16 @@ let c2_disjelim_and_neg_tests =
       expect "i≤max (j, (2/3) k)" (answer [ "i = j"; "0 <= i ∧ 3 i <= 2 k" ]);
       expect "i≤max (j, (1/3) k + (-1/3))"
         (answer [ "i = j"; "3 i <= 2 n + 1 ∧ 2 n + 2 <= k" ]);
+      (* The chain can remove the contract's variable. *)
+      let contract = VarSet.singleton m in
+      expect "i≤max (n, (1/3) k + (-1/3))"
+        (answer ~contract [ "i = n"; "3 i <= 2 m + 1 ∧ 2 m + 2 <= k" ]);
+      expect "i≤max (n, k)"
+        (answer ~contract [ "i = n"; "3 i <= 2 m ∧ 2 m <= 3 k" ]);
+      (* [i] sorts first, and the bound is on [j]. *)
+      expect "j≤max (m, 2 i + k)"
+        (answer ~target_vs:(vars_of_list [i; j])
+           [ "j = m"; "j <= n ∧ n <= 2 i + k" ]);
       let saved = !SearchConfig.max_subopti_postcond in
       Fun.protect ~finally:(fun () -> SearchConfig.max_subopti_postcond := saved)
         (fun () ->
