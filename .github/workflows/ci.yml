@@ -39,7 +39,14 @@ jobs:
       - name: Ensure Ubuntu apt sources are present
         run: .github/scripts/ensure-ubuntu-apt-sources.sh
 
+      - name: Install setup-ocaml's system packages
+        run: .github/scripts/install-setup-ocaml-deps.sh
+
+      # With its packages installed, the action takes up to two minutes when it
+      # hits the compiler cache and about five when it misses. Its own limit
+      # leaves the rest of the job's 60 minutes to the tests.
       - uses: ocaml/setup-ocaml@v3
+        timeout-minutes: 10
         with:
           # The version the README names as tested.
           ocaml-compiler: "5.5.1"
@@ -90,9 +97,9 @@ jobs:
           opam exec -- python3 -B bench/test_regenerate.py
           opam exec -- python3 -B tools/test_diff_check_logs.py
 
-      - name: Test the Paper check installer offline
+      - name: Test the apt package installers offline
         if: matrix.slice == 1
-        run: python3 -B .github/scripts/test_install_paper_deps.py
+        run: python3 -B .github/scripts/test_install_apt_packages.py
 
       - name: Check math, local fragments and headings in published JCA notes
         if: matrix.slice == 1
@@ -144,14 +151,20 @@ jobs:
   jca:
     name: JCA numeric oracle and signature atoms
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A retried package download takes up to 9 minutes and the setup step up to
+    # 10. Each check has its own limit, so a hang ends the job sooner.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
       - name: Ensure Ubuntu apt sources are present
         run: .github/scripts/ensure-ubuntu-apt-sources.sh
 
+      - name: Install setup-ocaml's system packages
+        run: .github/scripts/install-setup-ocaml-deps.sh
+
       - uses: ocaml/setup-ocaml@v3
+        timeout-minutes: 10
         with:
           ocaml-compiler: "5.5.1"
 
@@ -170,12 +183,14 @@ jobs:
       # Name each script so a missing review fails the job. The checks use
       # assertions, so ignore PYTHONOPTIMIZE even if the runner sets it.
       - name: Replay Reviews 41, 43 and 44 with the numeric oracle
+        timeout-minutes: 5
         run: |
           for review in 41 43 44; do
             python3 -EB "jca/agent-collab/thesis-review-${review}.py" --driver _build/default/src/NativeOracle.exe
           done
 
       - name: Check printed signature atoms in Z3
+        timeout-minutes: 5
         run: python3 -EB jca/agent-collab/replay_signature_atoms_test.py
 
   # Exercises the fallback path of ensure-ubuntu-apt-sources.sh, which a
