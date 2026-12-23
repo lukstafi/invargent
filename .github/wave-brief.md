@@ -125,8 +125,9 @@ verified by running and what you verified by reading.
   how `doc/icfp27/build-paper.sh` reports missing ones.
   The boxes have different TeX installations, which give different bytes for the same paper, so
   only `mac-studio` commits `doc/icfp27/paper.pdf`. After `dune build @paper` on another box, run
-  `git restore doc/icfp27/paper.pdf`, commit the other outputs that changed, and say in the
-  hand-back that `mac-studio` must rebuild the PDF.
+  `git restore doc/icfp27/paper.pdf doc/icfp27/paper.pdf.sha256`, commit the other outputs that
+  changed, and say in the hand-back that `mac-studio` must rebuild the PDF. Until it does, CI
+  warns that the PDF may lag its sources.
 - For the JCA replay (`jca/agent-collab/replay-all.py`), its failure-injection controls
   (`jca/agent-collab/replay_controls.py`), and its z3 drivers, use the Python
   environment at `~/.venvs/invargent-jca/bin/python3`, built from

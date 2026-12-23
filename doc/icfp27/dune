@@ -5,6 +5,8 @@
 ; It copies the outputs to the source tree only after the build succeeds.
 ; `@paper-check` runs the same build and keeps the outputs in the sandbox.
 ; These rules declare no targets, so `dune build @all` skips them.
+; `@paper-lag` needs no TeX. It warns when paper.pdf was built from other
+; inputs than the current ones (see paper_digest.py).
 ; `(universe)` lets `@paper` restore deleted or reverted outputs on reruns.
 
 (rule
@@ -12,36 +14,20 @@
  (deps
   (universe)
   (sandbox always)
-  build-paper.sh
-  count_checker.ml
-  %{project_root}/src/Checker.ml
-  %{project_root}/src/Smt.ml
-  gen_numbers.py
-  %{project_root}/bench/results/results.csv
-  %{project_root}/bench/results/floor_division.csv
-  (glob_files %{project_root}/examples/*_exact.gadt)
-  (glob_files %{project_root}/bench/floor/*.gadt)
-  (glob_files %{project_root}/bench/results/invariant_retries.csv)
-  %{project_root}/bench/results/checker_solvers.csv
-  %{project_root}/bench/results/round_trip.csv
-  %{project_root}/bench/results/pre_witness.csv
-  %{project_root}/bench/results/entry_any.csv
-  %{project_root}/bench/results/ablation.csv
-  (glob_files %{project_root}/bench/results/cross_host.json)
-  (glob_files %{project_root}/bench/results/mutation/*.csv)
-  (glob_files %{project_root}/bench/results/search_faults/*.csv)
-  %{project_root}/bench/search_faults/manifest.tsv
-  %{project_root}/bench/results/toolchain.txt
-  %{project_root}/bench/dsolve.tsv
-  %{project_root}/bench/liquidhaskell.tsv
-  paper.tex
-  refs.bib
-  (glob_files sec-*.tex)
-  appendix.tex)
+  (include paper-inputs.sexp))
  (action
   (progn
    (setenv INVARGENT_OCAML %{ocaml}
     (run sh build-paper.sh %{project_root}))
+   (run
+    python3
+    -B
+    %{dep:paper_digest.py}
+    record
+    %{project_root}
+    paper.pdf.sha256
+    paper.pdf
+    %{deps})
    (run
     sh
     %{dep:../copy-to-source.sh}
@@ -49,42 +35,39 @@
     checker-lines.tex
     numbers.tex
     tables.tex
-    paper.pdf))))
+    paper.pdf
+    paper.pdf.sha256))))
 
 (rule
  (alias paper-check)
  (deps
   (universe)
   (sandbox always)
-  build-paper.sh
-  count_checker.ml
-  %{project_root}/src/Checker.ml
-  %{project_root}/src/Smt.ml
-  gen_numbers.py
-  %{project_root}/bench/results/results.csv
-  %{project_root}/bench/results/floor_division.csv
-  (glob_files %{project_root}/examples/*_exact.gadt)
-  (glob_files %{project_root}/bench/floor/*.gadt)
-  (glob_files %{project_root}/bench/results/invariant_retries.csv)
-  %{project_root}/bench/results/checker_solvers.csv
-  %{project_root}/bench/results/round_trip.csv
-  %{project_root}/bench/results/pre_witness.csv
-  %{project_root}/bench/results/entry_any.csv
-  %{project_root}/bench/results/ablation.csv
-  (glob_files %{project_root}/bench/results/cross_host.json)
-  (glob_files %{project_root}/bench/results/mutation/*.csv)
-  (glob_files %{project_root}/bench/results/search_faults/*.csv)
-  %{project_root}/bench/search_faults/manifest.tsv
-  %{project_root}/bench/results/toolchain.txt
-  %{project_root}/bench/dsolve.tsv
-  %{project_root}/bench/liquidhaskell.tsv
-  paper.tex
-  refs.bib
-  (glob_files sec-*.tex)
-  appendix.tex)
+  (include paper-inputs.sexp))
  (action
   (setenv INVARGENT_OCAML %{ocaml}
    (run sh build-paper.sh %{project_root}))))
+
+(rule
+ (alias paper-lag)
+ (deps
+  (universe)
+  (include paper-inputs.sexp))
+ (action
+  (run
+   python3
+   -B
+   %{dep:paper_digest.py}
+   check
+   %{project_root}
+   %{dep:paper.pdf.sha256}
+   %{dep:paper.pdf}
+   %{deps})))
+
+(rule
+ (alias runtest)
+ (deps test_paper_digest.py paper_digest.py)
+ (action (run python3 -B -W error::ResourceWarning test_paper_digest.py)))
 
 (rule
  (alias runtest)
