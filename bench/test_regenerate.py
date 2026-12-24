@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Controls for pairing completed runs, independent of the live corpus."""
+"""Controls for regenerate.py. Only the test of its samples reads the live manifest."""
 
 import argparse
 from contextlib import redirect_stderr
@@ -529,6 +529,27 @@ class FaultStudy(unittest.TestCase):
         self.assertEqual(self.arguments, (out / "results.csv",))
         self.assertEqual(len(commands), 2)
         self.assertNotIn("--ablation", commands[1])
+
+    def test_subset_samples_fit_the_manifest(self):
+        rows = {row[0]: row for row in regen.ev.load_programs()}
+        winners = regen.ev.load_auto_settings()
+        # A row that wins at the first attempt would hide a lost winner.
+        self.assertTrue([name for name in regen.SAMPLE if "-auto" in rows[name][2].split()
+                         and winners[name][1] != "initial"])
+        self.assertLessEqual(set(regen.FLOOR_SAMPLE),
+                             set(regen.SAMPLE) & set(regen.ev.dsolve_table()))
+        self.assertEqual({rows[name][1] for name in regen.FLOOR_SAMPLE}, {"dsolve"})
+
+    def test_subset_selects_programs_for_each_step(self):
+        _, commands, _ = self.host(False, subset=True)
+        steps = [cmd for cmd in commands[1:]
+                 if "--recheck" not in cmd and "--export-only" not in cmd]
+        self.assertEqual(len(steps), 5)
+        for cmd in steps:
+            floor = any(word.endswith("floor_division.py") for word in cmd)
+            with self.subTest(cmd=cmd):
+                self.assertEqual(tuple(word for word in cmd if word in regen.SAMPLE),
+                                 regen.FLOOR_SAMPLE if floor else regen.SAMPLE)
 
     def test_subset_measures_its_own_ablation_sample(self):
         _, plain, _ = self.host(False, subset=True)
