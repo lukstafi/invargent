@@ -999,6 +999,12 @@ let named = [
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     {|let f = fun u -> (fun x -> match u with y when 0 <= x && x <= 3 -> assert false | _ -> 1) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* The report cannot name the index of [y]. *)
+    {|let f = fun w -> (fun x -> let y = (ematch w with Packed z -> z) in match x with z when x <= y -> assert false | _ -> 1) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* A guard would have to make both branches meet the complement. *)
+    {|let f = fun u v -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) (if ? then u else v)|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The hole has the type of [u], so "any type" would be wrong. Each filling
        passes because inference gives [u] the type of the filling. *)
     {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> Two (x, u)) in 0|},
@@ -1049,6 +1055,10 @@ let named = [
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* Inference picks [Integer 2] for [u], so the report would exclude 0. *)
     {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* The equations of the two arms of [m] contradict each other, so they do
+       not tell which indices are open. Only [True] fits. *)
+    {|let f = fun u v -> let rec m = fun s y -> (match s with TBool -> (let _ = Two (y, True) in 0) | TInt -> 0) in (fun x -> let q = (match True with True -> 0 | False -> 0) in let _ = m TInt x in q) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The hole has the type of [v], as above. *)
     {|let f = fun u v -> (fun x -> let q = (match u with True -> 0 | False -> 0) in let _ = Two (x, v) in q) ?|},

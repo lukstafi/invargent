@@ -3854,6 +3854,46 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
     VarMap.map (fun (t, lc) ->
         erase_index_args (ref VarSet.empty) (hvsubst_typ rename t), lc) shapes
 
+(* The index facts of a solved conjunction. *)
+let sep_formula sep =
+  List.map (fun a -> Terms.A (Num_atom a)) sep.cnj_num
+  @ List.map (fun a -> Terms.A (Order_atom a)) sep.cnj_ord
+  @ List.map (fun a -> Terms.A (Lattice_atom a)) sep.cnj_lat
+
+(* The next three help [hole_reports] to decide whether a report leaves out an
+   obligation (#1153). Where one lacks the information to decide, it answers
+   that the report does. A refusal claims nothing false, and a report can. *)
+
+(* Whether a call of the definition with predicate [i] can ask for more than its
+   type shows, by the solution [chi_sb]. An inferred package has no solution
+   there. *)
+let hides_bound chi_sb i = match List.assoc_opt i chi_sb with
+  | Some (_, phi) -> List.exists (function Eqty _ | NotEx _ -> false | _ -> true) phi
+  | None -> true
+
+(* Whether the answer [sb] gives a value to an index of [types] that the
+   equations of [atoms] leave open. The equations can contradict each other,
+   since they include those of patterns and of ways to open a package. *)
+let fixes_index atoms =
+  match unify ~use_quants:false empty_q
+          (List.filter (function Eqty _ -> true | _ -> false) atoms) with
+  | exception (Contradiction _ | NoAnswer _) -> fun _ _ -> true
+  | {cnj_typ; _} -> fun sb types ->
+    VarSet.exists (fun v ->
+        var_sort v = Int_sort && match VarMap.find_opt v sb with
+        | Some (t, _) -> VarSet.is_empty (fvs_typ t)
+        | None -> false) (fvs_typs (List.map (subst_typ cnj_typ) types))
+
+(* Whether a filling can make the arm with the premise [under] unreachable:
+   the premise limits an index. [reached] has the variables that depend on the
+   hole's value. A premise that fixes the hole's type does not count, since a
+   goal whose type is open is refused for that alone. *)
+let may_exclude ~reached under =
+  not (VarSet.disjoint (fvs_formula under) reached) &&
+  match unify ~use_quants:false empty_q under with
+  | exception (Contradiction _ | NoAnswer _) -> true
+  | sep -> sep_formula sep <> []
+
 (* How many type constructors and variables [admits_scope] walks for one hole.
    No hole of the examples, the test suite or the generated programs needs more
    than 32,000, apart from the test of this limit. *)
@@ -3994,10 +4034,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   let body_names = if rigid_top then VarSet.union nice_names scheme_names else nice_names in
   let numeric phi = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
   let others phi = List.filter (function Terms.A (Num_atom _) | Eqty _ -> false | _ -> true) phi in
-  let sep_formula sep =
-    List.map (fun a -> Terms.A (Num_atom a)) sep.cnj_num
-    @ List.map (fun a -> Terms.A (Order_atom a)) sep.cnj_ord
-    @ List.map (fun a -> Terms.A (Lattice_atom a)) sep.cnj_lat in
   (* Prefer keeping outer/scheme variables over fresh constructor variables
      when unifying polymorphic type equations in a split arm. *)
   let make_arm_q fresh_vars =
@@ -7098,9 +7134,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       else `Read ([], [], None) with
     | `Conflict -> refuse obs_later_use_msg
     | `Unseen -> refuse obs_callers_msg
-    (* [report] then gives the reason for its refusal. *)
-    | `Skipped when !(h.hole_recursive_use) || !(h.hole_obs_unavailable) <> None ->
-      refuse obs_recursive_use_msg
+    | `Skipped when !(h.hole_recursive_use) -> refuse obs_recursive_use_msg
     | (`Skipped | `Bounds _ | `Read _) as reading ->
     let requires, premised, spares_callers = match reading with
       | `Skipped | `Bounds _ -> [], [], None
@@ -7139,7 +7173,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | Error msg -> refuse msg
     (* Then the constraint has not confirmed what #1153 added. *)
     | Ok _ when !(h.hole_unproved)
-             && (match reading with `Skipped -> true | `Read _ -> false) ->
+             && (match reading with `Skipped -> true | `Bounds _ | `Read _ -> false) ->
       refuse obs_ambiguous_msg
     (* A guard that ignores the implication could break it, and taking the
        conclusion for a fact would demand too much of the branches. *)
@@ -7388,26 +7422,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      since it does not read what a call takes from another definition's
      inferred precondition. No constraint holds a guard's detached branches. *)
   let detached_uses = has_detached_uses observations in
-  (* Whether the answer gives a value to an index of the hole, or of a local in
-     its scope, that the item's equations leave open. Beside a filling,
-     inference can choose another value, and the report would exclude it. *)
+  (* Beside a filling, inference can choose another value for an index that the
+     item's equations leave open, and the report would exclude the filling. *)
   let fixes_index =
-    let equations = lazy (
-      match unify ~use_quants:false empty_q
-              (List.filter_map (function _, (Eqty _ as a) -> Some a | _ -> None)
-                 (fst (Lazy.force item_atoms))) with
-      | exception (Contradiction _ | NoAnswer _) -> None
-      | {cnj_typ; _} -> Some cnj_typ) in
-    fun h -> match Lazy.force equations with
-      | None -> true
-      | Some typ ->
-        let locals = List.filter_map (function
-            | _, ([], _, ty) -> Some ty
-            | _ -> None) h.hole_gamma in
-        VarSet.exists (fun v ->
-            var_sort v = Int_sort && match VarMap.find_opt v sb with
-            | Some (t, _) -> VarSet.is_empty (fvs_typ t)
-            | None -> false) (fvs_typs (List.map (subst_typ typ) (h.hole_goal :: locals))) in
+    let fixes = lazy (fixes_index (List.map snd (fst (Lazy.force item_atoms)))) in
+    fun h ->
+      let locals = List.filter_map (function
+          | _, ([], _, ty) -> Some ty
+          | _ -> None) h.hole_gamma in
+      Lazy.force fixes sb (h.hole_goal :: locals) in
   (* Whether the item's constraint asks for something that neither the graph
      nor [item_requires] has read, wherever the program states it (#1153).
      They read the asserted atoms and type equations. The rest is:
@@ -7417,7 +7440,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      - an [assert false], unless the graph has read an arm that must fail for
        no more than the premise here;
      - an arm that has to be reachable, where its premise says something of an
-       index that depends on the hole's value, or fixes a type of the hole. *)
+       index that depends on the hole's value. *)
   let arms_to_reach = lazy (
     let rec go under acc = function
       | ArmCheck _ -> stated_premises (subst_formula sb under) :: acc
@@ -7431,17 +7454,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     List.sort_uniq compare (go [] [] item_cn)) in
   let unread_obligation h =
     let atoms, _ = Lazy.force solved_item in
-    (* The item also asserts that each definition has some type. No other atom
-       has the indices of that type, as it would have those of a call's. *)
-    let called instance =
-      let indices a = VarSet.filter (fun v -> var_sort v <> Type_sort) (fvs_atom a) in
-      let own = indices instance in
-      VarSet.is_empty own || List.exists (fun (_, a) ->
-          a != instance && not (VarSet.disjoint own (indices a))) atoms in
-    let hides_bound i = match List.assoc_opt i chi_sb with
-      | Some (_, phi) ->
-        List.exists (function Eqty _ | NotEx _ -> false | _ -> true) phi
-      | None -> true in
     let no_facts = unify ~use_quants:false empty_q [] in
     let read = List.filter_map (fun r -> match r.ar_premise with
         | Some premise when List.exists (function CFalse _ -> true | _ -> false) r.ar_atoms ->
@@ -7458,24 +7470,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         @ List.map (fun (bound, _, _, calls) ->
             VarSet.union bound (fvs_typs (List.map snd calls))) (Lazy.force definitions) in
       List.fold_left VarSet.union goal_vs (connected_by Fun.id goal_vs linked) in
-    let may_exclude under =
-      not (VarSet.disjoint (fvs_formula under) reached) &&
-      match unify ~use_quants:false empty_q under with
-      | exception (Contradiction _ | NoAnswer _) -> true
-      | sep ->
-        sep_formula sep <> []
-        || VarMap.exists (fun v _ -> var_sort v <> Type_sort) sep.cnj_typ
-        || VarSet.exists (fun v -> match subst_typ sep.cnj_typ (TVar v) with
-            | TVar _ -> false
-            | _ -> true) (fvs_typ (subst_typ sb h.hole_goal)) in
     List.exists (function
         | (Premise | Alternative), _
+        (* The predicate of an inferred package answers for these two. *)
+        | Asserted _, (PredVarB _ | RetType _)
         | Asserted _, (Eqty _ | Terms.A _ | NotEx _) -> false
-        | Asserted _, (PredVarU (i, _, _) as instance) -> hides_bound i && called instance
-        | Asserted _, (PredVarB _ | RetType _) -> true
+        | Asserted _, PredVarU (i, _, _) -> hides_bound chi_sb i && not (uncalled i)
         | Asserted under, CFalse _ ->
           not (List.exists (follows_from no_facts [] [] under) read)) atoms
-    || List.exists may_exclude (Lazy.force arms_to_reach) in
+    || List.exists (may_exclude ~reached) (Lazy.force arms_to_reach) in
   let report h =
     let unread = match !(h.hole_obs_unavailable) with
       | None when !(h.hole_recursive_use) -> Some obs_recursive_use_msg
