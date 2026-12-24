@@ -138,6 +138,11 @@ end) = struct
     (** The program uses a recursive call's result that carries the hole
         (#1031). The report decides whether the use constrains the hole
         (#1099). *)
+    hole_unproved : bool ref;
+    (** The report rests on what #1153 added: the replay went past a choice or
+        took a tuple apart, or the hole must falsify a dead arm's premise.
+        Code that the replay does not read can then ask for more. A
+        constructor pattern can fix the hole's type there, for instance. *)
     hole_gamma : (string * typ_scheme) list;
     hole_outer : (string * typ_scheme) list;
     hole_cases : (typ * Holes.split_site) option;
@@ -150,9 +155,9 @@ end) = struct
   (* Lightweight evaluation graph built alongside constraint generation when
      holes are present (#470, #543, #675).
      - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
-       every arm of a tail-position choice whose first arm has a guard or a
+       every arm of a choice whose first arm has a guard or a
        refutable pattern, keeping each arm's premise beside
-       what it requires (#1032, #1101), lexical (non-caller-dependent)
+       what it requires (#1032, #1101, #1153), lexical (non-caller-dependent)
        closures (including captured known scalars), per-arm replay into
        non-shadowed match arm bodies and refutable [let] bodies for lexical
        holes inside those bodies (one arm at a time, keyed by structural branch
@@ -169,8 +174,9 @@ end) = struct
        argument. So can a global with no precondition whose first parameter
        is universally quantified or a built-in scalar, including through a
        single [let k = g] naming that global. Each later parameter of these
-       two kinds can too. Collection also accepts the target hole
-       itself when it has a single target. Uninvoked closures contribute nothing.
+       two kinds can too. A tuple passes there when each of its components
+       would, unless one is a closure (#1153). Collection also accepts the
+       target hole itself when it has a single target. Uninvoked closures contribute nothing.
      - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
        as a function, passing callbacks or closures to opaque callees or
        constructors, applying an unconstrained local [let rec] or one whose
@@ -182,14 +188,14 @@ end) = struct
        keeps its report, #1102, unless an assertion reads its result or code
        that discovery does not replay can reach it), holes in refutable/later
        guards or shadowed arms under an enclosing call or constructor,
-       non-enclosing [Oe_abort], refutable [let], or non-tail choice [Lam]
-       during collection, bare constrained functions ([Ov_cns_ref]) invoked
+       non-enclosing [Oe_abort] or refutable [let] during collection, bare constrained functions ([Ov_cns_ref]) invoked
        outside the attachment that emitted their constraints, hole-bearing
        values returned from sequencing operands (and non-hole values returned
        from consumed sequencing operands, which stay opaque like [d_apply]),
        closures built in a branch or returned at an unused sequence tail,
        a function with captured variables returned by an arm of a choice, an
-       [assert false] arm that the hole's value may reach (#1101),
+       [assert false] arm that the hole's value may reach (#1101), unless a
+       single integer comparison selects the arm (#1153),
        guard results bound before such a sequence and returned by it (#968),
        holes reached through invoked local closures inside [App] or non-tuple
        [Cons] arguments ([Oe_arg_scope], including all ordinary expression
@@ -197,6 +203,13 @@ end) = struct
        shadowed, partially applied, or operator-position [(e1; f) x]
        [builtin_progseq]; recovering arbitrary calls would need a value
        domain), and step-budget exhaustion.
+     The item's constraint also holds the uses that the graph refuses to
+     follow. Where it leaves the type of an expression hole free,
+     [Infer.hole_reports] reports any type instead of the refusal (#1153).
+     A report that rests on the replay of a choice outside tail position, on a
+     tuple's component or on a dead arm's complement is withheld where the
+     item's constraint holds an obligation that nothing has read, and where the
+     answer picks an index that the item's equations leave open (#1153).
      Discovery (#774) tracks a hole returned as a value separately from a hole in
      an unevaluated body. A later use as an operator or argument after a
      [let] or a partial application can fall outside the original attachment.
@@ -972,6 +985,7 @@ end) = struct
       let steps = ref 0 in
       let unavailable = ref None in
       let set_unavail msg = if !unavailable = None then unavailable := Some msg in
+      let past_choice = ref false in
       let emit id cns =
         if not (Hashtbl.mem emitted id) then
           Hashtbl.add emitted id !open_attaches;
@@ -1067,7 +1081,11 @@ end) = struct
           | Ov_bag (_, cns_ids, _, rest) ->
             List.iter check_cns_ref cns_ids;
             if cns_ids <> [] then set_unavail obs_external_cb_msg;
-            if rest <> Nothing_else then set_unavail obs_ambiguous_msg
+            (match rest with
+             | Nothing_else -> ()
+             (* A component of a tuple is as unknown as the parameter allows. *)
+             | Opaque_part when allow_unknown -> past_choice := true
+             | Opaque_part | Closure_part -> set_unavail obs_ambiguous_msg)
           | Ov_ambiguous _ | Ov_lam _ ->
             set_unavail obs_ambiguous_msg in
         scan v in
@@ -1238,7 +1256,8 @@ end) = struct
                         r, true
                       | None ->
                         (match arms with
-                         | arm0 :: _ when tail && (arm0.oa_has_prem || arm0.oa_guarded) ->
+                         | arm0 :: _ when arm0.oa_has_prem || arm0.oa_guarded ->
+                           if not tail then past_choice := true;
                            List.iteri (fun idx arm ->
                                eval_choice_arm lam_oe_id idx
                                  (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm)
@@ -1284,7 +1303,8 @@ end) = struct
         |> List.map (fun ctx ->
             {ar_premise = ctx.ac_premise; ar_binders = ctx.ac_binders;
              ar_atoms = List.rev ctx.ac_atoms}) in
-      List.rev every_path.ac_atoms, arm_requires, !unavailable, !visited_attaches in
+      List.rev every_path.ac_atoms, arm_requires, !past_choice, !unavailable,
+      !visited_attaches in
     let recurs = Hashtbl.create 8 in
     let recur_of ?(written = false) source =
       let key = match source with
@@ -1712,7 +1732,7 @@ end) = struct
                   let env_key = List.map (fun (x, id, _) -> x, id) entries in
                   let single_target = match targets with [h] -> Some h.hole_id | _ -> None in
                   let akey = (oe.oe_id, path, single_target, env_key) in
-                  let atoms, arm_requires, unavail, visited_attaches =
+                  let atoms, arm_requires, past_choice, unavail, visited_attaches =
                     match Hashtbl.find_opt attached_done akey with
                     | Some res -> res
                     | None ->
@@ -1738,6 +1758,7 @@ end) = struct
                       match unavail with
                       | Some msg -> set_hole_unavailable msg h
                       | None ->
+                        if past_choice then h.hole_unproved := true;
                         h.hole_requires := atoms @ !(h.hole_requires);
                         h.hole_arm_requires := arm_requires @ !(h.hole_arm_requires))
                     targets

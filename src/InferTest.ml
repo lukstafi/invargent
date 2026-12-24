@@ -536,6 +536,32 @@ let tests = "Infer" >::: [
         ]
         (Infer.numeric_guard guard));
 
+  "#1153: a check without the information to decide refuses the report" >:: (fun () ->
+    let open Defs in
+    let open Terms in
+    let v sort name = VNam (sort, name) in
+    let a = v Type_sort "a" and n = v Int_sort "n" in
+    let bool = TCons (CNam "Bool", []) and integer t = TCons (integertype, [t]) in
+    let is t = Eqty (TVar a, t, dummy_loc) in
+    let nonnegative = A (Num_atom NumDefs.(Leq (Cst (0, 1), Lin (1, 1, n), dummy_loc))) in
+    let contradictory = [is bool; is (integer (TVar n))] in
+    let check msg expected answer = assert_equal ~msg ~printer:string_of_bool expected answer in
+    let solutions = [1, ([], [is bool]); 2, ([], [nonnegative])] in
+    check "a solution with a type equation alone" false (hides_bound solutions 1);
+    check "a solution with a bound" true (hides_bound solutions 2);
+    check "no solution" true (hides_bound solutions 3);
+    let types = [integer (TVar n)] in
+    check "an index that stays open" false (fixes_index [is bool] VarMap.empty types);
+    check "an index that the answer fixes" true
+      (fixes_index [is bool] (VarMap.singleton n (num (NumDefs.Cst (0, 1)), dummy_loc)) types);
+    check "contradictory equations" true (fixes_index contradictory VarMap.empty types);
+    let reached = vars_of_list [a; n] in
+    check "a premise on a type" false (may_exclude ~reached [is bool]);
+    check "a premise on an index" true (may_exclude ~reached [nonnegative]);
+    check "a premise that the hole does not reach" false
+      (may_exclude ~reached:VarSet.empty [nonnegative]);
+    check "a contradictory premise" true (may_exclude ~reached contradictory));
+
   "#1110: an alias that repeats its source's scheme is covered without projection" >:: (fun () ->
     let open Defs in
     let v sort name = VNam (sort, name) in
@@ -1234,6 +1260,7 @@ let tests = "Infer" >::: [
           hole_arm_requires = ref [];
           hole_obs_unavailable = ref None;
           hole_recursive_use = ref false;
+          hole_unproved = ref false;
           hole_gamma = [];
           hole_outer = [];
           hole_cases = None;

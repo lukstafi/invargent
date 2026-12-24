@@ -86,6 +86,12 @@ val package_view : Terms.typ_scheme -> Terms.typ list ->
   Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list ->
   Terms.typ_scheme option
 
+(** The checks of a hole's report that refuse where they lack information
+    (#1153). *)
+val hides_bound : (int * (Defs.var_name list * Terms.formula)) list -> int -> bool
+val fixes_index : Terms.formula -> Terms.subst -> Terms.typ list -> bool
+val may_exclude : reached:Defs.VarSet.t -> Terms.formula -> bool
+
 (** Tests can observe each candidate tried by the guarded domain filter. *)
 val solved_index_witnesses :
   typ_sorts:(Terms.cns_name, Defs.sort list) Hashtbl.t ->
