@@ -1588,15 +1588,17 @@ let single_guard_open_inputs =
                 ~guard_solver:SearchReplays.guard_solver ~open_guard_inputs:true
                 (selected_solve []) (Infer.normalize_program program))))
 
+let apply_replacement ~source rep =
+  let beg = rep.Holes.rep_start.Lexing.pos_cnum
+  and end_ = rep.Holes.rep_end.Lexing.pos_cnum in
+  String.sub source 0 beg ^ rep.Holes.rep_text ^
+  String.sub source end_ (String.length source - end_)
+
 let apply_guard source =
   let r, _ = single_guard source in
   match Holes.guard_replacement ~source r with
   | None -> assert_failure "expected a single-comparison guard replacement"
-  | Some rep ->
-    let beg = rep.Holes.rep_start.Lexing.pos_cnum
-    and end_ = rep.Holes.rep_end.Lexing.pos_cnum in
-    String.sub source 0 beg ^ rep.Holes.rep_text ^
-    String.sub source end_ (String.length source - end_)
+  | Some rep -> apply_replacement ~source rep
 
 let hole_bad = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> ?
