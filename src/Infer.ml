@@ -6531,10 +6531,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | Eqty (a, b, loc) -> index_equations loc [] (a, b)
           | a -> [a]) (subst_formula sep.cnj_typ (subst_formula given_sep.cnj_typ phi)) in
       proved (concluded @ facts) atoms in
-  let is_plain h = h.hole_cases = None && h.hole_guard = None in
   let report_observed h =
     let refuse = refused h.hole_loc in
-    let plain = is_plain h in
+    let plain = h.hole_cases = None && h.hole_guard = None in
     (* Guards use the lambda links separately. *)
     let facts o =
       if h.hole_guard = None then observed_with_links o else observed (Lazy.force o) in
@@ -6542,7 +6541,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
     let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
-    match if plain then item_requires ?max_rows h base_given_sep
+    match if h.hole_guard = None then item_requires ?max_rows h base_given_sep
       else `Read ([], [], None) with
     | `Conflict -> refuse obs_later_use_msg
     | `Unseen -> refuse obs_callers_msg
@@ -6697,7 +6696,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | None when not !(h.hole_recursive_use) -> report_observed h
     | None ->
       let refusal = refused h.hole_loc obs_recursive_use_msg in
-      if not (is_plain h) then refusal
+      if h.hole_guard <> None then refusal
       else match try_report h.hole_loc (fun () ->
           let r = report_observed h in
           if r.any_type && free_at_calls h then r else refusal) with

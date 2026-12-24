@@ -4694,9 +4694,8 @@ external let id : ∀a. a → a = "fun x -> x"
      "let rec w : ∀n. Integer n → Bool = fun v -> \
         let rec g = fun k -> let _ = positive (g 0) in ? in let _ = g 1 in True in w",
      [refused];
-     (* The constraint is not read for a split, whose arms have goals of their own. *)
      "case split", "let rec g = fun k -> let _ = (fun x -> 0) (g 0) in match k with ? in g True",
-     [refused];
+     [any];
      "case split after a constraining use",
      "let rec g = fun k -> let _ = positive (g 0) in match k with ? in g True",
      [refused];
@@ -5464,6 +5463,49 @@ let f : ∀n. Integer n → Tag n → Bool = fun u w ->
       List.iter (fun part -> assert_bool json (contains json part)) [
         {|"requires": [], "conditional_requires": [{"premise": ["n ≤ 10"], "conclusion": ["0 ≤ k"]}], "variables"|};
         {|"requires": ["0 ≤ k"], "variables"|}]);
+  "#1171: a case split states what later code requires of its arms" >:: (fun () ->
+      let split (what, body, goal, requires, arms) =
+        let source = "datatype B\ndatacons L : B\ndatacons R : B\n\
+          datatype Signed : int\ndatacons Natural : ∀n[0 ≤ n]. Integer n ⟶ Signed n\n\
+          datacons Negative : ∀n[n ≤ -1]. Signed n\n\
+          external let sign : ∀n. Integer n → Signed n = \"fun _ -> assert false\"\n\
+          external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+          external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n\
+          let f" ^ body ^ "\n" in
+        match run_hole_obs_test source with
+        | [r], _ ->
+          assert_hole_goal_req what (Some goal) requires r;
+          (match r.Holes.split with
+           | Some {Holes.arms = [_, Holes.Open one; _, Holes.Open two]; _} ->
+             List.iter2 (assert_hole_goal_req (what ^ ", an arm") (Some goal)) arms [one; two]
+           | _ -> assert_failure (what ^ ": not two open arms"))
+        | rs, _ -> assert_failure (Printf.sprintf "%s: %d reports" what (List.length rs)) in
+      List.iter split [
+        "a use that fixes the type",
+        " = fun u -> let b = L in let rec g = fun k -> match b with ? in g 1 + 1",
+        "Integer (n + -1)", [], [[]; []];
+        "a use that fixes nothing",
+        " = fun u -> let b = L in let rec g = fun k -> match b with ? in g 1",
+        "any type", [], [[]; []];
+        "a bound",
+        " = fun v -> let s = sign v in let h = (match s with ?) in let m = fun y -> below h v in 0",
+        "Integer k", ["k ≤ n"], [["k ≤ n"]; ["k ≤ n"]];
+        (* [Natural] proves the premise and [Negative] contradicts it. *)
+        "a bound that the arms decide",
+        " = fun v -> let s = sign v in let h = (match s with ?) in \
+         let m = function y when 0 <= v -> positive h | _ -> True in 0",
+        "Integer k", ["0 ≤ n ⟹ 0 ≤ k"], [["0 ≤ k"]; []];
+        "a bound that spares every caller",
+        " : ∀n. Integer n → Bool = \
+         fun v -> let s = sign v in let h = (match s with ?) in assert num h <= v; True",
+        "Integer k", ["k ≤ n"], [["k ≤ n"]; ["k ≤ n"]];
+      ];
+      (* No type meets both uses. *)
+      match run_hole_obs_test "datatype B\ndatacons L : B\ndatacons R : B\n\
+          let f = fun u -> let rec g = fun k -> match L with ? in \
+          let _ = g 1 0 in let _ = g 1 True in g 1 + 1\n" with
+      | [r], _ -> assert_hole_unavail "uses that conflict" "a later use of its result" r
+      | rs, _ -> assert_failure (Printf.sprintf "uses that conflict: %d reports" (List.length rs)));
   "#1101: a case split keeps an arm that only a conclusion contradicts" >:: (fun () ->
       let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 datatype Sign : int

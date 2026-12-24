@@ -20,10 +20,13 @@
     draws, so a fix cannot close a gap by refusing holes that had a correct
     report.
 
-    The test covers a [?] that stands for an expression. It leaves out guard
-    holes and case splits, whose reports have no goal to fill. It runs
-    without the checker. A lost requirement that every filling meets goes
-    unseen. *)
+    The test covers a [?] that stands for an expression, and the case split
+    [match True with ?] in its place (#1171). To fill the split is to put the
+    same filling in both of its arms. The constructors [True] and [False] state
+    no facts, so the split and each arm must report what the expression hole
+    reports. The test leaves out guard holes, whose reports have no goal to
+    fill. It runs without the checker. A lost requirement that every filling
+    meets goes unseen. *)
 
 open OUnit
 
@@ -114,16 +117,28 @@ let outcome_of_failure = function
   | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> Gave_up
   | exn -> raise exn
 
-let fill ?(declare = "") source filling =
+let replace_hole source text =
   match String.split_on_char '?' source with
-  | [before; after] ->
-    let filled = before ^ filling ^ after in
-    (match infer (declare ^ filled) with
-     | () -> Accepted
-     | exception exn ->
-       try outcome_of_failure exn with exn ->
-         assert_failure (Printf.sprintf "%s\nin %s" (Printexc.to_string exn) filled))
-  | _ -> invalid_arg ("HoleFillTest.fill: not one hole in " ^ source)
+  | [before; after] -> before ^ text ^ after
+  | _ -> invalid_arg ("HoleFillTest.replace_hole: not one hole in " ^ source)
+
+(** What stands in the place of a program's [?]. *)
+type site = Expression | Split
+
+let open_site site source = match site with
+  | Expression -> source
+  | Split -> replace_hole source "(match True with ?)"
+
+let fill ?(declare = "") ?(site = Expression) source filling =
+  let filled = replace_hole source (match site with
+      | Expression -> filling
+      | Split -> Printf.sprintf "(match True with True -> %s | False -> %s)"
+                   filling filling) in
+  match infer (declare ^ filled) with
+  | () -> Accepted
+  | exception exn ->
+    try outcome_of_failure exn with exn ->
+      assert_failure (Printf.sprintf "%s\nin %s" (Printexc.to_string exn) filled)
 
 (* The integers that {!admits} tries for each variable. They reach past every
    number in the programs below. *)
@@ -213,9 +228,28 @@ let show_report r =
   String.concat ", " (Holes.goal_str r :: Holes.atoms_str r.Holes.requires
                       @ List.map Holes.implication_str r.Holes.conditional)
 
+(* An arm that says less than its split loses a requirement, although the
+   split states it. *)
+let check_arms source r =
+  (* An arm can state the atoms of a conjunction in another order. *)
+  let show_report r =
+    let sorted phi = String.concat ", " (List.sort compare (Holes.atoms_str phi)) in
+    String.concat "; " (Holes.goal_str r :: sorted r.Holes.requires
+      :: List.sort compare (List.map (fun {Holes.premise; conclusion} ->
+          sorted premise ^ " ⟹ " ^ sorted conclusion) r.Holes.conditional)) in
+  let shown = show_report r in
+  match r.Holes.split with
+  | Some {Holes.arms = [_, Holes.Open one; _, Holes.Open two]; _} ->
+    List.iter (fun arm ->
+        assert_equal ~msg:("an arm of " ^ source) ~printer:Fun.id shown (show_report arm);
+        assert_equal ~msg:("an arm of " ^ source) ~printer:string_of_bool
+          r.Holes.any_type arm.Holes.any_type) [one; two]
+  | _ -> assert_failure ("not a split with two open arms: " ^ source)
+
 (** The report on a program's hole, or [None] when inference does not finish
     the program with its hole. *)
-let report_of source =
+let report_of ?(site = Expression) source =
+  let source = open_site site source in
   let reports = ref [] in
   match infer ~on_holes:(fun rs -> reports := rs @ !reports) source with
   | exception (Terms.Contradiction _ | Terms.NoAnswer _ | Defs.Attempt_timeout
@@ -223,15 +257,18 @@ let report_of source =
   | exception (Defs.Report_toplevel (msg, _)) when breaks_contract msg <> None -> None
   | () ->
     (match !reports with
-     | [r] -> Some r
+     | [r] ->
+       if site = Split && r.Holes.status = Holes.Goal then check_arms source r;
+       Some r
      | rs -> assert_failure
                (Printf.sprintf "%d reports for %s" (List.length rs) source))
 
 (** The report and the verdict on it. The [open_fillings] use the variables in
     the scope of the hole. A report of "any type" admits them, and a refusal
     is needless only when inference accepts them too. *)
-let judge ?(open_fillings = []) ?callers source =
-  match report_of source with
+let judge ?(open_fillings = []) ?callers ?site source =
+  let fill source filling = fill ?site source filling in
+  match report_of ?site source with
   | None -> None
   | Some r ->
     (* Filling the hole resets the state that prints the report's variables. *)
@@ -717,9 +754,20 @@ let list_entries ~show title = function
       Printf.sprintf "  {|%s|},\n  %s;" source (show verdict) in
     [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
 
-let judge_all { open_fillings; callers; _ } sources =
+let judge_all ?site { open_fillings; callers; _ } sources =
   List.map (fun source ->
-      source, Option.map snd (judge ~open_fillings ~callers source)) sources
+      source, Option.map snd (judge ~open_fillings ~callers ?site source)) sources
+
+(* The right side of a [let rec] is a value, and a [match] is not one, also
+   under a constructor. Only a function around it makes it one. *)
+let can_split source =
+  let before = List.hd (String.split_on_char '?' source) in
+  let rec bound = function
+    | "let" :: "rec" :: rest -> not (List.mem "in" rest || List.mem "fun" rest) || bound rest
+    | _ :: rest -> bound rest
+    | [] -> false in
+  not (bound (List.concat_map (String.split_on_char '(')
+                (String.split_on_char ' ' before)))
 
 let disagreements judged =
   List.filter_map (function
@@ -755,9 +803,20 @@ let check_family family =
   check_fixed_run ~mark ~show:show_verdict ~marks:family.marks
     ~known:(known_entries family) ~found:(disagreements judged) judged
 
+(* {!check_family} fills these programs, so here it is enough to compare the
+   reports. *)
+let check_family_splits family =
+  let show source site = match report_of ~site source with
+    | None -> "inference does not finish"
+    | Some r -> show_report r in
+  List.iter (fun source ->
+      assert_equal ~msg:("a split in place of the hole of " ^ source) ~printer:Fun.id
+        (show source Expression) (show source Split))
+    (List.filter can_split (programs ~seed:fixed_seed ~count:fixed_count family))
+
 let sweep_variable = "INVARGENT_HOLE_SWEEP"
 
-let sweep_family family =
+let sweep_family site family =
   match Sys.getenv_opt sweep_variable with
   | None | Some "" ->
     skip_if true ("a wide sweep; set " ^ sweep_variable ^ "=SEED/COUNT to run it")
@@ -767,13 +826,16 @@ let sweep_family family =
       | seed, count when count > 0 -> seed, count
       | _ | exception (Scanf.Scan_failure _ | Failure _ | End_of_file) ->
         assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
-    let judged = judge_all family (programs ~seed ~count family) in
+    let sources = programs ~seed ~count family in
+    let judged = judge_all ~site family
+        (if site = Split then List.filter can_split sources else sources) in
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
     let count kind = List.length (List.filter (fun (_, verdict) -> kind verdict) judged) in
-    Printf.printf "%s: %d programs judged: %d agree, %d refused, %d unsettled, \
+    Printf.printf "%s%s: %d programs judged: %d agree, %d refused, %d unsettled, \
                    %d with a lost requirement, %d with an excluded filling, \
                    %d refused needlessly\n%!" family.name
+      (if site = Split then ", split" else "")
       (count Option.is_some) (count ((=) (Some Agrees))) (count ((=) (Some Refused)))
       (count ((=) (Some Unsettled)))
       (count (function Some (Admits _ | Admits_and_excludes _) -> true | _ -> false))
@@ -842,5 +904,9 @@ let tests = "HoleFill" >::: [
     "#1100: fixed run" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family family)) families;
     "#1100: wide sweep" >::: List.map (fun family ->
-        family.name >:: (fun () -> sweep_family family)) families;
+        family.name >:: (fun () -> sweep_family Expression family)) families;
+    "#1171: a split reports what the hole reports" >::: List.map (fun family ->
+        family.name >:: (fun () -> check_family_splits family)) families;
+    "#1171: wide sweep of splits" >::: List.map (fun family ->
+        family.name >:: (fun () -> sweep_family Split family)) families;
   ]
