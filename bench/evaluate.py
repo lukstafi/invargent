@@ -283,6 +283,7 @@ import datetime
 import hashlib
 import itertools
 import json
+import math
 import os
 import platform
 import re
@@ -386,6 +387,26 @@ def decode_output(data):
     """
     text = (data or b"").decode("utf-8", errors="backslashreplace")
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def time_limit(raw, number=float, kind="finite number"):
+    """An option's value as a positive number of seconds.
+
+    A limit that is not positive stops every run at once, and each would be
+    recorded as a real timeout.
+    """
+    try:
+        value = number(raw)
+    except ValueError:
+        value = math.nan
+    if not 0 < value < math.inf:
+        raise argparse.ArgumentTypeError(f"not a positive {kind} of seconds: {raw!r}")
+    return value
+
+
+def whole_time_limit(raw):
+    """`time_limit` for a limit that a table's header records as an integer."""
+    return time_limit(raw, int, "whole number")
 
 
 def run_split(cmd, timeout, cwd=None, stdin=None):
@@ -3710,13 +3731,13 @@ def main():
                     help="programs evaluated in parallel (default 4); the checker's "
                     "time limits are wall-clock, so a loaded machine can turn a "
                     "verdict into 'undecided'")
-    ap.add_argument("--infer-timeout", type=int, default=180,
+    ap.add_argument("--infer-timeout", type=whole_time_limit, default=180,
                     help="seconds for the main InvarGenT run (default 180)")
-    ap.add_argument("--answer-timeout", type=int, metavar="SECONDS",
+    ap.add_argument("--answer-timeout", type=whole_time_limit, metavar="SECONDS",
                     help="seconds for one Horn answer or model check "
                     "(default: --infer-timeout plus 12 times --check-timeout in "
                     "seconds, using 60 s when --check-timeout is 0)")
-    ap.add_argument("--chc-timeout", type=int, default=60,
+    ap.add_argument("--chc-timeout", type=whole_time_limit, default=60,
                     help="seconds for one CHC solver run (default 60)")
     ap.add_argument("--solvers", default=",".join(SOLVERS),
                     help="comma-separated CHC solvers to run if installed "
@@ -3738,7 +3759,7 @@ def main():
     ap.add_argument("--round-trip", action="store_true",
                     help="infer each program's interface, verify the accepted "
                     "programs against it with -verify, and write round_trip.csv")
-    ap.add_argument("--verify-timeout", type=int, default=VERIFY_TIMEOUT_S,
+    ap.add_argument("--verify-timeout", type=whole_time_limit, default=VERIFY_TIMEOUT_S,
                     metavar="SECONDS",
                     help="with --round-trip, seconds for one -verify run "
                     "(default %d)" % VERIFY_TIMEOUT_S)
@@ -3789,8 +3810,6 @@ def main():
     if args.round_trip and (ablation_mode or args.reached_only or args.export_only
                             or args.entry == "any" or args.entry_any_render):
         ap.error("--round-trip cannot be combined with another mode")
-    if args.verify_timeout <= 0:
-        ap.error("--verify-timeout must be positive")
     if args.verify_timeout != VERIFY_TIMEOUT_S and not args.round_trip:
         ap.error("--verify-timeout requires --round-trip")
     if args.compiler is not None and not (
@@ -3807,8 +3826,6 @@ def main():
         if (args.export_only or args.round_trip or ablation_mode or args.reached_only
                 or args.entry_any_render):
             ap.error("--answer-timeout requires a default or --entry any evaluation")
-        if args.answer_timeout <= 0:
-            ap.error("--answer-timeout must be positive")
     if args.entry == "any" and ablation_mode:
         ap.error("--entry any cannot be combined with an ablation mode")
     if args.entry_any_render and ablation_mode:

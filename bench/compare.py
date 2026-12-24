@@ -2,7 +2,7 @@
 """Compare two benchmark CSVs by program and recorded variant or strategy.
 
 Reads CSV cells and the leading invargent, compiler_sha256, profile, archive, limit,
-limits, search, ablation_flags, ablation_mode and strategies metadata. Field
+limits, timeout_reruns, search, undecided, ablation_flags, ablation_mode and strategies metadata. Field
 names must be unique and each row must have a unique key.
 Only time, infer_time, checker_time, baseline_time and the known solver and answer-check
 time columns are treated as timings. Other shared fields, including
@@ -12,6 +12,10 @@ trigger an invariant retry and change this count even when the verdict stays
 the same.
 Shared reference_target and reference_sha256 columns are compared
 as recorded inputs.
+`parity_tally.py` lists as `undecided` the pairs that still timed out after a
+rerun. Where both tables list a program and a run in either row timed out, the
+columns which that timeout left without an answer are set aside, and the pair
+counts as undecided unless another column differs.
 A change of build profile is reported once and is not a difference, because it
 affects only timings. A table written before #1164 records no profile, and its
 times count as not comparable with those of a recorded one.
@@ -54,14 +58,16 @@ do not contribute to its verdict. An empty cell means an empty reached set,
 Outside --reached-sets, --fail-on-diff exits 1 when any non-timing field, recorded input
 (including unavailable input warnings such as missing `flags`,
 `fixture_sha256`, or `ablation_flags`), row membership, column schema, or
-compared run metadata (`limit`, `limits`, `search`, `ablation_mode`, or
-`--ablation` `strategies`) differs or cannot be verified, and exits 0 only when
+compared run metadata (`limit`, `limits`, `timeout_reruns`, `search`, `ablation_mode`, or
+`--ablation` `strategies`) differs or cannot be verified, exits 3 when
+undecided pairs are the only finding, and exits 0 only when
 rows and recorded inputs agree or differ solely in timings. With
 `--reached-sets --fail-on-diff`, a changed set or unpaired program exits 1.
 Without `--fail-on-diff`, a completed comparison exits 0.
 """
 import argparse
 import csv
+import json
 import sys
 
 import evaluate as ev
@@ -98,10 +104,11 @@ VERDICTS = {
 } | SOLVER_FIELDS | {solver + "_model" for solver in SOLVER_FIELDS} | PARITY_VERDICTS
 INPUTS = {"fixture_sha256", "flags"}
 KEYS = {"program", "variant", "strategy"}
-LIMITS = ("limit", "limits")
+LIMITS = ("limit", "limits", "timeout_reruns")
+EXIT_UNDECIDED = 3
 METADATA = {
     "invargent", "compiler_sha256", "profile", "archive", "ablation_flags",
-    "ablation_mode", "strategies", "search", *LIMITS,
+    "ablation_mode", "strategies", "search", "undecided", *LIMITS,
 }
 
 
@@ -129,7 +136,9 @@ def read_run(path):
             raise ValueError("duplicate row key: " + row_label(key))
         rows[key] = row
 
-    return set(fields), rows, ev.parse_header_meta(header, METADATA)
+    meta = ev.parse_header_meta(header, METADATA)
+    meta["undecided"] = frozenset(json.loads(meta.get("undecided", "[]")))
+    return set(fields), rows, meta
 
 
 def describe_run(label, path, meta):
@@ -240,6 +249,7 @@ def show_reached_changes(before, after):
 
 
 def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset()):
+    """Print the differences; return 0 for none, `EXIT_UNDECIDED` or 1."""
     left_fields, left_rows, left_meta = left
     right_fields, right_rows, right_meta = right
     old_flags = ev.normalize_flags(left_meta.get("ablation_flags", ""))
@@ -339,7 +349,8 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
     common_fields = left_fields & right_fields
     inputs = INPUTS | ({"reference_target", "reference_sha256"} & common_fields)
     shared = sorted(common_fields - KEYS - inputs - skipped_search_fields)
-    paired = changed = timing = unpaired = 0
+    listed_undecided = left_meta["undecided"] & right_meta["undecided"]
+    paired = changed = timing = unpaired = undecided = 0
     for key in sorted(left_rows.keys() | right_rows.keys()):
         before, after = left_rows.get(key), right_rows.get(key)
         label = row_label(key)
@@ -350,7 +361,9 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
             continue
         paired += 1
         problems = []
-        for field in sorted(inputs):
+        unanswered = (pt.timeout_columns(before) | pt.timeout_columns(after)
+                      if key[0] in listed_undecided else frozenset())
+        for field in sorted(inputs - unanswered):
             old, new = before.get(field), after.get(field)
             if field == "flags" and old is not None and new is not None:
                 old, new = ev.normalize_flags(old), ev.normalize_flags(new)
@@ -371,6 +384,8 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
 
         timing_changed = False
         for field in shared:
+            if field in unanswered:
+                continue
             old, new = before[field], after[field]
             if old == new:
                 continue
@@ -399,10 +414,16 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
             print(f"{label}{suffix}")
             for problem in problems:
                 print("  " + problem)
+        elif unanswered:
+            undecided += 1
+            print(f"{label}: undecided, a run timed out "
+                  f"({before['outcome']!r} -> {after['outcome']!r})")
 
     print(f"Paired rows: {paired}. Unpaired rows: {unpaired}.")
     print(f"Pairs with input warnings or non-timing differences: {changed}. "
           f"Pairs with timing differences: {timing}.")
+    if undecided:
+        print(f"Undecided pairs: {undecided}.")
     clean = (
         not limits_changed
         and not search_changed
@@ -411,9 +432,12 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
         and changed == unpaired == 0
         and left_fields == right_fields
     )
-    if clean:
-        print("Only timings changed." if timing else "No row differences.")
-    return not clean
+    if not clean:
+        return 1
+    if undecided:
+        return EXIT_UNDECIDED
+    print("Only timings changed." if timing else "No row differences.")
+    return 0
 
 
 def main(argv=None):
@@ -428,7 +452,8 @@ def main(argv=None):
                     help="comma-separated strategies to set aside (requires --ablation)")
     ap.add_argument("--fail-on-diff", action="store_true",
                     help="exit 1 when any non-timing field, recorded or unavailable "
-                         "input, row set, schema, or compared metadata differs")
+                         "input, row set, schema, or compared metadata differs, and 3 "
+                         "when undecided pairs are the only finding")
     ap.add_argument("baseline")
     ap.add_argument("rerun")
     args = ap.parse_args(argv)
@@ -454,10 +479,10 @@ def main(argv=None):
     describe_run("Baseline", args.baseline, runs[0][2])
     describe_run("Rerun", args.rerun, runs[1][2])
     if args.reached_sets:
-        has_diff = show_reached_changes(reached[0][1], reached[1][1])
+        status = int(show_reached_changes(reached[0][1], reached[1][1]))
     else:
-        has_diff = show_changes(*runs, ablation=args.ablation, ignored_strategies=ignored)
-    return 1 if args.fail_on_diff and has_diff else 0
+        status = show_changes(*runs, ablation=args.ablation, ignored_strategies=ignored)
+    return status if args.fail_on_diff else 0
 
 
 if __name__ == "__main__":

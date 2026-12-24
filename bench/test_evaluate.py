@@ -6664,6 +6664,29 @@ class CheckerTimeoutTest(unittest.TestCase):
                     self.assertIn(expected_err, proc.stderr, label)
                     self.assertFalse(os.path.exists(out), label)
 
+    def test_limits_in_seconds_must_be_positive(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-time-limit-reject-", dir=temp_parent()
+        ) as scratch:
+            out = os.path.join(scratch, "out")
+            for run, mode, flag in (
+                (run_evaluate, [], "--infer-timeout"),
+                (run_evaluate, [], "--chc-timeout"),
+                (run_evaluate, [], "--answer-timeout"),
+                (run_evaluate, ["--round-trip"], "--verify-timeout"),
+                (run_floor, [], "--infer-timeout"),
+            ):
+                for value in ("-1", "0"):
+                    with self.subTest(run=run.__name__, flag=flag, value=value):
+                        proc = run(["--no-build", "--out", out, *mode, f"{flag}={value}",
+                                    "liquid_bcopy"])
+                        self.assertEqual(proc.returncode, 2, proc.stderr)
+                        self.assertIn(
+                            f"argument {flag}: not a positive whole number of seconds: {value!r}",
+                            proc.stderr,
+                        )
+                        self.assertFalse(os.path.exists(out))
+
 
 class BudgetHintsTest(unittest.TestCase):
     def test_allowlist_matches_driver_source(self):
@@ -8896,6 +8919,221 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIsNotNone(
                 parity_tally.find_out_input_collision(COMPARE_PY, [], (), head_bin)
             )
+
+    # What a fake compiler run prints; accepting runs write a signature instead.
+    REJECTS = "No answer in num: failed\n"
+    REFUTED = "Checker: [refuted] bad obligation\n"
+    KILLED = "killed"
+    UNREACHABLE = float("inf")
+
+    def compare_timed(self, out_dir, base, head):
+        """Compare two fake compilers in process, with `--infer-timeout 10`.
+
+        `base` and `head` map a fixture to its checked runs in order, the last
+        repeated: `(seconds, answer)`, where the answer is a signature, or
+        `REJECTS`, `REFUTED`, `KILLED` or None (exit 0 without `.gadti`). The key
+        `(fixture, "-no_check")` holds the unchecked runs. A run past its
+        limit times out without waiting. Returns the exit status, stdout, the
+        limits each side's runs of a fixture had, and stderr.
+        """
+        real_run = evaluate.run_split
+        os.makedirs(out_dir)
+        sides, limits = {}, {"base": collections.defaultdict(list),
+                             "head": collections.defaultdict(list)}
+        for side, runs in (("base", base), ("head", head)):
+            path = os.path.join(os.path.realpath(out_dir), side + "_compiler")
+            Path(path).write_text(f"#!/bin/sh\n# {side}\nexit 2\n", encoding="utf-8")
+            os.chmod(path, 0o755)
+            sides[path] = (side, runs)
+
+        def fake_run(cmd, timeout, cwd=None, stdin=None):
+            if cmd[0] not in sides:
+                return real_run(cmd, timeout, cwd=cwd, stdin=stdin)
+            if not cmd[-1].endswith(".gadt"):
+                return (0 if cmd[1:] == ["-help"] else 2), "", "", 0.0
+            side, runs = sides[cmd[0]]
+            key = cmd[-1][:-len(".gadt")]
+            if "-no_check" in cmd:
+                key = key, "-no_check"
+            seen = limits[side][key]
+            seconds, answer = runs[key][min(len(seen), len(runs[key]) - 1)]
+            seen.append(timeout)
+            if seconds > timeout:
+                return None, "", "", timeout
+            if answer == self.KILLED:
+                return -9, "", "", seconds
+            if answer in (self.REJECTS, self.REFUTED):
+                return 2, "", answer, seconds
+            if answer is not None:
+                Path(cwd, cmd[-1] + "i").write_text(answer, encoding="utf-8")
+            return 0, "", "", seconds
+
+        base_bin, head_bin = sides
+        names = [key for key in base if isinstance(key, str)]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(evaluate, "run_split", side_effect=fake_run), \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = parity_tally.main([
+                "--no-build", "--scope", "examples", "--jobs", "1", "--infer-timeout", "10",
+                "--base-compiler", base_bin, "--compiler", head_bin,
+                "--out", os.path.join(out_dir, "csv"), *names,
+            ])
+        return status, stdout.getvalue(), limits, stderr.getvalue()
+
+    def test_pair_with_a_one_sided_timeout_is_rerun_once(self):
+        ok, other = "val zip : Int -> Int\n", "val zip : Bool -> Bool\n"
+        refuted = "liquid_bsearch_simpler_exact"
+        unchecked = refuted, "-no_check"
+        never = [(self.UNREACHABLE, None)]
+        once, twice = [10], [10, 40]
+        # base runs, head runs, exit status, limits of the runs, expected and absent output
+        cases = {
+            "agrees_when_rerun": (
+                {"zip": [(5, ok)]}, {"zip": [(15, ok)]}, 0, twice,
+                ["Reran zip at 40 s per run: accepts -> timeout, then accepts -> accepts",
+                 "No row differences."], ["changed", "ndecided pairs"]),
+            "verdict_changed": (
+                {"zip": [(15, ok)]}, {"zip": [(5, self.REJECTS)]}, 1, twice,
+                ["verdict changed: outcome ('accepts' -> 'rejects')"], ["undecided"]),
+            "interface_changed": (
+                {"zip": [(5, ok)]}, {"zip": [(15, other)]}, 1, twice,
+                ["field changed: new_signature_sha256"], ["undecided"]),
+            "still_one_sided": (
+                {"zip": [(5, ok)]}, {"zip": never}, 3, twice,
+                ["zip: undecided, a run timed out ('accepts' -> 'timeout')",
+                 "Undecided pairs: 1."], ["changed", "No row differences."]),
+            "both_time_out_when_rerun": (
+                {"zip": [(5, ok), (50, ok)]}, {"zip": never}, 3, twice,
+                ["zip: undecided, a run timed out ('timeout' -> 'timeout')"], ["changed"]),
+            "both_time_out_at_first": (
+                {"zip": never}, {"zip": never}, 0, once, ["No row differences."], ["Reran"]),
+            "change_without_timeout": (
+                {"zip": [(5, ok)]}, {"zip": [(5, self.REJECTS)]}, 1, once,
+                ["verdict changed: outcome ('accepts' -> 'rejects')"], ["Reran"]),
+            "tool_error_against_timeout": (
+                {"zip": never}, {"zip": [(5, None)]}, 1, once,
+                ["verdict changed: outcome ('timeout' -> 'tool_error')"], ["Reran"]),
+            "killed_run_against_timeout": (
+                {"zip": never}, {"zip": [(5, self.KILLED)]}, 1, once,
+                ["verdict changed: outcome ('timeout' -> 'killed')"], ["Reran"]),
+            "killed_unchecked_run_against_timeout": (
+                {refuted: [(5, self.REFUTED)], unchecked: never},
+                {refuted: [(5, self.REFUTED)], unchecked: [(5, self.KILLED)]}, 1, once,
+                ["field changed: new_target_match ('no answer: timeout' -> 'no answer: killed')"],
+                ["Reran"]),
+            "undecided_beside_a_change": (
+                {"zip": [(5, ok)], "broader_guard": [(5, ok)]},
+                {"zip": never, "broader_guard": [(5, self.REJECTS)]}, 1, twice,
+                ["zip: undecided", "broader_guard\n",
+                 "verdict changed: outcome ('accepts' -> 'rejects')"], ["zip\n"]),
+            "unchecked_run_still_one_sided": (
+                {refuted: [(5, self.REFUTED)], unchecked: [(5, ok)]},
+                {refuted: [(5, self.REFUTED)], unchecked: never}, 3, twice,
+                [f"{refuted}: undecided, a run timed out"], ["changed"]),
+            "unchecked_run_agrees_when_rerun": (
+                {refuted: [(5, self.REFUTED)], unchecked: [(5, ok)]},
+                {refuted: [(5, self.REFUTED)], unchecked: [(15, ok)]}, 0, twice,
+                ["No row differences."], ["changed", "ndecided pairs"]),
+            "verdict_changed_beside_unchecked_timeout": (
+                {refuted: [(5, ok)]},
+                {refuted: [(5, self.REFUTED)], unchecked: never}, 1, once,
+                ["verdict changed: outcome ('accepts' -> 'checker_refuted')"], ["Reran"]),
+        }
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-timeout-", dir=temp_parent()
+        ) as scratch:
+            for label, (base, head, exit_status, runs, expected, absent) in cases.items():
+                with self.subTest(label):
+                    out_dir = os.path.join(scratch, label)
+                    status, out, limits, err = self.compare_timed(out_dir, base, head)
+                    self.assertEqual(status, exit_status, out + err)
+                    for text in expected:
+                        self.assertIn(text, out)
+                    for text in absent:
+                        self.assertNotIn(text, out.replace("differences: 0", ""))
+                    first = next(iter(base))
+                    for side, answers in (("base", base), ("head", head)):
+                        self.assertEqual(limits[side][first], runs)
+                        if unchecked in answers:
+                            self.assertEqual(limits[side][unchecked], runs)
+                        # Only the pair that timed out runs again.
+                        self.assertLessEqual(len(limits[side].get("broader_guard", [])), 1)
+                    csvs = [os.path.join(out_dir, "csv", side) for side in ("base.csv", "head.csv")]
+                    for path in csvs:
+                        header, _, _ = evaluate.read_csv_with_header(path)
+                        meta = evaluate.parse_header_meta(header, ("timeout_reruns", "undecided"))
+                        self.assertEqual("timeout_reruns" in meta, runs == twice)
+                        self.assertEqual("undecided" in meta, "undecided" in out)
+                    # The archived tables compare as they did in the tally.
+                    self.assertEqual(run_compare(*csvs, "--fail-on-diff").returncode, exit_status)
+
+    def test_undecided_names_keep_their_separators(self):
+        never = [(self.UNREACHABLE, None)]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-names-", dir=temp_parent()
+        ) as scratch:
+            examples = os.path.join(scratch, "examples")
+            os.makedirs(examples)
+            for name in ("zip", "zip, slow"):
+                Path(examples, name + ".gadt").write_text("let x = 0\n", encoding="utf-8")
+            out_dir = os.path.join(scratch, "run")
+            with mock.patch.object(evaluate, "EXAMPLES", examples):
+                status, out, _, err = self.compare_timed(
+                    out_dir, {"zip": never, "zip, slow": [(5, "val x : Int\n")]},
+                    {"zip": never, "zip, slow": never})
+            self.assertEqual(status, 3, out + err)
+            self.assertIn("zip, slow: undecided", out)
+            self.assertIn("Undecided pairs: 1.", out)
+            csvs = [os.path.join(out_dir, "csv", side) for side in ("base.csv", "head.csv")]
+            for path in csvs:
+                header, _, _ = evaluate.read_csv_with_header(path)
+                meta = evaluate.parse_header_meta(header, ("timeout_reruns", "undecided"))
+                self.assertEqual(meta, {"timeout_reruns": '40 s per run: ["zip, slow"]',
+                                        "undecided": '["zip, slow"]'})
+            self.assertEqual(run_compare(*csvs, "--fail-on-diff").returncode, 3)
+
+    def test_equal_tool_errors_fail_the_tally_but_not_the_archived_comparison(self):
+        ok = "val zip : Int -> Int\n"
+        error = [(5, None)]
+        for label, slow, archived in (("undecided", self.UNREACHABLE, 3), ("agrees", 15, 0)):
+            with self.subTest(label), tempfile.TemporaryDirectory(
+                prefix="invargent-parity-mixed-", dir=temp_parent()
+            ) as scratch:
+                out_dir = os.path.join(scratch, "run")
+                status, out, _, err = self.compare_timed(
+                    out_dir, {"zip": [(5, ok)], "broader_guard": error},
+                    {"zip": [(slow, ok)], "broader_guard": error})
+                self.assertEqual(status, 1, out + err)
+                self.assertIn("tool error on base fixture(s): broader_guard", err)
+                self.assertIn("tool error on head fixture(s): broader_guard", err)
+                csvs = [os.path.join(out_dir, "csv", side) for side in ("base.csv", "head.csv")]
+                self.assertEqual(run_compare(*csvs, "--fail-on-diff").returncode, archived)
+
+    def test_undecided_pair_sets_aside_only_unanswered_columns(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-undecided-", dir=temp_parent()
+        ) as scratch:
+            out_dir = os.path.join(scratch, "run")
+            self.compare_timed(out_dir, {"zip": [(5, "val zip : Int -> Int\n")]},
+                               {"zip": [(self.UNREACHABLE, None)]})
+            base, head = (os.path.join(out_dir, "csv", side) for side in ("base.csv", "head.csv"))
+            recorded = read_text(head)
+            sha = read_csv_rows(head)[0]["fixture_sha256"]
+            for label, old, new, message in (
+                ("changed_input", sha, "0" * 64, "input changed: fixture_sha256"),
+                ("listed_on_one_side", '# undecided: ["zip"]\n', "",
+                 "verdict changed: outcome ('accepts' -> 'timeout')"),
+                ("another_rerun_limit", "timeout_reruns: 40 s", "timeout_reruns: 80 s",
+                 "Run limits changed: timeout_reruns"),
+                ("no_timeout_in_the_row", "timeout,", "rejects,",
+                 "verdict changed: outcome ('accepts' -> 'rejects')"),
+            ):
+                with self.subTest(label):
+                    self.assertIn(old, recorded)
+                    Path(head).write_text(recorded.replace(old, new), encoding="utf-8")
+                    proc = run_compare(base, head, "--fail-on-diff")
+                    self.assertEqual(proc.returncode, 1, proc.stdout)
+                    self.assertIn(message, proc.stdout)
 
     def test_compiler_paths_resolve_dotdot_after_symlinks(self):
         with tempfile.TemporaryDirectory(

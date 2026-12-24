@@ -10,8 +10,10 @@ included, goes to unittest unchanged and in order (#958).
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stderr
 import copy
 import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -777,6 +779,20 @@ class NegativeControlsTests(unittest.TestCase):
         ana = cs.analyze_attempt(att, set())
         self.assertEqual(ana["raw_prem_type_eq_depths"], [0])
         self.assertEqual(ana["unified_prem_term_depths"], [0])
+
+    def test_unusable_time_limits_are_refused(self) -> None:
+        for option, message in (
+            ("--timeout=-1", "argument --timeout: not a positive whole number of seconds: '-1'"),
+            ("--timeout=0", "argument --timeout: not a positive whole number of seconds: '0'"),
+            ("--check-timeout=-1", "--check-timeout must be non-negative"),
+        ):
+            stderr = io.StringIO()
+            with self.subTest(option=option), mock.patch.object(cs, "run_corpus") as run_corpus, \
+                 redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
+                cs.main([option])
+            self.assertEqual(refused.exception.code, 2)
+            self.assertIn(message, stderr.getvalue())
+            run_corpus.assert_not_called()
 
 
 class CompilerParitySpotTests(unittest.TestCase):

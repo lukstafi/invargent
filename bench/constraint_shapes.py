@@ -2655,7 +2655,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
     p.add_argument("--corpus-rev", default=PINNED_CORPUS_REV)
     p.add_argument("--historical-rev", default=HISTORICAL_REV)
-    p.add_argument("--timeout", type=int, default=180)
+    p.add_argument("--timeout", type=evaluate.whole_time_limit, default=180)
     p.add_argument("--check-timeout", type=int, default=60000)
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument(
@@ -2684,7 +2684,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.check_timeout < 0:
+        parser.error("--check-timeout must be non-negative")
     summary = run_corpus(args)
     print(
         f"E1 complete: {summary['programs']['total']} programs, "

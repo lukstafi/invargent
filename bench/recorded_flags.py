@@ -22,8 +22,10 @@ def _words_setting(action: argparse.Action) -> list[str]:
         return [flag, next(str(c) for c in action.choices if c != action.default)]
     # A flag that validates its number has a type of its own, but still a numeric default.
     if action.type in (int, float) or isinstance(action.default, (int, float)):
+        whole = action.type is int or (
+            action.type is not float and isinstance(action.default, int))
         # The fraction has more digits than "%g" prints.
-        step = 1 if action.type is int else 1 / 3
+        step = 1 if whole else 1 / 3
         return [flag, str((action.default or 0) + step)]
     # Absolute, because the commands record resolved paths. The space and the quote test quoting.
     return [flag, f"/no such directory/user's {action.dest}"]
