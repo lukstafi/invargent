@@ -95,7 +95,7 @@ let verdict_of claim spliced =
 
 (** What the report on the hole of [source] claims, and the program that tests
     the claim. The report counts also when inference then refuses the
-    program, because a user sees it all the same.
+    program or reaches the CPU limit, because a user sees it all the same.
     @raise Defs.Attempt_timeout at the CPU limit, when it came before the
     report. *)
 let claim_of source =
