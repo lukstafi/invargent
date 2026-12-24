@@ -47,9 +47,10 @@ type verdict =
   | Gave_up of claim
   (** Inference stopped at one of its search limits. The user's program does
       not type, but another limit might show that the claim holds. *)
-  | Timed_out
-  (** The CPU limit of {!HoleFillTest.infer}, which depends on the box, so no
-      list may name it. *)
+  | Timed_out of claim option
+  (** The CPU limit of {!HoleFillTest.infer} came before the report, or while
+      inference tested the claim. It depends on the box, so no list may name
+      it, and it fails the fixed run and the sweep alike. *)
 
 let show_claim = function
   | Suggests edit -> Printf.sprintf "Suggests %S" edit
@@ -60,7 +61,8 @@ let show_verdict = function
   | No_claim -> "No_claim"
   | Rejected claim -> Printf.sprintf "Rejected (%s)" (show_claim claim)
   | Gave_up claim -> Printf.sprintf "Gave_up (%s)" (show_claim claim)
-  | Timed_out -> "Timed_out"
+  | Timed_out None -> "Timed_out None"
+  | Timed_out (Some claim) -> Printf.sprintf "Timed_out (Some (%s))" (show_claim claim)
 
 (** One character for each program of a family. *)
 let mark = function
@@ -69,7 +71,7 @@ let mark = function
   | Some No_claim -> 'r'
   | Some (Rejected _) -> '!'
   | Some (Gave_up _) -> '?'
-  | Some Timed_out -> 't'
+  | Some (Timed_out _) -> 't'
 
 let infer = HoleFillTest.infer ~prelude
 
@@ -85,7 +87,8 @@ let is_refusal = function
 let verdict_of claim spliced =
   match infer spliced with
   | () -> Holds
-  | exception (Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout) -> Timed_out
+  | exception (Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout) ->
+    Timed_out (Some claim)
   | exception exn when Invargent_search.SearchChecks.is_solver_limit
         (Defs.save_solver_flags ()) exn -> Gave_up claim
   | exception exn when is_refusal exn -> Rejected claim
@@ -123,7 +126,7 @@ let claim_of source =
 
 let judge source =
   match claim_of source with
-  | exception Defs.Attempt_timeout -> Some Timed_out
+  | exception Defs.Attempt_timeout -> Some (Timed_out None)
   | None -> None
   | Some None -> Some No_claim
   | Some (Some (claim, spliced)) -> Some (verdict_of claim spliced)
@@ -281,6 +284,11 @@ let unconfirmed judged =
       | source, Some (Rejected _ | Gave_up _ as verdict) -> Some (source, verdict)
       | _ -> None) judged
 
+let timed_out judged =
+  List.filter_map (function
+      | source, Some (Timed_out _ as verdict) -> Some (source, verdict)
+      | _ -> None) judged
+
 let known_entries family = List.concat_map snd family.known
 
 let check_family family =
@@ -297,17 +305,22 @@ let sweep_family family =
   | Some _ ->
     let judged = judge_all family.programs in
     let count p = List.length (List.filter (fun (_, v) -> p v) judged) in
-    Printf.printf "%s: %d programs, %d claims, %d confirmed, %d timed out\n%!" family.name
+    Printf.printf "%s: %d programs, %d claims, %d confirmed\n%!" family.name
       (List.length judged)
-      (count (function None | Some No_claim -> false | Some _ -> true))
-      (count (( = ) (Some Holds))) (count (( = ) (Some Timed_out)));
+      (count (function
+           | None | Some (No_claim | Timed_out None) -> false
+           | Some (Holds | Rejected _ | Gave_up _ | Timed_out (Some _)) -> true))
+      (count (( = ) (Some Holds)));
     let listed = known_entries family @ List.concat_map snd named in
-    let found = List.filter (fun entry -> not (List.mem entry listed))
+    let unlisted = List.filter (fun entry -> not (List.mem entry listed))
         (unconfirmed judged) in
-    if found <> [] then
-      assert_failure (String.concat "\n" (HoleFillTest.list_entries ~show:show_verdict
-        (Printf.sprintf "%d unconfirmed claims that no list names"
-           (List.length found)) found))
+    let list title entries =
+      HoleFillTest.list_entries ~show:show_verdict
+        (Printf.sprintf "%d %s" (List.length entries) title) entries in
+    let problems =
+      list "unconfirmed claims that no list names" unlisted
+      @ list "programs that reached the CPU limit" (timed_out judged) in
+    if problems <> [] then assert_failure (String.concat "\n" problems)
 
 let check_named (source, verdict) =
   let printer = function None -> "no report" | Some v -> show_verdict v in
