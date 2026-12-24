@@ -890,7 +890,9 @@ InvarGenT: Generated file examples/flatten_septs.ml
 InvarGenT: Command "ocamlc -w -25 -c 'examples/flatten_septs.ml'" exited with code 0
 \end{code}
 The \tmverbatim{Perhaps increase} suggestions are generated only when the
-corresponding limit has actually been exceeded. Remember however that the
+corresponding limit has actually been exceeded. The numeric ones are left out
+when the calls of a program plainly contradict each other, because then no
+limit helps. Remember however that the
 limits will often be exceeded for erroneus programs which should not
 type-check. Moreover, as illustrated above, other settings might be the
 culprit.

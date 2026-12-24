@@ -19703,6 +19703,30 @@ let check_half : ∀x. Num x → Bool = fun x ->
               assert_equal (Unix.WEXITED 2) c_status;
               assert_bool ("expected -num_abduction_candidates hint in:\n" ^ c_out)
                 (contains c_out "Perhaps increase the -num_abduction_candidates parameter.")));
+        "#1159: arms that contradict each other suggest no limit" >:: (fun () ->
+          let program arg =
+            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n\
+             let f = fun u v -> (fun x -> match u with True when x <= 5 -> positive v\n\
+            \  | False when x <= 5 -> below v x | _ -> True) (" ^ arg ^ ")\n" in
+          let hint = "Perhaps increase the -num_abduction_timeout parameter." in
+          let run flags arg = run_invargent_cli_on_source ("-no_ml" :: flags) (program arg) in
+          List.iter (fun flags ->
+              let status, out = run flags "-1" in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+              List.iter (fun part -> assert_bool out (contains out part))
+                ["lines 3-4, characters 62-34:\nNo answer in num: numerical abduction failed";
+                 "line 3, characters 62-72:\nNote: A guard is required at this call.";
+                 "line 4, characters 25-34:\nNote: A guard is required at this call."];
+              assert_bool ("unexpected limit hint:\n" ^ out)
+                (not (contains out "Perhaps increase")))
+            [[]; ["-num_abduction_timeout"; "1"]];
+          (* At 1 some [v] suits both arms, so the limit is what stops this run. *)
+          let status, out = run ["-num_abduction_timeout"; "1"] "1" in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool ("missing limit hint:\n" ^ out) (contains out hint);
+          assert_scheme ~check:true "∀n[n ≤ 1 ∧ 0 ≤ n]. Bool → Integer n → Bool" "f"
+            (program "1"));
       ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
