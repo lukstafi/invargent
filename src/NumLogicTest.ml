@@ -2028,6 +2028,9 @@ let tests = "NumLogic" >::: [
        not. The search then cuts out only the payload it tried. *)
     check "a projection out of rows" (at 0 1)
       (refuted ~max_rows:60 "l<=9 ∧ x<=l ∧ 2 x<=l+1 ∧ 3 x<=l+2 ∧ x<=2 l");
+    (* The proof at the excluded payload 0 runs out of rows. The one at
+       payload 1 fits. *)
+    check "a proof out of rows" (at 0 1) (refuted ~max_rows:16 "x<=l");
     check "every payload is excluded" None (refuted "x<=l ∧ l<=2 x ∧ l<=1");
     check "fixed inputs" (Some ([],Cst (3,1))) (refuted ~inputs:[] "3 x<=l");
     check "another input comes before another payload" (at 1 0)
@@ -2056,7 +2059,20 @@ let tests = "NumLogic" >::: [
     check "every key allows only a good payload" None (refuted ~post:"x<=l ∧ l<=1" "x<=l");
     check "a key tied to the input" (at 3 0)
       (refuted ~domain:"0<=i ∧ i<=9 ∧ 3 x=i" ~post:"l<=0 ∧ 0<=l" "x<=l+2/3");
-    check "a bound without rows" None (refuted ~max_rows:0 "x<=l"));
+    check "a bound without rows" None (refuted ~max_rows:0 "x<=l");
+    (* Only i=j=0 is admitted, and the key 0 meets the first bound there.
+       Violating it needs 2 (i + -1 j)=1. The witness search runs out of rows
+       on this fractional line, and the second bound must still get a sample. *)
+    let exhausted = refuted_package_bound ~max_rows:8192 ~inputs:[i;Lin (1,1,vi "j")]
+        ~result:(vi "l")
+        ~admission:(numeric_formula
+                      "0<=i ∧ 0<=j ∧ i+j<=100000 x ∧ x+2 j<=2 i ∧ x+2 i<=2 j+2")
+        ~post:(numeric_formula "x<=l ∧ 1<=l ∧ l<=1") ~bands:[numeric_formula "2<=l"]
+        ~required:[] ~successor:(numeric_formula "x<=l + -1 ∧ 1<=l + -1") dummy_loc in
+    assert_equal (Some ([0;0],Cst (1,1)))
+      (Option.map (fun (fixed,payload,_) ->
+           List.map (function Eq (_,Cst (n,1),_) -> n | _ -> assert false) fixed,payload)
+         exhausted));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in

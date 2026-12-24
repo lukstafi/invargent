@@ -686,12 +686,14 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
   let complement = function
     | [a] -> (match int_complement a with Some b -> b | None -> raise Not_found)
     | _ -> raise Not_found in
-  (* A projection only picks samples, so running out of rows in one leaves
-     the other samples to try. *)
-  let project f =
-    try Some (List.map close_strict (f ~charge:(row_charge (Some max_rows))))
+  (* A query that runs out of rows gives no answer of its own. It must not
+     end the search: another sample or inequality can still refute. *)
+  let attempt query =
+    try Some (query ())
     with Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
        | Coefficient_overflow _ -> None in
+  let project f = attempt (fun () ->
+      List.map close_strict (f ~charge:(row_charge (Some max_rows)))) in
   try
     let live = List.map complement bands in
     let premise = live @ required @ admission @ post in
@@ -737,28 +739,31 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
       concat_map (fun cell -> List.map (fun limits -> limits @ cell) part) region in
     (* Breadth first, so every inequality has its first sample before any
        has a second, and other inputs are queued before other payloads. Only
-       a sample counts against [left]. An empty cell costs one query. *)
+       a sample counts against [left]. A cell that
+       is empty, or whose query runs out of rows, costs one query. *)
     let rec search left = function
       | (_,[]) :: rest -> search left rest
       | (bound,(cell :: cells as region)) :: rest when left > 0 ->
-        (match witness_at_inputs ~max_rows ~integer:true opened_result inputs cell loc with
+        (match Option.join (attempt (fun () ->
+             witness_at_inputs ~max_rows ~integer:true opened_result inputs cell loc)) with
          | None -> search left ((bound,cells) :: rest)
          | Some (payload,fixed) ->
            (* Keep the input and payload. The recursive call can choose
               any key admitted at that input, even if the sample did not. *)
            let admission = fixed @ admission in
            let sb = VarMap.singleton result (payload,loc) in
-           let opened = subst_num_formula sb post in
-           let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
-           if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
+           let allowed () =
+             let opened = subst_num_formula sb post in
+             let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
+             quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened] in
+           if attempt allowed = Some true
            then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
            else search (left - 1)
                (rest @ List.map (fun part -> bound,meet region part)
                    (outside (other_payloads admission payload) fixed)))
       | _ -> None in
     search (package_input_samples + List.length regions - 1) regions
-  with Not_found | Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
-     | Coefficient_overflow _ -> None
+  with Not_found | Coefficient_overflow _ -> None
 
 let bounded_integer_points ~max_rows ~max_points value formulas loc =
   let charge = row_charge (Some max_rows) in

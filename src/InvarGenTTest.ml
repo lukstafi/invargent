@@ -16589,6 +16589,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             "an opening at key 1 for two inputs runs", runs wide_choice;
             "an opening at key 1 excluding two payloads runs", runs two_excluded;
             "a bound on the key kept at key 1 runs", runs key_bound_kept;
+            "a bound on the key kept in the recursive arm runs", (fun () ->
+                let _, annot = infer_source (!!key_bound_kept ^ one_test) in
+                check_and_run ~expect_output:"1\n" annot);
             (* Reachable guard fails definitely via call-key admission. *)
             "a reachable guard is refused", (fun () ->
                 assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
