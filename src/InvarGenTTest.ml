@@ -5466,13 +5466,24 @@ let f : ∀m, n. Integer m → Integer n → Bool = fun u v -> (fun x -> match v
       let r = guard "v <= 10" in
       assert_hole_unavail "undecided arm" "unresolved branch" r;
       assert_bool "undecided arm: no guard" (r.Holes.guard = None));
-  "#1153: dead arms that leave a caller's index no value for the hole" >:: (fun () ->
-      (* The written type holds only for [5 ≤ n], so inference refuses it. *)
-      match fst (run_hole_obs_test ~unanswered:true {hole|let f : ∀n. Integer n → Integer 1 = fun u ->
-  (fun x -> match u with y when x <= 3 -> assert false | y when u <= x -> assert false | _ -> 1) ?
-|hole}) with
-      | [r] -> assert_hole_unavail "two dead arms" "an index or a type that a caller chooses" r
-      | rs -> assert_failure (Printf.sprintf "expected one hole, got %d" (List.length rs)));
+  "#1153: requirements that leave a caller's index no value for the hole" >:: (fun () ->
+      (* Each written type fails for some [n], so inference refuses it. *)
+      List.iter (fun (label, body) ->
+          match fst (run_hole_obs_test ~unanswered:true
+                       ({hole|external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _ _ -> true"
+let f : ∀n. Integer n → |hole} ^ body ^ "\n")) with
+          | [r] -> assert_hole_unavail label "an index or a type that a caller chooses" r
+          | rs -> assert_failure (Printf.sprintf "%s: expected one hole, got %d" label (List.length rs)))
+        [
+          "two dead arms", "Integer 1 = fun u -> (fun x -> match u with y when x <= 3 -> assert false \
+                            | y when u <= x -> assert false | _ -> 1) ?";
+          "component of a tuple", "Bool = fun u -> \
+                                   (fun x -> match (x, 1) with (a, b) -> let _ = below u a in below a 5) ?";
+          (* An odd [n] leaves no value. *)
+          "choice whose result is bound",
+          "Integer 1 = fun u -> (fun x -> let m = (match u with y when 2 * x <= u - 1 -> assert false \
+           | y when u + 1 <= 2 * x -> assert false | _ -> 1) in m) ?";
+        ]);
   "#1153: two holes in one tuple keep their own requirements" >:: (fun () ->
       let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _ _ -> true"

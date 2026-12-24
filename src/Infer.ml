@@ -1905,7 +1905,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_type_unproved = ref false;
+            hole_recursive_use = ref false; hole_unproved = ref false; hole_unread_body = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -2033,7 +2033,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_type_unproved = ref false;
+            hole_recursive_use = ref false; hole_unproved = ref false; hole_unread_body = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
             hole_seq_eligible = ref false;
@@ -2393,7 +2393,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t2; hole_scope = pattern_scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_type_unproved = ref false;
+            hole_recursive_use = ref false; hole_unproved = ref false; hole_unread_body = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -7108,10 +7108,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let arm_requires = List.map (fun r ->
         {r with ar_premise = Option.map resolve r.ar_premise;
                 ar_atoms = resolve r.ar_atoms}) !(h.hole_arm_requires) in
-    let negated = ref false in
-    let on_negated () =
-      negated := true;
-      h.hole_type_unproved := true in
+    let on_negated () = h.hole_unproved := true in
     let settle ?on_settled =
       settle_arm_requires ?max_rows h base_given_sep ?on_settled ~on_negated in
     let stated = match spares_callers with
@@ -7127,8 +7124,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           and premised = List.filter (fun r ->
               not (follows (Option.value ~default:[] r.ar_premise) r.ar_atoms)) premised in
           (* The graph's report stays where the item adds nothing to it, unless
-             a dead arm asks for more than its other arms do. *)
-          if requires = [] && premised = [] && not !negated then
+             it rests on what #1153 added. *)
+          if requires = [] && premised = [] && not !(h.hole_unproved) then
             Option.to_result ~none:obs_ambiguous_msg graph
           else
             let settled = ref [] in
@@ -7140,6 +7137,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             | _ -> Error obs_callers_msg in
     match stated with
     | Error msg -> refuse msg
+    (* Then the constraint has not confirmed what #1153 added. *)
+    | Ok _ when !(h.hole_unproved)
+             && (match reading with `Skipped -> true | `Read _ -> false) ->
+      refuse obs_ambiguous_msg
     (* A guard that ignores the implication could break it, and taking the
        conclusion for a fact would demand too much of the branches. *)
     | Ok (_, _ :: _) when h.hole_guard <> None -> refuse obs_ambiguous_msg
@@ -7387,6 +7388,26 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      since it does not read what a call takes from another definition's
      inferred precondition. No constraint holds a guard's detached branches. *)
   let detached_uses = has_detached_uses observations in
+  (* Whether the answer gives a value to an index of the hole, or of a local in
+     its scope, that the item's equations leave open. Beside a filling,
+     inference can choose another value, and the report would exclude it. *)
+  let fixes_index =
+    let equations = lazy (
+      match unify ~use_quants:false empty_q
+              (List.filter_map (function _, (Eqty _ as a) -> Some a | _ -> None)
+                 (fst (Lazy.force item_atoms))) with
+      | exception (Contradiction _ | NoAnswer _) -> None
+      | {cnj_typ; _} -> Some cnj_typ) in
+    fun h -> match Lazy.force equations with
+      | None -> true
+      | Some typ ->
+        let locals = List.filter_map (function
+            | _, ([], _, ty) -> Some ty
+            | _ -> None) h.hole_gamma in
+        VarSet.exists (fun v ->
+            var_sort v = Int_sort && match VarMap.find_opt v sb with
+            | Some (t, _) -> VarSet.is_empty (fvs_typ t)
+            | None -> false) (fvs_typs (List.map (subst_typ typ) (h.hole_goal :: locals))) in
   let report h =
     let unread = match !(h.hole_obs_unavailable) with
       | None when !(h.hole_recursive_use) -> Some obs_recursive_use_msg
@@ -7397,11 +7418,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | None ->
       let r = report_observed h in
       let scope = if r.any_type then admits_scope h else None in
-      let open_type = Option.fold r.goal ~none:false ~some:(fun t ->
+      let open_type () = Option.fold r.goal ~none:false ~some:(fun t ->
           VarSet.exists (fun v -> var_sort v = Type_sort) (fvs_typ t)) in
       if scope = Some false && h.hole_guard = None
       then refused h.hole_loc obs_later_use_msg
-      else if !(h.hole_type_unproved) && open_type && scope <> Some true
+      else if !(h.hole_unproved)
+              && (!(h.hole_unread_body) || open_type () || fixes_index h)
+              && scope <> Some true
       then refused h.hole_loc obs_ambiguous_msg else r
     | Some msg ->
       let refusal = refused h.hole_loc msg in
