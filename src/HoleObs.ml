@@ -205,8 +205,7 @@ end) = struct
      Discovery marks a hole whose value leaves a local function through a
      recursive call's result that the program uses (#1031). [Infer.hole_reports]
      refuses a marked hole unless the item's constraint shows that nothing
-     constrains it (#1099). A marked guard hole or case split is always
-     refused. Within its own
+     constrains it (#1099). A marked guard hole is always refused. Within its own
      definition a function's name is an inner reference, and [Ov_recur] stands
      for what applying one gives, through aliases and partial applications.
      Each such call has a fresh instance of the function's scheme, so an
@@ -232,13 +231,15 @@ end) = struct
      gives the used value.
      Two cases stay outside: the recursive calls of a toplevel definition,
      whose name the graph does not bind, and the type [()] a sequence or a unit
-     pattern gives a discarded result. For an expression hole that the graph
-     does not refuse, [Infer.hole_reports] reads what such uses require from
-     the item's constraint (#1100). It refuses the hole where those requirements
-     could restrict an index or a type that a caller chooses (#1151). A guard hole or a case split gets no such
-     reading, so two more uses can leave its goal too general: one of a
-     recursive call's result behind a [let rec] alias (#1099), and one of a
-     local [let rec]'s result after its definition, as in [g 1 + 1] (#1100).
+     pattern gives a discarded result. For an expression hole (#1100) or a
+     case split (#1171) that the graph does not refuse, [Infer.hole_reports]
+     reads what such uses require from the item's constraint. The arms of a
+     split take over what it requires. The hole is refused where those
+     requirements could restrict an index or a type that a caller chooses
+     (#1151). A guard hole gets no such reading, so two more uses can leave
+     its goal too general: one of a recursive call's result behind a [let rec]
+     alias (#1099), and one of a local [let rec]'s result after its
+     definition, as in [g 1 + 1] (#1100).
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner
