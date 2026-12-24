@@ -19,7 +19,9 @@ exception Budget_exhausted
     [reduce] holds the counts that every LP method reports. Its [pivots] grows
     by [max 1 m] per pivot (every constraint row of the current tableau), the
     unit charged against [pivot_budget], matching
-    {!NumLinear.Linear.cycle_point}'s dense row-count accounting.
+    {!NumLinear.Linear.cycle_point}'s dense row-count accounting. A pivot that
+    [pivot_budget] cannot cover is refused and not charged. Only a reducer
+    counts [infeasible_stops]; a standalone query does not.
     [pivot_row_ops] records the sparser count of rows actually updated per
     pivot (the pivot row plus each row with a nonzero entering-column entry).
     [max_num_bits] and [max_den_bits] track peak numerator and denominator

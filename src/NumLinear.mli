@@ -87,8 +87,8 @@ type lp_reduce_stats = {
   mutable calls : int;
   mutable lp_queries : int;
   mutable pivots : int;
-    (** Work done: each pivot costs the constraint rows it meets, at least
-        one. *)
+    (** Pivot work charged: one unit for each constraint row a pivot meets, at
+        least one. Methods charge a pivot before making it. *)
   mutable scale_dropped : int;
   mutable witness_hits : int;
   mutable lp_dropped_new : int;
@@ -124,7 +124,9 @@ type lp_method = {
         feasibility may answer either way when they have no point. *)
 }
 
-(** Seidel's incremental algorithm, which the search uses. Its [entails] works
+(** Seidel's incremental algorithm, which the search uses. It charges the pivot
+    that exhausts [budget] in full, then stops without making it, so
+    [stats.pivots] can exceed the budget. Its [entails] works
     in the homogenized cone and does not test feasibility, since a test there
     doubles the work on satisfiable regions (#29). *)
 val seidel : budget:int ref -> stats:lp_reduce_stats -> lp_method

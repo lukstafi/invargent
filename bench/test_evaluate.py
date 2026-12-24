@@ -7827,8 +7827,9 @@ class ParityTallyTest(unittest.TestCase):
             for side in ("base.csv", "head.csv"):
                 heap, plus = read_csv_rows(os.path.join(out, side))
                 self.assertIn("-reducer_counts", heap["flags"].split())
-                self.assertGreater(int(heap["new_reducer_work"]), 0)
-                self.assertGreater(int(heap["new_reducer_regions"]), 0)
+                # Four different values, so that a swapped pair shows.
+                self.assertEqual([heap[c] for c in parity_tally.REDUCER_COLUMNS],
+                                 ["42", "1", "12828", "0"])
                 self.assertEqual([plus[c] for c in parity_tally.REDUCER_COLUMNS], ["0"] * 4)
 
     @staticmethod
