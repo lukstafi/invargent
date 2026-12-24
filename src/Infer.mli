@@ -177,6 +177,21 @@ val build_alias_candidate :
   Terms.typ_scheme option -> Defs.loc -> string -> Terms.typ_scheme ->
   Proposer.finished_candidate
 
+(** Where a constraint holds an atom: asserted under the given premises,
+    itself a premise, or one of several alternatives. *)
+type position = Asserted of Terms.formula | Premise | Alternative
+
+(** Atoms with a tag and a position, and what the body of each inferred
+    definition asserts once more at its calls. The copies hold at most
+    [budget] atoms. For tests: guard-hole reports use it. *)
+val follow_calls :
+  ?budget:int ->
+  known:int list ->
+  bound:(int -> Defs.VarSet.t) ->
+  local:(Defs.var_name -> bool) ->
+  renamed:(Defs.var_name -> Defs.var_name -> unit) ->
+  ('tag * position * Terms.atom) list -> ('tag * position * Terms.atom) list
+
 (** Integer comparisons may show a guarded [assert false] unreachable.
     Arms with other bodies must type-check. [check_excluded locs] may defer
     negative goals at those locations until its final check. Both solvers
@@ -199,6 +214,14 @@ type guard_check_verdict =
   | Guard_checks
   | Guard_fails of string option
   | Guard_check_undecided of string
+
+(** Whether one index serves all branches. The search for it is incomplete, so
+    there may be one where it is [Index_not_found]. *)
+type guard_index =
+  | One_index
+  | No_index
+  | Index_not_found
+  | Index_undecided  (** The solver stopped for another reason. *)
 
 type guard_abduce_result =
   | Guard_abduced of NumDefs.atom list
@@ -225,6 +248,7 @@ type guard_solver = {
   gs_check_branch :
     guard_branch_input ->
     guard_check_verdict;
+  gs_one_index : guard_branch_input -> guard_index;
   gs_check_instances :
     guard_branch_input ->
     guard_check_verdict;

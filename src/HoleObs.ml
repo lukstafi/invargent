@@ -238,8 +238,8 @@ end) = struct
      reads what such uses require from the item's constraint. The arms of a
      split take over what it requires. The hole is refused where those
      requirements could restrict an index or a type that a caller chooses
-     (#1151). A guard hole gets no such reading, so two more uses can leave
-     its goal too general: one of a recursive call's result behind a [let rec]
+     (#1151). A guard hole takes only the check of its edit from such a reading
+     (#1156), so two more uses can leave its goal too general: one of a recursive call's result behind a [let rec]
      alias (#1099), and one of a local [let rec]'s result after its
      definition, as in [g 1 + 1] (#1100).
      Closures, recursive definitions, and ambiguous sets are hash-consed.

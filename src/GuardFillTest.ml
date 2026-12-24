@@ -231,9 +231,7 @@ let nested_inner_ifs =
 let local_precondition = "let rec h y = assert num y <= (g y); () in "
 
 let inner_index = "#1154: no claim where the inner branches need one index"
-let precondition = "#1156: a local's inferred precondition fails at its call"
-let differing = "#1156: only a guard that makes the branches' results equal would do"
-let whatever = "#1156: the program does not type whatever the guard is"
+let dead_arm = "the result makes an arm of a later match unreachable"
 let written_type = "the written type fails whatever the guard is"
 
 let families = [
@@ -251,15 +249,8 @@ let families = [
   { name = "a branch in place"; step = 7;
     programs = combine (fun choice place use ->
         written ^ put place (put use ("(" ^ choice ^ ")"))) choices places uses;
-    marks = "=r=r=rr!=!rr=rrrrrrr-=-=---=-----";
-    known = [
-      whatever, [
-        {|let f : ∀n. Integer n → Bool → () = fun x b -> assert num ((if ? then (need_pos x; 4) else 4) + 1) <= 3; ()|},
-        Rejected (Suggests "1 <= x");
-        {|let f : ∀n. Integer n → Bool → () = fun x b -> if b then (let y = id ((if ? then (need_pos x; 4) else 4)) in assert num y <= 3; ()) else ()|},
-        Rejected (Suggests "1 <= x");
-      ];
-    ] };
+    marks = "=r=r=rrr=rrr=rrrrrrr-=-=---=-----";
+    known = [] };
   { name = "a loop's branch"; step = 9;
     programs = combine loop
         ["g k"; "g (k - 1)"; "g (k + 1)"; "g (k - 1) + 1"; "(need_pos k; g (k - 1))";
@@ -380,18 +371,17 @@ let named = [
     loop "g (k - 1)" nested_inner_ifs "let _ = g x in ()", No_claim;
     loop "(need_pos k; g (k - 1))" one_inner_if "let _ = g x in ()", No_claim;
   ];
-  precondition, [
-    loop "(need_pos k; g (k - 1))" "0" (local_precondition ^ "h 1"),
-    Rejected (Suggests "1 <= k");
-  ];
-  differing, [
-    written ^ "let _ = positive (if ? then x else 1) in ()", Rejected (Suggests "0 <= x");
-  ];
-  whatever, [
-    written ^ "let y = (if ? then (need_pos x; 4) else 4) in assert num y <= 3; ()",
+  dead_arm, [
+    written ^ "match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () | _ -> ()",
     Rejected (Suggests "1 <= x");
-    written ^ "assert num (if ? then (need_pos x; 4) else 4) <= 3; ()",
-    Rejected (Suggests "1 <= x");
+    written ^ "if b then (match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () \
+               | _ -> ()) else ()", Rejected (Suggests "1 <= x");
+  ];
+  "#1156: inference rejects the abduced comparison, so the edit is withheld", [
+    loop "(need_pos k; g (k - 1))" "0" (local_precondition ^ "h 1"), No_claim;
+    written ^ "let _ = positive (if ? then x else 1) in ()", No_claim;
+    written ^ "let y = (if ? then (need_pos x; 4) else 4) in assert num y <= 3; ()", No_claim;
+    written ^ "assert num (if ? then (need_pos x; 4) else 4) <= 3; ()", No_claim;
   ];
 ]
 

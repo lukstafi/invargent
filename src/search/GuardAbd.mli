@@ -18,6 +18,12 @@ type check_verdict =
   | Checks
   | Fails of string option
   | Undecided of string
+  | No_shared_index
+  (** An integer existential needs one index for clauses with different
+      premises, and the search found none. There may be one. *)
+
+(** The reason that reports give for {!No_shared_index}. *)
+val no_shared_index : string
 
 (** Outcome of abducing a conjunction of integer comparisons for a guard hole. *)
 type abduce_result =
@@ -57,7 +63,7 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
       are in scope at that existential. An integer existential that clauses
       with different premises constrain needs one answer that serves them
       all, as inference does (#1154). The search for it is incomplete, so a
-      miss gives {!Undecided}. *)
+      miss gives {!No_shared_index}. *)
   val check_branches :
     env:NumEnv.t ->
     extra_guard:NumDefs.formula ->

@@ -2683,6 +2683,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let check body = GA.check_branches ~env ~extra_guard:[] (problem body) in
       let undecided reason = function
         | GuardAbd.Undecided msg -> assert_equal ~printer:Fun.id reason msg
+        | GuardAbd.No_shared_index -> assert_equal ~printer:Fun.id reason GuardAbd.no_shared_index
         | GuardAbd.Checks -> assert_failure "certified an arm using a sibling definition"
         | GuardAbd.Fails msg -> assert_failure (Option.value msg ~default:"unexpected failure") in
       let incomplete = undecided "branch reachability depends on incomplete operand constraints" in
@@ -2788,6 +2789,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let fails cn = match check cn with
         | GuardAbd.Fails _ -> ()
         | GuardAbd.Checks -> assert_failure "certified two types for one existential"
+        | GuardAbd.No_shared_index -> assert_failure "expected a definite failure"
         | GuardAbd.Undecided msg -> assert_failure ("expected a definite failure: " ^ msg) in
       (* The result precedes [n], and the indices follow it. *)
       let scoped clauses =
@@ -2881,7 +2883,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
               List.iter (fun clauses ->
                   assert_equal verdict (check (prefix (And clauses)))) [[a; b]; [b; a]] in
             let one = common GuardAbd.Checks in
-            let unfound = GuardAbd.Undecided "no single index was found for all inner branches" in
+            let unfound = GuardAbd.No_shared_index in
             let split = common unfound in
             let on prem rows = Impl (prem, A rows) in
             let pred = NumDefs.Add [lin n; c (-1)] in
@@ -2965,7 +2967,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                   match check (Ex (vars_of_list outer, All (vars_of_list inner,
                     Ex (vars_of_list [o; p], And clauses)))) with
                   | GuardAbd.Fails _ -> assert_failure "refuted clauses that a witness satisfies"
-                  | GuardAbd.Checks | GuardAbd.Undecided _ -> ()) [[a; b]; [b; a]] in
+                  | GuardAbd.Checks | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ()) [[a; b]; [b; a]] in
               let at_value v bound =
                 Impl ([atom u bound], A [atom e (`Var f); atom v (`Var u); atom v bound]) in
               unrefuted [e; f] [u] (at_value o bot) (at_value p top);
@@ -3033,6 +3035,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Fails _ -> ()
        | GuardAbd.Checks ->
          assert_failure "shared-witness counterexample must not check"
+       | GuardAbd.No_shared_index ->
+         assert_failure "expected Fails on shared-witness counterexample, got No_shared_index"
        | GuardAbd.Undecided msg ->
          assert_failure ("expected Fails on shared-witness counterexample, got Undecided: " ^ msg));
       (* 2. Already-sufficient premise returns No_guard_needed. *)
@@ -3137,7 +3141,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         make_prob (All (VarSet.singleton n,
                         Ex (VarSet.singleton k, A [eq (NumDefs.Lin (2, 1, k)) (lin n)]))) in
       (match GA.check_branches ~env ~extra_guard:[] frac_n with
-       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ()
        | GuardAbd.Checks -> assert_failure "∀n ∃k:Int. 2k = n must never return Checks"
        | GuardAbd.Fails _ -> ());
       (* 10. Row-limit exhaustion returns Undecided_abd (never vacuous success). *)
@@ -3207,7 +3211,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       (match GA.check_branches ~env ~extra_guard:[] dep_witness with
        | GuardAbd.Fails _ ->
          assert_failure "point-dependent witness formula holds on integers and must not fail"
-       | GuardAbd.Checks | GuardAbd.Undecided _ -> ());
+       | GuardAbd.Checks | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ());
       (* (c) Entailed rational atom [r >= -1] under [r >= 0] alongside an
              unproved rational relaxation on an integer universal must not
              trigger a false rational counterexample. *)
@@ -3225,7 +3229,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       (match GA.check_branches ~env ~extra_guard:[] rat_entailed with
        | GuardAbd.Fails _ ->
          assert_failure "entailed rational atom rr >= -1 must not produce a false counterexample"
-       | GuardAbd.Checks | GuardAbd.Undecided _ -> ());
+       | GuardAbd.Checks | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ());
       (* (d) Branch premises over guard variables stay in forbidden-cell
              projection: (1 <= m => m <= -1) ∧ (m <= -1 => 1 <= m) abduces m = 0. *)
       let prem_forb =
@@ -3263,6 +3267,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Fails _ -> ()
        | GuardAbd.Checks ->
          assert_failure "∃k ∀n. (0<=n<=1 => k=n) must not certify Checks"
+       | GuardAbd.No_shared_index ->
+         assert_failure "expected Fails, got No_shared_index"
        | GuardAbd.Undecided msg ->
          assert_failure ("expected Fails on ∃k ∀n. k=n, got Undecided: " ^ msg));
       (* (b) Shared order and lattice witnesses across clauses must not pass
@@ -3281,6 +3287,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Fails _ -> ()
        | GuardAbd.Checks ->
          assert_failure "shared order witness o=⊥ ∧ o=⊤ must not certify Checks"
+       | GuardAbd.No_shared_index ->
+         assert_failure "expected Fails, got No_shared_index"
        | GuardAbd.Undecided msg ->
          assert_failure ("expected Fails on shared order witness, got Undecided: " ^ msg));
       let lv = VNam (Lattice_sort, "e") in
@@ -3297,6 +3305,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Fails _ -> ()
        | GuardAbd.Checks ->
          assert_failure "shared lattice witness e=⊥ ∧ e=⊤ must not certify Checks"
+       | GuardAbd.No_shared_index ->
+         assert_failure "expected Fails, got No_shared_index"
        | GuardAbd.Undecided msg ->
          assert_failure ("expected Fails on shared lattice witness, got Undecided: " ^ msg));
       (* (c) Incomplete search vs proof of no guard: ∀n:Int. ∃k:Int. 2*k = n
@@ -3342,6 +3352,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Fails _ -> ()
        | GuardAbd.Checks ->
          assert_failure "∃kr ∀n. (n<=-1 => kr=0) ∧ (6<=n => kr=1) must not certify Checks"
+       | GuardAbd.No_shared_index ->
+         assert_failure "expected Fails, got No_shared_index"
        | GuardAbd.Undecided msg ->
          assert_failure ("expected Fails on incompatible shared witness across disjuncts, got Undecided: " ^ msg));
       let neg_shared_num_ok =
@@ -3368,6 +3380,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Fails _ -> ()
        | GuardAbd.Checks ->
          assert_failure "∃o ∀n. (n<=-1 => o=⊥) ∧ (6<=n => o=⊤) must not certify Checks"
+       | GuardAbd.No_shared_index ->
+         assert_failure "expected Fails, got No_shared_index"
        | GuardAbd.Undecided msg ->
          assert_failure ("expected Fails on incompatible shared order witness across disjuncts, got Undecided: " ^ msg));
       (* (c) Defining operand existential inside else still propagates across
@@ -3396,7 +3410,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                               Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
                             ]))) in
       (match GA.check_branches ~env ~extra_guard:[] unk_reach_num with
-       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ()
        | GuardAbd.Fails _ ->
          assert_failure "unestablished reachability with numeric contradiction must return Undecided"
        | GuardAbd.Checks ->
@@ -3410,7 +3424,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                                     A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.Bot, OrderDefs.Top, dummy_loc)))]);
                             ]))) in
       (match GA.check_branches ~env ~extra_guard:[] unk_reach_ord with
-       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ()
        | GuardAbd.Fails _ ->
          assert_failure "unestablished reachability with order contradiction must return Undecided"
        | GuardAbd.Checks ->
@@ -3427,7 +3441,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                               Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
                             ]))) in
       (match GA.check_branches ~env ~extra_guard:[] non_dom_op with
-       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ()
        | GuardAbd.Fails _ ->
          assert_failure "non-dominating operand constraints must return Undecided, not Fails"
        | GuardAbd.Checks ->
@@ -3440,7 +3454,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                               Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
                             ]))) in
       (match GA.check_branches ~env ~extra_guard:[] pred_op with
-       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ()
        | GuardAbd.Fails _ ->
          assert_failure "unresolved PredVarU operand definition must return Undecided, not Fails"
        | GuardAbd.Checks ->
@@ -3458,7 +3472,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                               Impl ([leq (lin xop) (cst (-1))], ArmCheck dummy_loc);
                             ]))) in
       (match GA.check_branches ~env ~extra_guard:[] arm_non_dom with
-       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ()
        | GuardAbd.Checks ->
          assert_failure "ArmCheck with incomplete conditional operand must not certify Checks"
        | GuardAbd.Fails _ ->
