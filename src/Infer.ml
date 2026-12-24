@@ -1395,13 +1395,10 @@ let connected_undirected seed phi = connected_by fvs_atom seed phi
    the item's ordinary holes are refused rather than tracked along each
    path. [hole_reports] applies this to the item's body and tests
    together, since each is generated on its own. *)
-let refuse_beside_detached_guards holes =
-  if List.exists (fun h -> match h.hole_guard with
+let has_detached_uses =
+  List.exists (fun h -> match h.hole_guard with
       | Some gh -> gh.gh_uses <> []
-      | None -> false) holes
-  then List.iter (fun h ->
-      if Option.is_none h.hole_guard then
-        h.hole_obs_unavailable := Some obs_detached_guard_msg) holes
+      | None -> false)
 
 let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(shadowed_scalars=CNames.empty) ?(rigid_without_chi=false) ?rigid_params ?rigid_preconds ?(written=[]) ?defines ?(in_body=true) ~assertion_goals arities gamma e t =
   let is_trusted_scalar = function
@@ -1908,7 +1905,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false;
+            hole_recursive_use = ref false; hole_type_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -2036,7 +2033,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false;
+            hole_recursive_use = ref false; hole_type_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
             hole_seq_eligible = ref false;
@@ -2396,7 +2393,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t2; hole_scope = pattern_scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false;
+            hole_recursive_use = ref false; hole_type_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -3888,7 +3885,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     ?(rigid_params = VarSet.empty)
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
-  refuse_beside_detached_guards observations;
   let guard_solver = Option.map tuple_solver_indices guard_solver in
   (* Display substitutions run in three stages:
      1. provisional naming ([nice_sb]);
@@ -4082,11 +4078,16 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      premise proves the conclusion or when it does not depend on the hole, and
      is returned beside the plain requirements otherwise (#1101). Under
      [when u <= 10 -> positive x], for instance, [x] may be [10 - u].
+     An [assert false] arm requires its premise to fail. That is a plain
+     requirement where the facts leave one integer comparison of the premise.
+     The negation of more is a disjunction, which no report states.
      [None] refuses the hole: the premise is unknown, the hole decides whether
-     an [assert false] arm runs, or the implication is not between index facts
-     on variables that the report shows. [on_settled] takes each implication that
-     is dropped because it does not depend on the hole. *)
-  let settle_arm_requires ?max_rows h given_sep ?(on_settled = ignore) requires groups =
+     such an arm runs in a way that is not stated, or the implication is not
+     between index facts on variables that the report shows. [on_settled] takes
+     each implication that is dropped because it does not depend on the hole.
+     [on_negated] is called for each premise that the hole must falsify. *)
+  let settle_arm_requires ?max_rows h given_sep ?(on_settled = ignore)
+      ?(on_negated = ignore) requires groups =
     let exception Unstated in
     let contradiction = function CFalse _ -> true | _ -> false in
     (* The equations on types come back apart, as a substitution. *)
@@ -4119,14 +4120,39 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let refined = type_equations (fun v -> not (in_pattern v)) typ in
         Some (typ_sb, typ, defs, refined,
               drop_reflexive (num @ defs (others assumed))) in
+    let names = if h.hole_in_body then body_names else nice_names in
+    let visible typ_sb =
+      let goal_vs = goal_vars typ_sb and local_vs = local_types typ_sb in
+      (fun v -> VarSet.mem v goal_vs || VarSet.mem v local_vs || VarSet.mem v names),
+      (* The hole can meet an implication by falsifying its premise, so the
+         conclusion alone does not tell. Only an index that was in scope at
+         the hole is sure not to follow from its value. *)
+      VarSet.diff local_vs goal_vs in
+    let split phi =
+      List.map (fun a -> Terms.A (Num_atom a)) (numeric phi), others phi in
+    (* What the premise adds to the facts, over the variables shown. *)
+    let shown_premise in_scope facts assumed =
+      let context, _ =
+        define_away (fun v -> not (in_scope v)) (fst (split facts)) in
+      context, drop_reflexive (context (unproved facts assumed)) in
+    let negated typ_sb facts assumed =
+      let in_scope, settled = visible typ_sb in
+      match shown_premise in_scope facts assumed with
+      | _, [a] when h.hole_guard = None
+                 && VarSet.for_all in_scope (fvs_atom a)
+                 && not (VarSet.subset (fvs_atom a) settled) ->
+        Option.map (fun a -> on_negated (); [Terms.A (Num_atom a)]) (integer_complement a)
+      | _ -> None in
     let holds (_, facts as entry) r =
       match r.ar_premise with
       | None -> None
       | Some phi ->
+        let dead = List.exists contradiction r.ar_atoms in
         match premise_of entry r phi with
         | Some (_, typ, defs, [], assumed) when unproved facts assumed = [] ->
-          if List.exists contradiction r.ar_atoms then raise Unstated;
+          if dead then raise Unstated;
           Some (defs (subst_formula typ r.ar_atoms))
+        | Some (typ_sb, _, _, [], assumed) when dead -> negated typ_sb facts assumed
         | _ -> None in
     let rec bind requires pending =
       let entry = entry requires in
@@ -4144,7 +4170,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             || not (VarSet.disjoint binders (fvs_formula left)) then raise Unstated) held;
         bind (List.concat_map snd held @ requires) pending'
       end in
-    let names = if h.hole_in_body then body_names else nice_names in
     let implication (_, facts as entry) r =
       match premise_of entry r (Option.value ~default:[] r.ar_premise) with
       | None -> None
@@ -4152,17 +4177,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let dead, atoms = List.partition contradiction r.ar_atoms in
         let typ_sb, typ, phi = extend typ_sb (defs (subst_formula typ_sb atoms)) in
         let facts = subst_formula typ_sb facts and assumed = subst_formula typ_sb assumed in
-        let goal_vs = goal_vars typ_sb and local_vs = local_types typ_sb in
-        let in_scope v = VarSet.mem v goal_vs || VarSet.mem v local_vs || VarSet.mem v names in
+        let in_scope, settled = visible typ_sb in
         (* A premise that the facts contradict proves the dead arm too. *)
         let rest = dead @ drop_reflexive (defs phi) in
         let rest =
           try unimplied ?max_rows (facts @ assumed) rest with Contradiction _ -> [] in
         let shapes = type_equations in_scope typ in
-        (* The hole can meet an implication by falsifying its premise, so the
-           conclusion alone does not tell. Only an index that was in scope at
-           the hole is sure not to follow from its value. *)
-        let settled = VarSet.diff local_vs goal_vs in
         let sides = fvs_formula (refined @ assumed @ shapes @ rest) in
         if rest = [] && shapes = [] then None
         else if r.ar_premise = None then raise Unstated
@@ -4175,10 +4195,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              conclusion may define variables of its own, but the premise may
              not: its equations are conditions. *)
           let hidden v = not (in_scope v) in
-          let split phi =
-            List.map (fun a -> Terms.A (Num_atom a)) (numeric phi), others phi in
-          let context, _ = define_away hidden (fst (split facts)) in
-          let premise = drop_reflexive (context (unproved facts assumed)) in
+          let context, premise = shown_premise in_scope facts assumed in
           let num, other = split (context rest) in
           let premise_vs = fvs_formula premise in
           let own, num = define_away
@@ -7081,7 +7098,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       else `Read ([], [], None) with
     | `Conflict -> refuse obs_later_use_msg
     | `Unseen -> refuse obs_callers_msg
-    | `Skipped when !(h.hole_recursive_use) -> refuse obs_recursive_use_msg
+    (* [report] then gives the reason for its refusal. *)
+    | `Skipped when !(h.hole_recursive_use) || !(h.hole_obs_unavailable) <> None ->
+      refuse obs_recursive_use_msg
     | (`Skipped | `Bounds _ | `Read _) as reading ->
     let requires, premised, spares_callers = match reading with
       | `Skipped | `Bounds _ -> [], [], None
@@ -7089,7 +7108,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let arm_requires = List.map (fun r ->
         {r with ar_premise = Option.map resolve r.ar_premise;
                 ar_atoms = resolve r.ar_atoms}) !(h.hole_arm_requires) in
-    let settle ?on_settled = settle_arm_requires ?max_rows h base_given_sep ?on_settled in
+    let negated = ref false in
+    let on_negated () =
+      negated := true;
+      h.hole_type_unproved := true in
+    let settle ?on_settled =
+      settle_arm_requires ?max_rows h base_given_sep ?on_settled ~on_negated in
     let stated = match spares_callers with
       | None ->
         Option.to_result ~none:obs_ambiguous_msg
@@ -7102,8 +7126,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let requires = List.filter (fun a -> not (follows [] [a])) requires
           and premised = List.filter (fun r ->
               not (follows (Option.value ~default:[] r.ar_premise) r.ar_atoms)) premised in
-          (* The graph's report stays where the item adds nothing to it. *)
-          if requires = [] && premised = [] then
+          (* The graph's report stays where the item adds nothing to it, unless
+             a dead arm asks for more than its other arms do. *)
+          if requires = [] && premised = [] && not !negated then
             Option.to_result ~none:obs_ambiguous_msg graph
           else
             let settled = ref [] in
@@ -7355,20 +7380,31 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         try check solve goal with
         | Contradiction _ | NoAnswer _ -> None
         | Exit -> Some false in
-  (* A recursive call has its own instance of the hole's type, so a use of its
-     result constrains the hole only through the item's constraint (#1099).
-     Only a hole of any type is cleared. An index could have a bound that
-     [item_requires] misses, since it does not read what a call takes from
-     another definition's inferred precondition. *)
+  (* Where the graph cannot follow a use of the hole (#1153), or the use is of
+     a recursive call's result, which has its own instance of the hole's type
+     (#1099), the item's constraint still holds that use. It clears only a hole
+     of any type. An index could have a bound that [item_requires] misses,
+     since it does not read what a call takes from another definition's
+     inferred precondition. No constraint holds a guard's detached branches. *)
+  let detached_uses = has_detached_uses observations in
   let report h =
-    match !(h.hole_obs_unavailable) with
-    | Some msg -> refused h.hole_loc msg
-    | None when not !(h.hole_recursive_use) ->
-      let r = report_observed h in
-      if r.any_type && h.hole_guard = None && admits_scope h = Some false
-      then refused h.hole_loc obs_later_use_msg else r
+    let unread = match !(h.hole_obs_unavailable) with
+      | None when !(h.hole_recursive_use) -> Some obs_recursive_use_msg
+      | unavailable -> unavailable in
+    match unread with
+    | _ when detached_uses && h.hole_guard = None ->
+      refused h.hole_loc obs_detached_guard_msg
     | None ->
-      let refusal = refused h.hole_loc obs_recursive_use_msg in
+      let r = report_observed h in
+      let scope = if r.any_type then admits_scope h else None in
+      let open_type = Option.fold r.goal ~none:false ~some:(fun t ->
+          VarSet.exists (fun v -> var_sort v = Type_sort) (fvs_typ t)) in
+      if scope = Some false && h.hole_guard = None
+      then refused h.hole_loc obs_later_use_msg
+      else if !(h.hole_type_unproved) && open_type && scope <> Some true
+      then refused h.hole_loc obs_ambiguous_msg else r
+    | Some msg ->
+      let refusal = refused h.hole_loc msg in
       if h.hole_guard <> None then refusal
       else match try_report h.hole_loc (fun () ->
           let r = report_observed h in
