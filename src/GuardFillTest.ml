@@ -2,11 +2,13 @@
     infers the result (#1158).
 
     Each program here has one [?] in place of a guard. Its report can make one
-    of two claims that inference can test:
+    of three claims that inference can test:
     - it offers an edit, so the program types with the edit for its guard;
     - it says that no guard is needed, so the program types whatever its guard
       is. {!uninformative} stands for such a guard: inference learns nothing
-      from it.
+      from it;
+    - it says that no guard was found, so none types the program (#1157). The
+      test tries each guard of {!menu}. It can only refute this claim.
 
     {!named} and {!families} list by cause the claims that inference is known
     not to confirm. A case fails when such a claim is not listed, and when
@@ -15,11 +17,9 @@
     of every program it judges, so that a fix cannot close a gap by withholding
     correct reports.
 
-    The test reads the edit that an editor would apply. A report that offers
-    none makes no claim here, whether it says that no guard was found, that the
-    question is undecided, or that the edit is withheld. In particular the test
-    does not look for a guard that such a report missed (#1157). It runs
-    without the checker. *)
+    The test reads the edit that an editor would apply. A report makes no claim
+    here when it says that the question is undecided or that the edit is
+    withheld. The test runs without the checker. *)
 
 open OUnit
 
@@ -36,9 +36,26 @@ let uninformative = function
   | Terms.Guard_when -> "0 <= 0"
   | Guard_if | Guard_eif -> "unknown"
 
+(* Guards to look for one that a report missed: one that says nothing, and
+   comparisons of the integers in scope. The conjunctions hold at one value of
+   an index alone. *)
+let menu kind variables =
+  let bounds v = List.map (fun (a, b) -> a ^ " <= " ^ b)
+      ["0", v; "1", v; "2", v; v, "0"; v, "1"] in
+  let equal v w = Printf.sprintf "%s <= %s && %s <= %s" v w w v in
+  let rec pairs = function
+    | [] -> []
+    | v :: rest ->
+      List.concat_map (fun w -> [v ^ " <= " ^ w; w ^ " <= " ^ v; equal v w]) rest
+      @ pairs rest in
+  uninformative kind
+  :: List.concat_map (fun v -> bounds v @ [equal v "0"; equal v "1"]) variables
+  @ pairs variables
+
 type claim =
   | Suggests of string
   | No_guard_needed
+  | No_guard_found
 
 type verdict =
   | Holds
@@ -55,6 +72,7 @@ type verdict =
 let show_claim = function
   | Suggests edit -> Printf.sprintf "Suggests %S" edit
   | No_guard_needed -> "No_guard_needed"
+  | No_guard_found -> "No_guard_found"
 
 let show_verdict = function
   | Holds -> "Holds"
@@ -79,21 +97,39 @@ let infer = HoleFillTest.infer ~prelude
 let is_refusal = function
   | Terms.Contradiction _ | Terms.NoAnswer _ -> true
   | Defs.Report_toplevel (msg, _) ->
-    String.starts_with ~prefix:"The written type of f is a contract, and the inferred type needs more"
-      msg
+    String.starts_with ~prefix:"The written type of " msg
+    && InvarGenTTest.contains msg " is a contract, and the inferred type needs more"
   | _ -> false
 
-(** The verdict on [claim], which says that inference types [spliced]. *)
+(** The verdict on [claim], which says that inference types each of the
+    [spliced] programs, or none of them. *)
 let verdict_of claim spliced =
-  match infer spliced with
-  | () -> Holds
-  | exception (Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout) ->
-    Timed_out (Some claim)
-  | exception exn when Invargent_search.SearchChecks.is_solver_limit
-        (Defs.save_solver_flags ()) exn -> Gave_up claim
-  | exception exn when is_refusal exn -> Rejected claim
+  let timed_out = function
+    | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
+    | _ -> false in
+  let judge_one source = match infer source with
+    | () -> Holds
+    | exception exn when timed_out exn -> Timed_out (Some claim)
+    | exception exn when Invargent_search.SearchChecks.is_solver_limit
+          (Defs.save_solver_flags ()) exn -> Gave_up claim
+    | exception exn when is_refusal exn -> Rejected claim in
+  let rec all = function
+    | [] -> Holds
+    | source :: rest -> match judge_one source with Holds -> all rest | v -> v in
+  (* A program that inference gives up on may have a type. *)
+  let rec none verdict = function
+    | [] -> verdict
+    | source :: rest ->
+      match judge_one source with
+      | Holds -> Rejected claim
+      | Timed_out _ as v -> v
+      | Gave_up _ as v -> none v rest
+      | _ -> none verdict rest in
+  match claim with
+  | Suggests _ | No_guard_needed -> all spliced
+  | No_guard_found -> none Holds spliced
 
-(** What the report on the hole of [source] claims, and the program that tests
+(** What the report on the hole of [source] claims, and the programs that test
     the claim. The report counts also when inference then refuses the
     program or reaches the CPU limit, because a user sees it all the same.
     @raise Defs.Attempt_timeout at the CPU limit, when it came before the
@@ -114,13 +150,18 @@ let claim_of source =
       let spliced = InvarGenTTest.apply_replacement ~source:full rep in
       let start = String.length prelude in
       String.sub spliced start (String.length spliced - start) in
+    let fill text = splice {Holes.rep_start = r.loc.beg_pos; rep_end = r.loc.end_pos;
+                            rep_text = text} in
+    let integers = List.filter_map (fun b ->
+        match b.Holes.scheme with
+        | [], _, Terms.TCons (c, _) when b.local && c = Terms.integertype -> Some b.name
+        | _ -> None) r.bindings in
     (match Holes.guard_replacement ~source:full r, g.guard_outcome with
-     | Some rep, _ -> Some (Some (Suggests (String.trim rep.rep_text), splice rep))
+     | Some rep, _ -> Some (Some (Suggests (String.trim rep.rep_text), [splice rep]))
      | None, Holes.Guard_not_needed ->
-       let rep = {Holes.rep_start = r.loc.beg_pos; rep_end = r.loc.end_pos;
-                  rep_text = uninformative g.guard_kind} in
-       Some (Some (No_guard_needed, splice rep))
-     | None, (Guard_abduced | Guard_failed | Guard_undecided) -> Some None)
+       Some (Some (No_guard_needed, [fill (uninformative g.guard_kind)]))
+     | None, Guard_failed -> Some (Some (No_guard_found, List.map fill (menu g.guard_kind integers)))
+     | None, (Guard_abduced | Guard_undecided) -> Some None)
   | rs -> assert_failure
             (Printf.sprintf "%d reports for %s" (List.length rs) source)
 
@@ -181,6 +222,9 @@ let closure choice = "let g = fun () -> " ^ choice ^ " in "
 let loop first second use =
   "let f : ∀n. Integer n → () = fun x -> let rec g k = if ? then " ^ first
   ^ " else " ^ second ^ " in " ^ use
+let curried first second use =
+  "let f : ∀n. Integer n → () = fun x -> let rec g k m = if ? then " ^ first
+  ^ " else " ^ second ^ " in " ^ use
 let one_inner_if = "close (if x <= 0 then x else x - 1)"
 let nested_inner_ifs =
   "close (if k <= x then (if 0 <= k then x - 1 else g (k + 1)) else (if k <= 0 then x else g k))"
@@ -196,7 +240,7 @@ let families = [
   { name = "a closure's branch"; step = 7;
     programs = combine (fun choice place use ->
         written ^ put place (closure choice ^ put use "g ()")) choices places uses;
-    marks = "rrrrrrrrrrrrrrrrrrrr-r-r---=-----";
+    marks = "=rrrrrr=rrrr=rrrrrrr-r-r---=-----";
     known = [] };
   { name = "a captured closure's branch"; step = 7;
     programs = combine (fun choice place use ->
@@ -207,7 +251,7 @@ let families = [
   { name = "a branch in place"; step = 7;
     programs = combine (fun choice place use ->
         written ^ put place (put use ("(" ^ choice ^ ")"))) choices places uses;
-    marks = "rrrrrrr!=!rr=rrrrrrr-=-=---=-----";
+    marks = "=r=r=rr!=!rr=rrrrrrr-=-=---=-----";
     known = [
       whatever, [
         {|let f : ∀n. Integer n → Bool → () = fun x b -> assert num ((if ? then (need_pos x; 4) else 4) + 1) <= 3; ()|},
@@ -233,6 +277,91 @@ let families = [
         Rejected (No_guard_needed);
       ];
     ] };
+  { name = "a curried loop's branch"; step = 3;
+    programs = combine curried
+        ["g (k - 1) m + 1"; "g (k - 1) (m + 1)"; "g k (m - 1) + 1"; "g m k";
+         "(need_pos k; g (k - 1) m + 1)"]
+        ["k + m"; "k"; "m"; "x"] ["let _ = g x 1 in ()"; "assert num x <= (g x 1); ()"];
+    marks = "=======r=r=rrr";
+    known = [] };
+  { name = "a branch beside a package"; step = 5;
+    programs = combine (fun package choice use ->
+        written ^ "let y = " ^ package ^ " in " ^ put use ("(" ^ choice ^ ")"))
+        ["eif b then x + 1 else x"; "eif x <= 0 then 0 else x"; "eif b then 3 else 4"]
+        ["if ? then need_pos y else ()"; "if ? then (need_pos y; 4) else 4";
+         "if ? then need_pos x else ()"; "if ? then need_pos (y - 1) else ()"]
+        ["let _ = @ in ()"; "let g = fun () -> @ in let _ = g () in ()"];
+    marks = "=r=r=";
+    known = [] };
+  { name = "a branch beside a sequence"; step = 7;
+    programs = combine (fun choice place use ->
+        written ^ put place (put use ("(" ^ choice ^ ")")))
+        choices places
+        ["@; ()"; "(); @"; "(); @; ()"; "(if b then @ else ()); ()"];
+    marks = "===rrr---";
+    known = [] };
+]
+
+let counted = "let f : ∀n. Integer n → () = fun x -> \
+               let rec g k = if ? then (need_pos k; g (k - 1) + 1) else k in "
+
+(* The programs of #1157 and their neighbours, each with a guard that types it
+   or with none, and the claim that its report makes. *)
+let missed =
+  let package = "let y = eif b then x + 1 else x in " in
+  [
+    "let f x y = let rec g k m = if ? then g (k - 1) m + 1 else k + m in g x y",
+    No_guard_needed;
+    "let f : ∀n. Integer n → () = fun x -> let rec l = fun i -> (let g = fun () -> \
+     if ? then need_pos x else () in let _ = g () in ()) in l 0", Suggests "1 <= x";
+    written ^ package ^ "if ? then need_pos y else ()", Suggests "1 <= y";
+    "let rec f : ∀n, i. Integer n → Integer i → Bool → () = fun n i b -> \
+     let y = eif i + 1 <= n then i + 1 else i in if ? then f n y b else ()", No_guard_needed;
+    "let f : ∀n. Integer n → () = fun x -> (if ? then need_pos x else ()); ()",
+    Suggests "1 <= x";
+    written ^ "(); (if ? then need_pos x else ())", Suggests "1 <= x";
+    counted ^ "let rec h y = assert num 1 <= (g y); () in ()", Suggests "1 <= k";
+    counted ^ "let rec h y = assert num 1 <= (g (y - 1)); () in ()", Suggests "1 <= k";
+    counted ^ "let rec h y = assert num y <= (g x); () in ()", Suggests "1 <= k";
+    counted ^ "let rec h y = assert num (g y) <= 0; () in ()", Suggests "1 <= k";
+    counted ^ "let rec h y = assert num 1 <= y; assert num y <= (g 3); () in ()",
+    Suggests "1 <= k";
+    (* No guard types these. *)
+    "let f x = let rec h : ∀a. a → () = fun y -> let rec g k = if ? then need_pos y \
+     else () in g y; () in h x; ()", No_guard_found;
+    written ^ "if ? then need_pos 0 else ()", No_guard_found;
+    written ^ "if ? then need_pos b else ()", No_guard_found;
+    "let f : ∀a, n. a → Integer n → a = fun y x -> if ? then x else y", No_guard_found;
+    curried "g (k - 1) m + 1" "m" "let _ = g x 1 in ()", No_guard_found;
+  ]
+
+(* A guard types each of these, and its report used to say that none was found.
+   It may now say that the question is undecided. *)
+let once_denied = [
+  curried "g m k" "k" "let _ = g x 1 in ()", "k <= m && m <= k";
+  (* Inference specializes the written type of [h]. *)
+  "let f x = let rec h : ∀a[_]. a → () = fun y -> let rec g k = if ? then need_pos y \
+   else () in g y; () in h x; ()", "1 <= y";
+  (* The first arm of [h] returns [0], but no call needs [h 1] to be 0. *)
+  "let f x = let rec h = function y when y <= 0 && 0 <= y -> 0 | y -> y in \
+   if ? then (need_pos x; need_pos (h 1)) else ()", "1 <= x";
+]
+
+(* The report claims nothing here. An enclosing call holds the first guard and
+   the program uses the second one's result. The next two call [h], so [g]
+   must meet what [h] then requires. No argument of the other [h] meets all of
+   its assertions, the last of which holds for every [m]. *)
+let unclaimed = [
+  written ^ "need_pos ((if ? then need_pos x else ()); 1)";
+  written ^ "let y = ((); (if ? then (need_pos x; 4) else 4)) in assert num y <= 3; ()";
+  counted ^ "let rec h y = assert num 1 <= (g y); () in h 0";
+  counted ^ "let rec h y = assert num y <= (g x); () in h 0";
+  counted ^ "let rec h y = assert num 1 <= y; assert num y <= (g 0); () in ()";
+  counted ^ "let rec h y = assert num 1 <= y; assert num (g y) <= 0; () in ()";
+  counted ^ "let rec h y = assert num y <= 0; let rec j : ∀m. Integer m → () = fun z -> \
+             assert num y <= z + (g 0); () in () in ()";
+  counted ^ "let rec h y = let rec j : ∀m. Integer m → () = fun z -> \
+             assert num (g y) <= z; () in () in ()";
 ]
 
 (* The issues' own programs, and a correct neighbour of each. *)
@@ -317,20 +446,42 @@ let check_named (source, verdict) =
   let printer = function None -> "no report" | Some v -> show_verdict v in
   assert_equal ~msg:source ~printer (Some verdict) (judge source)
 
+let check_missed () =
+  List.iter (fun (source, claim) ->
+      match claim_of source with
+      | Some (Some (found, spliced)) ->
+        assert_equal ~msg:source ~printer:show_claim claim found;
+        assert_equal ~msg:source ~printer:show_verdict Holds (verdict_of claim spliced)
+      | _ -> assert_failure ("no claim about " ^ source)) missed;
+  List.iter (fun (source, guard) ->
+      assert_equal ~msg:guard ~printer:show_verdict Holds
+        (verdict_of (Suggests guard) [TestFixtures.replace_all source ~sub:"?" ~by:guard]);
+      match claim_of source with
+      | Some (Some (No_guard_found, _)) -> assert_failure ("a guard types " ^ source)
+      | _ -> ()) once_denied;
+  List.iter (fun source ->
+      match claim_of source with
+      | Some None -> ()
+      | Some (Some (claim, _)) -> assert_failure (show_claim claim ^ ": " ^ source)
+      | None -> assert_failure ("no report for " ^ source)) unclaimed
+
 (* Wrong claims about programs whose own reports are right. *)
 let check_wrong_claims () =
   let source = written ^ "if ? then need_pos x else ()" in
   let expect claim guard verdict =
     assert_equal ~msg:guard ~printer:show_verdict verdict
-      (verdict_of claim (TestFixtures.replace_all source ~sub:"?" ~by:guard)) in
+      (verdict_of claim [TestFixtures.replace_all source ~sub:"?" ~by:guard]) in
   check_named (source, Holds);
   expect (Suggests "1 <= x") "1 <= x" Holds;
   expect (Suggests "0 <= x") "0 <= x" (Rejected (Suggests "0 <= x"));
   expect (Suggests "x <= 1") "x <= 1" (Rejected (Suggests "x <= 1"));
-  expect No_guard_needed (uninformative Terms.Guard_if) (Rejected No_guard_needed)
+  expect No_guard_needed (uninformative Terms.Guard_if) (Rejected No_guard_needed);
+  expect No_guard_found "1 <= x" (Rejected No_guard_found);
+  expect No_guard_found "0 <= x" Holds
 
 let tests = "GuardFill" >::: [
     "#1158: a wrong claim is rejected" >:: check_wrong_claims;
+    "#1157: programs whose guard a report missed" >:: check_missed;
     "#1158: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter check_named entries)) named;
     "#1158: fixed run" >::: List.map (fun family ->

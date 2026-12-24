@@ -1051,19 +1051,53 @@ let rec unindexed = function
   | Fun (a, r) -> unindexed a && unindexed r
   | TVar _ | Alien _ -> false
 
-(* A package with several indices is written with a tuple of them or with
-   the indices side by side. Written one way, two packages unify even where
-   a variable stands between them. *)
+(* The constraint of an inferred package has one variable for all of its
+   parameters. The search solves it to a tuple of them, while a solved package
+   has them side by side. Written with a tuple, two packages unify even where a
+   variable stands between them. A sole parameter that is a type stands for
+   itself, since nothing tells it from such a variable. *)
 let tuple_package_indices =
   let typ = typ_map {typ_id_map with map_exty = fun id args ->
       TCons (Extype id, match args with
-        | [_] -> args
+        | [TCons (c, [t])] when c = tuple && typ_is_type t -> [t]
+        | [t] when typ_is_type t -> args
         | _ -> [TCons (tuple, args)])} in
-  let formula = List.map (function
+  List.map (function
       | Eqty (a, b, loc) -> Eqty (typ a, typ b, loc)
       | NotEx (t, loc) -> NotEx (typ t, loc)
-      | a -> a) in
-  map_asserted ~premise:formula (fun phi -> A (formula phi))
+      | a -> a)
+
+(* [arity] tells how many parameters a solved package has. A tuple of another
+   length is itself the sole parameter. *)
+let spread_package_indices arity =
+  typ_map {typ_id_map with map_exty = fun id args ->
+      TCons (Extype id, match args with
+        | [TCons (c, ts)] when c = tuple && arity id = Some (List.length ts) -> ts
+        | _ -> args)}
+
+(* The postcondition of the solved package [(vs, phi, [res], _, params)] for a
+   value of type [t1] and the parameters [t2], with the variables it opens. *)
+let package_instance (vs, phi, res, params) t1 t2 loc =
+  let fresh, ren = freshening vs in
+  let params = List.map (fun v ->
+      TVar (match VarMap.find_opt v ren with Some u -> u | None -> v)) params in
+  let links = match t2, params with
+    | TCons (c, ts), _ when c = tuple && List.compare_lengths ts params = 0 ->
+      List.map2 (fun t p -> Eqty (t, p, loc)) ts params
+    | _, [p] when typ_is_type p -> [Eqty (t2, p, loc)]
+    | _ -> [Eqty (t2, TCons (tuple, params), loc)] in
+  fresh, Eqty (t1, hvsubst_typ ren res, loc) :: links @ hvsubst_formula ren phi
+
+let tuple_solver_indices gs =
+  let input i = {i with gb_cn = map_asserted ~premise:tuple_package_indices
+                            (fun phi -> A (tuple_package_indices phi)) i.gb_cn} in
+  { gs_abduce = (fun ~guard_vars ~entry_prem ?else_input branch ->
+        gs.gs_abduce ~guard_vars ~entry_prem:(tuple_package_indices entry_prem)
+          ?else_input:(Option.map input else_input) (input branch));
+    gs_check_else_negation = (fun ~comparisons branch ->
+        gs.gs_check_else_negation ~comparisons (input branch));
+    gs_check_branch = (fun branch -> gs.gs_check_branch (input branch));
+    gs_check_instances = (fun branch -> gs.gs_check_instances (input branch)) }
 
 module Obs = HoleObs.Make (struct
     type nonrec cnstrnt = cnstrnt
@@ -1088,8 +1122,9 @@ let rec collect_plain_lets ?(under = fun _ -> false) add_atom (facts, openings a
   | All _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc
 
 (* The facts [collect] gathers from [cn] and from the continuation of each
-   let once the facts so far give its RHS a type that [plain] accepts. *)
-let close_plain_lets ?(plain = known_rhs) ~use_quants ~solve q collect cn =
+   let once the facts so far give its RHS a type that [plain] accepts.
+   [openings] are the lets entered before [cn]. *)
+let close_plain_lets ?(plain = known_rhs) ?(openings = []) ~use_quants ~solve q collect cn =
   let rec close previous (facts, openings) =
     let facts = List.rev_append (solve facts) previous in
     if openings = [] then facts else
@@ -1098,7 +1133,7 @@ let close_plain_lets ?(plain = known_rhs) ~use_quants ~solve q collect cn =
         if plain (subst_typ sep.cnj_typ rhs) then collect (link :: added, waiting) sub
         else added, op :: waiting) ([], []) openings in
     if more = [] then facts else close facts (more, waiting) in
-  close [] (collect ([], []) cn)
+  close [] (collect ([], openings) cn)
 
 (* Keep necessary first-order observations. Existential names are fresh per
    occurrence. A plain let binds the RHS itself. A package supplies its local
@@ -1590,7 +1625,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     List.fold_left add_id acc crossed in
   let wrap_arg_scope ?(scope_kind = Ordinary_scope) known_ids arg =
     match arg.oe_kind with
-    | Oe_cns _ | Oe_abort | Oe_hole _ -> arg
+    | Oe_cns _ | Oe_abort -> arg
+    | Oe_hole _ when scope_kind = Ordinary_scope -> arg
     | _ -> mk_oe (Oe_arg_scope (known_ids, scope_kind, arg)) in
   let wrap_attach_parts direct per_arm crossed oe =
     if direct = [] && per_arm = [] && crossed = [] then oe
@@ -1917,8 +1953,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           match is_progseq, oe1.oe_kind with
           | true, Oe_app (head, a1) ->
             let direct, per_arm, crossed = split_arg_list [a1; oe2] in
-            if direct = [] && per_arm = [] && crossed = [] then
-              (* Non-operator saturated unshadowed [e1; e2] with no syntactic
+            let guards = List.for_all (fun h -> h.hole_guard <> None) in
+            if guards direct && List.for_all (fun (_, hs) -> guards hs) per_arm
+               && guards crossed then
+              (* A sequence requires nothing of its operands, so a guard in one
+                 is not attached to it (#1157). Its frame still refuses a guard
+                 whose result is used, or that an enclosing call holds.
+                 Non-operator saturated unshadowed [e1; e2] with no syntactic
                  targets carries no precondition; lowering to [Oe_seq] avoids
                  treating [builtin_progseq] as an opaque callee while keeping
                  [Oe_arg_scope] frames ([Seq_discard_scope] on [a1],
@@ -2085,7 +2126,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let contract = vs, sig_cn, tb in
       let gamma = (x, contract) :: gamma in
       let def_scope = if holes <> None
-        then lazy (Rigid vs_set) :: lazy (Evaluated (A sig_cn)) :: scope
+        then lazy (Rigid {vars = vs_set; flexible = false}) :: lazy (Evaluated (A sig_cn)) :: scope
         else scope in
       let (cn1, e1), oe1 = inside contract (fun () ->
           aux_in def_scope ~in_neg gamma tb e1) in
@@ -2153,7 +2194,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          collection keeps its own observations. *)
       let def_scope = if holes <> None
         then lazy (Local_precond (chi_b, None))
-             :: lazy (Rigid (vars_of_list vs))
+             :: lazy (Rigid {vars = vars_of_list vs; flexible})
              :: lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope
         else scope in
       let (cn1, e1), oe1 = inside within (fun () ->
@@ -2526,7 +2567,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           | Entered_let (cn, rhs, plain, packages) ->
             Eqty (rhs, rhs, dummy_loc) :: plain
             :: shallow_atoms (List.concat_map snd packages) cn
-          | Rigid vs ->
+          | Rigid {vars = vs; _} ->
             VarSet.fold (fun v acc -> Eqty (TVar v, TVar v, dummy_loc) :: acc) vs []
           (* A plain hole's report names only its goal and its environment,
              kept below, although it reads the lambda links too (#929).
@@ -3731,6 +3772,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   refuse_beside_detached_guards observations;
+  let guard_solver = Option.map tuple_solver_indices guard_solver in
   (* Display substitutions run in three stages:
      1. provisional naming ([nice_sb]);
      2. published eliminations ([top_elim]), keeping products factored when a
@@ -3738,7 +3780,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      3. report-local naming ([rename] via [nice_ans], then local polymorphic
         binders). *)
   let scale_num n d = NumDefs.mul (NumDefs.Cst (n, d)) in
-  let name_typ t = subst_typ ~scale_num top_elim (hvsubst_typ nice_sb t) in
+  (* [solved_packages] goes by the predicate of a package, not by its type. *)
+  let package_arity id = Option.bind (Hashtbl.find_opt ex_type_chi id) (fun i ->
+      Option.map (fun (_, _, _, _, params) -> List.length params)
+        (List.assoc_opt i solved_packages)) in
+  let name_typ t =
+    spread_package_indices package_arity (subst_typ ~scale_num top_elim (hvsubst_typ nice_sb t)) in
   let name_formula phi =
     subst_formula ~scale_num top_elim (hvsubst_formula nice_sb phi) in
   (* Derive a local [let rec] scheme from its predicate solution in the raw
@@ -3777,6 +3824,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         (VarSet.union (fvs_formula phi) (fvs_typ res))
         (vars_of_list (fresh @ vs_fresh)) in
     VarSet.elements vs, phi, res in
+  let solved_package i = match List.assoc_opt i solved_packages with
+    | Some (vs, phi, [res], _, params)
+      when not (List.exists (function PredVarB _ -> true | _ -> false) phi) ->
+      Some (vs, phi, res, params)
+    | _ -> None in
   (* [generalized] collects the copies of a predicate solution's own
      variables, which a local scheme quantifies. *)
   let inst_pred ?(generalized = ref VarSet.empty) = function
@@ -3787,17 +3839,22 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
          generalized := add_vars fresh !generalized;
          sb_phi_unary t (hvsubst_formula renaming phi)
        | None -> [])
-    | PredVarB (i, t1, t2, _) ->
+    | PredVarB (i, t1, t2, loc) ->
       (* The postcondition of a package the definition itself infers. *)
-      (match List.assoc_opt i chi_sb with
-       | Some (vs, phi) ->
+      (match List.assoc_opt i chi_sb, solved_package i with
+       | Some (vs, phi), _ ->
          let _, renaming = freshening vs in
          (try sb_phi_binary t1 t2 (hvsubst_formula renaming phi)
           with Assert_failure _ -> [])
-       | None -> [])
+       | None, Some package ->
+         let fresh, phi = package_instance package t1 t2 loc in
+         generalized := add_vars fresh !generalized;
+         phi
+       | None, None -> [])
     | (Eqty _ | Terms.A _ | CFalse _) as atom -> [atom]
     | NotEx _ | RetType _ -> [] in
-  let resolve ?generalized phi = concat_map (inst_pred ?generalized) (subst_formula sb phi) in
+  let resolve ?generalized phi =
+    tuple_package_indices (concat_map (inst_pred ?generalized) (subst_formula sb phi)) in
   let observed = function
     | Evaluated cn -> shallow_atoms [] cn
     | Entered_let (cn, rhs, plain, packages) ->
@@ -4115,7 +4172,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     (* A variable of an enclosing local written scheme is rigid: the hole
        cannot choose it. *)
     let rigid = List.fold_left (fun acc o -> match Lazy.force o with
-        | Rigid vs -> VarSet.fold (fun v acc -> VarSet.union acc
+        | Rigid {vars = vs; _} -> VarSet.fold (fun v acc -> VarSet.union acc
                                       (fvs_typ (solve_typ (TVar v)))) vs acc
         | Evaluated _ | Entered_let _ | Local_precond _ -> acc) VarSet.empty h.hole_scope in
     let goal_rigid = match goal with
@@ -4246,8 +4303,95 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let rest = List.filter (function NotEx _ -> false | _ -> true) rest in
       Some ((fun t -> subst_typ cnj_typ (subst_typ sb t)),
             fvs_formula (subst_formula cnj_typ rest))) in
+  (* Whether the item names the local definition of predicate [i] nowhere. Its
+     constraint still asserts the predicate once, of a variable that no other
+     atom mentions, since the definition must have some type. *)
+  let uncalled i =
+    let atoms = List.map snd (fst (Lazy.force item_atoms)) in
+    let mentions v a = VarSet.mem v (fvs_atom a) in
+    List.for_all (function
+        | Asserted _, PredVarU (j, TVar v, _) when i = j ->
+          List.length (List.filter (mentions v) atoms) = 1
+        | _, PredVarU (j, _, _) when i = j -> false
+        | _ -> true) (List.filter (fun (pos, _) -> pos <> Premise)
+                        (fst (Lazy.force item_atoms))) in
   let single_hole h =
     List.for_all (fun o -> o.hole_loc = h.hole_loc) observations in
+  (* Whether no typing of the program lets the [then] arm run (#1157). The
+     abduction holds the types that the search found without the arms, and the
+     arms can lead inference to others, so its failure proves nothing. This
+     reads only what every typing must satisfy, off the constraints that the
+     search started from, and nothing off its answer:
+     - the atoms the item asserts under no premise but the predicate of a
+       definition;
+     - the facts in scope at the guard. A [let] before it may open a package,
+       so its link counts only once these facts give its RHS another type;
+     - the atoms the arm asserts unconditionally.
+     The structure of the types can say more. It also follows the arm beneath
+     comparisons, whichever way these go, and the contracts of the completed
+     local definitions the arm calls. The indices in both may hold on one path
+     only, so they are erased. A call to a definition around the guard says
+     nothing, since the arms help decide what that returns. A written type
+     variable stays fixed, unless [_] lets inference specialize its scheme.
+     Where an arm may be dead, a guard that never holds excuses all that the
+     arm asks of the indices, but not the types it asks for. *)
+  let no_guard_types h gh =
+    let scope = List.map Lazy.force h.hole_scope in
+    let rigid = List.fold_left (fun acc -> function
+        | Rigid {vars; flexible = false} -> VarSet.union vars acc
+        | _ -> acc) (if rigid_top then body_names else VarSet.empty) scope in
+    let rigid = VarSet.filter (fun v -> var_sort v = Type_sort) rigid in
+    let q = {empty_q with
+             uni_v = (fun v -> VarSet.mem v rigid);
+             cmp_v = guard_scope_order (fun v -> if VarSet.mem v rigid then 0 else 1)} in
+    let entered = And (List.filter_map (function
+        | Evaluated cn | Entered_let (cn, _, _, _) -> Some cn
+        | Local_precond ((Eqty _ as link), _) -> Some (A [link])
+        | Rigid _ | Local_precond _ -> None) scope) in
+    let openings = List.filter_map (function
+        | Entered_let (_, rhs, plain, _) -> Some (rhs, plain, [], A [])
+        | _ -> None) scope in
+    let asserted = List.filter_map (function
+        | Asserted under, a when List.for_all (function
+            | PredVarU _ -> true | _ -> false) under -> Some a
+        | _ -> None) (fst (Lazy.force item_atoms)) in
+    let facts ?under ?(solve = tuple_package_indices) ?(equations = VarMap.empty) q add cn =
+      let known = subst_formula equations in
+      let openings = List.map (fun (rhs, plain, others, sub) ->
+          subst_typ equations rhs, List.hd (known [plain]), others, sub) openings in
+      let normal phi = tuple_package_indices (known phi) in
+      close_plain_lets ~use_quants:true ~openings ~solve q
+        (collect_plain_lets ?under add)
+        (map_asserted ~premise:normal (fun phi -> A (normal phi)) cn) in
+    let structure acc atom =
+      if structural_atom atom then atom :: acc else acc in
+    let erased phi = List.map (function
+        | Eqty (a, b, loc) ->
+          let extra = ref VarSet.empty in
+          Eqty (erase_index_args extra a, erase_index_args extra b, loc)
+        | atom -> atom) (tuple_package_indices phi) in
+    let all = And [entered; A asserted; gh.gh_then_cn] in
+    (* What a pattern around the guard says of a written type variable. *)
+    match unify ~use_quants:false empty_q (facts empty_q structure entered) with
+    | exception (Contradiction _ | NoAnswer _) -> false
+    | {cnj_typ; _} ->
+      let equations = VarMap.filter (fun v _ -> VarSet.mem v rigid) cnj_typ in
+      try
+        ignore (unify ~use_quants:true q
+                  (facts ~under:comparisons_only ~solve:erased ~equations q (fun acc -> function
+                       | PredVarU (i, t, loc) when List.mem_assoc i gh.gh_contracts ->
+                         contract_instance ~keep:structural_atom
+                           (List.assoc i gh.gh_contracts) t loc acc
+                       | atom -> structure acc atom) all));
+        (!nodeadcode || !force_nodeadcode) &&
+        let {cnj_num; _} = unify ~use_quants:true q (facts ~equations q (fun acc -> function
+            | (Eqty _ | Terms.A (Num_atom _)) as atom -> atom :: acc
+            | _ -> acc) all) in
+        not (NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows cnj_num)
+      with
+      | Contradiction _ -> true
+      | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
+      | NumDefs.Coefficient_overflow _ -> false in
   let plain_entry = {local_preconds = []; open_result = VarSet.empty;
                      linked = VarSet.empty; calls = chi_sb; use_checks = []; identity_uses = [];
                      shared_uses = lazy {uses = []; atoms = []; lets = VarSet.empty; hosts = VarMap.empty};
@@ -4298,7 +4442,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         | Some (vs, _) -> add_vars vs acc
         | None -> acc) VarSet.empty locals in
     let rigid = List.fold_left (fun acc o -> match Lazy.force o with
-        | Rigid vs -> VarSet.union vs acc
+        | Rigid {vars = vs; _} -> VarSet.union vs acc
         | _ -> acc) (if written then body_names else VarSet.empty) h.hole_scope in
     let images sub vs = VarSet.fold (fun v acc ->
         VarSet.union acc (fvs_typ (subst_typ sub (subst_typ sb (TVar v)))))
@@ -4334,6 +4478,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let result = match goal with
         | TVar v when var_sort v = Type_sort && VarSet.mem v binders
                       && not (VarSet.mem v visible) && returning <> [] ->
+          VarSet.singleton v
+        (* No enclosing definition returns this result, as the one of a closure
+           whose calls drop it (#1157). *)
+        | TVar v when returning = [] && not (VarSet.mem v visible) && free_result () ->
           VarSet.singleton v
         | _ -> VarSet.empty in
       (* An inferred variable stays open wherever it occurs in a local's
@@ -4410,7 +4558,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               VarSet.union acc (match Lazy.force o with
                   | Evaluated cn | Entered_let (cn, _, _, _) ->
                     fvs_formula (shallow_atoms [] cn)
-                  | Rigid vs -> vs
+                  | Rigid {vars = vs; _} -> vs
                   | Local_precond (a, _) -> fvs_atom a))
               (List.fold_left (fun acc (_, sch) -> VarSet.union acc (scheme_fvs sch))
                  (fvs_typ h.hole_goal) h.hole_gamma) h.hole_scope in
@@ -4719,15 +4867,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           (match pkg_entry with
            | Some (vs, phi, [res], _, pvs)
              when not (List.exists (function PredVarB _ -> true | _ -> false) phi) ->
-             let fresh, ren = freshening vs in
-             let phi' = hvsubst_formula ren phi in
-             let res' = hvsubst_typ ren res in
-             let pvs' = List.map (fun v ->
-                 TVar (match VarMap.find_opt v ren with Some u -> u | None -> v)) pvs in
-             let param_ty = match pvs' with
-               | [p] -> p
-               | ps -> TCons (tuple, ps) in
-             let inst = Eqty (t1, res', lc) :: Eqty (t2, param_ty, lc) :: phi' in
+             let fresh, inst = package_instance (vs, phi, res, pvs) t1 t2 lc in
              go (add_vars fresh vs_acc) (List.rev_append inst atoms_acc) rest
            | _ ->
              (match List.assoc_opt id chi_sb with
@@ -4742,12 +4882,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    unsolved [PredVarB]; keep them so unification discards dead
                    disjuncts while live uses report [Undecided]. *)
                 go vs_acc (PredVarB (id, t1, t2, lc) :: atoms_acc) rest))
-        | Eqty (TCons (Extype k1, [d']), TCons (Extype k2, args), lc) :: rest
-          when k1 = k2 && List.length args <> 1 ->
-          go vs_acc (Eqty (d', TCons (tuple, args), lc) :: atoms_acc) rest
-        | Eqty (TCons (Extype k1, args), TCons (Extype k2, [d']), lc) :: rest
-          when k1 = k2 && List.length args <> 1 ->
-          go vs_acc (Eqty (TCons (tuple, args), d', lc) :: atoms_acc) rest
         | a :: rest -> go vs_acc (a :: atoms_acc) rest in
       go VarSet.empty [] (subst_f atoms) in
     let rec walk = function
@@ -4986,7 +5120,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            ~else_status:None ~edit:None ~reason:(Some "guard solver is unavailable")
        | Some gs ->
          if gh.gh_then_holes then
-           mk_guard Holes.Guard_failed ~comparisons:[] ~carriers:[]
+           mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
              ~else_status:None ~edit:None
              ~reason:(Some "then branch contains an unresolved hole")
          else
@@ -5026,7 +5160,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                (VarSet.union (fvs_typ raw_goal)
                   (VarSet.union (fvs_formula entry_prem_raw) (fvs_formula base_requires_raw))) in
            let rigid_raw = List.fold_left (fun acc o -> match Lazy.force o with
-               | Rigid vs ->
+               | Rigid {vars = vs; _} ->
                  VarSet.fold (fun v acc ->
                      VarSet.union acc (fvs_typ (subst_typ typ_sb (subst_typ sb (TVar v)))))
                    vs acc
@@ -5079,12 +5213,16 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            (* What [phi] assumes of indices. The item's own premises,
               [sch_prem_raw], stand in for its predicate. *)
            let premises = stated_premises in
-           let recover private_vars =
+           (* [freed] holds what the solution lets an uncalled local's input
+              be. It is to be chosen here, although [fixed] keeps it. *)
+           let recover ?(freed = VarSet.empty) private_vars =
+             let fixed v = fixed v && not (VarSet.mem v freed) in
              if VarSet.is_empty private_vars then Some [] else
              match caller_atoms with
              | Some (atoms, _)
                when VarSet.for_all (fun v ->
-                   var_sort v = Int_sort && not (fixed v)) private_vars ->
+                   (var_sort v = Int_sort || VarSet.mem v freed) && not (fixed v))
+                   private_vars ->
                let atoms = List.map (fun (pos, a) ->
                    map_premises (subst_formula typ_sb) pos, subst_atom typ_sb a) atoms in
                let settled under = VarSet.for_all fixed (fvs_formula (premises under)) in
@@ -5095,15 +5233,27 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                        match pos, a with
                        | _, Eqty (t1, t2, _) when t1 = t2 -> Some acc
                        | _, NotEx _ -> Some acc
+                       | Premise, PredVarU (i, _, _)
+                         when not (VarSet.is_empty freed) && uncalled i -> Some acc
                        | Asserted under, (Eqty _ | Terms.A (Num_atom _)) when settled under ->
                          Some ((under, a) :: acc)
                        | _ -> None))
                  (Some []) (connected_by open_vars private_vars atoms)
              | _ -> None in
            let recovered = recover private_results in
+           let generalized_by locals = List.fold_left (fun acc i ->
+               match List.assoc_opt i chi_sb with
+               | Some (vs, _) -> VarSet.union acc (VarSet.diff (vars_of_list vs) all_enclosing)
+               | None -> acc) VarSet.empty locals in
+           (* A caller that nothing calls takes any argument of the local. *)
+           let free_callers = lazy (
+             generalized_by (List.filter uncalled (List.map fst chi_sb))) in
+           let known_argument t =
+             known t || VarSet.subset (VarSet.diff (fvs_typ t) all_enclosing)
+               (Lazy.force free_callers) in
            let known_use use = match subst_typ typ_sb use with
-             | Fun (arg, TVar v) when open_caller_result v -> known arg
-             | Fun (arg, res) -> known arg && (known res || recovered <> None)
+             | Fun (arg, TVar v) when open_caller_result v -> known_argument arg
+             | Fun (arg, res) -> known_argument arg && (known res || recovered <> None)
              | _ -> false in
            let could_not_verify result =
              "could not verify the caller's requirements on " ^ result in
@@ -5118,14 +5268,21 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              (* An index in the type of an enclosing definition is bound
                 before anything in its body. *)
              let inputs = fvs_typs (List.concat predicates) in
-             let obligations =
-               List.map (fun (under, a) -> premises under, a) obligations in
+             (* The obligations with their stated premises, and the variables
+                they mention: those given to the caller, except the [freed]
+                ones, then its witnesses. *)
+             let quantified ?(freed = VarSet.empty) obligations =
+               let obligations =
+                 List.map (fun (under, a) -> premises under, a) obligations in
+               let phi = sch_prem_raw @ equations
+                 @ List.concat_map (fun (under, a) -> a :: under) obligations in
+               let univ = VarSet.diff
+                   (VarSet.union (VarSet.union all_enclosing universal)
+                      (VarSet.filter fixed (fvs_formula phi))) freed in
+               obligations, phi, univ, VarSet.diff (fvs_formula phi) univ in
+             let given_obligations = obligations in
+             let obligations, phi, univ, ex = quantified obligations in
              let atoms = List.map snd obligations in
-             let assumed = sch_prem_raw @ List.concat_map fst obligations in
-             let phi = assumed @ equations @ atoms in
-             let univ = VarSet.union (VarSet.union all_enclosing universal)
-                 (VarSet.filter fixed (fvs_formula (assumed @ atoms))) in
-             let ex = VarSet.diff (fvs_formula phi) univ in
              (* The check puts every witness after every universal. A
                 caller's witness bound before a universal it meets, as a
                 let before a local's written binder, must not depend on
@@ -5136,9 +5293,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  (VarSet.inter ex (fvs_formula atoms))
              then Guard_check_undecided (could_not_verify result)
              else
-               let clauses = clauses_by_premise
-                   (List.map (fun a -> [], a) equations @ obligations) in
-               let check univ ex = gs.gs_check_branch {
+               let check ?(obligations = obligations) univ ex =
+                 let clauses = clauses_by_premise
+                     (List.map (fun a -> [], a) equations @ obligations) in
+                 gs.gs_check_branch {
                    gb_cn = All (univ, impl sch_prem_raw (Ex (ex, And clauses)));
                    gb_has_unresolved_local_pred = false} in
                (* The outermost predicate of an inferred item is its own. *)
@@ -5158,9 +5316,29 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                                     && check (VarSet.diff univ own) (VarSet.union ex own) = Guard_checks ->
                  Guard_check_undecided
                    ("the caller's requirements would narrow the inferred type of " ^ item)
-               (* An inferred local can take a precondition of its own. *)
+               (* An inferred local can take a precondition of its own. Only
+                  its calls could then break it (#1157). *)
                | Guard_fails _ when in_local ->
-                 Guard_check_undecided (could_not_verify result)
+                 let locals, types = List.split (List.concat_map (fun (under, _) ->
+                     List.filter_map (function
+                         | PredVarU (i, t, _) -> Some (i, t) | _ -> None) under)
+                     given_obligations) in
+                 let freed = VarSet.diff
+                     (VarSet.union (fvs_typs types) (generalized_by locals))
+                     (VarSet.union own all_enclosing) in
+                 (* The precondition must leave the local some input, so all
+                    that the item asks of the inputs counts. The input comes
+                    before whatever the local's body binds, and after what the
+                    guard's own scope does. *)
+                 (match recover ~freed freed with
+                  | Some more when List.for_all uncalled locals ->
+                    let obligations, phi, univ, ex =
+                      quantified ~freed (given_obligations @ more) in
+                    if VarSet.subset (VarSet.inter univ (fvs_formula phi)) all_enclosing
+                    && check ~obligations univ ex = Guard_checks
+                    then Guard_checks
+                    else Guard_check_undecided (could_not_verify result)
+                  | _ -> Guard_check_undecided (could_not_verify result))
                | verdict -> verdict in
            let caller_verdict =
              let result = "the identity result" in
@@ -5730,9 +5908,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              (then_cn, u1), (And [then_cn; returning else_cn], u1 || u2),
              lazy (match loop with None -> Guard_checks | Some l -> callers l) in
            let compare (cn, unres) =
-             check_shared_result ~use_checks:[] (tuple_package_indices cn, unres) in
+             check_shared_result ~use_checks:[] (cn, unres) in
            let checks (cn, unres) =
-             gs.gs_check_branch (wrap_body ~use_checks:[] (tuple_package_indices cn, unres))
+             gs.gs_check_branch (wrap_body ~use_checks:[] (cn, unres))
              = Guard_checks in
            (* Inference may specialize an inferred parameter's index, but no
               values of the indices make such a constraint hold. *)
@@ -5844,15 +6022,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                        | Guard_check_undecided msg -> Result_unknown msg)
                     | Some (then_arm, joint, _) ->
                       match from_else with
-                      (* Calls differ only in their arguments. *)
+                      (* Calls differ only in their arguments. A guard can
+                         still pick those at which they agree, as [k = m] does
+                         for [if ? then g m k else k]. *)
                       | Some t when between_calls
                                  && not (VarSet.disjoint (fvs_typ t) instance_vars)
                                  && unbounded ~fixed:(VarSet.diff all_enclosing instance_vars)
-                                   [then_cn; else_cn] ->
-                        (match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
-                                 (wrap_body ~use_checks:[] then_arm) with
-                         | Guard_abduce_failed _ -> Result_differs Calls
-                         | _ -> needs_guard)
+                                   [then_cn; else_cn]
+                                 && never_holds then_arm ->
+                        Result_differs Calls
                       | Some _ when not between_calls && differ_everywhere joint else_cn ->
                         Result_differs Branches
                       | _ -> needs_guard)
@@ -5862,13 +6040,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    then Result_differs Branches else unknown in
            (* A [then] arm that cannot return the result of its own recursive
               call, as [g (k - 1) + 1], may still return the one the [else] arm
-              gives, once that follows the argument. This can answer "no guard
-              needed" where nothing else does, so it is kept to loops of one
-              argument. *)
+              gives, once that follows the arguments. *)
            let retry_else_result () = match plain_if, loop, VarSet.elements open_result with
-             | Some (else_arm, else_cn, _), Some {arrow = Fun (_, res); _}, [r]
-               when (match res with Fun _ -> false | _ -> true)
-                 && Lazy.force unbranched ->
+             | Some (else_arm, else_cn, _), Some _, [r] when Lazy.force unbranched ->
                Option.bind (forced_result r else_cn) (fun t ->
                    let _, joint, callers =
                      follow ~relax:(relax_arm ~droppable:(fun _ -> true)) r t else_arm in
@@ -6184,7 +6358,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         @ asserted in
     (* The variables of the written schemes around the hole. *)
     let rigid = List.fold_left (fun acc o -> match Lazy.force o with
-        | Rigid vs -> VarSet.fold (fun v acc ->
+        | Rigid {vars = vs; _} -> VarSet.fold (fun v acc ->
             VarSet.union acc (fvs_typ (solve (TVar v)))) vs acc
         | _ -> acc) (if written then body_names else VarSet.empty) h.hole_scope in
     (* A tuple pattern only names the components of a type. *)
@@ -6626,7 +6800,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           conditional entry in
       r, !unguarded in
     let first, first_result = run primary in
-    match first.guard, first_result, alternative with
+    let chosen = match first.guard, first_result, alternative with
     | Some {guard_outcome = Guard_failed; _}, _, Some retry
     | Some {guard_outcome = Guard_abduced; else_status = Some (Else_fails _); _}, _, Some retry
     | _, Some Result_follows_else, Some retry ->
@@ -6657,6 +6831,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        | Some {guard_outcome = Guard_undecided; _}, Some (Result_unknown _), None -> second
        | _ -> first)
     | _ -> first in
+    match chosen.guard, first_result, h.hole_guard with
+    | Some ({guard_outcome = Guard_failed; guard_reason; _} as g), None, Some gh
+      when not (no_guard_types h gh) ->
+      let reason = "the branch does not check at the types inferred without it"
+                   ^ Option.fold ~none:"" ~some:(fun msg -> ": " ^ msg) guard_reason in
+      {chosen with guard = Some
+           {g with guard_outcome = Guard_undecided; guard_reason = Some reason}}
+    | _ -> chosen in
   (* Whether a hole whose type is a variable can have any type, also one that
      mentions the variables of the definition. A call gives the hole's type at
      the call's arguments, so [let _ = Two (g True, g 0) in ?] admits [0] but
