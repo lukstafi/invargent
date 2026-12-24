@@ -528,6 +528,7 @@ def main():
     if args.plan:
         sys.stdout.write(plan)
     else:
+        ev.prepare_compiler()
         run_study(plan, args.retry_exports)
 
 

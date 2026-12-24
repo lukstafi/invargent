@@ -41,7 +41,7 @@ that says what the edit adds to the generated variant.
 
 Outputs: bench/results/floor_division.md and floor_division.csv.
 floor_division.csv records run provenance in leading `# key: value` lines
-(`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`,
+(`date`, `invargent`, `compiler_sha256`, `profile`, `ocaml`, `z3`, `box`, `machine`,
 `limits`) and per-row `flags` and `fixture_sha256` (the SHA-256 of the exact
 UTF-8 source passed to InvarGenT for that variant).
 bench/floor/NOTES.md describes the original run.
@@ -54,7 +54,6 @@ import hashlib
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -461,9 +460,7 @@ def main():
         ap.error(f"output path {out_path} aliases input or protected directory {reason}")
     if shutil.which("z3") is None:
         ap.error("z3 is required for the InvarGenT checker")
-    if not args.no_build:
-        subprocess.run(["dune", "build", "src/Main.exe"], cwd=ev.ROOT, check=True,
-                       stderr=subprocess.DEVNULL)
+    ev.prepare_compiler(build=not args.no_build)
     tc = ev.toolchain(exclude_paths=all_outputs)
     print("\n".join(tc), file=sys.stderr)
     results = {}

@@ -69,14 +69,16 @@ def replay_results(parent, results, revision):
     git("archive", f"--output={archive}", revision)
     subprocess.run(["tar", "-xf", archive, "-C", source], check=True)
     build_dir = source / "_build"
-    subprocess.run(["dune", "build", "--root", source, "--build-dir", build_dir, "src/Main.exe"],
+    subprocess.run(["dune", "build", "--profile", ev.MEASURED_PROFILE,
+                    "--root", source, "--build-dir", build_dir, "src/Main.exe"],
                    cwd=source, stdout=sys.stderr, check=True)
     compiler = build_dir / "default/src/Main.exe"
     counts = [replay(compiler, source, scratch, row, args)
               for row in rows if row["invargent"] == "accepts"]
     if digest != ev.file_sha256(results):
         raise ValueError("results.csv changed during replay")
-    for line in ev.toolchain(compiler=compiler, revision=revision):
+    for line in ev.toolchain(compiler=compiler, revision=revision,
+                             profile=ev.MEASURED_PROFILE):
         print("# " + line)
     print("# results_sha256: " + digest)
     print("# " + ev.format_checker_limit(ev.effective_check_timeout(args)))

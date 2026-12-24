@@ -8,9 +8,45 @@ python3 bench/evaluate.py
 
 Whenever you update `results/results.csv`, [regenerate `results/invariant_retries.csv`](#datatype-invariants) before generating the paper's numbers. The replay records the SHA-256 of the entire results file, so even an edit to an annotation count changes the digest.
 
-The script builds InvarGenT, runs every program in `programs.tsv`, and writes [`results/results.csv`](results/results.csv), [`results/results.md`](results/results.md) and `results/toolchain.txt`. Every result CSV records its run provenance in leading `# key: value` lines (`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`, solver versions where applicable, and limits) and per-row `flags` and `fixture_sha256`. The `invargent` line reads `unknown` when the script runs outside a Git checkout of this repository, as in the unpacked artifact. A solver provenance line records `not run` when the solver is on `PATH` but omitted via `--solvers`, and `not installed` when it is absent (older files use `not installed` for both). Unknown names in `--solvers`, or a non-empty list with no installed solver on `PATH`, fail before any run. Pass `--solvers ''` to run InvarGenT without CHC solvers in the default evaluation; `--entry any` requires at least one installed solver from the list. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. `python3 bench/evaluate.py --ablation` writes the ablation instead. `python3 bench/evaluate.py --round-trip` [checks each inferred interface against its program](#the-interface-round-trip) and writes `round_trip.csv`. `python3 bench/evaluate.py --reached-only` runs only the default ablation pass and writes `reached.csv`.
+The script builds InvarGenT, runs every program in `programs.tsv`, and writes [`results/results.csv`](results/results.csv), [`results/results.md`](results/results.md) and `results/toolchain.txt`. Every result CSV records its run provenance in leading `# key: value` lines (`date`, `invargent`, `compiler_sha256`, `profile`, `ocaml`, `z3`, `box`, `machine`, solver versions where applicable, and limits) and per-row `flags` and `fixture_sha256`. The `invargent` line reads `unknown` when the script runs outside a Git checkout of this repository, as in the unpacked artifact. A solver provenance line records `not run` when the solver is on `PATH` but omitted via `--solvers`, and `not installed` when it is absent (older files use `not installed` for both). Unknown names in `--solvers`, or a non-empty list with no installed solver on `PATH`, fail before any run. Pass `--solvers ''` to run InvarGenT without CHC solvers in the default evaluation; `--entry any` requires at least one installed solver from the list. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. `python3 bench/evaluate.py --ablation` writes the ablation instead. `python3 bench/evaluate.py --round-trip` [checks each inferred interface against its program](#the-interface-round-trip) and writes `round_trip.csv`. `python3 bench/evaluate.py --reached-only` runs only the default ablation pass and writes `reached.csv`.
 
 `bench/setup.sh` installs the tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. On x86_64 Linux it puts z3 5.4.1 there too, the release build CI uses; elsewhere z3 comes from the package manager. `bench/setup.sh --solvers` stops there. `bench/setup.sh --eldarica` and `bench/setup.sh --golem` run only that solver's step, exiting with an error instead of skipping when the requested version is missing from `PATH` and the platform has no release build. With ghcup present (`brew install ghcup`), the default mode also installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. Any other or extra argument is an error. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
+
+### The measured build
+
+The tables measure a compiler built with Dune's `release` profile. The default
+`dev` profile also checks the order of every numeric row, which adds up to 25%
+to the instructions of a run (#1139). The scripts build the release compiler
+themselves, as this command does:
+
+```bash
+dune build --profile release --build-dir "$PWD/_build/release" src/Main.exe
+```
+
+It has its own directory, so a plain `dune build`, which writes
+`_build/default`, cannot replace it between two steps of a run.
+`invargent -build_profile` prints the profile a compiler was built with, and
+each table records the answer as `# profile:`.
+
+- `evaluate.py` and `floor_division.py` refuse a compiler in `_build/release`
+  that is not a release build. `--no-build` skips the build, not this check.
+  A compiler older than `-build_profile`, as in the artifact of the current
+  tables, runs only when the script has just built it.
+- `evaluate.py --compiler` accepts any binary and records its profile, or
+  `unknown` for one older than `-build_profile`.
+- `checker_solvers.py` and `mutation_study.py --run` build and run the release
+  compiler too, so that they cover the searches of `results.csv`.
+- `pre_witness.py` and `invariant_replay.py` build older revisions in a scratch
+  directory, also with the release profile.
+- `parity_tally.py`, `search_faults.py`, `guard_holes.py` and the other probes
+  use the dev build, where the check can catch a fault.
+
+A table without a `# profile:` line predates this rule, and its times are not
+comparable with new ones. `compare.py` says so and compares the other fields as
+usual. `evaluate.py --recheck` refuses such an `ablation.csv`, and
+`regenerate.py compare` refuses a half that has such a table. Only the table
+given as `--baseline` may lack the line. The renderers and the paper's generator
+still read the older tables.
 
 ## Regenerating the evaluation on two hosts
 
@@ -34,6 +70,8 @@ python3 -B bench/regenerate.py run "$scratch/mac"
 python3 -B bench/regenerate.py run "$scratch/linux"
 ```
 
+The run first builds the [release compiler](#the-measured-build) that every
+table measures.
 Each host runs the manifest and the ablation with four jobs and the
 [paper limits](#limits). It stops after the manifest
 if an `-auto` row won with other settings than
@@ -320,6 +358,9 @@ dune build src/Main.exe
 python3 -B bench/checker_solvers.py "$scratch" > "$scratch/checker_solvers.csv"
 ```
 
+At a revision with [`-build_profile`](#the-measured-build), leave out the first
+command: the script builds the release compiler itself.
+
 Two workers each run one program at a time, first with `z3 -in` and then
 with `cvc5 --incremental`. Both runs use the manifest flags, with `-auto`
 replaced by the [winning settings](#the-benchmark-set), the default
@@ -356,7 +397,9 @@ The zeros in all four columns here therefore cover both complete streams.
 
 ## Mutation study with the checker on
 
-Build the compiler and probe with `dune build`. From the repository root, use
+Build the probe with `dune build`. The script builds the
+[release compiler](#the-measured-build) itself, except at the two revisions
+below, where `dune build` makes both. From the repository root, use
 OCaml 5.5.1, Z3 5.4.1 and GNU `timeout`. Choose an empty scratch directory for
 the CSVs and set `scratch` to its absolute path. The run executes code from
 the trusted examples. Use revision `b49d8bb8` for the [primary

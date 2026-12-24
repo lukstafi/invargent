@@ -1465,6 +1465,8 @@ let cli_options ?on_item_event ?on_normalized ?check () =
           (Strategy.all ());
         exit 0),
     " Print the names of the proposal strategies that -disable takes";
+    "-build_profile", Arg.Unit (fun () -> print_endline BuildProfile.name; exit 0),
+    " Print the Dune profile this compiler was built with";
     "-reached", Arg.Unit (fun () -> at_exit (fun () ->
         Printf.eprintf "Strategies reached: %s\n%!"
           (String.concat "," (List.map (fun s -> s.Strategy.name) (Strategy.reached ()))))),

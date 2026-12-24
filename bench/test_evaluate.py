@@ -88,6 +88,7 @@ from gen_numbers_test_support import run_gen_numbers_on_raw, run_gen_numbers_on_
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
 import gen_numbers  # noqa: E402
+import invariant_replay  # noqa: E402
 import parity_tally  # noqa: E402
 import pre_witness  # noqa: E402
 
@@ -95,6 +96,12 @@ CHECK_FLAGS_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckProgramFl
 CHECK_CYCLIC_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckCyclicTags.exe")
 
 SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
+
+
+def setUpModule():
+    # `dune build` leaves out the release compiler that the --no-build runs time.
+    evaluate.prepare_compiler()
+
 
 ONE_RULE_HORN_HEADER = (
     "; Clauses: 1 rules, 0 queries.\n"
@@ -429,6 +436,16 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Pairs with timing differences: 1.", proc.stdout)
         self.assertIn("Only timings changed.", proc.stdout)
+
+    def test_profile_difference_is_reported_and_is_not_a_difference(self):
+        table = "program,fixture_sha256,flags,infer_time\np,a,,{}\n"
+        old, new = table.format("1.00"), "# profile: release\n" + table.format("0.80")
+        proc = self.compare(old, new, "--fail-on-diff")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Build profile changed: None -> 'release'. The times are not comparable.",
+                      proc.stdout)
+        self.assertIn("Only timings changed.", proc.stdout)
+        self.assertNotIn("Build profile", self.compare(new, new).stdout)
 
     def test_schema_difference_compares_shared_fields_by_variant(self):
         baseline = (
@@ -1566,6 +1583,8 @@ exit 2
                     from pathlib import Path
 
                     argv = sys.argv[1:]
+                    if argv == ["-build_profile"]:
+                        sys.exit(2)
                     with open({calls!r}, "a") as log:
                         log.write(json.dumps(argv) + "\\n")
                     program = Path(argv[-1]).stem
@@ -2633,6 +2652,23 @@ class EvaluateSmokeTest(unittest.TestCase):
                 mutate_rows=mark_timeout,
             )
 
+            # The scripts built with the dev profile before they recorded one.
+            assert_refused(
+                "no_profile",
+                "missing provenance header keys: profile",
+                mutate_header=lambda h: [l for l in h if not l.startswith("profile: ")],
+                mutate_rows=mark_timeout,
+            )
+
+            assert_refused(
+                "dev_profile",
+                "profile mismatch: recorded 'dev', a recheck runs a release build",
+                mutate_header=lambda h: [
+                    "profile: dev" if l.startswith("profile: ") else l for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+
             assert_refused(
                 "changed_box",
                 "box mismatch",
@@ -2732,6 +2768,7 @@ class EvaluateSmokeTest(unittest.TestCase):
         tc = [
             "invargent: deadbeef",
             "compiler_sha256: " + "1" * 64,
+            "profile: release",
             "box: test-box",
         ]
 
@@ -4026,11 +4063,13 @@ class EntryAnyControlsTest(unittest.TestCase):
                  mock.patch.object(evaluate, "current_box", return_value="test-box"), \
                  mock.patch.object(evaluate, "EXE", sys.executable), \
                  mock.patch.object(evaluate, "file_sha256", return_value="b" * 64) as digest, \
+                 mock.patch.object(evaluate, "compiler_profile", return_value="dev") as profile, \
                  mock.patch.object(evaluate, "strategies") as listing:
                 bin_csv = os.path.join(out, "ablation.csv")
                 with open(bin_csv, "w", newline="") as f:
                     f.write("# invargent: rev1\n")
                     f.write("# compiler_sha256: " + "a" * 64 + "\n")
+                    f.write("# profile: release\n")
                     f.write("# box: test-box\n")
                     f.write("# strategies: combined_guards\n")
                     f.write("# ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS) + "\n")
@@ -4056,8 +4095,13 @@ class EntryAnyControlsTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
                 self.assertIn("compiler_sha256 mismatch", str(cm.exception))
-                listing.assert_not_called()
+                profile.assert_not_called()
                 digest.return_value = "a" * 64
+                # The header may claim a release build that the binary is not.
+                with self.assertRaisesRegex(SystemExit, "expected a release build, found profile 'dev'"):
+                    evaluate.verify_ablation_inputs(bin_csv, by_name)
+                listing.assert_not_called()
+                profile.return_value = "release"
                 listing.side_effect = evaluate.ToolError("-list_strategies: timed out")
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
@@ -6179,6 +6223,106 @@ class AutoRowTest(unittest.TestCase):
             self.assertEqual(call.args[1], ["-same_with_assertions"])
 
 
+class BuildProfileTest(unittest.TestCase):
+    def test_a_compiler_names_its_profile(self):
+        self.assertEqual(evaluate.compiler_profile(evaluate.EXE), "release")
+        self.assertEqual(evaluate.compiler_profile(evaluate.DEV_EXE), "dev")
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            older = Path(scratch, "older")
+            self.assertEqual(evaluate.compiler_profile(older), "missing")
+            for body in ("echo \"unknown option '-build_profile'.\" >&2; exit 2", "echo two words"):
+                older.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                older.chmod(0o755)
+                with self.subTest(body=body):
+                    self.assertEqual(evaluate.compiler_profile(older), "unknown")
+
+    def test_a_dev_build_is_refused(self):
+        for module, program in ((evaluate, "broader_guard"), (floor_division, "liquid_bcopy")):
+            with self.subTest(module=module.__name__), \
+                 tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                out = Path(scratch, "out")
+                argv = [module.__name__, "--no-build", "--out", str(out), program]
+                with mock.patch.object(evaluate, "EXE", evaluate.DEV_EXE), \
+                     mock.patch.object(sys, "argv", argv), \
+                     mock.patch.object(module.shutil, "which", return_value="z3"), \
+                     self.assertRaisesRegex(SystemExit, "expected a release build, found profile 'dev'"):
+                    module.main()
+                self.assertFalse(out.exists())
+
+    def test_a_dev_build_between_two_steps_leaves_the_measured_compiler(self):
+        measured = evaluate.file_sha256(evaluate.EXE)
+        subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
+                       capture_output=True)
+        self.assertEqual(evaluate.compiler_profile(evaluate.DEV_EXE), "dev")
+        self.assertEqual(evaluate.file_sha256(evaluate.EXE), measured)
+        evaluate.prepare_compiler(build=False)
+
+    def test_only_a_fresh_build_may_leave_out_its_profile(self):
+        with mock.patch.object(evaluate.subprocess, "run"), \
+             mock.patch.object(evaluate, "compiler_profile") as profile:
+            profile.return_value = "unknown"
+            evaluate.prepare_compiler()
+            for build, found in ((False, "unknown"), (True, "dev"), (False, "missing")):
+                profile.return_value = found
+                with self.subTest(build=build, found=found), self.assertRaises(SystemExit):
+                    evaluate.prepare_compiler(build=build)
+
+    def test_a_supplied_dev_compiler_is_recorded(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as out:
+            proc = run_evaluate(["--export-only", "--compiler", evaluate.DEV_EXE,
+                                 "--out", out, "broader_guard"])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            header, _, _ = evaluate.read_csv_with_header(Path(out, "export_only.csv"))
+            self.assertEqual(evaluate.parse_header_meta(header)["profile"], "dev")
+
+    def test_replays_of_older_revisions_build_and_record_release(self):
+        execute = subprocess.run
+        builds = []
+
+        def run(cmd, **kwargs):
+            if cmd[0] == "dune":
+                builds.append(cmd)
+            return (subprocess.CompletedProcess(cmd, 0) if cmd[0] in ("dune", "tar")
+                    else execute(cmd, **kwargs))
+
+        def git(command, path):
+            if path.endswith("results.csv"):
+                return b"program,tier,invargent,detail,flags\np,sprint,accepts,,\n"
+            if path.endswith("toolchain.txt"):
+                return "invargent: {}\nocaml: {}\nspacer: {}\ndate: d\nmachine: m\n".format(
+                    pre_witness.REVISION, evaluate.first_line(["ocamlopt", "-version"]),
+                    evaluate.first_line(["z3", "--version"])).encode()
+            return b""
+
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch, \
+             mock.patch.object(subprocess, "run", run), \
+             mock.patch.object(pre_witness, "git", lambda *args: git(*args[:2])), \
+             mock.patch.object(invariant_replay, "git"):
+            old, new = Path(scratch, "old"), Path(scratch, "new")
+            new.mkdir()
+            with mock.patch.object(Path, "read_bytes", autospec=True, return_value=(
+                    b"  | Checker.Rejected {msg; loc; _} ->\n")), \
+                 mock.patch.object(Path, "write_bytes", autospec=True), \
+                 mock.patch.object(sys, "argv", ["pre_witness.py", "--out", str(old)]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                pre_witness.main()
+            header, _, _ = evaluate.read_csv_with_header(old / "pre_witness.csv")
+            self.assertEqual(evaluate.parse_header_meta(header)["profile"], "release")
+            results = new / "results.csv"
+            results.write_text(
+                "# invargent: abc\n# ocaml: {}\n# z3: {}\n# limits: {}\n"
+                "program,invargent\np,rejects\n".format(
+                    evaluate.first_line(["ocamlopt", "-version"]),
+                    evaluate.first_line(["z3", "--version"]),
+                    evaluate.format_checker_limit(60000)), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as stdout, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                invariant_replay.replay_results(new, results, "abc")
+        self.assertIn("# profile: release\n", stdout.getvalue())
+        self.assertEqual([cmd[:4] for cmd in builds],
+                         [["dune", "build", "--profile", "release"]] * 2)
+
+
 class CheckerTimeoutTest(unittest.TestCase):
     def test_evaluate_and_entry_any_pass_checker_timeout_to_every_invargent_call(self):
         for configured, override, expected, answer_cap in (
@@ -7288,6 +7432,8 @@ class ParityTallyTest(unittest.TestCase):
                     argv = sys.argv[1:]
                     with open({mode_file!r}, encoding="utf-8") as f:
                         mode = f.read().strip()
+                    if argv == ["-build_profile"]:
+                        sys.exit(2)
                     if argv == ["-help"]:
                         if mode == "dual_search_help":
                             print("Usage: fake_invargent [OPTIONS] source.gadt")
@@ -7482,7 +7628,7 @@ class ParityTallyTest(unittest.TestCase):
                              ["-iterations_timeout 24 -check_timeout 45000"])
 
     def test_every_compiler_option_is_classified_for_add_flag(self):
-        help_text = subprocess.run([evaluate.EXE, "-help"], capture_output=True, text=True,
+        help_text = subprocess.run([evaluate.DEV_EXE, "-help"], capture_output=True, text=True,
                                    encoding="utf-8", check=True, timeout=10).stdout
         names = set()
         for line in help_text.splitlines()[1:]:
@@ -7596,12 +7742,12 @@ class ParityTallyTest(unittest.TestCase):
         for add in ("-auto", "-iterations_timeout 24", "-affine_penalty -1", "-disable cycles"):
             with self.subTest(accepted=add):
                 parity_tally.check_added_flags(
-                    evaluate.EXE, parity_tally.parse_flag_overrides([add], []))
+                    evaluate.DEV_EXE, parity_tally.parse_flag_overrides([add], []))
         for add in ("-bogus", "-auto 5", "-iterations_timeout", "-iterations_timeout x",
                     "-disable", "-disable bogus"):
             with self.subTest(refused=add), self.assertRaisesRegex(RuntimeError, "^--add-flag: "):
                 parity_tally.check_added_flags(
-                    evaluate.EXE, parity_tally.parse_flag_overrides([add], []))
+                    evaluate.DEV_EXE, parity_tally.parse_flag_overrides([add], []))
 
     def test_cli_pass_counts_evidence(self):
         refusal = ("The right-hand side of let rec x is not a value: "
@@ -7639,7 +7785,7 @@ class ParityTallyTest(unittest.TestCase):
             header = counts.read_text(encoding="utf-8").splitlines()[0]
             self.assertIn("tests_sha256=" + evaluate.file_sha256(tests), header)
             self.assertEqual(json.loads(header.split("argv=")[1]), args)
-            loaded = parity_tally.load_suite_pass_counts([counts], evaluate.EXE, 60000)
+            loaded = parity_tally.load_suite_pass_counts([counts], evaluate.DEV_EXE, 60000)
             self.assertIn(("new", "broader_guard"), loaded)
             saved = counts.read_bytes()
             proc = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, timeout=90)
@@ -7661,7 +7807,7 @@ class ParityTallyTest(unittest.TestCase):
                            check=True, cwd=evaluate.ROOT)
             write("examples/changed.gadt", "let changed = 1")
             with self.assertRaisesRegex(ValueError, "require clean"):
-                parity_tally.load_suite_pass_counts([counts], evaluate.EXE, 60000)
+                parity_tally.load_suite_pass_counts([counts], evaluate.DEV_EXE, 60000)
 
     def test_suite_provenance_refuses_mismatches_before_tally(self):
         with suite_checkout(), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
@@ -7973,7 +8119,7 @@ class ParityTallyTest(unittest.TestCase):
                     if os.path.exists(calls_log):
                         os.remove(calls_log)
                     err_buf = io.StringIO()
-                    with mock.patch.object(evaluate, "EXE", compiler), \
+                    with mock.patch.object(evaluate, "DEV_EXE", compiler), \
                          contextlib.redirect_stdout(io.StringIO()), \
                          contextlib.redirect_stderr(err_buf):
                         rc = parity_tally.main(["--no-build", "--jobs", "1", "broader_guard"])
@@ -8598,7 +8744,7 @@ class ParityTallyTest(unittest.TestCase):
                 out_buf, err_buf = io.StringIO(), io.StringIO()
                 with mock.patch.dict(os.environ, env, clear=True), \
                      mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
-                     mock.patch.object(evaluate, "EXE", os.path.join(repo, "_build", "default", "src", "Main.exe")), \
+                     mock.patch.object(evaluate, "DEV_EXE", os.path.join(repo, "_build", "default", "src", "Main.exe")), \
                      mock.patch.object(parity_tally, "CHECK_FLAGS_EXE", os.path.join(repo, "_build", "default", "src", "CheckProgramFlags.exe")), \
                      mock.patch.object(parity_tally, "FIXTURE_REGISTRY", os.path.join(repo, "src", "FixtureRegistry.ml")), \
                      mock.patch.object(parity_tally, "MANIFEST_PATH", os.path.join(repo, "bench", "programs.tsv")), \
@@ -8823,7 +8969,7 @@ class ParityTallyTest(unittest.TestCase):
             exe_hardlink = os.path.join(scratch, "exe-hardlink")
             os.link(fake_exe, exe_hardlink)
             with mock.patch.object(evaluate, "ROOT", fake_root), \
-                 mock.patch.object(evaluate, "EXE", fake_exe):
+                 mock.patch.object(evaluate, "DEV_EXE", fake_exe):
                 for bc_path in (fake_exe, exe_symlink, exe_hardlink):
                     with self.subTest(base_compiler_build_alias=bc_path):
                         err_buf = io.StringIO()
@@ -9723,7 +9869,7 @@ class InvargentRevScopeTest(unittest.TestCase):
             fake_exe = os.path.join(repo, "_build", "invargent")
             os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
             with open(fake_exe, "wb") as f:
-                f.write(b"#!/bin/sh\nexit 0\n")
+                f.write(b"#!/bin/sh\necho release\n")
             os.chmod(fake_exe, 0o755)
             bin_hash = evaluate.file_sha256(fake_exe)
             box = evaluate.current_box()
@@ -9744,6 +9890,7 @@ class InvargentRevScopeTest(unittest.TestCase):
                     for line in (
                         f"invargent: {head}",
                         f"compiler_sha256: {bin_hash}",
+                        "profile: release",
                         f"box: {box}",
                         "strategies: strat_a",
                         "ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS),
@@ -9809,7 +9956,7 @@ class InvargentRevScopeTest(unittest.TestCase):
             fake_exe = os.path.join(repo, "_build", "invargent")
             os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
             with open(fake_exe, "wb") as f:
-                f.write(b"#!/bin/sh\nexit 0\n")
+                f.write(b"#!/bin/sh\necho release\n")
             os.chmod(fake_exe, 0o755)
             examples_dir = os.path.join(repo, "examples")
             floor_dir = os.path.join(repo, "bench", "floor")
@@ -9913,7 +10060,7 @@ class InvargentRevScopeTest(unittest.TestCase):
                 })
                 try:
                     with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
-                         mock.patch.object(evaluate, "EXE", fake_exe), \
+                         mock.patch.object(evaluate, "DEV_EXE", fake_exe), \
                          mock.patch.object(parity_tally, "read_fixture_listing", return_value=([fake_fixture], "digest")), \
                          mock.patch.object(parity_tally, "run_fixture_pair", return_value=fake_pair), \
                          contextlib.redirect_stdout(io.StringIO()), \
@@ -10065,7 +10212,7 @@ class InvargentRevScopeTest(unittest.TestCase):
                 ))
 
             with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
-                 mock.patch.object(evaluate, "EXE", fake_exe), \
+                 mock.patch.object(evaluate, "DEV_EXE", fake_exe), \
                  mock.patch.object(parity_tally, "read_fixture_listing", return_value=([fake_fixture], "digest")), \
                  mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
                  mock.patch.object(parity_tally, "run_fixture_pair", side_effect=AssertionError("must not run compiler")):
@@ -10168,7 +10315,7 @@ class InvargentRevScopeTest(unittest.TestCase):
             }
             main_out = os.path.join(link, "..", "run-b", "parity.csv")
             with mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
-                 mock.patch.object(evaluate, "EXE", fake_exe), \
+                 mock.patch.object(evaluate, "DEV_EXE", fake_exe), \
                  mock.patch.object(parity_tally, "read_fixture_listing", return_value=([fake_fixture], "digest")), \
                  mock.patch.object(parity_tally, "run_fixture_pair", return_value=fake_pair), \
                  contextlib.redirect_stdout(io.StringIO()), \
