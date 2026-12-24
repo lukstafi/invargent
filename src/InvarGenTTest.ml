@@ -19725,6 +19725,48 @@ let check_half : ∀x. Num x → Bool = fun x ->
               assert_equal (Unix.WEXITED 2) c_status;
               assert_bool ("expected -num_abduction_candidates hint in:\n" ^ c_out)
                 (contains c_out "Perhaps increase the -num_abduction_candidates parameter.")));
+        "#1159: arms that contradict each other suggest no limit" >:: (fun () ->
+          let calls =
+            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n" in
+          let program arg = calls ^
+            "let f = fun u v -> (fun x -> match u with True when x <= 5 -> positive v\n\
+            \  | False when x <= 5 -> below v x | _ -> True) (" ^ arg ^ ")\n" in
+          let hint = "Perhaps increase the -num_abduction_timeout parameter." in
+          let run flags source = run_invargent_cli_on_source ("-no_ml" :: flags) source in
+          let clash_at places (status, out) =
+            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_bool ("unexpected limit hint:\n" ^ out)
+              (not (contains out "Perhaps increase"));
+            assert_bool out (contains out "No answer in num: numerical abduction failed");
+            let note = "Note: A guard is required at this call." in
+            assert_equal ~msg:out ~printer:string_of_int (List.length places)
+              (List.length (List.filter ((=) note) (String.split_on_char '\n' out)));
+            List.iter (fun place ->
+                assert_bool out (contains out (place ^ ":\n" ^ note))) places in
+          let both = ["line 3, characters 62-72"; "line 4, characters 25-34"] in
+          clash_at both (run [] (program "-1"));
+          clash_at both (run ["-num_abduction_timeout"; "1"] (program "-1"));
+          (* The first call makes both premises hold. The second is harmless. *)
+          clash_at ["line 3, characters 31-40"; "line 5, characters 55-65"; "line 6, characters 35-44"]
+            (run [] (calls ^
+              "let f = fun u v y z -> let _ = below y 5 in\n\
+              \  let _ = positive z in\n\
+              \  (fun x -> match u with True when y <= 5 && x <= 5 -> positive v\n\
+              \  | False when y <= 5 && x <= 5 -> below v x | _ -> True) (-1)\n"));
+          let zs = List.init 10 (Printf.sprintf "z%d") in
+          clash_at ["line 4, characters 32-42"; "line 5, characters 25-34"]
+            (run [] (calls ^ "let f = fun u v " ^ String.concat " " zs
+              ^ " -> (fun x -> match u with True when x <= 5 -> "
+              ^ String.concat " " (List.map (Printf.sprintf "let _ = positive %s in") zs)
+              ^ "\n                                positive v\n\
+              \  | False when x <= 5 -> below v x | _ -> True) (-1)\n"));
+          (* At 1 some [v] suits both arms, so the limit is what stops this run. *)
+          let status, out = run ["-num_abduction_timeout"; "1"] (program "1") in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool ("missing limit hint:\n" ^ out) (contains out hint);
+          assert_scheme ~check:true "∀n[n ≤ 1 ∧ 0 ≤ n]. Bool → Integer n → Bool" "f"
+            (program "1"));
       ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction

@@ -794,7 +794,7 @@ let check_named cause (source, report, verdict) =
       ~printer:(fun (report, verdict) -> report ^ " -- " ^ show_verdict verdict)
       (report, verdict) found
 
-(* Inference reaches a search limit on [-1] in most of these programs, so
+(* Inference reaches a search limit on [-1] in half of these programs, so
    {!judge} would let the report admit it. *)
 let check_joint source =
   match report_of source with
@@ -835,6 +835,10 @@ let check_boundary (source, within, beyond) =
 let tests = "HoleFill" >::: [
     "#1101: one value meets every implication" >:: (fun () ->
         List.iter check_joint joint);
+    "#1159: inference refuses what the joint report excludes" >:: (fun () ->
+        List.iter (fun source ->
+            assert_bool source (fill source "minus" = Out_of_range))
+          [same_premise; nested_premises]);
     "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
     "#1151: the integers on both sides of a bound" >:: (fun () ->

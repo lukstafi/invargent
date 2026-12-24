@@ -1985,8 +1985,48 @@ let c4_validate_memo_tests =
         assert_failure ("expected Projection_limit Expansion, got " ^ Printexc.to_string exn));
   ]
 
+let forced_clash_tests = [
+    "#1159: a contradiction names only calls shown to be needed" >:: (fun () ->
+      let call k = at_guard_use (at k) (at (1000 + k)) in
+      let v = vterm (iv "v") and x = vterm (iv "x") and y = vterm (iv "y") in
+      let num n = Cst (n, 1) in
+      let below n = [Leq (y, num 5, loc); Leq (x, num n, loc)] in
+      let harmless = List.init 30 (fun i ->
+          Leq (num 0, vterm (iv (Printf.sprintf "z%d" i)), call (100 + i))) in
+      (* Call 1 makes the premises hold, and calls 2 and 3 disagree on [v]. *)
+      let brs ~value = [
+        [], [Eq (x, num value, at 50); Leq (y, num 5, call 1)];
+        below 5, harmless @ [Leq (num 0, v, call 2)];
+        below 5, [Leq (v, x, call 3)]] in
+      let found ?checks value =
+        Option.map guard_calls (N.forced_clash ?checks (brs ~value)) in
+      let calls ks = List.concat_map (fun k -> guard_calls (call k)) ks in
+      assert_equal ~msg:"all needed calls" (Some (calls [1; 2; 3])) (found (-1));
+      assert_equal ~msg:"no contradiction" None (found 1);
+      assert_equal ~msg:"premises not forced" None (found 6);
+      (* Enough checks to trim the calls also find the contradiction. *)
+      let outcomes = List.init 301 (fun checks ->
+          match found ~checks (-1) with
+          | None -> `Undecided
+          | Some [] -> `Unnamed
+          | Some named ->
+            assert_equal ~msg:(Printf.sprintf "calls after %d checks" checks)
+              (calls [1; 2; 3]) named;
+            `Named) in
+      assert_equal ~msg:"each outcome in turn" [`Undecided; `Unnamed; `Named]
+        (List.fold_right (fun o os -> match os with
+             | o' :: _ when o = o' -> os
+             | _ -> o :: os) outcomes []);
+      match N.forced_clash ~checks:4 (brs ~value:(-1)) with
+      | None -> assert_failure "the contradiction takes four checks at most"
+      | Some where ->
+        assert_equal ~msg:"the source is still shown" ~printer:string_of_int 1
+          where.beg_pos.Lexing.pos_cnum);
+  ]
+
 let tests =
   "NumSort" >::: (
+    forced_clash_tests @
     core_tests @
     r3_min_int_tests @
     r6_integrality_tests @
