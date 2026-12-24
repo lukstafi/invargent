@@ -817,7 +817,8 @@ let assert_fixture_refuted name expected =
    compilation error by retrying with more annotations. A [preamble]
    defines what external expansions refer to but the source cannot
    declare, such as a module. *)
-let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
+let compile_exported_ml ?(pr_ml=OCaml.pr_ml)
+    ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(preamble="") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
   OCaml.drop_assert_false := drop_assert_false;
@@ -827,7 +828,7 @@ let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false
       OCaml.drop_assert_false := saved_drop;
       List.iter (fun ext -> if Sys.file_exists (base ^ ext) then Sys.remove (base ^ ext))
         [".ml"; ".cmi"; ".cmo"]) (fun () ->
-      let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys ~lettys) annot in
+      let rendered = Terms.pr_to_str (pr_ml ~funtys ~lettys) annot in
       let ch = open_out ml in
       Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
           if preamble <> "" then (output_string ch preamble; output_char ch '\n');
@@ -878,6 +879,8 @@ let remove_if_exists path =
 
 (** Runs [f] on a fresh directory and removes the directory and its
     entries afterwards, making them writable first. *)
+let compile_sorted_ml = compile_exported_ml ~pr_ml:OCaml.pr_sorted_ml
+
 let with_export_dir ?(prefix = "invargent_export_") f =
   let dir = Filename.temp_dir prefix "" in
   let rec remove path =
@@ -20169,6 +20172,287 @@ datatype T : int
 datacons A : ∀n[0 ≤ n]. Ex1 * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
 let get = function A (e, i) -> let j = i in e|},
             "let () = assert (get (A (7, (Ex1 3 : ex1'))) = 7)" ]);
+      "#1113: an external type follows the earlier types its text names" >::: (
+        List.map (fun (label, source, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              ignore (compile_sorted_ml ~run_suffix annot)))
+          [ "datatype", {|datatype T
+datatype U
+external type P = "u list"
+datacons UU : U
+datacons Q : P ⟶ T
+let x = UU|},
+            "let () = assert (Q [x] = Q [UU])";
+            "through another external type", {|datatype T
+datatype V : type
+external type W = "int v"
+external type P = "w list*bool v"
+datacons VV : ∀a. a ⟶ V a
+datacons Q : P ⟶ T|},
+            "let () = assert (Q ([VV 1], VV true) <> Q ([], VV true))";
+            "constructor before its type", {|datacons Q : P ⟶ T
+datatype T
+datatype U
+external type P = "u list"
+datacons UU : U|},
+            "let () = assert (Q [UU] <> Q [])";
+            "an inherited row", {|datatype T
+external type U = "[ `A ]"
+external type P = "[ u | `B ]"
+datacons Q : P ⟶ T|},
+            "let () = assert (Q `A <> Q `B)";
+            "types that need each other", {|datatype T
+datatype U
+external type P = "u list"
+datacons UU : T ⟶ U
+datacons Q : P ⟶ T|},
+            "let () = assert (Q [UU (Q [])] <> Q [])";
+            (* The primitive's name is not OCaml text. *)
+            "past a primitive of the type's name", {|datatype T
+external f : T → T = "%identity"
+datatype Identity
+external type P = "identity list"
+datacons UU : Identity
+datacons Q : P ⟶ T|},
+            "let () = assert (f (Q [UU]) = Q [UU])" ]);
+      "#1113: OCaml text keeps its meaning when declarations move" >::: (
+        List.map (fun (label, source, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              ignore (compile_sorted_ml ~run_suffix annot)))
+          [ (* [A] and [x] name OCaml's own [option], and [B] the declared one. *)
+            "a standard type of the same name", {|datatype T
+external type A = "int option"
+external let y : Bool = "true"
+external let x : A = "if y then (Some 1 : int option) else None"
+datatype U
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "u option"
+datacons Q : A * B ⟶ T|},
+            "let () = assert (x = Some 1 && Q (x, NN) = Q (Some 1, (NN : u option)))";
+            "a standard type, after the constructor", {|datacons Q : A * B ⟶ T
+datatype T
+external type A = "int option"
+external let x : A = "(Some 1 : int option)"
+datatype U
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "u option"|},
+            "let () = assert (x = Some 1 && Q (x, NN) = Q (Some 1, (NN : u option)))";
+            "an alias beside types that need each other", {|datatype T
+external type A = "int option"
+external let x : A = "(Some 1 : int option)"
+datatype U
+datatype Option : type
+datacons NN : ∀a. T ⟶ Option a
+external type B = "u option"
+datacons Q : A * B ⟶ T|},
+            "let q f = Q (x, NN f)
+             let () = assert (x = Some 1)";
+            "an alias that needs the type", {|datatype T
+external type A = "t * int option"
+datatype Option
+datatype U
+external type P = "u list"
+datacons Q : P ⟶ T
+external let make : T → A = "fun v -> (v, Some 1)"|},
+            "let () = assert (make (Q []) = (Q [], Some 1))";
+            "a value that needs the type", {|datatype T
+external let f : T → Bool = "fun _ -> true"
+external let g : Bool = "(Some 1 : int option) <> None"
+datatype Option
+datatype U
+external type P = "u list"
+datacons Q : P ⟶ T|},
+            "let () = assert (g && f (Q []))";
+            "a constructor declared twice", {|datatype T
+datacons Q : P ⟶ T
+external type X = "Q of bool"
+datatype U
+external type P = "u list"
+external let f : Bool = "let _ = Q true in true"|},
+            "let () = assert (f && Q true = Q true)";
+            "a constructor declared twice, the later type first", {|datatype V
+datatype T
+datacons Q : T
+external type X = "Q of bool"
+datatype U
+external type P = "u list"
+datacons VV : X * P ⟶ V
+external let f : Bool = "let _ = Q true in true"|},
+            "let () = assert (f && VV (Q true, []) = VV (Q true, []))";
+            (* With the label of [B], [f] would compile and be true. *)
+            "a record label declared twice", {|datatype T
+external type A = "{ field : int }"
+external let f : Bool = "Obj.is_int (Obj.repr { field = 0 })"
+external type B = "{ field : int } [@@unboxed]"
+datatype U
+external type P = "u list"
+datacons Q : A * P * B ⟶ T|},
+            "let () = assert (not f)" ]);
+      (* [x] has to precede [Option], which [P] needs, and [x] uses [f].
+         So the export prints [f] ahead of [P], after the type it needs. *)
+      "#1113: a value that moves takes the types it needs along" >::: (
+        List.map (fun (label, declarations) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|datatype P
+%s
+external let x : Bool = "f && (Some 1 : int option) <> None"
+datatype U
+datatype Option : type
+external type B = "u option"
+datacons PP : B ⟶ P|} declarations) in
+              ignore (compile_sorted_ml ~run_suffix:"let () = assert (f && x)" annot)))
+          [ "in its type", {|datatype T
+datacons Q : T
+external let g : T → Bool = "fun _ -> true"
+let f = True|};
+            "in its OCaml text", {|datatype T
+datacons Q : T
+external let f : Bool = "(None : t list option) = None"|};
+            "a constructor in its OCaml text", {|datatype T
+external let f : Bool = "Q = Q"
+datacons Q : T|};
+            "a type whose constructor comes first", {|datacons Q : T
+external let f : Bool = "([] : t list) = []"
+datatype T|};
+            "in its expression", {|datatype T
+datacons Q : T
+let f = let g = function Q → True in True|} ]);
+      (* [T] needs [Option] through [B]. The standard [option] in another
+         text has to precede [Option], but that item needs [T]. *)
+      "#1113: contradictory rules leave the order alone" >::: (
+        List.map (fun (label, fields, item) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|datatype T
+%s
+datatype U
+datatype Option : type
+external type B = "u option"
+datacons Q : %s ⟶ T|} item fields) in
+              let export pr_ml = Terms.pr_to_str (pr_ml ~funtys:false ~lettys:false) annot in
+              assert_equal ~printer:Fun.id
+                (export OCaml.pr_ml) (export OCaml.pr_sorted_ml)))
+          [ "a value", "B", {|external let f : T → Bool = "fun _ -> (Some 1 : int option) <> None"|};
+            "a type", "A * B", {|external type A = "t * int option"|} ]);
+      "#1113: a type parameter in an external type names no type" >:: (fun () ->
+        (* If ['a] named [A], then [T] would need [A] through [L]. *)
+        let _, annot = infer_source ~check:true {|datatype T
+datatype U
+datatype A : type
+external type L : type = "'a list"
+external type P = "u list"
+datacons Q : L Bool ⟶ T
+datacons R : P ⟶ T|} in
+        let ml = compile_sorted_ml annot in
+        assert_bool ("type a stays after t:\n" ^ ml)
+          (contains (before_first ~sub:"\ntype _ a =" ml) "\ntype t ="));
+      "#1113: the export is sorted after ocamlc rejects it" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let base = Filename.concat dir "p" in
+            let source = {|datatype T
+datatype U
+external type P = "u list"
+datacons UU : U
+datacons Q : P ⟶ T
+let x = UU
+|} in
+            let _, annot = infer_source ~check:true source in
+            let export pr_ml ~funtys =
+              String.trim (Terms.pr_to_str (pr_ml ~funtys ~lettys:false) annot) in
+            let run ?(args = []) ?(more = "") code =
+              write_text_file (base ^ ".gadt") (source ^ more);
+              let status, out =
+                run_invargent_cli (args @ ["-overwrite_ml"; base ^ ".gadt"]) in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED code) status;
+              out in
+            ignore (run 0);
+            let ml = input_file (base ^ ".ml") in
+            assert_equal ~printer:Fun.id (export OCaml.pr_sorted_ml ~funtys:false) (String.trim ml);
+            write_text_file (base ^ ".ml") (ml ^ "\nlet () = assert (Q [x] = Q [UU])\n");
+            assert_equal ~msg:"the sorted export runs" ~printer:string_of_int 0
+              (Sys.command ("ocaml -noinit " ^ Filename.quote (base ^ ".ml")));
+            ignore (run ~args:["-full_annot"] 0);
+            ignore (run ~args:["-no_verif"] 0);
+            assert_equal ~msg:"-no_verif keeps the usual order" ~printer:Fun.id
+              (export OCaml.pr_ml ~funtys:false) (String.trim (input_file (base ^ ".ml")));
+            (* The last error is the program's own, and the kept file is the
+               one it is about. *)
+            let out = run ~more:"external let bad : Bool = \"unbound_1113\"\n" 2 in
+            let last = "Unbound value unbound_1113" in
+            assert_bool ("the program's own error is shown:\n" ^ out) (contains out last);
+            let rest = before_first ~sub:last out in
+            assert_bool ("after the misplaced type:\n" ^ out)
+              (contains rest "Unbound type constructor u");
+            let kept = input_file (base ^ ".ml.failed") in
+            assert_bool ("the sorted export is kept:\n" ^ kept)
+              (contains (before_first ~sub:"\ntype p =" kept) "\ntype u =")));
+      (* Each of these exports compiles in the usual order. The sort would
+         change them, and break all but the first, since it reads a text by
+         its words. *)
+      "#1113: an export that ocamlc accepts keeps its order" >::: (
+        List.map (fun (label, sorted_compiles, source) ->
+            label >:: (fun () ->
+              with_export_dir (fun dir ->
+                  let _, annot = infer_source ~check:true source in
+                  let export pr_ml =
+                    String.trim (Terms.pr_to_str (pr_ml ~funtys:false ~lettys:false) annot) in
+                  let base = Filename.concat dir "p" in
+                  write_text_file (base ^ ".ml") (export OCaml.pr_sorted_ml);
+                  assert_bool "the sort changes the export"
+                    (export OCaml.pr_sorted_ml <> export OCaml.pr_ml);
+                  assert_equal ~msg:"the sorted export compiles"
+                    ~printer:string_of_bool sorted_compiles
+                    (Sys.command
+                       ("ocamlc -w -a -c " ^ Filename.quote (base ^ ".ml")
+                        ^ " 2>/dev/null") = 0);
+                  write_text_file (base ^ ".gadt") source;
+                  let status, out =
+                    run_invargent_cli ["-overwrite_ml"; base ^ ".gadt"] in
+                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                  assert_equal ~printer:Fun.id
+                    (export OCaml.pr_ml) (String.trim (input_file (base ^ ".ml"))))))
+          [ "both orders compile", true, {|datatype T
+datatype U
+datacons K : U ⟶ T
+|};
+            "a local open", false, {|datatype U
+external type X = "Q of bool"
+datatype T
+external type B = "Q of Int.(t)"
+datacons C : B ⟶ U
+external let f : Bool = "let _ = Q true in true"
+|};
+            "a module constraint", false, {|datatype U
+external type X = "Q of bool"
+datatype T
+external type B = "Q of (module Map.OrderedType with type t = int)"
+datacons C : B ⟶ U
+external let f : Bool = "let _ = Q true in true"
+|};
+            "a spaced type variable", false, {|datatype U
+external type X = "Q of bool"
+datatype A
+external type B : type = "Q of ' a list"
+datacons C : B Bool ⟶ U
+external let f : Bool = "let _ = Q true in true"
+|};
+            "a comment", false, {|datatype U
+external type X = "Q of bool"
+datatype T
+external type B = "Q of int (* t *)"
+datacons C : B ⟶ U
+external let f : Bool = "let _ = Q true in true"
+|};
+            "a standard type of a declared name", false, {|datatype T
+datatype Option : type
+datacons NN : ∀a. Option a
+external type B = "int option"
+datacons Q : B ⟶ T
+external let b : B = "Some 1"
+|} ]);
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
