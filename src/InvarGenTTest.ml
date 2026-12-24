@@ -19732,6 +19732,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
               \  let _ = positive z in\n\
               \  (fun x -> match u with True when y <= 5 && x <= 5 -> positive v\n\
               \  | False when y <= 5 && x <= 5 -> below v x | _ -> True) (-1)\n"));
+          let zs = List.init 10 (Printf.sprintf "z%d") in
+          clash_at ["line 4, characters 32-42"; "line 5, characters 25-34"]
+            (run [] (calls ^ "let f = fun u v " ^ String.concat " " zs
+              ^ " -> (fun x -> match u with True when x <= 5 -> "
+              ^ String.concat " " (List.map (Printf.sprintf "let _ = positive %s in") zs)
+              ^ "\n                                positive v\n\
+              \  | False when x <= 5 -> below v x | _ -> True) (-1)\n"));
           (* At 1 some [v] suits both arms, so the limit is what stops this run. *)
           let status, out = run ["-num_abduction_timeout"; "1"] (program "1") in
           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;

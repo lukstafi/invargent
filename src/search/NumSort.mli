@@ -34,6 +34,17 @@ module Make
   (** Transitive closure over numeric inequalities (used by solved-form tests). *)
   val transitive_cl : Defs.quant_ops -> formula -> formula
 
+  (** Where the branches, given as premise and conclusion, contradict each
+      other whatever the answer is, or [None] when that is not shown. An answer
+      implies every conclusion that has no premise. It then implies each
+      conclusion whose premise follows from those, and so on.
+
+      The location names exactly the calls that one contradiction needs. After
+      [checks] satisfiability and implication checks the work stops. A
+      contradiction found by then is still reported, but the location names no
+      call unless each one was shown to be needed. *)
+  val forced_clash : ?checks:int -> (formula * formula) list -> Defs.loc option
+
   (** Core branch-abduction engine (split, unsplit fallback, constant retry,
       kept-dead retry) returning the raw answer or [Terms.Suspect] alongside
       the invocation's diagnostic flags (used by numeric unit tests). *)

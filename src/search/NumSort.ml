@@ -87,6 +87,61 @@ module Make
 
   let implies_cnj state f = Prim.implies_cnj state f
 
+  let forced_clash ?(checks = clash_checks) brs =
+    let left = ref checks in
+    let check run =
+      decr left;
+      if !left < 0 then raise (NumLogic.Projection_limit NumDefs.Enumeration);
+      run ~max_rows:1000 in
+    let ran_out = function
+      | Prim.Projection_limit _ | NumLogic.Projection_limit _
+      | Prim.Nonlinear_elimination | NumLogic.Nonlinear_elimination
+      | NumDefs.Coefficient_overflow -> true
+      | _ -> false in
+    (* The conclusions reached when they contradict each other, or [] when no
+       contradiction follows. Raises an exception of [ran_out] otherwise. *)
+    let rec clash state used waiting =
+      (* The calls of one arm have the same premise. *)
+      let decided = ref [] in
+      let same prem (prem', _) =
+        prem == prem' ||
+        NumDefs.subformula prem prem' && NumDefs.subformula prem' prem in
+      let holds prem =
+        prem = [] ||
+        match List.find_opt (same prem) !decided with
+        | Some (_, holds) -> holds
+        | None ->
+          let holds = check (fun ~max_rows -> Prim.implies_cnj ~max_rows state prem) in
+          decided := (prem, holds) :: !decided;
+          holds in
+      let forced, waiting = List.partition (fun (prem, _) -> holds prem) waiting in
+      if forced = [] then [] else
+        let used = forced @ used in
+        match check (fun ~max_rows ->
+            Prim.satisfiable ~max_rows ~state (List.map snd forced)) with
+        | Right state -> clash state used waiting
+        | Left (Contradiction _) -> used
+        | Left exn -> raise exn in
+    let clash = clash Prim.empty_state [] in
+    let where goals =
+      List.fold_left (fun where (_, atom) ->
+          let loc = NumDefs.atom_loc atom in
+          (* An atom of a call is located at the callee's declaration. Point at
+             the call. *)
+          List.fold_left (fun where (beg_pos, end_pos) ->
+              loc_union where {beg_pos; end_pos; call_guards = loc.call_guards})
+            (if loc.call_guards = [] then loc_union where loc else where)
+            (guard_calls loc)) dummy_loc goals in
+    match clash (concat_map (fun (prem, concl) ->
+        List.map (fun atom -> prem, atom) concl) brs) with
+    | exception exn when ran_out exn -> None
+    | [] -> None
+    | used ->
+      match trim_atoms (fun _ others -> clash others <> []) [] used with
+      | needed -> Some (where needed)
+      | exception exn when ran_out exn ->
+        Some {(where used) with call_guards = []}
+
   let holds ?cmp_v q avs (state : state) cnj : state =
     let cmp_v = match cmp_v with Some c -> c | None -> NumLogic.make_cmp q in
     let cmp_w = NumLogic.order_rows cmp_v in
@@ -435,37 +490,6 @@ module Make
                 (not strict || not (NumDefs.subformula prem prem2))
              then concl2 else [])
           verif_brs_num in
-      (* Conclusions that contradict each other whatever the answer is, or [].
-         An answer implies every conclusion that has no premise. It then
-         implies each conclusion whose premise follows from those, and so on.
-         Every conclusion returned is needed for the contradiction, unless
-         [clash_checks] ran out. *)
-      let forced_clash () =
-        let left = ref clash_checks in
-        let check run =
-          decr left;
-          if !left < 0 then raise (NumLogic.Projection_limit NumDefs.Enumeration);
-          run ~max_rows:1000 in
-        let rec clash state used waiting =
-          let forced, waiting = List.partition (fun (prem, _) ->
-              prem = [] || check (fun ~max_rows -> Prim.implies_cnj ~max_rows state prem))
-              waiting in
-          if forced = [] then [] else
-            let used = forced @ used in
-            match check (fun ~max_rows ->
-                Prim.satisfiable ~max_rows ~state (List.map snd forced)) with
-            | Right state -> clash state used waiting
-            | Left (Contradiction _) -> used
-            | Left _ -> [] in
-        let clash goals =
-          try clash Prim.empty_state [] goals
-          with
-          | Prim.Projection_limit _ | NumLogic.Projection_limit _
-          | Prim.Nonlinear_elimination | NumLogic.Nonlinear_elimination -> []
-          | NumDefs.Coefficient_overflow -> [] in
-        let goals = concat_map (fun (_, _, prem, concl) ->
-            List.map (fun atom -> prem, atom) concl) brs_num in
-        List.map snd (trim_atoms (fun _ others -> clash others <> []) [] (clash goals)) in
       let neg_num ~stage ans_num =
         if negatives = [] then [], [], 0, 0
         else
@@ -723,21 +747,15 @@ module Make
           | Contradiction _ as e -> raise e
           | Suspect (cnj, lc) ->
             let lc =
-              match if NumEnv.hit_abd_budget ctx then forced_clash () else [] with
-              | _ :: _ as clash ->
+              match
+                if NumEnv.hit_abd_budget ctx then
+                  forced_clash (List.map (fun (_, _, prem, concl) -> prem, concl) brs_num)
+                else None with
+              | Some where ->
                 (* No limit is to blame, so none is suggested (#1159). *)
                 NumEnv.clear_abd_flags ctx;
-                (* An atom of a call is located at the callee's declaration.
-                   Point at the call. *)
-                let where = List.fold_left (fun where atom ->
-                    let loc = NumDefs.atom_loc atom in
-                    List.fold_left (fun where (beg_pos, end_pos) ->
-                        loc_union where
-                          {beg_pos; end_pos; call_guards = loc.call_guards})
-                      (if loc.call_guards = [] then loc_union where loc else where)
-                      (guard_calls loc)) dummy_loc clash in
                 if where = dummy_loc then lc else where
-              | [] ->
+              | None ->
               if lc.call_guards = [] then lc else
               let atoms = map_some (function
                   | A (Num_atom atom) -> Some (guard_calls (NumDefs.atom_loc atom), atom)
