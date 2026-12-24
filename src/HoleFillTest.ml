@@ -686,15 +686,36 @@ let scopes = [
   {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in fun x -> Two (g x, g 1)|}, uses_k, true;
   "a function called at two types",
   {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec h = fun x -> let _ = g x in 0 in (h 0, h True)|}, uses_k, true;
+  (* [k] would make the local signature's [a] an integer. *)
+  "a call at a local signature's type",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a. a → Bool = fun v -> let _ = Two (g 1, g v) in True in True|}, uses_k, false;
+  "calls at two types of a local signature",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a, b. a → b → Bool = fun v w -> let _ = Two (g w, g v) in True in 0|}, uses_k, false;
+  (* The type of [x] cannot be [a], which is bound inside [m]. *)
+  "a local signature's type and a variable outside it",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in fun x -> let rec m : ∀a. a → Bool = fun v -> let _ = Two (g x, g v) in True in x|}, uses_k, false;
+  "a lone call at a local signature's type",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a. a → Bool = fun v -> let _ = Two (g v, g v) in True in True|}, uses_k, true;
+  "calls that reach a written type through another function",
+  {|let f : ∀a. a → Bool = fun u -> let rec g = fun k -> (fun u -> ?) in let rec h = fun x -> Two (g u, g x) in let _ = h True in True|}, uses_k, false;
+  (* The calls in [Two (a7 1, b7 1)] reach [g] along more paths than the
+     check's budget allows. *)
+  "more calls than the check follows",
+  "let f = fun u -> let rec g = fun k -> (fun z -> ?) in \
+   let rec a0 = fun x -> g x in let rec b0 = fun x -> g x in "
+  ^ String.concat "" (List.init 7 (fun i ->
+      let pair = Printf.sprintf "fun x -> Two (a%d x, b%d x)" i i in
+      Printf.sprintf "let rec a%d = %s in let rec b%d = %s in " (i + 1) pair (i + 1) pair))
+  ^ "let _ = Two (a7 1, b7 1) in Two (g 1, g True)", uses_k, false;
   "a recursive call alone",
   {|let rec g = fun k -> match k with True -> ? | False -> g True|}, uses_k, true;
   "a written type that no use reaches",
-  {|let f : ∀a. a → Bool = fun k -> let rec h = ? in let _ = h in True|}, uses_k, true;
+  {|let f : ∀a. a → Bool = fun k -> let rec h = (fun z -> ?) in let _ = h in True|}, uses_k, true;
   (* No call can reach the hole. *)
   "a call that contradicts the pattern",
   {|datatype Eq : type * type
 datacons Refl : ∀a. Eq (a, a)
-let f : Eq (Integer 0, Bool) → Bool = fun k -> let h = (function Refl -> ?) in h k|}, uses_k, true;
+let f : Eq (Integer 0, Bool) → Bool = fun k -> let h = (function Refl -> ?) in let _ = h k in True|}, uses_k, true;
   (* [r] has the hole's own type. *)
   "a variable of the hole's own type",
   {|let f = fun u -> let rec g = fun k -> let r = g k in let _ = g (fun x -> r) in ? in g 1|}, uses_k, true;
@@ -926,14 +947,22 @@ let check_named cause (source, report, verdict) =
       ~printer:(fun (report, verdict) -> report ^ " -- " ^ show_verdict verdict)
       (report, verdict) found
 
+let show_outcome = function
+  | Accepted -> "Accepted" | Mismatch -> "Mismatch"
+  | Out_of_range -> "Out_of_range" | Gave_up -> "Gave_up"
+
 let check_scope (_, source, open_fillings, fits) =
-  let report, verdict = match judge ~open_fillings source with
+  let report = match report_of source with
     | None -> assert_failure ("inference does not finish " ^ source)
-    | Some found -> found in
-  assert_equal ~msg:source ~printer:(fun (report, verdict) -> report ^ " -- " ^ verdict)
-    (if fits then "any type", "Agrees"
-     else "unavailable: hole requirement depends on a later use of its result", "Refused")
-    (report, show_verdict verdict)
+    | Some r -> show_report r in
+  let expected = if fits then Accepted else Mismatch in
+  assert_equal ~msg:source ~printer:(String.concat "\n")
+    ((if fits then "any type"
+      else "unavailable: hole requirement depends on a later use of its result")
+     :: List.map (fun filling -> filling ^ " " ^ show_outcome expected) open_fillings
+     @ List.map (fun filling -> filling ^ " Accepted") ["True"; "0"])
+    (report :: List.map (fun filling -> filling ^ " " ^ show_outcome (fill source filling))
+       (open_fillings @ ["True"; "0"]))
 
 (* Inference reaches a search limit on [-1] in half of these programs, so
    {!judge} would let the report admit it. *)
