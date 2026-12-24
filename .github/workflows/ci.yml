@@ -71,15 +71,9 @@ jobs:
         run: opam exec -- dune build
 
       # Slice 1 also runs the checks that do not depend on the slice.
-      - name: Build API documentation
+      - name: Build API documentation and check its index
         if: matrix.slice == 1
-        run: opam exec -- dune build @doc-private
-
-      - name: Check API documentation index
-        if: matrix.slice == 1
-        env:
-          PYTHONWARNINGS: "error::ResourceWarning"
-        run: opam exec -- python3 -B doc/check_api_index.py --fail-on-stale _build/default/_doc/_html
+        run: opam exec -- dune build @api-index-check
 
       # An advisory comparison of digests, which needs no TeX. A mismatch annotates
       # the run and passes, so any box can land a change to the paper's inputs.

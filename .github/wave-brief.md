@@ -98,6 +98,11 @@ verified by running and what you verified by reading.
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/test_diff_check_logs.py
 
   They can run `dune build` in `_build`, so never start one while a suite slice runs there.
+- **A change that adds, moves or removes a module also runs the API index check before each push.**
+  It needs odoc, so `dune test` leaves it out, and CI fails when `doc/index.mld` misses a module.
+  When it names a stale page, run `dune clean` and repeat it.
+
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" dune build @api-index-check
 - **`README.md` is an input of the full suite.** A test in `doc/icfp27/dune` reads it, so a README
   edit invalidates an earlier green, as an edit to the code does. So does an edit to
   `bench/README.md`, which a test in `src/dune` reads.
