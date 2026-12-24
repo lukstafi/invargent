@@ -10791,8 +10791,31 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
       refused_open ~above:Num_budget ~below:Num_budget
         (need_pos ^ loop "if ? then g (k - 1) + 1 else (need_pos 0; k + 1)");
-      (* An inner [if] has one index for its result, though the check finds one
-         in each branch. *)
+      (* Inference gives the argument of a call one index, also where the
+         branches of an inner [if] give it several (#1154). *)
+      let close = need_pos ^ "external close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j\n" in
+      let caller arms = close ^ "let f : ∀n. Integer n → () = fun x -> let rec g k = "
+                        ^ arms ^ " in let _ = g x in ()" in
+      let no_index = "no single index was found for all inner branches" in
+      let inner = "close (if x <= 0 then x else x - 1)" in
+      let one_level = caller ("if ? then g k else " ^ inner) in
+      let two_levels = caller
+          "if ? then g (k - 1) else close (if k <= x then (if 0 <= k then x - 1 else g (k + 1)) \
+           else (if k <= 0 then x else g k))" in
+      List.iter (expect Holes.Guard_undecided (Some no_index)) [one_level; two_levels];
+      refused_all ~above:Num_budget ~below:Num_budget one_level;
+      List.iter (refused two_levels)
+        ["k <= 4", Unreachable_arm; "0 <= k && k <= 0", Num_abduction];
+      let edit = caller ("if ? then (need_pos k; g (k - 1)) else " ^ inner) in
+      expect Holes.Guard_abduced
+        (Some ("else branch is undecided under the negation (" ^ no_index ^ ")")) edit;
+      refused edit ("1 <= k", Num_budget);
+      List.iter (fun arm -> not_needed (caller ("if ? then g k else " ^ arm)))
+        ["close (if x <= 0 then x else x)";
+         (* The index of one branch serves the others only under their premises. *)
+         "close (if x <= 0 then (if 0 <= x then 0 else x) else x)"];
+      (* An inner [if] has one index for its result, and none serves both
+         branches. *)
       List.iter (fun source ->
           none_suffices (pick ^ source);
           refused_all (pick ^ source))

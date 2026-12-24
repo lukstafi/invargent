@@ -5624,13 +5624,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              | Impl (_, c) | All (_, c) -> max 1 (branches c) in
            (* Whether the arms may be found to agree once the comparison has
               failed, on a result proposed to them or on shapes assumed for
-              the parameters. The check lets an index differ between the
-              branches inside an arm, while inference needs one for them all,
-              as for the result of the inner [if] in
-              [pick (if x <= 0 then g (k - 1) else g (k - 2)) (k + k)]. Such a
-              result can pass the check and type nothing. Two inner branches
-              with a premise in one arm rule the comparison out. An inner
-              [match] with one guarded branch and a wildcard does not. *)
+              the parameters. Two inner branches with a premise in one arm rule
+              this out, as in
+              [pick (if x <= 0 then g (k - 1) else g (k - 2)) (k + k)]. The
+              exclusion dates from a check that let each inner branch choose
+              its own index. The solver now looks for one that serves them all
+              (#1154), so the exclusion may no longer be needed.
+              An inner [match] with one guarded branch and a wildcard is not
+              excluded. *)
            let unbranched = lazy (match plain_if with
                | Some (_, else_cn, _) ->
                  branches (fst then_body) <= 1 && branches else_cn <= 1

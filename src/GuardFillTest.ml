@@ -186,7 +186,7 @@ let nested_inner_ifs =
   "close (if k <= x then (if 0 <= k then x - 1 else g (k + 1)) else (if k <= 0 then x else g k))"
 let local_precondition = "let rec h y = assert num y <= (g y); () in "
 
-let inner_index = "#1154: the inner branches need one index"
+let inner_index = "#1154: no claim where the inner branches need one index"
 let precondition = "#1156: a local's inferred precondition fails at its call"
 let differing = "#1156: only a guard that makes the branches' results equal would do"
 let whatever = "#1156: the program does not type whatever the guard is"
@@ -224,18 +224,8 @@ let families = [
          "(if k <= 0 then 0 else k)"; "(if x <= 0 then x else g (k - 1))"]
         ["let _ = g x in ()"; "assert num x <= (g x); ()";
          local_precondition ^ "h 1"; local_precondition ^ "h 0"];
-    marks = "==?r==!!=?rrrrr=?rrrrrr!r";
+    marks = "==rr==r!=rrrrrr=rrrrrrr!r";
     known = [
-      inner_index, [
-        {|let f : ∀n. Integer n → () = fun x -> let rec g k = if ? then g k else close (if x <= 0 then x else x - 1) in let rec h y = assert num y <= (g y); () in h 1|},
-        Gave_up (No_guard_needed);
-        {|let f : ∀n. Integer n → () = fun x -> let rec g k = if ? then g (k - 1) else close (if k <= x then (if 0 <= k then x - 1 else g (k + 1)) else (if k <= 0 then x else g k)) in let rec h y = assert num y <= (g y); () in h 1|},
-        Rejected (No_guard_needed);
-        {|let f : ∀n. Integer n → () = fun x -> let rec g k = if ? then g (k + 1) else close (if x <= 0 then x else x - 1) in assert num x <= (g x); ()|},
-        Gave_up (No_guard_needed);
-        {|let f : ∀n. Integer n → () = fun x -> let rec g k = if ? then (need_pos k; g (k - 1)) else close (if x <= 0 then x else x - 1) in let _ = g x in ()|},
-        Gave_up (Suggests "1 <= k");
-      ];
       written_type, [
         {|let f : ∀n. Integer n → () = fun x -> let rec g k = if ? then g (k - 1) else (if x <= 0 then x else g (k - 1)) in let rec h y = assert num y <= (g y); () in h 0|},
         Rejected (No_guard_needed);
@@ -257,8 +247,9 @@ let named = [
     written ^ "match b with _ when ? -> () | _ -> ()", Holds;
   ];
   inner_index, [
-    loop "g k" one_inner_if "let _ = g x in ()", Gave_up No_guard_needed;
-    loop "g (k - 1)" nested_inner_ifs "let _ = g x in ()", Rejected No_guard_needed;
+    loop "g k" one_inner_if "let _ = g x in ()", No_claim;
+    loop "g (k - 1)" nested_inner_ifs "let _ = g x in ()", No_claim;
+    loop "(need_pos k; g (k - 1))" one_inner_if "let _ = g x in ()", No_claim;
   ];
   precondition, [
     loop "(need_pos k; g (k - 1))" "0" (local_precondition ^ "h 1"),

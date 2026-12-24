@@ -987,6 +987,109 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                   row (normal w) && row (NumLogic.mult (Num.num_of_int (-1)) (normal w))
                 | _ -> false)) cl.concl_num) clauses
 
+  (* The most quantified checks that one search for common witnesses makes. *)
+  let max_witness_checks = 64
+
+  (* Whether one choice of each existential serves all the clauses that
+     constrain it. In a valid problem a witness can still depend on which
+     premise holds, as the index of an inner [if] does when its branches give
+     different ones. Inference states one conjunction for all the clauses
+     (#1154). For the witnesses that link clauses with different premises,
+     such an answer is found where
+     - their conclusions hold together under what the premises have in common;
+     - each is the same constant in every clause; or
+     - a term that an equation or a bound of some clause gives to one of them
+       serves every clause, and the rest have an answer in turn.
+     Other answers are missed, so [false] proves nothing. *)
+  let have_common_witnesses ~max_rows q prefix clauses =
+    let checks_left = ref max_witness_checks in
+    let holds prefix clauses =
+      !checks_left > 0 && (
+        decr checks_left;
+        try
+          NumQuery.quantified_clauses_valid ~caller:"GuardAbd.have_common_witnesses"
+            ~max_rows ~prefix clauses
+        with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
+           | NumDefs.Coefficient_overflow _ -> false) in
+    let same_atoms f g = NumDefs.subformula f g && NumDefs.subformula g f in
+    let witnesses f = VarSet.filter (fun v -> not (q.uni_v v)) (NumDefs.fvs_formula f) in
+    let rec shared = function
+      | [] -> VarSet.empty
+      | (prem, concl) :: rest ->
+        let vs = witnesses concl in
+        List.fold_left (fun acc (prem', concl') ->
+            if same_atoms prem prem' then acc
+            else VarSet.union acc (VarSet.inter vs (witnesses concl'))) (shared rest) rest in
+    (* The conclusions connected to [vs] through existentials, and the rest. *)
+    let rec component vs clauses =
+      let linked a = not (VarSet.disjoint vs (NumDefs.fvs_atom a)) in
+      let mine, others = List.split (List.map (fun (prem, concl) ->
+          let mine, others = List.partition linked concl in
+          (prem, mine), (prem, others)) clauses) in
+      let vs' = List.fold_left (fun vs (_, concl) ->
+          VarSet.union vs (witnesses concl)) vs mine in
+      if VarSet.equal vs vs' then
+        let constrained = List.filter (fun (_, concl) -> concl <> []) in
+        constrained mine, constrained others
+      else component vs' clauses in
+    let in_scope_at v u = match q.cmp_v u v with
+      | Left_of -> true
+      | Same_quant -> not (q.uni_v u)
+      | Right_of | Same_params -> false in
+    (* The term that the row [w], read as an equation, gives to [v], unless
+       its coefficients are out of range. *)
+    let solve_for v (ms, _, _ as w) =
+      let pivot = NumLogic.Coord.of_var v in
+      if NumLogic.w_has_nonlinear w || not (List.mem_assoc pivot ms) then None else
+        let _, t = NumLogic.extract_v_subst pivot w in
+        if NumLogic.subsort_w v t && VarSet.for_all (in_scope_at v) (NumLogic.fvs_w t) then
+          try Some (NumLogic.expand_w t) with NumDefs.Coefficient_overflow _ -> None
+        else None in
+    (* Pairs of a witness and a term for it, those from equations first. *)
+    let given_terms vs clauses =
+      let atoms = List.concat_map snd clauses in
+      let equations, bounds = List.partition_map Fun.id (List.concat_map (fun v ->
+          List.concat_map (fun a ->
+              let give side w =
+                List.map (fun t -> side (v, t)) (Option.to_list (solve_for v w)) in
+              match NumLogic.flatten ~cmp_v:compare a with
+              | NumLogic.Eq_w w -> give Either.left w
+              | NumLogic.Leq_w w -> give Either.right w
+              | NumLogic.Opti_w _ | NumLogic.Subopti_w _ -> []) atoms) (VarSet.elements vs)) in
+      List.sort_uniq compare equations @ List.sort_uniq compare bounds in
+    let rec search clauses =
+      match VarSet.min_elt_opt (shared clauses) with
+      | None -> true
+      | Some v ->
+        let mine, others = component (VarSet.singleton v) clauses in
+        settle mine && search others
+    and settle clauses =
+      let vs = shared clauses in
+      let assumed, alike = match clauses with
+        | [] -> [], true
+        | (prem, concl) :: rest ->
+          List.fold_left (fun acc (p, _) -> NumDefs.formula_inter acc p) prem rest,
+          List.for_all (fun (_, c) -> same_atoms c concl) rest
+          && VarSet.for_all (fun u ->
+              not (q.uni_v u) || VarSet.for_all (fun v -> in_scope_at v u) (witnesses concl))
+            (NumDefs.fvs_formula concl) in
+      (* Copies of one clause, as the negation of a conjunction makes, state
+         one relation. It is an answer unless it mentions a variable that the
+         witnesses cannot depend on, whose value the premises can fix. *)
+      alike
+      || holds prefix [assumed, List.concat_map snd clauses]
+      || holds (NumQuery.Exists vs :: filter_prefix
+                  (VarSet.diff (prefix_vars prefix) vs) prefix) clauses
+      || !checks_left > 0 && List.exists (fun (v, t) ->
+          !checks_left > 0 &&
+          let sb = VarMap.singleton v t in
+          try
+            let clauses = List.map (fun (prem, concl) ->
+                prem, List.map (NumDefs.nsubst_atom sb) concl) clauses in
+            holds prefix clauses && search clauses
+          with NumDefs.Coefficient_overflow _ -> false) (given_terms vs clauses) in
+    search clauses
+
   (* Check clauses with remaining existential witnesses jointly under
      [prob.prefix], requiring sort-correct integer witnesses before returning
      [Checks]. *)
@@ -1166,7 +1269,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 let init_int =
                   VarSet.filter (fun v -> var_sort v = Int_sort) forall_vs in
                 close init_int int_exists in
-            if survives_rounding uncertified_int_exists clauses then Checks
+            if survives_rounding uncertified_int_exists clauses then
+              if have_common_witnesses ~max_rows prob.q used_prefix pairs then Checks
+              else Undecided "no single index was found for all inner branches"
             else
               let refuted = List.exists (fun cl ->
                   cl.prem_feas = Feas_sat
