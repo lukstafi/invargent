@@ -4879,6 +4879,13 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "definitions that double the paths to a hole of a fixed type",
      doubled ^ "let _ = Two (a5, b5) in let _ = Two (h, True) in 0",
      [`Refused "later use"];
+     (* A filling that holds [k] and [x] makes the type of [g6] mention its
+        argument's type 2^64 times (#1152). *)
+     "definitions that compose the one before with itself",
+     "let f = fun u -> let rec g0 = fun (k as x) -> (fun z -> match True with ?) in "
+     ^ String.concat "" (List.init 6 (fun i ->
+         Printf.sprintf "let rec g%d = fun t -> g%d (g%d t) in " (i + 1) i i)) ^ "g6 True",
+     [`Refused "later use"];
      "a long chain of definitions",
      "let f = fun u -> let rec h0 = ? in "
      ^ String.concat "" (List.init 70 (fun i -> Printf.sprintf "let rec h%d = h%d in " (i + 1) i)) ^ "0",

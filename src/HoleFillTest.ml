@@ -730,6 +730,8 @@ let scopes = [
   (* The body of [j] makes [x] an integer, though nothing calls [j]. *)
   "a definition that fixes a variable outside it",
   {|let f = fun u -> let rec h = fun x -> let rec g = fun k -> (fun z -> ?) in let rec j = fun y -> let _ = Two (g 1, g x) in y in x in h True|}, uses_k, false;
+  "a function composed with itself",
+  {|let f = fun u -> let rec g = fun (k as x) -> (fun z -> ?) in let rec h = fun t -> g (g t) in h True|}, ["k"; "(k, x)"], true;
   "a recursive call alone",
   {|let rec g = fun k -> match k with True -> ? | False -> g True|}, uses_k, true;
   "a written type that no use reaches",
