@@ -24583,9 +24583,10 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                      verify_interface ~streams:Merged dir ("-no_ml" :: flags)
                        (example name) (target name) in
                    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st)))
-           (* [liquid_heapsort] and [liquid_heapsort_heapify] verify too, in about
-              a minute each. [bench/results/round_trip.csv] covers them. *)
-           ["liquid_simplex_step_3a", ["-prefer_bound_to_local"; "-only_off_by_1"];
+           (* [bench/results/round_trip.csv] covers the other programs. *)
+           ["liquid_heapsort", [];
+            "liquid_simplex_harder", [];
+            "liquid_simplex_step_3a", ["-prefer_bound_to_local"; "-only_off_by_1"];
             "liquid_simplex_step_5a", [];
             "liquid_simplex", ["-full_annot"];
             "liquid_gauss_rowMax_2", [];

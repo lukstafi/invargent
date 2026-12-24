@@ -1574,7 +1574,7 @@ let run_observed_abd ~settings q call ~discard ~negatives brs =
              counts.validate_limits <- (used, limit) :: counts.validate_limits
            | _ -> ());
           base.on_event ev in
-        let on_validate ({ NumEnv.kind; hit; rows; guarded } : NumEnv.validate_solve) =
+        let on_validate ({ NumEnv.kind; hit; rows; guarded; _ } : NumEnv.validate_solve) =
           if guarded then (
             counts.guarded_total <- counts.guarded_total + 1;
             if hit then counts.guarded_hits <- counts.guarded_hits + 1)
@@ -1699,6 +1699,60 @@ let c4_validate_memo_tests =
              (match run (Some Defs.Attempt_timeout) with
               | exception Defs.Attempt_timeout -> true
               | _ -> false)));
+
+    "#1110: validation under a contract starts from the larger state" >:: (fun () ->
+      let rigid_params = fvs_formula (parse_num_formula "0 <= n") in
+      let bvs = fvs_formula (parse_num_formula "0 <= i + j + l + m") in
+      let q = make_q_unis ~unis:(fvs_formula (parse_num_formula "k + k1 <= k2")) in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
+      let observe brs =
+        let seen = ref [] in
+        let module Observed = NumSort.Make (NumLogic) (struct
+            let env () = {
+              (SearchWiring.num_env ()) with
+              NumEnv.on_validate = Some (fun v -> seen := v :: !seen) }
+          end) in
+        let res = Terms.preserving_fresh_ids (fun () ->
+            Observed.abd ~settings q (mk_abd_call ~bvs ~rigid_params ())
+              ~discard:[] ~negatives:[] brs) in
+        ignore (ans_of_ok "abduction under a contract" res);
+        (* Whether each query solved has more equations than its state *)
+        List.filter_map (fun { NumEnv.kind; hit; joined; input = { state = eqs, _, _, _; eqn; _ }; _ } ->
+            if hit || kind = NumEnv.Validate_concl then None
+            else Some (kind, List.length eqn > NumLogic.MonMap.cardinal eqs, joined)) !seen in
+      (* The candidate binds one variable per branch, so it soon has more
+         equations than a premise. The requirements of the last two branches
+         share no variable with it, so there only the premise is checked. *)
+      let brs last = List.map br_of [
+          "0 <= n", "i = n";
+          "1 <= n", "j = n + 1";
+          "2 <= n ∧ k = n", "l = k + 2";
+          "3 <= n", "m = n + 3";
+          "0 <= n ∧ i <= n + 1 ∧ k1 = 3 ∧ k2 = 4", "0 <= k1"] @ [last] in
+      let linear = observe (brs (br_of ("0 <= n ∧ i <= n + 1 ∧ 3 <= k2", "0 <= k2"))) in
+      List.iter (fun (_, larger, joined) ->
+          assert_equal ~printer:string_of_bool larger joined) linear;
+      assert_bool "no smaller candidate"
+        (List.exists (fun (_, larger, _) -> not larger) linear);
+      List.iter (fun (kind, label) ->
+          assert_bool (label ^ ": no larger candidate")
+            (List.exists (fun (kind', _, joined) -> kind' = kind && joined) linear))
+        [NumEnv.Validate_prem, "premise"; NumEnv.Validate_live, "liveness"];
+      (* Joining may charge other rows for a product, so no query with one
+         is joined. The other branches still are. *)
+      let k2 = Lin (1, 1, VNam (Num_sort, "k2")) in
+      let last joinable =
+        let square = if joinable then k2 else Mul [k2; k2] in
+        let prem = parse_num_formula "0 <= n ∧ i <= n + 1 ∧ 3 <= k2"
+                   @ NumLogic.sort_formula [A (Num_atom (Leq (k2, square, dummy_loc)))] in
+        true, [], prem, parse_num_formula "0 <= k2" in
+      let live joinable = List.filter_map (fun (kind, larger, joined) ->
+          if kind = NumEnv.Validate_live && larger then Some joined else None)
+          (observe (brs (last joinable))) in
+      assert_bool "a linear premise is joined" (List.mem true (live true));
+      let nonlinear = live false in
+      assert_bool "no query with a product" (nonlinear <> []);
+      assert_bool "a premise with a product is not joined" (not (List.mem true nonlinear)));
 
     "c4: R4 validate memo records prem/concl/live hits on full #361 matrix" >:: (fun () ->
       let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in

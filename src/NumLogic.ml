@@ -1824,13 +1824,16 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let more_eqn', more_ineqn', more_optis', more_suboptis' =
     split_formula cnj' in
   let more_eqn = eqs'_popped @ more_eqn' @ more_eqn
-  and more_ineqn = ineqs'_popped @ more_ineqn' @ more_ineqn
+  and more_ineqn = more_ineqn' @ more_ineqn
   and more_optis = more_optis' @ more_optis
   and more_suboptis = more_suboptis' @ more_suboptis in
   let eqn = eqn @ more_eqn in
   let optis = optis @ more_optis in
   let suboptis = suboptis @ more_suboptis in
-  let ineqn0 = if more_ineqn = [] then ineqn else ineqn @ more_ineqn in
+  (* [cmp_w] ties rows with the same first term, so the order given decides
+     which is projected first. Bounds that [eqs'] displaces go before the new
+     rows, like those that [eqn] displaces below. *)
+  let ineqn0 = ineqs'_popped @ if more_ineqn = [] then ineqn else ineqn @ more_ineqn in
   assert (not strict || eqn = []);
   let eqn =
     if MonMap.is_empty eqs then eqn
@@ -2116,6 +2119,16 @@ let solve ?round_int ?strict ?charge ?reduce_pending
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
   state
+
+(* Reduced equations do not depend on the order they are added in. The
+   inequalities start from the same solved [ineqs] as in [solve], and in the
+   same order, so [charge] sees the same rows. Substitution charges rows too
+   when it expands a product, and those can differ. *)
+let solve_joined ?charge ~solved ~eqs ~ineqs ~optis ~suboptis ~ineqn
+    ~cmp_v ~cmp_w uni_v =
+  let joined, _, _, _ =
+    solve ?charge ~eqs:solved ~eqn:(unsubst eqs) ~cmp_v ~cmp_w uni_v in
+  solve ?charge ~eqs':joined ~ineqs ~optis ~suboptis ~ineqn ~cmp_v ~cmp_w uni_v
 
 let fvs_w (vars, _, _) =
   List.fold_left (fun acc (m, _) -> VarSet.union (Coord.vars m) acc) VarSet.empty vars
