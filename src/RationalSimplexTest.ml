@@ -437,9 +437,9 @@ let show_simplex result (st : RationalSimplex.stats) =
     "%s rows, phase I %d in %d runs, phase II %d, %d dense, %d sparse, \
      %d/%d bits, %dx%d%s"
     (show_rows result) st.phase1_pivots st.phase1_runs st.phase2_pivots
-    st.dense_pivot_work st.pivot_row_ops st.max_num_bits st.max_den_bits
+    st.reduce.pivots st.pivot_row_ops st.max_num_bits st.max_den_bits
     st.max_active_rows st.max_active_vars
-    (if st.budget_exhausted > 0 then ", out of fuel" else "")
+    (if st.reduce.budget_exhausted > 0 then ", out of fuel" else "")
 
 (* The search's own fuel and batch size in [NumDisjElim]. *)
 let seidel_reducer ?(fuel = 200_000) ?allow_premise_row ~stats mode =
@@ -565,7 +565,7 @@ let tests = "RationalSimplex" >::: [
         assert_bool "Beale objective is bounded above by 5/4"
           (RationalSimplex.entails_counterexample_dict ~budget ~stats dict obj_le_opt = None);
         assert_bool "Beale solved well inside 200 dense pivot units"
-          (stats.dense_pivot_work > 0 && stats.dense_pivot_work <= 200);
+          (stats.reduce.pivots > 0 && stats.reduce.pivots <= 200);
         (* Objective bit-growth accounting: large rational objective updates bit maxima. *)
         let bit_stats = RationalSimplex.make_stats () in
         let simple = cycle_rows_of "0 ≤ x1 ∧ x1 ≤ 1" in
@@ -664,7 +664,7 @@ let tests = "RationalSimplex" >::: [
             let new', old' = r ~cmp_m MonMap.empty cand prems in
             assert_equal ~printer:string_of_int 0 (List.length new');
             assert_equal ~printer:string_of_int 2 (List.length old');
-            assert_equal ~printer:string_of_int 1 stats.lp_dropped_new)
+            assert_equal ~printer:string_of_int 1 stats.reduce.lp_dropped_new)
           [NumLinear.Lp_pending; NumLinear.Lp_with_ineqs];
         (* Stratification: bounds stored under x < y must not prune y <= z1. *)
         let _, ineqs_xy, _, _ =
@@ -727,15 +727,15 @@ let tests = "RationalSimplex" >::: [
         let r_low = mk_reducer ~pivot_budget:1 ~stats:low_stats () in
         let new_low, _ = r_low ~cmp_m MonMap.empty cand prems in
         assert_equal ~printer:string_of_int 1 (List.length new_low);
-        assert_bool "exhaustion recorded" (low_stats.budget_exhausted > 0);
+        assert_bool "exhaustion recorded" (low_stats.reduce.budget_exhausted > 0);
         assert_bool "dense_pivot_work never exceeds pivot_budget"
-          (low_stats.dense_pivot_work <= 1);
+          (low_stats.reduce.pivots <= 1);
         assert_bool "pivot_row_ops never exceeds dense_pivot_work"
-          (low_stats.pivot_row_ops <= low_stats.dense_pivot_work);
-        let calls_after = low_stats.calls in
+          (low_stats.pivot_row_ops <= low_stats.reduce.pivots);
+        let calls_after = low_stats.reduce.calls in
         let new_low2, _ = r_low ~cmp_m MonMap.empty cand prems in
         assert_equal ~printer:string_of_int 1 (List.length new_low2);
-        assert_equal ~printer:string_of_int calls_after low_stats.calls;
+        assert_equal ~printer:string_of_int calls_after low_stats.reduce.calls;
         (* Tight row-limit negative control: baseline fails at lp_rows, simplex passes. *)
         let cnj =
           numeric_formula
@@ -802,11 +802,11 @@ let tests = "RationalSimplex" >::: [
           | `Ok (u, sol), `Ok (exp_u, exp_pivots, exp_dense, exp_ops, exp_exhaust) ->
             assert_equal ~msg:(label ^ " rows") ~printer:string_of_int exp_u u;
             assert_equal ~msg:(label ^ " exhaust") ~printer:string_of_int
-              exp_exhaust st.budget_exhausted;
+              exp_exhaust st.reduce.budget_exhausted;
             assert_equal ~msg:(label ^ " pivots") ~printer:string_of_int
               exp_pivots (st.phase1_pivots + st.phase2_pivots);
             assert_equal ~msg:(label ^ " dense_pivot_work") ~printer:string_of_int
-              exp_dense st.dense_pivot_work;
+              exp_dense st.reduce.pivots;
             assert_equal ~msg:(label ^ " pivot_row_ops") ~printer:string_of_int
               exp_ops st.pivot_row_ops;
             Some (sol, st)
@@ -814,9 +814,9 @@ let tests = "RationalSimplex" >::: [
             assert_equal ~msg:(label ^ " rows") ~printer:string_of_int exp_u u;
             assert_equal ~msg:(label ^ " refused") ~printer:string_of_int exp_r r;
             assert_equal ~msg:(label ^ " exhaust") ~printer:string_of_int
-              exp_exhaust st.budget_exhausted;
+              exp_exhaust st.reduce.budget_exhausted;
             assert_equal ~msg:(label ^ " dense_pivot_work") ~printer:string_of_int
-              exp_dense st.dense_pivot_work;
+              exp_dense st.reduce.pivots;
             assert_equal ~msg:(label ^ " pivot_row_ops") ~printer:string_of_int
               exp_ops st.pivot_row_ops;
             None
@@ -870,7 +870,7 @@ let tests = "RationalSimplex" >::: [
                 (* Equal-accounting, equal-row comparison: dense simplex vs dense Seidel. *)
                 assert_bool
                   (name ^ " Simplex " ^ mode_name ^ " beats equal-row Seidel on dense pivot work")
-                  (stats.dense_pivot_work < seidel_equal_pivots);
+                  (stats.reduce.pivots < seidel_equal_pivots);
                 let proj = project_visible ~vars:cap.private_vars sol in
                 assert_bool (name ^ " unreduced => simplex " ^ mode_name)
                   (implies_cnj (satisfiable_exn ref_proj) proj);
@@ -1045,7 +1045,34 @@ let tests = "RationalSimplex" >::: [
           (fun () -> stats.infeasible_stops);
         let stats = RationalSimplex.make_stats () in
         check "simplex" (fun () -> simplex_reducer ~stats NumLinear.Lp_with_ineqs)
-          (fun () -> stats.infeasible_runs));
+          (fun () -> stats.reduce.infeasible_stops));
+
+    "#29: a stronger premise drops a row without an LP query" >:: (fun () ->
+        let cmp_v = compare in
+        let cmp_m = cmp_mon cmp_v in
+        let row s =
+          let _, leqs, _, _ = split_flatten ~cmp_v (numeric_formula s) in
+          List.hd leqs in
+        (* The duplicate check remembers only rows that may be premises, so it
+           misses a weak row that comes before the stronger one. *)
+        let weak = row "x ≤ 3" and strong = row "x ≤ 2" in
+        let allow_premise_row w = w != weak in
+        let mode = NumLinear.Lp_with_ineqs and pivot_budget = 1_000 in
+        let check name (reducer : NumLogic.proj_reducer)
+            (stats : NumLinear.lp_reduce_stats) =
+          let added, pending = reducer ~cmp_m MonMap.empty [weak; strong] [] in
+          assert_bool (name ^ " keeps the stronger row alone")
+            ((added, pending) = ([strong], []));
+          assert_equal ~msg:(name ^ " LP drops") ~printer:string_of_int
+            1 stats.lp_dropped_new;
+          assert_equal ~msg:(name ^ " LP queries") ~printer:string_of_int
+            0 stats.lp_queries in
+        let stats = NumLinear.make_lp_reduce_stats () in
+        check "Seidel" (NumLinear.make_pending_reducer ~mode ~pivot_budget
+                          ~allow_premise_row ~stats ()) stats;
+        let stats = RationalSimplex.make_stats () in
+        check "simplex" (RationalSimplex.make_pending_reducer ~mode ~pivot_budget
+                           ~allow_premise_row ~stats ()) stats.reduce);
 
     "#29: both reducers stop at infeasible premises on heap branch 6" >:: (fun () ->
         let replayed = List.mapi (fun i (r : NumEnv.region_solve) ->
@@ -1090,9 +1117,9 @@ let tests = "RationalSimplex" >::: [
             (sum (fun (_, (s, _), _) -> s.NumLinear.budget_exhausted))
             (sum (fun (_, (s, _), _) -> s.NumLinear.infeasible_stops))
             (sum (fun (_, _, (_, rows)) -> rows))
-            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.dense_pivot_work))
-            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.budget_exhausted))
-            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.infeasible_runs))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.reduce.pivots))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.reduce.budget_exhausted))
+            (sum (fun (_, _, (x, _)) -> x.RationalSimplex.reduce.infeasible_stops))
             (sum (fun (_, _, (x, _)) -> x.RationalSimplex.phase1_pivots))
             (sum (fun (_, _, (x, _)) -> x.RationalSimplex.phase1_runs))
             (sum (fun (_, _, (x, _)) -> x.RationalSimplex.phase2_pivots)) in

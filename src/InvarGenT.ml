@@ -1465,6 +1465,16 @@ let cli_options ?on_item_event ?on_normalized ?check () =
         Printf.eprintf "Strategies reached: %s\n%!"
           (String.concat "," (List.map (fun s -> s.Strategy.name) (Strategy.reached ()))))),
     " On exit, print the proposal strategies this run consulted";
+    "-reducer_counts", Arg.Unit (fun () ->
+        if !SearchConfig.reducer_stats = None then begin
+          let stats = NumLinear.make_lp_reduce_stats () in
+          SearchConfig.reducer_stats := Some stats;
+          at_exit (fun () ->
+              Printf.eprintf
+                "Pending-row reducer: regions=%d infeasible_stops=%d work=%d out_of_fuel=%d\n%!"
+                stats.regions stats.infeasible_stops stats.pivots stats.budget_exhausted)
+        end),
+    " On exit, print to stderr how much work the pending-row reducer did in this run";
     "-trace", Arg.Unit Trace.to_stderr,
     " Print each search pass and which numeric abduction attempt answered, to stderr";
     "-trace_answers", Arg.Unit Trace.answers_to_stderr,

@@ -12,33 +12,26 @@
 *)
 
 (** Raised when a simplex pivot would exceed the remaining pivot-work
-    budget. *)
+    budget. The same exception as {!NumLinear.Lp_budget_exhausted}. *)
 exception Budget_exhausted
 
 (** Counters collected across a simplex reducer or standalone query.
-    [dense_pivot_work] charges [max 1 m] per pivot (every constraint row of
-    the current tableau) and is the unit charged against [pivot_budget],
-    matching {!NumLinear.Linear.cycle_point}'s dense row-count accounting.
+    [reduce] holds the counts that every LP method reports. Its [pivots] grows
+    by [max 1 m] per pivot (every constraint row of the current tableau), the
+    unit charged against [pivot_budget], matching
+    {!NumLinear.Linear.cycle_point}'s dense row-count accounting. A pivot that
+    [pivot_budget] cannot cover is refused and not charged. Only a reducer
+    counts [infeasible_stops]; a standalone query does not.
     [pivot_row_ops] records the sparser count of rows actually updated per
     pivot (the pivot row plus each row with a nonzero entering-column entry).
     [max_num_bits] and [max_den_bits] track peak numerator and denominator
-    bit lengths across constraints, right-hand sides, and objectives.
-    [infeasible_runs] counts the Phase I runs that proved their premises
-    infeasible, at most one in a solver call. *)
+    bit lengths across constraints, right-hand sides, and objectives. *)
 type stats = {
-  mutable calls : int;
-  mutable lp_queries : int;
+  reduce : NumLinear.lp_reduce_stats;
   mutable phase1_runs : int;
   mutable phase1_pivots : int;
-  mutable infeasible_runs : int;
   mutable phase2_pivots : int;
   mutable pivot_row_ops : int;
-  mutable dense_pivot_work : int;
-  mutable scale_dropped : int;
-  mutable witness_hits : int;
-  mutable lp_dropped_new : int;
-  mutable lp_dropped_old : int;
-  mutable budget_exhausted : int;
   mutable max_active_vars : int;
   mutable max_active_rows : int;
   mutable max_num_bits : int;
@@ -87,12 +80,9 @@ val entails :
     to zero). *)
 val eval_w : Num.num Defs.VarMap.t -> NumLinear.Linear.w -> Num.num
 
-(** Build a pure per-region pending-row reducer for {!NumLogic.solve} matching
-    {!NumLinear.make_pending_reducer}'s stratification, premise-eligibility
-    rules ([can_expand_w] and [allow_premise_row]), and fallback semantics,
-    using bounded exact rational simplex in place of Seidel recursion. It
-    also returns {!NumLinear.refuted_batch} for infeasible premises. Pruning
-    tests them too here, since Phase II needs a feasible basis. *)
+(** {!NumLinear.make_pending_reducer} with bounded exact rational simplex in
+    place of Seidel's method. Pruning also tests its premises here, since
+    Phase II needs a feasible basis. *)
 val make_pending_reducer :
   mode:NumLinear.lp_reduce_mode ->
   pivot_budget:int ->

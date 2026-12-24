@@ -124,11 +124,16 @@ let row_dominated (vs1,c1,_) (vs2,c2,_) =
   c1 <=/ c2 && List.length vs1 = List.length vs2 &&
   List.for_all2 (fun (v1,k1) (v2,k2) -> v1 = v2 && k1 =/ k2) vs1 vs2
 
+(* [dominated_by parent row] tells whether one row of [parent] implies [row]. *)
+let dominated_by parent =
+  let parent = List.map normalize_cycle_row parent in
+  fun row -> List.exists (row_dominated (normalize_cycle_row row)) parent
+
 (* A nonempty polyhedron entails a row iff its homogenized cone has no
    point with violation at least one. A recession violation can be added to
    any feasible base point. Keep all intermediate coefficients rational.
    Returns [None] on entailment or [Some (q, scale)] violating [row]. *)
-let cycle_entails_counterexample ?lp_count ?pivot ?(avoid = VarSet.empty) parent loc =
+let cone_counterexample ?pivot ~avoid parent loc =
   let open CycleLinear in
   let cmp_v = state_cmp_v in
   let parent_vars =
@@ -143,26 +148,30 @@ let cycle_entails_counterexample ?lp_count ?pivot ?(avoid = VarSet.empty) parent
     lift, ([scale,!/(-1)],!/0,loc)::List.map lift parent in
   let scale = fresh_scale parent_vars in
   let lift, cone = build_cone scale in
-  let norm_parent = List.map normalize_cycle_row parent in
+  fun row ->
+    let scale, lift, cone =
+      if VarSet.mem scale (fvs_w row) then
+        let scale' = fresh_scale (VarSet.union parent_vars (fvs_w row)) in
+        let lift', cone' = build_cone scale' in
+        scale', lift', cone'
+      else scale, lift, cone in
+    let vs,_,lc = mult !/(-1) (lift row) in
+    match cycle_point ?pivot ((vs,!/1,lc)::cone) with
+    | None -> None
+    | Some q ->
+      let s = try VarMap.find scale q with Not_found -> !/0 in
+      Some (VarMap.remove scale q, s)
+
+let cycle_entails_counterexample ?lp_count ?pivot parent loc =
+  let counterexample =
+    cone_counterexample ?pivot ~avoid:VarSet.empty parent loc in
+  let dominated = dominated_by parent in
   fun ((vars,c,_) as row) ->
     if vars=[] then (if c <=/ !/0 then None else Some (VarMap.empty, !/1))
-    else
-      let norm_row = normalize_cycle_row row in
-      if List.exists (row_dominated norm_row) norm_parent then None
-      else (
-        (match lp_count with Some r -> incr r | None -> ());
-        let scale, lift, cone =
-          if VarSet.mem scale (fvs_w row) then
-            let scale' = fresh_scale (VarSet.union parent_vars (fvs_w row)) in
-            let lift', cone' = build_cone scale' in
-            scale', lift', cone'
-          else scale, lift, cone in
-        let vs,_,lc = mult !/(-1) (lift row) in
-        match cycle_point ?pivot ((vs,!/1,lc)::cone) with
-        | None -> None
-        | Some q ->
-          let s = try VarMap.find scale q with Not_found -> !/0 in
-          Some (VarMap.remove scale q, s))
+    else if dominated row then None
+    else (
+      Option.iter incr lp_count;
+      counterexample row)
 
 let cycle_entails ?pivot parent loc =
   let ce = cycle_entails_counterexample ?pivot parent loc in
@@ -606,6 +615,7 @@ type lp_reduce_mode =
   | Lp_with_ineqs
 
 type lp_reduce_stats = {
+  mutable regions : int;
   mutable calls : int;
   mutable lp_queries : int;
   mutable pivots : int;
@@ -618,6 +628,7 @@ type lp_reduce_stats = {
 }
 
 let make_lp_reduce_stats () = {
+  regions = 0;
   calls = 0;
   lp_queries = 0;
   pivots = 0;
@@ -638,6 +649,34 @@ exception Infeasible_premises
    pairing another pending row. *)
 let refuted_batch = [[], !/1, dummy_loc], []
 
+type lp_method = {
+  find_point :
+    avoid:VarSet.t -> CycleLinear.w list ->
+    num VarMap.t * (CycleLinear.w -> num VarMap.t Lazy.t option);
+  entails : avoid:VarSet.t -> CycleLinear.w list -> CycleLinear.w -> bool;
+}
+
+let seidel ~budget ~stats =
+  let pivot n =
+    stats.pivots <- stats.pivots + n;
+    budget := !budget - n;
+    if !budget <= 0 then raise Lp_budget_exhausted in
+  {
+    find_point = (fun ~avoid premises ->
+        match cycle_point ~pivot premises with
+        | None -> raise Infeasible_premises
+        | Some point ->
+          let counterexample =
+            cone_counterexample ~pivot ~avoid premises dummy_loc in
+          point, fun row ->
+            Option.map (fun ce -> lazy (witness_point point ce row))
+              (counterexample row));
+    entails = (fun ~avoid premises ->
+        let counterexample =
+          cone_counterexample ~pivot ~avoid premises dummy_loc in
+        fun row -> counterexample row = None);
+  }
+
 type tagged_lin = {
   idx : int;
   is_new : bool;
@@ -647,15 +686,11 @@ type tagged_lin = {
   norm_c : num;
 }
 
-let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
+let make_pending_reducer ?(lp = seidel) ~mode ~pivot_budget ?(min_batch = 0)
     ?(allow_premise_row = fun _ -> true) ?stats () =
   let budget = ref pivot_budget in
   let stats = match stats with Some s -> s | None -> make_lp_reduce_stats () in
-  let lp_count = ref 0 in
-  let pivot n =
-    stats.pivots <- stats.pivots + n;
-    budget := !budget - n;
-    if !budget <= 0 then raise Lp_budget_exhausted in
+  let lp = lp ~budget ~stats and used = ref false in
   let lead_mon (mons, _, _) =
     match mons with (m, _) :: _ -> Some m | [] -> None in
   let linearize_row w =
@@ -687,6 +722,9 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
        List.length more_ineqn + List.length ineqn < min_batch
     then more_ineqn, ineqn
     else try
+      if not !used then (
+        used := true;
+        stats.regions <- stats.regions + 1);
       stats.calls <- stats.calls + 1;
       let n_new = List.length more_ineqn in
       let n_old = List.length ineqn in
@@ -729,6 +767,10 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
       let drop_item item =
         if item.is_new then keep_new.(item.idx) <- false
         else keep_old.(item.idx) <- false in
+      let drop_implied item =
+        drop_item item;
+        if item.is_new then stats.lp_dropped_new <- stats.lp_dropped_new + 1
+        else stats.lp_dropped_old <- stats.lp_dropped_old + 1 in
       let tier0_dedup fixed_rows old_items new_items =
         let open CycleLinear in
         let fixed_idx =
@@ -801,80 +843,65 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
         if items = [] || premises = [] || !budget <= 0 then items
         else
           Terms.preserving_fresh_ids (fun () ->
-              let before_lp = !lp_count in
-              let res =
-                try
-                  match cycle_point ~pivot premises with
-                  | None ->
-                    stats.infeasible_stops <- stats.infeasible_stops + 1;
-                    raise Infeasible_premises
-                  | Some base_pt ->
-                    let ce_check =
-                      cycle_entails_counterexample ~lp_count ~pivot ~avoid premises dummy_loc in
-                    let witnesses = ref [base_pt] in
-                    let witness_count = ref 1 in
-                    let rec loop acc = function
-                      | [] -> List.rev acc
-                      | item :: rest ->
-                        if List.exists (fun pt -> eval_w pt item.lin >/ !/0) !witnesses then (
-                          stats.witness_hits <- stats.witness_hits + 1;
-                          loop (item :: acc) rest)
-                        else
-                          match ce_check item.lin with
-                          | None ->
-                            drop_item item;
-                            stats.lp_dropped_new <- stats.lp_dropped_new + 1;
-                            loop acc rest
-                          | Some ce ->
-                            if !witness_count < 32 then (
-                              let pt = witness_point base_pt ce item.lin in
-                              witnesses := pt :: !witnesses;
-                              incr witness_count);
-                            loop (item :: acc) rest in
-                    loop [] items
-                with Lp_budget_exhausted ->
-                  stats.budget_exhausted <- stats.budget_exhausted + 1;
-                  List.filter (fun item ->
-                      if item.is_new then keep_new.(item.idx) else keep_old.(item.idx))
-                    items in
-              stats.lp_queries <- stats.lp_queries + (!lp_count - before_lp);
-              res) in
+              try
+                let base_pt, violation = lp.find_point ~avoid premises in
+                let dominated = dominated_by premises in
+                let witnesses = ref [base_pt] in
+                let witness_count = ref 1 in
+                let rec loop acc = function
+                  | [] -> List.rev acc
+                  | item :: rest ->
+                    if List.exists (fun pt -> eval_w pt item.lin >/ !/0) !witnesses then (
+                      stats.witness_hits <- stats.witness_hits + 1;
+                      loop (item :: acc) rest)
+                    else if dominated item.lin then (
+                      drop_implied item;
+                      loop acc rest)
+                    else (
+                      stats.lp_queries <- stats.lp_queries + 1;
+                      match violation item.lin with
+                      | None ->
+                        drop_implied item;
+                        loop acc rest
+                      | Some pt ->
+                        if !witness_count < 32 then (
+                          witnesses := Lazy.force pt :: !witnesses;
+                          incr witness_count);
+                        loop (item :: acc) rest) in
+                loop [] items
+              with Lp_budget_exhausted ->
+                stats.budget_exhausted <- stats.budget_exhausted + 1;
+                List.filter (fun item ->
+                    if item.is_new then keep_new.(item.idx) else keep_old.(item.idx))
+                  items) in
       let premise_lins items =
         List.filter_map (fun x -> if x.can_be_premise then Some x.lin else None) items in
       let lp_prune_subset fixed_rows items =
         if items = [] || !budget <= 0 then items
         else
           Terms.preserving_fresh_ids (fun () ->
-              let before_lp = !lp_count in
-              let res =
-                let rec take kept = function
-                  | [] -> List.rev kept
-                  | item :: rest ->
-                    let others =
-                      fixed_rows @
-                      premise_lins (List.rev kept) @
-                      premise_lins rest in
-                    if others = [] then take (item :: kept) rest
-                    else
-                      try
-                        let ce =
-                          cycle_entails_counterexample ~lp_count ~pivot ~avoid
-                            others dummy_loc item.lin in
-                        match ce with
-                        | None ->
-                          drop_item item;
-                          if item.is_new then
-                            stats.lp_dropped_new <- stats.lp_dropped_new + 1
-                          else
-                            stats.lp_dropped_old <- stats.lp_dropped_old + 1;
-                          take kept rest
-                        | Some _ -> take (item :: kept) rest
-                      with Lp_budget_exhausted ->
-                        stats.budget_exhausted <- stats.budget_exhausted + 1;
-                        List.rev_append kept (item :: rest) in
-                take [] items in
-              stats.lp_queries <- stats.lp_queries + (!lp_count - before_lp);
-              res) in
+              let rec take kept = function
+                | [] -> List.rev kept
+                | item :: rest ->
+                  let others =
+                    fixed_rows @
+                    premise_lins (List.rev kept) @
+                    premise_lins rest in
+                  if others = [] then take (item :: kept) rest
+                  else
+                    try
+                      let entailed = lp.entails ~avoid others in
+                      if dominated_by others item.lin ||
+                         (stats.lp_queries <- stats.lp_queries + 1;
+                          entailed item.lin)
+                      then (
+                        drop_implied item;
+                        take kept rest)
+                      else take (item :: kept) rest
+                    with Lp_budget_exhausted ->
+                      stats.budget_exhausted <- stats.budget_exhausted + 1;
+                      List.rev_append kept (item :: rest) in
+              take [] items) in
       List.iter (fun m ->
           let ineqs_L = try MonMap.find m ineqs_by_m with Not_found -> [] in
           let old_L =
@@ -914,4 +941,6 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
           | x :: xs -> loop (i + 1) (if keep.(i) then x :: acc else acc) xs in
         loop 0 [] rows in
       filter_arr keep_new more_ineqn, filter_arr keep_old ineqn
-    with Infeasible_premises -> refuted_batch
+    with Infeasible_premises ->
+      stats.infeasible_stops <- stats.infeasible_stops + 1;
+      refuted_batch

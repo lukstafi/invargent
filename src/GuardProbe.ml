@@ -142,7 +142,7 @@ let honoured = [
   "-postcond_rotations"; "-postcond_opti_limit"; "-postcond_subopti_limit";
   "-disable"; "-no_cycles";
   "-check_solver"; "-check_log"; "-check_rlimit"; "-check_timeout";
-  "-reached"; "-trace"; "-trace_answers";
+  "-reached"; "-reducer_counts"; "-trace"; "-trace_answers";
 ]
 
 let refusal = function

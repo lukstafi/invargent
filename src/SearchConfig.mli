@@ -39,6 +39,10 @@ val disj_step : int array
 val convergence_step : int option ref
 val last_solve_pass : int ref
 
+(** The totals of the pending-row reducers of this run, when [-reducer_counts]
+    asks for them. *)
+val reducer_stats : NumLinear.lp_reduce_stats option ref
+
 (** {2 Numeric abduction and generalization parameters} *)
 
 val num_abd_rotations : int ref

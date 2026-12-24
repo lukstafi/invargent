@@ -34,6 +34,7 @@ let neg_constrns = ref true
 let disj_step = [|1; 1; 2; 3; 4; 8|]
 let convergence_step = ref None
 let last_solve_pass = ref (-1)
+let reducer_stats = ref None
 
 (* Numeric abduction and generalization parameters *)
 let num_abd_rotations = ref 3

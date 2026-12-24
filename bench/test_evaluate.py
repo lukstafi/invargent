@@ -7687,6 +7687,7 @@ class ParityTallyTest(unittest.TestCase):
                 (["--drop-flag", "-iterations_timeout 24"], "without a value"),
                 (["--add-flag", "-check_timeout 5"], "reserved: use --check-timeout"),
                 (["--add-flag", "-trace"], "reserved: use --cli-pass-counts"),
+                (["--add-flag", "-reducer_counts"], "reserved: use --reducer-counts"),
                 (["--add-flag", "-no_check"], "reserved: the tally sets it"),
                 (["--add-flag", "-check_log log"], "reserved: it changes"),
                 (["--add-flag", "-horn_check_answer"], "reserved: it changes"),
@@ -7788,6 +7789,48 @@ class ParityTallyTest(unittest.TestCase):
             with self.subTest(status=status, out=out, err=err):
                 result = parity_tally.classify_run(status, out, None, [], None)
                 self.assertEqual(parity_tally.traced_pass_count(err, result), expected)
+
+    def test_reducer_counts(self):
+        report = "Pending-row reducer: regions=3 infeasible_stops=1 work=40 out_of_fuel=0\n"
+        blank = ("",) * 4
+        for status, err, counts, detail in (
+            (2, "Syntax error\n" + report, ("3", "1", "40", "0"), "Syntax error"),
+            (2, "Syntax error\n", blank, "Syntax error"),
+            (2, "Syntax error\n" + report[:-3] + "\n", blank, None),
+            (None, "", blank, ""),
+        ):
+            with self.subTest(status=status, err=err), mock.patch.object(
+                    evaluate, "run_split", return_value=(status, "", err, 0.0)):
+                result = parity_tally.run_single(
+                    "compiler", "p", b"", ["-reducer_counts"], 0, 1, (), None)
+                self.assertEqual(result["reducer_counts"], counts)
+                if detail is not None:
+                    self.assertEqual(result["detail"], detail)
+
+    def test_reducer_counts_from_the_compiler(self):
+        command = [evaluate.DEV_EXE, "-no_check", "-no_ml", "-no_verif"]
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            shutil.copy(os.path.join(evaluate.EXAMPLES, "binomial_heap_merge.gadt"), scratch)
+            for flags, lines in (([], 0), (["-reducer_counts"], 1)):
+                proc = subprocess.run(command + flags + ["binomial_heap_merge.gadt"], cwd=scratch,
+                                      capture_output=True, text=True, timeout=120)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertNotIn("Pending-row reducer", proc.stdout)
+                self.assertEqual(proc.stderr.count("Pending-row reducer"), lines)
+            out = os.path.join(scratch, "tally")
+            proc = subprocess.run(
+                [sys.executable, "-B", PARITY_TALLY_PY, "--no-build", "--jobs", "1",
+                 "--base-compiler", evaluate.DEV_EXE, "--reducer-counts", "--out", out,
+                 "binomial_heap_merge", "binary_plus"],
+                cwd=ROOT, capture_output=True, text=True, timeout=240)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            for side in ("base.csv", "head.csv"):
+                heap, plus = read_csv_rows(os.path.join(out, side))
+                self.assertIn("-reducer_counts", heap["flags"].split())
+                # Four different values, so that a swapped pair shows.
+                self.assertEqual([heap[c] for c in parity_tally.REDUCER_COLUMNS],
+                                 ["42", "1", "12828", "0"])
+                self.assertEqual([plus[c] for c in parity_tally.REDUCER_COLUMNS], ["0"] * 4)
 
     @staticmethod
     def suite_header(compiler, timeout=60000, revision=None):
@@ -8746,7 +8789,7 @@ class ParityTallyTest(unittest.TestCase):
                     f"        '#!{sys.executable}\\n'\n"
                     "        'import sys\\n'\n"
                     "        'ver = ' + repr(ver) + '\\n'\n"
-                    "        'if sys.argv[-1] == \"-help\": sys.exit(2 * (ver == \"v1\" and \"-v2_only\" in sys.argv))\\n'\n"
+                    "        'if sys.argv[-1] == \"-help\": sys.exit(2 * (ver == \"v1\" and bool({\"-v2_only\", \"-reducer_counts\"} & set(sys.argv))))\\n'\n"
                     "        'prog = sys.argv[-1][:-5]\\n'\n"
                     "        'if prog == \"alpha\":\\n'\n"
                     "        '    sig = \"val a : Integer 1\\\\n\" if ver == \"v1\" else \"val a : Integer 2\\\\n\"\\n'\n"
@@ -8829,6 +8872,9 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(rc, 1, out + err)
             self.assertIn("base-src", err)
             self.assertIn("does not accept -v2_only", err)
+            rc, out, err = run_in_repo(["--reducer-counts"] + flag_args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("does not accept -reducer_counts", err)
             rc, out, err = run_in_repo(["--drop-flag", "-prefer_guess"] + flag_args)
             self.assertEqual(rc, 1, out + err)
             self.assertIn("no selected fixture has -prefer_guess", err)

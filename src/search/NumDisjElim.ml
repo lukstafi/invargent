@@ -212,7 +212,9 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                      [MonMap.filter] or [export_row]
                      (after implicit substitution, pivot normalization, or
                      stronger-bound replacement), fall back to an unreduced solve. *)
-                  let lp_stats = NumLinear.make_lp_reduce_stats () in
+                  let lp_stats = match env.reducer_stats with
+                    | Some stats -> stats
+                    | None -> NumLinear.make_lp_reduce_stats () in
                   let lp_dropped () =
                     lp_stats.scale_dropped + lp_stats.lp_dropped_new +
                     lp_stats.lp_dropped_old in

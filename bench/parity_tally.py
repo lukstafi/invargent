@@ -99,6 +99,12 @@ Without a pass, only a parse or value-restriction rejection identifies a
 refusal before search. Interrupted runs and missing or malformed evidence
 leave the count unavailable. The optional columns never supply suite budgets.
 
+`--reducer-counts` adds `-reducer_counts` to every selected fixture's flags, on
+both sides of a comparison, and records the checked run's report in the
+`new_reducer_*` columns. It reads only a complete stderr line in the form that
+option prints. The cells are empty when the run printed none, as after a
+timeout. A compiler without the option is refused before any fixture runs.
+
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors, checker solver
 infrastructure failures, or exit 0 without `.gadti`). Whenever `--compiler`,
@@ -206,6 +212,10 @@ TRACE_PASS = re.compile(
     r"TRACE pass [0-9]+(?: restart)?(?: retry)?(?: supplier)?"
     r" pass_count=([1-9][0-9]*) t=[0-9]+\.[0-9]{3}s"
 )
+REDUCER_REPORT = re.compile(
+    r"Pending-row reducer: regions=([0-9]+) infeasible_stops=([0-9]+)"
+    r" work=([0-9]+) out_of_fuel=([0-9]+)"
+)
 FLAG_NAME = re.compile(r"-[A-Za-z][A-Za-z0-9_]*")
 # Options `--add-flag` refuses: those the tally passes itself, and those that
 # replace the inference run or change the output the tally classifies.
@@ -214,6 +224,7 @@ FLAG_NAME = re.compile(r"-[A-Za-z][A-Za-z0-9_]*")
 RESERVED_FLAGS = {
     "-check_timeout": "use --check-timeout",
     "-trace": "use --cli-pass-counts",
+    "-reducer_counts": "use --reducer-counts",
     # Its value is an executable that `--out` could overwrite unnoticed.
     "-check_solver": "the tally runs z3, whose version the header records",
     **dict.fromkeys(("-no_verif", "-no_ml", "-no_check"), "the tally sets it"),
@@ -226,6 +237,8 @@ RESERVED_FLAGS = {
     ),
 }
 PASS_COLUMNS = ("new_max_pass_count", "new_pass_count_source")
+REDUCER_COLUMNS = ("new_reducer_regions", "new_reducer_infeasible_stops",
+                   "new_reducer_work", "new_reducer_out_of_fuel")
 OUNIT_COORDINATOR = re.compile(r"\d{4}-\d{2}-\d{2}T\S+ \S+#00 ([IEW]): (.*)")
 OUNIT_RESULTS = (
     ("pass", "I", re.compile(r"Test (InvarGenT:.+) is successful\.")),
@@ -856,12 +869,23 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
     if "-trace" in extra_flags:
         diagnostics = "".join(line for line in err.splitlines(keepends=True)
                               if not line.startswith("TRACE "))
+    reducer_counts = ("",) * len(REDUCER_COLUMNS)
+    if "-reducer_counts" in flags:
+        kept = []
+        for line in diagnostics.splitlines(keepends=True):
+            report = REDUCER_REPORT.fullmatch(line.rstrip("\n"))
+            if report:
+                reducer_counts = report.groups()
+            else:
+                kept.append(line)
+        diagnostics = "".join(kept)
     result = classify_run(
         status, out, signature, list(flags) + list(extra_flags), target_text,
         err=diagnostics, raw_signature=raw_signature,
     )
     if "-trace" in extra_flags:
         result["pass_count"] = traced_pass_count(err, result)
+    result["reducer_counts"] = reducer_counts
     return result
 
 
@@ -887,7 +911,7 @@ def timeout_columns(row):
     # A count from the suite does not depend on this run.
     if row.get("new_pass_count_source") == "unavailable":
         columns.update(PASS_COLUMNS)
-    return columns
+    return columns.union(REDUCER_COLUMNS)
 
 
 def unchecked_rerun(compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
@@ -986,6 +1010,8 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
         row[f"new_{field}"] = res[field]
     if trace_passes:
         row["new_max_pass_count"], row["new_pass_count_source"] = res["pass_count"]
+    if "-reducer_counts" in flags:
+        row.update(zip(REDUCER_COLUMNS, res["reducer_counts"]))
     return row
 
 
@@ -1052,7 +1078,7 @@ def format_summary(rows, *, scope="all"):
     return "\n".join(lines)
 
 
-def write_csv(path, rows, header_lines, *, cli_pass_counts=False):
+def write_csv(path, rows, header_lines, *, cli_pass_counts=False, reducer_counts=False):
     # Keep `path` unnormalized so `os.makedirs` follows symlinks before `..`
     # in the same traversal order as `open()` and `evaluate._repo_relpath()`.
     parent = os.path.dirname(path)
@@ -1062,6 +1088,8 @@ def write_csv(path, rows, header_lines, *, cli_pass_counts=False):
         for line in header_lines:
             f.write("# " + line + "\n")
         columns = CSV_COLUMNS + PASS_COLUMNS if cli_pass_counts else CSV_COLUMNS
+        if reducer_counts:
+            columns += REDUCER_COLUMNS
         w = csv.DictWriter(f, fieldnames=columns)
         w.writeheader()
         for row in rows:
@@ -1477,8 +1505,10 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header, ove
             )
             base_header += rerun_header
             head_header += rerun_header
-            write_csv(base_csv, base_rows, base_header, cli_pass_counts=args.cli_pass_counts)
-            write_csv(head_csv, head_rows, head_header, cli_pass_counts=args.cli_pass_counts)
+            write_csv(base_csv, base_rows, base_header, cli_pass_counts=args.cli_pass_counts,
+                      reducer_counts=args.reducer_counts)
+            write_csv(head_csv, head_rows, head_header, cli_pass_counts=args.cli_pass_counts,
+                      reducer_counts=args.reducer_counts)
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
@@ -1611,6 +1641,10 @@ def main(argv=None):
         help="drop the named compiler option and its value from every selected "
              "fixture's flags, before any --add-flag (repeatable)",
     )
+    ap.add_argument(
+        "--reducer-counts", action="store_true",
+        help="run every selected fixture with -reducer_counts and record its report",
+    )
     args = ap.parse_args(join_override_values(argv))
     try:
         overrides = parse_flag_overrides(args.add_flag, args.drop_flag)
@@ -1620,6 +1654,8 @@ def main(argv=None):
             args.suite_pass_counts or args.base_suite_pass_counts):
         ap.error("--add-flag and --drop-flag cannot be combined with suite pass counts, "
                  "which come from runs without the overrides; use --cli-pass-counts alone")
+    if args.reducer_counts:
+        overrides.add["-reducer_counts"] = None
     if args.jobs < 1:
         ap.error("--jobs must be at least 1")
     if args.infer_timeout < 1:
@@ -1749,7 +1785,8 @@ def main(argv=None):
 
     if args.out:
         try:
-            write_csv(args.out, ordered, header_lines, cli_pass_counts=args.cli_pass_counts)
+            write_csv(args.out, ordered, header_lines, cli_pass_counts=args.cli_pass_counts,
+                      reducer_counts=args.reducer_counts)
         except OSError as e:
             print(f"error: failed writing {args.out}: {e}", file=sys.stderr)
             return 1
