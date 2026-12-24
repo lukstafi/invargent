@@ -20,6 +20,7 @@ semantics of #26 and #28, decided 30 Nov) are recorded on their issues and are n
 
 | Date | Issue | The call | Who decided | Decision | Status |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | lukstafi/invargent#1106 | [`p1a`] The replay-controls runner requires each test's call to return None, instead of inspecting how tests are defined. | coordinator of wave-20261223-invargent (Claude Opus 5.6) | [comment](https://github.com/lukstafi/invargent/issues/1106#issuecomment-8016167932) | unreviewed |
 | 2026-12-23 | lukstafi/invargent#1103 | [`t1103`] Merge #1138 with its known limit; the check giving inner branches different indices is master's defect and goes to a follow-up; blocking rule is now by cause | coordinator of wave-20261223-invargent (Claude Opus 5.6) | [comment](https://github.com/lukstafi/invargent/issues/1103#issuecomment-8011547416) | unreviewed |
 | 2026-12-23 | lukstafi/invargent#1103 | [`t1103`] When a guard's branches are compared, unsolved predicates of definitions local to a branch stay in the comparison; ten corpus reports become undecided. | coordinator of wave-20261223-invargent (Claude Opus 5.6) | [comment](https://github.com/lukstafi/invargent/issues/1103#issuecomment-8006135310) | unreviewed |
 | 2026-12-23 | lukstafi/invargent#1110 | [`t1110b`] Under a contract, the postcondition search stores each half-space once, in one normal form, before it compares suppliers. | coordinator of wave-20261223-invargent (Claude Opus 5.6) | [comment](https://github.com/lukstafi/invargent/issues/1110#issuecomment-8005584518) | unreviewed |
