@@ -23995,7 +23995,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let tn = Terms.TCons (Terms.integertype, [Terms.TVar n]) in
                 let sch = [n], [], Terms.Fun (tn, tn) in
                 List.iter (fun (is_annotated, kind, footer) ->
-                    let msg = Contract.format_refusal_with
+                    let msg = Contract.format_refusal
                         [Contract.{ name = "f"; loc = Defs.dummy_loc; local = false;
                                     written = sch; published = sch; flexible = false;
                                     origin = Interface { file = sig_file; annotated = is_annotated };

@@ -144,24 +144,18 @@ val check_item :
 (** Render a failing refusal message for non-satisfied rigid verdicts
     (innermost first). Each verdict is worded for its own origin and followed
     by the advice for that origin; neighbours with the same advice print it
-    once, after the last of them (#1112). *)
-val format_refusal : verdict list -> string
-
-(** Like {!format_refusal}, with optional package definitions for printing
-    unactivated interface existentials. *)
-val format_refusal_with :
+    once, after the last of them (#1112). [extra_packages] gives package
+    definitions for printing unactivated interface existentials. *)
+val format_refusal :
   ?extra_packages:
     (Terms.cns_name *
      (Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list)) list ->
   verdict list -> string
 
 (** Raise [Defs.Report_toplevel] at the innermost rigid verdict whose outcome
-    is [Strengthened] or [Undetermined]. *)
-val refuse : verdict list -> unit
-
-(** Like {!refuse}, with optional package definitions for printing
-    unactivated interface existentials. *)
-val refuse_with :
+    is [Strengthened] or [Undetermined], with the message of
+    {!format_refusal}. *)
+val refuse :
   ?extra_packages:
     (Terms.cns_name *
      (Defs.var_name list * Terms.formula * Terms.typ list * Terms.cns_name * Terms.typ list)) list ->

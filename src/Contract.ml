@@ -1584,7 +1584,7 @@ let format_advice v =
        Update the interface %s, or run with -update to regenerate it."
       file
 
-let format_refusal_with ?(extra_packages = []) verdicts =
+let format_refusal ?(extra_packages = []) verdicts =
   with_extra_packages extra_packages @@ fun () ->
   (* The error that carries this message has the location of the first
      refusal, so the message locates only the later ones. *)
@@ -1599,14 +1599,8 @@ let format_refusal_with ?(extra_packages = []) verdicts =
     | v :: rest -> format v :: format_advice v :: lines located rest in
   String.concat "\n" (lines format_one (failing_rigid verdicts))
 
-let format_refusal verdicts =
-  format_refusal_with verdicts
-
-let refuse_with ?(extra_packages = []) verdicts =
+let refuse ?(extra_packages = []) verdicts =
   match failing_rigid verdicts with
   | [] -> ()
   | primary :: _ as failing ->
-    raise (Report_toplevel (format_refusal_with ~extra_packages failing, Some primary.loc))
-
-let refuse verdicts =
-  refuse_with verdicts
+    raise (Report_toplevel (format_refusal ~extra_packages failing, Some primary.loc))

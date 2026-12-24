@@ -9981,7 +9981,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
     ?on_item_event
     ?guard_solver ?open_guard_inputs
-    ?(on_written_schemes = Contract.refuse)
+    ?(on_written_schemes = fun vs -> Contract.refuse vs)
     ?(extra_layers = []) solver prog =
   (* Refuse a [let rec] of a non-value before typing anything: a generalized
      non-value can be used at two instances of its type (#261). *)

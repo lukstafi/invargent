@@ -1,4 +1,8 @@
-"""Unit tests for replay_instrumented.py (runs standalone under replay-all.py)."""
+"""Unit tests for replay_instrumented.py (runs standalone under replay-all.py).
+
+With no arguments, calls every top-level `test_*` function of this file. Given names of such
+functions, calls only those. `replay_test_support.py` says what the runner does not detect.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ import replay_support
 replay_support.require_python(__file__, *replay_support.INSTRUMENTED_TEST_PYTHON)
 
 import replay_instrumented as ri
+import replay_test_support
 
 
 def load_replay_all():
@@ -503,19 +508,13 @@ def test_build_failures_retained_without_crashing():
 
 
 def main():
-    test_ocaml5_compat_rewriter()
-    test_inventory_and_replay_all_registration()
-    test_patch_applicability_and_isolation()
-    test_guards_classification_and_verdicts()
-    test_inner_timeout_preserved()
-    test_separate_session_descendant_killed_on_timeout()
-    test_current_compiler_rejects_non_executable()
-    test_current_compiler_rejected_before_historical_staging()
-    test_build_failures_retained_without_crashing()
-    print(
+    tests = replay_test_support.find_tests(globals())
+    chosen = replay_test_support.choose_tests(tests, "Test replay_instrumented.py.")
+    replay_test_support.run_tests(
+        tests, chosen, {},
         "Checked OCaml 5 compat rewriter, inventory, isolated patch checks, guards, "
         "verdicts, inner timeouts, separate-session cleanup, executable validation, "
-        "and build-failure retention."
+        "and build-failure retention.",
     )
 
 

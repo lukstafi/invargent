@@ -4,17 +4,12 @@ Uses a stand-in Python compiler and stand-in drivers to test every injection mod
 targeting rule, fail-closed error, Python `.ml` write audit hook, `ocaml` shim,
 `--expect-differs`, `--check-timeout` forwarding, `--strict`, and `--base`/`--compare-base` via `git archive`.
 
-With no arguments, calls every top-level `test_*` function of this file and requires each to
-return None. Given names of such functions, calls only those. This does not detect a decorator
-that swallows the call, a test that returns early, or a `test_*` function defined inside another
-function or a class.
+With no arguments, calls every top-level `test_*` function of this file. Given names of such
+functions, calls only those. `replay_test_support.py` says what the runner does not detect.
 """
-import argparse
-import ast
 from contextlib import redirect_stderr
 import fcntl
 import importlib.util
-import inspect
 from io import StringIO
 import json
 import os
@@ -2845,34 +2840,11 @@ def test_replay_all_registration():
     assert [name for name, _ in planned_test] == ["replay_controls_test.py"] and skipped_test == []
 
 
-def find_tests():
-    """Return the top-level test_* functions by name, in file order.
-
-    Read from the source, because a second definition of a name replaces the first
-    in the module without a trace. Refuses a test_* name of the module that is not
-    a top-level function.
-    """
-    tests = {}
-    for node in ast.parse(Path(__file__).read_text(encoding="utf-8")).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-            assert node.name not in tests, f"{node.name} is defined twice"
-            tests[node.name] = globals()[node.name]
-    missed = [name for name in globals() if name.startswith("test_") and name not in tests]
-    assert not missed, f"not a top-level function: {', '.join(missed)}"
-    return tests
-
-
 def main():
-    tests = find_tests()
-    parser = argparse.ArgumentParser(
-        description="Test replay_controls.py with stand-in compilers and drivers.",
-        epilog="tests: " + ", ".join(tests),
+    tests = replay_test_support.find_tests(globals())
+    chosen = replay_test_support.choose_tests(
+        tests, "Test replay_controls.py with stand-in compilers and drivers."
     )
-    parser.add_argument("tests", nargs="*", metavar="test", help="run only this test (default: all)")
-    chosen = parser.parse_args().tests
-    unknown = [name for name in chosen if name not in tests]
-    if unknown:
-        parser.error(f"unknown test: {', '.join(unknown)} (known: {', '.join(tests)})")
 
     assert shutil.which("ocaml"), "ocaml must be on PATH to run replay_controls_test.py"
     with TemporaryDirectory(prefix="replay-controls-test-") as tmp:
@@ -2885,19 +2857,11 @@ def main():
         write_stall_clock_hook(work)
 
         setup = {"work": work, "compiler": compiler, "fixed_driver": fixed_driver}
-        for name, test in tests.items():
-            if not chosen or name in chosen:
-                result = test(*(setup[parameter] for parameter in inspect.signature(test).parameters))
-                # Calling a generator or an async function returns an object and runs none of its body.
-                assert result is None, f"{name} returned {result!r}, not None"
-
-    if chosen:
-        print("Ran only the chosen tests: " + ", ".join(name for name in tests if name in chosen))
-        return
-    print(
-        "Injected-failure controls pass on all six modes, option targeting, "
-        "fail-closed misses, .ml write auditing, ocaml attribution, and git-archive base comparisons."
-    )
+        replay_test_support.run_tests(
+            tests, chosen, setup,
+            "Injected-failure controls pass on all six modes, option targeting, "
+            "fail-closed misses, .ml write auditing, ocaml attribution, and git-archive base comparisons.",
+        )
 
 
 if __name__ == "__main__":
