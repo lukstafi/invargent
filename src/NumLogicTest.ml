@@ -2007,8 +2007,8 @@ let tests = "NumLogic" >::: [
     let vi n = VNam (Int_sort,n) in
     (* The step fails at every live payload, so [post] alone decides which
        payload is allowed at both keys 0 and 1. *)
-    let refuted ?(inputs=[Lin (1,1,vi "i")]) ?(domain="i=0") post =
-      refuted_package_bound ~max_rows:8192 ~inputs ~result:(vi "l")
+    let refuted ?(max_rows=8192) ?(inputs=[Lin (1,1,vi "i")]) ?(domain="i=0") post =
+      refuted_package_bound ~max_rows ~inputs ~result:(vi "l")
         ~admission:(numeric_formula (domain ^ " ∧ 0<=x ∧ x<=1"))
         ~post:(numeric_formula post) ~bands:[numeric_formula "100<=l"]
         ~required:[] ~successor:(numeric_formula "100<=l") dummy_loc
@@ -2018,15 +2018,45 @@ let tests = "NumLogic" >::: [
       | Some (phi,p) -> Format.asprintf "%a at %a" pr_term p pr_formula phi in
     let at i l = Some ([Eq (Lin (1,1,vi "i"),Cst (i,1),dummy_loc)],Cst (l,1)) in
     let check msg = assert_equal ~msg ~printer in
-    check "the last sample" (at 0 7) (refuted "7 x<=l");
-    check "one past the last sample" None (refuted "8 x<=l");
-    check "below zero" (at 0 (-3)) (refuted "l<= -3 x");
+    (* The key 1 excludes every payload below 20, so the second sample
+       is one that both keys allow (#1161). *)
+    check "a far payload" (at 0 20) (refuted "20 x<=l");
+    check "far below zero" (at 0 (-20)) (refuted "l<= -20 x");
+    check "a fractional limit" (at 0 4) (refuted "7 x<=2 l");
+    check "a choice of limits" (at 0 5) (refuted "-5<=l ∧ min(5 x + -1 l,9 x + l)<=0");
+    (* The proof fits in 60 rows, but projecting the allowed payloads does
+       not. The search then cuts out only the payload it tried. *)
+    check "a projection out of rows" (at 0 1)
+      (refuted ~max_rows:60 "l<=9 ∧ x<=l ∧ 2 x<=l+1 ∧ 3 x<=l+2 ∧ x<=2 l");
     check "every payload is excluded" None (refuted "x<=l ∧ l<=2 x ∧ l<=1");
     check "fixed inputs" (Some ([],Cst (3,1))) (refuted ~inputs:[] "3 x<=l");
     check "another input comes before another payload" (at 1 0)
       (refuted ~domain:"0<=i ∧ i<=1" "0<=l ∧ x<=l+i");
     check "unbounded inputs leave room for another payload" (at 0 1)
       (refuted ~domain:"0<=i" "x<=l"));
+  "a rigid successor can break a bound on the rational key (#1161)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    let i = Lin (1,1,vi "i") in
+    let refuted ?(max_rows=8192) ?(domain="i=0 ∧ 0<=x ∧ x<=1") ?(post="l<=1") successor =
+      refuted_package_bound ~max_rows ~inputs:[i] ~result:(vi "l")
+        ~admission:(numeric_formula domain) ~post:(numeric_formula post)
+        ~bands:[numeric_formula "2<=l"] ~required:[]
+        ~successor:(numeric_formula successor) dummy_loc
+      |> Option.map (fun (fixed,payload,_) -> fixed,payload) in
+    let printer = function
+      | None -> "none"
+      | Some (phi,p) -> Format.asprintf "%a at %a" pr_term p pr_formula phi in
+    let at i' l = Some ([Eq (i,Cst (i',1),dummy_loc)],Cst (l,1)) in
+    let check msg = assert_equal ~msg ~printer in
+    check "a key above the result" (at 0 1) (refuted ~post:"x<=l ∧ l<=1" "x + 2<=l");
+    (* The key 1/2 exceeds the result by less than one. *)
+    check "a gap below one" (at 0 0) (refuted ~domain:"i=0 ∧ 0<=x ∧ 2 x<=1" "x<=l");
+    check "a key equal to the result" None
+      (refuted ~domain:"i=0 ∧ 0<=x ∧ x<=1" ~post:"1<=l ∧ l<=1" "x<=l");
+    check "every key allows only a good payload" None (refuted ~post:"x<=l ∧ l<=1" "x<=l");
+    check "a key tied to the input" (at 3 0)
+      (refuted ~domain:"0<=i ∧ i<=9 ∧ 3 x=i" ~post:"l<=0 ∧ 0<=l" "x<=l+2/3");
+    check "a bound without rows" None (refuted ~max_rows:0 "x<=l"));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in

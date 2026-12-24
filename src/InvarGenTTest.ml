@@ -16405,7 +16405,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "review 43 guarded non-inductive packages fail before search (#698, #788, #879, #1040, #1108)" >::: (
+      "review 43 guarded non-inductive packages fail before search (#698, #788, #879, #1040, #1108, #1161)" >::: (
         (* The programs are lazy: a stale fixture fails the cases that use
            it and not the whole suite. *)
         let (!!) = Lazy.force in
@@ -16439,6 +16439,24 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           |> replace_all ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + 2)"
           |> replace_all ~sub:"2*r-x\"" ~by:"2*r+2\""
           |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1" in
+        (* Every payload from 10 up breaks the bound [l≤20], but key 20
+           excludes all of them except 20 (#1161). *)
+        let payload_twenty = lazy (payload_one !!no_test
+          |> replace_all ~sub:"x≤1 ∧" ~by:"x≤20 ∧"
+          |> replace_all ~sub:"Integer (i+1)" ~by:"Integer (i+20)"
+          |> replace_all ~sub:"l≤1]" ~by:"l≤20]"
+          |> replace_all ~sub:"| Z -> 1" ~by:"| Z -> 20") in
+        (* Only the lower bound can fail, and it mentions the rational key.
+           Payload 1 drops to -1, below every key (#1161). *)
+        let key_bound = lazy (payload_one !!no_test
+          |> replace_all ~sub:"∃l[0≤l ∧ " ~by:"∃l["
+          |> replace_all ~sub:"Integer (2 j + 2)" ~by:"Integer (j + -2)"
+          |> replace_all ~sub:"2*r+2" ~by:"r-2") in
+        (* Payload 0 also drops below key 0, but key 1 excludes it, and the
+           step keeps payload 1. *)
+        let key_bound_kept = lazy (!!key_bound
+          |> replace_all ~sub:"Integer (j + -2)" ~by:"Integer (2 j + -1)"
+          |> replace_all ~sub:"r-2" ~by:"2*r-1") in
         (* The payloads 0 and -1 both break the bound [-1≤l], and key 1
            excludes both. *)
         let two_excluded = lazy (!!choice
@@ -16509,6 +16527,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "2 + 2 ≤ 1 for recursive result 1 at i = 1 ∧ i + 1 = 2";
           "payload_one",lazy (payload_one !!min_full_c),
           "2 + 2 ≤ 1 for recursive result 1 at i = 1 ∧ i + 1 = 2";
+          "payload_twenty",payload_twenty,
+          "40 + 2 ≤ 20 for recursive result 20 at i = 1 ∧ i + 20 = 21";
+          "key_bound",key_bound,"x ≤ 1 + -2 for recursive result 1 at i = 1 ∧ i + 1 = 2";
           "min_full_B",lazy (lower !!min_full_c),zero;
           "min_tri_B",min_tri_b,zero; "min_single_B",lazy !!full.min_single_b,zero;
           "missed arm",lazy (lower !!missed),zero ^ " at i = 1 ∧ i + 1 = 2";
@@ -16567,6 +16588,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             "an opening at key 1 runs", runs choice;
             "an opening at key 1 for two inputs runs", runs wide_choice;
             "an opening at key 1 excluding two payloads runs", runs two_excluded;
+            "a bound on the key kept at key 1 runs", runs key_bound_kept;
             (* Reachable guard fails definitely via call-key admission. *)
             "a reachable guard is refused", (fun () ->
                 assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
