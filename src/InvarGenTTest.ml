@@ -20169,6 +20169,17 @@ datatype T : int
 datacons A : ∀n[0 ≤ n]. Ex1 * (∃i[0 ≤ i ∧ i ≤ n]. Integer i) ⟶ T n
 let get = function A (e, i) -> let j = i in e|},
             "let () = assert (get (A (7, (Ex1 3 : ex1'))) = 7)" ]);
+      (* The manual advises this order, since the export would print [P] before
+         [U] if [T] came first. *)
+      "#1113: a datatype follows the external type of its field" >:: (fun () ->
+        let _, annot = infer_source ~check:true {|datatype U
+external type P = "u list"
+datatype T
+datacons UU : U
+datacons Q : P ⟶ T
+let x = UU|} in
+        ignore (compile_exported_ml
+                  ~run_suffix:"let () = assert (Q [x] = Q [UU])" annot));
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
