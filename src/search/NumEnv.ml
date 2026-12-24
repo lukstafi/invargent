@@ -16,7 +16,6 @@ type knobs = {
   abd_fail_timeout_count : int;
   disjelim_rotations : int;
   strong_int_pruning : bool;
-  passing_ineq_trs : bool;
   subopti_of_cst : [`No_sides | `Left_side | `Both_sides];
   revert_csts : bool;
   discard_penalty : int;
@@ -46,7 +45,6 @@ let default_knobs = {
   abd_fail_timeout_count = 20;
   disjelim_rotations = 3;
   strong_int_pruning = false;
-  passing_ineq_trs = false;
   subopti_of_cst = `No_sides;
   revert_csts = true;
   discard_penalty = 2;

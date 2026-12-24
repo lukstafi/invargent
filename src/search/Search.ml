@@ -401,9 +401,7 @@ module Make
             else Some { br with concl = allconcl }) brs1 in
         let guard =
           Pred.Map.fold (fun _ (_, cnj) acc -> acc @ cnj) sol1 [] in
-        let include_postconds =
-          facts.postconditions || settings.early_postcond_abd in
-        let bvs = Quantifier.bparams ~include_postconds q in
+        let bvs = Quantifier.bparams q in
         let pc_step_res : (postcond_step, failure) result =
           if not facts.postconditions then
             Ok {
@@ -626,7 +624,7 @@ module Make
               let more = subst more in
               let premise = subst prem in
               Sort.{cell = more @ premise; premise; loc}) search_negatives in
-          let bvs = Quantifier.bparams ~include_postconds q in
+          let bvs = Quantifier.bparams q in
           let recbvs = q.get_recbvs () in
           let nonparam_vars =
             List.fold_left (fun acc b ->
@@ -636,9 +634,6 @@ module Make
                   else acc
                 with Not_found -> acc)
               VarSet.empty q.negbs in
-          let early_chiKbs =
-            if include_postconds then VarSet.empty
-            else VarSet.diff (Quantifier.bparams ~include_postconds:true q) bvs in
           let abd_brs : abd_branch list = List.map (fun (br : subst_branch) ->
               let chi_pos = List.map (fun (u : chi_use) ->
                   match u.arg with
@@ -648,13 +643,7 @@ module Make
                        u.pred, Quantifier.matchup_vars ~self_owned:true q b vs
                      | None -> u.pred, VarMap.empty)
                   | _ -> assert false) br.chi_pos in
-              let concl =
-                if include_postconds then br.concl
-                else
-                  List.filter (fun a ->
-                      VarSet.is_empty (VarSet.inter (fvs_atom a) early_chiKbs))
-                    br.concl in
-              { is_nonrec = br.is_nonrec; chi_pos; prem = br.prem; concl })
+              { is_nonrec = br.is_nonrec; chi_pos; prem = br.prem; concl = br.concl })
               pc.branches in
           let abd_brs =
             if pc.abdsjelim = [] then abd_brs
@@ -688,7 +677,7 @@ module Make
                   List.iter (fun Sort.{cell; loc; _} ->
                       MS.check_neg_clause q ans (cell, loc)) neg_cns1;
                 let ans_res, more_discard, ans_sol =
-                  MS.split ~rigid_params:s.rigid_params include_postconds ~avs:vs ans ~bvs q in
+                  MS.split ~rigid_params:s.rigid_params true ~avs:vs ans ~bvs q in
                 Ok (ans_res, more_discard, ans_sol)
               with
               | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
@@ -739,9 +728,7 @@ module Make
                         | Some (Eqty (src, tv, lc)) when tv = tdelta ->
                           Some (lc, src), fvs_typ src
                         | _ -> None, VarSet.empty in
-                      let bs =
-                        if not include_postconds then []
-                        else List.filter (not % q.positive_b) (q.find_b i) in
+                      let bs = List.filter (not % q.positive_b) (q.find_b i) in
                       let ds = List.map (fun b -> b, List.assoc b ans_sol) bs in
                       let dvs, dans = fold_map (fun dvs0 (b, (dvs, dans)) ->
                           let target, dans = List.partition (function
@@ -1272,7 +1259,7 @@ module Make
              | Some (sort, arm_loc) -> report sort arm_loc)
            s.arms
        | None -> ());
-      let bvs = Quantifier.bparams ~include_postconds:true s.q in
+      let bvs = Quantifier.bparams s.q in
       let q_op =
         let cmp_v v1 v2 =
           let c1 = VarSet.mem v1 bvs and c2 = VarSet.mem v2 bvs in

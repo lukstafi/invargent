@@ -65,4 +65,4 @@ val sb_formula_pred :
   Terms.answer Pred.Map.t -> Terms.answer Pred.Map.t ->
   Terms.formula -> Terms.formula
 
-val bparams : include_postconds:bool -> t -> Defs.VarSet.t
+val bparams : t -> Defs.VarSet.t

@@ -68,8 +68,6 @@ type t = {
   (** Initial round budget (default 11). A new low in postcondition atoms
       during widening restores [budget - widen_after] rounds before charging
       the advance. *)
-  early_postcond_abd : bool;
-  (** Include postcondition parameters in abduction from the initial pass. *)
   use_prior_discards : bool;
   (** Carry accumulated discards across passes. *)
   check_negatives : bool;

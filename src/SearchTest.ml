@@ -190,7 +190,7 @@ let split_with sorts op ~owner ~params =
   let q, _ = Quantifier.create op in
   q.add_bchi owner 0 ~posi:false ~chiK:false;
   q.add_b_vs_of owner params;
-  let bvs = Quantifier.bparams ~include_postconds:false q in
+  let bvs = q.get_recbvs () in
   bvs, fun ans -> ignore (MS.split false ~avs:[] ans ~bvs q)
 
 (* The installed native sorts. *)

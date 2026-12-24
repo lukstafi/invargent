@@ -20,7 +20,6 @@ type knobs = {
   abd_fail_timeout_count : int;
   disjelim_rotations : int;
   strong_int_pruning : bool;
-  passing_ineq_trs : bool;
   subopti_of_cst : [`No_sides | `Left_side | `Both_sides];
   revert_csts : bool;
   discard_penalty : int;

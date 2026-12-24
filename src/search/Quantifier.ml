@@ -233,8 +233,6 @@ let sb_atom_pred ?(readonly = false) q posi rol sol = function
 let sb_formula_pred ?readonly q posi rol sol phi =
   concat_map (sb_atom_pred ?readonly q posi rol sol) phi
 
-let bparams ~include_postconds q =
-  if not include_postconds then q.get_recbvs ()
-  else
-    List.fold_left (fun bvs b -> VarSet.union bvs (Hashtbl.find q.b_vs b))
-      VarSet.empty q.negbs
+let bparams q =
+  List.fold_left (fun bvs b -> VarSet.union bvs (Hashtbl.find q.b_vs b))
+    VarSet.empty q.negbs

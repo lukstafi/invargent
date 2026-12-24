@@ -122,15 +122,15 @@ let sites ~mutations items tokens =
 (* The options whose readers lie in the inference, the checker or the hole
    report, which the probe calls itself. [InvarGenT.process_file] reads the
    others, or they print to standard output, where a caller expects one JSON
-   value, or nothing reads them. An option of the compiler missing here is
-   refused, and bench/test_guard_holes.py fails until it is classified. The
-   [mutations] mode only parses: it takes the same options so that a manifest
-   row's flags can be passed unchanged. *)
+   value. An option of the compiler missing here is refused, and
+   bench/test_guard_holes.py fails until it is classified. The [mutations]
+   mode only parses: it takes the same options so that a manifest row's flags
+   can be passed unchanged. *)
 let honoured = [
   "-full_annot"; "-not_annotating_fun"; "-annotating_letin"; "-show_extypes";
   "-keep_assert_false"; "-allow_dead_code"; "-force_no_dead_code";
   "-term_abduction_timeout"; "-term_abduction_fail";
-  "-convergence_step"; "-early_postcond_abd"; "-iterations_timeout";
+  "-convergence_step"; "-iterations_timeout";
   "-num_abduction_rotations"; "-num_prune_at"; "-num_abduction_timeout";
   "-num_abduction_candidates"; "-num_abduction_fail"; "-num_search_rows";
   "-guard_abduction_work"; "-no_num_abduction"; "-more_general_num";
@@ -152,8 +152,6 @@ let refusal = function
   | "-inform" | "-time" | "-check_verbose" | "-list_strategies"
   | "-build_profile" ->
     "the probe's standard output is one JSON value"
-  | "-no_alien_prem" | "-passing_ineq_trs" ->
-    "the probe's search, like the compiler's, does not read this setting"
   | _ -> "the probe takes only options of the inference and the checker it calls"
 
 let () =

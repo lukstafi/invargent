@@ -131,11 +131,11 @@ CHECKER_SUMMARY = "Checker: 7 obligations, 3 solver queries, 0.004s\n"
 SEARCH_AND_CHECKER_FLAGS = frozenset("""
     -auto -auto_timeout
     -keep_assert_false -allow_dead_code -force_no_dead_code
-    -term_abduction_timeout -term_abduction_fail -no_alien_prem
-    -convergence_step -early_postcond_abd -iterations_timeout
+    -term_abduction_timeout -term_abduction_fail
+    -convergence_step -iterations_timeout
     -num_abduction_rotations -num_prune_at -num_abduction_timeout
     -num_abduction_candidates -num_abduction_fail -num_search_rows
-    -guard_abduction_work -no_num_abduction -more_general_num -passing_ineq_trs
+    -guard_abduction_work -no_num_abduction -more_general_num
     -affine_penalty -reward_constrn -complexity_penalty -concl_abd_penalty
     -abd_lin_thres_scaling -abd_pow_scaling
     -prefer_bound_to_local -prefer_bound_to_outer -only_off_by_1
