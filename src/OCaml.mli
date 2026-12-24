@@ -15,12 +15,3 @@ val drop_assert_false : bool ref
 val pr_ml :
   funtys:bool -> lettys:bool ->
   Format.formatter -> Terms.annot_item list -> unit
-
-(** Like {!pr_ml}, but put each type after the types that its OCaml text
-    names. Declarations move only where every name in an OCaml text keeps the
-    meaning it has in the source. When no such order exists, print what
-    {!pr_ml} does. The sort reads OCaml text by its words, so it is for an
-    export that [ocamlc] has rejected in the usual order (#1113). *)
-val pr_sorted_ml :
-  funtys:bool -> lettys:bool ->
-  Format.formatter -> Terms.annot_item list -> unit

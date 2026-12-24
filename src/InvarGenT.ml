@@ -1132,11 +1132,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     Format.printf "InvarGenT: Generated file %s@\n%!" sig_fname);
   let generate_ml =
     do_ml && (overwrite_ml || not (Sys.file_exists ml_fname)) in
-  let pr_ml ~sorted = if sorted then OCaml.pr_sorted_ml else OCaml.pr_ml in
-  let write_ml ~sorted ~funtys ~lettys =
-    write_file ml_fname (pr_ml ~sorted ~funtys ~lettys) in
+  let write_ml ~funtys ~lettys = write_file ml_fname (OCaml.pr_ml ~funtys ~lettys) in
   if generate_ml then (
-    write_ml ~sorted:false ~funtys:full_annot ~lettys:full_annot;
+    write_ml ~funtys:full_annot ~lettys:full_annot;
     Format.printf "InvarGenT: Generated file %s@\n%!" ml_fname)
   else if do_ml then
     Format.printf
@@ -1146,37 +1144,18 @@ let process_file ?(do_sig=false) ?(do_ml=false)
      say nothing about the current program. *)
   if generate_ml && verif_ml then (
     let cmd = "ocamlc -w -25 -c " ^ Filename.quote ml_fname in
-    let compile () =
-      let res = Sys.command cmd in
-      Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
-        cmd res;
-      res in
-    (* Compile the file just written, and then the same order of declarations
-       with more annotations. *)
-    let verify ~sorted =
-      let res = compile () in
+    let res = Sys.command cmd in
+    Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
+      cmd res;
+    let res =
       if res = 0 || full_annot || not infer_annot_fun then res
       else (
-        write_ml ~sorted ~funtys:true ~lettys:!let_in_fallback;
+        write_ml ~funtys:true ~lettys:!let_in_fallback;
         Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
-        compile ()) in
-    let sorting_changes () =
-      let export ~sorted =
-        pr_to_str (pr_ml ~sorted ~funtys:full_annot ~lettys:full_annot) annot in
-      export ~sorted:true <> export ~sorted:false in
-    let res = verify ~sorted:false in
-    (* Sort only after both attempts in the usual order fail, so that an
-       export that compiles never changes. When every attempt fails, the file
-       kept is the last one, which the last error on the terminal is about.
-       There a misplaced declaration does not hide the program's own error. *)
-    let res =
-      if res = 0 || not (sorting_changes ()) then res
-      else (
-        write_ml ~sorted:true ~funtys:full_annot ~lettys:full_annot;
-        Format.printf
-          "InvarGenT: Regenerated file %s with its declarations sorted@\n%!"
-          ml_fname;
-        verify ~sorted:true) in
+        let res = Sys.command cmd in
+        Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
+          cmd res;
+        res) in
     if res <> 0 then (
       (* Move a failing export aside (or remove it if the rename fails) so a
          rerun without -overwrite_ml regenerates and rechecks it instead of

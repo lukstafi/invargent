@@ -165,17 +165,6 @@ are not interested in linking and running the exported code, we can omit the
 part starting with the \tmverbatim{=} sign. The exported code will reuse the
 name in the FFI definition: \tmverbatim{external f : }...\tmverbatim{ = "f"}.
 
-The text of an \tmverbatim{external type} can name other types of the program.
-The exporter does not read that text at first, so it can print the type before
-one that the text names. When \tmverbatim{ocamlc} rejects the export,
-InvarGenT writes it again with more type annotations, and then with the
-declarations sorted. In the sorted export, a type follows the types that its
-text names, and each name keeps the meaning it has in the source. InvarGenT
-does not sort when it finds no such order, or when the OCaml text of an item
-may declare a type or a constructor beyond that item. An export
-that \tmverbatim{ocamlc} accepts is never sorted, and neither is one written
-under \tmverbatim{-no\_verif}.
-
 The type inferred for the above example is \tmverbatim{eval : $\forall$a. Term
 a$\rightarrow$a}. GADTs make it possible to reveal that \tmverbatim{IsZero x}
 is a \tmverbatim{Term Bool} and therefore the result of \tmverbatim{eval}
