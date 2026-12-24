@@ -83,7 +83,8 @@ SEARCH_MODES = {
     "new": frozenset({"new"}),
 }
 SEARCH_COLUMNS = {
-    side: frozenset(col for col in pt.CSV_COLUMNS + pt.PASS_COLUMNS if col.startswith(side + "_"))
+    side: frozenset(col for col in pt.CSV_COLUMNS + pt.PASS_COLUMNS + pt.REDUCER_COLUMNS
+                    if col.startswith(side + "_"))
     for side in SEARCH_SIDES
 }
 PARITY_VERDICTS = {

@@ -873,6 +873,13 @@ python3 -B bench/parity_tally.py --scope all --cli-pass-counts \
   --suite-pass-counts /path/to/scratch/head.tsv --out /path/to/scratch/comparison
 ```
 
+To compare the work of the search's linear programming on two compilers, add `--reducer-counts`. It runs every selected fixture with `-reducer_counts` (see the main `README.md`) and records the checked run's report in four columns, `new_reducer_regions`, `new_reducer_infeasible_stops`, `new_reducer_work` and `new_reducer_out_of_fuel`. The cells are empty for a run that was stopped before it could print. `compare.py` reports a changed count as it does any other cell. Both compilers must have the option, or the tally stops before it runs any fixture.
+
+```bash
+python3 -B bench/parity_tally.py --compare-base "$(git merge-base HEAD origin/master)" \
+  --scope examples --reducer-counts --out /path/to/scratch
+```
+
 From the repository root with the build tools and z3 on `PATH`, collect counts for `broader_guard` and compare against the archived parity baseline:
 
 ```bash

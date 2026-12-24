@@ -78,10 +78,17 @@ type lp_reduce_mode =
   | Lp_pending
   | Lp_with_ineqs
 
+(** What reducers did. Reducers can share one record, which then holds their
+    totals. *)
 type lp_reduce_stats = {
+  mutable regions : int;
+    (** Reducers that examined at least one batch. The search makes one for
+        each region it solves. *)
   mutable calls : int;
   mutable lp_queries : int;
   mutable pivots : int;
+    (** Work done: each pivot costs the constraint rows it meets, at least
+        one. *)
   mutable scale_dropped : int;
   mutable witness_hits : int;
   mutable lp_dropped_new : int;
@@ -96,6 +103,32 @@ val make_lp_reduce_stats : unit -> lp_reduce_stats
 (** What a reducer returns for infeasible premises: the row [1 <= 0] alone. *)
 val refuted_batch : NumLogic.w list * NumLogic.w list
 
+(** An {!lp_method} raises this when its fuel runs out. *)
+exception Lp_budget_exhausted
+
+(** An {!lp_method} raises this when it finds its premises infeasible. *)
+exception Infeasible_premises
+
+(** The linear-programming queries of a pending-row reducer. Every row is a
+    half-space [a . x + c <= 0]. The reducer has already checked that no single
+    premise implies the row it asks about. [avoid] holds the variables of the
+    whole batch, for a method that needs a fresh one. *)
+type lp_method = {
+  find_point :
+    avoid:Defs.VarSet.t -> Linear.w list ->
+    Num.num Defs.VarMap.t * (Linear.w -> Num.num Defs.VarMap.t Lazy.t option);
+    (** A point of the premises, and a query that returns a point of them
+        violating a row, or [None] when they entail it. *)
+  entails : avoid:Defs.VarSet.t -> Linear.w list -> Linear.w -> bool;
+    (** Whether the premises entail a row. A method that does not test their
+        feasibility may answer either way when they have no point. *)
+}
+
+(** Seidel's incremental algorithm, which the search uses. Its [entails] works
+    in the homogenized cone and does not test feasibility, since a test there
+    doubles the work on satisfiable regions (#29). *)
+val seidel : budget:int ref -> stats:lp_reduce_stats -> lp_method
+
 (** Build a pure per-region pending-row reducer for {!NumLogic.solve}.
     Rows for which [allow_premise_row] returns [false], or rows that fail
     {!NumLogic.can_expand_w}, are never used as premises to drop another
@@ -105,11 +138,14 @@ val refuted_batch : NumLogic.w list * NumLogic.w list
     When the premises are infeasible, the reducer returns {!refuted_batch}.
     The solver finishes the transitive bounds of its current row, which can
     still charge rows, and then fails without pairing another pending row. So
-    it needs no more rows than it would without the early stop. The test runs before incoming rows are
-    filtered. Pruning works in the homogenized cone and does not test
-    feasibility, since a test there doubles the work on satisfiable
-    regions (#29). *)
+    it needs no more rows than it would without the early stop.
+
+    [lp] answers the linear-programming queries. It charges its work to
+    [stats.pivots] and to [budget], which starts at [pivot_budget]. The reducer
+    does everything else, so two methods can be compared under the same
+    protocol. *)
 val make_pending_reducer :
+  ?lp:(budget:int ref -> stats:lp_reduce_stats -> lp_method) ->
   mode:lp_reduce_mode ->
   pivot_budget:int ->
   ?min_batch:int ->

@@ -145,6 +145,7 @@ type t = {
   on_event : event -> unit;
   on_validate : (validate_solve -> unit) option;
   on_region : (region_solve -> unit) option;
+  reducer_stats : NumLinear.lp_reduce_stats option;
   quietly : quietly;
 }
 
@@ -159,6 +160,7 @@ let default_env = {
   on_event = ignore;
   on_validate = None;
   on_region = None;
+  reducer_stats = None;
   quietly = { quietly = fun f -> f () };
 }
 

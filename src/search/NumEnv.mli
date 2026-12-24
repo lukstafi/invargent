@@ -139,6 +139,8 @@ type t = {
   on_event : event -> unit;
   on_validate : (validate_solve -> unit) option;
   on_region : (region_solve -> unit) option;
+  reducer_stats : NumLinear.lp_reduce_stats option;
+    (** Where the pending-row reducers add up their counts, if anywhere. *)
   quietly : quietly;
 }
 

@@ -13,23 +13,14 @@ open Defs
 open Num
 open NumLogic
 
-exception Budget_exhausted
-exception Infeasible_premises
+exception Budget_exhausted = NumLinear.Lp_budget_exhausted
 
 type stats = {
-  mutable calls : int;
-  mutable lp_queries : int;
+  reduce : NumLinear.lp_reduce_stats;
   mutable phase1_runs : int;
   mutable phase1_pivots : int;
-  mutable infeasible_runs : int;
   mutable phase2_pivots : int;
   mutable pivot_row_ops : int;
-  mutable dense_pivot_work : int;
-  mutable scale_dropped : int;
-  mutable witness_hits : int;
-  mutable lp_dropped_new : int;
-  mutable lp_dropped_old : int;
-  mutable budget_exhausted : int;
   mutable max_active_vars : int;
   mutable max_active_rows : int;
   mutable max_num_bits : int;
@@ -37,19 +28,11 @@ type stats = {
 }
 
 let make_stats () = {
-  calls = 0;
-  lp_queries = 0;
+  reduce = NumLinear.make_lp_reduce_stats ();
   phase1_runs = 0;
   phase1_pivots = 0;
-  infeasible_runs = 0;
   phase2_pivots = 0;
   pivot_row_ops = 0;
-  dense_pivot_work = 0;
-  scale_dropped = 0;
-  witness_hits = 0;
-  lp_dropped_new = 0;
-  lp_dropped_old = 0;
-  budget_exhausted = 0;
   max_active_vars = 0;
   max_active_rows = 0;
   max_num_bits = 0;
@@ -164,7 +147,7 @@ let pivot_step ~budget ~stats ~phase (mat : num array array) (rhs : num array)
       if phase = 1 then s.phase1_pivots <- s.phase1_pivots + 1
       else s.phase2_pivots <- s.phase2_pivots + 1;
       s.pivot_row_ops <- s.pivot_row_ops + touched;
-      s.dense_pivot_work <- s.dense_pivot_work + dense)
+      s.reduce.pivots <- s.reduce.pivots + dense)
     stats
 
 (* Bland's entering rule: among columns with strictly positive reduced cost,
@@ -224,9 +207,6 @@ let point_of_dict dict = extract_point dict
 
 let feasible_dict ?budget ?stats (rows : NumLinear.Linear.w list) : dict option =
   Option.iter (fun s -> s.phase1_runs <- s.phase1_runs + 1) stats;
-  let infeasible () =
-    Option.iter (fun s -> s.infeasible_runs <- s.infeasible_runs + 1) stats;
-    None in
   let vars_set = ref VarSet.empty in
   let active = ref [] in
   let unsat = ref false in
@@ -239,7 +219,7 @@ let feasible_dict ?budget ?stats (rows : NumLinear.Linear.w list) : dict option 
           List.iter (fun (v, _) -> vars_set := VarSet.add v !vars_set) vs;
           active := r :: !active))
     rows;
-  if !unsat then infeasible ()
+  if !unsat then None
   else
     let active = List.rev !active in
     let vars = Array.of_list (VarSet.elements !vars_set) in
@@ -307,7 +287,7 @@ let feasible_dict ?budget ?stats (rows : NumLinear.Linear.w list) : dict option 
                 obj_z obj_r m n1 p e;
               loop ()) in
       loop ();
-      if !obj_z </ zero then infeasible ()
+      if !obj_z </ zero then None
       else (
         (* If z0 remains basic at value 0, pivot it out on any nonzero column
            so the Phase II dictionary carries only original variables and slacks. *)
@@ -408,273 +388,23 @@ let entails ?budget ?stats premises row =
   | None -> true
   | Some dict -> entails_counterexample_dict ?budget ?stats dict row = None
 
-let row_dominated (vs1, c1, _) (vs2, c2, _) =
-  c1 <=/ c2 && List.length vs1 = List.length vs2 &&
-  List.for_all2 (fun (v1, k1) (v2, k2) -> v1 = v2 && k1 =/ k2) vs1 vs2
+let lp_method simplex ~budget ~stats:_ =
+  let dict_of premises =
+    match feasible_dict ~budget ~stats:simplex premises with
+    | None -> raise NumLinear.Infeasible_premises
+    | Some dict -> dict in
+  let counterexample dict row =
+    entails_counterexample_dict ~budget ~stats:simplex dict row in
+  { NumLinear.
+    find_point = (fun ~avoid:_ premises ->
+        let dict = dict_of premises in
+        point_of_dict dict,
+        fun row -> Option.map Lazy.from_val (counterexample dict row));
+    entails = (fun ~avoid:_ premises row ->
+        counterexample (dict_of premises) row = None);
+  }
 
-type tagged_lin = {
-  idx : int;
-  is_new : bool;
-  can_be_premise : bool;
-  lin : NumLinear.Linear.w;
-  norm_vs : (var_name * num) list;
-  norm_c : num;
-}
-
-let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
-    ?(allow_premise_row = fun _ -> true) ?stats () : NumLogic.proj_reducer =
-  let budget = ref pivot_budget in
-  let stats = match stats with Some s -> s | None -> make_stats () in
-  let lead_mon (mons, _, _) =
-    match mons with (m, _) :: _ -> Some m | [] -> None in
-  let linearize_row (mons, c, lc) =
-    try
-      let vs = List.map (function V [v], k -> v, k | _ -> raise Not_found) mons in
-      let lin = NumLinear.Linear.norm_w ~cmp_v:state_cmp_v (vs, c, lc) in
-      match lin with
-      | [], _, _ -> None
-      | _ -> Some lin
-    with Not_found -> None in
-  let is_eligible_premise w = can_expand_w w && allow_premise_row w in
-  let to_tagged ~is_new idx w =
-    match lead_mon w, linearize_row w with
-    | Some m, Some lin ->
-      let norm_vs, norm_c, _ = NumLinear.Linear.normalize_cycle_row lin in
-      let can_be_premise = is_eligible_premise w in
-      Some (m, { idx; is_new; can_be_premise; lin; norm_vs; norm_c })
-    | _ -> None in
-  let ineqs_lin_by_mon ineqs =
-    MonMap.fold (fun m bounds acc ->
-        let rows =
-          List.filter_map (fun w ->
-              if is_eligible_premise w then linearize_row w else None)
-            (unsolve_key m bounds) in
-        if rows = [] then acc else MonMap.add m rows acc)
-      ineqs MonMap.empty in
-  fun ~cmp_m ineqs more_ineqn ineqn ->
-    if more_ineqn = [] ||
-       (mode <> NumLinear.Scale_only && !budget <= 0) ||
-       List.length more_ineqn + List.length ineqn < min_batch
-    then more_ineqn, ineqn
-    else try
-      stats.calls <- stats.calls + 1;
-      let n_new = List.length more_ineqn in
-      let n_old = List.length ineqn in
-      let keep_new = Array.make n_new true in
-      let keep_old = Array.make n_old true in
-      let new_by_m = ref MonMap.empty in
-      let old_by_m = ref MonMap.empty in
-      let add_group tbl m item =
-        let prev = try MonMap.find m !tbl with Not_found -> [] in
-        tbl := MonMap.add m (item :: prev) !tbl in
-      List.iteri (fun i w ->
-          match to_tagged ~is_new:true i w with
-          | None -> ()
-          | Some (m, item) -> add_group new_by_m m item) more_ineqn;
-      List.iteri (fun i w ->
-          match to_tagged ~is_new:false i w with
-          | None -> ()
-          | Some (m, item) -> add_group old_by_m m item) ineqn;
-      let ineqs_by_m =
-        if mode = NumLinear.Lp_with_ineqs then ineqs_lin_by_mon ineqs
-        else MonMap.empty in
-      let all_keys =
-        let add_keys tbl acc =
-          MonMap.fold (fun m _ acc -> MonMap.add m () acc) tbl acc in
-        let merged =
-          add_keys !new_by_m (add_keys !old_by_m (add_keys ineqs_by_m MonMap.empty)) in
-        MonMap.fold (fun m _ acc -> m :: acc) merged [] in
-      let levels_desc = List.sort (fun a b -> cmp_m b a) all_keys in
-      let ctx_lin = ref [] in
-      let ctx_changed = ref false in
-      let drop_item item =
-        if item.is_new then keep_new.(item.idx) <- false
-        else keep_old.(item.idx) <- false in
-      let tier0_dedup fixed_rows old_items new_items =
-        let open NumLinear.Linear in
-        let fixed_idx =
-          List.fold_left (fun idx row ->
-              let nvs, nc, _ = normalize_cycle_row row in
-              match CombMap.find_opt nvs idx with
-              | Some c when c >=/ nc -> idx
-              | _ -> CombMap.add nvs nc idx)
-            CombMap.empty fixed_rows in
-        let old_best = ref CombMap.empty in
-        List.iter (fun item ->
-            match CombMap.find_opt item.norm_vs fixed_idx with
-            | Some fc when fc >=/ item.norm_c ->
-              drop_item item;
-              stats.scale_dropped <- stats.scale_dropped + 1
-            | _ ->
-              match CombMap.find_opt item.norm_vs !old_best with
-              | Some prev when prev.norm_c >=/ item.norm_c ->
-                drop_item item;
-                stats.scale_dropped <- stats.scale_dropped + 1
-              | Some prev ->
-                if item.can_be_premise then (
-                  drop_item prev;
-                  stats.scale_dropped <- stats.scale_dropped + 1;
-                  old_best := CombMap.add item.norm_vs item !old_best)
-              | None ->
-                if item.can_be_premise then
-                  old_best := CombMap.add item.norm_vs item !old_best)
-          old_items;
-        let new_best = ref CombMap.empty in
-        List.iter (fun item ->
-            match CombMap.find_opt item.norm_vs fixed_idx with
-            | Some fc when fc >=/ item.norm_c ->
-              drop_item item;
-              stats.scale_dropped <- stats.scale_dropped + 1
-            | _ ->
-              match CombMap.find_opt item.norm_vs !old_best with
-              | Some prev when prev.norm_c >=/ item.norm_c ->
-                drop_item item;
-                stats.scale_dropped <- stats.scale_dropped + 1
-              | Some prev ->
-                if item.can_be_premise then (
-                  drop_item prev;
-                  stats.scale_dropped <- stats.scale_dropped + 1;
-                  old_best := CombMap.remove item.norm_vs !old_best;
-                  new_best := CombMap.add item.norm_vs item !new_best)
-              | None ->
-                match CombMap.find_opt item.norm_vs !new_best with
-                | Some prev when prev.norm_c >=/ item.norm_c ->
-                  drop_item item;
-                  stats.scale_dropped <- stats.scale_dropped + 1
-                | Some prev ->
-                  if item.can_be_premise then (
-                    drop_item prev;
-                    stats.scale_dropped <- stats.scale_dropped + 1;
-                    new_best := CombMap.add item.norm_vs item !new_best)
-                | None ->
-                  if item.can_be_premise then
-                    new_best := CombMap.add item.norm_vs item !new_best)
-          new_items;
-        let old_surv =
-          List.filter (fun item -> keep_old.(item.idx)) old_items in
-        let new_surv =
-          List.filter (fun item -> keep_new.(item.idx)) new_items in
-        old_surv, new_surv in
-      let lp_filter_batch premises items =
-        if items = [] || premises = [] || !budget <= 0 then items
-        else
-          try
-            match feasible_dict ~budget ~stats premises with
-            | None -> raise Infeasible_premises
-            | Some dict ->
-              let norm_premises =
-                List.map NumLinear.Linear.normalize_cycle_row premises in
-              let base_pt = point_of_dict dict in
-              let witnesses = ref [base_pt] in
-              let witness_count = ref 1 in
-              let rec loop acc = function
-                | [] -> List.rev acc
-                | item :: rest ->
-                  if List.exists (fun pt -> eval_w pt item.lin >/ zero) !witnesses then (
-                    stats.witness_hits <- stats.witness_hits + 1;
-                    loop (item :: acc) rest)
-                  else if List.exists
-                      (row_dominated (item.norm_vs, item.norm_c, dummy_loc))
-                      norm_premises then (
-                    drop_item item;
-                    stats.lp_dropped_new <- stats.lp_dropped_new + 1;
-                    loop acc rest)
-                  else (
-                    stats.lp_queries <- stats.lp_queries + 1;
-                    match entails_counterexample_dict ~budget ~stats dict item.lin with
-                    | None ->
-                      drop_item item;
-                      stats.lp_dropped_new <- stats.lp_dropped_new + 1;
-                      loop acc rest
-                    | Some pt ->
-                      if !witness_count < 32 then (
-                        witnesses := pt :: !witnesses;
-                        incr witness_count);
-                      loop (item :: acc) rest) in
-              loop [] items
-          with Budget_exhausted ->
-            stats.budget_exhausted <- stats.budget_exhausted + 1;
-            List.filter (fun item ->
-                if item.is_new then keep_new.(item.idx) else keep_old.(item.idx))
-              items in
-      let premise_lins items =
-        List.filter_map (fun x -> if x.can_be_premise then Some x.lin else None) items in
-      let lp_prune_subset fixed_rows items =
-        if items = [] || !budget <= 0 then items
-        else
-          let rec take kept = function
-            | [] -> List.rev kept
-            | item :: rest ->
-              let others =
-                fixed_rows @
-                premise_lins (List.rev kept) @
-                premise_lins rest in
-              if others = [] then take (item :: kept) rest
-              else
-                let norm_others =
-                  List.map NumLinear.Linear.normalize_cycle_row others in
-                if List.exists
-                    (row_dominated (item.norm_vs, item.norm_c, dummy_loc))
-                    norm_others then (
-                  drop_item item;
-                  if item.is_new then
-                    stats.lp_dropped_new <- stats.lp_dropped_new + 1
-                  else
-                    stats.lp_dropped_old <- stats.lp_dropped_old + 1;
-                  take kept rest)
-                else
-                  try
-                    stats.lp_queries <- stats.lp_queries + 1;
-                    match feasible_dict ~budget ~stats others with
-                    | None -> raise Infeasible_premises
-                    | Some dict ->
-                      match entails_counterexample_dict ~budget ~stats dict item.lin with
-                      | None ->
-                        drop_item item;
-                        if item.is_new then
-                          stats.lp_dropped_new <- stats.lp_dropped_new + 1
-                        else
-                          stats.lp_dropped_old <- stats.lp_dropped_old + 1;
-                        take kept rest
-                      | Some _ -> take (item :: kept) rest
-                  with Budget_exhausted ->
-                    stats.budget_exhausted <- stats.budget_exhausted + 1;
-                    List.rev_append kept (item :: rest) in
-          take [] items in
-      List.iter (fun m ->
-          let ineqs_L = try MonMap.find m ineqs_by_m with Not_found -> [] in
-          let old_L =
-            List.rev (try MonMap.find m !old_by_m with Not_found -> []) in
-          let new_L =
-            List.rev (try MonMap.find m !new_by_m with Not_found -> []) in
-          let fixed_L = ineqs_L @ !ctx_lin in
-          let old_surv, new_surv = tier0_dedup ineqs_L old_L new_L in
-          let old_surv, new_surv =
-            if mode = NumLinear.Scale_only || (new_surv = [] && not !ctx_changed) then
-              old_surv, new_surv
-            else
-              let old_prem = premise_lins old_surv in
-              let premises = fixed_L @ old_prem in
-              let new_surv = lp_filter_batch premises new_surv in
-              let new_prem_surv = premise_lins new_surv in
-              if new_prem_surv = [] && not !ctx_changed then old_surv, new_surv
-              else
-                let new_surv' =
-                  match new_surv with
-                  | [] | [_] -> new_surv
-                  | _ -> lp_prune_subset (fixed_L @ old_prem) new_surv in
-                let new_prem' = premise_lins new_surv' in
-                let old_surv' = lp_prune_subset (fixed_L @ new_prem') old_surv in
-                old_surv', new_surv' in
-          let new_prem = premise_lins new_surv in
-          if new_prem <> [] then ctx_changed := true;
-          let added = ineqs_L @ new_prem @ premise_lins old_surv in
-          ctx_lin := List.rev_append added !ctx_lin)
-        levels_desc;
-      let filter_arr keep rows =
-        let rec loop i acc = function
-          | [] -> List.rev acc
-          | x :: xs -> loop (i + 1) (if keep.(i) then x :: acc else acc) xs in
-        loop 0 [] rows in
-      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn
-    with Infeasible_premises -> NumLinear.refuted_batch
+let make_pending_reducer ~mode ~pivot_budget ?min_batch ?allow_premise_row
+    ?(stats = make_stats ()) () =
+  NumLinear.make_pending_reducer ~lp:(lp_method stats) ~mode ~pivot_budget
+    ?min_batch ?allow_premise_row ~stats:stats.reduce ()
