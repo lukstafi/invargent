@@ -8788,7 +8788,7 @@ class ParityTallyTest(unittest.TestCase):
                     f"        '#!{sys.executable}\\n'\n"
                     "        'import sys\\n'\n"
                     "        'ver = ' + repr(ver) + '\\n'\n"
-                    "        'if sys.argv[-1] == \"-help\": sys.exit(2 * (ver == \"v1\" and \"-v2_only\" in sys.argv))\\n'\n"
+                    "        'if sys.argv[-1] == \"-help\": sys.exit(2 * (ver == \"v1\" and bool({\"-v2_only\", \"-reducer_counts\"} & set(sys.argv))))\\n'\n"
                     "        'prog = sys.argv[-1][:-5]\\n'\n"
                     "        'if prog == \"alpha\":\\n'\n"
                     "        '    sig = \"val a : Integer 1\\\\n\" if ver == \"v1\" else \"val a : Integer 2\\\\n\"\\n'\n"
