@@ -393,7 +393,7 @@ def main():
     ap.add_argument("programs", nargs="*", help="only these programs")
     ap.add_argument("--jobs", type=int, default=4,
                     help="programs run in parallel (default 4)")
-    ap.add_argument("--infer-timeout", type=int, default=180,
+    ap.add_argument("--infer-timeout", type=ev.whole_time_limit, default=180,
                     help="seconds for one InvarGenT run (default 180)")
     ap.add_argument("--check-timeout", type=int, default=ev.DEFAULT_CHECK_TIMEOUT_MS,
                     metavar="MS",

@@ -73,7 +73,6 @@ import argparse
 from collections import Counter
 import csv
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -3227,21 +3226,6 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
     return summary
 
 
-def _time_limit(raw: str) -> float:
-    """A positive finite number of seconds.
-
-    A negative limit would stop every Lean run, and each would be recorded as `limit`, which
-    reads as a real budget stop.
-    """
-    try:
-        value = float(raw)
-    except ValueError:
-        value = math.nan
-    if not (math.isfinite(value) and value > 0):
-        raise argparse.ArgumentTypeError(f"not a positive finite number of seconds: {raw!r}")
-    return value
-
-
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="FSCD E2 certificate search & Lean replay")
     p.add_argument("--e1-dir", default=str(DEFAULT_E1_DIR))
@@ -3257,8 +3241,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="Probe the legacy E1 pin. Schema 2 always checks omitted_stubs offline.")
     p.add_argument("--lean-replay", action="store_true")
     p.add_argument("--replay-only", action="store_true")
-    p.add_argument("--instance-timeout", type=_time_limit, default=30.0)
-    p.add_argument("--budget-control-timeout", type=_time_limit, default=1.0)
+    p.add_argument("--instance-timeout", type=evaluate.time_limit, default=30.0)
+    p.add_argument("--budget-control-timeout", type=evaluate.time_limit, default=1.0)
     return p
 
 

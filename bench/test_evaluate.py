@@ -6664,6 +6664,29 @@ class CheckerTimeoutTest(unittest.TestCase):
                     self.assertIn(expected_err, proc.stderr, label)
                     self.assertFalse(os.path.exists(out), label)
 
+    def test_limits_in_seconds_must_be_positive(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-time-limit-reject-", dir=temp_parent()
+        ) as scratch:
+            out = os.path.join(scratch, "out")
+            for run, mode, flag in (
+                (run_evaluate, [], "--infer-timeout"),
+                (run_evaluate, [], "--chc-timeout"),
+                (run_evaluate, [], "--answer-timeout"),
+                (run_evaluate, ["--round-trip"], "--verify-timeout"),
+                (run_floor, [], "--infer-timeout"),
+            ):
+                for value in ("-1", "0"):
+                    with self.subTest(run=run.__name__, flag=flag, value=value):
+                        proc = run(["--no-build", "--out", out, *mode, f"{flag}={value}",
+                                    "liquid_bcopy"])
+                        self.assertEqual(proc.returncode, 2, proc.stderr)
+                        self.assertIn(
+                            f"argument {flag}: not a positive whole number of seconds: {value!r}",
+                            proc.stderr,
+                        )
+                        self.assertFalse(os.path.exists(out))
+
 
 class BudgetHintsTest(unittest.TestCase):
     def test_allowlist_matches_driver_source(self):
