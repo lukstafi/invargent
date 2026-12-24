@@ -7,41 +7,41 @@ affine_quarters			baseline	accepted
 affine_tag			baseline	accepted		
 avl_delmin_simpler			baseline	accepted		
 avl_tree			baseline	accepted		
-avl_tree	701	721	eif	failed		
+avl_tree	701	721	eif	undecided		
 avl_tree	948	970	eif	unsolved		
 avl_tree	1351	1373	eif	unsolved		
-avl_tree	1874	1891	eif	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
-avl_tree	1984	2001	eif	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
-avl_tree	2527	2552	eif	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+avl_tree	1874	1891	eif	accepted	height l' <= hr + 2	
+avl_tree	1984	2001	eif	accepted	height r' <= hl + 2	
+avl_tree	2527	2552	eif	else_failed		
 avl_tree	2849	2876	eif	else_failed		
-avl_tree	3106	3131	eif	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
-avl_tree	3225	3250	eif	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+avl_tree	3106	3131	eif	accepted	height r <= height l' + 2	
+avl_tree	3225	3250	eif	accepted	height l <= height r' + 2	
 avl_tree_merge3_annotated			baseline	accepted		
 avl_tree_merge3_annotated	1781	1811	when	accepted	ht1 <= ht2' + 2	
 avl_tree_merge3_annotated	1853	1866	when	accepted	ht2' + 3 <= ht1	
-avl_tree_merge3_annotated	1906	1919	when	failed		
+avl_tree_merge3_annotated	1906	1919	when	undecided		
 binary_plus			baseline	accepted		
 binary_plus_harder			baseline	accepted		
 binary_plus_harder_annotated			baseline	accepted		
 binary_upper_bound			baseline	accepted		
 binomial_heap			baseline	accepted		
 binomial_heap	1760	1766	when	accepted	i + 1 <= j	
-binomial_heap	1800	1812	when	failed		
-binomial_heap	1860	1866	when	failed		
+binomial_heap	1800	1812	when	undecided		
+binomial_heap	1860	1866	when	undecided		
 binomial_heap_merge			baseline	accepted		
 binomial_heap_merge	1865	1871	when	accepted	i + 1 <= j	
-binomial_heap_merge	1905	1917	when	failed		
-binomial_heap_merge	1965	1971	when	failed		
+binomial_heap_merge	1905	1917	when	undecided		
+binomial_heap_merge	1965	1971	when	undecided		
 binomial_heap_merge	2445	2451	when	accepted	i + 1 <= j	
 binomial_heap_merge	2530	2542	when	index_only		
 binomial_heap_merge	2635	2641	when	accepted	j + 1 <= i	
 binomial_heap_merge_unannotated			baseline	accepted		
 binomial_heap_merge_unannotated	1755	1761	when	accepted	i + 1 <= j	
-binomial_heap_merge_unannotated	1795	1807	when	failed		
-binomial_heap_merge_unannotated	1855	1861	when	failed		
+binomial_heap_merge_unannotated	1795	1807	when	undecided		
+binomial_heap_merge_unannotated	1855	1861	when	undecided		
 binomial_heap_merge_unannotated	2218	2224	when	unsolved		
 binomial_heap_merge_unannotated	2303	2315	when	unsolved		
-binomial_heap_merge_unannotated	2408	2414	when	failed		
+binomial_heap_merge_unannotated	2408	2414	when	accepted	j + 1 <= i	
 binomial_heap_nonrec			baseline	accepted		
 broader_guard			baseline	accepted		
 callback_input			baseline	accepted		
@@ -80,69 +80,69 @@ flatten_septs			baseline	accepted
 folded_cyclic_value			baseline	accepted		
 folded_quadratic_cycle			baseline	accepted		
 four_state_interval			baseline	accepted		
-four_state_interval	657	673	when	failed		
-four_state_interval	699	717	when	failed		
+four_state_interval	657	673	when	undecided		
+four_state_interval	699	717	when	undecided		
 fractional_guard_result			baseline	accepted		
-fractional_guard_result	564	583	when	failed		
+fractional_guard_result	564	583	when	undecided		
 function_alias			baseline	accepted		
-function_alias	769	775	when	failed		
+function_alias	769	775	when	undecided		
 guard_contract			baseline	accepted		
-guard_contract	1050	1056	when	failed		
+guard_contract	1050	1056	when	undecided		
 guard_kills_sibling_arm			baseline	accepted		
-guard_kills_sibling_arm	61	67	if	failed		
+guard_kills_sibling_arm	61	67	if	undecided		
 guard_overflow			baseline	accepted		
-guard_overflow	323	329	when	failed		
+guard_overflow	323	329	when	undecided		
 guarded_client_key			baseline	accepted		
 guarded_interval_bands			baseline	accepted		
-guarded_interval_bands	563	579	when	failed		
-guarded_interval_bands	605	623	when	failed		
+guarded_interval_bands	563	579	when	undecided		
+guarded_interval_bands	605	623	when	undecided		
 guarded_payload			baseline	accepted		
-guarded_payload	769	775	when	failed		
+guarded_payload	769	775	when	undecided		
 impossible_maximum			baseline	accepted		
 inferred_folded_cycle			baseline	accepted		
 interior_interval			baseline	accepted		
-interior_interval	563	582	when	failed		
-interior_interval	608	624	when	failed		
+interior_interval	563	582	when	undecided		
+interior_interval	608	624	when	undecided		
 interior_result_key			baseline	accepted		
-interior_result_key	471	490	when	failed		
+interior_result_key	471	490	when	undecided		
 issue2			baseline	accepted		
 joint_affine_abduction			baseline	accepted		
 joint_native_guard			baseline	accepted		
-joint_native_guard	637	654	when	failed		
+joint_native_guard	637	654	when	undecided		
 kept_discarded_retry			baseline	accepted		
 lattice_guard			baseline	accepted		
-lattice_guard	813	830	when	failed		
+lattice_guard	813	830	when	undecided		
 limit_result_keys			baseline	accepted		
 limit_result_keys	632	639	when	unsolved		
 liquid_bcopy			baseline	accepted		
-liquid_bcopy	689	695	when	failed		
-liquid_bcopy	716	724	when	failed		
+liquid_bcopy	689	695	when	undecided		
+liquid_bcopy	716	724	when	undecided		
 liquid_bcopy_simpler			baseline	accepted		
-liquid_bcopy_simpler	689	695	when	failed		
-liquid_bcopy_simpler	716	724	when	failed		
+liquid_bcopy_simpler	689	695	when	undecided		
+liquid_bcopy_simpler	716	724	when	undecided		
 liquid_bsearch			baseline	accepted		
-liquid_bsearch	1087	1095	if	failed		
+liquid_bsearch	1087	1095	if	undecided		
 liquid_bsearch2			baseline	accepted		
-liquid_bsearch2	1014	1022	eif	failed		
+liquid_bsearch2	1014	1022	eif	undecided		
 liquid_bsearch2_harder1			baseline	accepted		
-liquid_bsearch2_harder1	1014	1022	eif	failed		
+liquid_bsearch2_harder1	1014	1022	eif	undecided		
 liquid_bsearch2_harder2			baseline	accepted		
-liquid_bsearch2_harder2	1042	1050	eif	failed		
+liquid_bsearch2_harder2	1042	1050	eif	undecided		
 liquid_bsearch2_harder3			baseline	accepted		
-liquid_bsearch2_harder3	1055	1063	eif	failed		
+liquid_bsearch2_harder3	1055	1063	eif	undecided		
 liquid_bsearch2_harder4			baseline	accepted		
-liquid_bsearch2_harder4	1017	1025	eif	failed		
+liquid_bsearch2_harder4	1017	1025	eif	undecided		
 liquid_bsearch2_harder4_annotated			baseline	accepted		
 liquid_bsearch2_harder4_annotated	1552	1560	eif	index_only		
 liquid_bsearch2_harder4_annotated_inplace			baseline	accepted		
 liquid_bsearch2_harder4_annotated_inplace	1472	1480	eif	index_only		
 liquid_bsearch2_simpler			baseline	accepted		
-liquid_bsearch2_simpler	1040	1048	eif	failed		
+liquid_bsearch2_simpler	1040	1048	eif	undecided		
 liquid_bsearch2_simpler2			baseline	accepted		
 liquid_bsearch_harder			baseline	accepted		
-liquid_bsearch_harder	1105	1113	if	failed		
+liquid_bsearch_harder	1105	1113	if	undecided		
 liquid_bsearch_simpler			baseline	accepted		
-liquid_bsearch_simpler	1157	1169	when	failed		
+liquid_bsearch_simpler	1157	1169	when	undecided		
 liquid_bsearch_simpler	1429	1439	when	unavailable		"hole requirement depends on a use of a recursive call's result"
 liquid_dotprod			baseline	accepted		
 liquid_dotprod	690	696	if	no_guard_needed		
@@ -171,7 +171,7 @@ liquid_fft_full	5292	5298	if	no_guard_needed
 liquid_fft_full	5323	5329	if	no_guard_needed		
 liquid_fft_full	5973	5981	if	index_only		
 liquid_fft_full	6384	6391	if	unavailable		"hole requirement depends on an invoked local closure"
-liquid_fft_full	6920	6927	if	failed		
+liquid_fft_full	6920	6927	if	undecided		
 liquid_fft_full_asserted			baseline	accepted		
 liquid_fft_full_asserted	2237	2243	if	index_only		
 liquid_fft_full_asserted	2662	2669	if	undecided		
@@ -184,7 +184,7 @@ liquid_fft_full_asserted	5370	5376	if	no_guard_needed
 liquid_fft_full_asserted	5401	5407	if	no_guard_needed		
 liquid_fft_full_asserted	6051	6059	if	index_only		
 liquid_fft_full_asserted	6462	6469	if	unavailable		"hole requirement depends on an invoked local closure"
-liquid_fft_full_asserted	6998	7005	if	failed		
+liquid_fft_full_asserted	6998	7005	if	undecided		
 liquid_fft_simpler			baseline	accepted		
 liquid_fft_simpler	2588	2595	if	undecided		
 liquid_fft_simpler	3088	3099	if	unavailable		"hole requirement depends on an invoked local closure"
@@ -197,31 +197,31 @@ liquid_fft_simpler	5327	5333	if	no_guard_needed
 liquid_fft_tests			baseline	accepted		
 liquid_fft_tests	2913	2921	if	index_only		
 liquid_fft_tests	3324	3331	if	unavailable		"hole requirement depends on an invoked local closure"
-liquid_fft_tests	3860	3867	if	failed		
+liquid_fft_tests	3860	3867	if	undecided		
 liquid_gauss			baseline	accepted		
 liquid_gauss	2053	2068	if	index_only		
 liquid_gauss	2340	2355	if	index_only		
 liquid_gauss	2719	2729	if	index_only		
 liquid_gauss	2925	2935	if	index_only		
 liquid_gauss	3174	3184	eif	unsolved		
-liquid_gauss	3353	3363	if	failed		
-liquid_gauss	3543	3553	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_gauss	3353	3363	if	undecided		
+liquid_gauss	3543	3553	if	index_only		
 liquid_gauss2			baseline	accepted		
 liquid_gauss2	2053	2068	if	index_only		
 liquid_gauss2	2340	2355	if	index_only		
 liquid_gauss2	2719	2729	if	index_only		
 liquid_gauss2	2925	2935	if	index_only		
 liquid_gauss2	3144	3154	eif	unsolved		
-liquid_gauss2	3323	3333	if	failed		
-liquid_gauss2	3517	3527	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_gauss2	3323	3333	if	undecided		
+liquid_gauss2	3517	3527	if	index_only		
 liquid_gauss_asserted			baseline	accepted		
 liquid_gauss_asserted	2053	2068	if	index_only		
 liquid_gauss_asserted	2340	2355	if	index_only		
 liquid_gauss_asserted	2719	2729	if	index_only		
 liquid_gauss_asserted	2925	2935	if	index_only		
 liquid_gauss_asserted	3184	3194	eif	unsolved		
-liquid_gauss_asserted	3363	3373	if	failed		
-liquid_gauss_asserted	3557	3567	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_gauss_asserted	3363	3373	if	undecided		
+liquid_gauss_asserted	3557	3567	if	index_only		
 liquid_gauss_harder			baseline	inference_failed		
 liquid_gauss_harder_annotated			baseline	accepted		
 liquid_gauss_harder_annotated	2451	2466	if	index_only		
@@ -245,8 +245,8 @@ liquid_gauss_harder_asserted	2340	2355	if	index_only
 liquid_gauss_harder_asserted	2719	2729	if	index_only		
 liquid_gauss_harder_asserted	2925	2935	if	index_only		
 liquid_gauss_harder_asserted	3250	3260	eif	unsolved		
-liquid_gauss_harder_asserted	3451	3461	if	failed		
-liquid_gauss_harder_asserted	3591	3601	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_gauss_harder_asserted	3451	3461	if	undecided		
+liquid_gauss_harder_asserted	3591	3601	if	index_only		
 liquid_gauss_rowElim			baseline	accepted		
 liquid_gauss_rowElim	2024	2034	if	index_only		
 liquid_gauss_rowMax_2			baseline	accepted		
@@ -256,35 +256,35 @@ liquid_gauss_rowMax_annotated	2996	3006	eif	unsolved
 liquid_gauss_rowSwap			baseline	accepted		
 liquid_gauss_simpler			baseline	accepted		
 liquid_gauss_simpler	2716	2726	eif	unsolved		
-liquid_gauss_simpler	2895	2905	if	failed		
-liquid_gauss_simpler	3089	3099	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_gauss_simpler	2895	2905	if	undecided		
+liquid_gauss_simpler	3089	3099	if	index_only		
 liquid_gauss_simpler_asserted			baseline	accepted		
 liquid_gauss_simpler_asserted	2771	2781	eif	unsolved		
-liquid_gauss_simpler_asserted	2950	2960	if	failed		
-liquid_gauss_simpler_asserted	3140	3150	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_gauss_simpler_asserted	2950	2960	if	undecided		
+liquid_gauss_simpler_asserted	3140	3150	if	index_only		
 liquid_heapsort			baseline	accepted		
 liquid_heapsort	1406	1422	eif	unsolved		
 liquid_heapsort	1546	1563	eif	unsolved		
-liquid_heapsort	1690	1707	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_heapsort	1690	1707	if	else_failed		
 liquid_heapsort	2063	2069	if	index_only		
 liquid_heapsort	2263	2269	if	index_only		
 liquid_heapsort	2514	2524	if	index_only		
 liquid_heapsort_heapify			baseline	accepted		
 liquid_heapsort_heapify	1256	1272	eif	unsolved		
 liquid_heapsort_heapify	1396	1413	eif	unsolved		
-liquid_heapsort_heapify	1540	1557	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_heapsort_heapify	1540	1557	if	else_failed		
 liquid_heapsort_heapify_simpler			baseline	accepted		
 liquid_heapsort_heapify_simpler	1282	1298	eif	unsolved		
 liquid_heapsort_heapify_simpler	1422	1439	eif	unsolved		
-liquid_heapsort_heapify_simpler	1566	1583	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_heapsort_heapify_simpler	1566	1583	if	else_failed		
 liquid_heapsort_heapify_simpler2			baseline	accepted		
 liquid_heapsort_heapify_simpler2	1317	1333	eif	unsolved		
 liquid_heapsort_heapify_simpler2	1457	1474	eif	unsolved		
-liquid_heapsort_heapify_simpler2	1601	1618	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_heapsort_heapify_simpler2	1601	1618	if	else_failed		
 liquid_heapsort_heapify_simpler3			baseline	accepted		
 liquid_heapsort_heapify_simpler3	1296	1312	eif	unsolved		
 liquid_heapsort_heapify_simpler3	1436	1453	eif	unsolved		
-liquid_heapsort_heapify_simpler3	1580	1597	if	unavailable		"Terms.Contradiction(2, \"Type arity mismatch\", _, _)"
+liquid_heapsort_heapify_simpler3	1580	1597	if	else_failed		
 liquid_heapsort_heapsort			baseline	accepted		
 liquid_heapsort_heapsort	1445	1451	if	index_only		
 liquid_heapsort_heapsort_simpler			baseline	accepted		
@@ -294,7 +294,7 @@ liquid_isort	1010	1025	if	undecided
 liquid_isort	1078	1088	if	no_guard_needed		
 liquid_isort_full			baseline	accepted		
 liquid_isort_full	1026	1032	if	no_guard_needed		
-liquid_isort_full	1163	1185	if	failed		
+liquid_isort_full	1163	1185	if	undecided		
 liquid_isort_full	1244	1254	if	no_guard_needed		
 liquid_isort_harder			baseline	accepted		
 liquid_isort_harder	1025	1039	if	undecided		
@@ -320,22 +320,22 @@ liquid_matmult	1912	1922	if	unavailable		"hole requirement depends on an invoked
 liquid_queen			baseline	accepted		
 liquid_queen	1242	1253	if	no_guard_needed		
 liquid_queen	1423	1433	if	unavailable		"hole requirement depends on an invoked local closure"
-liquid_queen	1825	1833	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_queen	1942	1957	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_queen	1825	1833	if	no_guard_needed		
+liquid_queen	1942	1957	if	no_guard_needed		
 liquid_queen_simpler			baseline	accepted		
 liquid_queen_simpler	1181	1192	if	no_guard_needed		
 liquid_queen_simpler	1355	1365	if	index_only		
-liquid_queen_simpler	1742	1750	if	unavailable		"hole requirement depends on an unresolved branch"
-liquid_queen_simpler	1868	1883	if	unavailable		"hole requirement depends on an unresolved branch"
+liquid_queen_simpler	1742	1750	if	undecided		
+liquid_queen_simpler	1868	1883	if	else_failed		
 liquid_quicksort			baseline	untranslated		
 liquid_simplex			baseline	accepted		
-liquid_simplex	1395	1417	if	failed		
+liquid_simplex	1395	1417	if	undecided		
 liquid_simplex	1606	1628	if	index_only		
-liquid_simplex	1746	1768	if	failed		
-liquid_simplex	1917	1939	if	failed		
-liquid_simplex	2142	2164	if	failed		
-liquid_simplex	2416	2439	if	failed		
-liquid_simplex	2452	2470	if	failed		
+liquid_simplex	1746	1768	if	undecided		
+liquid_simplex	1917	1939	if	undecided		
+liquid_simplex	2142	2164	if	undecided		
+liquid_simplex	2416	2439	if	undecided		
+liquid_simplex	2452	2470	if	undecided		
 liquid_simplex	2717	2740	eif	unsolved		
 liquid_simplex	2933	2956	eif	unsolved		
 liquid_simplex	3284	3306	eif	unsolved		
@@ -351,15 +351,15 @@ liquid_simplex_harder	3002	3012	if	index_only
 liquid_simplex_harder	3280	3291	if	index_only		
 liquid_simplex_harder	3306	3324	if	index_only		
 liquid_simplex_step_2			baseline	accepted		
-liquid_simplex_step_2	1416	1426	if	failed		
+liquid_simplex_step_2	1416	1426	if	undecided		
 liquid_simplex_step_2	1633	1655	if	index_only		
-liquid_simplex_step_2	1773	1795	if	failed		
+liquid_simplex_step_2	1773	1795	if	undecided		
 liquid_simplex_step_2a			baseline	accepted		
-liquid_simplex_step_2a	1416	1426	if	failed		
+liquid_simplex_step_2a	1416	1426	if	undecided		
 liquid_simplex_step_2a	1716	1726	if	unavailable		"hole requirement depends on a use of a recursive call's result"
 liquid_simplex_step_2a	1850	1860	if	unavailable		"hole requirement depends on a use of a recursive call's result"
 liquid_simplex_step_3			baseline	accepted		
-liquid_simplex_step_3	1682	1693	eif	failed		
+liquid_simplex_step_3	1682	1693	eif	undecided		
 liquid_simplex_step_3_annotated			baseline	accepted		
 liquid_simplex_step_3_annotated	2169	2180	eif	index_only		
 liquid_simplex_step_3a			baseline	accepted		
@@ -376,10 +376,10 @@ liquid_simplex_step_5a			baseline	accepted
 liquid_simplex_step_5a	1963	1974	eif	unsolved		
 liquid_simplex_step_5a	2290	2300	eif	unsolved		
 liquid_simplex_step_6_2			baseline	accepted		
-liquid_simplex_step_6_2	2422	2444	if	failed		
+liquid_simplex_step_6_2	2422	2444	if	undecided		
 liquid_simplex_step_6_3			baseline	accepted		
-liquid_simplex_step_6_3	2610	2633	if	failed		
-liquid_simplex_step_6_3	2646	2664	if	failed		
+liquid_simplex_step_6_3	2610	2633	if	undecided		
+liquid_simplex_step_6_3	2646	2664	if	undecided		
 liquid_simplex_step_6a			baseline	accepted		
 liquid_simplex_step_6a	2357	2367	if	index_only		
 liquid_simplex_step_6a	2584	2594	if	index_only		
@@ -404,24 +404,24 @@ liquid_tower_asserted	2132	2138	if	else_failed
 liquid_tower_harder			baseline	accepted		
 liquid_tower_harder	1139	1154	if	index_only		
 liquid_tower_harder	1648	1663	if	index_only		
-liquid_tower_harder	1999	2005	if	failed		
+liquid_tower_harder	1999	2005	if	undecided		
 liquid_tower_showposts			baseline	accepted		
 liquid_tower_showposts	1324	1339	if	index_only		
 liquid_tower_simpler			baseline	accepted		
-liquid_tower_simpler	1246	1252	if	failed		
+liquid_tower_simpler	1246	1252	if	undecided		
 liquid_vecswap			baseline	accepted		
 liquid_vecswap	725	731	if	no_guard_needed		
 liquid_vecswap_simpler			baseline	accepted		
 liquid_vecswap_simpler	794	800	if	no_guard_needed		
 list_head			baseline	accepted		
 local_guard_helper			baseline	accepted		
-local_guard_helper	989	1007	when	failed		
+local_guard_helper	989	1007	when	undecided		
 local_guard_pair			baseline	accepted		
-local_guard_pair	989	1007	when	failed		
+local_guard_pair	989	1007	when	undecided		
 local_packed_guards			baseline	accepted		
-local_packed_guards	1226	1232	when	unavailable		"Terms.Contradiction(2, \"Type sort mismatch\", _, _)"
-local_packed_guards	1312	1318	when	unavailable		"Terms.Contradiction(2, \"Type sort mismatch\", _, _)"
-local_packed_guards	1388	1394	when	unavailable		"Terms.Contradiction(2, \"Type sort mismatch\", _, _)"
+local_packed_guards	1226	1232	when	undecided		
+local_packed_guards	1312	1318	when	no_guard_needed		
+local_packed_guards	1388	1394	when	undecided		
 marked_calls			baseline	accepted		
 matrix_flatten			baseline	accepted		
 max_capped_climb			baseline	accepted		
@@ -430,7 +430,7 @@ moving_floor			baseline	accepted
 moving_floor_calls			baseline	accepted		
 moving_floor_rising_test			baseline	accepted		
 moving_interval_guard			baseline	accepted		
-moving_interval_guard	900	926	when	failed		
+moving_interval_guard	900	926	when	undecided		
 moving_native_menu			baseline	accepted		
 moving_native_menu	744	750	when	unsolved		
 mutual_recursion_eval			baseline	accepted		
@@ -458,14 +458,14 @@ non_pointwise_zip1_simpler			baseline	accepted
 non_pointwise_zip1_simpler2			baseline	accepted		
 oblique_guard			baseline	accepted		
 observed_coordinate			baseline	accepted		
-observed_coordinate	469	475	when	unavailable		"Terms.Contradiction(2, \"Type sort mismatch\", _, _)"
+observed_coordinate	469	475	when	undecided		
 observed_tag			baseline	accepted		
 only_guarded_arm			baseline	accepted		
-only_guarded_arm	300	306	when	failed		
+only_guarded_arm	300	306	when	undecided		
 opaque_guard			baseline	accepted		
-opaque_guard	917	932	when	failed		
+opaque_guard	917	932	when	undecided		
 opposite_result_bands			baseline	accepted		
-opposite_result_bands	559	579	when	failed		
+opposite_result_bands	559	579	when	undecided		
 ordered_calls			baseline	accepted		
 packed_closure			baseline	accepted		
 packed_payload			baseline	accepted		
@@ -487,19 +487,19 @@ pointwise_zip2_simpler2			baseline	accepted
 pointwise_zip2_simpler3			baseline	accepted		
 pointwise_zip2_simpler4			baseline	accepted		
 private_result_key			baseline	accepted		
-private_result_key	502	521	when	failed		
+private_result_key	502	521	when	undecided		
 public_interval_bound			baseline	accepted		
-public_interval_bound	739	755	when	failed		
+public_interval_bound	739	755	when	undecided		
 punctured_two_keys			baseline	accepted		
-punctured_two_keys	411	430	when	failed		
+punctured_two_keys	411	430	when	undecided		
 redundant_supplier			baseline	accepted		
 reflected_floor			baseline	accepted		
 reflected_result_key			baseline	inference_failed		
 result_dependent_key			baseline	inference_failed		
 scaled_coordinate			baseline	accepted		
-scaled_coordinate	469	475	when	unavailable		"Terms.Contradiction(2, \"Type sort mismatch\", _, _)"
+scaled_coordinate	469	475	when	undecided		
 scaled_result_key			baseline	accepted		
-scaled_result_key	484	503	when	failed		
+scaled_result_key	484	503	when	undecided		
 separate_precondition			baseline	accepted		
 separate_precondition	184	191	if	accepted	s + 1 <= 0	
 separate_precondition	215	221	if	no_guard_needed		
@@ -518,30 +518,30 @@ spectral_cyclic_value			baseline	accepted
 split_shifted_climb			baseline	accepted		
 staged_result_keys			baseline	inference_failed		
 state_coordinate			baseline	accepted		
-state_coordinate	386	392	when	unavailable		"Terms.Contradiction(2, \"Type sort mismatch\", _, _)"
+state_coordinate	386	392	when	undecided		
 state_dependent_interval			baseline	accepted		
-state_dependent_interval	538	554	when	failed		
+state_dependent_interval	538	554	when	undecided		
 switched_result_band			baseline	accepted		
-switched_result_band	478	497	when	failed		
+switched_result_band	478	497	when	undecided		
 symbolic_floor_hint			baseline	accepted		
 tagged_floor			baseline	accepted		
 tied_result_keys			baseline	accepted		
-tied_result_keys	500	519	when	failed		
+tied_result_keys	500	519	when	undecided		
 tighter_supplier			baseline	accepted		
 toplevel_pattern_hidden			baseline	accepted		
 translated_coordinate			baseline	accepted		
-translated_coordinate	469	475	when	unavailable		"Terms.Contradiction(2, \"Type sort mismatch\", _, _)"
+translated_coordinate	469	475	when	undecided		
 two_input_interval			baseline	accepted		
-two_input_interval	718	734	when	failed		
+two_input_interval	718	734	when	undecided		
 unconstrained_result			baseline	inference_failed		
 unit_floor_shift			baseline	accepted		
 unreachable_payload			baseline	accepted		
-unreachable_payload	915	936	when	failed		
-unreachable_payload	1148	1159	when	failed		
-unreachable_payload	1262	1268	when	failed		
+unreachable_payload	915	936	when	undecided		
+unreachable_payload	1148	1159	when	undecided		
+unreachable_payload	1262	1268	when	undecided		
 unused_result_key			baseline	inference_failed		
 variable_width_interval			baseline	accepted		
-variable_width_interval	676	692	when	failed		
+variable_width_interval	676	692	when	undecided		
 weighted_prefix_cycle			baseline	accepted		
 word_guard_cycle			baseline	accepted		
 written_callback			baseline	accepted		

@@ -1810,9 +1810,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                                  (* [w > 0] over integers is [1 <= w]. *)
                                  NumDefs.Leq (NumDefs.Cst (1, 1), w, loc) in
                                validate_candidate (List.map to_strict_int forms) in
-                             NumNeg.sparse_separating_guard env
-                               ~variables:int_guard_vars ~live:[entry_st]
-                               ~forbidden_states ~fuel ~accept loc
+                             (try
+                                NumNeg.sparse_separating_guard env
+                                  ~variables:int_guard_vars ~live:[entry_st]
+                                  ~forbidden_states ~fuel ~accept loc
+                              with Not_found when !fuel <= 0 ->
+                                note_limit "guard search fuel exhausted"; None)
                            | _ -> None)
                         | None -> None in
                       match sep_candidate with

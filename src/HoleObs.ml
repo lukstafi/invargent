@@ -67,9 +67,11 @@ end) = struct
   type guard_observation =
     | Evaluated of cnstrnt
     | Entered_let of cnstrnt * typ * atom * (cns_name * formula) list
-    | Rigid of VarSet.t
+    | Rigid of {vars : VarSet.t; flexible : bool}
     (** The variables of an enclosing local written scheme, which a hole in
-        its definition cannot choose (#432); built only for hole reports. *)
+        its definition cannot choose (#432); built only for hole reports.
+        Inference itself can specialize those of a [flexible] scheme, written
+        with [_]. *)
     | Local_precond of atom * typ list option
     (** Enclosing predicate or lambda link. An inferred local predicate
         carries its uses outside detached branches, so a recovered guard
