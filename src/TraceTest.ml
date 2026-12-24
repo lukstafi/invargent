@@ -34,6 +34,11 @@ let parse_guard_work lines =
     "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
     (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st)
 
+let running_total line =
+  match List.find_opt (starts_with "guard_work=") (String.split_on_char ' ' line) with
+  | Some field -> Scanf.sscanf field "guard_work=%d" Fun.id
+  | None -> assert_failure ("expected a running total: " ^ line)
+
 let local_const_source =
   "datatype Nat\n\
    datacons Z : Nat\n\
@@ -315,6 +320,32 @@ let tests = "Trace" >::: [
           ["TRACE pass 9 pass_count=10";
            "TRACE pass 8 restart retry supplier pass_count=11"]
           (List.map (fun line -> String.sub line 0 (String.rindex line ' ')) lines));
+
+    "solve and retry lines carry the guarded work spent so far (#1168)" >:: (fun () ->
+        let emit_all active_work =
+          Trace.num_retry ~active_work ~kind:"unsplit-fallback" ~used:9 ~limit:40 ~exhausted:false;
+          Trace.solve_retry ~active_work "call_inputs";
+          Trace.solve_end ~active_work "failed" 1;
+          Trace.solve_end ~active_work "failed" (-1) in
+        let formats active_work =
+          let (), lines = Trace.capture (fun () -> emit_all active_work) in
+          List.iter (fun line -> assert_bool line (has_time line)) lines;
+          List.map (fun line -> String.sub line 0 (String.rindex line ' ')) lines in
+        assert_equal ~msg:"a budget is active" ~printer:(String.concat "\n")
+          ["TRACE num_retry kind=unsplit-fallback used=9 limit=40 exhausted=false guard_work=1880";
+           "TRACE solve retry=call_inputs guard_work=1880";
+           "TRACE solve failed pass=1 guard_work=1880";
+           "TRACE solve failed guard_work=1880"]
+          (formats (fun () -> Some 1880));
+        assert_equal ~msg:"no budget is active" ~printer:(String.concat "\n")
+          ["TRACE num_retry kind=unsplit-fallback used=9 limit=40 exhausted=false";
+           "TRACE solve retry=call_inputs";
+           "TRACE solve failed pass=1";
+           "TRACE solve failed"]
+          (formats (fun () -> None));
+        let (), lines = Trace.capture ~search:false ~answers:true (fun () ->
+            emit_all (fun () -> assert_failure "the total was read without -trace")) in
+        assert_equal ~printer:(String.concat "\n") [] lines);
 
     "split attempt is recorded when witness-equation split answers" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "crossing_caps_annotated") in
@@ -625,6 +656,20 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         assert_bool ("expected positive candidate prep: " ^ line) (prep > 0);
         assert_equal ~printer:string_of_int 0 sep_lim;
         assert_equal ~printer:string_of_int 0 stops;
+        (* The totals run across the item's solves and end within the summary's. *)
+        let attempts = List.filter (fun l ->
+            starts_with "TRACE solve " l || starts_with "TRACE num_retry " l) lines in
+        let totals = List.map running_total attempts in
+        assert_bool "expected both retry pools and solves"
+          (List.exists (starts_with "TRACE num_retry ") attempts &&
+           List.length (List.filter (starts_with "TRACE solve ") attempts) > 1);
+        assert_equal ~msg:"totals never fall" ~printer:(fun l ->
+            String.concat " " (List.map string_of_int l))
+          (List.sort compare totals) totals;
+        assert_bool "expected later attempts to add work"
+          (List.hd totals > 0 && List.hd totals < List.nth totals (List.length totals - 1));
+        assert_bool "expected the last total within the item's"
+          (List.for_all (fun total -> total <= used) totals);
         let saved_work = !GuardBudget.guard_abduction_work in
         let outcome, exh_lines =
           Fun.protect ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work) (fun () ->
@@ -641,6 +686,24 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         assert_equal ~printer:string_of_int 0 used0;
         assert_equal ~printer:string_of_int 0 limit0;
         assert_equal ~printer:string_of_int 0 (sep0 + val0 + cand0 + prep0 + other0));
+
+    "whole-solve retry reports the work its first attempt spent (#1168)" >:: (fun () ->
+        let saved_drop = !OCaml.drop_assert_false in
+        let outcome, lines =
+          Fun.protect ~finally:(fun () -> OCaml.drop_assert_false := saved_drop) (fun () ->
+              OCaml.drop_assert_false := false;
+              Trace.capture (fun () ->
+                  try ignore (infer_fixture "fixed_result_input"); `Ok
+                  with Terms.NoAnswer _ | Terms.Contradiction _ | Terms.Suspect _ -> `Rejected)) in
+        assert_equal `Rejected outcome;
+        match List.filter (starts_with "TRACE solve ") lines with
+        | retry :: ending :: _ ->
+          assert_bool ("expected a retry first: " ^ retry)
+            (starts_with "TRACE solve retry=earlier_guard_schedule " retry);
+          let first = running_total retry and both = running_total ending in
+          assert_bool (Printf.sprintf "expected work in both attempts: %d, then %d" first both)
+            (0 < first && first < both)
+        | _ -> assert_failure "expected a retry and the end of its solve");
 
     "guarded search caps repeated separator row limits (#251)" >:: (fun () ->
         (* After #245 skips [negation_elim] on proven-dead guards, [lattice_guard]

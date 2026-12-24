@@ -104,16 +104,24 @@ let solve_begin () =
     solve_start := Sys.time ();
     current_pass_tags := "")
 
-let solve_retry name =
-  if enabled () then
-    emit (Printf.sprintf "TRACE solve retry=%s t=%.3fs" name (elapsed ()))
+(* [active_work] reads the running total of the guarded-work budget in force.
+   [GuardBudget] calls this module, so its reader arrives as an argument. It is
+   a function so that an untraced run never reads the total. *)
+let guard_work_str active_work =
+  match active_work () with
+  | None -> ""
+  | Some used -> Printf.sprintf " guard_work=%d" used
 
-let solve_end outcome iter_no =
+let solve_retry ~active_work name =
   if enabled () then
-    if iter_no >= 0 then
-      emit (Printf.sprintf "TRACE solve %s pass=%d t=%.3fs" outcome iter_no (elapsed ()))
-    else
-      emit (Printf.sprintf "TRACE solve %s t=%.3fs" outcome (elapsed ()))
+    emit (Printf.sprintf "TRACE solve retry=%s%s t=%.3fs"
+            name (guard_work_str active_work) (elapsed ()))
+
+let solve_end ~active_work outcome iter_no =
+  if enabled () then
+    let pass_str = if iter_no >= 0 then Printf.sprintf " pass=%d" iter_no else "" in
+    emit (Printf.sprintf "TRACE solve %s%s%s t=%.3fs"
+            outcome pass_str (guard_work_str active_work) (elapsed ()))
 
 (** Reports the most actual loop entries in one attempt by [f], including
     passes from attempts that raise. A fixture can start several searches.
@@ -166,10 +174,10 @@ let num_abd ~iter_no ~site ~retry ~split ~kept_dead ~round_int ?retry_budget () 
     emit (Printf.sprintf "TRACE num_abd pass=%d%s attempt=%s round_int=%b%s t=%.3fs"
             iter_no site_str (attempt_str ~retry ~split ~kept_dead) round_int retry_str (elapsed ()))
 
-let num_retry ~kind ~used ~limit ~exhausted =
+let num_retry ~active_work ~kind ~used ~limit ~exhausted =
   if enabled () then
-    emit (Printf.sprintf "TRACE num_retry kind=%s used=%d limit=%d exhausted=%b t=%.3fs"
-            kind used limit exhausted (elapsed ()))
+    emit (Printf.sprintf "TRACE num_retry kind=%s used=%d limit=%d exhausted=%b%s t=%.3fs"
+            kind used limit exhausted (guard_work_str active_work) (elapsed ()))
 
 let num_limit check used limit =
   if enabled () then

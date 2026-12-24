@@ -36,7 +36,7 @@ let emit_num_event = function
   | NumEnv.Limit { check; used; limit } ->
     Trace.num_limit check used limit
   | NumEnv.Retry { kind; used; limit; exhausted } ->
-    Trace.num_retry ~kind ~used ~limit ~exhausted
+    Trace.num_retry ~active_work:GuardBudget.active_guard_work ~kind ~used ~limit ~exhausted
   | NumEnv.Neg { iter_no; site; stage; live; dead; kept; dropped } ->
     if Trace.enabled () then
       Trace.neg_num ~iter_no ~site ~stage ~live ~dead
@@ -180,7 +180,7 @@ let settings_of_globals () : Settings.t = {
         | Settings.Pre -> Trace.Pre
         | Settings.Post -> Trace.Post in
       Trace.answer ~iter_no:round ~kind pred_id text);
-  on_solve_end = Trace.solve_end;
+  on_solve_end = Trace.solve_end ~active_work:GuardBudget.active_guard_work;
   more_general = !SearchConfig.term_more_general;
   richer_answers = !SearchConfig.richer_answers;
   prefer_guess = !SearchConfig.prefer_guess;

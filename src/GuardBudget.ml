@@ -27,6 +27,7 @@ type guard_search_budget = {
   push_probe : Strategy.t -> unit;
   pop_probe : unit -> unit;
   intervened : unit -> bool;
+  work_used : unit -> int;
   trace_summary : unit -> unit;
 }
 
@@ -102,7 +103,8 @@ let make_guard_search_budget () =
     | _ :: rest -> active_probes := rest
     | [] -> () in
   { spend_work; separator_limit; separator_skip; projection_exhausted;
-    push_probe; pop_probe; intervened = (fun () -> !intervened); trace_summary }
+    push_probe; pop_probe; intervened = (fun () -> !intervened);
+    work_used = (fun () -> !used); trace_summary }
 
 let with_guard_probe s f =
   match !active_guard_budget with
@@ -123,6 +125,9 @@ let without_guard_search_budget f =
   let previous = !active_guard_budget in
   active_guard_budget := None;
   Fun.protect ~finally:(fun () -> active_guard_budget := previous) f
+
+let active_guard_work () =
+  Option.map (fun budget -> budget.work_used ()) !active_guard_budget
 
 let active_guard_hooks () =
   Option.map (fun b -> {

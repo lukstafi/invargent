@@ -9,6 +9,8 @@ open Defs
 open Terms
 open Invargent_search
 
+let trace_solve_retry = Trace.solve_retry ~active_work:GuardBudget.active_guard_work
+
 module Search_impl = Search.Make (SearchWiring.Native_sorts) (SearchWiring.Host)
 module Guard_abd_impl = GuardAbd.Make (SearchWiring.Native_sorts)
 
@@ -183,7 +185,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                       let callers, producers = List.partition is_caller branches in
                       let propose samples =
                         Strategy.mark Strategy.call_inputs;
-                        Trace.solve_retry "call_inputs";
+                        trace_solve_retry "call_inputs";
                         if callers = [] then
                           (* No external result opening: fresh unseeded run on all
                              branches with [samples], outside producer [keeping]. *)
@@ -267,7 +269,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                   | None -> err
                   | Some strengthened ->
                     Strategy.mark Strategy.guardless_callers;
-                    Trace.solve_retry "guardless_callers";
+                    trace_solve_retry "guardless_callers";
                     keeping ~orig:err (fun () -> search strengthened))
             | result -> result in
 
@@ -306,7 +308,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                     with
                     | None -> Error (fail_export e)
                     | Some seed ->
-                      Trace.solve_retry "export_precondition";
+                      trace_solve_retry "export_precondition";
                       match Search_impl.resume seed () with
                       | Search_impl.Backtrack _ | Search_impl.Abort _ ->
                         Error (fail_export e)
@@ -347,7 +349,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
           match orig, earlier_guard_settings with
           | Attempt_failed { failure = orig_f; has_negatives; _ }, Some retry_settings
             when has_negatives && Problem.is_reachable_assert orig_f.exn ->
-            Trace.solve_retry "earlier_guard_schedule";
+            trace_solve_retry "earlier_guard_schedule";
             (try
                match run_attempt retry_settings with
                | Attempt_ok _ as ok -> ok
