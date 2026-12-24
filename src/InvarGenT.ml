@@ -1270,8 +1270,6 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     (Printf.sprintf
        "<steps> Limit on backtracking steps in term joint abduction (default %d)"
        !SearchConfig.term_abd_fail);
-    "-no_alien_prem", Arg.Set SearchConfig.no_alien_prem,
-    " Do not include alien (e.g. numerical) premise info in term abduction";
     "-convergence_step", Arg.Int set_convergence_step,
     (Printf.sprintf
        "<iteration> Fix the widening schedule. By default the search can jump to \
@@ -1279,8 +1277,6 @@ let cli_options ?on_item_event ?on_normalized ?check () =
         Skipped rounds count toward the budget. \
         A restart past the threshold gives strengthening a longer window"
        SearchConfig.disj_step.(Array.length SearchConfig.disj_step - 1));
-    "-early_postcond_abd", Arg.Set SearchConfig.early_postcond_abd,
-    " Include postconditions from recursive calls in abduction from the start";
     "-num_abduction_rotations", Arg.Set_int SearchConfig.num_abd_rotations,
     (Printf.sprintf
        "<N> Numerical abduction: enumerate coefficients from +/- 1/N to +/- N before fitting branch samples (default %d)"
@@ -1406,8 +1402,6 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     "-show_extypes", Arg.Set Terms.show_extypes,
     " Show datatypes encoding existential types, and their identifiers \
      with uses of existential types.";
-    "-passing_ineq_trs", Arg.Set SearchConfig.passing_ineq_trs,
-    " Include inequalities in conclusion when solving numerical abduction";
     "-not_annotating_fun", Arg.Clear Infer.annotating_fun,
     " Do not keep information for annotating `function` nodes";
     "-annotating_letin", Arg.Set Infer.annotating_letin,

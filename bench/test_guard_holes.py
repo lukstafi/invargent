@@ -32,13 +32,12 @@ SUMMARY = "# eligible=1 offered=1 accepted=1 index_only=0 undecided=0\n"
 
 # GuardProbe honours an option that the inference, the checker or the hole
 # report reads. It refuses one that only the compiler's driver reads, since the
-# probe bypasses the driver, one that prints to standard output, and one that
-# no code reads.
+# probe bypasses the driver, and one that prints to standard output.
 HONOURED = frozenset("""
     -full_annot -not_annotating_fun -annotating_letin -show_extypes
     -keep_assert_false -allow_dead_code -force_no_dead_code
     -term_abduction_timeout -term_abduction_fail
-    -convergence_step -early_postcond_abd -iterations_timeout
+    -convergence_step -iterations_timeout
     -num_abduction_rotations -num_prune_at -num_abduction_timeout
     -num_abduction_candidates -num_abduction_fail -num_search_rows
     -guard_abduction_work -no_num_abduction -more_general_num
@@ -57,7 +56,6 @@ REFUSED = frozenset("""
     -no_sig -no_ml -overwrite_ml -ml_file -no_verif -let_in_fallback
     -horn -horn_entry -horn_int -horn_check_answer -horn_model
     -inform -time -check_verbose -list_strategies -build_profile
-    -no_alien_prem -passing_ineq_trs
 """.split())
 
 

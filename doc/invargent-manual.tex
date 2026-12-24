@@ -1004,9 +1004,6 @@ numbers (or other sorts to come in the future).
   term joint abduction (default 10). Joint abduction combines results for all
   branches of the constraints.
 
-  \item[\tmverbatim{-no\_alien\_prem}] Do not include alien (e.g. numerical)
-  premise information in term abduction.
-
   \item[\tmverbatim{-convergence\_step}] Set the first scheduled widening
   iteration and disable early jumps. Widening keeps common atoms and old
   inequalities implied by the new numeric constraints.
@@ -1016,13 +1013,6 @@ numbers (or other sorts to come in the future).
   The trace skips the intervening iteration numbers.
   The budget still pays for them. A restart during widening gives
   strengthening a longer window without early jumps.
-
-  \item[\tmverbatim{-early\_postcond\_abd}] Include postconditions from
-  recursive calls in abduction from the start. We do not derive requirements
-  put on postconditions by recursive calls on first iteration. The
-  requirements may turn smaller after some derived invariants are included in
-  the premises. This option turns off the special treatment of postconditions
-  on first iteration.
 
   \item[\tmverbatim{-num\_abduction\_rotations}] Numerical abduction:
   coefficients from $\pm 1 / N$ to $\pm N$ (default 3). Numerical abduction
@@ -1194,10 +1184,6 @@ numbers (or other sorts to come in the future).
   existential types are printed using syntax \tmverbatim{$\exists$N:$\ldots$}
   instead of $\exists \ldots$, where \tmverbatim{N} is the identifier of an
   existential type.
-
-  \item[\tmverbatim{-passing\_ineq\_trs}] Include inequalities in conclusion
-  when solving numerical abduction. This setting leads to more inequalities
-  being tried for addition in numeric abduction answer.
 
   \item[\tmverbatim{-not\_annotating\_fun}] Do not keep information for
   annotating \tmverbatim{function} nodes. This may allow eliminating more

@@ -9,7 +9,6 @@
 
 val term_abd_timeout : int ref
 val term_abd_fail : int ref
-val no_alien_prem : bool ref
 val guess_eqs_nonvar : bool ref
 val prefer_guess : bool ref
 val neg_before_abd : bool ref
@@ -31,7 +30,6 @@ val drop_csts : bool ref
 
 (** {2 Fixpoint loop parameters and solve diagnostics} *)
 
-val early_postcond_abd : bool ref
 val iterations_timeout : int ref
 val pure_lattice_budget_bypass : bool ref
 val use_prior_discards : bool ref
@@ -49,7 +47,6 @@ val num_abd_candidates_count : int ref
 val num_abd_fail_timeout_count : int ref
 val disjelim_rotations : int ref
 val strong_int_pruning : bool ref
-val passing_ineq_trs : bool ref
 val subopti_of_cst : [`No_sides | `Left_side | `Both_sides] ref
 val revert_csts : bool ref
 val discard_penalty : int ref

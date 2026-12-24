@@ -8,7 +8,6 @@
 (* Term abduction parameters *)
 let term_abd_timeout = ref 700
 let term_abd_fail = ref 10
-let no_alien_prem = ref true
 let guess_eqs_nonvar = ref true
 let prefer_guess = ref false
 let neg_before_abd = ref true
@@ -27,7 +26,6 @@ let more_existential = ref false
 let drop_csts = ref true
 
 (* Fixpoint loop parameters and solve diagnostics *)
-let early_postcond_abd = ref true
 let iterations_timeout = ref 11
 let pure_lattice_budget_bypass = ref true
 let use_prior_discards = ref true
@@ -44,7 +42,6 @@ let num_abd_candidates_count = ref 100_000
 let num_abd_fail_timeout_count = ref 20
 let disjelim_rotations = ref 3
 let strong_int_pruning = ref false
-let passing_ineq_trs = ref false
 let subopti_of_cst = ref `No_sides
 let revert_csts = ref true
 let discard_penalty = ref 2

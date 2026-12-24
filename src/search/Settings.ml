@@ -29,7 +29,6 @@ type t = {
   widen_on_event : bool;
   widen_after : int;
   budget : int;
-  early_postcond_abd : bool;
   use_prior_discards : bool;
   check_negatives : bool;
   pure_lattice_bypass : bool;
@@ -62,7 +61,6 @@ let default = {
   widen_on_event = true;
   widen_after = 8;
   budget = 11;
-  early_postcond_abd = true;
   use_prior_discards = true;
   check_negatives = true;
   pure_lattice_bypass = true;

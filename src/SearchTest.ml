@@ -190,7 +190,7 @@ let split_with sorts op ~owner ~params =
   let q, _ = Quantifier.create op in
   q.add_bchi owner 0 ~posi:false ~chiK:false;
   q.add_b_vs_of owner params;
-  let bvs = Quantifier.bparams ~include_postconds:false q in
+  let bvs = q.get_recbvs () in
   bvs, fun ans -> ignore (MS.split false ~avs:[] ans ~bvs q)
 
 (* The installed native sorts. *)
@@ -821,7 +821,7 @@ let rec id = function Z -> Z | S x -> S (id x)
       assert_bool "InvarGenT.infer must call check_excluded [] when ~solver is omitted"
         (List.exists (fun xs -> xs = []) !called_with));
 
-  "#350: CLI runs flagless end-to-end and rejects retired -old_search and -new_search flags" >:: (fun () ->
+  "#350, #1162: CLI runs flagless end-to-end and rejects retired search flags" >:: (fun () ->
       let cli_options, _ = InvarGenT.cli_options () in
       let has_flag name =
         List.exists (fun ((flag, _, _), _) -> flag = name) cli_options in
@@ -859,7 +859,8 @@ let rec id = function Z -> Z | S x -> S (id x)
               assert_bool (flag ^ " output must mention unknown option: " ^ err)
                 (Aux.contains err ("unknown option '" ^ flag ^ "'"));
               assert_bool (flag ^ " must not create .gadti") (not (Sys.file_exists gadti)))
-            ["-old_search"; "-new_search"]));
+            ["-old_search"; "-new_search";
+             "-no_alien_prem"; "-passing_ineq_trs"; "-early_postcond_abd"]));
 
   "Search fixture: without postconditions (eval)" >::
     run_new_search_fixture "eval";
