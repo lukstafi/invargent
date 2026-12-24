@@ -33,7 +33,7 @@ Use a trusted directory. Plain open creates absent files, truncates regular
 files, follows symlinks and leaves FIFOs, devices, descriptor paths and
 other special files to the OS, where opening them can block or fail.
 Every result CSV records run provenance in leading `# key: value` lines
-(`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`,
+(`date`, `invargent`, `compiler_sha256`, `profile`, `ocaml`, `z3`, `box`, `machine`,
 solver versions where applicable, and run limits or ablation flags) and
 per-row `flags` and `fixture_sha256` (the SHA-256 of the input `.gadt`
 bytes).
@@ -159,7 +159,7 @@ reads only the leading `#` header lines and CSV rows of ablation.csv (never
 trusting ablation.md for verification), rejects duplicate or malformed CSV
 columns and rows, verifies `compiler_sha256` before executing the binary,
 and fails closed if any required provenance field is missing, duplicated,
-or differs from the live checkout: `invargent`, `compiler_sha256`, `box`
+or differs from the live checkout: `invargent`, `compiler_sha256`, `profile`, `box`
 (comparing names with any trailing `.local` stripped), `strategies`,
 `ablation_flags`, `ablation_mode`, `limit`, and every recorded program's
 normalized `flags` and `tags` in bench/programs.tsv (with `-auto` replaced
@@ -296,7 +296,13 @@ from decimal import Decimal, InvalidOperation
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
-EXE = os.path.join(ROOT, "_build", "default", "src", "Main.exe")
+DEV_EXE = os.path.join(ROOT, "_build", "default", "src", "Main.exe")
+# The compiler the tables measure. A dev build checks the order of every numeric
+# row (#1139). In a directory of its own, this one survives a plain `dune build`
+# between two steps of a run.
+MEASURED_PROFILE = "release"
+MEASURED_BUILD_DIR = os.path.join(ROOT, "_build", MEASURED_PROFILE)
+EXE = os.path.join(MEASURED_BUILD_DIR, "default", "src", "Main.exe")
 STRATEGY_LIST_TIMEOUT_S = 30
 # Matches CI's INVARGENT_CHECK_TIMEOUT_MS so the resource limit decides each
 # obligation across machines while still bounding runaway queries.
@@ -634,7 +640,7 @@ def read_csv_with_header(path, *, strict=False):
 
 
 PROVENANCE_META_KEYS = frozenset({
-    "date", "invargent", "compiler_sha256", "ocaml", "z3", "box", "machine",
+    "date", "invargent", "compiler_sha256", "profile", "ocaml", "z3", "box", "machine",
     "strategies", "ablation_flags", "ablation_mode", "limit", "limits",
     "clause_comparison",
 })
@@ -2339,7 +2345,7 @@ SINGLE_PASS_ABLATION_MODES = frozenset({"single-pass", "single-pass-full"})
 ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
 PRESERVING_RECHECK = "recheck (`--recheck`): [preserves first_outcome] "
 ABLATION_REQUIRED_META = (
-    "invargent", "compiler_sha256", "box", "strategies", "ablation_flags",
+    "invargent", "compiler_sha256", "profile", "box", "strategies", "ablation_flags",
     "ablation_mode", "limit",
 )
 
@@ -2399,6 +2405,9 @@ def verify_ablation_inputs(path, by_name):
     elif cur_rev == UNKNOWN_REV:
         errors.append("compiler revision unknown: --recheck needs a Git checkout "
                       "of the recorded commit")
+    if meta.get("profile", MEASURED_PROFILE) != MEASURED_PROFILE:
+        errors.append("profile mismatch: recorded %r, a recheck runs a %s build"
+                      % (meta["profile"], MEASURED_PROFILE))
     cur_box = current_box()
     if meta.get("box") and normalize_box(meta["box"]) != normalize_box(cur_box):
         errors.append("box mismatch: recorded %r, current %r"
@@ -3037,8 +3046,42 @@ def render_ablation(out_dir, header):
     print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)
 
 
+def compiler_profile(compiler):
+    """The Dune profile `compiler` says it was built with. "unknown" when it does
+    not say, as any compiler older than -build_profile."""
+    if not os.path.exists(compiler):
+        return "missing"
+    try:
+        # Elsewhere than the caller's directory: a supplied program that ignores
+        # the option may write files.
+        with tempfile.TemporaryDirectory() as work:
+            proc = subprocess.run([os.path.abspath(compiler), "-build_profile"], cwd=work,
+                                  capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    name = decode_output(proc.stdout).strip()
+    return name if proc.returncode == 0 and re.fullmatch(r"[\w-]+", name) else "unknown"
+
+
+def prepare_compiler(build=True):
+    """Build EXE unless told not to, and exit unless it is a release build.
+
+    The artifact's compiler can be older than -build_profile. One that was just
+    built may therefore stay silent, and its tables record "unknown"."""
+    if build:
+        subprocess.run(["dune", "build", "--profile", MEASURED_PROFILE,
+                        "--build-dir", MEASURED_BUILD_DIR, "src/Main.exe"],
+                       cwd=ROOT, check=True)
+    profile = compiler_profile(EXE)
+    if profile != MEASURED_PROFILE and not (build and profile == "unknown"):
+        sys.exit("%s: expected a %s build, found profile %r; run without --no-build"
+                 % (EXE, MEASURED_PROFILE, profile))
+
+
 def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
-              exclude_paths=()):
+              profile=None, exclude_paths=()):
+    """The provenance lines of a table. Pass `profile` for a compiler that was just
+    built from a revision without -build_profile."""
     compiler = EXE if compiler is None else compiler
     revision = invargent_rev(exclude_paths=exclude_paths) if revision is None else revision
     if ocaml_version is None:
@@ -3053,6 +3096,7 @@ def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
         "date: " + datetime.datetime.now().isoformat(timespec="seconds"),
         "invargent: " + revision,
         "compiler_sha256: " + (file_sha256(compiler) if os.path.exists(compiler) else "missing"),
+        "profile: " + (compiler_profile(compiler) if profile is None else profile),
         "ocaml: " + ocaml_version,
         "z3: " + first_line(["z3", "--version"]),
         "box: " + current_box(),
@@ -3763,8 +3807,6 @@ def main():
             ap.error("--answer-timeout requires a default or --entry any evaluation")
         if args.answer_timeout <= 0:
             ap.error("--answer-timeout must be positive")
-    if args.compiler is not None:
-        args.no_build = True
     if args.entry == "any" and ablation_mode:
         ap.error("--entry any cannot be combined with an ablation mode")
     if args.entry_any_render and ablation_mode:
@@ -3820,9 +3862,8 @@ def main():
     except ValueError as e:
         ap.error(str(e))
 
-    if not args.no_build:
-        subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
-                       stderr=subprocess.DEVNULL)
+    if args.compiler is None:
+        prepare_compiler(build=not args.no_build)
     if args.compiler:
         tc = toolchain(compiler=args.compiler, revision="unknown (supplied binary)",
                        ocaml_version="unknown (supplied binary)")

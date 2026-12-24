@@ -149,7 +149,8 @@ let refusal = function
   | "-auto" ->
     "the probe runs one search. \
      Pass the winning settings in bench/auto_settings.tsv instead"
-  | "-inform" | "-time" | "-check_verbose" | "-list_strategies" ->
+  | "-inform" | "-time" | "-check_verbose" | "-list_strategies"
+  | "-build_profile" ->
     "the probe's standard output is one JSON value"
   | "-no_alien_prem" | "-passing_ineq_trs" ->
     "the probe's search, like the compiler's, does not read this setting"

@@ -163,12 +163,14 @@ def run(out, subset, mutation, faults):
     if faults:
         search_faults.check_patches(revision)
     create_output(out)
-    targets = ["src/Main.exe"]
-    if mutation:
-        targets.append("src/GuardProbe.exe")
+    ev.prepare_compiler()
+    # The studies' own binaries stay on the dev build, whose check of the row
+    # order can catch an edit or a fault. The steps below time only the release one.
+    targets = ["src/GuardProbe.exe"] if mutation else []
     if faults:
-        targets.append("src/FaultProbe.exe")
-    subprocess.run(["dune", "build", *targets], cwd=ROOT, check=True)
+        targets += ["src/FaultProbe.exe", "src/Main.exe"]
+    if targets:
+        subprocess.run(["dune", "build", *targets], cwd=ROOT, check=True)
 
     def evaluate(*args, script="evaluate.py", dest=out, jobs=4):
         cmd = [sys.executable, "-B", ROOT / "bench" / script, "--no-build",
@@ -243,6 +245,7 @@ def read_round_trip(directory, revision, compiler, results):
     if (table[2].get("invargent") != revision
             or table[2].get("compiler_sha256") != compiler):
         raise ValueError(f"round_trip.csv: expected rows measured at {revision}")
+    require_measured_profile("round_trip.csv", table[2])
     if table[1].keys() != results.keys():
         raise ValueError("round_trip.csv: expected the programs of results.csv")
     # A run near the time limit can end either way, so this does not fail the half.
@@ -251,6 +254,13 @@ def read_round_trip(directory, revision, compiler, results):
             print(f"{directory}: {name} is accepted in only one of results.csv "
                   "and round_trip.csv", file=sys.stderr)
     return table
+
+
+def require_measured_profile(path, meta):
+    """Refuse a table without a profile too: it may come from a dev build."""
+    if meta.get("profile") != ev.MEASURED_PROFILE:
+        raise ValueError(f"{path}: expected a {ev.MEASURED_PROFILE} build, "
+                         f"found profile {meta.get('profile')!r}")
 
 
 def read_tables(directory, receipt):
@@ -265,6 +275,7 @@ def read_tables(directory, receipt):
         if (not table[1] or table[2].get("invargent") != revision
                 or table[2].get("compiler_sha256") != toolchain["compiler_sha256"]):
             raise ValueError(f"{name}.csv: expected rows measured at {revision}")
+        require_measured_profile(name + ".csv", table[2])
         tables[name] = table
     retries = read_retries(directory, revision, tables["results"][1].values())
     round_trip = read_round_trip(directory, revision, toolchain["compiler_sha256"],
@@ -275,6 +286,7 @@ def read_tables(directory, receipt):
         if (meta.get("invargent") != revision or set(rows) != {(name, "")}
                 or rows[name, ""]["invargent"] != "accepts"):
             raise ValueError(f"{path}: expected one acceptance at {revision}")
+        require_measured_profile(path, meta)
         times.setdefault(name, []).append(float(rows[name, ""]["infer_time"]))
     return tables, times, retries, round_trip
 

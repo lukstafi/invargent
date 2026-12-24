@@ -56,7 +56,7 @@ REFUSED = frozenset("""
     -auto -auto_timeout -verify -update -holes_json -no_check
     -no_sig -no_ml -overwrite_ml -ml_file -no_verif -let_in_fallback
     -horn -horn_entry -horn_int -horn_check_answer -horn_model
-    -inform -time -check_verbose -list_strategies
+    -inform -time -check_verbose -list_strategies -build_profile
     -no_alien_prem -passing_ineq_trs
 """.split())
 

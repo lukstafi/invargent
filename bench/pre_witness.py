@@ -21,7 +21,8 @@ import re
 import subprocess
 import tempfile
 
-from evaluate import ROOT, first_line, legacy_checker_verdict, normalize_flags, run, toolchain
+from evaluate import (MEASURED_PROFILE, ROOT, first_line, legacy_checker_verdict,
+                      normalize_flags, run, toolchain)
 
 
 ARCHIVE = "3b05d8c2f8d054110a8f3f285979f6ce838dffd0"
@@ -67,7 +68,8 @@ def build_replay(scratch):
     driver.write_bytes(text.replace(original, instrumented))
     build_dir = source / "_build"
     subprocess.run(
-        ["dune", "build", "--root", source, "--build-dir", build_dir, "src/Main.exe"],
+        ["dune", "build", "--profile", MEASURED_PROFILE,
+         "--root", source, "--build-dir", build_dir, "src/Main.exe"],
         cwd=source, check=True,
     )
     return build_dir / "default" / "src" / "Main.exe"
@@ -115,7 +117,8 @@ def main():
             or first_line(["z3", "--version"]) != archived["spacer"]):
         raise ValueError("replay requires the archived OCaml and Z3 versions")
     compiler = build_replay(scratch)
-    header = toolchain(compiler=compiler, revision=REVISION, ocaml_version=ocaml_version) + [
+    header = toolchain(compiler=compiler, revision=REVISION, ocaml_version=ocaml_version,
+                       profile=MEASURED_PROFILE) + [
         f"limits: compiler {INFER_TIMEOUT} s, "
         "checker 10000 ms and 1000000 resources (archived defaults)",
         "archive: " + ARCHIVE + ":bench/results/results.csv",

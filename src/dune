@@ -36,12 +36,12 @@
 (rule
  (target BuildProfile.ml)
  (enabled_if (<> %{profile} release))
- (action (write-file %{target} "let check_rows = true\n")))
+ (action (write-file %{target} "let name = \"%{profile}\"\nlet check_rows = true\n")))
 
 (rule
  (target BuildProfile.ml)
  (enabled_if (= %{profile} release))
- (action (write-file %{target} "let check_rows = false\n")))
+ (action (write-file %{target} "let name = \"%{profile}\"\nlet check_rows = false\n")))
 
 ; Inference, tracing, strategy, runtime state, contracts, and cycles.
 ; [invargent_search] does not depend on this library, enforcing at compile

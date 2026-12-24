@@ -179,6 +179,7 @@ def main():
     names = [r[0] for r in rows]
     if not names or len(set(names)) != len(names) or not all(re.fullmatch(r"\w+", n) for n in names):
         parser.error("expected distinct fixture names")
+    ev.prepare_compiler()
     header = ev.toolchain() + [
         f"programs: {len(rows)}",
         "cvc5: " + ev.first_line(["cvc5", "--version"]),

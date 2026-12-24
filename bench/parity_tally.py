@@ -202,8 +202,8 @@ RESERVED_FLAGS = {
     "-check_solver": "the tally runs z3, whose version the header records",
     **dict.fromkeys(("-no_verif", "-no_ml", "-no_check"), "the tally sets it"),
     **dict.fromkeys(
-        ("-help", "-list_strategies", "-verify", "-update", "-no_sig", "-overwrite_ml",
-         "-ml_file", "-holes_json", "-check_log", "-horn", "-horn_entry", "-horn_int",
+        ("-help", "-list_strategies", "-build_profile", "-verify", "-update", "-no_sig",
+         "-overwrite_ml", "-ml_file", "-holes_json", "-check_log", "-horn", "-horn_entry", "-horn_int",
          "-horn_check_answer", "-horn_model", "-show_extypes", "-inform", "-time",
          "-check_verbose", "-reached", "-trace_answers"),
         "it changes what the compiler reads or reports, not how it infers or checks",
@@ -1199,11 +1199,11 @@ def _check_base_compiler_build_collision(base_compiler_path):
     build_dir = os.path.join(ev.ROOT, "_build")
     real_base = os.path.realpath(base_compiler_path)
     real_build = os.path.realpath(build_dir)
-    real_exe = os.path.realpath(ev.EXE)
+    real_exe = os.path.realpath(ev.DEV_EXE)
     same_as_exe = False
-    if os.path.exists(base_compiler_path) and os.path.exists(ev.EXE):
+    if os.path.exists(base_compiler_path) and os.path.exists(ev.DEV_EXE):
         try:
-            same_as_exe = os.path.samefile(base_compiler_path, ev.EXE)
+            same_as_exe = os.path.samefile(base_compiler_path, ev.DEV_EXE)
         except OSError:
             same_as_exe = False
     if (
@@ -1214,7 +1214,7 @@ def _check_base_compiler_build_collision(base_compiler_path):
     ):
         return (
             f"--base-compiler {base_compiler_path} lies inside or aliases the "
-            f"worktree build output ({ev.EXE}); copy the baseline binary outside "
+            f"worktree build output ({ev.DEV_EXE}); copy the baseline binary outside "
             f"_build/ or pass --no-build"
         )
     return None
@@ -1479,7 +1479,7 @@ def main(argv=None):
     ap.add_argument(
         "--compiler",
         type=ev.compiler_path,
-        help=f"path to invargent executable (default: {ev.EXE})",
+        help=f"path to invargent executable (default: {ev.DEV_EXE})",
     )
     ap.add_argument(
         "--no-build",
@@ -1545,7 +1545,7 @@ def main(argv=None):
         if args.out and os.path.isdir(args.out):
             ap.error(f"--out must be a file path, not a directory: {args.out}")
 
-    compiler = args.compiler or ev.EXE
+    compiler = args.compiler or ev.DEV_EXE
     if args.base_compiler and not args.no_build and not args.compiler:
         build_err = _check_base_compiler_build_collision(args.base_compiler)
         if build_err is not None:

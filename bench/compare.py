@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare two benchmark CSVs by program and recorded variant or strategy.
 
-Reads CSV cells and the leading invargent, compiler_sha256, archive, limit,
+Reads CSV cells and the leading invargent, compiler_sha256, profile, archive, limit,
 limits, search, ablation_flags, ablation_mode and strategies metadata. Field
 names must be unique and each row must have a unique key.
 Only time, infer_time, checker_time, baseline_time and the known solver and answer-check
@@ -12,6 +12,9 @@ trigger an invariant retry and change this count even when the verdict stays
 the same.
 Shared reference_target and reference_sha256 columns are compared
 as recorded inputs.
+A change of build profile is reported once and is not a difference, because it
+affects only timings. A table written before #1164 records no profile, and its
+times count as not comparable with those of a recorded one.
 Run metadata identifies the inputs, compares recorded run limits, search
 mode and ablation mode once, and supplies ablation-wide flags (required when
 either table has a strategy or reached column). When both tables record
@@ -97,7 +100,7 @@ INPUTS = {"fixture_sha256", "flags"}
 KEYS = {"program", "variant", "strategy"}
 LIMITS = ("limit", "limits")
 METADATA = {
-    "invargent", "compiler_sha256", "archive", "ablation_flags",
+    "invargent", "compiler_sha256", "profile", "archive", "ablation_flags",
     "ablation_mode", "strategies", "search", *LIMITS,
 }
 
@@ -131,7 +134,7 @@ def read_run(path):
 
 def describe_run(label, path, meta):
     print(f"{label}: {path}")
-    for field in ("invargent", "compiler_sha256", "archive"):
+    for field in ("invargent", "compiler_sha256", "profile", "archive"):
         if meta.get(field):
             print(f"  {field}: {meta[field]}")
 
@@ -276,6 +279,10 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
                 "Warning: set-aside strategies not present in either table: "
                 + ", ".join(unmatched)
             )
+    old_profile, new_profile = left_meta.get("profile"), right_meta.get("profile")
+    if old_profile != new_profile:
+        print(f"Build profile changed: {old_profile!r} -> {new_profile!r}. "
+              "The times are not comparable.")
     limits_changed = False
     for field in LIMITS:
         old, new = left_meta.get(field), right_meta.get(field)

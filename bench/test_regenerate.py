@@ -18,9 +18,9 @@ import regenerate as regen
 def sample(directory, platform, *, revision="a" * 40, floor=None, verdict="yes",
            replay_hash=None, seconds=1, retries="liquid_bsearch,0\n",
            trip=("liquid_bsearch", "verified"), trip_compiler=None, trip_verdict="accepts",
-           subset=True):
+           subset=True, profile="profile: release\n"):
     directory.mkdir()
-    meta = f"invargent: {revision}\ncompiler_sha256: {platform}\n"
+    meta = f"invargent: {revision}\ncompiler_sha256: {platform}\n{profile}"
     (directory / "toolchain.txt").write_text(meta, encoding="utf-8")
     for name in regen.TABLES:
         (directory / (name + ".md")).write_text(name, encoding="utf-8")
@@ -80,6 +80,15 @@ class Regeneration(unittest.TestCase):
         self.assertEqual(result["linux_over_mac"]["floor_division"]["count"], 0)
         self.assertIsNone(result["publication_revision"])
         self.assertEqual(len(list(regen.repeats(False))), 9)
+
+    def test_a_half_without_the_release_profile_is_refused(self):
+        for name, profile, found in (("dev", "profile: dev\n", "'dev'"), ("old", "", "None")):
+            with self.subTest(name=name):
+                half = self.mac.with_name(name)
+                sample(half, "darwin", profile=profile)
+                with self.assertRaisesRegex(
+                        ValueError, f"results.csv: expected a release build, found profile {found}"):
+                    regen.load_run(half, "darwin")
 
     def load_summary(self, summary):
         """Read a summary as gen_numbers.py does, with the counts of the Mac tables."""
@@ -423,6 +432,7 @@ class FaultStudy(unittest.TestCase):
              patch.object(regen.subprocess, "run", execute), \
              patch.object(regen.invariant_replay, "replay_results", lambda *args: None), \
              patch.object(regen.ev, "file_sha256", lambda path: "0" * 64), \
+             patch.object(regen.ev, "compiler_profile", lambda compiler: "release"), \
              patch.object(regen.ev, "check_auto_winners",
                           self.double("check_auto_winners", fail=fail)), \
              patch.object(regen.search_faults, "check_patches",
@@ -434,23 +444,29 @@ class FaultStudy(unittest.TestCase):
                 return out, commands, str(exc)
         return out, commands, json.loads((out / "run.json").read_text(encoding="utf-8"))
 
+    RELEASE = ["dune", "build", "--profile", "release",
+               "--build-dir", regen.ev.MEASURED_BUILD_DIR, "src/Main.exe"]
+
     def test_default_run_is_unchanged(self):
         _, plain, receipt = self.host(False)
         self.assertEqual(self.steps, ["check_auto_winners"])
-        self.assertEqual(plain[0], ["dune", "build", "src/Main.exe"])
+        self.assertEqual(plain[0], self.RELEASE)
+        self.assertIn("--no-build", plain[1])
         self.assertEqual(sum("--round-trip" in cmd for cmd in plain), 1)
         self.assertEqual(set(receipt["sha256"]), set(regen.files_for_comparison(False)))
         _, studied, receipt = self.host(True)
         self.assertEqual(self.steps, ["check_patches", "check_auto_winners", "study"])
-        self.assertEqual(studied[0], [*plain[0], "src/FaultProbe.exe"])
-        self.assertEqual(studied[1:], plain[1:])
+        # The study's dev binaries never replace the release one the tables time.
+        self.assertEqual(studied[:2], [self.RELEASE, [
+            "dune", "build", "src/FaultProbe.exe", "src/Main.exe"]])
+        self.assertEqual(studied[2:], plain[1:])
         self.assertEqual(set(receipt["sha256"]),
                          {*regen.files_for_comparison(False), *regen.FAULT_FILES})
 
     def test_mutation_files_enter_the_receipt(self):
         out, commands, receipt = self.host(False, mutation=True)
         self.assertEqual(self.steps, ["check_auto_winners", "mutation"])
-        self.assertEqual(commands[0], ["dune", "build", "src/Main.exe", "src/GuardProbe.exe"])
+        self.assertEqual(commands[:2], [self.RELEASE, ["dune", "build", "src/GuardProbe.exe"]])
         self.assertEqual(set(receipt["sha256"]),
                          {*regen.files_for_comparison(False), "mutation/plan.csv",
                           "mutation/results.csv", "mutation/annotated.csv"})
@@ -510,7 +526,7 @@ class FaultStudy(unittest.TestCase):
         out, studied, _ = self.host(True, subset=True)
         self.assertEqual(self.arguments, (out, "a" * 40, out / "search_faults/sample/ablation.csv",
                                           regen.FAULT_SAMPLE))
-        extra = [cmd for cmd in studied[1:] if cmd not in plain]
+        extra = [cmd for cmd in studied[2:] if cmd not in plain]
         self.assertEqual(len(extra), 1)
         self.assertIn("OUT/search_faults/sample", extra[0])
         self.assertEqual(extra[0][-1], *regen.FAULT_SAMPLE)
