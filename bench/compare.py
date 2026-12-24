@@ -67,6 +67,7 @@ Without `--fail-on-diff`, a completed comparison exits 0.
 """
 import argparse
 import csv
+import json
 import sys
 
 import evaluate as ev
@@ -135,7 +136,9 @@ def read_run(path):
             raise ValueError("duplicate row key: " + row_label(key))
         rows[key] = row
 
-    return set(fields), rows, ev.parse_header_meta(header, METADATA)
+    meta = ev.parse_header_meta(header, METADATA)
+    meta["undecided"] = frozenset(json.loads(meta.get("undecided", "[]")))
+    return set(fields), rows, meta
 
 
 def describe_run(label, path, meta):
@@ -346,8 +349,7 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
     common_fields = left_fields & right_fields
     inputs = INPUTS | ({"reference_target", "reference_sha256"} & common_fields)
     shared = sorted(common_fields - KEYS - inputs - skipped_search_fields)
-    listed_undecided = (set(left_meta.get("undecided", "").split(", "))
-                        & set(right_meta.get("undecided", "").split(", ")))
+    listed_undecided = left_meta["undecided"] & right_meta["undecided"]
     paired = changed = timing = unpaired = undecided = 0
     for key in sorted(left_rows.keys() | right_rows.keys()):
         before, after = left_rows.get(key), right_rows.get(key)

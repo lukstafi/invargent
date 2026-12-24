@@ -9030,6 +9030,10 @@ class ParityTallyTest(unittest.TestCase):
                 {refuted: [(5, self.REFUTED)], unchecked: [(5, ok)]},
                 {refuted: [(5, self.REFUTED)], unchecked: never}, 3, twice,
                 [f"{refuted}: undecided, a run timed out"], ["changed"]),
+            "unchecked_run_agrees_when_rerun": (
+                {refuted: [(5, self.REFUTED)], unchecked: [(5, ok)]},
+                {refuted: [(5, self.REFUTED)], unchecked: [(15, ok)]}, 0, twice,
+                ["No row differences."], ["changed", "ndecided pairs"]),
             "verdict_changed_beside_unchecked_timeout": (
                 {refuted: [(5, ok)]},
                 {refuted: [(5, self.REFUTED)], unchecked: never}, 1, once,
@@ -9048,8 +9052,10 @@ class ParityTallyTest(unittest.TestCase):
                     for text in absent:
                         self.assertNotIn(text, out.replace("differences: 0", ""))
                     first = next(iter(base))
-                    for side in ("base", "head"):
+                    for side, answers in (("base", base), ("head", head)):
                         self.assertEqual(limits[side][first], runs)
+                        if unchecked in answers:
+                            self.assertEqual(limits[side][unchecked], runs)
                         # Only the pair that timed out runs again.
                         self.assertLessEqual(len(limits[side].get("broader_guard", [])), 1)
                     csvs = [os.path.join(out_dir, "csv", side) for side in ("base.csv", "head.csv")]
@@ -9058,8 +9064,50 @@ class ParityTallyTest(unittest.TestCase):
                         meta = evaluate.parse_header_meta(header, ("timeout_reruns", "undecided"))
                         self.assertEqual("timeout_reruns" in meta, runs == twice)
                         self.assertEqual("undecided" in meta, "undecided" in out)
-                    # The archived tables give the verdict the tally gave.
+                    # The archived tables compare as they did in the tally.
                     self.assertEqual(run_compare(*csvs, "--fail-on-diff").returncode, exit_status)
+
+    def test_undecided_names_keep_their_separators(self):
+        never = [(self.UNREACHABLE, None)]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-names-", dir=temp_parent()
+        ) as scratch:
+            examples = os.path.join(scratch, "examples")
+            os.makedirs(examples)
+            for name in ("zip", "zip, slow"):
+                Path(examples, name + ".gadt").write_text("let x = 0\n", encoding="utf-8")
+            out_dir = os.path.join(scratch, "run")
+            with mock.patch.object(evaluate, "EXAMPLES", examples):
+                status, out, _, err = self.compare_timed(
+                    out_dir, {"zip": never, "zip, slow": [(5, "val x : Int\n")]},
+                    {"zip": never, "zip, slow": never})
+            self.assertEqual(status, 3, out + err)
+            self.assertIn("zip, slow: undecided", out)
+            self.assertIn("Undecided pairs: 1.", out)
+            csvs = [os.path.join(out_dir, "csv", side) for side in ("base.csv", "head.csv")]
+            for path in csvs:
+                header, _, _ = evaluate.read_csv_with_header(path)
+                meta = evaluate.parse_header_meta(header, ("timeout_reruns", "undecided"))
+                self.assertEqual(meta, {"timeout_reruns": '40 s per run: ["zip, slow"]',
+                                        "undecided": '["zip, slow"]'})
+            self.assertEqual(run_compare(*csvs, "--fail-on-diff").returncode, 3)
+
+    def test_equal_tool_errors_fail_the_tally_but_not_the_archived_comparison(self):
+        ok = "val zip : Int -> Int\n"
+        error = [(5, None)]
+        for label, slow, archived in (("undecided", self.UNREACHABLE, 3), ("agrees", 15, 0)):
+            with self.subTest(label), tempfile.TemporaryDirectory(
+                prefix="invargent-parity-mixed-", dir=temp_parent()
+            ) as scratch:
+                out_dir = os.path.join(scratch, "run")
+                status, out, _, err = self.compare_timed(
+                    out_dir, {"zip": [(5, ok)], "broader_guard": error},
+                    {"zip": [(slow, ok)], "broader_guard": error})
+                self.assertEqual(status, 1, out + err)
+                self.assertIn("tool error on base fixture(s): broader_guard", err)
+                self.assertIn("tool error on head fixture(s): broader_guard", err)
+                csvs = [os.path.join(out_dir, "csv", side) for side in ("base.csv", "head.csv")]
+                self.assertEqual(run_compare(*csvs, "--fail-on-diff").returncode, archived)
 
     def test_undecided_pair_sets_aside_only_unanswered_columns(self):
         with tempfile.TemporaryDirectory(
@@ -9073,7 +9121,7 @@ class ParityTallyTest(unittest.TestCase):
             sha = read_csv_rows(head)[0]["fixture_sha256"]
             for label, old, new, message in (
                 ("changed_input", sha, "0" * 64, "input changed: fixture_sha256"),
-                ("listed_on_one_side", "# undecided: zip\n", "",
+                ("listed_on_one_side", '# undecided: ["zip"]\n', "",
                  "verdict changed: outcome ('accepts' -> 'timeout')"),
                 ("another_rerun_limit", "timeout_reruns: 40 s", "timeout_reruns: 80 s",
                  "Run limits changed: timeout_reruns"),

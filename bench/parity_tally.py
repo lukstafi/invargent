@@ -125,7 +125,7 @@ When a run times out on one side of a pair only, both sides of that pair run
 once more with `RERUN_FACTOR` times `--infer-timeout`, and the new rows replace
 the old ones. If a run times out again, the pair is undecided: the comparison
 sets aside the columns the timeout left without an answer and still reports a
-change in any other. Both CSV headers then name the pairs rerun
+change in any other. Both CSV headers then name, as JSON arrays, the pairs rerun
 (`timeout_reruns`) and the undecided ones (`undecided`). A comparison whose
 only finding is an undecided pair exits 3, so that a compiler that no longer
 terminates on a fixture cannot pass. A pair that times out on both sides at
@@ -1254,10 +1254,11 @@ def rerun_one_sided_timeouts(base_rows, head_rows, run_base, run_head, infer_tim
         rows.update((r["program"], r) for r in run(names, limit))
     for name in names:
         print(f"Reran {name} at {limit} s per run: {first[name]}, then {outcomes(name)}")
-    header = [f"timeout_reruns: {limit} s per run: {', '.join(names)}"]
+    # JSON, because a fixture's name can hold any separator.
+    header = [f"timeout_reruns: {limit} s per run: {json.dumps(names)}"]
     undecided = [name for name in names if any(timeouts(name))]
     if undecided:
-        header.append(f"undecided: {', '.join(undecided)}")
+        header.append(f"undecided: {json.dumps(undecided)}")
     return list(base.values()), list(head.values()), header
 
 
