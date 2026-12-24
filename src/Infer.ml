@@ -230,6 +230,13 @@ let signature_target = function
   | None -> None
   | Some { scheme = (_, _, ty); _ } -> package_target ty
 
+(* A written package can hold further packages. An [efunction] without a written
+   type has no content here yet, only a type variable. *)
+let content_target id =
+  match Hashtbl.find_opt sigma (Extype id) with
+  | Some (_, _, [ty], _, _) -> package_target ty
+  | _ -> None
+
 (* Pack each package of the value [e] again, as the one [target] names in its
    place. The first [let] evaluates [e], and each further one a partial
    application, so every effect of [e] and of its applications stays where it
@@ -238,7 +245,13 @@ let signature_target = function
 let rec forward_value target e =
   let lc = expr_loc e in
   match target with
-  | Package id -> pack_value id e
+  | Package id ->
+    (match content_target id with
+     | None -> pack_value id e
+     | Some content ->
+       let x = "xcase" in
+       Letin (None, PVar (x, lc), e,
+              Cons (Extype id, [forward_value content (Var (x, lc))], lc), lc))
   | Result target ->
     let f = "xfun" and x = "xarg" in
     Letin (None, PVar (f, lc), e,
@@ -251,6 +264,11 @@ let rec forward_value target e =
                let field = Var (x, lc) in
                Option.fold ~none:field ~some:(fun t -> forward_value t field) target)
                names targets, lc), lc)
+
+let rec whole_pat_vars = function
+  | PVar (x, _) -> [x]
+  | PAnd (p1, p2, _) -> whole_pat_vars p1 @ whole_pat_vars p2
+  | _ -> []
 
 let unwind_app expr =
   let rec aux args = function
@@ -265,7 +283,9 @@ let unwind_app expr =
    other tail still needs [efunction] or [ematch].
 
    [locals] holds the local names whose bare use is no package, innermost first:
-   a [let] has opened what it binds, and an argument cannot be existential. It
+   a [let] has opened what it binds, and an argument cannot be existential. That
+   holds for the whole value. A name that a pattern binds inside a tuple or a
+   constructor can still be a package, so it is not in [locals]. The list
    also holds a recursive name inside its own definition, whose result it cannot
    be, and an unwritten local [let rec], which can be an alias of a local name.
    Such a name can still be a function or a tuple that holds packages. A
@@ -279,7 +299,10 @@ let normalize_with_target ?target ?recursive e =
     | target, [] -> target
     | Some (Result target), _ :: args -> applied (Some target) args
     | _ -> None in
-  let bind p locals = List.map (fun x -> x, None) (pat_vars [] p) @ locals in
+  let bind p locals =
+    let bound = pat_vars [] p in
+    List.map (fun x -> x, None) (whole_pat_vars p)
+    @ List.filter (fun (x, _) -> not (List.mem x bound)) locals in
   let within target x locals = (x, target) :: locals in
   let holds_other_packages target locals e = match target, unwind_app e with
     | Package _, (Var (x, _), []) -> not (List.mem_assoc x locals)
@@ -289,7 +312,10 @@ let normalize_with_target ?target ?recursive e =
   let rec aux ?target ~locals k' e =
     match k', target, e with
     | Some k, _, e when not (ex_intro_elim e) ->
-      pack_value k (aux ~locals None e)
+      (match content_target k with
+       (* The [let] that packs [e] would open a package packed inside it. *)
+       | Some (Package _) -> forward_value (Package k) (aux ~locals None e)
+       | target -> pack_value k (aux ?target ~locals None e))
     | None, Some target, (Var _ | App _) when holds_other_packages target locals e ->
       forward_value target (aux ~locals None e)
     | _, _, ((Var _ | Num _ | String _) as x) -> x
@@ -1270,11 +1296,6 @@ let value_patterns families relevant e arrow =
     | _::rest,Lam (_,arms,_) -> concat_map (fun (_,_,body) -> collect rest body) arms
     | _ -> [] in
   collect (arg_types arrow) e
-
-let rec whole_pat_vars = function
-  | PVar (x, _) -> [x]
-  | PAnd (p1, p2, _) -> whole_pat_vars p1 @ whole_pat_vars p2
-  | _ -> []
 
 (* Whether matching [pat] fixes the shape of the value, beyond [()]. *)
 let rec inspects_shape = function
