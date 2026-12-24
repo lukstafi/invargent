@@ -1643,6 +1643,8 @@ def round_trip_counts(csv_path):
             raise ValueError(f"{label}: unexpected round_trip {outcome!r} for {row['program']}")
     limit = seconds_limit(limits_header(header, label), VERIFY_LIMIT_RE, "-verify", label)
     accepted, verified = sum(outcomes.values()), outcomes.pop("verified", 0)
+    if not accepted:
+        raise ValueError(f"{label}: no accepted program")
     # Largest class first, then in the order of ROUND_TRIP_CLASSES.
     classes = sorted(outcomes, key=lambda k: (-outcomes[k], list(ROUND_TRIP_CLASSES).index(k)))
     reasons = join_prose([

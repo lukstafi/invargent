@@ -24336,6 +24336,15 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                replace_once ~sub:"a[i ≤ k ∧" ~by:"a[i ≤ k + 1 ∧"
                  (target "liquid_heapsort_heapify_simpler3") in
              refused "i ≤ k" (example "liquid_heapsort_heapify_simpler3") weaker);
+           "an alias whose source quantifies an index twice passes the checker" >:: (fun () ->
+             (* With the check in the driver, another candidate would replace one
+                that the checker refuses. *)
+             let _, annot =
+               infer_source ~check:false
+                 "datatype Cell : int\n\
+                  external let source : ∀n, k, k[k = n]. Cell n = \"source\"\n\
+                  let alias : ∀n, k, k[k = n]. Cell n = source\n" in
+             InvarGenT.check_annotated annot);
            "an alias promising more than its source is refused" >:: (fun () ->
              let cell =
                "datatype Cell : int\n\

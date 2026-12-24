@@ -7170,15 +7170,17 @@ let numeric_scheme_renaming (vs,phi,result) (ws,premise,expected) =
     then Some renaming else None
   else None
 
-(* When [written] renames [actual], each private index is its own witness. *)
-let renaming_witnesses actual written =
-  let vs,_,result = actual in
-  Option.bind (numeric_scheme_renaming actual written) @@ fun renaming ->
-  let params = fvs_typ result in
-  export_defs ~resolve:(fun v -> WScope v) ~skip:(fun v -> VarSet.mem v params)
-    ~name:(fun v -> v)
-    (List.map (fun v ->
-         v, NumLinear.Opening_eq (NumDefs.Lin (1,1,VarMap.find v renaming))) vs)
+(* The identity witness of a scheme's hidden variables at a use whose
+   enclosing definition has the same scheme, with [v] named [enclosing v].
+   A written scheme can quantify a variable twice, and the checker takes one
+   definition for each. *)
+let identity_witnesses ?(enclosing = Fun.id) (vs,_,ty) =
+  preserving_fresh_ids @@ fun () ->
+  let hidden = VarSet.elements (VarSet.diff (vars_of_list vs) (fvs_typ ty)) in
+  if hidden = [] then None else
+  let placeholders, _ = freshening hidden in
+  Some (List.map2 (fun v p -> { wvar = v; wdef = WEq (TVar p) }) hidden placeholders,
+        List.map2 (fun v p -> p, WScope (enclosing v)) hidden placeholders)
 
 let covers_numeric_alias actual written loc =
   let renames = numeric_scheme_renaming actual written <> None in
@@ -10527,8 +10529,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                         Some (fun () ->
                             let witness = match s with
                               | svs, sphi, TCons (_, us) ->
-                                (match renaming_witnesses old s with
-                                 | Some _ as witness -> witness
+                                (match numeric_scheme_renaming old s with
+                                 | Some renaming ->
+                                   identity_witnesses old
+                                     ~enclosing:(fun v -> VarMap.find v renaming)
                                  | None ->
                                    try opening_witnesses ~premise:sphi ~outer:svs old us lc
                                    with Not_found -> None)

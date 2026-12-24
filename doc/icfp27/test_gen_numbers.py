@@ -614,6 +614,8 @@ class GenNumbersCliTest(unittest.TestCase):
                 refuse(f"unexpected round_trip {outcome!r}", rows=with_accepted(round_trip=outcome))
             refuse("unexpected round_trip 'verified'",
                    rows=[dict(r, round_trip="verified") for r in rows])
+            refuse("no accepted program",
+                   rows=[dict(r, invargent="timeout", round_trip="") for r in rows])
 
             # Only a verified row can also be cut right after its outcome.
             cut = next(r for r in accepted if r["round_trip"] == "verified")

@@ -165,6 +165,10 @@ val opening_witnesses :
   Terms.typ list ->
   Defs.loc ->
   (Terms.witness list * (Defs.var_name * Terms.wref) list) option
+val identity_witnesses :
+  ?enclosing:(Defs.var_name -> Defs.var_name) ->
+  Terms.typ_scheme ->
+  (Terms.witness list * (Defs.var_name * Terms.wref) list) option
 val covers_numeric_alias : Terms.typ_scheme -> Terms.typ_scheme -> Defs.loc -> bool
 val build_alias_candidate :
   ?witness:(Terms.witness list * (Defs.var_name * Terms.wref) list) ->

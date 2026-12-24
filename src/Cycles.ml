@@ -1068,17 +1068,6 @@ let fold_witnesses (vs, phi, ty) ~params ~guard ~fields loc =
      with Not_found -> None)
   | _ -> None
 
-(* The identity witness of a scheme's hidden variables at a use whose
-   enclosing definition has the same scheme. *)
-let identity_witnesses (vs, _, ty) =
-  let open Terms in
-  preserving_fresh_ids @@ fun () ->
-  let hidden = List.filter (fun v -> not (VarSet.mem v (fvs_typ ty))) vs in
-  if hidden = [] then None else
-  let placeholders, _ = Infer.freshening hidden in
-  Some (List.map2 (fun v p -> { wvar = v; wdef = WEq (TVar p) }) hidden placeholders,
-        List.map2 (fun v p -> p, WScope v) hidden placeholders)
-
 let covers_cycle_callers name params demands scheme loc =
   let open Terms in
   let vs, phi, result = Infer.freshen_val_scheme scheme in
@@ -1213,7 +1202,7 @@ let layers () =
                     has_folded_domain old loc ->
                Some (fun () ->
                    let fc = Infer.build_alias_candidate
-                       ?witness:(identity_witnesses old)
+                       ?witness:(Infer.identity_witnesses old)
                        docu pat y lc None loc x old in
                    Answer (Infer.direct_answer fc))
              | _ -> None)
