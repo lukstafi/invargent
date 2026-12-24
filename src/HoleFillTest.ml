@@ -694,6 +694,13 @@ let scopes = [
   (* The type of [x] cannot be [a], which is bound inside [m]. *)
   "a local signature's type and a variable outside it",
   {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in fun x -> let rec m : ∀a. a → Bool = fun v -> let _ = Two (g x, g v) in True in x|}, uses_k, false;
+  (* The precondition of [m] makes [b] a pair of the escaping [a]. *)
+  "a local signature with a precondition and a variable outside it",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in fun x -> let rec m : ∀a, b[b = (a, a)]. a → b → Bool = fun v w -> let _ = Two (g x, g v) in True in x|}, uses_k, false;
+  "results that must agree beside a precondition",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a, b[b = (a, a)]. a → b → Bool = fun v w -> True in Two (g 1, g True)|}, uses_k, false;
+  "results that must agree beside a precondition on an outer type",
+  {|let f : ∀a. a → Bool = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀b[b = (a, a)]. b → a = fun y -> u in let _ = Two (g 1, g True) in True|}, uses_k, false;
   "a lone call at a local signature's type",
   {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a. a → Bool = fun v -> let _ = Two (g v, g v) in True in True|}, uses_k, true;
   "calls that reach a written type through another function",

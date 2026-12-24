@@ -3857,11 +3857,13 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
     VarMap.map (fun (t, lc) ->
         erase_index_args (ref VarSet.empty) (hvsubst_typ rename t), lc) shapes
 
-(* The variables that occur in [cn] outside the scheme that binds [v]. *)
+(* The variables that occur in [cn] outside the scheme that binds [v]. The
+   inhabitation check of a scheme repeats its precondition outside the binder,
+   so it does not count. *)
 let rec outside_scheme_of v = function
   | All (vs, _) when VarSet.mem v vs -> VarSet.empty
   | All (vs, cn) | Ex (vs, cn) -> VarSet.union vs (outside_scheme_of v cn)
-  | A phi | RigidInhab (phi, _) -> fvs_formula phi
+  | A phi -> fvs_formula phi
   | And cns -> List.fold_left (fun vs cn ->
       VarSet.union vs (outside_scheme_of v cn)) VarSet.empty cns
   | Impl (prem, cn) -> VarSet.union (fvs_formula prem) (outside_scheme_of v cn)
@@ -3870,7 +3872,7 @@ let rec outside_scheme_of v = function
         VarSet.union vs (VarSet.union bs
             (VarSet.union (fvs_formula entered) (outside_scheme_of v c_cn))))
       (VarSet.add b (outside_scheme_of v cn)) disjs
-  | ArmCheck _ -> VarSet.empty
+  | ArmCheck _ | RigidInhab _ -> VarSet.empty
 
 (* Each definition in [cn], with the definitions nested in it. A definition is
    known by the variable of its predicate. *)
@@ -7287,10 +7289,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let written_type v = TCons (CNam ("written " ^ var_str v), []) in
       let fixed = List.map (fun v -> TVar v, written_type v) (VarSet.elements rigid) in
       (* The variables that occur outside each written scheme, with the types
-         that they may not mention. *)
+         that they may not mention. A type that also occurs outside is not
+         private to the scheme. It can come from a precondition such as
+         [b = (a, a)] with an outer [a]. *)
       let outside = List.map (fun v ->
-          types (vars_of (types (outside_scheme_of v item_cn))),
-          List.map written_type (VarSet.elements (types (vars_of (VarSet.singleton v)))))
+          let outer = types (vars_of (types (outside_scheme_of v item_cn))) in
+          let own = types (vars_of (VarSet.singleton v)) in
+          outer, List.map written_type (VarSet.elements (VarSet.diff own outer)))
           (VarSet.elements (types rigid_params)) in
       let fill filling =
         size := 0;
