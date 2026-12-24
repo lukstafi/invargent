@@ -6285,18 +6285,29 @@ class BuildProfileTest(unittest.TestCase):
             return (subprocess.CompletedProcess(cmd, 0) if cmd[0] in ("dune", "tar")
                     else execute(cmd, **kwargs))
 
+        def git(command, path):
+            if path.endswith("results.csv"):
+                return b"program,tier,invargent,detail,flags\np,sprint,accepts,,\n"
+            if path.endswith("toolchain.txt"):
+                return "invargent: {}\nocaml: {}\nspacer: {}\ndate: d\nmachine: m\n".format(
+                    pre_witness.REVISION, evaluate.first_line(["ocamlopt", "-version"]),
+                    evaluate.first_line(["z3", "--version"])).encode()
+            return b""
+
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch, \
              mock.patch.object(subprocess, "run", run), \
-             mock.patch.object(pre_witness, "git"), mock.patch.object(invariant_replay, "git"):
+             mock.patch.object(pre_witness, "git", lambda *args: git(*args[:2])), \
+             mock.patch.object(invariant_replay, "git"):
             old, new = Path(scratch, "old"), Path(scratch, "new")
-            old.mkdir()
             new.mkdir()
-            driver = old / "source/src/InvarGenT.ml"
             with mock.patch.object(Path, "read_bytes", autospec=True, return_value=(
                     b"  | Checker.Rejected {msg; loc; _} ->\n")), \
-                 mock.patch.object(Path, "write_bytes", autospec=True) as written:
-                pre_witness.build_replay(old)
-            self.assertEqual(written.call_args.args[0], driver)
+                 mock.patch.object(Path, "write_bytes", autospec=True), \
+                 mock.patch.object(sys, "argv", ["pre_witness.py", "--out", str(old)]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                pre_witness.main()
+            header, _, _ = evaluate.read_csv_with_header(old / "pre_witness.csv")
+            self.assertEqual(evaluate.parse_header_meta(header)["profile"], "release")
             results = new / "results.csv"
             results.write_text(
                 "# invargent: abc\n# ocaml: {}\n# z3: {}\n# limits: {}\n"
