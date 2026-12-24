@@ -121,6 +121,17 @@ naming each changed or unpaired row when any verdict, interface, input, row
 set, schema, or compared metadata differs, or when either side hits a tool
 error.
 
+When a run times out on one side of a pair only, both sides of that pair run
+once more with `RERUN_FACTOR` times `--infer-timeout`, and the new rows replace
+the old ones. If a run times out again, the pair is undecided: the comparison
+sets aside the columns the timeout left without an answer and still reports a
+change in any other. Both CSV headers then name the pairs rerun
+(`timeout_reruns`) and the undecided ones (`undecided`). A comparison whose
+only finding is an undecided pair exits 3, so that a compiler that no longer
+terminates on a fixture cannot pass. A pair that times out on both sides at
+first agrees. A pair with a tool error or a killed run, or one whose checked
+verdicts differ while only an unchecked run timed out, is reported at once.
+
 `--add-flag FLAG` and `--drop-flag NAME` (both repeatable) change the flags of
 every selected fixture, on both sides of a comparison. FLAG is one compiler
 option, with its value after a space when it takes one. NAME is an option name
@@ -145,6 +156,7 @@ import argparse
 import collections
 import concurrent.futures
 import csv
+import functools
 import hashlib
 import io
 import json
@@ -168,6 +180,10 @@ CHECK_FLAGS_EXE = os.path.join(ev.ROOT, "_build", "default", "src", "CheckProgra
 FIXTURE_REGISTRY_PATH = os.path.join("src", "FixtureRegistry.ml")
 FIXTURE_REGISTRY = os.path.join(ev.ROOT, FIXTURE_REGISTRY_PATH)
 MANIFEST_PATH = os.path.join(ev.ROOT, "bench", "programs.tsv")
+
+# A pair that a loaded box splits needs a much longer limit, not a slightly longer one:
+# `binary_plus_harder` takes 140 to 190 s of CPU against the default 180 s (#1167).
+RERUN_FACTOR = 4
 
 LISTING_HEADER = [
     "program", "in_suite", "in_manifest", "flags", "expected_rejection", "must_decide",
@@ -849,6 +865,31 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
     return result
 
 
+def timed_out_run(row):
+    """Which run of the row's fixture timed out: "checked", "unchecked" or neither ("")."""
+    if row["new_outcome"] == "timeout":
+        return "checked"
+    if row["new_target_match"] == "no answer: timeout":
+        return "unchecked"
+    return ""
+
+
+def timeout_columns(row):
+    """The columns that a timed-out run left without an answer."""
+    run = timed_out_run(row)
+    if not run:
+        return frozenset()
+    columns = {"reference_target", "reference_sha256"}
+    if run == "unchecked":
+        return columns | {"new_target_match", "new_unchecked_signature_sha256",
+                          "new_unchecked_exact_signature_sha256"}
+    columns |= {"outcome"} | {f"new_{field}" for field in RESULT_FIELDS}
+    # A count from the suite does not depend on this run.
+    if row.get("new_pass_count_source") == "unavailable":
+        columns.update(PASS_COLUMNS)
+    return columns
+
+
 def unchecked_rerun(compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
                     target_text):
     """Compare a refuted fixture's unchecked signature with its target and hash it.
@@ -1176,6 +1217,50 @@ def run_tally(selected, *, compiler, infer_timeout, check_timeout, jobs,
     return ordered
 
 
+def rerun_one_sided_timeouts(base_rows, head_rows, run_base, run_head, infer_timeout):
+    """Run each pair again, with a longer limit, where a run timed out on one side only.
+
+    `run_base` and `run_head` take the names of the fixtures to run and the limit.
+    Returns both row lists with the new rows in place, and the header lines
+    that record the reruns.
+    """
+    base = {r["program"]: r for r in base_rows}
+    head = {r["program"]: r for r in head_rows}
+
+    def timeouts(name):
+        """The timed-out run of each side, where a timeout hides the comparison's answer."""
+        runs = timed_out_run(base[name]), timed_out_run(head[name])
+        checked = base[name]["outcome"], head[name]["outcome"]
+        answers = {*checked, base[name]["new_target_match"], head[name]["new_target_match"]}
+        if answers & {"tool_error", "killed", "no answer: killed"}:
+            return "", ""
+        if "checked" not in runs and checked[0] != checked[1]:
+            return "", ""
+        return runs
+
+    def outcomes(name):
+        return " -> ".join(
+            row["outcome"] + (" (-no_check timeout)" if timed_out_run(row) == "unchecked" else "")
+            for row in (base[name], head[name]))
+
+    names = [name for name in base if name in head and len(set(timeouts(name))) == 2]
+    if not names:
+        return base_rows, head_rows, []
+    limit = RERUN_FACTOR * infer_timeout
+    print(f"Rerunning at {limit} s per run, after a timeout on one side: {', '.join(names)}",
+          file=sys.stderr)
+    first = {name: outcomes(name) for name in names}
+    for rows, run in ((base, run_base), (head, run_head)):
+        rows.update((r["program"], r) for r in run(names, limit))
+    for name in names:
+        print(f"Reran {name} at {limit} s per run: {first[name]}, then {outcomes(name)}")
+    header = [f"timeout_reruns: {limit} s per run: {', '.join(names)}"]
+    undecided = [name for name in names if any(timeouts(name))]
+    if undecided:
+        header.append(f"undecided: {', '.join(undecided)}")
+    return list(base.values()), list(head.values()), header
+
+
 def report_pass_counts(label, rows):
     sources = collections.Counter(r["new_pass_count_source"] for r in rows)
     print(f"{label} pass counts: " + ", ".join(
@@ -1361,26 +1446,36 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header, ove
         head_header = head_tc + head_listing_header + run_header
 
         try:
-            base_rows = run_tally(
-                base_selected,
+            run_base = functools.partial(
+                run_tally,
                 compiler=base_compiler,
-                infer_timeout=args.infer_timeout,
                 check_timeout=args.check_timeout,
                 jobs=args.jobs,
                 examples_dir=base_examples,
                 pass_counts=base_counts,
                 cli_pass_counts=args.cli_pass_counts,
             )
-            head_rows = run_tally(
-                head_selected,
+            run_head = functools.partial(
+                run_tally,
                 compiler=head_compiler,
-                infer_timeout=args.infer_timeout,
                 check_timeout=args.check_timeout,
                 jobs=args.jobs,
                 examples_dir=ev.EXAMPLES,
                 pass_counts=head_counts,
                 cli_pass_counts=args.cli_pass_counts,
             )
+            base_rows = run_base(base_selected, infer_timeout=args.infer_timeout)
+            head_rows = run_head(head_selected, infer_timeout=args.infer_timeout)
+            base_rows, head_rows, rerun_header = rerun_one_sided_timeouts(
+                base_rows, head_rows,
+                lambda names, limit: run_base(
+                    [f for f in base_selected if f["program"] in names], infer_timeout=limit),
+                lambda names, limit: run_head(
+                    [f for f in head_selected if f["program"] in names], infer_timeout=limit),
+                args.infer_timeout,
+            )
+            base_header += rerun_header
+            head_header += rerun_header
             write_csv(base_csv, base_rows, base_header, cli_pass_counts=args.cli_pass_counts)
             write_csv(head_csv, head_rows, head_header, cli_pass_counts=args.cli_pass_counts)
         except OSError as e:
