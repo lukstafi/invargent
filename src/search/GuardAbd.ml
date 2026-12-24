@@ -1011,9 +1011,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             ~max_rows ~prefix clauses
         with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
            | NumDefs.Coefficient_overflow _ -> false) in
-    let common f g = List.filter (fun a -> List.exists (NumDefs.eq_atom a) g) f in
-    let same_atoms f g =
-      List.compare_lengths (common f g) f = 0 && List.compare_lengths (common g f) g = 0 in
+    let same_atoms f g = NumDefs.subformula f g && NumDefs.subformula g f in
     let witnesses f = VarSet.filter (fun v -> not (q.uni_v v)) (NumDefs.fvs_formula f) in
     let rec shared = function
       | [] -> VarSet.empty
@@ -1040,21 +1038,13 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       | Right_of | Same_params -> false in
     (* The term that the row [w], read as an equation, gives to [v], unless
        its coefficients are out of range. *)
-    let solve_for v (ms, cst, lc as w) =
-      if NumLogic.w_has_nonlinear w then None else
-        match List.partition (function
-            | NumLogic.V [u], _ -> u = v | _ -> false) ms with
-        | [_, c], ms ->
-          let ms, cst, _ as t =
-            NumLogic.mult (Num.div_num (Num.num_of_int (-1)) c) (ms, cst, lc) in
-          let sorted = var_sort v <> Int_sort
-                       || Num.is_integer_num cst
-                          && List.for_all (fun (_, c) -> Num.is_integer_num c) ms
-                          && VarSet.for_all (fun u -> var_sort u = Int_sort) (NumLogic.fvs_w t) in
-          if sorted && VarSet.for_all (in_scope_at v) (NumLogic.fvs_w t) then
-            try Some (NumLogic.expand_w t) with NumDefs.Coefficient_overflow _ -> None
-          else None
-        | _ -> None in
+    let solve_for v (ms, _, _ as w) =
+      let pivot = NumLogic.Coord.of_var v in
+      if NumLogic.w_has_nonlinear w || not (List.mem_assoc pivot ms) then None else
+        let _, t = NumLogic.extract_v_subst pivot w in
+        if NumLogic.subsort_w v t && VarSet.for_all (in_scope_at v) (NumLogic.fvs_w t) then
+          try Some (NumLogic.expand_w t) with NumDefs.Coefficient_overflow _ -> None
+        else None in
     (* Pairs of a witness and a term for it, those from equations first. *)
     let given_terms vs clauses =
       let atoms = List.concat_map snd clauses in
@@ -1078,7 +1068,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       let assumed, alike = match clauses with
         | [] -> [], true
         | (prem, concl) :: rest ->
-          List.fold_left (fun acc (p, _) -> common acc p) prem rest,
+          List.fold_left (fun acc (p, _) -> NumDefs.formula_inter acc p) prem rest,
           List.for_all (fun (_, c) -> same_atoms c concl) rest
           && VarSet.for_all (fun u ->
               not (q.uni_v u) || VarSet.for_all (fun v -> in_scope_at v u) (witnesses concl))
@@ -1090,7 +1080,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       || holds prefix [assumed, List.concat_map snd clauses]
       || holds (NumQuery.Exists vs :: filter_prefix
                   (VarSet.diff (prefix_vars prefix) vs) prefix) clauses
-      || List.exists (fun (v, t) ->
+      || !checks_left > 0 && List.exists (fun (v, t) ->
+          !checks_left > 0 &&
           let sb = VarMap.singleton v t in
           try
             let clauses = List.map (fun (prem, concl) ->
