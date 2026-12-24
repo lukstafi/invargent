@@ -39,6 +39,10 @@ val guard_budget_intervened : guard_search_budget -> bool
 val trace_guard_search_budget : guard_search_budget -> unit
 val active_guard_hooks : unit -> guard_hooks option
 
+(** The work charged so far to the active budget, or [None] when no budget is
+    in force. *)
+val active_guard_work : unit -> int option
+
 val charge_guard_rows : ?kind:NumDefs.guard_work_kind -> (int -> unit) -> int -> unit
 val traced_row_charge : string -> int -> unit
 val search_row_charge : string -> int -> unit
