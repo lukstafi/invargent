@@ -48,7 +48,11 @@ TABLES = ("results", "entry_any", "floor_division", "ablation")
 PUBLICATION = ("toolchain.txt", "invariant_retries.csv", "round_trip.csv",
                *(table + ext for table in TABLES for ext in (".csv", ".md")))
 REPEATS = ("binary_plus_harder", "interior_result_key", "switched_result_band")
-SAMPLE = ("liquid_bsearch",)
+# The -auto row wins with settings of its own, so a subset reaches the check of
+# the winners, the auto_* columns and the replay under the winning settings.
+SAMPLE = ("liquid_bsearch", "non_pointwise_leq")
+# floor_division.py refuses a program outside the dsolve tier.
+FLOOR_SAMPLE = ("liquid_bsearch",)
 # The recheck needs an `other type` ablation cell, which SAMPLE lacks.
 FAULT_SAMPLE = ("liquid_bsearch2_simpler",)
 FAULT_FILES = tuple(f"search_faults/{name}.csv" for name in
@@ -199,7 +203,7 @@ def run(out, subset, mutation, faults):
             ablation = sample / "ablation.csv"
         run_fault_study(out, revision, ablation, FAULT_SAMPLE if subset else ())
     evaluate("--entry", "any", *checked, *selected)
-    evaluate(*limits, *selected, script="floor_division.py")
+    evaluate(*limits, *(FLOOR_SAMPLE if subset else ()), script="floor_division.py")
     evaluate("--round-trip", *limits, *selected)
     for name, path in repeats(subset):
         print(f"{path} load {os.getloadavg()}", file=sys.stderr)
@@ -388,7 +392,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     host = commands.add_parser("run", help="measure a clean HEAD on this host")
     host.add_argument("out", type=Path)
-    host.add_argument("--subset", action="store_true", help="exercise each step on liquid_bsearch")
+    host.add_argument("--subset", action="store_true", help="exercise each step on a small sample")
     host.add_argument("--mutation", action="store_true", help="also run the mutation study")
     host.add_argument("--search-faults", action="store_true",
                       help="also run the search-fault study")

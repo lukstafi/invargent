@@ -60,7 +60,9 @@ Each destination must be absent.
 
 Run the following from the repository root on each host. For a smoke test
 add `--subset` to both runs. It takes `liquid_bsearch` through every stage
-with one repeat. Use fresh paths for the full run.
+with one repeat, and the `-auto` row `non_pointwise_leq` through every stage
+but floor division, which covers only the `dsolve` tier. Use fresh paths for
+the full run.
 
 ```bash
 # macbook-pro
