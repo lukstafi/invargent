@@ -355,6 +355,16 @@ and expansion_skip kind = parse
      the closer, and the comment would end early, exposing [Ex1]. *)
   | ocaml_ident | ocaml_string | ocaml_char | "''" | _ { expansion_skip kind lexbuf }
 
+(* For OCaml export only. Whether a text closes every comment and string that
+   it opens, so that it cannot hide what is printed after it. A quoted string
+   counts as open. *)
+and self_contained depth = parse
+  | "(*" { self_contained (depth + 1) lexbuf }
+  | "*)" { depth > 0 && self_contained (depth - 1) lexbuf }
+  | '"' | '{' (ocaml_extension ocaml_blank*)? ocaml_delimiter '|' { false }
+  | eof { depth = 0 }
+  | ocaml_ident | ocaml_string | ocaml_char | "''" | _ { self_contained depth lexbuf }
+
 and expansion_quoted id = parse
   | '|' (ocaml_delimiter as closing) '}'
       { if closing <> id then expansion_quoted id lexbuf }
@@ -362,6 +372,8 @@ and expansion_quoted id = parse
   | _ { expansion_quoted id lexbuf }
 
 {
+let self_contained text = self_contained 0 (Lexing.from_string text)
+
 let add_external_constructors text names =
   let lexbuf = Lexing.from_string text in
   let rec scan names head =

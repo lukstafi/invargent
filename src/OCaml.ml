@@ -780,12 +780,31 @@ let words text =
   String.map (fun c -> if identifier_char c then c else ' ') text
   |> String.split_on_char ' ' |> strings_of_list |> Strings.remove ""
 
-(* The names that the text of an external type may bring into view beside
-   the type: its constructors, and every word of a text that may declare a
-   record, since its labels are among them. *)
-let external_members text =
-  Lexer.add_external_constructors text
-    (if contains text "{" then words text else Strings.empty)
+(* Whether the text of an external type is certainly a plain type expression,
+   such as [t * int option], which declares no constructor and no label. The
+   list is closed: words of lowercase letters, digits, [_] and ['], with
+   blanks, [*], [,] and parentheses. It leaves out [true], [false], [()] and
+   comments. *)
+let plain_type text =
+  let listed = function
+    | 'a'..'z' | '0'..'9' | '_' | '\'' | '*' | ',' | '(' | ')' | ' ' -> true
+    | _ -> false in
+  let compact = String.concat "" (String.split_on_char ' ' text) in
+  String.for_all listed text
+  && not (List.exists (contains compact) ["()"; "(*"; "*)"])
+  && Strings.disjoint (words text) (strings_of_list ["true"; "false"])
+
+(* Whether the text of an external item may declare a type or a constructor
+   beyond the item, as [int and v = bool] does, or hide what follows it. *)
+let may_declare_more item =
+  let declares keywords text =
+    not (Lexer.self_contained text
+         && Strings.disjoint (words text) (strings_of_list keywords)) in
+  let keywords = ["class"; "exception"; "include"; "module"; "open"; "type"] in
+  match item with
+  | IPrimTyp (_, _, _, text, _) -> declares ("and" :: "external" :: "let" :: keywords) text
+  | IPrimVal (_, _, _, (Left text | Right text), _) -> declares keywords text
+  | _ -> false
 
 (* The strongly connected components of the graph of [preds], each listed
    after those it depends on and otherwise as early as its first node. *)
@@ -813,29 +832,33 @@ let components preds =
 
 (* Sort the declarations so that a type follows the types its OCaml text
    names (#1113), while each name in an OCaml text still refers to what it
-   does in the source. The exporter itself annotates the constructors of an
-   expression where an external type may shadow them. A type, its constructors
-   and its record labels are in view from the first declaration of the type or
-   a constructor. Three rules then constrain the order:
+   does in the source.
+
+   OCaml text is not parsed, so an external type is opaque unless
+   [plain_type] holds, and an opaque type counts as declaring every
+   constructor and label. The names of types are known: a text declares only
+   its own type, since the sort is refused when one [may_declare_more]. A
+   datatype declares its name and its constructors, from the first
+   declaration of either. Three rules constrain the order:
 
    - An item comes after the types it uses.
-   - The declarations of a name that a text uses keep their source order
-     relative to each other and to the text. The text then sees the same last
-     declaration of the name, whether as a type, a constructor or a label,
-     and none when the name means a standard one.
-   - Values keep their relative order.
+   - Values and opaque types keep their source order.
+   - Take a text and a name in it that the program declares outside OCaml
+     text. The types that may declare the name, and come before the text in
+     the source, keep their relative order. Those that come after the text
+     stay after it.
 
-   Types that need each other form one group. Otherwise an item stays at its
-   place in the source, after the items that must precede it.
+   So a text sees the same last declaration of each name, and none when the
+   name means a standard one. Types that need each other form one group.
+   Otherwise an item stays at its place in the source, after the items that
+   must precede it.
 
-   Boundary. The text is not parsed. It is split into words, runs of the
-   characters OCaml allows in an identifier, so 'a is not a use of a type a.
-   A word in a comment, a string or a module path counts as a use, and
-   [external_members] may count too many names as declared. Either can only
-   add a constraint that the source order meets.
+   A text is split into words, runs of the characters OCaml allows in an
+   identifier. A word that is not a name of the program can only add a
+   constraint that the source order meets.
 
-   Returns the items and the types that the text of each external type
-   names, or [None] when the rules contradict each other. *)
+   Returns the items and the types that the text of each external type names,
+   or [None] when the rules contradict each other. *)
 let sort_items ctx constrs prog =
   let constructors_of c_n = try List.assoc c_n constrs with Not_found -> [] in
   let items = Array.of_list prog in
@@ -850,16 +873,13 @@ let sort_items ctx constrs prog =
       | _, (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)
            | IValConstr (_, _, _, _, _, n, _, _, _)) -> n = c_n
       | _ -> false) indexed) in
-  (* The OCaml types, and the constructors and record labels, that the export
-     declares: the name, the place from which it is in view, and the type it
-     belongs to. *)
-  let types_in_view, members_in_view =
+  (* The names that the export declares outside OCaml text, each with the
+     place from which it is in view and the type it belongs to. *)
+  let types_in_view, constructors_in_view =
     List.fold_left (fun (ts, ks) (c_n, i) ->
         let declares names = List.map (fun name -> name, (in_view_from c_n, c_n)) names in
         match items.(i), constructors_of c_n with
-        | IPrimTyp (_, _, _, text, _), _ ->
-          declares [type_name c_n] @ ts,
-          declares (Strings.elements (external_members text)) @ ks
+        | IPrimTyp _, _ -> declares [type_name c_n] @ ts, ks
         | _, [] when builtin_type c_n -> ts, ks
         | _, [] ->
           declares [type_name c_n] @ ts,
@@ -868,22 +888,35 @@ let sort_items ctx constrs prog =
           declares [type_name c_n] @ ts,
           declares (List.map (fun (_, k, _, _, _, _) -> constructor_name ctx k) cns) @ ks)
       ([], []) types in
-  (* Pairs of items, the second a type that must follow the first. *)
+  let is_value i = match items.(i) with
+    | IPrimVal _ | ILetRecVal _ | ILetVal _ -> true
+    | _ -> false in
+  let opaque = List.filter_map (function
+      | _, IPrimTyp (_, c_n, _, text, _) when not (plain_type text) ->
+        Some (in_view_from c_n, c_n)
+      | _ -> None) indexed in
+  (* Pairs of items that keep their order and share no group. *)
   let sides = ref [] in
   let index c_n = List.assoc c_n types in
-  let resolve i ?self names text =
+  let rec chain = function
+    | i :: (j :: _ as rest) -> sides := (i, j) :: !sides; chain rest
+    | [_] | [] -> () in
+  chain (List.map snd (List.sort compare
+      (List.map (fun (from, c_n) -> from, index c_n) opaque
+       @ List.filter_map (fun (i, _) -> if is_value i then Some (i, i) else None) indexed)));
+  let resolve i ~opaque names text =
     Strings.fold (fun word uses ->
-        let declared = List.filter_map (fun (name, (from, c_n)) ->
-            if name = word && Some c_n <> self then Some (from, c_n) else None) names in
-        let earlier, later = List.partition (fun (from, _) -> from < i) declared in
-        List.iter (fun (_, c_n) -> sides := (i, index c_n) :: !sides) later;
-        let rec last = function
-          | [] -> uses
-          | [_, c_n] -> CNames.add c_n uses
-          | (_, c1) :: ((_, c2) :: _ as rest) ->
-            sides := (index c1, index c2) :: !sides;
-            last rest in
-        last (List.sort_uniq compare earlier)) (words text) CNames.empty in
+        let declared = List.filter_map (fun (name, place) ->
+            if name = word then Some place else None) names in
+        if declared = [] then uses
+        else begin
+          let before = List.partition (fun (from, _) -> from < i) in
+          let earlier, later = before (List.sort_uniq compare (declared @ opaque)) in
+          chain (List.map (fun (_, c_n) -> index c_n) earlier);
+          List.iter (fun (_, c_n) -> sides := (i, index c_n) :: !sides) later;
+          List.fold_left (fun uses (_, c_n) -> CNames.add c_n uses) uses
+            (fst (before declared))
+        end) (words text) CNames.empty in
   let all_types tys =
     List.fold_left (fun acc ty -> CNames.union (cns_typ ty) acc) CNames.empty tys in
   let exprs es =
@@ -892,11 +925,13 @@ let sort_items ctx constrs prog =
   let needs = List.map (function
       | _, ITypConstr (_, c_n, _, _) ->
         constructors_typs c_n (constructors_of c_n)
-      | i, IPrimTyp (_, c_n, _, text, _) -> resolve i ~self:c_n types_in_view text
+      | i, IPrimTyp (_, c_n, _, text, _) -> 
+        let others = List.filter (fun (_, (_, c)) -> c <> c_n) types_in_view in
+        resolve i ~opaque:[] others text
       | _, IValConstr (_, _, _, _, _, c_n, _, _, _) -> CNames.singleton c_n
       | _, IPrimVal (_, _, (_, _, ty), Left _, _) -> cns_typ ty
       | i, IPrimVal (_, _, (_, _, ty), Right text, _) ->
-        CNames.union (cns_typ ty) (resolve i (types_in_view @ members_in_view) text)
+        CNames.union (cns_typ ty) (resolve i ~opaque (types_in_view @ constructors_in_view) text)
       | _, ILetRecVal (_, _, e, (_, _, ty), tests, _, _, _) ->
         CNames.union (cns_typ ty) (exprs (e :: tests))
       | _, ILetVal (_, p, e, (_, _, ty), schemes, _, _, _) ->
@@ -905,17 +940,9 @@ let sort_items ctx constrs prog =
       | _, (IOrderDecl _ | ILatticeDecl _) -> CNames.empty) indexed in
   let preds = Array.make (Array.length items) IntSet.empty in
   let precede i j = if i <> j then preds.(j) <- IntSet.add i preds.(j) in
-  let is_value i = match items.(i) with
-    | IPrimVal _ | ILetRecVal _ | ILetVal _ -> true
-    | _ -> false in
-  let last_value = ref None in
   List.iteri (fun i needs ->
       CNames.iter (fun c_n ->
           Option.iter (fun t -> precede t i) (List.assoc_opt c_n types)) needs;
-      if is_value i then begin
-        Option.iter (fun previous -> precede previous i) !last_value;
-        last_value := Some i
-      end;
       match items.(i) with
       | IValConstr (_, _, _, _, _, c_n, _, _, _) ->
         (* A constructor is declared with its type. *)
@@ -925,7 +952,8 @@ let sort_items ctx constrs prog =
   let components = components preds in
   let component = Array.make (Array.length items) 0 in
   List.iteri (fun k -> List.iter (fun i -> component.(i) <- k)) components;
-  if List.exists (fun is -> List.compare_length_with is 1 > 0 && List.exists is_value is)
+  if List.exists may_declare_more prog
+  || List.exists (fun is -> List.compare_length_with is 1 > 0 && List.exists is_value is)
       components
   || List.exists (fun (i, j) -> i <> j && component.(i) = component.(j)) !sides
   then None

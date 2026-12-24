@@ -20321,16 +20321,79 @@ datatype U
 external type P = "u list"
 datacons Q : B * P ⟶ T|},
             "let () = assert f";
+            (* The sort brings [V] ahead of [X]. The exporter then annotates the
+               constructor in [f]. *)
             "a constructor in an expression", {|datatype T
+external type X = "K of int"
 datatype V
 datacons K : Bool ⟶ V
 let f = let g = function K b → b in g (K True)
-external type X = "K of int"
 datatype U
 external type P = "u list"
-datacons Q : V * X * P ⟶ T|},
-            "let q v = Q (v, K 1, [])
-             let () = assert (f && q (K true : v) = q (K true : v))" ]);
+datacons Q : V * P ⟶ T|},
+            "let () = assert f" ]);
+      (* The dependency of [T] brings its first type forward. The value tells
+         the two declarations of the name apart by their runtime tags. *)
+      "#1113: the sort keeps opaque types in order" >::: (
+        let e_acute = "\u{00C9}" and e_combining = "E\u{0301}" in
+        List.map (fun (label, declarations, value, needed) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|datatype T
+%s
+external let f : Bool = "%s"
+datatype U
+external type P = "u list"
+datacons Q : %s * P ⟶ T|} declarations value needed) in
+              ignore (compile_sorted_ml ~run_suffix:"let _ = assert f" annot)))
+          (List.map (fun (label, a, b, k) ->
+               label,
+               Printf.sprintf {|external type A = "%s"
+external type B = "%s"|} a b,
+               Printf.sprintf "Obj.repr %s = Obj.repr 1" k, "B")
+              [ "true", "true : a", "K : b | true : b", "true";
+                "unit", "() | K", "K | ()", "()";
+                "the empty list", "[] | K", "K | []", "[]";
+                "a letter beyond ASCII", e_acute ^ " : a",
+                "K : b | " ^ e_acute ^ " : b", e_acute;
+                (* Without an exclusion each, [plain_type] would hold for these. *)
+                "a lone true", "true", "K | true", "true";
+                "a lone unit", "( )", "K | ()", "()";
+                "a unit around a comment", "( (* a *) )", "K | ()", "()";
+                "one name in two spellings", e_acute ^ " | K",
+                "K | " ^ e_combining, e_acute ]
+           @ [ "before a datatype", {|external type A = "K | L"
+datatype D
+datacons M : D
+datacons K : D|}, "Obj.repr K = Obj.repr 1", "D";
+               "after a datatype", {|datatype D
+datacons M : D
+datacons K : D
+external type A = "K | L"|}, "Obj.repr K = Obj.repr 0", "A" ]));
+      (* The program is sorted without the added item. *)
+      "#1113: a text that may declare more stops the sort" >::: (
+        List.map (fun (label, item, stops) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true (item ^ {|
+datatype T
+datatype U
+external type P = "u list"
+datacons Q : P ⟶ T|}) in
+              let export pr_ml = Terms.pr_to_str (pr_ml ~funtys:false ~lettys:false) annot in
+              assert_equal ~printer:string_of_bool stops
+                (export OCaml.pr_ml = export OCaml.pr_sorted_ml)))
+          [ "a record", {|external type A = "{ x : int (* a *) }"|}, false;
+            "a second type", {|external type A = "int and v = bool"|}, true;
+            "a second item", {|external type A = "int type v = bool"|}, true;
+            "a value", {|external type A = "int let v = 1"|}, true;
+            "a module constraint",
+            {|external type A = "(module Map.OrderedType with type t = int)"|}, true;
+            "an item after a value", {|external let x : Bool = "true exception K"|}, true;
+            "a local binding", {|external let x : Bool = "let y = true in y"|}, false;
+            "an open comment", {|external type A = "int (* a"|}, true;
+            "a closed comment", {|external type A = "int *) list"|}, true;
+            "an open string", {|external let x : Bool = "true (* \" *)"|}, true;
+            "a quote in a character", {|external let x : Bool = "'\"' = 'a'"|}, false;
+            "a quoted string", {|external let x : Bool = "{q|a|q} = \"\""|}, true ]);
       (* [x] has to precede [Option], which [P] needs, and [x] uses [f].
          So the export prints [f] ahead of [P], after the type it needs. *)
       "#1113: a value that moves takes the types it needs along" >::: (
@@ -20461,13 +20524,6 @@ datacons K : U ⟶ T
 external type X = "Q of bool"
 datatype T
 external type B = "Q of Int.(t)"
-datacons C : B ⟶ U
-external let f : Bool = "let _ = Q true in true"
-|};
-            "a module constraint", false, {|datatype U
-external type X = "Q of bool"
-datatype T
-external type B = "Q of (module Map.OrderedType with type t = int)"
 datacons C : B ⟶ U
 external let f : Bool = "let _ = Q true in true"
 |};
