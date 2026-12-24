@@ -89,6 +89,15 @@ val unimplied_checked :
   ?max_rows:int -> ?round_int:bool ->
   Terms.formula -> Terms.formula -> entailment
 
+(** Whether the variables [chosen] and [inner] have integer (or rational, order
+    or lattice) values that meet every clause, a premise with its atom, for all
+    values of the other variables that meet [facts]. The value of a [chosen]
+    variable cannot depend on the variables [later]. [false] also covers every
+    case that the elimination does not decide. *)
+val has_witnesses :
+  facts:Terms.formula -> chosen:Defs.VarSet.t -> inner:Defs.VarSet.t ->
+  later:Defs.VarSet.t -> (Terms.formula * Terms.atom) list -> bool
+
 (** Suggest an equivalent guard for one instantiated linear numeric package.
     The checker proves both implications before export. *)
 val simplify_package : premise:Terms.formula -> Terms.typ_scheme -> Terms.typ_scheme option
