@@ -24625,6 +24625,16 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            input_file (Filename.concat dir "p.gadti") in
          let infer source = run_invargent_cli_on_source ["-no_ml"] (producers ^ source) in
          let abduction = "numerical abduction failed" in
+         (* The output of the generated [ml] followed by the OCaml code [driver]. *)
+         let printed_by ml driver =
+           let ch = open_out_gen [Open_append] 0 ml in
+           output_string ch driver;
+           close_out ch;
+           let ch = Unix.open_process_in ("ocaml -noinit -w -a " ^ Filename.quote ml) in
+           let printed = In_channel.input_all ch in
+           assert_equal ~printer:pr_process_status (Unix.WEXITED 0)
+             (Unix.close_process_in ch);
+           printed in
          [
            "every corpus program of the class verifies against its target" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_corpus_" (fun dir ->
@@ -24763,6 +24773,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                ["fun x -> x"; "fun a -> a"; "fun x -> let y = g x in y";
                 "fun x -> let (p as q) = g x in q"; "fun x -> 3";
                 "fun a -> let rec q = a in q";
+                "fun x -> let rec q = (let y = 3 in y) in q";
                 "fun a -> let y = (let rec z : ∃k[1 ≤ k]. Integer k = a in z) in g a"];
              List.iter (fun guard ->
                  refused guard "Type mismatch"
@@ -24788,21 +24799,14 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                     let choose b = match b with True -> g | False -> g\n" in
                  let ml = Filename.concat dir "p.ml" in
                  let output () =
-                   let ch = open_out_gen [Open_append] 0 ml in
-                   output_string ch
+                   printed_by ml
                      "let shown : 'a -> int = fun p -> Obj.obj (Obj.field (Obj.repr p) 0)\n\
                       let mark s = print_string (s ^ \" \")\n\
                       let staged f = let p = f 0 in mark \"a\"; let q = p 0 in mark \"b\"; mark (string_of_int (shown (q 7))); ignore (q 7)\n\
                       let () = staged stages; mark \"|\"; staged partial; mark \"|\";\n\
                       let ((x, _), f), p = pairs 4 in mark \"c\"; ignore (p 0 7); mark \"|\";\n\
                       List.iter (fun n -> mark (string_of_int n))\n\
-                      [shown (alias 2); shown x; shown (f 5); shown (fst (pair_alias 3)); shown (fst value); shown (fst (local 0) 8); shown (choose true 9)]\n";
-                   close_out ch;
-                   let ch = Unix.open_process_in ("ocaml -noinit -w -a " ^ Filename.quote ml) in
-                   let printed = In_channel.input_all ch in
-                   assert_equal ~printer:pr_process_status (Unix.WEXITED 0)
-                     (Unix.close_process_in ch);
-                   printed in
+                      [shown (alias 2); shown x; shown (f 5); shown (fst (pair_alias 3)); shown (fst value); shown (fst (local 0) 8); shown (choose true 9)]\n" in
                  let expected = "1 a 2 b 3 7 3 | 1 a 2 b 3 7 3 | 1 c 2 3 | 2 4 5 3 6 8 9 " in
                  let src_file = Filename.concat dir "p.gadt" in
                  write_text_file src_file source;
@@ -24855,14 +24859,92 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                      assert_bool ("expected a tail call in:\n" ^ text) (contains text call))
                    ["else pair (x"; "else stage (x"]));
 
+           "#1163: a self-call that returns a nested package verifies" >:: (fun () ->
+             List.iter (fun (result, last) ->
+                 let source =
+                   Printf.sprintf
+                     "let rec f : ∀n[1 ≤ n]. Integer n → %s = efunction x -> eif x <= 1 then %s else f (x - 1)\n"
+                     result last in
+                 accepted source (infer source))
+               ["∃.∃k[1 ≤ k]. Integer k", "g x";
+                "∃.(∃k[1 ≤ k]. Integer k, Integer 1)", "(g x, 1)"]);
+
            "packages in other places stay refused" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_bound_" (fun dir ->
                  List.iter (fun body ->
-                     let source = producers ^ body in
+                     let source =
+                       producers ^ "datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" ^ body in
                      refused body "Type mismatch" (verify dir source (generate dir source)))
-                   ["datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\nlet h x = Box (g x)\n";
-                    "let h x = let (a, b) = (g x, 1) in a\n";
-                    "let h = efunction x -> g x, 1\n"]));
+                   ["let h x = Box (g x)\n";
+                    "let h = efunction x -> Box (g x)\n";
+                    (* The [let] opens the outer package only, and [a] is the inner one. *)
+                    "let nest : ∀n[1 ≤ n]. Integer n → ∃.∃k[n ≤ k]. Integer k = fun x -> g x\n\
+                     let h = efunction x -> let a = nest x in a, 1\n"]));
+
+           "#1163: packages from a pattern or inside a package verify and still run alike" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1163_shapes_" (fun dir ->
+                 let source = producers ^
+                   "datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n\
+                    external let say : ∀n. Integer n → () = \"fun n -> Printf.printf \\\"%d \\\" n\"\n\
+                    let bound x = let (a, b) = (g x, 1) in a\n\
+                    let pair x = let u = say 1 in g x, 1\n\
+                    let first x = let (a, b) = pair x in a\n\
+                    let both x = let (a, b) = pair x in a, b\n\
+                    let unboxed x = match Box (g x) with Box a -> a\n\
+                    let made = g 19\n\
+                    let alias_made x = let rec q = made in q\n\
+                    let alias x = let (a, b) = (g x, 1) in let rec q = (let y = 1 in a) in q\n\
+                    let nested = efunction x -> let u = say 2 in g x, 1\n\
+                    let nested_alias x = nested x\n\
+                    let nested_first x = let (a, b) = nested x in a\n\
+                    let staged = efunction x -> let u = say 3 in (fun y -> let v = say 4 in g y), g x\n" in
+                 let ml = Filename.concat dir "p.ml" in
+                 let output () =
+                   printed_by ml
+                     "let content p = Obj.field (Obj.repr p) 0\n\
+                      let shown p : int = Obj.obj (content p)\n\
+                      let mark n = print_string (string_of_int n ^ \" \")\n\
+                      let () = List.iter (fun f -> mark (f ()))\n\
+                      [(fun () -> shown (bound 20)); (fun () -> shown (first 21)); (fun () -> shown (fst (both 22)));\n\
+                       (fun () -> shown (unboxed 23)); (fun () -> shown (Obj.field (content (nested 24)) 0));\n\
+                       (fun () -> shown (Obj.field (content (nested_alias 25)) 0)); (fun () -> shown (nested_first 26));\n\
+                       (fun () -> shown (alias_made 0)); (fun () -> shown (alias 29))]\n\
+                      let pair = content (staged 27)\n\
+                      let () = mark (shown (Obj.field pair 1)); mark (shown ((Obj.obj (Obj.field pair 0) : int -> Obj.t) 28))\n" in
+                 let expected = "20 1 21 1 22 23 2 24 2 25 2 26 19 29 3 27 4 28 " in
+                 let src_file = Filename.concat dir "p.gadt" in
+                 write_text_file src_file source;
+                 accepted "infer" (run_invargent_cli [src_file]);
+                 assert_equal ~msg:"inferred" ~printer:Fun.id expected (output ());
+                 Sys.remove ml;
+                 accepted "verify"
+                   (verify dir ~flags:[] source (input_file (Filename.concat dir "p.gadti")));
+                 assert_equal ~msg:"verified" ~printer:Fun.id expected (output ())));
+
+           "#1163: a false interface of a bound or a nested package is refused" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1163_false_" (fun dir ->
+                 List.iter (fun (body, typ) ->
+                     let check low =
+                       verify dir (producers ^ body)
+                         (Printf.sprintf "val h : ∀n[1 ≤ n]. Integer n → %s\n"
+                            (replace_all typ ~sub:"LOW" ~by:low)) in
+                     accepted body (check "n");
+                     refused body abduction (check "n + 1"))
+                   ["let h x = let (a, b) = (g x, 1) in a\n", "∃k[LOW ≤ k]. Integer k";
+                    (* A plain number is packed, as the result of a call is. *)
+                    "let h x = let (a, b) = (x, 1) in a\n", "∃k[LOW ≤ k]. Integer k";
+                    (* The pattern hides an opened name of the same spelling. *)
+                    "let h x = let a = g x in let (a, b) = (g x, 1) in a\n",
+                    "∃k[LOW ≤ k]. Integer k";
+                    "let h = efunction x -> g x, 1\n",
+                    "∃.(∃k[LOW ≤ k]. Integer k, Integer 1)";
+                    "let h x = let (a, b) = (g x, 1) in let rec q = a in q\n",
+                    "∃k[LOW ≤ k]. Integer k";
+                    "let h = efunction x -> g x\n", "∃.∃k[LOW ≤ k]. Integer k";
+                    "let nest : ∀n[1 ≤ n]. Integer n → ∃.∃k[n ≤ k]. Integer k = fun x -> g x\n\
+                     let h = efunction x -> nest x\n", "∃.∃k[LOW ≤ k]. Integer k";
+                    "let h = efunction x -> g x, x\n",
+                    "∃m[n ≤ m]. (∃k[LOW ≤ k]. Integer k, Integer m)"]));
 
            "update keeps a forwarding contract that checks and replaces one that does not" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_upd_" (fun dir ->

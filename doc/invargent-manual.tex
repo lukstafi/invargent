@@ -286,7 +286,9 @@ When the existential result type of a definition is written, or read from the
 \tmverbatim{function} or a plain value can also return the existential result
 of a call, or a toplevel value of an existential type. The result is then
 unpacked and repackaged as the written type. The same happens to an
-existential type in a tuple, and to one that a returned function gives.
+existential type in a tuple, to one that a pattern binds inside a tuple or a
+datatype constructor, to one inside another existential type, and to one that a
+returned function gives.
 A returned function is wrapped in another that repackages its result, and
 the wrapper keeps the order of effects: each partial application still runs
 when its argument is given.
