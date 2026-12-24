@@ -1586,13 +1586,18 @@ let format_advice v =
 
 let format_refusal_with ?(extra_packages = []) verdicts =
   with_extra_packages extra_packages @@ fun () ->
+  (* The error that carries this message has the location of the first
+     refusal, so the message locates only the later ones. *)
+  let located v =
+    if v.loc = dummy_loc then format_one v
+    else Format.asprintf "%a\n%s" pr_loc_long v.loc (format_one v) in
   (* Advice that names its definition is not shared with a neighbour. *)
-  let rec lines = function
+  let rec lines format = function
     | [] -> []
     | v :: (next :: _ as rest) when format_advice next = format_advice v ->
-      format_one v :: lines rest
-    | v :: rest -> format_one v :: format_advice v :: lines rest in
-  String.concat "\n" (lines (failing_rigid verdicts))
+      format v :: lines located rest
+    | v :: rest -> format v :: format_advice v :: lines located rest in
+  String.concat "\n" (lines format_one (failing_rigid verdicts))
 
 let format_refusal verdicts =
   format_refusal_with verdicts

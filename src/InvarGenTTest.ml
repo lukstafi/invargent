@@ -23925,6 +23925,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                    Update the interface " ^ sig_file ^ ", or run with -update to regenerate it." in
                 let global x =
                   "let " ^ x ^ " : " ^ scheme "k" "0 ≤ k" ^ " = fun y -> pos y\n" in
+                (* Only a refusal after the first has its location in the message (#1160). *)
+                let at line chars =
+                  Printf.sprintf "File \"%s\", line %d, characters %s:" src_file line chars in
                 List.iter (fun (label, src, expected) ->
                     write_text_file src_file (pos ^ src);
                     write_text_file sig_file ("val f : " ^ scheme "n" "0 ≤ n" ^ "\n");
@@ -23937,12 +23940,39 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                   ["a local contract fails first",
                    "let f = fun x -> let rec g : " ^ scheme "k" "0 ≤ k"
                    ^ " = fun y -> pos y in pos (g x)\n",
-                   [source "g" (scheme "k" "1 ≤ k"); source_advice; interface; interface_advice];
+                   [source "g" (scheme "k" "1 ≤ k"); source_advice;
+                    at 2 "0-97"; interface; interface_advice];
                    (* The typed hole defers every refusal to one message. *)
                    "the interface fails first",
                    "let f x = pos x\n" ^ global "g" ^ global "h" ^ "let i : Integer 1 = ?\n",
                    [interface; interface_advice;
-                    source "g" searched; source "h" searched; source_advice]]));
+                    at 3 "0-63"; source "g" searched;
+                    at 4 "0-63"; source "h" searched; source_advice]]));
+
+          "#1160: a deferred refusal locates every definition" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_1160_" (fun dir ->
+                let file = Filename.concat dir "two.gadt" in
+                let run defs =
+                  write_text_file file
+                    ("external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n"
+                     ^ String.concat "" (List.map (fun x ->
+                         "let " ^ x ^ " : ∀k[0 ≤ k]. Integer k → Integer k = fun y -> pos y\n") defs)
+                     ^ "let h : Integer 1 = ?\n");
+                  let status, out = run_invargent_cli ["-no_ml"; file] in
+                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                  out in
+                let refused line x =
+                  Printf.sprintf "File \"%s\", line %d, characters 0-63:\n\
+                                  The written type of %s is a contract" file line x in
+                let out = run ["f"; "g"] in
+                List.iter (fun (line, x) ->
+                    assert_bool (x ^ " is not located in:\n" ^ out)
+                      (contains out (refused line x))) [2, "f"; 3, "g"];
+                let out = run ["f"] in
+                assert_bool out (contains out (refused 2 "f"));
+                assert_bool ("a lone refusal is located twice in:\n" ^ out)
+                  (List.length (String.split_on_char '\n' out
+                                |> List.filter (fun l -> contains l "characters 0-63")) = 1)));
 
           "verify checks already-annotated definitions and unannotated pattern bindings" >:: (fun () ->
             with_export_dir ~prefix:"invargent_989_pub_" (fun dir ->
