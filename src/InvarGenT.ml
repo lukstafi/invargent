@@ -87,7 +87,7 @@ let solver = default_check_excluded []
 let infer ?check_excluded ?solver
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
     ?accept ?on_commit ?on_holes ?on_hole_commit ?on_item_event ?on_normalized
-    ?(on_written_schemes = Contract.refuse)
+    ?(on_written_schemes = fun vs -> Contract.refuse vs)
     ?(extra_layers = []) prog =
   let check_excluded = match check_excluded, on_normalized with
     | Some f, _ -> f
@@ -139,7 +139,7 @@ type interface_mode =
   | Verify
   | Update
 
-let report_holes ~json ~source ?on_commit ?(on_written_schemes = Contract.refuse)
+let report_holes ~json ~source ?on_commit ?(on_written_schemes = fun vs -> Contract.refuse vs)
     fname parsed =
   (* Normalization preserves the item's location, even when names repeat. *)
   let holed = List.filter_map (fun item ->
@@ -806,7 +806,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       Some (check_published_commit ~sig_fname ~published_checks:prep.published_checks
               ~on_verdicts:(fun ~extra_packages vs ->
                   Option.iter (fun f -> f vs) on_written_schemes;
-                  Contract.refuse_with ~extra_packages vs))
+                  Contract.refuse ~extra_packages vs))
     | _ -> None in
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();

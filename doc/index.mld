@@ -2,7 +2,7 @@
 
 InvarGenT's OCaml modules live in five private Dune libraries, so they are not installed as public libraries by [dune install]. Build the API pages together with this index by running [dune build @doc-private].
 
-Because package documentation cannot resolve cross-references to private libraries, this index links each module page by relative URL into Dune's hashed private-library directories ([@c32d1b4d57ae]). [doc/check_api_index.py] checks in CI that every link resolves and every private library page is listed.
+Because package documentation cannot resolve cross-references to private libraries, this index links each module page by relative URL into Dune's hashed private-library directories ([@c32d1b4d57ae]). [dune build @api-index-check] builds the same pages and checks that every link resolves and every private library page is listed. CI runs it too.
 
 {1 Shared front end, checker, and exporters ([invargent_shared])}
 

@@ -1,4 +1,4 @@
-"""Shared subprocess leak-check helpers for the JCA replay self-tests.
+"""Shared helpers for the JCA replay self-tests: a test runner and subprocess leak checks.
 
 Every Python child launched through this module runs with `-B` and with
 `error::ResourceWarning` merged at the end of `PYTHONWARNINGS` (without
@@ -6,9 +6,18 @@ mutating the caller's environment mapping). Captured text stderr is then
 checked for any line starting with `ResourceWarning: unclosed file `, which
 a file finalizer emits without changing the child's exit status. Other stderr
 text and non-zero exit codes pass through unchanged to the caller.
+
+The runner (`find_tests`, `choose_tests`, `run_tests`) calls a file's top-level `test_*`
+functions and requires each call to return None. It does not detect a decorator that swallows
+the call, a test that returns early, or a `test_*` function defined inside another function or
+a class.
 """
+import argparse
+import ast
 import fcntl
+import inspect
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -16,6 +25,50 @@ import time
 
 RESOURCE_WARNING_FILTER = "error::ResourceWarning"
 UNCLOSED_FILE_PREFIX = "ResourceWarning: unclosed file "
+
+
+def find_tests(module):
+    """Return the top-level test_* functions of a module by name, in file order.
+
+    `module` is the module's `globals()`. The names are read from the source, because
+    a second definition of a name replaces the first in the module without a trace.
+    Refuses a test_* name of the module that is not a top-level function.
+    """
+    tests = {}
+    for node in ast.parse(Path(module["__file__"]).read_text(encoding="utf-8")).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            assert node.name not in tests, f"{node.name} is defined twice"
+            tests[node.name] = module[node.name]
+    missed = [name for name in module if name.startswith("test_") and name not in tests]
+    assert not missed, f"not a top-level function: {', '.join(missed)}"
+    return tests
+
+
+def choose_tests(tests, description):
+    """Return the test names on the command line; exit with status 2 on an unknown one."""
+    parser = argparse.ArgumentParser(description=description, epilog="tests: " + ", ".join(tests))
+    parser.add_argument("tests", nargs="*", metavar="test", help="run only this test (default: all)")
+    chosen = parser.parse_args().tests
+    unknown = [name for name in chosen if name not in tests]
+    if unknown:
+        parser.error(f"unknown test: {', '.join(unknown)} (known: {', '.join(tests)})")
+    return chosen
+
+
+def run_tests(tests, chosen, setup, summary):
+    """Call the chosen tests, or all when none is chosen, then print what ran.
+
+    `setup` maps parameter names of the tests to values. `summary` is printed after a full run.
+    """
+    for name, test in tests.items():
+        if not chosen or name in chosen:
+            result = test(*(setup[parameter] for parameter in inspect.signature(test).parameters))
+            # Calling a generator or an async function returns an object and runs none of its body.
+            assert result is None, f"{name} returned {result!r}, not None"
+    if chosen:
+        print("Ran only the chosen tests: " + ", ".join(name for name in tests if name in chosen))
+    else:
+        print(summary)
 
 
 def resource_warning_env(env=None):
