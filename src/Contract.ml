@@ -267,7 +267,7 @@ let unimplied_checked ?(max_rows = 4096) ?(round_int = false) premise goal =
     with
     | NumLogic.Projection_limit _ -> Limit "numeric projection limit"
     | NumLogic.Nonlinear_elimination -> Limit "nonlinear elimination limit"
-    | NumDefs.Coefficient_overflow -> Limit "numeric coefficient overflow"
+    | NumDefs.Coefficient_overflow _ -> Limit "numeric coefficient overflow"
 
 (* The arguments are now those of one occurrence, so two formal parameters
    can have become equal or differ by a constant. *)
@@ -318,7 +318,7 @@ let simplify_package ~premise (hidden, guard, payload) =
     let simplified = pass prune (pass settle guard) in
     if simplified = guard then None else Some (hidden, simplified, payload)
   with Skip | NumDefs.Projection_limit _ -> None
-     | NumDefs.Coefficient_overflow -> None
+     | NumDefs.Coefficient_overflow _ -> None
 
 (* Certify feasibility / counterexamples before declaring [Strengthened],
    so incomplete entailment proofs (order diamonds, integer parity, nonlinear
@@ -357,7 +357,7 @@ let check_num_feasible ~max_rows atoms =
     with
     | NumLogic.Projection_limit _ -> Feas_unknown "numeric projection limit"
     | NumLogic.Nonlinear_elimination -> Feas_unknown "nonlinear elimination limit"
-    | NumDefs.Coefficient_overflow ->
+    | NumDefs.Coefficient_overflow _ ->
       Feas_unknown "numeric coefficient overflow"
 
 let num_has_counterexample ~max_rows w_num a =
@@ -735,7 +735,7 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
         mentions chosen a && not (VarSet.disjoint later (fvs_formula (a :: prem)))) clauses
     then raise Undecided;
     List.fold_left eliminate clauses (VarSet.elements chosen) = []
-  with Undecided | Not_found | NumDefs.Coefficient_overflow -> false
+  with Undecided | Not_found | NumDefs.Coefficient_overflow _ -> false
 
 let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
     ~written:(w_vs, w_phi, w_ty) ~published:(s_vs, s_phi, s_ty) () =
@@ -991,7 +991,7 @@ let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
             set_undetermined ~linked:priv_num_linked "nonlinear elimination limit"
           | NumLogic.Projection_limit _ ->
             set_undetermined ~linked:priv_num_linked "numeric projection limit"
-          | NumDefs.Coefficient_overflow ->
+          | NumDefs.Coefficient_overflow _ ->
             set_undetermined ~linked:priv_num_linked "numeric coefficient overflow")
         else
           (try
@@ -1020,7 +1020,7 @@ let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
              set_undetermined ~linked:priv_num_linked "numeric projection limit"
            | NumLogic.Nonlinear_elimination ->
              set_undetermined ~linked:priv_num_linked "nonlinear elimination limit"
-           | NumDefs.Coefficient_overflow ->
+           | NumDefs.Coefficient_overflow _ ->
              set_undetermined ~linked:priv_num_linked "numeric coefficient overflow"));
       (* Discharge private order existentials. *)
       let priv_ord = ordered priv_atoms in
@@ -1117,7 +1117,7 @@ let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
 
 let lacks_raw ?(binder_images = []) ?ex_pairs ~ambient ~written ~published () =
   try lacks_raw_inner ~binder_images ?ex_pairs ~ambient ~written ~published ()
-  with NumDefs.Coefficient_overflow ->
+  with NumDefs.Coefficient_overflow _ ->
     Undetermined "numeric coefficient overflow", VarMap.empty, []
 
 let lacks ?binder_images ~ambient ~written ~published () =
@@ -1586,13 +1586,18 @@ let format_advice v =
 
 let format_refusal_with ?(extra_packages = []) verdicts =
   with_extra_packages extra_packages @@ fun () ->
+  (* The error that carries this message has the location of the first
+     refusal, so the message locates only the later ones. *)
+  let located v =
+    if v.loc = dummy_loc then format_one v
+    else Format.asprintf "%a\n%s" pr_loc_long v.loc (format_one v) in
   (* Advice that names its definition is not shared with a neighbour. *)
-  let rec lines = function
+  let rec lines format = function
     | [] -> []
     | v :: (next :: _ as rest) when format_advice next = format_advice v ->
-      format_one v :: lines rest
-    | v :: rest -> format_one v :: format_advice v :: lines rest in
-  String.concat "\n" (lines (failing_rigid verdicts))
+      format v :: lines located rest
+    | v :: rest -> format v :: format_advice v :: lines located rest in
+  String.concat "\n" (lines format_one (failing_rigid verdicts))
 
 let format_refusal verdicts =
   format_refusal_with verdicts

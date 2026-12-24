@@ -710,7 +710,7 @@ let tests = "NumLogic" >::: [
     let row c = [i, !/1; j, c], Num.minus_num c, dummy_loc in
     let check w =
       assert_equal None (expand_atom_opt true w);
-      assert_raises Coefficient_overflow (fun () -> expand_atom false w);
+      TestFixtures.assert_overflow (fun () -> expand_atom false w);
       match flatten ~cmp_v (expand_atom true w) with
       | Eq_w actual -> assert_bool "exact signed coefficients" (equal_w ~cmp_v w actual)
       | _ -> assert_failure "expected an equation" in
@@ -720,7 +720,7 @@ let tests = "NumLogic" >::: [
       [twice; Num.(twice -/ !/1); Num.(limit -/ !/1); limit];
     let beyond = Num.(limit +/ !/1) in
     List.iter (fun w ->
-        assert_raises Coefficient_overflow (fun () -> expand_atom true w))
+        TestFixtures.assert_overflow (fun () -> expand_atom true w))
       [[i, !/1; j, beyond], !/0, dummy_loc;
        [i, !/1], Num.minus_num beyond, dummy_loc]);
   "denom and negation_elim stay in big numbers past max_int (#187)" >:: (fun () ->
@@ -975,7 +975,7 @@ let tests = "NumLogic" >::: [
     let separate parts =
       separate_subst empty_q ~keep:VarSet.empty ~apply:true (parse parts) in
     let stop name parts = name >:: (fun () ->
-        assert_raises Coefficient_overflow (fun () -> separate parts)) in
+        TestFixtures.assert_overflow (fun () -> separate parts)) in
     let split name parts lhs scale = name >:: (fun () ->
         let _, _, residual = separate parts in
         let iv s = Coord.of_var (VNam (Int_sort, s)) in
@@ -1794,7 +1794,7 @@ let tests = "NumLogic" >::: [
     let atom t u = Eq (Lin (1, 1, t), u, dummy_loc) in
     let eqs = [atom n (Lin (max_int, 1, k)); atom k (Lin (3, 1, j))] in
     let state = satisfiable_exn (Leq (Cst (1, 1), Lin (1, 1, j), dummy_loc) :: eqs) in
-    assert_raises Coefficient_overflow (fun () -> formula_of_state state);
+    TestFixtures.assert_overflow (fun () -> formula_of_state state);
     assert_bool "decided" (implies_cnj state [Leq (Cst (max_int, 1), Lin (1, 1, n), dummy_loc)]);
     assert_bool "possible"
       (satisfiable_sorted (Leq (Lin (1, 1, x), Lin (1, 1, n), dummy_loc) :: eqs)));
@@ -3117,7 +3117,7 @@ let tests = "NumLogic" >::: [
           let rows = List.map (function
               | Scale_recovered w -> w
               | Scale_miss -> assert_failure "missed"
-              | Scale_blocked -> assert_failure "blocked") (outcomes source image) in
+              | Scale_blocked _ -> assert_failure "blocked") (outcomes source image) in
           let first = List.hd rows in
           assert_bool "the source's scale"
             (same expected first || equ && same expected (mult !/(-1) first));
@@ -3128,7 +3128,7 @@ let tests = "NumLogic" >::: [
           List.iter (function
               | Scale_miss -> ()
               | Scale_recovered _ -> assert_failure "recovered"
-              | Scale_blocked -> assert_failure "blocked") (outcomes source image)) in
+              | Scale_blocked _ -> assert_failure "blocked") (outcomes source image)) in
     let half = "1/2 = " ^ low ^ " z" in
     let quarter = "1/4 + " ^ low ^ " y = " ^ low ^ " x" in
     let cycle = "z ≤ w ∧ w ≤ 2 x - 2 y ∧ 2 x - 2 y ≤ z" in
@@ -3267,7 +3267,7 @@ let tests = "NumLogic" >::: [
           let keep = vars_of_list (List.map v keep) in
           let input = List.concat_map numeric_formula parts in
           List.iter (fun apply ->
-              assert_raises Coefficient_overflow
+              TestFixtures.assert_overflow
                 (fun () -> ignore (separate_subst empty_q ~keep ~apply input)))
             [false; true]) in
     [
@@ -5374,7 +5374,7 @@ let tests = "NumLogic" >::: [
     let big = numeric_formula "10000000000 n * 10000000000 m = k" in
     (match separate_subst q ~keep:VarSet.empty ~apply:true big with
      | _ -> assert_failure "expected coefficient overflow on oversized polynomial term"
-     | exception Coefficient_overflow -> ()));
+     | exception Coefficient_overflow _ -> ()));
 
   "#179: abd projects rigid pattern indices out of Subopti goals" >:: (fun () ->
     let v name = VNam (Int_sort, name) in

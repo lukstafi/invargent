@@ -342,22 +342,25 @@ val unexpand_sides :
 val expand_atom_row :
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
-(** A required affine equation can spell an oversized integer coefficient
-    or constant as two signed source integers on either side.
-    [expand_atom_opt] keeps the single-coefficient limit for optional rows. *)
-val expand_atom :
-  ?recover:(equ:bool -> w -> w option) ->
-  bool ->
-  (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 (** Outcome of fractional [min_int] scale recovery for one candidate row.
     [Scale_blocked] means a source witnessed the candidate (in both bound
     directions for an equation) yet neither a scaled image nor (for equations)
-    a two-summand integer split spelling could be published. *)
+    a two-summand integer split spelling could be published. It carries the
+    location of the first such source. *)
 type source_scale_result =
   | Scale_recovered of w
   | Scale_miss
-  | Scale_blocked
+  | Scale_blocked of Defs.loc
 
+(** A required affine equation can spell an oversized integer coefficient
+    or constant as two signed source integers on either side.
+    [expand_atom_opt] keeps the single-coefficient limit for optional rows.
+    If a row overflows after a blocked recovery, the overflow names the source
+    that [recover] found. *)
+val expand_atom :
+  ?recover:(equ:bool -> w -> source_scale_result) ->
+  bool ->
+  (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 (** Recover a fractional comparison under the solved bindings of one export
     site, keeping candidate coordinates fixed.
 
@@ -412,16 +415,19 @@ val source_scale_opt :
 (** Strict publication adapter raising {!NumDefs.Coefficient_overflow} on
     [Scale_blocked]. *)
 val source_scale_strict :
-  (equ:bool -> w -> source_scale_result) -> equ:bool -> w -> w option
+  (equ:bool -> w -> source_scale_result) ->
+  equ:bool -> w -> source_scale_result
 
-(** Option-returning view of {!source_scale_detail}. *)
-val source_scale :
-  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
-  NumDefs.formula -> w_subst -> equ:bool -> w -> w option
+(** The first recovered row over several export sites. Without one, the first
+    [Scale_blocked], if any. *)
+val source_scale_first :
+  (equ:bool -> w -> source_scale_result) list ->
+  equ:bool -> w -> source_scale_result
 
 (** Try ordinary export before source recovery. Expand the returned row
     with [expand_atom_row] to preserve the checked scale. *)
-val export_row : (equ:bool -> w -> w option) -> equ:bool -> w -> w option
+val export_row :
+  (equ:bool -> w -> source_scale_result) -> equ:bool -> w -> w option
 
 val expand_atom_opt :
   bool ->
@@ -450,7 +456,7 @@ val repivot_subst :
   bvs:Defs.VarSet.t -> w Defs.VarMap.t -> w Defs.VarMap.t
 val expand_formula : w_atom list -> NumDefs.atom list
 val ans_to_num_formula :
-  ?recover:(equ:bool -> w -> w option) ->
+  ?recover:(equ:bool -> w -> source_scale_result) ->
   ((MonMap.key * Num.num) list * Num.num * Defs.loc) MonMap.t *
   ineqs *
   (((mon * Num.num) list * Num.num * Defs.loc) *
@@ -460,7 +466,7 @@ val ans_to_num_formula :
    ((mon * Num.num) list * Num.num * Defs.loc))
   list -> NumDefs.atom list
 val cnj_to_num_formula :
-  ?recover:(equ:bool -> w -> w option) ->
+  ?recover:(equ:bool -> w -> source_scale_result) ->
   ((mon * Num.num) list * Num.num * Defs.loc) list *
   ((mon * Num.num) list * Num.num * Defs.loc) list *
   (((mon * Num.num) list * Num.num * Defs.loc) *

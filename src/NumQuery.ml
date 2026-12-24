@@ -83,7 +83,7 @@ let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
             Option.map (fun no -> Terms.WIfLt (zero,g,yes,no))
               (List.find_opt (valid [Leq (g,zero,loc)] ~strict:false) candidates)) guards
   with Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
-     | Coefficient_overflow -> None
+     | Coefficient_overflow _ -> None
 
 (* A countermodel either satisfies an opening's postcondition or violates
    an admission atom. Each strict violation gets the same positive slack:
@@ -295,7 +295,7 @@ let check_common_result ~project ~realized ~keys ~witnesses ~admissions ~posts p
       try realized ~slack:d state
       with
       | Projection_limit _ -> exact := false; true
-      | Coefficient_overflow -> exact := false; true in
+      | Coefficient_overflow _ -> exact := false; true in
     let rec collect seen = function
       | lazy LazNil ->
         let seen = unique_sorted seen in
@@ -721,7 +721,7 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
       | _ -> None in
     search (package_input_samples + List.length regions - 1) regions
   with Not_found | Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
-     | Coefficient_overflow -> None
+     | Coefficient_overflow _ -> None
 
 let bounded_integer_points ~max_rows ~max_points value formulas loc =
   let charge = row_charge (Some max_rows) in
@@ -772,7 +772,7 @@ let residual_premise_guards ~protected phi =
        | _ -> eliminate (Eq_w w :: acc) rest)
     | atom :: rest -> eliminate (atom :: acc) rest in
   try expand_formula (eliminate [] (flatten_formula ~cmp_v phi))
-  with Coefficient_overflow -> phi
+  with Coefficient_overflow _ -> phi
 
 (* A nonempty invariant satisfying [guard] and [step] must admit a step in the
    recession cone of [guard], i.e. [A (v' - v) + B (z' - z) <= 0] for fresh
@@ -931,7 +931,7 @@ let implies_projected ~max_rows ~keep_vars premise goal =
   let hidden = VarSet.diff (fvs_formula goal) keep in
   try entails_exists ~charge:(row_charge (Some max_rows)) ~hidden premise goal with
   | Projection_limit _ | Nonlinear_elimination -> false
-  | Coefficient_overflow -> false
+  | Coefficient_overflow _ -> false
 
 let specializes_rigid ~max_rows q ~is_rigid ~can_elim premise body =
   let rigid = VarSet.filter is_rigid (fvs_formula (premise @ body)) in
@@ -1027,4 +1027,4 @@ let refutes_recursive_step ?max_rows ~params ~guard step =
       | Left _ -> Some dummy_loc
       | Right _ -> None
   with Projection_limit _ | Nonlinear_elimination -> None
-     | Coefficient_overflow -> None
+     | Coefficient_overflow _ -> None

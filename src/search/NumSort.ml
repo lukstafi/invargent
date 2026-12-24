@@ -96,7 +96,7 @@ module Make
     let ran_out = function
       | Prim.Projection_limit _ | NumLogic.Projection_limit _
       | Prim.Nonlinear_elimination | NumLogic.Nonlinear_elimination
-      | NumDefs.Coefficient_overflow -> true
+      | NumDefs.Coefficient_overflow _ -> true
       | _ -> false in
     (* The conclusions reached when they contradict each other, or [] when no
        contradiction follows. Raises an exception of [ran_out] otherwise. *)
@@ -241,7 +241,7 @@ module Make
           raise e
         | NumLogic.Projection_limit _ | Prim.Projection_limit _ ->
           keep_split_failure (); raise e
-        | NumDefs.Coefficient_overflow ->
+        | NumDefs.Coefficient_overflow _ ->
           keep_split_failure (); raise e
         | exn ->
           keep_split_failure (); raise exn in
@@ -254,7 +254,7 @@ module Make
            try f () with
            | Contradiction _ | Suspect _
            | NumLogic.Projection_limit _ | Prim.Projection_limit _ -> None
-           | NumDefs.Coefficient_overflow -> None in
+           | NumDefs.Coefficient_overflow _ -> None in
          let retry retry_kind fixed_for =
            NumEnv.strategy_mark env Fixed_for_retry;
            let kind = match retry_kind with
@@ -526,7 +526,7 @@ module Make
                 List.map (NumDefs.nsubst_atom sb) bounds
               with
               | NumLogic.Projection_limit _ | Contradiction _ -> bounds
-              | NumDefs.Coefficient_overflow -> bounds in
+              | NumDefs.Coefficient_overflow _ -> bounds in
           let num_neg_cns = map_some
               (fun (g : formula Sort.negative) ->
                  let elimvs = VarSet.diff (NumDefs.fvs_formula g.cell) neg_keep_vs in
@@ -537,7 +537,7 @@ module Make
                  try
                    let guard =
                      try simplify last with
-                     | NumDefs.Coefficient_overflow when not (VarSet.is_empty last) ->
+                     | NumDefs.Coefficient_overflow _ when not (VarSet.is_empty last) ->
                        (* A different pivot can multiply two representable coefficients. *)
                        simplify VarSet.empty in
                    Some ({g with premise}, guard)
@@ -648,7 +648,7 @@ module Make
                           (nonrecursive_branch, chi_pos, prem, kept), proved
                 with
                 | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> br, []
-                | NumDefs.Coefficient_overflow -> br, [] in
+                | NumDefs.Coefficient_overflow _ -> br, [] in
           let proved_verif, proved_lists =
             List.split (List.map prove_integer_goals verif_brs_num) in
           let proved = List.concat proved_lists in

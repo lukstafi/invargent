@@ -125,7 +125,7 @@ let small_component =
   let limit = 1 lsl ((Sys.word_size-3)/2) in
   fun n -> -limit <= n && n <= limit
 
-exception Coefficient_overflow
+exception Coefficient_overflow of loc
 
 let source_fraction_opt q =
   let r = Num.ratio_of_num q in
@@ -137,7 +137,7 @@ let source_fraction_opt q =
 let source_fraction q =
   match source_fraction_opt q with
   | Some fraction -> fraction
-  | None -> raise Coefficient_overflow
+  | None -> raise (Coefficient_overflow dummy_loc)
 
 let rational j k = Num.(div_num (num_of_int j) (num_of_int k))
 
@@ -487,7 +487,7 @@ let add t1 t2 =
   match t1, t2 with
   | Lin (j,m,v1), Lin (k,n,v2) when v1=v2 ->
     (try let a,b = add_fraction j m k n in Lin (a,b,v1)
-     with Coefficient_overflow -> Add [t1;t2])
+     with Coefficient_overflow _ -> Add [t1;t2])
   | Add ds, Add es -> Add (ds @ es)
   | Add es, t | t, Add es -> Add (t::es)
   | _ -> Add [t1; t2]
@@ -496,7 +496,7 @@ let mul t1 t2 =
   match t1, t2 with
   | Cst (j, k), t | t, Cst (j, k) ->
     (try scale_term j k t
-     with Coefficient_overflow -> Mul [t1; t2])
+     with Coefficient_overflow _ -> Mul [t1; t2])
   | Mul ds, Mul es -> Mul (ds @ es)
   | Mul ds, t -> Mul (ds @ [t])
   | t, Mul es -> Mul (t :: es)
@@ -713,7 +713,7 @@ let factor_opti t1 t2 =
     Some ((abs j, abs k, v), s, Add (map_append unpack ts1 (ex1 @ uncst cst1)),
           Add (map_append unpack ts2 (ex2 @ uncst cst2)))
   with Not_found -> None
-     | Coefficient_overflow -> None
+     | Coefficient_overflow _ -> None
 
 let direct_opti t1 t2 =
   match factor_opti t1 t2 with
@@ -722,7 +722,7 @@ let direct_opti t1 t2 =
       let g = gcd j k in
       let divide = scale_term (k/g) (j/g) in
       (try Some (v, sign, divide left, divide right)
-       with Coefficient_overflow -> None)
+       with Coefficient_overflow _ -> None)
 
 let prim_constr_var = function
   | Opti (t1, t2, _)
@@ -775,7 +775,7 @@ let leq_zero_sides t =
 let opti_leq_sides t1 t2 =
   let sides t =
     try leq_zero_sides t
-    with Coefficient_overflow -> t, Cst (0, 1) in
+    with Coefficient_overflow _ -> t, Cst (0, 1) in
   if is_zero_term t1 then Some (sides t2)
   else if is_zero_term t2 then Some (sides t1)
   else None
@@ -862,6 +862,16 @@ let hidden_extremum_msg =
 let source_range_error_msg =
   "Numeric inference exceeded the source coefficient range"
 
+let located_range_error_msg source =
+  if source = dummy_loc then source_range_error_msg else
+  let note text place = Format.asprintf "\n%a\nNote: %s" pr_loc_long place text in
+  String.concat ""
+    (source_range_error_msg
+     :: note "Scaling this constraint exceeds the coefficient range." source
+     :: List.map (fun (beg_pos, end_pos) ->
+         note "The constraint is used at this call." (make_loc beg_pos end_pos))
+       (guard_calls source))
+
 let () = Printexc.register_printer (function
-    | Coefficient_overflow -> Some source_range_error_msg
+    | Coefficient_overflow _ -> Some source_range_error_msg
     | _ -> None)

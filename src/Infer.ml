@@ -158,7 +158,7 @@ let check_sep_sat ?(bound_base = true) sep =
       if bound_base then
         try Aux.is_right (NumLogic.satisfiable ~max_rows:!GuardBudget.search_max_rows num_cn)
         with NumLogic.Projection_limit _ -> true
-           | NumDefs.Coefficient_overflow -> true
+           | NumDefs.Coefficient_overflow _ -> true
       else Aux.is_right (NumLogic.satisfiable num_cn) in
     base_sat &&
     NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows num_cn in
@@ -427,7 +427,7 @@ exception Not_enum
    constructor will only be opened at zero. *)
 let constructor_subst ~apply vs phi =
   try separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi
-  with NumDefs.Coefficient_overflow -> VarMap.empty,phi
+  with NumDefs.Coefficient_overflow _ -> VarMap.empty,phi
 
 let extract_phantom_enumerations = function
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
@@ -947,7 +947,7 @@ let necessary_contract ?callees gamma anchor body =
     Some (VarSet.elements vs, phi, arrow) in
   try close (collect ([], []) body)
   with Contradiction _ -> None
-     | NumDefs.Coefficient_overflow -> None
+     | NumDefs.Coefficient_overflow _ -> None
 
 type guard_check_verdict =
   | Guard_checks
@@ -1098,11 +1098,11 @@ let guard_context contracts observations =
     | Right state -> Some (state, !boundaries) in
   try close (List.fold_left observe ([], []) observations)
   with Contradiction _ -> None
-     | NumDefs.Coefficient_overflow -> None
+     | NumDefs.Coefficient_overflow _ -> None
 
 let excludes_comparisons state comparisons =
   try match NumLogic.satisfiable ~state comparisons with Left _ -> true | Right _ -> false
-  with NumDefs.Coefficient_overflow -> false
+  with NumDefs.Coefficient_overflow _ -> false
 
 let integer_complement = function
   | Terms.A (Num_atom atom) -> NumDefs.int_complement atom
@@ -1140,7 +1140,7 @@ let remaining_comparison mode context conditions =
        let probes = map_some (fun eq ->
            try match NumLogic.satisfiable ~state [eq] with
              | Left _ -> None | Right boundary -> Some boundary
-           with NumDefs.Coefficient_overflow -> None) boundaries in
+           with NumDefs.Coefficient_overflow _ -> None) boundaries in
        (match List.filter (fun (_, neg) ->
             not (List.exists (fun probe -> excludes_comparisons probe [neg]) probes)) candidates with
         | [(i, _)] -> Some i | _ -> None)
@@ -3816,7 +3816,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     try f () with
     | (Contradiction _ | NoAnswer _ | Report_toplevel _
       | NumDefs.Projection_limit NumDefs.Expansion | Not_found
-      | NumDefs.Coefficient_overflow | Failure _ | Invalid_argument _) as exn ->
+      | NumDefs.Coefficient_overflow _ | Failure _ | Invalid_argument _) as exn ->
       refused loc (Printexc.to_string exn) in
   let drop_reflexive phi =
     List.filter (function
@@ -4847,7 +4847,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         with
         | Contradiction _ | Not_found -> `No_match
         | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `Inconclusive
-        | NumDefs.Coefficient_overflow -> `Inconclusive in
+        | NumDefs.Coefficient_overflow _ -> `Inconclusive in
     let find_accessor_call v =
       let eligible = ref [] in
       let unmet_precond = ref [] in
@@ -5415,7 +5415,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                match separate_subst ~bvs:inner ~apply:true q facts with
                | exception (Contradiction _ | NoAnswer _ | NumDefs.Projection_limit _
                            | NumLogic.Nonlinear_elimination
-                           | NumDefs.Coefficient_overflow) -> None
+                           | NumDefs.Coefficient_overflow _) -> None
                | arm_sb, _ -> Some arm_sb in
              match solve facts with
              | Some _ as solved -> solved
@@ -6511,7 +6511,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     with
     | Contradiction _ -> `Conflict
     | Exit | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
-    | NumDefs.Coefficient_overflow -> `Skipped in
+    | NumDefs.Coefficient_overflow _ -> `Skipped in
   (* Whether [phi] follows from the facts, the plain requirements [stated], the
      implications [conditional] and the premise [under]. *)
   let follows_from given_sep stated conditional under phi =
@@ -7387,7 +7387,7 @@ let project_call_signature bound signature arrow =
     | [phi] -> NumLogic.formula_of_sort phi
     | _ -> signature
   with Not_found -> signature
-     | NumDefs.Coefficient_overflow -> signature
+     | NumDefs.Coefficient_overflow _ -> signature
 
 let rec has_num_sort = function
   | t when typ_is_numeric t -> true
@@ -7550,7 +7550,7 @@ let iter_package_steps ~gamma ~name ~scheme ~body ~opening visit =
            visit p ~constructors ~rhs ~live ~scope ~key ~result ~admission ~post
              ~bands ~required ~successor loc
          with Not_found | Contradiction _ -> ()
-            | NumDefs.Coefficient_overflow -> ())
+            | NumDefs.Coefficient_overflow _ -> ())
       | _ -> ())
 
 let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
@@ -7624,7 +7624,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
            try scan i (typ_sort t = Int_sort) key admission [] e
            with Not_found | NumLogic.Projection_limit _ -> []) tests
      with Not_found | Contradiction _ -> []
-        | NumDefs.Coefficient_overflow -> [])
+        | NumDefs.Coefficient_overflow _ -> [])
   | _ -> []
 
 (* Necessary constraints projected onto [slot_vars] from unconditional
@@ -8111,7 +8111,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
         then Refuted
         else Unavailable
   with Not_found | Terms.Contradiction _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> Unavailable
-     | NumDefs.Coefficient_overflow -> Unavailable
+     | NumDefs.Coefficient_overflow _ -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
   NumDefs.locate_size_limit (cns_str name) lc @@ fun () ->
@@ -8131,7 +8131,7 @@ let convert_val_constr docu name vs phi args c_n c_args lc =
                            args, c_n, c_args, Written, lc) in
     ignore (Format.asprintf "%a" pr_sig_item item);
     item
-  with NumDefs.Coefficient_overflow ->
+  with NumDefs.Coefficient_overflow _ ->
     raise (Report_toplevel
              ("a number exceeds the source coefficient range in the definition of "
               ^ cns_str name, Some lc))
@@ -8241,8 +8241,9 @@ let refuse_generalization loc (x, (_, _, ty)) =
    failed candidate. *)
 let with_numeric_range_error expr f =
   try f () with
-  | NumDefs.Coefficient_overflow ->
-    raise (NoAnswer (Num_sort, NumDefs.source_range_error_msg, None, expr_loc expr))
+  | NumDefs.Coefficient_overflow source ->
+    raise (NoAnswer (Num_sort, NumDefs.located_range_error_msg source, None,
+                     expr_loc expr))
 
 let finish_with_meta = function
   | Direct (fc, solved) -> fc, lazy [], solved
@@ -8281,7 +8282,7 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
          ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
        let sb, phi =
          try separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi
-         with NumDefs.Coefficient_overflow ->
+         with NumDefs.Coefficient_overflow _ ->
            (* Keep an already-writable existential constraint when inlining
               its equalities would overflow a min_int coefficient. *)
            VarMap.empty, phi in
@@ -8982,7 +8983,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
 
   let apply_sb_safe sb sites children rem_atoms =
     try sb, List.map (subst_site sb) sites, List.map (subst_wf sb) children, rem_atoms
-    with NumDefs.Coefficient_overflow ->
+    with NumDefs.Coefficient_overflow _ ->
       let sb', restored = drop_num_bindings sb in
       sb', List.map (subst_site sb') sites, List.map (subst_wf sb') children, restored @ rem_atoms in
 
@@ -8992,11 +8993,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     else
       let outer', inner' =
         try VarMap.map (fun (u, l) -> subst_typ inner u, l) outer, inner
-        with NumDefs.Coefficient_overflow ->
+        with NumDefs.Coefficient_overflow _ ->
           let inner' = fst (drop_num_bindings inner) in
           let outer' =
             try VarMap.map (fun (u, l) -> subst_typ inner' u, l) outer
-            with NumDefs.Coefficient_overflow -> fst (drop_num_bindings outer) in
+            with NumDefs.Coefficient_overflow _ -> fst (drop_num_bindings outer) in
           outer', inner' in
       VarMap.union (fun _ b _ -> Some b) inner' outer' in
 
@@ -9023,7 +9024,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       match
         try Some (VarMap.add v (t, loc)
                     (VarMap.map (fun (u, l) -> subst_typ one u, l) !sb))
-        with NumDefs.Coefficient_overflow -> None
+        with NumDefs.Coefficient_overflow _ -> None
       with
       | Some sb' ->
         sb := sb';
@@ -9034,7 +9035,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         false in
     let subst_typ_safe t =
       try subst_typ !sb t
-      with NumDefs.Coefficient_overflow ->
+      with NumDefs.Coefficient_overflow _ ->
         back_out_nums ();
         subst_typ !sb t in
     let rec eq loc t1 t2 =
@@ -9094,7 +9095,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           | _ -> ()) ls;
       let next =
         try List.rev_map (subst_atom !sb) !residual
-        with NumDefs.Coefficient_overflow ->
+        with NumDefs.Coefficient_overflow _ ->
           back_out_nums ();
           List.rev_map (subst_atom !sb) !residual in
       if VarSet.cardinal !flex < before then pass next else next in
@@ -9947,7 +9948,7 @@ let package_view ((_, premise, _) as scheme) args decl =
   try
     Option.bind (package_body scheme args decl) (Contract.simplify_package ~premise)
   with NumDefs.Projection_limit _ -> None
-     | NumDefs.Coefficient_overflow -> None
+     | NumDefs.Coefficient_overflow _ -> None
 
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
@@ -10006,7 +10007,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       record_decls items;
       on_commit items in
     let value_families = lazy (try constructor_value_bounds declarations with
-        NumDefs.Coefficient_overflow -> []) in
+        NumDefs.Coefficient_overflow _ -> []) in
     let check_guards = not !force_nodeadcode && can_use_assertion_goals prog in
     let ntime = ref (Sys.time ()) in
     let start_time = !ntime in
@@ -10571,7 +10572,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           try answer_scheme ans with
           | NoAnswer _ | Contradiction _ | Report_toplevel _
           | NumDefs.Projection_limit NumDefs.Expansion | NumDefs.Guard_search_limit _ -> None
-          | NumDefs.Coefficient_overflow -> None in
+          | NumDefs.Coefficient_overflow _ -> None in
         (* Layer 7: combined_guards and value_patterns on answer in one layer
            over layers 1..6, so value_patterns never re-enters improvement. *)
         let layer7 =
@@ -11435,7 +11436,7 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
                  ("Dead-arm validation does not discharge numeric constraints", Some loc)) in
       try f loc with
       | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> undecided ()
-      | NumDefs.Coefficient_overflow -> undecided () in
+      | NumDefs.Coefficient_overflow _ -> undecided () in
     if num_has_new then
       numeric_check (fun loc -> NumQuery.check_num_inhabited ~max_rows loc (numeric st'));
     if check_body then (

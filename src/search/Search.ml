@@ -113,8 +113,8 @@ module Make
           | Some (_, lc) -> lc
           | None -> dummy_loc
 
-  let range_error s fallback =
-    NoAnswer (Num_sort, NumDefs.source_range_error_msg, None,
+  let range_error s source fallback =
+    NoAnswer (Num_sort, NumDefs.located_range_error_msg source, None,
               session_loc s fallback)
 
   type converged = {
@@ -994,8 +994,8 @@ module Make
         (* Exceptions from [SearchChecks.check_recursive_guards] or other unguarded
            steps bypass the enclosing retries in [run_loop]. *)
         Step_abort { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
-      | NumDefs.Coefficient_overflow ->
-        let exn = range_error s (formula_loc st.residual) in
+      | NumDefs.Coefficient_overflow source ->
+        let exn = range_error s source (formula_loc st.residual) in
         Step_abort { sort = Num_sort; exn; flags; limit = false } in
 
     (* Each ordinary advance, retry or resume decreases the pair
@@ -1246,9 +1246,9 @@ module Make
     | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
       let flags = !settle_flags in
       Error (Refused { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn })
-    | NumDefs.Coefficient_overflow ->
+    | NumDefs.Coefficient_overflow source ->
       let flags = !settle_flags in
-      let exn = range_error s (formula_loc conv.residual) in
+      let exn = range_error s source (formula_loc conv.residual) in
       Error (Refused { sort = Num_sort; exn; flags; limit = false })
 
   let solution (c : checked) = c.converged.solution
@@ -1349,9 +1349,9 @@ module Make
     | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
       let flags = Defs.empty_solver_flags in
       Error { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
-    | NumDefs.Coefficient_overflow ->
+    | NumDefs.Coefficient_overflow source ->
       let flags = Defs.empty_solver_flags in
-      let exn = range_error s (formula_loc ans_res) in
+      let exn = range_error s source (formula_loc ans_res) in
       Error { sort = Num_sort; exn; flags; limit = false }
 
   let default_check conv =

@@ -90,7 +90,7 @@ let check_feasible ~max_rows atoms =
     with
     | NumLogic.Projection_limit _ -> Feas_unknown "numeric projection limit"
     | NumLogic.Nonlinear_elimination -> Feas_unknown "nonlinear elimination limit"
-    | NumDefs.Coefficient_overflow ->
+    | NumDefs.Coefficient_overflow _ ->
       Feas_unknown "numeric coefficient overflow"
 
 let has_counterexample ~max_rows prem_num a =
@@ -109,7 +109,7 @@ let has_counterexample ~max_rows prem_num a =
      with
      | NumLogic.Projection_limit _ -> Atom_unknown "numeric projection limit"
      | NumLogic.Nonlinear_elimination -> Atom_unknown "nonlinear elimination limit"
-     | NumDefs.Coefficient_overflow ->
+     | NumDefs.Coefficient_overflow _ ->
        Atom_unknown "numeric coefficient overflow")
   else
     let check_branch pairs =
@@ -170,7 +170,7 @@ let normalize_int_leq_w w =
           let t = NumLogic.expand_w w in
           let lhs, rhs = NumDefs.leq_zero_sides t in
           Some [NumDefs.Leq (lhs, rhs, lc)]
-      with NumDefs.Coefficient_overflow -> None
+      with NumDefs.Coefficient_overflow _ -> None
 
 (* Convert a single numeric atom over [guard_vars] into linear integer [Leq]
    comparisons. Returns [None] if the atom cannot be expressed as a linear
@@ -955,7 +955,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       with
       | NumLogic.Projection_limit _ -> Undecided "numeric projection limit"
       | NumLogic.Nonlinear_elimination -> Undecided "nonlinear elimination limit"
-      | NumDefs.Coefficient_overflow ->
+      | NumDefs.Coefficient_overflow _ ->
         Undecided "numeric coefficient overflow"
 
   (* The integer variables [witnesses] solve the clauses over the rationals.
@@ -1179,7 +1179,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         with
         | NumLogic.Projection_limit _ -> Undecided "numeric projection limit"
         | NumLogic.Nonlinear_elimination -> Undecided "nonlinear elimination limit"
-        | NumDefs.Coefficient_overflow ->
+        | NumDefs.Coefficient_overflow _ ->
           Undecided "numeric coefficient overflow"
         | Invalid_argument _ ->
           Undecided "quantified numeric obligation outside supported prefix shape"
@@ -1298,7 +1298,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
   let or_on_overflow undecided f =
     let stop () = undecided "numeric coefficient overflow" in
     try f () with
-    | NumDefs.Coefficient_overflow -> stop ()
+    | NumDefs.Coefficient_overflow _ -> stop ()
 
   let check_branches_aux ~env ~extra_guard prob =
     or_on_overflow (fun r -> Undecided r, []) (fun () ->
@@ -1456,7 +1456,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                                 NumLogic.implies_cnj_charged ~charge st [a]
                             with
                             | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false
-                            | NumDefs.Coefficient_overflow -> false in
+                            | NumDefs.Coefficient_overflow _ -> false in
                           if implied
                              && check_branches ~env ~extra_guard:others then_prob = Checks
                           then loop kept rest
@@ -1529,7 +1529,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                           with
                           | NumLogic.Projection_limit _ -> None
                           | NumLogic.Nonlinear_elimination -> None
-                          | NumDefs.Coefficient_overflow -> None in
+                          | NumDefs.Coefficient_overflow _ -> None in
                     let fast_else_ok = match fast_candidate, else_prob with
                       | Some [single], None -> Some single
                       | Some [single], Some ep ->
@@ -1593,7 +1593,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                               note_limit "numeric projection limit"; []
                             | NumLogic.Nonlinear_elimination ->
                               note_limit "nonlinear elimination limit"; []
-                            | NumDefs.Coefficient_overflow ->
+                            | NumDefs.Coefficient_overflow _ ->
                               note_limit "numeric coefficient overflow"; [] in
                       let neg_forbidden =
                         List.concat_map (fun (prem_num, loc, _) ->

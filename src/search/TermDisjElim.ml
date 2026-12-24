@@ -282,7 +282,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         let part_f = S.sort_formula part in
         let sb, f =
           try S.solved_form q ~keep ~bvs part_f
-          with NumDefs.Coefficient_overflow ->
+          with NumDefs.Coefficient_overflow _ ->
             (* Repivoting or substituting an already-writable disjunction
                answer can overflow a min_int bound; keep the incoming part
                verbatim so undirected extrema are not discarded. *)

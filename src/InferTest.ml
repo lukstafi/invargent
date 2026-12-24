@@ -55,7 +55,7 @@ let tests = "Infer" >::: [
      | Some (_, [_], _) -> ()
      | _ -> assert_failure "the unscaled instance should drop one duplicate");
     let scheme, args = instance 2 in
-    assert_raises NumDefs.Coefficient_overflow (fun () -> package_body scheme args decl);
+    TestFixtures.assert_overflow (fun () -> package_body scheme args decl);
     assert_equal ~msg:"no replacement for the original guard" None (package_view scheme args decl));
 
   "#754: an outer premise cannot capture a hidden index" >:: (fun () ->

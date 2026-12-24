@@ -6,6 +6,13 @@ let assert_subst_equiv msg input sb residual =
   OUnit.assert_bool (msg ^ ": input implies output")
     (implies_cnj (satisfiable_exn input) output)
 
+(* The constraint that the overflow names is not compared: its location
+   depends on how the test built its input. *)
+let assert_overflow f =
+  match f () with
+  | exception NumDefs.Coefficient_overflow _ -> ()
+  | _ -> OUnit.assert_failure "expected NumDefs.Coefficient_overflow"
+
 let fixture_dir dir probe =
   let local = Filename.concat "." dir in
   if Sys.file_exists (Filename.concat local probe) then local
