@@ -89,6 +89,15 @@ class Regeneration(unittest.TestCase):
                 with self.assertRaisesRegex(
                         ValueError, f"results.csv: expected a release build, found profile {found}"):
                     regen.load_run(half, "darwin")
+        receipt = json.loads((self.mac / "run.json").read_text(encoding="utf-8"))
+        for path in ("invariant_retries.csv", "round_trip.csv", "1-liquid_bsearch/export_only.csv"):
+            with self.subTest(path=path):
+                table = self.mac / path
+                text = table.read_text(encoding="utf-8")
+                table.write_text(text.replace("# profile: release\n", ""), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, f"{path}: expected a release build"):
+                    regen.read_tables(self.mac, receipt)
+                table.write_text(text, encoding="utf-8")
 
     def load_summary(self, summary):
         """Read a summary as gen_numbers.py does, with the counts of the Mac tables."""

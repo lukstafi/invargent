@@ -4063,6 +4063,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                  mock.patch.object(evaluate, "current_box", return_value="test-box"), \
                  mock.patch.object(evaluate, "EXE", sys.executable), \
                  mock.patch.object(evaluate, "file_sha256", return_value="b" * 64) as digest, \
+                 mock.patch.object(evaluate, "compiler_profile", return_value="dev") as profile, \
                  mock.patch.object(evaluate, "strategies") as listing:
                 bin_csv = os.path.join(out, "ablation.csv")
                 with open(bin_csv, "w", newline="") as f:
@@ -4094,8 +4095,13 @@ class EntryAnyControlsTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
                 self.assertIn("compiler_sha256 mismatch", str(cm.exception))
-                listing.assert_not_called()
+                profile.assert_not_called()
                 digest.return_value = "a" * 64
+                # The header may claim a release build that the binary is not.
+                with self.assertRaisesRegex(SystemExit, "expected a release build, found profile 'dev'"):
+                    evaluate.verify_ablation_inputs(bin_csv, by_name)
+                listing.assert_not_called()
+                profile.return_value = "release"
                 listing.side_effect = evaluate.ToolError("-list_strategies: timed out")
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
@@ -9852,7 +9858,7 @@ class InvargentRevScopeTest(unittest.TestCase):
             fake_exe = os.path.join(repo, "_build", "invargent")
             os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
             with open(fake_exe, "wb") as f:
-                f.write(b"#!/bin/sh\nexit 0\n")
+                f.write(b"#!/bin/sh\necho release\n")
             os.chmod(fake_exe, 0o755)
             bin_hash = evaluate.file_sha256(fake_exe)
             box = evaluate.current_box()

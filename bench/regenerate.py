@@ -220,10 +220,11 @@ def run(out, subset, mutation, faults):
 def read_retries(directory, revision, results):
     label = "invariant_retries.csv"
     header, fields, rows = ev.read_csv_with_header(directory / label, strict=True)
-    replay = ev.parse_header_meta(header, {"invargent", "results_sha256"})
+    replay = ev.parse_header_meta(header, {"invargent", "profile", "results_sha256"})
     if (replay.get("invargent") != revision
             or replay.get("results_sha256") != ev.file_sha256(directory / "results.csv")):
         raise ValueError("invariant replay does not match results.csv")
+    require_measured_profile(label, replay)
     if fields != ["program", "invariant_retries"]:
         raise ValueError(f"{label}: expected program,invariant_retries")
     accepted = {r["program"] for r in results if r["invargent"] == "accepts"}

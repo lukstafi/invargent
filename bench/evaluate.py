@@ -2490,6 +2490,7 @@ def verify_ablation_inputs(path, by_name):
         sys.exit("Cannot --recheck %s; re-run --ablation instead:\n"
                  "- compiler_sha256 mismatch: recorded %r, current %r"
                  % (path, meta["compiler_sha256"], cur_bin))
+    prepare_compiler(build=False)
     recorded_strats = [s.strip() for s in meta["strategies"].split(",") if s.strip()]
     try:
         names = strategies()
@@ -3074,8 +3075,9 @@ def prepare_compiler(build=True):
                        cwd=ROOT, check=True)
     profile = compiler_profile(EXE)
     if profile != MEASURED_PROFILE and not (build and profile == "unknown"):
-        sys.exit("%s: expected a %s build, found profile %r; run without --no-build"
-                 % (EXE, MEASURED_PROFILE, profile))
+        sys.exit("%s: expected a %s build, found profile %r; build it with "
+                 "`dune build --profile %s --build-dir %s src/Main.exe`"
+                 % (EXE, MEASURED_PROFILE, profile, MEASURED_PROFILE, MEASURED_BUILD_DIR))
 
 
 def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
