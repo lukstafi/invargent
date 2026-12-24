@@ -166,6 +166,8 @@ let earlier_guard_schedule (settings : Settings.t) : Settings.t option =
   then Some { settings with sort_negatives_after = base }
   else None
 
+let trace_solve_end = Trace.solve_end ~active_work:GuardBudget.active_guard_work
+
 let settings_of_globals () : Settings.t = {
   term_abd_steps = !SearchConfig.term_abd_timeout;
   term_abd_fails = !SearchConfig.term_abd_fail;
@@ -180,7 +182,7 @@ let settings_of_globals () : Settings.t = {
         | Settings.Pre -> Trace.Pre
         | Settings.Post -> Trace.Post in
       Trace.answer ~iter_no:round ~kind pred_id text);
-  on_solve_end = Trace.solve_end ~active_work:GuardBudget.active_guard_work;
+  on_solve_end = trace_solve_end;
   more_general = !SearchConfig.term_more_general;
   richer_answers = !SearchConfig.richer_answers;
   prefer_guess = !SearchConfig.prefer_guess;
