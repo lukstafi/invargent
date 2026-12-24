@@ -564,15 +564,8 @@ let families = [
       sp "let f = fun u -> let%s g = fun k -> %s in %s"
         (if String.ends_with ~suffix:"g True)" result then " rec" else maybe_rec)
         result (shared g));
-    marks = "r=---!r!-=--=-=-=-=-rrr-r--r-=";
-    known = [
-      wide_refusal, [
-        {|let f = fun u -> let rec g = fun k -> (match u with True -> ? | False -> g True) in Two (g u, g u)|},
-        Refuses_needlessly;
-        {|let f = fun u -> let rec g = fun k -> (fun _ -> ?) in (match u with True -> g (g 1) | False -> g (fun z -> z))|},
-        Refuses_needlessly;
-      ];
-    ] };
+    marks = "r=---=r=-=--=-=-=-=-rrr-r--r-=";
+    known = [] };
   { name = "a toplevel recursive call"; numeric_guard = false; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
@@ -584,13 +577,8 @@ let families = [
         (maybe_rec g) (maybe_rec g)
         (pick g ["b h"; "b h"; "b (id h)"; "(let _ = b h in 0)"; "(b h, 0)"])
         (callback g));
-    marks = "==--=!=-r-===--rr=r-====-==r-=";
-    known = [
-      wide_refusal, [
-        {|let f = fun u -> let rec h = ? in let rec g = fun b -> b (id h) in let _ = g (fun x -> x) in 0|},
-        Refuses_needlessly;
-      ];
-    ] };
+    marks = "==--===-r-===--rr=r-====-==r-=";
+    known = [] };
   { name = "an argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> (fun x -> %s0) ?" (uses g "x"));
@@ -1053,6 +1041,10 @@ let named = [
     {|let f = fun u -> |}
     ^ limited ^ doubled 5 ^ {|let rec c = fun k -> below (h k) 3 in 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* The graph refuses the tuple, and the search stops here too. *)
+    {|let f = fun u -> let rec h = fun k -> ? in let _ = (fun x -> (x, 0)) (h 0) in |}
+    ^ doubled 5 ^ "0",
+    "unavailable: hole requirement depends on an invoked local closure", Refuses_needlessly;
     (* Inference picks [Integer 2] for [u], so the report would exclude 0. *)
     {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;

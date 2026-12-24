@@ -7134,7 +7134,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       else `Read ([], [], None) with
     | `Conflict -> refuse obs_later_use_msg
     | `Unseen -> refuse obs_callers_msg
-    | `Skipped when !(h.hole_recursive_use) -> refuse obs_recursive_use_msg
+    (* [report] then gives the reason for its refusal. *)
+    | `Skipped when !(h.hole_recursive_use) || !(h.hole_obs_unavailable) <> None ->
+      refuse obs_recursive_use_msg
     | (`Skipped | `Bounds _ | `Read _) as reading ->
     let requires, premised, spares_callers = match reading with
       | `Skipped | `Bounds _ -> [], [], None
