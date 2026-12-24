@@ -144,7 +144,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           let sb_s, rem_s =
             try
               S.separate_subst q ~avoid ?keep ~keep_uni ?bvs ~apply part
-            with NumDefs.Coefficient_overflow when keep_on_overflow ->
+            with NumDefs.Coefficient_overflow _ when keep_on_overflow ->
               VarMap.empty, part in
           let sb_s = filter sb_s in
           varmap_merge sb_s sb_acc,

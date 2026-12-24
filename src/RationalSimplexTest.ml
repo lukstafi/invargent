@@ -237,7 +237,7 @@ let capture_first_separator_stop fixture_name =
               List.map (NumDefs.nsubst_atom sb) bounds
             with
             | NumLogic.Projection_limit _ | Terms.Contradiction _ -> bounds
-            | Coefficient_overflow -> bounds in
+            | Coefficient_overflow _ -> bounds in
         let num_neg_cns = Aux.map_some (fun (g : formula Sort.negative) ->
             let elimvs = VarSet.diff (NumDefs.fvs_formula g.cell) neg_keep_vs in
             let premise = premise_bounds g in
@@ -248,7 +248,7 @@ let capture_first_separator_stop fixture_name =
             try
               let guard =
                 try simplify last with
-                | Coefficient_overflow
+                | Coefficient_overflow _
                   when not (VarSet.is_empty last) ->
                   simplify VarSet.empty in
               Some ({g with premise}, guard)

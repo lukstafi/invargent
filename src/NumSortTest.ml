@@ -163,12 +163,12 @@ let r3_min_int_tests =
 
     "#768: nsubst_atom preserves coefficient overflow diagnostics" >:: (fun () ->
       List.iter (fun scale ->
-          assert_raises Coefficient_overflow (fun () ->
+          TestFixtures.assert_overflow (fun () ->
               nsubst_atom (VarMap.singleton j (Lin (scale, 1, k)))
                 (Leq (vi, bound, loc))))
         [2; -2];
       List.iter (fun atom ->
-          assert_raises Coefficient_overflow (fun () -> negate_j atom))
+          TestFixtures.assert_overflow (fun () -> negate_j atom))
         [Opti (vi, bound, loc); Subopti (vi, bound, loc)]);
 
     "#789: a required equation retains a doubled coefficient outside the substitution" >:: (fun () ->
@@ -215,7 +215,7 @@ let r3_min_int_tests =
         let inp = parse_num_formula source in
         match N.solved_form empty_q ~keep:VarSet.empty ~bvs inp with
         | _ -> assert_failure (label ^ ": expected coefficient overflow in solved_form")
-        | exception Coefficient_overflow -> () in
+        | exception Coefficient_overflow _ -> () in
       let check_residual source =
         let inp = parse_num_formula source in
         let check (sb, rem) =
@@ -242,7 +242,7 @@ let r3_min_int_tests =
         let inp = parse_num_formula source in
         match N.separate_subst empty_q ~keep:VarSet.empty ~apply:true inp with
         | _ -> assert_failure (label ^ ": expected coefficient overflow")
-        | exception Coefficient_overflow -> () in
+        | exception Coefficient_overflow _ -> () in
       assert_sep_overflow "unrelated oversized integer l = 3 k ∧ k = max_int * i"
         ("l = 3 k ∧ k = " ^ max_s ^ " i"));
 
@@ -270,11 +270,11 @@ let r3_min_int_tests =
       let blocked =
         parse_num_formula ("z = 2 x - 2 y ∧ 1/" ^ max_s ^ " = " ^ min_s ^ " z") in
       List.iter (fun apply ->
-          assert_raises Coefficient_overflow
+          TestFixtures.assert_overflow
             (fun () -> ignore (N.separate_subst empty_q ~keep:xy ~apply blocked)))
         [false; true];
       let guard = parse_num_formula "0 ≤ y" and opp = parse_num_formula "y ≤ 0" in
-      assert_raises Coefficient_overflow (fun () ->
+      TestFixtures.assert_overflow (fun () ->
           ignore (N.disjelim empty_q ~previous:[] ~target_vs:xy ~preserve:xy ~bvs:xy ~param_bvs:xy
                     ~guess:false ~initstep:false [[], blocked @ guard; [], blocked @ opp])));
 
@@ -1694,7 +1694,7 @@ let c4_validate_memo_tests =
              (run None);
            assert_equal ~msg:"the seeded probe decides after an overflow"
              (2, [JointAbd.Resolved], false)
-             (run (Some NumDefs.Coefficient_overflow));
+             (run (Some (NumDefs.Coefficient_overflow Defs.dummy_loc)));
            assert_bool "a timeout escapes the probe"
              (match run (Some Defs.Attempt_timeout) with
               | exception Defs.Attempt_timeout -> true

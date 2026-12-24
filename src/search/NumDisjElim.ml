@@ -272,11 +272,11 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   let verif_polytopes, polytopes = List.split region_pairs in
   (* A shared comparison needs one spelling. Keep each branch's source
      comparisons together with the bindings of its own region. *)
-  let shared ~equ w = List.find_map (fun recover -> source_scale_opt recover ~equ w) scales in
+  let shared = source_scale_first scales in
   let candidate ~equ w =
     match expandable_row ~equ w with
     | Some _ as row -> row
-    | None -> Option.map (fun _ -> w) (shared ~equ w) in
+    | None -> Option.map (fun _ -> w) (source_scale_opt shared ~equ w) in
   let fits w = Option.is_some (candidate ~equ:false w) in
   let validate ~equation common_eqn common_ineqn (w1, w2 as o) =
     let ineq = diff ~cmp_v w1 w2 in
@@ -834,7 +834,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   let project recover poly =
     let eqn, ineqn = un_ans poly in
     let atom ~strict equ w =
-      let r = if strict then source_scale_strict recover else source_scale_opt recover in
+      let r = if strict then source_scale_strict recover else recover in
       Option.map (expand_atom_row equ) (export_row r ~equ w) in
     map_some (atom ~strict:true true) eqn @ map_some (atom ~strict:false false) ineqn in
   List.map (publish false) (List.concat (eq_guards @ ineq_guards)),

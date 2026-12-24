@@ -1154,7 +1154,7 @@ let expand_signed_sides ~split (vars, cst, _) =
     let magnitude = abs_num c in
     let place same other =
       if not split || num_fits_int magnitude then make magnitude :: same, other
-      else if not (is_integer_num magnitude) then raise Coefficient_overflow
+      else if not (is_integer_num magnitude) then raise (Coefficient_overflow dummy_loc)
       else if magnitude <=/ !/max_int +/ !/max_int then
         make !/max_int :: make (magnitude -/ !/max_int) :: same, other
       else
@@ -1192,18 +1192,27 @@ let expand_atom_row equ (_, _, loc as row) =
 type source_scale_result =
   | Scale_recovered of w
   | Scale_miss
-  | Scale_blocked
+  | Scale_blocked of Defs.loc
 
 let source_scale_opt recover ~equ w =
   match recover ~equ w with
   | Scale_recovered row -> Some row
-  | Scale_miss | Scale_blocked -> None
+  | Scale_miss | Scale_blocked _ -> None
 
 let source_scale_strict recover ~equ w =
   match recover ~equ w with
-  | Scale_recovered row -> Some row
-  | Scale_miss -> None
-  | Scale_blocked -> raise Coefficient_overflow
+  | Scale_blocked source -> raise (Coefficient_overflow source)
+  | Scale_recovered _ | Scale_miss as result -> result
+
+let source_scale_first recovers ~equ w =
+  List.fold_left (fun found recover ->
+      match found with
+      | Scale_recovered _ -> found
+      | Scale_miss -> recover ~equ w
+      | Scale_blocked _ ->
+        match recover ~equ w with
+        | Scale_recovered _ as result -> result
+        | Scale_miss | Scale_blocked _ -> found) Scale_miss recovers
 
 (* Keep the checked spelling through expansion. Reapplying [atom_norm_row]
    to a recovered comparison would discard the source scale again. *)
@@ -1211,16 +1220,21 @@ let export_row recover ~equ w =
   if equ then
     match orient_expandable_eq w with
     | Some row -> Some (atom_norm_row row)
-    | None -> recover ~equ w
+    | None -> source_scale_opt recover ~equ w
   else
     let row = atom_norm_row w in
-    if row_fits_atom row then Some row else recover ~equ w
+    if row_fits_atom row then Some row else source_scale_opt recover ~equ w
 
 let expand_atom ?recover equ w =
   let row = atom_norm_row w in
   match recover with
   | Some recover when not (row_fits_atom row) ->
-    expand_atom_row equ (Option.value ~default:row (recover ~equ w))
+    (match recover ~equ w with
+     | Scale_recovered row -> expand_atom_row equ row
+     | Scale_miss -> expand_atom_row equ row
+     | Scale_blocked source ->
+       try expand_atom_row equ row
+       with Coefficient_overflow _ -> raise (Coefficient_overflow source))
   | _ -> expand_atom_row equ row
 
 let expand_atom_opt equ w =
@@ -1232,7 +1246,7 @@ let fail_row message (_,_,loc as row) =
   let details = try
       let lhs,rhs = expand_sides (norm_by_gcd row) in
       Some (Terms.num lhs,Terms.num rhs)
-    with Coefficient_overflow -> None in
+    with Coefficient_overflow _ -> None in
   raise (Terms.Contradiction (Num_sort,message,details,loc))
 
 let expand_opti ((_,_,lc1) as w1, (_,_,lc2 as w2)) =
@@ -2908,7 +2922,7 @@ let satisfiable_sorted_charged ~charge ?(on_limit=true) ?(max_points = bounded_i
   with
   | Terms.Contradiction _ -> false
   | Projection_limit _ | Nonlinear_elimination -> on_limit
-  | Coefficient_overflow -> on_limit
+  | Coefficient_overflow _ -> on_limit
 
 let satisfiable_sorted ?max_rows ?max_points cnj =
   satisfiable_sorted_charged ~charge:(row_charge max_rows) ?max_points cnj
@@ -3007,9 +3021,10 @@ let binding_rows ~cmp_v cnj =
 
 (* The ways the sources witness the candidate once the hidden coordinates are
    replaced by expressions over its own. Each is a sign, with the entries of
-   the candidate that a literal [min_int] reaches. [related] and [sb] split
-   the solved [rows]: [related] relates the candidate's coordinates to each
-   other, and [sb] gives the hidden ones. *)
+   the candidate that a literal [min_int] reaches and the location of the
+   source, the first of the two when a pair of bounds is needed. [related]
+   and [sb] split the solved [rows]: [related] relates the candidate's
+   coordinates to each other, and [sb] gives the hidden ones. *)
 let scale_witnesses ~cmp_v ~equ ~sources ~rows ~related ~sb
     ((_, _, loc) as candidate) =
   let roots = fvs_w candidate in
@@ -3076,24 +3091,24 @@ let scale_witnesses ~cmp_v ~equ ~sources ~rows ~related ~sb
         let signs = [[scale, minus_num sign], !/0, loc] in
         List.filter_map (fun (j, eqn) ->
             if feasible eqn signs then Some (j, eqn, signs) else None) intact in
-      equation, claim) sources in
-  let single wanted sign = Seq.filter_map (fun (equation, claim) ->
+      equation, src_loc, claim) sources in
+  let single wanted sign = Seq.filter_map (fun (equation, src_loc, claim) ->
       if equation <> wanted then None else
       match claim sign with
       | [] -> None
-      | found -> Some (sign, List.map (fun (j, _, _) -> j) found))
+      | found -> Some (sign, List.map (fun (j, _, _) -> j) found, src_loc))
       (List.to_seq claims) in
   let opposite () =
-    let bounds = List.to_seq (List.filter (fun (equation, _) -> not equation) claims) in
-    Seq.concat_map (fun (_, claim1) ->
+    let bounds = List.to_seq (List.filter (fun (equation, _, _) -> not equation) claims) in
+    Seq.concat_map (fun (_, src_loc, claim1) ->
         let above = claim1 !/1 in
         if above = [] then Seq.empty else
-        Seq.filter_map (fun (_, claim2) ->
+        Seq.filter_map (fun (_, _, claim2) ->
             let both = List.concat_map (fun (j1, eqn1, signs1) ->
                 List.concat_map (fun (j2, eqn2, signs2) ->
                     if feasible (eqn1 @ eqn2) (signs1 @ signs2) then [j1; j2] else [])
                   (claim2 !/(-1))) above in
-            if both = [] then None else Some (!/1, both)) bounds) bounds in
+            if both = [] then None else Some (!/1, both, src_loc)) bounds) bounds in
   Seq.memoize (
     if equ then
       Seq.append (single true !/1)
@@ -3151,7 +3166,7 @@ let source_scale_detail ~cmp_v cnj =
     let witnesses =
       scale_witnesses ~cmp_v ~equ ~sources ~rows ~related ~sb candidate in
     (* A mark that reaches [j] intact leaves [min_int] there. *)
-    let rows = Seq.concat_map (fun (sign, js) ->
+    let rows = Seq.concat_map (fun (sign, js, _) ->
         Seq.map (fun j ->
             mult (sign */ abs_num (!/min_int // row_coefficient candidate j)) candidate)
           (List.to_seq js)) witnesses in
@@ -3165,7 +3180,7 @@ let source_scale_detail ~cmp_v cnj =
     match witnesses (), first_fit row_fits_atom with
     | Seq.Nil, _ -> Scale_miss
     | _, Some w -> Scale_recovered w
-    | Seq.Cons _, None ->
+    | Seq.Cons ((_, _, src_loc), _), None ->
       let split =
         if not equ then None else
         match first_fit row_fits_split_eq with
@@ -3173,17 +3188,13 @@ let source_scale_detail ~cmp_v cnj =
         | found -> found in
       match split with
       | Some w -> Scale_recovered w
-      | None -> Scale_blocked in
+      | None -> Scale_blocked src_loc in
   fun eqs ~equ candidate ->
     if Lazy.force sources = [] || w_has_nonlinear candidate then Scale_miss else
     let ((vars,_,_) as candidate) = norm_w ~cmp_v candidate in
     if vars = [] then Scale_miss else
     try recover eqs ~equ candidate
     with Terms.Contradiction _ -> Scale_miss
-
-let source_scale ~cmp_v cnj =
-  let detail = source_scale_detail ~cmp_v cnj in
-  fun eqs -> source_scale_opt (detail eqs)
 
 type subst = (NumDefs.term * Defs.loc) Defs.VarMap.t
 

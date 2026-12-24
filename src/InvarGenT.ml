@@ -430,7 +430,7 @@ let is_auto_retryable ~timeout_active = function
   | NoAnswer _ | Contradiction _
   | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
   | Checker.Rejected { refuted = true; _ } -> true
-  | NumDefs.Coefficient_overflow -> true
+  | NumDefs.Coefficient_overflow _ -> true
   | exn when timeout_active && is_auto_timeout exn -> true
   | _ -> false
 

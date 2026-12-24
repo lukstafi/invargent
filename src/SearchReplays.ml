@@ -96,7 +96,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
          | Search_impl.Backtrack _ | Search_impl.Abort _ -> keep_original ()
        with
        | (NoAnswer _ | Contradiction _) as exn when is_limit exn -> raise exn
-       | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow -> keep_original ())
+       | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow _ -> keep_original ())
     | _ -> retry ()
 
   let keeping ~orig retry =
@@ -116,7 +116,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
          && SearchChecks.is_solver_limit Defs.empty_solver_flags exn
       then raise exn
       else orig
-    | NumDefs.Coefficient_overflow -> orig
+    | NumDefs.Coefficient_overflow _ -> orig
 
   (* Only a returned [Type_sort] failure enters [call_inputs]; raised failures
      ([Abort]) and non-type failures pass through. Checks [Strategy.is_enabled]
@@ -318,7 +318,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                           else Error (fail_export e)
                 with
                 | NoAnswer _ | Contradiction _ -> Error (fail_export e)
-                | NumDefs.Coefficient_overflow -> Error (fail_export e) in
+                | NumDefs.Coefficient_overflow _ -> Error (fail_export e) in
 
           let has_negatives = Search_impl.has_search_negatives session in
           try
@@ -355,7 +355,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                | Attempt_failed _ -> orig
              with
              | (NoAnswer _ | Contradiction _) as exn when is_limit exn -> raise exn
-             | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow -> orig)
+             | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow _ -> orig)
           | _ -> orig in
 
         settings.on_solve_begin ();

@@ -309,7 +309,7 @@ let prune_redund (env : NumEnv.t) ?(allow_weakening = false) ~cmp_v ~cmp_w
              more_ineqn @ ineqn, dropped)
           ([], cands) opti_subopti in
       ineqn in
-  let recover = source_scale ~cmp_v formula MonMap.empty in
+  let recover = source_scale_detail ~cmp_v formula MonMap.empty in
   let candidate = cnj_to_num_formula ~recover (more_eqn @ eqn, ineqn, optis, suboptis) in
   let has_extremum =
     List.exists (function Opti _ | Subopti _ -> true | _ -> false) in
@@ -356,7 +356,7 @@ let simplify env q ?(keepvs = VarSet.empty) ?localvs ?(guard = [])
       | _ -> base_cmp v w in
   let cmp_w = order_rows cmp_v in
   let eqs, ineqs, optis, suboptis = solve ~cnj ~cmp_v ~cmp_w q.uni_v in
-  let recover = source_scale ~cmp_v cnj eqs in
+  let recover = source_scale_detail ~cmp_v cnj eqs in
   let eqs =
     MonMap.filter (fun m _ ->
         match Coord.as_var m with
@@ -380,9 +380,9 @@ let converge env q ?(recover_caps = false) ?localvs ?(guard = []) ?suppliers
   let cmp_w = order_rows cmp_v in
   let eqs1, ineqs1, optis1, suboptis1 = solve ~cnj:cnj1 ~cmp_v ~cmp_w q.uni_v in
   let eqs2, ineqs2, optis2, suboptis2 = solve ~cnj:cnj2 ~cmp_v ~cmp_w q.uni_v in
-  let ans1 = ans_to_num_formula ~recover:(source_scale ~cmp_v cnj1 eqs1)
+  let ans1 = ans_to_num_formula ~recover:(source_scale_detail ~cmp_v cnj1 eqs1)
       (eqs1, ineqs1, optis1, suboptis1) in
-  let ans2 = ans_to_num_formula ~recover:(source_scale ~cmp_v cnj2 eqs2)
+  let ans2 = ans_to_num_formula ~recover:(source_scale_detail ~cmp_v cnj2 eqs2)
       (eqs2, ineqs2, optis2, suboptis2) in
   let eq2ineq = function
     | Eq (t1, t2, lc) -> [Leq (t1, t2, lc); Leq (t2, t1, lc)]

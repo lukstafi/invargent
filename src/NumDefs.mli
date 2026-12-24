@@ -166,8 +166,11 @@ val source_fraction_opt : Num.num -> (int * int) option
     arithmetic itself never raises it. *)
 (** A number has no spelling in source coefficients. The numeric layer raises
     no other exception for this. [Search] and [Infer.with_numeric_range_error]
-    turn it into a [Terms.NoAnswer] with a location. *)
-exception Coefficient_overflow
+    turn it into a [Terms.NoAnswer] with a location.
+    The argument locates the written constraint whose scale could not be
+    recovered, or is [dummy_loc]. It is not the location of the row that
+    overflows: a row keeps its location when an unrelated equation rewrites it. *)
+exception Coefficient_overflow of Defs.loc
 
 (** {!source_fraction_opt}, raising {!Coefficient_overflow} for [None]. *)
 val source_fraction : Num.num -> int * int
@@ -237,6 +240,12 @@ val guard_search_limit_msg : string
 val guard_projection_limit_msg : string
 val hidden_extremum_msg : string
 val source_range_error_msg : string
+
+(** {!source_range_error_msg} with notes that locate the constraint of a
+    {!Coefficient_overflow}. The notes are in the message because the search
+    compares the locations of errors: a retry of assertion goals drops the
+    goal whose location the error has. *)
+val located_range_error_msg : Defs.loc -> string
 
 (** Split [t <= 0] into positive-coefficient [lhs, rhs] representing
     [lhs <= rhs]. *)

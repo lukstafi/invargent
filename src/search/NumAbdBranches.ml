@@ -293,8 +293,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
   let branch_scales = lazy (List.map (fun (_, _, prem, concl) ->
       source_scale_detail ~cmp_v (prem @ concl)) brs0) in
   let recover_with eqs ~equ w =
-    List.find_map (fun recover -> source_scale_opt (recover eqs) ~equ w)
-      (Lazy.force branch_scales) in
+    source_scale_first
+      (List.map (fun recover -> recover eqs) (Lazy.force branch_scales)) ~equ w in
   let cmp_w = order_rows cmp_v in
   let brs = List.map
       (fun (_, chi_pos, prem, concl) ->
@@ -1015,7 +1015,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           validate_brs
       with
       | Projection_limit _ | Guard_search_limit _ -> false
-      | Coefficient_overflow -> false in
+      | Coefficient_overflow _ -> false in
   let probe_br ((id, _) as br) =
     match Hashtbl.find_opt unsplit_of_id id with
     | Some orig -> id, orig

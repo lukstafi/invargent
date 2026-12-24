@@ -5485,6 +5485,58 @@ let r = (f 20, f 3)
 |hole} in
       let _, annot = infer_source ~check:true (program "10 + -1 * u") in
       check_and_run annot);
+  "#1160: a range error names the constraint that overflows" >:: (fun () ->
+    let decls = {|datatype Pair : num * num
+datacons Mk : ∀x, y. (Num x, Num y) ⟶ Pair (x, y)
+datatype Guard
+datacons G0 : ∀x, y. (Num x, Num y) ⟶ Guard
+datacons G1 : ∀x, y, z[z = 2 x - 2 y ∧ 1/4611686018427387903 = -4611686018427387904 z ∧ 0 ≤ y]. (Num x, Num y) ⟶ Guard
+datacons G2 : ∀x, y, z[z = 2 x - 2 y ∧ 1/4611686018427387903 = -4611686018427387904 z ∧ y ≤ 0]. (Num x, Num y) ⟶ Guard
+external let need : ∀x[0 ≤ x]. Num x → Bool = "fun _ -> true"
+external let use : ∀x, y, z[z = 2 x - 2 y ∧ 1/4611686018427387903 = -4611686018427387904 z]. Num x → Num y → Num z = "use"
+|} in
+    let constr = "Note: This constraint does not fit the range." in
+    let call = "Note: The constraint is used at this call." in
+    List.iter (fun (label, source, first, last, notes) ->
+        match infer_source (decls ^ source) with
+        | exception Terms.NoAnswer (Defs.Num_sort, msg, None, loc) ->
+          assert_equal ~msg:(label ^ ": span of the error")
+            ~printer:(fun (a, b) -> Printf.sprintf "%d-%d" a b) (first, last)
+            (loc.Defs.beg_pos.Lexing.pos_lnum, loc.Defs.end_pos.Lexing.pos_lnum);
+          let after_file l = match String.index_opt l ',' with
+            | Some i when String.starts_with ~prefix:"File " l ->
+              String.sub l (i + 2) (String.length l - i - 2)
+            | _ -> l in
+          assert_equal ~msg:label ~printer:(String.concat "\n")
+            (NumDefs.source_range_error_msg :: notes)
+            (List.map after_file (String.split_on_char '\n' msg))
+        | exception exn ->
+          assert_failure (label ^ ": expected a range stop, got: " ^ Printexc.to_string exn)
+        | _ -> assert_failure (label ^ ": expected a range stop"))
+      ["eliminated branches", {|let f = fun u ->
+  let e = efunction
+    | G0 (x, y) -> Mk (x, y)
+    | G0 (x, y) -> Mk (y, x) in
+  let k = efunction
+    | G1 (x, y) -> Mk (x, y)
+    | G2 (x, y) -> Mk (x, y) in
+  (e, k)
+|}, 9, 16, ["line 6, characters 43-89:"; constr];
+       "call", {|let f = fun a b ->
+  let c = a in
+  use c b
+|}, 9, 11,
+       ["line 8, characters 48-94:"; constr; "line 11, characters 2-9:"; call];
+       (* The row that overflows has the location of the unrelated call [need x],
+          whose bound the equation of [use] rewrites. No note may name it. *)
+       "unrelated call", {|let f = fun x y ->
+  let r = need x in
+  if r then
+    let z = use x y in True
+  else
+    need y
+|}, 9, 14, []]);
+
   "#1107: a hole whose given facts overflow is unavailable, and its neighbour is reported" >:: (fun () ->
       (* Eliminating the hidden [k] from the report scales [max_int k] by 3. *)
       let rs, _ = run_hole_obs_test (Printf.sprintf {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"

@@ -1864,7 +1864,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
          preserving_reachable_assert
            ~get_round:(fun () -> !round) ~set_round:(fun r -> round := r)
            ~is_limit:(fun _ -> false) reach_orig
-           (fun () -> round := 7; raise NumDefs.Coefficient_overflow)
+           (fun () -> round := 7; raise (NumDefs.Coefficient_overflow Defs.dummy_loc))
        with
        | Search_impl.Backtrack (f, _) ->
          assert_bool "overflow in the retry restores reachable assert"
@@ -1875,7 +1875,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       (* keeping: catches Coefficient_overflow and ordinary failures while
          keeping retry's last_round; surfaces limit after reachable assert. *)
       round := 2;
-      (match keeping ~orig:type_bt (fun () -> round := 6; raise NumDefs.Coefficient_overflow) with
+      (match keeping ~orig:type_bt (fun () -> round := 6; raise (NumDefs.Coefficient_overflow Defs.dummy_loc)) with
        | Search_impl.Backtrack (f, _) ->
          assert_equal "type err"
            (match f.exn with NoAnswer (_, m, _, _) -> m | _ -> "");
@@ -2285,7 +2285,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                         on_pass = (fun ~pass_count:_ ~restart:_ ~retry:_ ~supplier:_ round ->
                             if round = 1 then begin
                               overflowed := true;
-                              raise NumDefs.Coefficient_overflow
+                              raise (NumDefs.Coefficient_overflow Defs.dummy_loc)
                             end) } in
           Defs.restore_solver_flags { empty_solver_flags with deadcode = true };
           let raised_ovf =
@@ -2298,7 +2298,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
               false
             with
             | NoAnswer (Type_sort, msg, _, _) -> msg = Problem.reachable_assert_msg
-            | NumDefs.Coefficient_overflow -> false in
+            | NumDefs.Coefficient_overflow _ -> false in
           assert_bool "the retry must reach the pass that overflows" !overflowed;
           assert_bool "an overflow in the retry must restore reachable_assert_msg" raised_ovf;
           assert_equal ~printer:string_of_int 1 !begins;

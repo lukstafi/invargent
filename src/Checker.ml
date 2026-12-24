@@ -896,7 +896,7 @@ module Lin = struct
              not (NumDefs.integer_poly solution)
           then None
           else (try Some (v, to_term solution)
-                with NumDefs.Coefficient_overflow -> None)
+                with NumDefs.Coefficient_overflow _ -> None)
         | _ -> None)
   let is_zero ((m, k) : t) = NumDefs.MonMap.is_empty m && sign_num k = 0
 end
@@ -932,7 +932,7 @@ let overflowing_in_num_term sb acc t =
          (match num_term_of rhs with
           | Some n ->
             (try ignore (NumDefs.scale_term j k n); acc
-             with NumDefs.Coefficient_overflow -> VarSet.add v acc)
+             with NumDefs.Coefficient_overflow _ -> VarSet.add v acc)
           | None -> acc)
        | None -> acc)
     | NumDefs.Add ts | NumDefs.Mul ts -> List.fold_left go acc ts in
@@ -990,7 +990,7 @@ let prune_bindings sb bad =
    and retry with the pruned substitution. *)
 let with_pruning ~get_sb ~overflowing ~on_prune apply x =
   try apply (get_sb ()) x
-  with NumDefs.Coefficient_overflow ->
+  with NumDefs.Coefficient_overflow _ ->
     let sb = get_sb () in
     let bad = overflowing sb VarSet.empty x in
     assert (not (VarSet.is_empty bad));
@@ -1102,7 +1102,7 @@ let subst_f_pruning sb f =
 
 let bind_opt v t loc sb =
   try Some (update_one_sb v (t, loc) sb)
-  with NumDefs.Coefficient_overflow -> None
+  with NumDefs.Coefficient_overflow _ -> None
 
 (* Unify the equations among [ls], binding only variables in [flex] that are
    not in [blocked]. A binding whose substitution would overflow an OCaml int
@@ -1397,7 +1397,7 @@ and alias_satex_under sb cap_vars bound = function
                    A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v_c, LatticeDefs.Const c, dummy_loc))))
                    used in
                all (List.map snd used) (imp pin_atoms t)
-         with NumDefs.Coefficient_overflow -> sf')
+         with NumDefs.Coefficient_overflow _ -> sf')
     | other -> other
 
 (* Give each group of existentials only the conjuncts that mention it:

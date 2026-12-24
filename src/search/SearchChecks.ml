@@ -325,7 +325,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
               :: NumDefs.Leq (NumDefs.Lin (1, 1, r_v), max_r_t, lc)
               :: lin_prem in
             NumLogic.satisfiable_sorted_charged ~charge ~on_limit:true ce
-          with NumDefs.Coefficient_overflow | NumDefs.Projection_limit _ -> true in
+          with NumDefs.Coefficient_overflow _ | NumDefs.Projection_limit _ -> true in
         if ce_exists then
           raise (NoAnswer (Num_sort,
                            "Residual integer divisibility constraint not implied by branch premise",
@@ -640,7 +640,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                    | Left _ -> []
                    | Right _ -> pre)
               with Contradiction _ | Not_found | NumLogic.Projection_limit _ -> []
-                 | NumDefs.Coefficient_overflow -> [] in
+                 | NumDefs.Coefficient_overflow _ -> [] in
           Hashtbl.add table b pre;
           pre in
     let relevant_written seeds pre =
@@ -905,7 +905,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             try Some (NumQuery.quantified_clauses_valid
                         ~max_rows:row_budget ~prefix pairs)
             with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None
-               | NumDefs.Coefficient_overflow -> None
+               | NumDefs.Coefficient_overflow _ -> None
                | Not_found -> Some false in
           match active with
           | [_, admission, post] ->
@@ -1087,7 +1087,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
              Some (Export { owner = b; guard; instantiated = cell; refusal })
            | _ -> None
          with Not_found | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination | Contradiction _ -> None
-            | NumDefs.Coefficient_overflow -> None)
+            | NumDefs.Coefficient_overflow _ -> None)
       | _ -> None in
     let exception Proposed of extremum_check in
     let rec check ~fallback replaced kept atoms =

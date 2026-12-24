@@ -560,7 +560,8 @@ let f = efunction
           match InvarGenT.infer ~check:true prog with
           | _ -> assert_failure "expected located numeric NoAnswer"
           | exception NoAnswer (Num_sort, msg, None, lc) ->
-            assert_equal "Numeric inference exceeded the source coefficient range" msg;
+            assert_equal ~printer:Fun.id NumDefs.source_range_error_msg
+              (List.hd (String.split_on_char '\n' msg));
             assert_bool "refusal carries a source location" (lc <> dummy_loc) in
         check_infer_refused (Printf.sprintf {|
 datatype Pair : num * num
@@ -594,7 +595,8 @@ let f = fun x -> Mk x
                 q_ops new_ex_types exty_res_of_chi brs with
         | _ -> assert_failure "expected located numeric NoAnswer from SearchReplays.solve"
         | exception NoAnswer (Num_sort, msg, None, lc) ->
-          assert_equal "Numeric inference exceeded the source coefficient range" msg;
+          assert_equal ~printer:Fun.id NumDefs.source_range_error_msg
+            (List.hd (String.split_on_char '\n' msg));
           assert_bool "Search refusal carries a source location" (lc <> dummy_loc));
 
     "#1030: redundant affine rows and bound cycles compile and check" >:: (fun () ->

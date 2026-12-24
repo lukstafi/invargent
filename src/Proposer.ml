@@ -177,7 +177,7 @@ exception Refused_stop of exn
 
 let is_search_failure = function
   | Terms.NoAnswer _ | Terms.Contradiction _ | Checker.Rejected _ -> true
-  | NumDefs.Coefficient_overflow -> true
+  | NumDefs.Coefficient_overflow _ -> true
   | _ -> false
 
 let original_guards items =
