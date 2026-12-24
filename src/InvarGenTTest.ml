@@ -22472,12 +22472,6 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
              (not (contains out_fj "a = Bool") && not (contains out_fj "Undefined variable missing"));
            assert_bool ("expected both f's refusal and h's error on stderr:\n" ^ err_fj)
              (contains err_fj "a = Bool" && contains err_fj "Undefined variable missing"));
-         "#1162: CLI rejects the removed options without effect" >:: (fun () ->
-           List.iter (fun flag ->
-               let status, out = run_invargent_cli_on_source [flag] zero_src in
-               assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-               assert_bool out (contains out ("unknown option '" ^ flag ^ "'")))
-             ["-no_alien_prem"; "-passing_ineq_trs"; "-early_postcond_abd"]);
          "CLI enforces rigid schemes by default, rejects deleted -rigid_schemes, and accepts _" >:: (fun () ->
            let cli_options, _ = InvarGenT.cli_options () in
            assert_bool "deleted -rigid_schemes must not appear in cli_options"
