@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Verify that the odoc module index links every private library page.
 
-Run after `dune build @doc-private` against `_build/default/_doc/_html`.
+`dune build @api-index-check` builds `@doc-private` and runs this script on
+`_build/default/_doc/_html`.
 Because `doc/index.mld` links into Dune's hashed private-library directories
 by relative URL, this check catches both a change in Dune's directory hashing
 or naming and any broken or missing module link.
@@ -67,10 +68,12 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from urllib.parse import unquote, urlsplit
 
 
@@ -221,7 +224,11 @@ def detect_dune_workspace(html_root: Path) -> tuple[Path, str] | None:
 def load_workspace_libraries(
     workspace_root: Path, context: str = "default"
 ) -> dict[str, set[str]]:
-    """Run `dune describe workspace` and return current local libraries and modules."""
+    """Run `dune describe workspace` and return current local libraries and modules.
+
+    Under `dune build @api-index-check`, the running Dune holds the lock on its
+    build directory, so this one works in a temporary build directory.
+    """
     cmd = [
         "dune",
         "describe",
@@ -234,7 +241,9 @@ def load_workspace_libraries(
         "--lang=0.1",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, check=False)
+        with tempfile.TemporaryDirectory(prefix="api-index-dune-") as build_dir:
+            env = {**os.environ, "DUNE_BUILD_DIR": build_dir}
+            proc = subprocess.run(cmd, capture_output=True, check=False, env=env)
     except OSError as exc:
         raise RuntimeError(f"could not invoke `dune`: {exc}") from exc
     if proc.returncode != 0:

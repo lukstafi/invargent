@@ -3,10 +3,18 @@
 Uses a stand-in Python compiler and stand-in drivers to test every injection mode,
 targeting rule, fail-closed error, Python `.ml` write audit hook, `ocaml` shim,
 `--expect-differs`, `--check-timeout` forwarding, `--strict`, and `--base`/`--compare-base` via `git archive`.
+
+With no arguments, calls every top-level `test_*` function of this file and requires each to
+return None. Given names of such functions, calls only those. This does not detect a decorator
+that swallows the call, a test that returns early, or a `test_*` function defined inside another
+function or a class.
 """
+import argparse
+import ast
 from contextlib import redirect_stderr
 import fcntl
 import importlib.util
+import inspect
 from io import StringIO
 import json
 import os
@@ -1464,6 +1472,7 @@ with TemporaryDirectory() as tmp:
     assert len(data_rel["ocaml_runs"]) == 4 and all(r["returncode"] == 0 for r in data_rel["ocaml_runs"])
 
 
+# Exercises the lifetime pipe above select()'s descriptor limit.
 def test_high_fd_supervisor(work):
     import resource
 
@@ -2017,10 +2026,7 @@ if sys.argv[1:2] == ["--_supervise"]:
     assert "supervisor diagnostic" in shown.stderr and "driver diagnostic" not in shown.stderr, shown
     assert json.loads(shown.stdout)["stderr"] == "driver diagnostic\n", shown
 
-    # 8. Exercise the lifetime pipe above select()'s descriptor limit.
-    test_high_fd_supervisor(work)
-
-    # 9. SIGTERM during _run_child_tied_to_parent's proc.wait() must release the child's lock
+    # 8. SIGTERM during _run_child_tied_to_parent's proc.wait() must release the child's lock
     # and exit promptly without deadlocking on CPython 3.9's non-reentrant Popen.wait() lock.
     term_lock = work / "sigterm_shim.lock"
     term_ready = work / "sigterm_shim.ready"
@@ -2053,7 +2059,7 @@ if sys.argv[1:2] == ["--_supervise"]:
     assert shim_rc == 128 + signal.SIGTERM, shim_rc
     _wait_for_lock_release(term_lock)
 
-    # 10. A failing mkstemp in _popen_supervised must not leak pipe descriptors.
+    # 9. A failing mkstemp in _popen_supervised must not leak pipe descriptors.
     import errno as _errno
     orig_mkstemp = replay_controls.tempfile.mkstemp
 
@@ -2077,7 +2083,7 @@ if sys.argv[1:2] == ["--_supervise"]:
     os.close(probe_after)
     assert probe_after == probe_before, f"leaked {probe_after - probe_before} fd(s) on mkstemp failure"
 
-    # 11. Compiler resolution follows POSIX path semantics:
+    # 10. Compiler resolution follows POSIX path semantics:
     # - explicit relative --compiler ./invargent runs the local binary (never PATH) and fails
     #   closed when missing;
     # - bare --compiler invargent resolves on PATH even when cwd holds a distinct local
@@ -2839,7 +2845,35 @@ def test_replay_all_registration():
     assert [name for name, _ in planned_test] == ["replay_controls_test.py"] and skipped_test == []
 
 
+def find_tests():
+    """Return the top-level test_* functions by name, in file order.
+
+    Read from the source, because a second definition of a name replaces the first
+    in the module without a trace. Refuses a test_* name of the module that is not
+    a top-level function.
+    """
+    tests = {}
+    for node in ast.parse(Path(__file__).read_text(encoding="utf-8")).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            assert node.name not in tests, f"{node.name} is defined twice"
+            tests[node.name] = globals()[node.name]
+    missed = [name for name in globals() if name.startswith("test_") and name not in tests]
+    assert not missed, f"not a top-level function: {', '.join(missed)}"
+    return tests
+
+
 def main():
+    tests = find_tests()
+    parser = argparse.ArgumentParser(
+        description="Test replay_controls.py with stand-in compilers and drivers.",
+        epilog="tests: " + ", ".join(tests),
+    )
+    parser.add_argument("tests", nargs="*", metavar="test", help="run only this test (default: all)")
+    chosen = parser.parse_args().tests
+    unknown = [name for name in chosen if name not in tests]
+    if unknown:
+        parser.error(f"unknown test: {', '.join(unknown)} (known: {', '.join(tests)})")
+
     assert shutil.which("ocaml"), "ocaml must be on PATH to run replay_controls_test.py"
     with TemporaryDirectory(prefix="replay-controls-test-") as tmp:
         work = Path(tmp)
@@ -2850,21 +2884,16 @@ def main():
         fixed_driver.write_text(FIXED_DRIVER, encoding="utf-8")
         write_stall_clock_hook(work)
 
-        test_modes_and_targeting(work, compiler, fixed_driver)
-        test_ocaml_attribution(work, compiler)
-        test_fail_closed_errors(work, compiler, fixed_driver)
-        test_expect_differs(work, compiler)
-        test_audit_hook(work, compiler)
-        test_check_timeout_and_strict(work, compiler, fixed_driver)
-        test_git_base_and_compare_base(work, compiler)
-        test_ml_file_stale_export_and_timeout_cleanup(work, compiler)
-        test_signed_status_and_launch_errors(work, compiler)
-        test_stall_timeout(work, compiler, fixed_driver)
-        test_control_diagnostic_on_exception()
-        test_run_cli_leak_check(work, compiler)
-        test_review_52_verification(work)
-        test_replay_all_registration()
+        setup = {"work": work, "compiler": compiler, "fixed_driver": fixed_driver}
+        for name, test in tests.items():
+            if not chosen or name in chosen:
+                result = test(*(setup[parameter] for parameter in inspect.signature(test).parameters))
+                # Calling a generator or an async function returns an object and runs none of its body.
+                assert result is None, f"{name} returned {result!r}, not None"
 
+    if chosen:
+        print("Ran only the chosen tests: " + ", ".join(name for name in tests if name in chosen))
+        return
     print(
         "Injected-failure controls pass on all six modes, option targeting, "
         "fail-closed misses, .ml write auditing, ocaml attribution, and git-archive base comparisons."

@@ -12,6 +12,24 @@
  (action
   (run python3 -B -W error::ResourceWarning test_check_api_index.py)))
 
+; The check reads the pages where Dune builds them, hence no sandbox, and Dune
+; does not know which files it reads, hence (universe): it runs on every
+; request, after @doc-private has brought the pages up to date.
+; The script finds the workspace on its own only from a build directory named
+; _build, so it is told where the sources are.
+; Not part of runtest: it needs odoc.
+(rule
+ (alias api-index-check)
+ (deps
+  (universe)
+  (sandbox none)
+  (alias_rec ../doc-private))
+ (action
+  (chdir
+   %{workspace_root}
+   (system
+    "python3 -B -W error::ResourceWarning %{dep:check_api_index.py} --fail-on-stale --workspace-root \"$DUNE_SOURCEROOT\" _doc/_html"))))
+
 (rule
  (alias runtest)
  (deps
