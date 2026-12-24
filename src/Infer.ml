@@ -7323,7 +7323,32 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
      with Not_found -> None)
   | _ -> None
 
+(* The renaming of [actual]'s binders, taken in order, that turns it into
+   [written]. An interface repeats the scheme of a source for its alias. Ten
+   private indices, as in [folded_quadratic_cycle], are too many to project. *)
+let numeric_scheme_renaming (vs,phi,result) (ws,premise,expected) =
+  if List.compare_lengths vs ws = 0 && List.compare_lengths phi premise = 0 &&
+     List.for_all2 (fun v w -> var_sort v = var_sort w) vs ws then
+    let renaming = varmap_of_assoc (List.combine vs ws) in
+    if hvsubst_typ renaming result = expected &&
+       List.for_all2 eq_atom (hvsubst_formula renaming phi) premise
+    then Some renaming else None
+  else None
+
+(* The identity witness of a scheme's hidden variables at a use whose
+   enclosing definition has the same scheme, with [v] named [enclosing v].
+   A written scheme can quantify a variable twice, and the checker takes one
+   definition for each. *)
+let identity_witnesses ?(enclosing = Fun.id) (vs,_,ty) =
+  preserving_fresh_ids @@ fun () ->
+  let hidden = VarSet.elements (VarSet.diff (vars_of_list vs) (fvs_typ ty)) in
+  if hidden = [] then None else
+  let placeholders, _ = freshening hidden in
+  Some (List.map2 (fun v p -> { wvar = v; wdef = WEq (TVar p) }) hidden placeholders,
+        List.map2 (fun v p -> p, WScope (enclosing v)) hidden placeholders)
+
 let covers_numeric_alias actual written loc =
+  let renames = numeric_scheme_renaming actual written <> None in
   let vs,phi,result = freshen_val_scheme actual in
   let _,premise,expected = freshen_val_scheme written in
   match result,expected with
@@ -7331,9 +7356,11 @@ let covers_numeric_alias actual written loc =
       List.for_all typ_is_numeric (ts @ us) &&
       not (VarSet.subset (fvs_formula phi) (fvs_typ result)) ->
     (try
+       let premise = numeric_admission premise in
+       if renames then NumLinear.Linear.(cycle_point (cycle_rows premise)) <> None else
        let eqs = List.map2 (fun t u -> NumDefs.Eq (NumLogic.num_of t,NumLogic.num_of u,loc)) ts us in
        NumLinear.cycle_alias ~budget:!GuardBudget.abd_timeout_count
-         ~premise:(numeric_admission premise) ~hidden:(vars_of_list vs)
+         ~premise ~hidden:(vars_of_list vs)
          (eqs @ numeric_admission phi) loc
      with Not_found -> false)
   | _ -> false
@@ -10668,8 +10695,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                         Some (fun () ->
                             let witness = match s with
                               | svs, sphi, TCons (_, us) ->
-                                (try opening_witnesses ~premise:sphi ~outer:svs old us lc
-                                 with Not_found -> None)
+                                (match numeric_scheme_renaming old s with
+                                 | Some renaming ->
+                                   identity_witnesses old
+                                     ~enclosing:(fun v -> VarMap.find v renaming)
+                                 | None ->
+                                   try opening_witnesses ~premise:sphi ~outer:svs old us lc
+                                   with Not_found -> None)
                               | _ -> None in
                             let (svs, _, _) = s in
                             let solved =

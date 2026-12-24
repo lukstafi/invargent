@@ -508,6 +508,31 @@ let tests = "Infer" >::: [
         ]
         (Infer.numeric_guard guard));
 
+  "#1110: an alias that repeats its source's scheme is covered without projection" >:: (fun () ->
+    let open Defs in
+    let v sort name = VNam (sort, name) in
+    let lin k v = NumDefs.Lin (k, 1, v) and cst c = NumDefs.Cst (c, 1) in
+    let leq a b = Terms.A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
+    (* ∀n, k, m[2 m ≤ 3 k + top ∧ n ≤ 2 m ∧ 3 k ≤ n]. Cell n: projecting the
+       integers [k] and [m] exactly is outside the solver's reach. *)
+    let cell ?(sort = Int_sort) ?(top = 1) n k m =
+      let n = v Int_sort n and k = v Int_sort k and m = v sort m in
+      [n; k; m],
+      leq (lin 2 m) (NumDefs.Add [lin 3 k; cst top]) :: leq (lin 1 n) (lin 2 m)
+      :: [leq (lin 3 k) (lin 1 n)],
+      Terms.(TCons (CNam "Cell", [TVar n])) in
+    let covers actual written = covers_numeric_alias actual written dummy_loc in
+    assert_bool "renamed" (covers (cell "n" "k" "m") (cell "i" "a" "b"));
+    assert_bool "binders that swap names" (covers (cell "n" "k" "m") (cell "k" "m" "n"));
+    assert_bool "another constant is not a renaming"
+      (not (covers (cell "n" "k" "m") (cell ~top:2 "i" "a" "b")));
+    assert_bool "a rational witness is not an integer one"
+      (not (covers (cell "n" "k" "m") (cell ~sort:Num_sort "i" "a" "b")));
+    let empty = [leq (cst 1) (cst 0)] in
+    let vs, phi, ty = cell "n" "k" "m" in
+    assert_bool "an empty contract is no evidence"
+      (not (covers (vs, empty @ phi, ty) (vs, empty @ phi, ty))));
+
   "Contract.lacks: renaming, entailment, written equalities, guard-only binders, and limits" >::
     (fun () ->
       let open Defs in

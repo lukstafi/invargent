@@ -24524,6 +24524,23 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                replace_once ~sub:"a[i ≤ k ∧" ~by:"a[i ≤ k + 1 ∧"
                  (target "liquid_heapsort_heapify_simpler3") in
              refused "i ≤ k" (example "liquid_heapsort_heapify_simpler3") weaker);
+           "an alias whose source quantifies an index twice passes the checker" >:: (fun () ->
+             (* With the check in the driver, another candidate would replace one
+                that the checker refuses. *)
+             let _, annot =
+               infer_source ~check:false
+                 "datatype Cell : int\n\
+                  external let source : ∀n, k, k[k = n]. Cell n = \"source\"\n\
+                  let alias : ∀n, k, k[k = n]. Cell n = source\n" in
+             InvarGenT.check_annotated annot);
+           "an alias promising more than its source is refused" >:: (fun () ->
+             let cell =
+               "datatype Cell : int\n\
+                datacons Any : ∀n. Cell n\n" in
+             let source = "source : ∀n, k[n ≤ k ∧ k ≤ 10]. Cell n" in
+             refused "numerical abduction failed"
+               (cell ^ "let " ^ source ^ " = Any\nlet alias = source\n")
+               ("val " ^ source ^ "\nval alias : ∀n, k[n ≤ k ∧ k ≤ 11]. Cell n\n"));
          ] @
          List.map (fun (name, flags) ->
              name ^ " verifies against its interface" >:: (fun () ->
@@ -24540,7 +24557,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             "liquid_gauss_rowMax_2", [];
             "liquid_heapsort_heapify_simpler", [];
             "liquid_heapsort_heapify_simpler2", [];
-            "liquid_heapsort_heapify_simpler3", []]);
+            "liquid_heapsort_heapify_simpler3", [];
+            "folded_quadratic_cycle", ["-full_annot"];
+            "inferred_folded_cycle", ["-full_annot"]]);
       "#1042: a returned package takes the identity of the written result" >:::
         (let producers =
            "external let g : ∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k = \"fun n -> n\"\n\

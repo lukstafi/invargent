@@ -48,8 +48,8 @@ fixture_sha256 columns. A row must have every cell and a whole digest in the
 last column, so a table cut inside its last row is refused. The programs header must equal the number of rows, so a selection or
 a truncated table is refused. Accepted rows, and no others, must have
 round_trip ``verified`` or a key of ROUND_TRIP_CLASSES. The paper has no words
-for ``killed`` and ``other``, and none for a table without failures. All three
-are refused. The generator does not read detail or either time.
+for ``killed`` and ``other``, so it refuses both. The generator does not read
+detail or either time.
 
 The full table reads checker_time (seconds with three decimal places) and
 obligations (an unsigned count) together on checked successes. Both cells
@@ -1643,17 +1643,17 @@ def round_trip_counts(csv_path):
             raise ValueError(f"{label}: unexpected round_trip {outcome!r} for {row['program']}")
     limit = seconds_limit(limits_header(header, label), VERIFY_LIMIT_RE, "-verify", label)
     accepted, verified = sum(outcomes.values()), outcomes.pop("verified", 0)
-    if not outcomes:
-        raise ValueError(f"{label}: no failures, so the paper's sentence on them needs new words")
+    if not accepted:
+        raise ValueError(f"{label}: no accepted program")
     # Largest class first, then in the order of ROUND_TRIP_CLASSES.
     classes = sorted(outcomes, key=lambda k: (-outcomes[k], list(ROUND_TRIP_CLASSES).index(k)))
+    reasons = join_prose([
+        f"{ROUND_TRIP_CLASSES[k].replace('%s', limit)} ({outcomes[k]})" for k in classes])
     return {
         "Revision": meta["invargent"][:8],
-        "Accepted": accepted,
-        "Verified": verified,
-        "Failed": accepted - verified,
-        "Classes": join_prose([
-            f"{ROUND_TRIP_CLASSES[k].replace('%s', limit)} ({outcomes[k]})" for k in classes]),
+        "Verified": f"{verified} of the {accepted}" if classes else f"all {accepted}",
+        # A sentence that follows another, so it brings its own space.
+        "Failures": f" The other {accepted - verified} fail on {reasons}." if classes else "",
     }
 
 
