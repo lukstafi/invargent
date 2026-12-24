@@ -867,7 +867,7 @@ let located_range_error_msg source =
   let note text place = Format.asprintf "\n%a\nNote: %s" pr_loc_long place text in
   String.concat ""
     (source_range_error_msg
-     :: note "This constraint does not fit the range." source
+     :: note "Scaling this constraint exceeds the coefficient range." source
      :: List.map (fun (beg_pos, end_pos) ->
          note "The constraint is used at this call." (make_loc beg_pos end_pos))
        (guard_calls source))

@@ -5495,7 +5495,7 @@ datacons G2 : ∀x, y, z[z = 2 x - 2 y ∧ 1/4611686018427387903 = -461168601842
 external let need : ∀x[0 ≤ x]. Num x → Bool = "fun _ -> true"
 external let use : ∀x, y, z[z = 2 x - 2 y ∧ 1/4611686018427387903 = -4611686018427387904 z]. Num x → Num y → Num z = "use"
 |} in
-    let constr = "Note: This constraint does not fit the range." in
+    let constr = "Note: Scaling this constraint exceeds the coefficient range." in
     let call = "Note: The constraint is used at this call." in
     List.iter (fun (label, source, first, last, notes) ->
         match infer_source (decls ^ source) with
