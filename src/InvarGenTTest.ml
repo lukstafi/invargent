@@ -23121,6 +23121,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 (Some expected_attempt) o.winning_attempt;
               assert_bool (fixture ^ ": attempt 1 no longer stalls; use check_recovery")
                 ((List.hd o.attempts).attempt_status = InvarGenT.Auto_timeout);
+              assert_equal ~msg:(fixture ^ ": recorded attempts")
+                [InvarGenT.Auto_timeout; InvarGenT.Auto_ok]
+                (List.map (fun (a : InvarGenT.auto_attempt) -> a.attempt_status) o.attempts);
               assert_equal ~msg:(fixture ^ " byte-for-byte replay mismatch")
                 (replay_matches_target fixture expected_flags) sig_auto in
             let cases = ref [] in
