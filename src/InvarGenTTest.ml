@@ -843,6 +843,8 @@ let compile_exported_ml ?(pr_ml=OCaml.pr_ml)
           (Sys.command ("ocaml -noinit " ^ Filename.quote ml));
       rendered)
 
+let compile_sorted_ml = compile_exported_ml ~pr_ml:OCaml.pr_sorted_ml
+
 let check_export ~expect ?(run_suffix="") label src =
   let _, annot = infer_source src in
   Checker.check_program annot;
@@ -879,8 +881,6 @@ let remove_if_exists path =
 
 (** Runs [f] on a fresh directory and removes the directory and its
     entries afterwards, making them writable first. *)
-let compile_sorted_ml = compile_exported_ml ~pr_ml:OCaml.pr_sorted_ml
-
 let with_export_dir ?(prefix = "invargent_export_") f =
   let dir = Filename.temp_dir prefix "" in
   let rec remove path =
@@ -20291,7 +20291,46 @@ external type B = "{ field : int } [@@unboxed]"
 datatype U
 external type P = "u list"
 datacons Q : A * P * B ⟶ T|},
-            "let () = assert (not f)" ]);
+            "let () = assert (not f)";
+            (* The latest declaration of the name is of another kind, or only
+               looks like one. The two before it keep their order too. *)
+            "a record label that is also a type", {|datatype T
+external type A = "{ field : int }"
+external type B = "{ field : int } [@@unboxed]"
+datatype Field
+external let f : Bool = "Obj.is_int (Obj.repr { field = 0 })"
+datatype U
+external type P = "u list"
+datacons Q : B * P ⟶ T|},
+            "let () = assert f";
+            "a record label that is also a word", {|datatype T
+external type A = "{ field : int }"
+external type B = "{ field (* : *) : int } [@@unboxed]"
+external type C = "{ other : field:int -> int }"
+external let f : Bool = "Obj.is_int (Obj.repr { field = 0 })"
+datatype U
+external type P = "u list"
+datacons Q : B * P ⟶ T|},
+            "let () = assert f";
+            "a constructor that is also a word", {|datatype T
+external type A = "K of int"
+external type B = "K of int [@@unboxed]"
+external type C = "{ other : int (* K *) }"
+external let f : Bool = "Obj.is_int (Obj.repr (K 0))"
+datatype U
+external type P = "u list"
+datacons Q : B * P ⟶ T|},
+            "let () = assert f";
+            "a constructor in an expression", {|datatype T
+datatype V
+datacons K : Bool ⟶ V
+let f = let g = function K b → b in g (K True)
+external type X = "K of int"
+datatype U
+external type P = "u list"
+datacons Q : V * X * P ⟶ T|},
+            "let q v = Q (v, K 1, [])
+             let () = assert (f && q (K true : v) = q (K true : v))" ]);
       (* [x] has to precede [Option], which [P] needs, and [x] uses [f].
          So the export prints [f] ahead of [P], after the type it needs. *)
       "#1113: a value that moves takes the types it needs along" >::: (

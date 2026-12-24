@@ -619,6 +619,11 @@ let cns_typ =
             with fold_tcons = (fun n cns -> add (CNam n) cns);
                  fold_exty = (fun i cns -> add (Extype i) cns)}
 
+(* The types in the arguments and the result of the constructors of [c_n]. *)
+let constructors_typs c_n cns =
+  List.fold_left (fun acc ty -> CNames.union acc (cns_typ ty)) CNames.empty
+    (concat_map (fun (_, _, _, _, args, c_args) -> TCons (c_n, c_args) :: args) cns)
+
 (* [text_needs] gives the types that the text of an external type names,
    which then precede it or share its group. *)
 let collect_type_group constrs text_needs defined first_item rest =
@@ -639,11 +644,7 @@ let collect_type_group constrs text_needs defined first_item rest =
                                 " near type constructor " ^ cns_str c_n,
                                 Some loc));
       let cns = try List.assoc c_n constrs with Not_found -> [] in
-      let more_defs = List.fold_left
-          (fun cns ty -> CNames.union cns (cns_typ ty)) CNames.empty
-          (concat_map
-             (fun (_, _, _, _, args, c_args) ->
-                let res = TCons (c_n, c_args) in res :: args) cns) in
+      let more_defs = constructors_typs c_n cns in
       let defined' = CNames.add c_n defined in
       let defining' =
         CNames.diff
@@ -777,19 +778,14 @@ let identifier_char = function
 
 let words text =
   String.map (fun c -> if identifier_char c then c else ' ') text
-  |> String.split_on_char ' ' |> strings_of_list
+  |> String.split_on_char ' ' |> strings_of_list |> Strings.remove ""
 
-(* The words before a colon in the text of an external type, among them the
-   labels of a record. *)
-let labels text =
-  let last_word piece =
-    let piece = String.trim piece in
-    let rec start i = if i > 0 && identifier_char piece.[i-1] then start (i-1) else i in
-    let i = start (String.length piece) in
-    String.sub piece i (String.length piece - i) in
-  match List.rev (String.split_on_char ':' text) with
-  | [] -> []
-  | _ :: before -> List.map last_word before
+(* The names that the text of an external type may bring into view beside
+   the type: its constructors, and every word of a text that may declare a
+   record, since its labels are among them. *)
+let external_members text =
+  Lexer.add_external_constructors text
+    (if contains text "{" then words text else Strings.empty)
 
 (* The strongly connected components of the graph of [preds], each listed
    after those it depends on and otherwise as early as its first node. *)
@@ -817,15 +813,16 @@ let components preds =
 
 (* Sort the declarations so that a type follows the types its OCaml text
    names (#1113), while each name in an OCaml text still refers to what it
-   does in the source. Names are resolved in source order, where a type, its
-   constructors and its record labels are in view from the first declaration
-   of the type or a constructor. Three rules then constrain the order:
+   does in the source. The exporter itself annotates the constructors of an
+   expression where an external type may shadow them. A type, its constructors
+   and its record labels are in view from the first declaration of the type or
+   a constructor. Three rules then constrain the order:
 
    - An item comes after the types it uses.
-   - Any other declaration of a name that a text uses stays on its side of
-     that text: before the declaration that the name refers to, or after the
-     text. When the name refers to none, every declaration of it comes after
-     the text, where it cannot capture a standard name.
+   - The declarations of a name that a text uses keep their source order
+     relative to each other and to the text. The text then sees the same last
+     declaration of the name, whether as a type, a constructor or a label,
+     and none when the name means a standard one.
    - Values keep their relative order.
 
    Types that need each other form one group. Otherwise an item stays at its
@@ -833,9 +830,9 @@ let components preds =
 
    Boundary. The text is not parsed. It is split into words, runs of the
    characters OCaml allows in an identifier, so 'a is not a use of a type a.
-   A word in a comment, a string or a module path counts as a use, which can
-   only add a constraint that the source order meets. A record label is
-   missed when a comment stands between it and its colon.
+   A word in a comment, a string or a module path counts as a use, and
+   [external_members] may count too many names as declared. Either can only
+   add a constraint that the source order meets.
 
    Returns the items and the types that the text of each external type
    names, or [None] when the rules contradict each other. *)
@@ -862,9 +859,7 @@ let sort_items ctx constrs prog =
         match items.(i), constructors_of c_n with
         | IPrimTyp (_, _, _, text, _), _ ->
           declares [type_name c_n] @ ts,
-          declares
-            (labels text
-             @ Strings.elements (Lexer.add_external_constructors text Strings.empty)) @ ks
+          declares (Strings.elements (external_members text)) @ ks
         | _, [] when builtin_type c_n -> ts, ks
         | _, [] ->
           declares [type_name c_n] @ ts,
@@ -882,11 +877,13 @@ let sort_items ctx constrs prog =
             if name = word && Some c_n <> self then Some (from, c_n) else None) names in
         let earlier, later = List.partition (fun (from, _) -> from < i) declared in
         List.iter (fun (_, c_n) -> sides := (i, index c_n) :: !sides) later;
-        match List.rev (List.sort compare earlier) with
-        | [] -> uses
-        | (_, c_n) :: hidden ->
-          List.iter (fun (_, c) -> sides := (index c, index c_n) :: !sides) hidden;
-          CNames.add c_n uses) (words text) CNames.empty in
+        let rec last = function
+          | [] -> uses
+          | [_, c_n] -> CNames.add c_n uses
+          | (_, c1) :: ((_, c2) :: _ as rest) ->
+            sides := (index c1, index c2) :: !sides;
+            last rest in
+        last (List.sort_uniq compare earlier)) (words text) CNames.empty in
   let all_types tys =
     List.fold_left (fun acc ty -> CNames.union (cns_typ ty) acc) CNames.empty tys in
   let exprs es =
@@ -894,8 +891,7 @@ let sort_items ctx constrs prog =
         CNames.union (expr_types (fun k -> List.assoc_opt k owners) e) acc) CNames.empty es in
   let needs = List.map (function
       | _, ITypConstr (_, c_n, _, _) ->
-        all_types (concat_map (fun (_, _, _, _, args, c_args) ->
-            TCons (c_n, c_args) :: args) (constructors_of c_n))
+        constructors_typs c_n (constructors_of c_n)
       | i, IPrimTyp (_, c_n, _, text, _) -> resolve i ~self:c_n types_in_view text
       | _, IValConstr (_, _, _, _, _, c_n, _, _, _) -> CNames.singleton c_n
       | _, IPrimVal (_, _, (_, _, ty), Left _, _) -> cns_typ ty
