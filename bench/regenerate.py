@@ -183,8 +183,12 @@ def run(out, subset, mutation, faults):
     ev.check_auto_winners(out / "results.csv")
     evaluate("--ablation", "--infer-timeout", "180", *selected)
     evaluate("--recheck", jobs=1)
+    if mutation:
+        # A refusal fails the half, so both studies precede the remaining
+        # tables. This one reads only results.csv.
+        run_study(out, subset)
     if faults:
-        # The earliest point with a final ablation.csv: a refusal costs least here.
+        # This study rechecks cells of the final ablation.csv.
         ablation = out / "ablation.csv"
         (out / "search_faults").mkdir()
         if subset:
@@ -202,8 +206,6 @@ def run(out, subset, mutation, faults):
     with (out / "invariant_retries.csv").open("x", encoding="utf-8", newline="") as stream:
         with redirect_stdout(stream):
             invariant_replay.replay_results(out, out / "results.csv", revision)
-    if mutation:
-        run_study(out, subset)
     check_checkout(revision)
     files = (*files_for_comparison(subset), *(FAULT_FILES if faults else ()),
              *(MUTATION_FILES if mutation else ()))

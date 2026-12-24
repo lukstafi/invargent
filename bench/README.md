@@ -34,12 +34,13 @@ python3 -B bench/regenerate.py run "$scratch/mac"
 python3 -B bench/regenerate.py run "$scratch/linux"
 ```
 
-Each host runs the manifest, ablation, unconstrained entry and floor division
-with four jobs and the [paper limits](#limits). It stops after the manifest
+Each host runs the manifest and the ablation with four jobs and the
+[paper limits](#limits). It stops after the manifest
 if an `-auto` row won with other settings than
 [`auto_settings.tsv`](auto_settings.tsv) records. Correct the table on the
 branch and start again. The run then rechecks the ablation
-serially on its original host. It then takes the
+serially on its original host. The unconstrained entry and floor division
+follow, again with four jobs. It then takes the
 [interface round trip](#the-interface-round-trip).
 Three serial rounds repeat
 `binary_plus_harder`, `interior_result_key` and `switched_result_band`
@@ -47,6 +48,9 @@ in export-only mode. The invariant replay builds the measured revision
 and binds its counts to that host's new `results.csv`.
 Once before submission, add `--mutation` to the Mac run to generate the plan,
 primary study and annotation replay in `mutation/` from the same cohort.
+The study runs right after the serial ablation recheck. Of the run's tables
+it reads only `results.csv`. A refusal there stops the run before the
+search-fault study and the remaining tables.
 The study compiles and executes generated code from trusted fixtures.
 The run fails if [`--report`](#what-ran) or `gen_numbers.py` would refuse
 the three CSVs. With `--subset` only `--report` checks them, because the
@@ -57,10 +61,11 @@ tables. The [search-fault study](#faults-in-the-search) records the SHA-256
 of the ablation table it rechecks, so `gen_numbers.py` refuses a new
 `ablation.csv` beside the CSVs of an earlier study. The step takes about
 70 minutes on `mac-studio`. It runs the baseline, the ablation recheck, the
-twelve faults and the export retry right after the serial ablation recheck,
-and writes four CSVs to `search_faults/`. The run fails if a step fails, if
-the intact compiler crashes on a program, or if `gen_numbers.py` would
-refuse the CSVs. With `--subset` it takes one program through all twelve
+twelve faults and the export retry, and writes four CSVs to
+`search_faults/`. It follows the serial ablation recheck, or the mutation
+study when you ask for both. The run fails if a step fails, if the intact
+compiler crashes on a program, or if `gen_numbers.py` would refuse the CSVs.
+With `--subset` it takes one program through all twelve
 faults, and measures a small ablation of its own to recheck.
 
 Before measuring anything, the run checks that every fault patch applies at
