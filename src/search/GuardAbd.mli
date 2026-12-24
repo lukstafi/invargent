@@ -54,7 +54,10 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
       {!NumQuery.quantified_clauses_valid} and requiring sort-correct integer
       witnesses in scope before returning {!Checks}. Live clauses that bind
       the same existential to a type must agree on one type whose variables
-      are in scope at that existential. *)
+      are in scope at that existential. An integer existential that clauses
+      with different premises constrain needs one answer that serves them
+      all, as inference does (#1154). The search for it is incomplete, so a
+      miss gives {!Undecided}. *)
   val check_branches :
     env:NumEnv.t ->
     extra_guard:NumDefs.formula ->

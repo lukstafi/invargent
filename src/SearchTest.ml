@@ -2875,6 +2875,55 @@ let check_half : ∀x. Num x → Bool = fun x ->
             let before prem rows = Ex (VarSet.singleton i, All (VarSet.singleton n, Impl (prem, A rows))) in
             checks (before low [le (lin n) (lin i)]);
             assert_bool "no witness exceeds every n" (check (before [] [le (lin n) (lin i)]) <> GuardAbd.Checks));
+        "clauses with different premises share one witness" >:: (fun () ->
+            let common ?(prefix = fun cn -> All (VarSet.singleton n, Ex (vars_of_list [i; j], cn)))
+                verdict a b =
+              List.iter (fun clauses ->
+                  assert_equal verdict (check (prefix (And clauses)))) [[a; b]; [b; a]] in
+            let one = common GuardAbd.Checks in
+            let unfound = GuardAbd.Undecided "no single index was found for all inner branches" in
+            let split = common unfound in
+            let on prem rows = Impl (prem, A rows) in
+            let pred = NumDefs.Add [lin n; c (-1)] in
+            split (on low [eq (lin i) (lin n)]) (on high [eq (lin i) pred]);
+            split (on low [le (lin i) (lin n); le (lin n) (lin i)]) (on high [eq (lin i) pred]);
+            split (on low [eq (lin j) (lin n); eq (lin i) (lin j)]) (on high [eq (lin i) pred]);
+            one (on low [eq (lin i) (lin n)]) (on high [eq (lin i) (lin n)]);
+            one (on low [eq (lin i) (lin n)]) (on high [eq (lin j) pred]);
+            (* One clause gives a term that the other accepts under its own
+               premise, as an equation or as a bound. *)
+            one (on low [eq (lin i) (lin n)]) (on high [le (c 1) (lin i)]);
+            one (on low [le (lin i) (lin n)]) (on high [le (c 1) (lin i)]);
+            (* Half of [n] would do, but is no integer. *)
+            split (on low [le (NumDefs.Lin (2, 1, i)) (lin n)]) (on high [le (c (-3)) (lin i)]);
+            (* No linear term is at least [-n] and [n], but a relation is. *)
+            one (on low [le (c 0) (NumDefs.Add [lin n; lin i])]) (on high [le (lin n) (lin i)]);
+            (* Only the term [-n] for [j] leaves a relation for [i], whichever
+               of the two is tried first. *)
+            let negated = NumDefs.Lin (-1, 1, n) in
+            List.iter (fun (i, j) ->
+                one (on low [le negated (lin j); le (lin j) (lin i)])
+                  (on high [le (lin j) (c (-1)); le (lin n) (lin i)])) [i, j; j, i];
+            (* Two copies of a clause ask for one witness, though no term is a
+               maximum. *)
+            let maximum = Terms.A (Num_atom (NumDefs.Opti (
+                NumDefs.diff (lin n) (lin i), NumDefs.diff negated (lin i), dummy_loc))) in
+            let copied prem = on prem [maximum; le (c 1) (lin i)] in
+            one (copied [le (c 1) (lin n)]) (copied [le (lin n) (c (-1))]);
+            (* A bound whose term is out of range hides no other. *)
+            one (on low [le (lin i) (lin n);
+                         le (NumDefs.Add [lin i; c min_int]) (c 0)]) (on high [le (c 1) (lin i)]);
+            (* A witness bound before [n] is one constant. *)
+            let before cn = Ex (VarSet.singleton i, All (VarSet.singleton n, cn)) in
+            common ~prefix:before GuardAbd.Checks
+              (on low [le (lin n) (lin i)]) (on high [le (lin i) (lin n)]);
+            (* Nor can its term mention a later universal. *)
+            let around cn = All (VarSet.singleton n, Ex (VarSet.singleton i,
+                All (VarSet.singleton m, cn))) in
+            let when_m k prem = Impl (le k (lin m) :: le (lin m) k :: prem, A [eq (lin i) (lin m)]) in
+            common ~prefix:around GuardAbd.Checks
+              (when_m (lin n) low) (on high [eq (lin i) (lin n)]);
+            common ~prefix:around unfound (when_m (lin n) low) (when_m pred high));
         "a type cannot follow an inner universal" >:: (fun () ->
             fails (scoped [first (lin n)]));
         "one index cannot take two values" >:: (fun () ->
