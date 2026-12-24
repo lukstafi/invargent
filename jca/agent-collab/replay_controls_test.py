@@ -2847,13 +2847,19 @@ def find_tests():
     """Return the top-level test_* functions by name, in file order.
 
     Read from the source, because a second definition of a name replaces the first
-    in the module without a trace.
+    in the module without a trace. Refuses every test that a plain call would not run,
+    and every test_* name of the module that is not a top-level function.
     """
     tests = {}
     for node in ast.parse(Path(__file__).read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
             assert node.name not in tests, f"{node.name} is defined twice"
-            tests[node.name] = globals()[node.name]
+            test = globals()[node.name]
+            assert isinstance(node, ast.FunctionDef), f"{node.name} is async, so a call would not run it"
+            assert not inspect.isgeneratorfunction(test), f"{node.name} is a generator, so a call would not run it"
+            tests[node.name] = test
+    missed = [name for name in globals() if name.startswith("test_") and name not in tests]
+    assert not missed, f"not a top-level function: {', '.join(missed)}"
     return tests
 
 
