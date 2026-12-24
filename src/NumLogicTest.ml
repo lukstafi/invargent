@@ -2007,8 +2007,8 @@ let tests = "NumLogic" >::: [
     let vi n = VNam (Int_sort,n) in
     (* The step fails at every live payload, so [post] alone decides which
        payload is allowed at both keys 0 and 1. *)
-    let refuted ?(inputs=[Lin (1,1,vi "i")]) ?(domain="i=0") post =
-      refuted_package_bound ~max_rows:8192 ~inputs ~result:(vi "l")
+    let refuted ?(max_rows=8192) ?(inputs=[Lin (1,1,vi "i")]) ?(domain="i=0") post =
+      refuted_package_bound ~max_rows ~inputs ~result:(vi "l")
         ~admission:(numeric_formula (domain ^ " ∧ 0<=x ∧ x<=1"))
         ~post:(numeric_formula post) ~bands:[numeric_formula "100<=l"]
         ~required:[] ~successor:(numeric_formula "100<=l") dummy_loc
@@ -2018,15 +2018,124 @@ let tests = "NumLogic" >::: [
       | Some (phi,p) -> Format.asprintf "%a at %a" pr_term p pr_formula phi in
     let at i l = Some ([Eq (Lin (1,1,vi "i"),Cst (i,1),dummy_loc)],Cst (l,1)) in
     let check msg = assert_equal ~msg ~printer in
-    check "the last sample" (at 0 7) (refuted "7 x<=l");
-    check "one past the last sample" None (refuted "8 x<=l");
-    check "below zero" (at 0 (-3)) (refuted "l<= -3 x");
+    (* The key 1 excludes every payload below 20, so the second sample
+       is one that both keys allow (#1161). *)
+    check "a far payload" (at 0 20) (refuted "20 x<=l");
+    check "far below zero" (at 0 (-20)) (refuted "l<= -20 x");
+    check "a fractional limit" (at 0 4) (refuted "7 x<=2 l");
+    check "a choice of limits" (at 0 5) (refuted "-5<=l ∧ min(5 x + -1 l,9 x + l)<=0");
+    (* The proof fits in 60 rows, but projecting the allowed payloads does
+       not. The search then cuts out only the payload it tried. *)
+    check "a projection out of rows" (at 0 1)
+      (refuted ~max_rows:60 "l<=9 ∧ x<=l ∧ 2 x<=l+1 ∧ 3 x<=l+2 ∧ x<=2 l");
+    (* The proof at the excluded payload 0 runs out of rows. The one at
+       payload 1 fits. *)
+    check "a proof out of rows" (at 0 1) (refuted ~max_rows:16 "x<=l");
     check "every payload is excluded" None (refuted "x<=l ∧ l<=2 x ∧ l<=1");
     check "fixed inputs" (Some ([],Cst (3,1))) (refuted ~inputs:[] "3 x<=l");
     check "another input comes before another payload" (at 1 0)
       (refuted ~domain:"0<=i ∧ i<=1" "0<=l ∧ x<=l+i");
     check "unbounded inputs leave room for another payload" (at 0 1)
       (refuted ~domain:"0<=i" "x<=l"));
+  "a rigid successor can break a bound on the rational key (#1161)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    let i = Lin (1,1,vi "i") in
+    let refuted ?(max_rows=8192) ?(domain="i=0 ∧ 0<=x ∧ x<=1") ?(post="l<=1") successor =
+      refuted_package_bound ~max_rows ~inputs:[i] ~result:(vi "l")
+        ~admission:(numeric_formula domain) ~post:(numeric_formula post)
+        ~bands:[numeric_formula "2<=l"] ~required:[]
+        ~successor:(numeric_formula successor) dummy_loc
+      |> Option.map (fun (fixed,payload,_) -> fixed,payload) in
+    let printer = function
+      | None -> "none"
+      | Some (phi,p) -> Format.asprintf "%a at %a" pr_term p pr_formula phi in
+    let at i' l = Some ([Eq (i,Cst (i',1),dummy_loc)],Cst (l,1)) in
+    let check msg = assert_equal ~msg ~printer in
+    check "a key above the result" (at 0 1) (refuted ~post:"x<=l ∧ l<=1" "x + 2<=l");
+    (* The key 1/2 exceeds the result by less than one. *)
+    check "a gap below one" (at 0 0) (refuted ~domain:"i=0 ∧ 0<=x ∧ 2 x<=1" "x<=l");
+    check "a key equal to the result" None
+      (refuted ~domain:"i=0 ∧ 0<=x ∧ x<=1" ~post:"1<=l ∧ l<=1" "x<=l");
+    check "every key allows only a good payload" None (refuted ~post:"x<=l ∧ l<=1" "x<=l");
+    check "a key tied to the input" (at 3 0)
+      (refuted ~domain:"0<=i ∧ i<=9 ∧ 3 x=i" ~post:"l<=0 ∧ 0<=l" "x<=l+2/3");
+    check "a bound without rows" None (refuted ~max_rows:0 "x<=l");
+    (* Only i=j=0 is admitted, and the key 0 meets the first bound there.
+       Violating it needs 2 (i + -1 j)=1. The witness search runs out of rows
+       on this fractional line, and the second bound must still get a sample. *)
+    let exhausted = refuted_package_bound ~max_rows:8192 ~inputs:[i;Lin (1,1,vi "j")]
+        ~result:(vi "l")
+        ~admission:(numeric_formula
+                      "0<=i ∧ 0<=j ∧ i+j<=100000 x ∧ x+2 j<=2 i ∧ x+2 i<=2 j+2")
+        ~post:(numeric_formula "x<=l ∧ 1<=l ∧ l<=1") ~bands:[numeric_formula "2<=l"]
+        ~required:[] ~successor:(numeric_formula "x<=l + -1 ∧ 1<=l + -1") dummy_loc in
+    assert_equal (Some ([0;0],Cst (1,1)))
+      (Option.map (fun (fixed,payload,_) ->
+           List.map (function Eq (_,Cst (n,1),_) -> n | _ -> assert false) fixed,payload)
+         exhausted));
+  "a rigid successor moves past a payload whose proof has no answer (#1161)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    let i = Lin (1,1,vi "i") and l = Lin (1,1,vi "l") in
+    let n k = Cst (k,1) and leq a b = Leq (a,b,dummy_loc) in
+    let refuted ~domain ~post ~band ~required successor =
+      refuted_package_bound ~max_rows:8192 ~inputs:[i] ~result:(vi "l")
+        ~admission:(numeric_formula domain) ~post ~bands:[numeric_formula band] ~required
+        ~successor dummy_loc
+      |> Option.map (fun (fixed,payload,_) -> fixed,payload) in
+    let at payload = Some ([Eq (i,n 0,dummy_loc)],n payload) in
+    let printer = function
+      | None -> "none"
+      | Some (phi,p) -> Format.asprintf "%a at %a" pr_term p pr_formula phi in
+    let check msg = assert_equal ~msg ~printer in
+    (* The key is 1. The proof at payload 0 splits the minima without that
+       fact and runs out of rows, but the projection knows it and keeps 0. *)
+    let choices = List.init 14 (fun j ->
+        Printf.sprintf "min(x + -%d,2 x + -%d)<=0" (j+2) (2*j+5)) in
+    check "a proof out of rows" (at 1)
+      (refuted ~domain:"i=0 ∧ x=1" ~band:"2<=l" ~required:[]
+         ~post:(numeric_formula (String.concat " ∧ "
+              ("0<=l" :: "min(1 + -1 x,3 + -2 x)<=0" :: choices @
+               ["min(x + 1 + -3 l,1 + -1 x)<=0"])))
+         [leq (n 0) (n (-1))]);
+    (* The first sampled payload is 2, and doubling [large] overflows. *)
+    let large = 1 lsl (Sys.int_size-2) in
+    let two_first other = [Subopti (Add [n 2;Lin (-1,1,vi "l")],other,dummy_loc)] in
+    check "a proof with an overflow" (at 0)
+      (refuted ~domain:"i=0 ∧ x=0" ~band:"3<=l" ~required:(two_first l)
+         ~post:[leq (n 0) l; leq (Lin (1,1,VNam (Num_sort,"x"))) (Lin (large,1,vi "l"))]
+         [leq (n 0) (n (-1))]);
+    check "an overflow in the refuted bound" (at 1)
+      (refuted ~domain:"i=0 ∧ x=0" ~band:"3<=l" ~required:(two_first (Add [l;n (-1)]))
+         ~post:[leq (n 1) l] [leq (Lin (large,1,vi "l")) (n 0)]));
+  "a rigid successor builds a bounded number of cells (#1161)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    let i = Lin (1,1,vi "i") in
+    let gaps v = concat_map (fun (a,b) ->
+        numeric_formula (Printf.sprintf "min(%s + -%d,%d + -1 %s)<=0" v a b v)) in
+    let refuted ?(max_rows=8192) ~domain ~post ~band successor =
+      refuted_package_bound ~max_rows ~inputs:[i] ~result:(vi "l") ~admission:domain ~post
+        ~bands:[numeric_formula band] ~required:[]
+        ~successor:(numeric_formula successor) dummy_loc
+      |> Option.map (fun (_,payload,_) -> payload) in
+    let printer = function None -> "none" | Some p -> Format.asprintf "%a" pr_term p in
+    let check msg = assert_equal ~msg ~printer in
+    (* The proof overflows at every payload that is not a multiple of the
+       coefficient's denominator, and the allowed payloads have five parts. *)
+    let overflowing denominator =
+      let scaled = Lin (1 lsl (Sys.int_size-2),denominator,vi "l") in
+      refuted ~domain:(numeric_formula "i=1 ∧ x=0") ~band:"121<=l"
+        ~post:(numeric_formula "2<=l ∧ l<=120" @ gaps "l" [20,25;45,50;70,75;95,100] @
+               [Leq (Lin (1,1,VNam (Num_sort,"x")),scaled,dummy_loc)]) in
+    check "no proof has an answer" None (overflowing 1 "2<=1 ∧ 1<=120");
+    check "the sixth proof has an answer" (Some (Cst (7,1))) (overflowing 7 "2<=1");
+    (* Key 8 excludes payload 0, and payload 11 is allowed. Each inequality
+       first multiplies its cells by the allowed ones. *)
+    let repeated n = refuted ~max_rows:400
+        ~domain:(numeric_formula "i=1 ∧ 0<=x ∧ x<=8" @ gaps "x" [1,3;5,7])
+        ~post:(numeric_formula "x<=l ∧ l<=16" @ gaps "l" [9,11;13,15]) ~band:"17<=l"
+        (String.concat " ∧ " (List.init n (fun _ -> "x<= -1"))) in
+    check "one inequality" (Some (Cst (11,1))) (repeated 1);
+    check "too many inequalities for the cells" None (repeated 40));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in

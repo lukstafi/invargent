@@ -671,6 +671,14 @@ let witness_at_inputs ~max_rows ~integer value inputs phi loc =
 let constant_witness ~max_rows ~integer value phi loc =
   Option.map fst (witness_at_inputs ~max_rows ~integer value [] phi loc)
 
+(* Sampling needs closed rows. Rounding is exact when a strict row relates
+   integers. Any other row becomes stronger, which can only lose a sample. *)
+let close_strict { closed; strict } =
+  let close (a,b,loc) = match flatten ~cmp_v:compare (Leq (a,b,loc)) with
+    | Leq_w w -> Leq (expand_w (round_integer_row ~strict:true w),Cst (0,1),loc)
+    | _ -> assert false in
+  closed @ List.map close strict
+
 (* Samples, each an input and a payload, for a single successor inequality. *)
 let package_input_samples = 8
 
@@ -678,6 +686,14 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
   let complement = function
     | [a] -> (match int_complement a with Some b -> b | None -> raise Not_found)
     | _ -> raise Not_found in
+  (* A query can run out of rows or overflow a coefficient. It then has no
+     answer, but must not end the search: another sample can still refute. *)
+  let attempt query =
+    try Some (query ())
+    with Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
+       | Coefficient_overflow _ -> None in
+  let project f = attempt (fun () ->
+      List.map close_strict (f ~charge:(row_charge (Some max_rows)))) in
   try
     let live = List.map complement bands in
     let premise = live @ required @ admission @ post in
@@ -686,42 +702,82 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
        List.exists (fun t -> VarSet.mem result (fvs_term t) || is_nonlinear_term t) inputs ||
        List.exists is_nonlinear_atom (premise @ successor)
     then None else
-    let regions = List.filter_map (fun bound ->
-        Option.map (fun bad -> bound,bad :: premise) (int_complement bound)) successor in
-    (* Cut a tried sample out of its region. The parts are disjoint, so no
-       inequality meets a sample twice. Each coordinate takes an integer
-       value, so [a < b] is [a + 1 <= b]. *)
+    let input_vars = List.fold_left (fun vs t -> VarSet.union vs (fvs_term t)) VarSet.empty inputs in
+    (* The complement of an inequality on a rational key is strict. Project
+       the key out: what remains relates the inputs and the payload. *)
+    let regions = List.filter_map (fun bound -> match int_complement bound,bound with
+        | Some bad,_ -> Some (bound,[bad :: premise])
+        | None,Leq (a,b,lc) ->
+          let vars = VarSet.filter (fun v ->
+              var_sort v <> Int_sort && not (VarSet.mem v input_vars))
+              (fvs_formula (bound :: premise)) in
+          project (fun ~charge -> region_project_exists_charged ~charge ~vars
+                      [{ closed = premise; strict = [b,a,lc] }])
+          |> Option.map (fun cells -> bound,cells)
+        | _ -> None) successor in
+    (* A region is a list of cells, and stands for their union. After a
+       failed sample, cut the region into disjoint parts that leave the
+       sample out, so no inequality meets a sample twice. The other payloads
+       at its inputs come last, always without the tried one. When a key
+       [excluded] it, limit them to the payloads that every key allows. No
+       proof can exclude one of those, so a region meets this projection at
+       most once. After a proof without an answer, the cut stands alone.
+       Each coordinate takes an integer value, so [a < b] is [a + 1 <= b]. *)
     let less a b = Leq (add a (Cst (1,1)),b,loc) in
-    let rec split region = function
-      | Eq (t,at,_) as here :: rest ->
-        (less t at :: region) :: (less at t :: region) :: split (here :: region) rest
-      | _ -> [] in
-    (* Breadth first, so every inequality has its first sample before any
-       has a second. Only a sample counts against [left]. An empty region
-       costs one query, and each failed sample adds at most two regions per
-       input and two for the payload. The payload comes last, so other
-       inputs are queued before other payloads at the same input. *)
     let opened_result = Lin (1,1,result) in
+    let other_payloads ~excluded admission payload =
+      let allowed = if not excluded then None else
+          let vars = VarSet.remove result
+              (VarSet.union (fvs_formula admission) (fvs_formula post)) in
+          project (fun ~charge -> region_project_forall_charged ~charge ~vars ~admission
+                      [{ closed = post; strict = [] }]) in
+      let cells = Option.value ~default:[[]] allowed in
+      List.map (fun cut -> List.map (List.cons cut) cells)
+        [less opened_result payload; less payload opened_result] in
+    let rec outside payloads = function
+      | Eq (t,at,_) as here :: rest ->
+        [[less t at]] :: [[less at t]] ::
+        List.map (List.map (fun cell -> here :: cell)) (outside payloads rest)
+      | _ -> payloads in
+    (* One allowance for the whole call bounds the cells built between
+       samples. Charge before building them. *)
+    let charge = row_charge (Some max_rows) in
+    let meet region part =
+      charge (List.length region * List.length part);
+      concat_map (fun cell -> List.map (fun limits -> limits @ cell) part) region in
+    (* Breadth first, so every inequality has its first sample before any
+       has a second, and other inputs are queued before other payloads. Only
+       a sample counts against [left]. The search is a shortcut bounded by
+       that budget, and it is not complete. A proof without an answer still
+       spends its sample. An inequality whose projection has no answer, or a
+       cell whose witness search has none, is dropped and not retried. The
+       call ends when the allowance for cells does. A step that needs more
+       goes to inference, which is accepted. *)
     let rec search left = function
-      | (bound,region) :: rest when left > 0 ->
-        (match witness_at_inputs ~max_rows ~integer:true opened_result inputs region loc with
-         | None -> search left rest
+      | (_,[]) :: rest -> search left rest
+      | (bound,(cell :: cells as region)) :: rest when left > 0 ->
+        (match Option.join (attempt (fun () ->
+             witness_at_inputs ~max_rows ~integer:true opened_result inputs cell loc)) with
+         | None -> search left ((bound,cells) :: rest)
          | Some (payload,fixed) ->
            (* Keep the input and payload. The recursive call can choose
               any key admitted at that input, even if the sample did not. *)
            let admission = fixed @ admission in
            let sb = VarMap.singleton result (payload,loc) in
-           let opened = subst_num_formula sb post in
-           let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
-           if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
-           then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
-           else search (left - 1)
-               (rest @ List.map (fun part -> bound,part)
-                   (split region (fixed @ [Eq (opened_result,payload,loc)]))))
+           let refuted () =
+             let opened = subst_num_formula sb post in
+             let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
+             if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
+             then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
+             else None in
+           match attempt refuted with
+           | Some (Some _ as found) -> found
+           | answer -> search (left - 1)
+               (rest @ List.map (fun part -> bound,meet region part)
+                   (outside (other_payloads ~excluded:(answer <> None) admission payload) fixed)))
       | _ -> None in
     search (package_input_samples + List.length regions - 1) regions
-  with Not_found | Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
-     | Coefficient_overflow _ -> None
+  with Not_found | Projection_limit _ | Coefficient_overflow _ -> None
 
 let bounded_integer_points ~max_rows ~max_points value formulas loc =
   let charge = row_charge (Some max_rows) in
