@@ -31,6 +31,7 @@ if str(BENCH_DIR) not in sys.path:
 import constraint_shapes as cs  # noqa: E402
 import evaluate  # noqa: E402
 import recorded_flags  # noqa: E402
+from suite_options import run_suite, write_wrapper  # noqa: E402
 
 
 PROBE_BIN = Path(os.environ.get("SHAPE_PROBE_BIN", str(cs.DEFAULT_PROBE_BIN)))
@@ -936,23 +937,23 @@ class CommandLineTests(unittest.TestCase):
         )
         self.assertEqual(rest, ["prog", "-v", "-k", "pat", "--durations", "3", "--probe", "x"])
 
-    def run_script(self, probe_bin: Path) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, "-B", str(Path(__file__).resolve()),
-             "--probe-bin", str(probe_bin), "--main-bin", str(MAIN_BIN), "-v", *self.TWO_TESTS],
-            capture_output=True, text=True, timeout=600,
-        )
-
-    def test_cli_runs_two_named_tests_with_the_named_probe(self) -> None:
-        # The first named test runs ShapeProbe; the second reads no binary.
-        good = self.run_script(PROBE_BIN)
-        self.assertEqual(good.returncode, 0, good.stderr[-2000:])
-        self.assertIn("Ran 2 tests", good.stderr)
-        for name in self.TWO_TESTS:
-            self.assertIn(name.split(".")[1], good.stderr)
+    def test_cli_runs_two_named_tests_with_the_named_binaries(self) -> None:
+        # The first named test runs ShapeProbe and Main; the second reads no binary.
         with tempfile.TemporaryDirectory(prefix="test_e1_cli_") as td:
+            probe, main = Path(td, "probe"), Path(td, "main")
+            markers = [write_wrapper(probe, PROBE_BIN.resolve()),
+                       write_wrapper(main, MAIN_BIN.resolve())]
+            good = run_suite(__file__, "--probe-bin", str(probe), "--main-bin", str(main),
+                             "-v", *self.TWO_TESTS)
+            self.assertEqual(good.returncode, 0, good.stderr[-2000:])
+            self.assertIn("Ran 2 tests", good.stderr)
+            for name in self.TWO_TESTS:
+                self.assertIn(name.split(".")[1], good.stderr)
+            for ran in markers:
+                self.assertTrue(ran.exists(), f"the suite ran another binary: no {ran.name}")
             missing = Path(td).resolve() / "no-such-probe"
-            bad = self.run_script(missing)
+            bad = run_suite(__file__, "--probe-bin", str(missing), "--main-bin", str(MAIN_BIN),
+                            "-v", *self.TWO_TESTS)
         self.assertNotEqual(bad.returncode, 0, bad.stderr[-2000:])
         self.assertIn("Ran 2 tests", bad.stderr)
         self.assertIn("test_intra_index_repetition_is_not_cross_index_sharing", bad.stderr)

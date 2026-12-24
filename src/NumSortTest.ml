@@ -1654,6 +1654,52 @@ let c4_validate_memo_tests =
     | Ok ((_, ans), _) -> ans
     | Error (e, _) -> assert_failure (label ^ ": expected Ok, got " ^ Printexc.to_string e) in
   [
+    "#1106: an exception in one probe of a branch leaves the next probe to decide" >:: (fun () ->
+      (* The last branch asks for x ≤ 0 against 1 ≤ x. With no failures
+         allowed, the search stops there and probes the branch, first alone
+         and then seeded with x = k. Either probe finds it unsolvable. *)
+      let brs = List.map br_of ["", "x = k"; "", "1 <= x"; "i <= 9", "x <= 0"] in
+      let bvs = List.fold_left (fun acc (_, _, _, c) ->
+          VarSet.union acc (fvs_formula c)) VarSet.empty brs in
+      let q = { empty_q with cmp_v = (fun _ _ -> Same_params); uni_v = (fun _ -> false) } in
+      let run fault =
+        let probes = ref 0 and inside = ref false and stops = ref [] in
+        let module Probed = NumSort.Make (NumLogic) (struct
+            let env () = {
+              (SearchWiring.num_env ()) with
+              NumEnv.quietly = { quietly = fun f ->
+                  incr probes;
+                  inside := true;
+                  Fun.protect ~finally:(fun () -> inside := false) f };
+              on_validate = Some (fun _ ->
+                  if !inside && !probes = 1 then Option.iter raise fault);
+            }
+          end) in
+        let settings = {
+          (SearchWiring.settings_of_globals ()) with
+          nodeadcode = true;
+          on_joint_stop = (fun stop -> stops := stop.JointAbd.probe :: !stops);
+        } in
+        let res = Terms.preserving_fresh_ids (fun () ->
+            Probed.abd ~settings q (mk_abd_call ~bvs ()) ~discard:[] ~negatives:[] brs) in
+        let num_fail = match res with
+          | Error (_, flags) -> flags.num_fail
+          | Ok _ -> assert_failure "expected the zero fail budget to stop abduction" in
+        !probes, !stops, num_fail in
+      let saved = !SearchConfig.num_abd_fail_timeout_count in
+      Fun.protect ~finally:(fun () -> SearchConfig.num_abd_fail_timeout_count := saved)
+        (fun () ->
+           SearchConfig.num_abd_fail_timeout_count := 0;
+           assert_equal ~msg:"the first probe decides" (1, [JointAbd.Resolved], false)
+             (run None);
+           assert_equal ~msg:"the seeded probe decides after an overflow"
+             (2, [JointAbd.Resolved], false)
+             (run (Some NumDefs.Coefficient_overflow));
+           assert_bool "a timeout escapes the probe"
+             (match run (Some Defs.Attempt_timeout) with
+              | exception Defs.Attempt_timeout -> true
+              | _ -> false)));
+
     "c4: R4 validate memo records prem/concl/live hits on full #361 matrix" >:: (fun () ->
       let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
       let saved_nd = !Defs.nodeadcode in

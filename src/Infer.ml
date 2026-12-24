@@ -2495,6 +2495,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             :: shallow_atoms (List.concat_map snd packages) cn
           | Rigid vs ->
             VarSet.fold (fun v acc -> Eqty (TVar v, TVar v, dummy_loc) :: acc) vs []
+          (* A plain hole's report names only its goal and its environment,
+             kept below, although it reads the lambda links too (#929).
+             Keeping their variables would change how inference solves the
+             definition, and with it the order of the conditions in the
+             scheme that the report prints. *)
           | Local_precond (atom, _) ->
             if h.hole_cases <> None || h.hole_guard <> None then [atom] else [])
           h.hole_scope in
@@ -4280,6 +4285,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | _, ([], _, ty) -> Some (solve ty)
           | _ -> None) h.hole_gamma in
       let in_locals = fvs_typs local_types in
+      (* What the entry makes of a rigid variable is as fixed as the variable.
+         Leaving these variables out of [inputs] and [owned] fails closed: no
+         known program has an entry link that binds a rigid variable to a
+         structure with inferred variables. *)
       let rigid_here = images context rigid in
       let visible = VarSet.union rigid_here in_locals in
       let goal = solve h.hole_goal in
@@ -5602,7 +5611,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  if VarSet.subset (fvs_typ t) outer then Some t else None) in
            (* The most premises that hold side by side in an arm. A [let] nests
               what follows it, and its alternatives concern its type alone. An
-              inner [if] or [match] adds a premise for each of its branches. *)
+              inner [if] has a premise in each branch. In an inner [match], a
+              branch without a guard whose pattern matches everything has
+              none. *)
            let rec branches = function
              | A _ | ArmCheck _ | RigidInhab _ -> 0
              | And cs -> List.fold_left (fun n c -> n + branches c) 0 cs
@@ -5614,7 +5625,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               branches inside an arm, while inference needs one for them all,
               as for the result of the inner [if] in
               [pick (if x <= 0 then g (k - 1) else g (k - 2)) (k + k)]. Such a
-              result can pass the check and type nothing. *)
+              result can pass the check and type nothing. Two inner branches
+              with a premise in one arm rule the comparison out. An inner
+              [match] with one guarded branch and a wildcard does not. *)
            let unbranched = lazy (match plain_if with
                | Some (_, else_cn, _) ->
                  branches (fst then_body) <= 1 && branches else_cn <= 1

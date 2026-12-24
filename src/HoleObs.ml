@@ -172,8 +172,8 @@ end) = struct
      - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
        as a function, passing callbacks or closures to opaque callees or
        constructors, applying an unconstrained local [let rec] or one whose
-       RHS captures any outer variable or forms an alias cycle (collection
-       skips its body), caller-dependent closures crossing a branch choice,
+       RHS captures any outer variable (collection skips its body),
+       caller-dependent closures crossing a branch choice,
        refutable [let], or branching/aborting sibling, outer holes captured
        into, applied to, or returned from a branch (an unattached guard hole
        in the body of a captured closure that does not depend on its caller
@@ -234,7 +234,10 @@ end) = struct
      whose name the graph does not bind, and the type [()] a sequence or a unit
      pattern gives a discarded result. For an expression hole that the graph
      does not refuse, [Infer.hole_reports] reads what such uses require from
-     the item's constraint (#1100).
+     the item's constraint (#1100). A guard hole or a case split gets no such
+     reading, so two more uses can leave its goal too general: one of a
+     recursive call's result behind a [let rec] alias (#1099), and one of a
+     local [let rec]'s result after its definition, as in [g 1 + 1] (#1100).
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner
@@ -327,8 +330,10 @@ end) = struct
     rd_written : bool;
     rd_cap_vals : obs_val list;
     rd_has_capture : bool;
-    mutable rd_cyclic : bool;
     mutable rd_val : obs_val;
+    (** A definition can be an alias of another, but no chain of aliases
+        returns to its start: [Terms.let_rec_error] refuses a right-hand side
+        that evaluates to its own name (#1082). *)
     mutable rd_has_h : bool;
     mutable rd_caller_dep : bool;
   }
@@ -895,7 +900,6 @@ end) = struct
             rd_written = (written = Complete_scheme);
             rd_cap_vals = List.map (fun (_, _, v) -> v) rhs_outer;
             rd_has_capture = outer_fvs <> [];
-            rd_cyclic = false;
             rd_val = Ov_none;
             rd_has_h = rhs.oe_lo <= rhs.oe_hi
                        || List.exists (fun (_, _, v) -> obs_val_has_holes v) rhs_outer;
@@ -904,18 +908,6 @@ end) = struct
           Hashtbl.add rec_def_intern key rd;
           rd in
       rd, (x, Ov_rec_def (rd, {outer_ref with rf_inner = true})) :: env in
-    let is_rec_cycle rd = function
-      | Ov_rec_def (rd', _) | Ov_cns_rec (_, _, _, rd', _) -> rd'.rd_id = rd.rd_id
-      | _ -> false in
-    let rec_def_is_cyclic rd =
-      let rec follow seen cur =
-        match cur with
-        | Ov_rec_def (rd', _) ->
-          rd'.rd_cyclic || List.mem rd'.rd_id seen || follow (rd'.rd_id :: seen) rd'.rd_val
-        | Ov_cns_rec (_, _, _, rd', inner) ->
-          rd'.rd_cyclic || follow seen inner
-        | _ -> false in
-      rd.rd_cyclic || follow [rd.rd_id] rd.rd_val in
     let lookup_var env x cns_ref_opt =
       match List.assoc_opt x env with
       | Some (Ov_rec_def (rd, _) as v) ->
@@ -1141,8 +1133,7 @@ end) = struct
         | Oe_letrec (x, rhs, body, written) ->
           let rd, env_rec = intern_rec_def oe.oe_id env x rhs written in
           let v_rhs, rhs_branched = eval ~tail:false env_rec rhs in
-          if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
-          else if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
+          if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
           rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
           rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
           let env_body = (x, Ov_rec_def (rd, outer_ref)) :: env in
@@ -1191,7 +1182,7 @@ end) = struct
           check_cns_ref cns_id;
           List.iter (check_opaque_arg ~allow_unknown:false) rd.rd_cap_vals;
           check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v2;
-          if rd.rd_has_capture || rec_def_is_cyclic rd then set_unavail obs_ambiguous_msg;
+          if rd.rd_has_capture then set_unavail obs_ambiguous_msg;
           intern_cns_ref cns_id (step_cns_params params_opt), false
         | Ov_rec_def (rd, _) ->
           List.iter (check_opaque_arg ~allow_unknown:false) rd.rd_cap_vals;
@@ -1555,7 +1546,8 @@ end) = struct
       | Oe_hole h ->
         let lo, hi = allowed in
         (* Another guard's result that the branches use has a later use
-           there. Inference has already refused every ordinary hole. *)
+           there. Inference refuses ordinary holes when it reports the
+           complete item. *)
         Option.iter (fun gh ->
             List.iter (fun x ->
                 match List.assoc_opt x env with
@@ -1688,8 +1680,7 @@ end) = struct
           use_functions v_rhs;
           use_recurs v_rhs
         end;
-        if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
-        else if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
+        if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
         rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
         rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
         let env_body = (x, Ov_rec_def (rd, outer_ref)) :: env in
@@ -1829,17 +1820,17 @@ end) = struct
             d_apply ~eff_unused ~rel_pos ~immediate_choice:(is_immediate_choice e1)
               allowed v1 arg in
         res, b1 || b2 || b3
-    and d_apply ~eff_unused ~rel_pos ?(seen_rec = []) ~immediate_choice allowed v1 v2 =
+    and d_apply ~eff_unused ~rel_pos ~immediate_choice allowed v1 v2 =
       match v1 with
       | Ov_recur ({rr_source = Rs_value (Ov_result _); _} as r) ->
         use_recur r;
-        d_apply ~eff_unused ~rel_pos ~seen_rec ~immediate_choice allowed Ov_unknown v2
+        d_apply ~eff_unused ~rel_pos ~immediate_choice allowed Ov_unknown v2
       | Ov_recur {rr_source = Rs_value v; rr_written; _} ->
-        let res, br = d_apply ~eff_unused ~rel_pos ~seen_rec ~immediate_choice allowed v v2 in
+        let res, br = d_apply ~eff_unused ~rel_pos ~immediate_choice allowed v v2 in
         recursive_result rr_written res, br
       | Ov_recur r ->
         let res, br =
-          d_apply ~eff_unused ~rel_pos ~seen_rec ~immediate_choice allowed Ov_unknown v2 in
+          d_apply ~eff_unused ~rel_pos ~immediate_choice allowed Ov_unknown v2 in
         if r.rr_depth < recur_depth_limit then recur_of (Rs_applied r), br
         else begin
           use_recur r;
@@ -1876,39 +1867,31 @@ end) = struct
             if bag = Ov_none then next_ref else bag in
         res, false
       | Ov_rec_def (rd, r) ->
-        if rd.rd_cyclic || List.mem rd.rd_id seen_rec then begin
-          mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
-          Ov_unknown, true
-        end else
-          let res, br =
-            d_apply ~eff_unused ~rel_pos ~seen_rec:(rd.rd_id :: seen_rec) ~immediate_choice allowed rd.rd_val v2 in
-          let res = if r.rf_passed then mark_caller_dep res else res in
-          (if r.rf_inner then recursive_result rd.rd_written res else res), br
+        let res, br =
+          d_apply ~eff_unused ~rel_pos ~immediate_choice allowed rd.rd_val v2 in
+        let res = if r.rf_passed then mark_caller_dep res else res in
+        (if r.rf_inner then recursive_result rd.rd_written res else res), br
       | Ov_cns_rec (_, cns_id, params_opt, rd, cur) ->
-        if rd.rd_cyclic then begin
-          mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
-          Ov_unknown, true
-        end else
-          let res, br =
-            d_apply ~eff_unused ~rel_pos ~seen_rec ~immediate_choice allowed cur v2 in
-          let next_params = step_cns_params params_opt in
-          let res' = match res with
-            | Ov_exhausted | Ov_ambiguous _ | Ov_result _ -> res
-            (* A known closure can still take this callee's next argument. *)
-            | Ov_recur {rr_source = Rs_value (Ov_lam _ | Ov_rec_def _ | Ov_cns_rec _); _}
-              when (match next_params with Some ([], _) -> false | _ -> true) ->
-              intern_cns_rec cns_id next_params rd res
-            | Ov_recur _ -> res
-            | Ov_none ->
-              (match next_params with
-               | Some (_ :: _, _) -> intern_cns_ref cns_id next_params
-               | Some ([], false) -> Ov_unknown
-               | Some ([], true) | None -> Ov_none)
-            | _ ->
-              (match next_params with
-               | Some ([], _) -> res
-               | _ -> intern_cns_rec cns_id next_params rd res) in
-          res', br
+        let res, br =
+          d_apply ~eff_unused ~rel_pos ~immediate_choice allowed cur v2 in
+        let next_params = step_cns_params params_opt in
+        let res' = match res with
+          | Ov_exhausted | Ov_ambiguous _ | Ov_result _ -> res
+          (* A known closure can still take this callee's next argument. *)
+          | Ov_recur {rr_source = Rs_value (Ov_lam _ | Ov_rec_def _ | Ov_cns_rec _); _}
+            when (match next_params with Some ([], _) -> false | _ -> true) ->
+            intern_cns_rec cns_id next_params rd res
+          | Ov_recur _ -> res
+          | Ov_none ->
+            (match next_params with
+             | Some (_ :: _, _) -> intern_cns_ref cns_id next_params
+             | Some ([], false) -> Ov_unknown
+             | Some ([], true) | None -> Ov_none)
+          | _ ->
+            (match next_params with
+             | Some ([], _) -> res
+             | _ -> intern_cns_rec cns_id next_params rd res) in
+        res', br
       | Ov_bag (_, _, hole_vs, _) as v ->
         List.iter (iter_val_holes allowed (record_reached_hole ~eff_unused:false ~rel_pos:Pos_consumed)) hole_vs;
         iter_val_holes allowed (record_reached_hole ~eff_unused:false ~rel_pos:Pos_consumed) v2;

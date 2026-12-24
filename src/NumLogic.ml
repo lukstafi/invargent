@@ -1342,6 +1342,12 @@ let clean_ws' iseq eqs = List.filter
 let taut_ineq (vars, cst, _) = vars = [] && cst <=/ !/0
 let taut_strict_ineq (vars, cst, _) = vars = [] && cst </ !/0
 
+(* Record an edge unless a known one between the same nodes is as tight. *)
+let add_tighter edges key (cst, _ as entry) =
+  match Hashtbl.find_opt edges key with
+  | Some (old_cst, _) when old_cst >=/ cst -> ()
+  | _ -> Hashtbl.replace edges key entry
+
 (* Transitive closure modulo constants, keeping the largest (tightest)
    constant offset for every pair of nodes. *)
 let ineq_transitive_cl ~cmp_v edge_l =
@@ -1350,15 +1356,11 @@ let ineq_transitive_cl ~cmp_v edge_l =
   let add_node t loc =
     if loc <> dummy_loc || not (Hashtbl.mem nodes t) then
       Hashtbl.replace nodes t loc in
-  let add_tighter key (cst, _ as entry) =
-    match Hashtbl.find_opt edges key with
-    | Some (old_cst, _) when old_cst >=/ cst -> ()
-    | _ -> Hashtbl.replace edges key entry in
   List.iter
     (fun (t1, t2, cst, loc) ->
        add_node t1 loc;
        add_node t2 dummy_loc;
-       add_tighter (t1, t2) (cst, loc))
+       add_tighter edges (t1, t2) (cst, loc))
     edge_l;
   (* More edges by affine displacement. *)
   Hashtbl.iter
@@ -1368,7 +1370,7 @@ let ineq_transitive_cl ~cmp_v edge_l =
             let vars, diff_cst, _ =
               unexpand_sides ~cmp_v ((i, j), dummy_loc) in
             if vars = [] then
-              add_tighter (i, j) (minus_num diff_cst, loc_union lc1 lc2))
+              add_tighter edges (i, j) (minus_num diff_cst, loc_union lc1 lc2))
          nodes) nodes;
   (* Floyd-Warshall algo *)
   Hashtbl.iter
@@ -1383,7 +1385,7 @@ let ineq_transitive_cl ~cmp_v edge_l =
                    match Hashtbl.find_opt edges (k, j) with
                    | None -> ()
                    | Some (c2, lc2) ->
-                     add_tighter (i, j) (c1 +/ c2, loc_union lc1 lc2))
+                     add_tighter edges (i, j) (c1 +/ c2, loc_union lc1 lc2))
                 nodes)
          nodes)
     nodes;
@@ -1447,21 +1449,23 @@ let representable_lower_bound cst =
   else if cst </ !/min_int then None
   else Some (best_lower_fraction cst)
 
+(* {!add_tighter} for exact keys. *)
+let add_tighter_w key (cst, _ as entry) edges =
+  match CombPairMap.find_opt key edges with
+  | Some (old_cst, _) when old_cst >=/ cst -> edges
+  | _ -> CombPairMap.add key entry edges
+
 (* Transitive closure modulo constants in exact rationals. *)
 let w_transitive_cl edge_l =
-  let add_tighter key (cst, loc) edges =
-    match CombPairMap.find_opt key edges with
-    | Some (old_cst, _) when old_cst >=/ cst -> edges
-    | _ -> CombPairMap.add key (cst, loc) edges in
   let nodes, edges =
     List.fold_left (fun (nodes, edges) (t1, t2, cst, loc) ->
         let nodes = CombMap.add t2 dummy_loc (CombMap.add t1 loc nodes) in
-        let edges = add_tighter (t1, t2) (cst, loc) edges in
+        let edges = add_tighter_w (t1, t2) (cst, loc) edges in
         nodes, edges)
       (CombMap.empty, CombPairMap.empty) edge_l in
   let edges =
     CombMap.fold (fun i lc edges ->
-        add_tighter (i, i) (!/0, lc) edges)
+        add_tighter_w (i, i) (!/0, lc) edges)
       nodes edges in
   let node_keys = List.map fst (CombMap.bindings nodes) in
   List.fold_left (fun edges k ->
@@ -1473,7 +1477,7 @@ let w_transitive_cl edge_l =
                 match CombPairMap.find_opt (k, j) edges with
                 | None -> edges
                 | Some (c2, lc2) ->
-                  add_tighter (i, j) (c1 +/ c2, loc_union lc1 lc2) edges)
+                  add_tighter_w (i, j) (c1 +/ c2, loc_union lc1 lc2) edges)
               edges node_keys)
         edges node_keys)
     edges node_keys
@@ -1521,9 +1525,7 @@ module TermSideTable : SideTable = struct
     let edges = Hashtbl.create 8 in
     List.iter (fun w ->
         let t1, t2, cst, loc = expand_sides_cst w in
-        match Hashtbl.find_opt edges (t1, t2) with
-        | Some (old_cst, _) when old_cst >=/ cst -> ()
-        | _ -> Hashtbl.replace edges (t1, t2) (cst, loc)) ws;
+        add_tighter edges (t1, t2) (cst, loc)) ws;
     cmp_v, edges
   let find_opt (_, edges) k = Hashtbl.find_opt edges k
   let unsplit = unexpand_sides_cst
@@ -1539,9 +1541,7 @@ module ExactSideTable : SideTable = struct
   let of_closed ~cmp_v ws =
     cmp_v, List.fold_left (fun edges w ->
         let left, right, cst, loc = split_sides_w w in
-        CombPairMap.update (left, right) (function
-            | Some (old_cst, _) as known when old_cst >=/ cst -> known
-            | _ -> Some (cst, loc)) edges)
+        add_tighter_w (left, right) (cst, loc) edges)
       CombPairMap.empty ws
   let find_opt (_, edges) k = CombPairMap.find_opt k edges
   let unsplit = unsplit_sides_w
@@ -2968,17 +2968,142 @@ let nearest_in_interval (lo,hi) x =
 (* Rows that the search for forced inequalities may derive. *)
 let tight_row_limit = 8_192
 
+let row_coefficient (vars, c, _) = function
+  | None -> c
+  | Some m -> Option.value ~default:(!/0) (List.assoc_opt m vars)
+
+let rec is_affine = function
+  | Mul _ -> false
+  | Add ts -> List.for_all is_affine ts
+  | Lin _ | Cst _ -> true
+
+let solve_rows ?charge ?ineqn ~cmp_v rows =
+  let eqs, _, _, _ =
+    solve ?charge ?ineqn ~eqn:(List.map (norm_w ~cmp_v) rows)
+      ~cmp_v ~cmp_w:(order_rows cmp_v) (fun _ -> false) in
+  eqs
+
+(* The equations that can bind a hidden coordinate. Solving [z = 2 x - 2 y]
+   together with [1/2 = min_int z] replaces [z] with a constant, so they come
+   from the conjunction rather than from the solved state. An inequality is
+   an equation when these rows force it, as in a cycle of bounds. *)
+let binding_rows ~cmp_v cnj =
+  let eqn, ineqn = partition_map Fun.id (List.filter_map (function
+      | (Eq (a,b,_) | Leq (a,b,_)) as atom when is_affine a && is_affine b ->
+        (match flatten ~cmp_v atom with
+         | Eq_w (_ :: _, _, _ as row) when row_fits_sides row -> Some (Left row)
+         | Leq_w (_ :: _, _, _ as row) when row_fits_sides row -> Some (Right row)
+         | _ -> None)
+      | _ -> None) cnj) in
+  if ineqn = [] then eqn else
+  (* [solve] orders rows by pivot alone, and a bound costs less once a
+     tighter one precedes it. A full order, tightest first, makes the row
+     limit fall in the same place for every order of the conjunction. *)
+  let tightest_first = List.sort (fun a b -> compare_w ~cmp_v b a) in
+  let eqn = tightest_first eqn and ineqn = tightest_first ineqn in
+  match solve_rows ~charge:(row_charge (Some tight_row_limit)) ~ineqn ~cmp_v eqn with
+  | eqs -> eqn @ List.filter (fun row -> zero_p (subst_w ~cmp_v eqs row)) ineqn
+  | exception Projection_limit _ -> eqn
+
+(* The ways the sources witness the candidate once the hidden coordinates are
+   replaced by expressions over its own. Each is a sign, with the entries of
+   the candidate that a literal [min_int] reaches. [related] and [sb] split
+   the solved [rows]: [related] relates the candidate's coordinates to each
+   other, and [sb] gives the hidden ones. *)
+let scale_witnesses ~cmp_v ~equ ~sources ~rows ~related ~sb
+    ((_, _, loc) as candidate) =
+  let roots = fvs_w candidate in
+  (* The candidate's coordinates stay fixed, but rows can also relate them
+     to each other. The image of a hidden coordinate is then fixed only up
+     to the relations from rows linked to it by shared variables. *)
+  let linked = List.fold_left (fun groups row ->
+      let vs = fvs_w row in
+      let touching, rest = List.partition (varset_intersects vs) groups in
+      List.fold_left VarSet.union vs touching :: rest) [] rows in
+  let relations =
+    List.map (fun (m, rhs) -> Coord.vars m, equation_of_binding m rhs)
+      (MonMap.bindings related) in
+  let unknown =
+    let count = ref 0 in
+    fun () -> incr count; Coord.of_var (VId (Num_sort, !count)) in
+  (* One choice of images serves every source, so that two bounds that
+     witness an equation agree on it. *)
+  let shifts =
+    let hidden = List.fold_left (fun acc (_, row, _) ->
+        VarSet.union acc (fvs_w row)) VarSet.empty sources in
+    VarSet.fold (fun v acc ->
+        let near = List.find_opt (VarSet.mem v) linked in
+        let free = List.filter_map (fun (vs, row) ->
+            match near with
+            | Some group when varset_intersects vs group -> Some (unknown (), row)
+            | _ -> None) relations in
+        MonMap.add (Coord.of_var v) free acc)
+      (VarSet.diff hidden roots) MonMap.empty in
+  (* The coefficient at [j] of a source row's image, as a row over the
+     unknown shifts. *)
+  let image ((vars, _, _) as row) =
+    let fixed = subst_w ~cmp_v sb row in
+    let free = List.concat_map (fun (m, k) ->
+        List.map (fun (t, relation) -> t, mult k relation)
+          (Option.value ~default:[] (MonMap.find_opt m shifts))) vars in
+    fun j -> List.map (fun (t, row) -> t, row_coefficient row j) free, row_coefficient fixed j, loc in
+  let coordinates (vars, _, _) = None :: List.map (fun (m, _) -> Some m) vars in
+  let entries = List.filter (fun j -> row_coefficient candidate j <>/ !/0) (coordinates candidate) in
+  let feasible eqn signs =
+    match
+      let eqs = solve_rows ~cmp_v:state_cmp_v eqn in
+      solve ~strict:true ~eqs ~ineqn:signs ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false)
+    with
+    | _ -> true
+    | exception Terms.Contradiction _ -> false in
+  let claims = List.map (fun (equation, ((vars, c, src_loc) as row), marked) ->
+      let scale = unknown () in
+      let whole = image row in
+      let columns = List.sort_uniq compare
+          (List.concat_map coordinates
+             (candidate :: subst_w ~cmp_v sb row :: List.map snd relations)) in
+      let matches = List.map (fun j ->
+          let ts, k, _ = whole j in
+          (scale, minus_num (row_coefficient candidate j)) :: ts, k, loc) columns in
+      (* Substituting [z = x - 2 y] carries a mark on [z] to [x] and [y].
+         The literal can be restored only where nothing else contributes. *)
+      let intact = List.concat_map (fun m ->
+          let rest = image (match m with
+              | None -> vars, !/0, src_loc
+              | Some m -> List.remove_assoc m vars, c, src_loc) in
+          List.map (fun j -> j, rest j :: matches) entries) marked in
+      let claim sign =
+        let signs = [[scale, minus_num sign], !/0, loc] in
+        List.filter_map (fun (j, eqn) ->
+            if feasible eqn signs then Some (j, eqn, signs) else None) intact in
+      equation, claim) sources in
+  let single wanted sign = Seq.filter_map (fun (equation, claim) ->
+      if equation <> wanted then None else
+      match claim sign with
+      | [] -> None
+      | found -> Some (sign, List.map (fun (j, _, _) -> j) found))
+      (List.to_seq claims) in
+  let opposite () =
+    let bounds = List.to_seq (List.filter (fun (equation, _) -> not equation) claims) in
+    Seq.concat_map (fun (_, claim1) ->
+        let above = claim1 !/1 in
+        if above = [] then Seq.empty else
+        Seq.filter_map (fun (_, claim2) ->
+            let both = List.concat_map (fun (j1, eqn1, signs1) ->
+                List.concat_map (fun (j2, eqn2, signs2) ->
+                    if feasible (eqn1 @ eqn2) (signs1 @ signs2) then [j1; j2] else [])
+                  (claim2 !/(-1))) above in
+            if both = [] then None else Some (!/1, both)) bounds) bounds in
+  Seq.memoize (
+    if equ then
+      Seq.append (single true !/1)
+        (Seq.append (single true !/(-1)) (fun () -> opposite () ()))
+    else single false !/1)
+
 (* A pivot loses the scale of [1/2 x <= min_int y]. Only a comparison
    present before flattening can supply it. In particular, combining
    [max_int x] and [-x] across the two sides must not create a source. *)
 let source_scale_detail ~cmp_v cnj =
-  let coefficient (vars, c, _) = function
-    | None -> c
-    | Some m -> Option.value ~default:(!/0) (List.assoc_opt m vars) in
-  let rec affine = function
-    | Mul _ -> false
-    | Add ts -> List.for_all affine ts
-    | Lin _ | Cst _ -> true in
   let rec marks sign acc = function
     | Lin (j,1,v) when j = min_int -> (Some (V [v]),sign) :: acc
     | Cst (j,1) when j = min_int -> (None,sign) :: acc
@@ -2987,41 +3112,16 @@ let source_scale_detail ~cmp_v cnj =
   let source = function
     | (Eq (a,b,_) | Leq (a,b,_)) as atom ->
       let marked = marks !/1 (marks !/(-1) [] b) a in
-      if marked = [] || not (affine a && affine b) then None else
+      if marked = [] || not (is_affine a && is_affine b) then None else
       let equation, ((vars,c,_) as row) = match flatten ~cmp_v atom with
         | Eq_w w -> true, w | Leq_w w -> false, w | _ -> assert false in
-      let marked = List.filter (fun (m,s) -> coefficient row m =/ s */ !/min_int) marked in
+      let marked = List.filter (fun (m,s) -> row_coefficient row m =/ s */ !/min_int) marked in
       if marked = [] || not (row_fits_atom row) ||
          (is_integer_num c && List.for_all (fun (_,k) -> is_integer_num k) vars)
       then None else Some (equation, row, List.map fst marked)
     | _ -> None in
   let sources = lazy (List.filter_map source cnj) in
-  let solve_rows ?charge ?ineqn ~cmp_v rows =
-    let eqs, _, _, _ =
-      solve ?charge ?ineqn ~eqn:(List.map (norm_w ~cmp_v) rows)
-        ~cmp_v ~cmp_w:(order_rows cmp_v) (fun _ -> false) in
-    eqs in
-  (* The equations that can bind a hidden coordinate. Solving [z = 2 x - 2 y]
-     together with [1/2 = min_int z] replaces [z] with a constant, so they come
-     from the conjunction rather than from the solved state. An inequality is
-     an equation when these rows force it, as in a cycle of bounds. *)
-  let bindings = lazy (
-    let eqn, ineqn = partition_map Fun.id (List.filter_map (function
-        | (Eq (a,b,_) | Leq (a,b,_)) as atom when affine a && affine b ->
-          (match flatten ~cmp_v atom with
-           | Eq_w (_ :: _, _, _ as row) when row_fits_sides row -> Some (Left row)
-           | Leq_w (_ :: _, _, _ as row) when row_fits_sides row -> Some (Right row)
-           | _ -> None)
-        | _ -> None) cnj) in
-    if ineqn = [] then eqn else
-    (* [solve] orders rows by pivot alone, and a bound costs less once a
-       tighter one precedes it. A full order, tightest first, makes the row
-       limit fall in the same place for every order of the conjunction. *)
-    let tightest_first = List.sort (fun a b -> compare_w ~cmp_v b a) in
-    let eqn = tightest_first eqn and ineqn = tightest_first ineqn in
-    match solve_rows ~charge:(row_charge (Some tight_row_limit)) ~ineqn ~cmp_v eqn with
-    | eqs -> eqn @ List.filter (fun row -> zero_p (subst_w ~cmp_v eqs row)) ineqn
-    | exception Projection_limit _ -> eqn) in
+  let bindings = lazy (binding_rows ~cmp_v cnj) in
   let recover eqs ~equ ((vars, _, loc) as candidate) =
     let roots = fvs_w candidate in
     let is_root m = match Coord.as_var m with
@@ -3045,99 +3145,15 @@ let source_scale_detail ~cmp_v cnj =
     let rows = solved @ bindings in
     let related, sb = MonMap.partition (fun m _ -> is_root m)
         (if solved = [] then bound else solve_rows ~cmp_v rows) in
-    (* The candidate's coordinates stay fixed, but rows can also relate them
-       to each other. The image of a hidden coordinate is then fixed only up
-       to the relations from rows linked to it by shared variables. *)
-    let linked = List.fold_left (fun groups row ->
-        let vs = fvs_w row in
-        let touching, rest = List.partition (varset_intersects vs) groups in
-        List.fold_left VarSet.union vs touching :: rest) [] rows in
-    let relations =
-      List.map (fun (m, rhs) -> Coord.vars m, equation_of_binding m rhs)
-        (MonMap.bindings related) in
     (* Substitution merges rows sorted by the order it is given. *)
     let sources = List.map (fun (equation, row, marked) ->
         equation, norm_w ~cmp_v row, marked) (Lazy.force sources) in
-    let unknown =
-      let count = ref 0 in
-      fun () -> incr count; Coord.of_var (VId (Num_sort, !count)) in
-    (* One choice of images serves every source, so that two bounds that
-       witness an equation agree on it. *)
-    let shifts =
-      let hidden = List.fold_left (fun acc (_, row, _) ->
-          VarSet.union acc (fvs_w row)) VarSet.empty sources in
-      VarSet.fold (fun v acc ->
-          let near = List.find_opt (VarSet.mem v) linked in
-          let free = List.filter_map (fun (vs, row) ->
-              match near with
-              | Some group when varset_intersects vs group -> Some (unknown (), row)
-              | _ -> None) relations in
-          MonMap.add (Coord.of_var v) free acc)
-        (VarSet.diff hidden roots) MonMap.empty in
-    (* The coefficient at [j] of a source row's image, as a row over the
-       unknown shifts. *)
-    let image ((vars, _, _) as row) =
-      let fixed = subst_w ~cmp_v sb row in
-      let free = List.concat_map (fun (m, k) ->
-          List.map (fun (t, relation) -> t, mult k relation)
-            (Option.value ~default:[] (MonMap.find_opt m shifts))) vars in
-      fun j -> List.map (fun (t, row) -> t, coefficient row j) free, coefficient fixed j, loc in
-    let coordinates (vars, _, _) = None :: List.map (fun (m, _) -> Some m) vars in
-    let entries = List.filter (fun j -> coefficient candidate j <>/ !/0) (coordinates candidate) in
-    let feasible eqn signs =
-      match
-        let eqs = solve_rows ~cmp_v:state_cmp_v eqn in
-        solve ~strict:true ~eqs ~ineqn:signs ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false)
-      with
-      | _ -> true
-      | exception Terms.Contradiction _ -> false in
-    let claims = List.map (fun (equation, ((vars, c, src_loc) as row), marked) ->
-        let scale = unknown () in
-        let whole = image row in
-        let columns = List.sort_uniq compare
-            (List.concat_map coordinates
-               (candidate :: subst_w ~cmp_v sb row :: List.map snd relations)) in
-        let matches = List.map (fun j ->
-            let ts, k, _ = whole j in
-            (scale, minus_num (coefficient candidate j)) :: ts, k, loc) columns in
-        (* Substituting [z = x - 2 y] carries a mark on [z] to [x] and [y].
-           The literal can be restored only where nothing else contributes. *)
-        let intact = List.concat_map (fun m ->
-            let rest = image (match m with
-                | None -> vars, !/0, src_loc
-                | Some m -> List.remove_assoc m vars, c, src_loc) in
-            List.map (fun j -> j, rest j :: matches) entries) marked in
-        let claim sign =
-          let signs = [[scale, minus_num sign], !/0, loc] in
-          List.filter_map (fun (j, eqn) ->
-              if feasible eqn signs then Some (j, eqn, signs) else None) intact in
-        equation, claim) sources in
-    let single wanted sign = Seq.filter_map (fun (equation, claim) ->
-        if equation <> wanted then None else
-        match claim sign with
-        | [] -> None
-        | found -> Some (sign, List.map (fun (j, _, _) -> j) found))
-        (List.to_seq claims) in
-    let opposite () =
-      let bounds = List.to_seq (List.filter (fun (equation, _) -> not equation) claims) in
-      Seq.concat_map (fun (_, claim1) ->
-          let above = claim1 !/1 in
-          if above = [] then Seq.empty else
-          Seq.filter_map (fun (_, claim2) ->
-              let both = List.concat_map (fun (j1, eqn1, signs1) ->
-                  List.concat_map (fun (j2, eqn2, signs2) ->
-                      if feasible (eqn1 @ eqn2) (signs1 @ signs2) then [j1; j2] else [])
-                    (claim2 !/(-1))) above in
-              if both = [] then None else Some (!/1, both)) bounds) bounds in
-    let witnesses = Seq.memoize (
-      if equ then
-        Seq.append (single true !/1)
-          (Seq.append (single true !/(-1)) (fun () -> opposite () ()))
-      else single false !/1) in
+    let witnesses =
+      scale_witnesses ~cmp_v ~equ ~sources ~rows ~related ~sb candidate in
     (* A mark that reaches [j] intact leaves [min_int] there. *)
     let rows = Seq.concat_map (fun (sign, js) ->
         Seq.map (fun j ->
-            mult (sign */ abs_num (!/min_int // coefficient candidate j)) candidate)
+            mult (sign */ abs_num (!/min_int // row_coefficient candidate j)) candidate)
           (List.to_seq js)) witnesses in
     let first_fit fits = Seq.find fits rows in
     (* An unsplit row has [min_int] at its largest entry, so its scale is

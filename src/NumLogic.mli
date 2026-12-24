@@ -399,8 +399,8 @@ type source_scale_result =
     equation without one, publishes a two-summand integer split spelling of
     the first of these that satisfies [row_fits_split_eq]: a scaled image, the
     normalized candidate, the original candidate. The last two keep their own
-    scale and need not contain [min_int]. Otherwise returns [Scale_blocked]. Partial application shares the source and affine
-    rows. *)
+    scale and need not contain [min_int]. Otherwise returns [Scale_blocked].
+    Partial application shares the source and affine rows. *)
 val source_scale_detail :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   NumDefs.formula -> w_subst -> equ:bool -> w -> source_scale_result

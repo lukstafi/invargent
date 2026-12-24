@@ -228,6 +228,7 @@
   ../bench/constraint_shapes.py
   ../bench/evaluate.py
   ../bench/recorded_flags.py
+  ../bench/suite_options.py
   ../bench/auto_settings.tsv
   ../bench/programs_0014e1ea.tsv
   (source_tree ../bench/examples_0014e1ea)
