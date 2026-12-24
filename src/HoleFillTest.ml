@@ -41,6 +41,11 @@ datacons None : ∀n. Plain n
 datatype Signed : int
 datacons Natural : ∀n[0 ≤ n]. Integer n ⟶ Signed n
 datacons Negative : ∀n[n ≤ -1]. Signed n
+datatype Pack
+datacons Packed : ∀n. Integer n ⟶ Pack
+datatype Cell : num
+datacons Cell : ∀n. Integer n ⟶ Cell n
+external let content : ∀n. Cell n → Integer n = "fun x -> x"
 external let minus : Integer (-1) = "-1"
 external let zero : Integer 0 = "0"
 external let four : Integer 4 = "4"
@@ -82,6 +87,8 @@ let infer ?on_holes source =
       ignore (InvarGenT.infer ~check:false ?on_holes
                 (Infer.normalize_program program)))
 
+let breaks_contract = String.starts_with ~prefix:"The written type of"
+
 (* A message missing here fails the case, so that a new reason to refuse a
    program is classified before it can hide a lost requirement. *)
 let outcome_of_failure = function
@@ -91,6 +98,8 @@ let outcome_of_failure = function
       (Defs.Type_sort, ("Type mismatch" | "Occurs check fail"), _, _) -> Mismatch
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     Out_of_range
+  (* The program with its hole keeps the written type, or it is not judged. *)
+  | Defs.Report_toplevel (msg, _) when breaks_contract msg -> Mismatch
   | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
     when List.mem msg [
         "term abduction failed"; "Quantifier violation"; "Unreachable match arm";
@@ -100,11 +109,11 @@ let outcome_of_failure = function
   | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> Gave_up
   | exn -> raise exn
 
-let fill source filling =
+let fill ?(declare = "") source filling =
   match String.split_on_char '?' source with
   | [before; after] ->
     let filled = before ^ filling ^ after in
-    (match infer filled with
+    (match infer (declare ^ filled) with
      | () -> Accepted
      | exception exn ->
        try outcome_of_failure exn with exn ->
@@ -124,10 +133,14 @@ let window = List.init 16 (fun i -> i - 4)
    together with every implication of the report. At fixed values an atom is
    true or false, so no premise has to be proved from the others.
 
+   A filling must fit every caller. A report leaves a variable to the callers
+   when it is in the type of a variable in the hole's scope and [callers]
+   holds, and then each value that the facts allow must have such a point.
+
    Only values in [window] are tried. When all the right ones lie outside it,
    a filling is excluded wrongly. If inference accepts that filling, the test
    fails, so the limit cannot hide a lost requirement. *)
-let admits r ty =
+let admits ?(callers = false) r ty =
   match r.Holes.goal with
   | None -> assert_failure "a report without a goal"
   | Some goal ->
@@ -145,8 +158,20 @@ let admits r ty =
       | v :: rest -> List.exists (fun value ->
           let phi = equals v value :: phi in
           possible phi && has_point phi rest) window in
-    possible [] && List.for_all (fun {Holes.premise; _} ->
-        not (possible premise) || has_point premise variables) r.conditional
+    let fits phi = possible phi && List.for_all (fun {Holes.premise; _} ->
+        not (possible (premise @ phi)) || has_point (premise @ phi) variables) r.conditional in
+    let chosen = if not callers then [] else
+        List.filter (fun v -> Defs.var_sort v = Defs.Int_sort) (Defs.VarSet.elements
+          (Terms.fvs_typs (List.filter_map (fun b ->
+               let vs, _, ty = b.Holes.scheme in
+               if b.Holes.local && vs = [] then Some ty else None) r.bindings))) in
+    let rec for_all phi = function
+      | [] -> fits phi
+      | v :: rest -> List.for_all (fun value ->
+          let phi = equals v value :: phi in
+          Result.is_error (Infer.check_conjunction_sat Defs.empty_q (phi @ r.given))
+          || for_all phi rest) window in
+    for_all [] chosen
 
 type verdict =
   | Agrees
@@ -190,6 +215,7 @@ let report_of source =
   match infer ~on_holes:(fun rs -> reports := rs @ !reports) source with
   | exception (Terms.Contradiction _ | Terms.NoAnswer _ | Defs.Attempt_timeout
               | Fun.Finally_raised Defs.Attempt_timeout) -> None
+  | exception (Defs.Report_toplevel (msg, _)) when breaks_contract msg -> None
   | () ->
     (match !reports with
      | [r] -> Some r
@@ -199,7 +225,7 @@ let report_of source =
 (** The report and the verdict on it. The [open_fillings] use the variables in
     the scope of the hole. A report of "any type" admits them, and a refusal
     is needless only when inference accepts them too. *)
-let judge ?(open_fillings = []) source =
+let judge ?(open_fillings = []) ?callers source =
   match report_of source with
   | None -> None
   | Some r ->
@@ -213,7 +239,7 @@ let judge ?(open_fillings = []) source =
       | Holes.Unreached | Holes.Unsolved ->
         assert_failure (Printf.sprintf "%s: %s" source report)
       | Holes.Goal ->
-        let admitted = List.map (fun (_, _, ty) -> admits r ty) fillings in
+        let admitted = List.map (fun (_, _, ty) -> admits ?callers r ty) fillings in
         let results = List.map2 (fun admitted (name, filling, _) ->
             name, admitted, fill source filling) admitted fillings in
         let names p = List.filter_map (fun ((name, _, _) as result) ->
@@ -304,6 +330,23 @@ let passed g =
       "let m = fun x -> Two (x, g x) in "] in
   helper, bind ^ use
 
+(* A use of the integer [x] beside [y], an integer that the callers choose. *)
+let use_beside g x y = pick g [
+    sp "assert num %s <= 3; " x; sp "assert num 0 <= %s; " x;
+    sp "assert num %s <= %s; " x y; sp "assert num %s <= %s; " y x;
+    sp "assert num %s <= 3; " y;
+    sp "assert num %s + 1 <= 3; " x; sp "assert num 2 * %s <= 3; " x;
+    sp "let _ = Two (%s, %s) in " x y; sp "let _ = Two (%s, 0) in " x;
+    sp "let (_, _) = %s in " x; sp "let _ = %s in " x]
+
+let uses_beside g x y =
+  String.concat "" (List.init (1 + g.int 3) (fun _ ->
+      let use = use_beside g x y in
+      match g.int 8 with
+      | 0 -> sp "let _ = (match %s with y when %s <= 1 -> (%s0) | _ -> 0) in " y y use
+      | 1 -> sp "let m = fun y -> (%s0) in " use
+      | _ -> use))
+
 let maybe_rec g = pick g [""; " rec"]
 let hole_result g = pick g [
     "?"; "?"; "?"; "(?, 0)"; "(fun z -> ?)"; "(match u with True -> ? | False -> 0)"]
@@ -333,11 +376,17 @@ let rec choice g depth =
 let wide_refusal = "a refusal wider than needed"
 let correct = "a correct report, which a fix must keep"
 let item_use = "#1100: a use that only the item's constraint shows"
+let callers_choose = "#1151: callers that choose an index"
+let other_body = "#1151: a bound that the body of another function asserts"
+(* Each use has its own instance of the hole's type, and the report does not
+   say that the two have one index. *)
+let two_uses = "two uses of a generalized hole in one bound"
 
 type family = {
   name : string;
   numeric_guard : bool;
   open_fillings : string list;  (** See {!judge}. *)
+  callers : bool;  (** See {!admits}. *)
   generate : gen -> string;
   marks : string;  (** The {!mark} of each program in the fixed run. *)
   known : (string * (string * verdict) list) list;
@@ -345,18 +394,18 @@ type family = {
 }
 
 let families = [
-  { name = "a bound hole"; numeric_guard = true; open_fillings = [];
+  { name = "a bound hole"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in %s0" (maybe_rec g) (uses g "h"));
     marks = "rrrr=rr-rrrrr-rrr=-r-=rr=rrr==";
     known = [] };
-  { name = "a local function's result"; numeric_guard = true; open_fillings = [];
+  { name = "a local function's result"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let%s g = fun k -> %s in %s0"
         (maybe_rec g) (hole_result g) (uses g "(g True)"));
     marks = "----=r=rr=---rr-rr==r--r-==rrr";
     known = [] };
-  { name = "a local recursive call"; numeric_guard = true; open_fillings = [];
+  { name = "a local recursive call"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let rec g = fun k -> %s%s in %s"
         (uses g "(g True)") (hole_result g)
@@ -364,7 +413,7 @@ let families = [
     marks = "rrr---rr=-=r=r-rrr--=r-=r-rrr-";
     known = [] };
   { name = "a recursive result passed on"; numeric_guard = false;
-    open_fillings = ["k"; "(k, k)"];
+    open_fillings = ["k"; "(k, k)"]; callers = false;
     generate = (fun g ->
       let helper, use = passed g in
       sp "let f = fun u -> %slet rec g = fun k -> %s%s in %s"
@@ -380,12 +429,12 @@ let families = [
         Refuses_needlessly;
       ];
     ] };
-  { name = "a toplevel recursive call"; numeric_guard = false; open_fillings = [];
+  { name = "a toplevel recursive call"; numeric_guard = false; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
     marks = "-=-=-=======-====r=----===-===";
     known = [] };
-  { name = "a callback's argument"; numeric_guard = true; open_fillings = [];
+  { name = "a callback's argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in let%s g = fun b -> %s in let _ = g (fun x -> %s) in 0"
         (maybe_rec g) (maybe_rec g)
@@ -406,7 +455,7 @@ let families = [
         Refuses_needlessly;
       ];
     ] };
-  { name = "an argument"; numeric_guard = true; open_fillings = [];
+  { name = "an argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> (fun x -> %s0) ?" (uses g "x"));
     marks = "=-====rr-====-=-=-r=r===r====!";
@@ -416,10 +465,102 @@ let families = [
         Refuses_needlessly;
       ];
     ] };
-  { name = "a choice's arms"; numeric_guard = true; open_fillings = [];
+  { name = "a choice's arms"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u v -> (fun x -> %s) ?" (choice g 1));
     marks = "==-====-======================";
     known = [] };
+  { name = "a signature"; numeric_guard = true; open_fillings = ["u"]; callers = true;
+    generate = (fun g ->
+      let facts = pick g [""; ""; "[0 ≤ n]"; "[n ≤ 3]"] in
+      let rec_ = maybe_rec g in
+      sp "let f : ∀n%s. Integer n → Bool = fun u -> let%s h = ? in %sTrue"
+        facts rec_ (uses_beside g "h" "u"));
+    marks = "====r-r-=rr=-=r=-r-=r--=?--=?=";
+    known = [] };
+  { name = "a local signature"; numeric_guard = true; open_fillings = []; callers = true;
+    generate = (fun g ->
+      let before, inside = pick g ["", "let h = ? in "; "", "let rec h = ? in ";
+                                   "let h = ? in ", ""; "let rec h = ? in ", ""] in
+      sp "let f = fun w -> %slet rec m : ∀n. Integer n → Bool = fun u -> %s%sTrue in True"
+        before inside (uses_beside g "h" "u"));
+    marks = "--==r-=-r=r-r--r-r?rr=r==r-=--";
+    known = [] };
+  { name = "a constructor pattern"; numeric_guard = true; open_fillings = []; callers = true;
+    generate = (fun g ->
+      let before, inside = pick g ["", "let h = ? in "; "", "let rec h = ? in ";
+                                   "let h = ? in ", ""; "let rec h = ? in ", ""] in
+      sp "let f = fun b -> %smatch b with Packed u -> %s%sTrue"
+        before inside (uses_beside g "h" "u"));
+    marks = "-=rr?-===-=-r=-rr=rrr?--rr?rr-";
+    known = [] };
+  { name = "a multiple"; numeric_guard = true; open_fillings = []; callers = false;
+    generate = (fun g ->
+      let rec_ = maybe_rec g in
+      let factor = pick g ["2"; "3"; "-2"; "0"; "1"] in
+      let use = pick g [
+          sp "assert num %s * h <= 3; " factor; sp "assert num 0 <= %s * h; " factor;
+          sp "assert num %s * h + 1 <= 3; " factor; sp "let _ = Two (%s * h, 0) in " factor;
+          sp "let _ = Two (%s * h, 8) in " factor;
+          sp "let _ = positive (%s * h) in " factor;
+          sp "assert num h + %s * h <= 3; " factor] in
+      place g (sp "let%s h = ? in " rec_ ^ use) |> sp "let f = fun u -> %s0");
+    marks = "======r==!=!==r=rr====?=======";
+    known = [
+      two_uses, [
+        {|let f = fun u -> let rec h = ? in assert num h + 3 * h <= 3; 0|},
+        Admits "4";
+        {|let f = fun u -> let m = fun y -> (let rec h = ? in assert num h + 1 * h <= 3; 0) in let _ = m 0 in 0|},
+        Admits "4";
+      ];
+    ] };
+  { name = "a hole under a constructor"; numeric_guard = true; open_fillings = []; callers = false;
+    generate = (fun g ->
+      let use () = pick g [
+          "let _ = Two (h, Cell 0) in "; "let _ = Two (h, Cell four) in "; "let _ = h in ";
+          "let _ = positive (content h) in "; "assert num (content h) <= 3; ";
+          "let _ = (match h with Cell x -> assert num x <= 3; 0) in ";
+          "let _ = content h + 1 in "] in
+      let rec_ = maybe_rec g in
+      let bind = pick g ["Cell ?"; "Cell ?"; "Cell ?"; "Cell (? + 1)"; "(Cell ?, 0)"] in
+      let bind = if bind = "(Cell ?, 0)" then sp "let (h, _) = %s in " bind
+        else sp "let%s h = %s in " rec_ bind in
+      let first = use () in
+      sp "let f = fun u -> %s%s%s0" bind first (if g.int 3 = 0 then use () else ""));
+    marks = "r-r=rrrrr=r-=rrrrrrrrrrr-r=rrr";
+    known = [] };
+  { name = "a local helper"; numeric_guard = false; open_fillings = []; callers = false;
+    generate = (fun g ->
+      let body = pick g [
+          "positive x"; "x + 1"; "0"; "x"; "let _ = positive x in x"; "assert num x <= 3; 0";
+          "(match u with True -> positive x | False -> True)"; "fun y -> below x y"] in
+      let helper = sp "let rec h = fun x -> %s in " body in
+      let call x = pick g [
+          sp "let _ = h %s in " x; sp "let _ = h %s in " x; sp "let m = fun y -> h %s in " x;
+          sp "let _ = h (id %s) in " x; "let _ = h 0 in "] in
+      match g.int 4 with
+      | 0 -> sp "let f = fun u -> %slet p = ? in %s0" helper (call "p")
+      | 1 -> sp "let f = fun u -> %slet rec p = ? in %s0" helper (call "p")
+      | 2 -> sp "let rec g = fun u -> %s%s?" helper (call "(g True)")
+      | _ -> sp "let f = fun u -> %slet rec g = fun k -> ? in %s0" helper (call "(g 0)"));
+    marks = "!r==!====!r!==!=====r!==rr=r=r";
+    known = [
+      other_body, [
+        {|let rec g = fun u -> let rec h = fun x -> let _ = positive x in x in let _ = h (g True) in ?|},
+        Admits "-1";
+        {|let f = fun u -> let rec h = fun x -> assert num x <= 3; 0 in let rec p = ? in let m = fun y -> h p in 0|},
+        Admits "4";
+        {|let f = fun u -> let rec h = fun x -> assert num x <= 3; 0 in let rec p = ? in let _ = h p in 0|},
+        Admits "4";
+        {|let f = fun u -> let rec h = fun x -> (match u with True -> positive x | False -> True) in let rec g = fun k -> ? in let m = fun y -> h (g 0) in 0|},
+        Admits "-1";
+        {|let rec g = fun u -> let rec h = fun x -> positive x in let _ = h (g True) in ?|},
+        Admits "-1";
+      ];
+      wide_refusal, [
+        {|let f = fun u -> let rec h = fun x -> 0 in let rec g = fun k -> ? in let _ = h (g 0) in 0|},
+        Refuses_needlessly;
+      ];
+    ] };
 ]
 
 (* At [-1] some [v] meets either conclusion, and none meets both. *)
@@ -491,6 +632,36 @@ let named = [
     {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
     "Integer n", Agrees;
   ];
+  callers_choose, [
+    {|let f : ∀n. Integer n → Bool = fun u -> let p = ? in assert num p <= 3; True|},
+    "Integer k, k ≤ 3", Agrees;
+    {|let f : ∀n. Integer n → Bool = fun u -> let p = ? in assert num p <= u; assert num p <= 3; True|},
+    "Integer k, k ≤ n, k ≤ 3", Unsettled;
+    {|let f = fun b -> match b with Packed u -> let p = ? in assert num p <= 3; True|},
+    "Integer k, k ≤ 3", Agrees;
+    {|let f = fun b -> let p = ? in match b with Packed u -> assert num p <= u; True|},
+    "unavailable: hole requirement may restrict an index that a caller chooses", Refused;
+  ];
+  "#1151: a multiple of the hole", [
+    {|let f = fun u -> let p = ? in assert num 3 * p <= 3; 0|},
+    "Integer n, 3 n ≤ 3", Agrees;
+    {|let f = fun u -> let rec p = ? in let _ = Two (2 * p, 8) in 0|},
+    "Integer 4", Agrees;
+    {|let f = fun u -> let p = ? in assert num 0 * p <= 3; 0|},
+    "Integer n", Agrees;
+  ];
+  "#1151: a hole under a constructor", [
+    {|let f = fun w -> let rec h = Cell ? in let _ = Two (h, Cell 0) in True|},
+    "Integer n, 0 = n", Agrees;
+    {|let f = fun w -> let rec h = Cell ? in True|},
+    "Integer n", Agrees;
+    {|let f = fun w -> let rec h = Cell ? in let _ = Two (h, Cell 0) in let _ = Two (h, Cell four) in True|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+  ];
+  other_body, [
+    {|let rec g = fun k -> let rec h = fun x -> positive x in let _ = h (g 0) in ?|},
+    "Integer n", Admits "-1";
+  ];
   "#1101: a function with a branch", [
     {|let f = fun u -> (fun x -> match u with True -> positive x | False -> True) ?|},
     "Integer n, 0 ≤ n", Agrees;
@@ -541,8 +712,9 @@ let list_entries title = function
   | [] -> []
   | entries -> [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
 
-let judge_all { open_fillings; _ } sources =
-  List.map (fun source -> source, Option.map snd (judge ~open_fillings source)) sources
+let judge_all { open_fillings; callers; _ } sources =
+  List.map (fun source ->
+      source, Option.map snd (judge ~open_fillings ~callers source)) sources
 
 let disagreements judged =
   List.filter_map (function
@@ -588,8 +760,15 @@ let sweep_family family =
     let judged = judge_all family (programs ~seed ~count family) in
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
-    Printf.printf "%s: %d programs judged\n%!" family.name
-      (List.length (List.filter (fun (_, v) -> v <> None) judged));
+    let count kind = List.length (List.filter (fun (_, verdict) -> kind verdict) judged) in
+    Printf.printf "%s: %d programs judged: %d agree, %d refused, %d unsettled, \
+                   %d with a lost requirement, %d with an excluded filling, \
+                   %d refused needlessly\n%!" family.name
+      (count Option.is_some) (count ((=) (Some Agrees))) (count ((=) (Some Refused)))
+      (count ((=) (Some Unsettled)))
+      (count (function Some (Admits _ | Admits_and_excludes _) -> true | _ -> false))
+      (count (function Some (Excludes _ | Admits_and_excludes _) -> true | _ -> false))
+      (count ((=) (Some Refuses_needlessly)));
     if found <> [] then
       assert_failure (String.concat "\n" (list_entries
         (Printf.sprintf "%d disagreements outside the fixed run's list"
@@ -598,7 +777,7 @@ let sweep_family family =
              compare (String.length a, a) (String.length b, b)) found)))
 
 let check_named cause (source, report, verdict) =
-  match judge source with
+  match judge ~callers:(cause = callers_choose) source with
   | None -> assert_failure ("inference does not finish " ^ source)
   | Some found ->
     assert_equal ~msg:(cause ^ "\n" ^ source)
@@ -615,11 +794,38 @@ let check_joint source =
       (List.filter_map (fun (name, _, ty) ->
            if List.mem name integers && admits r ty then Some name else None) fillings)
 
+(* The greatest or least integer that each report of #1151 admits, and the next
+   one, which inference refuses. *)
+let boundaries = [
+  {|let f : ∀n. Integer n → Bool = fun u -> let p = ? in assert num p <= 3; True|}, 3, 4;
+  {|let f = fun u -> let p = ? in assert num 3 * p <= 3; 0|}, 1, 2;
+  {|let f = fun u -> let p = ? in assert num -2 * p <= 3; 0|}, -1, -2;
+  {|let f = fun w -> let rec h = Cell ? in let _ = Two (h, Cell 2) in True|}, 2, 1;
+  {|let f = fun w -> let rec h = Cell ? in let _ = Two (h, Cell 2) in True|}, 2, 3;
+]
+
+let check_boundary (source, within, beyond) =
+  match report_of source with
+  | None -> assert_failure ("inference does not finish " ^ source)
+  | Some r ->
+    let try_integer value =
+      let ty = Terms.(TCons (CNam "Integer", [num (NumDefs.Cst (value, 1))])) in
+      let admitted = admits ~callers:true r ty in
+      let declare = sp "external let filled : Integer (%d) = \"0\"\n" value in
+      value, admitted, fill ~declare source "filled" = Accepted in
+    assert_equal ~msg:source
+      ~printer:(fun results -> String.concat ", " (List.map (fun (value, admitted, accepted) ->
+          sp "%d admitted: %b, accepted: %b" value admitted accepted) results))
+      [within, true, true; beyond, false, false]
+      (List.map try_integer [within; beyond])
+
 let tests = "HoleFill" >::: [
     "#1101: one value meets every implication" >:: (fun () ->
         List.iter check_joint joint);
     "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
+    "#1151: the integers on both sides of a bound" >:: (fun () ->
+        List.iter check_boundary boundaries);
     "#1100: fixed run" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family family)) families;
     "#1100: wide sweep" >::: List.map (fun family ->

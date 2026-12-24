@@ -339,6 +339,65 @@ let tests = "Infer" >::: [
             (match published_ty with TCons (t, [TVar _]) when t = numtype -> true | _ -> false))
         shapes);
 
+  "#1151: Contract.has_witnesses" >::: List.map
+    (fun (name, expected, facts, chosen, inner, later, clauses) ->
+       name >:: (fun () ->
+           Terms.reset_state ();
+           Infer.reset_state ();
+           assert_equal ~printer:string_of_bool expected
+             (Contract.has_witnesses ~facts ~chosen:(Defs.vars_of_list chosen)
+                ~inner:(Defs.vars_of_list inner) ~later:(Defs.vars_of_list later) clauses)))
+    (let open Defs in
+     let open Terms in
+     let open NumDefs in
+     let var s = VNam (Int_sort, s) in
+     let k = var "k" and j = var "j" and n = var "n" and m = var "m" in
+     let x = VNam (Num_sort, "x") in
+     let v x = Lin (1, 1, x) and int c = Cst (c, 1) in
+     let times c x = Lin (c, 1, x) in
+     let atom a = A (Num_atom a) in
+     let (<=) a b = atom (Leq (a, b, dummy_loc)) in
+     let (=) a b = atom (Eq (a, b, dummy_loc)) in
+     let max_is a b c = atom (Opti (diff b a, diff c a, dummy_loc)) in
+     let min_is a b c = atom (Opti (diff a b, diff a c, dummy_loc)) in
+     let always = List.map (fun a -> [], a) in
+     [ "one side", true, [], [k], [], [], always [v n <= v k; v m <= v k];
+       "both sides", false, [], [k], [], [], always [v n <= v k; v k <= v m];
+       "both sides that a fact orders", true, [v n <= v m], [k], [], [],
+       always [v n <= v k; v k <= v m];
+       "a caller's index at a bound", false, [], [k], [], [], always [v k <= int 3; v n <= int 3];
+       "an even index", false, [], [k], [], [], always [times 2 k = v n];
+       (* There is a value for [k], but no step here is exact. *)
+       "a half that two bounds round", false, [], [k], [], [],
+       always [v n <= times 2 k; times 2 k <= add (v n) (int 1)];
+       "a half with one side", true, [], [k], [], [], always [times 2 k <= v n];
+       "a maximum", true, [], [k], [], [], always [max_is (v k) (v n) (int 0)];
+       "a maximum under a bound", false, [], [k], [], [],
+       always [max_is (v k) (v n) (int 0); v k <= int 3];
+       "a minimum over a bound", false, [], [k], [], [],
+       always [min_is (v k) (v n) (int 3); int 0 <= v k];
+       "a minimum over a bound that a fact gives", true, [int 0 <= v n], [k], [], [],
+       always [min_is (v k) (v n) (int 3); int 0 <= v k];
+       (* The minimum meets this bound, but no step here shows it. *)
+       "a minimum under a bound", false, [], [k], [], [],
+       always [min_is (v k) (v n) (int 3); v k <= int 3];
+       "a maximum of a rational index", false, [], [k], [], [],
+       always [max_is (v k) (v x) (int 0)];
+       "a bound that the value cancels out of", false, [], [k], [], [],
+       always [add (v k) (v n) <= v k];
+       "guards that overlap", false, [], [k], [], [],
+       [[v n <= int 10], v k <= int 3; [int 5 <= v n], int 4 <= v k];
+       "guards that do not overlap", true, [], [k], [], [],
+       [[v n <= int 10], v k <= int 3; [int 11 <= v n], int 4 <= v k];
+       "a guard on the value", false, [], [k], [], [], [[v k <= int 3], v n <= v k];
+       "a later index", false, [], [k], [], [n], always [v n <= v k];
+       "a later index and a value chosen after it", true, [], [k], [j], [n],
+       always [v n <= v j];
+       "a later index through a value chosen after it", false, [], [k], [j], [n],
+       always [v n <= v j; v j <= v k];
+       "a value defined by a later index", false, [], [k], [], [n], always [v k = v n];
+     ]);
+
   "#183: Contract.covers_written_domain uses max_rows instead of a fixed extremum count cap" >::
     (fun () ->
       Terms.reset_state ();

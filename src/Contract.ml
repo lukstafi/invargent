@@ -529,32 +529,51 @@ let make_eq_atom ~w_set ~w_order a b =
     else
       [Eqty (a, b, dummy_loc)]
 
+(* The definition that an equation gives to a variable in [private_set]: a
+   numeric one with coefficient ±1, or an order or lattice one that is a side
+   of the equation. *)
+let linear_definition private_set = function
+  | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
+    (match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
+     | None -> None
+     | Some (vars, cst) ->
+       List.find_map (fun (v, c) ->
+           if not (VarSet.mem v private_set)
+              || not (Num.eq_num (Num.abs_num c) (Num.num_of_int 1)) then None
+           else
+             let rest = List.remove_assoc v vars in
+             let sign = Num.minus_num c in
+             let rhs_lin =
+               List.map (fun (u, k) -> u, Num.mult_num sign k) rest,
+               Num.mult_num sign cst in
+             (try
+                let rhs = term_of_linear rhs_lin in
+                if not (VarSet.mem v (NumDefs.fvs_term rhs))
+                   && subsort (NumDefs.term_sort rhs) (var_sort v)
+                then Some (v, Alien (Num_term rhs))
+                else None
+              with Not_found -> None)) vars)
+  | _ -> None
+
+let direct_definition private_set = function
+  | Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, t, _)))
+    when VarSet.mem v private_set && not (VarSet.mem v (OrderDefs.fvs_term t)) ->
+    Some (v, Alien (Order_term t))
+  | Terms.A (Order_atom (OrderDefs.Eq (t, OrderDefs.OVar v, _)))
+    when VarSet.mem v private_set && not (VarSet.mem v (OrderDefs.fvs_term t)) ->
+    Some (v, Alien (Order_term t))
+  | Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v, t, _)))
+    when VarSet.mem v private_set && not (VarSet.mem v (LatticeDefs.fvs_term t)) ->
+    Some (v, Alien (Lattice_term t))
+  | Terms.A (Lattice_atom (LatticeDefs.Eq (t, LatticeDefs.LVar v, _)))
+    when VarSet.mem v private_set && not (VarSet.mem v (LatticeDefs.fvs_term t)) ->
+    Some (v, Alien (Lattice_term t))
+  | _ -> None
+
 (* Eliminate any private numeric variable defined linearly with coefficient ±1. *)
 let elim_linear_private ~private_set atoms =
   let rec loop rem_priv atoms =
-    let defines = function
-      | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
-        (match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
-         | None -> None
-         | Some (vars, cst) ->
-           List.find_map (fun (v, c) ->
-               if not (VarSet.mem v rem_priv)
-                  || not (Num.eq_num (Num.abs_num c) (Num.num_of_int 1)) then None
-               else
-                 let rest = List.remove_assoc v vars in
-                 let sign = Num.minus_num c in
-                 let rhs_lin =
-                   List.map (fun (u, k) -> u, Num.mult_num sign k) rest,
-                   Num.mult_num sign cst in
-                 (try
-                    let rhs = term_of_linear rhs_lin in
-                    if not (VarSet.mem v (NumDefs.fvs_term rhs))
-                       && subsort (NumDefs.term_sort rhs) (var_sort v)
-                    then Some (v, Alien (Num_term rhs))
-                    else None
-                  with Not_found -> None)) vars)
-      | _ -> None in
-    match List.find_map defines atoms with
+    match List.find_map (linear_definition rem_priv) atoms with
     | None -> rem_priv, atoms
     | Some (v, rhs) ->
       let sb = VarMap.singleton v (rhs, dummy_loc) in
@@ -569,21 +588,7 @@ let elim_linear_private ~private_set atoms =
 (* Eliminate any private order or lattice variable given by a direct equation. *)
 let elim_direct_ord_lat ~private_set atoms =
   let rec loop rem_priv atoms =
-    let defines = function
-      | Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, t, _)))
-        when VarSet.mem v rem_priv && not (VarSet.mem v (OrderDefs.fvs_term t)) ->
-        Some (v, Alien (Order_term t))
-      | Terms.A (Order_atom (OrderDefs.Eq (t, OrderDefs.OVar v, _)))
-        when VarSet.mem v rem_priv && not (VarSet.mem v (OrderDefs.fvs_term t)) ->
-        Some (v, Alien (Order_term t))
-      | Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v, t, _)))
-        when VarSet.mem v rem_priv && not (VarSet.mem v (LatticeDefs.fvs_term t)) ->
-        Some (v, Alien (Lattice_term t))
-      | Terms.A (Lattice_atom (LatticeDefs.Eq (t, LatticeDefs.LVar v, _)))
-        when VarSet.mem v rem_priv && not (VarSet.mem v (LatticeDefs.fvs_term t)) ->
-        Some (v, Alien (Lattice_term t))
-      | _ -> None in
-    match List.find_map defines atoms with
+    match List.find_map (direct_definition rem_priv) atoms with
     | None -> rem_priv, atoms
     | Some (v, rhs) ->
       let sb = VarMap.singleton v (rhs, dummy_loc) in
@@ -604,6 +609,141 @@ let dedup_atoms atoms =
   List.fold_left (fun acc a ->
       if List.exists (same_atom a) acc then acc else a :: acc) [] atoms
   |> List.rev
+
+exception Undecided
+
+(* The inequality [sum c_i v_i + cst <= 0] with integer coefficients that have
+   no common factor. Over integers the constant is rounded, which loses no
+   solution. [exact] says that it was not. *)
+let integer_row (vars, cst) =
+  let open Num in
+  let denominator c = Ratio.denominator_ratio (Ratio.normalize_ratio (ratio_of_num c)) in
+  let fold f z = List.fold_left (fun acc (_, c) -> f acc c) z vars in
+  let scale = num_of_big_int
+      (fold (fun acc c -> lcm_big_int acc (denominator c)) Big_int.unit_big_int) in
+  let factor = fold (fun acc c ->
+      Big_int.gcd_big_int acc (big_int_of_num (c */ scale))) Big_int.zero_big_int in
+  let scale = if Big_int.sign_big_int factor = 0 then scale
+    else scale // num_of_big_int factor in
+  let cst = cst */ scale in
+  let rounded = if List.for_all (fun (v, _) -> var_sort v = Int_sort) vars
+    then ceiling_num cst else cst in
+  List.map (fun (v, c) -> v, c */ scale) vars, rounded, rounded =/ cst
+
+(* Whether [chosen] and [inner] have values that meet every clause, whatever
+   values that meet [facts] the other variables take. A clause is an atom with
+   its premise. A value of an [inner] variable may depend on all the others,
+   and that of a [chosen] one on all but [later].
+
+   Each variable is eliminated only by a step that is exact over the integers,
+   so that nothing is left out: an equation defines it, or each of its lower
+   bounds is paired with each of its upper bounds, and one of the two has
+   coefficient 1. The clauses left must follow from [facts]. The answer is
+   [false] whenever such a step is missing or a solver stops at a limit. *)
+let has_witnesses ~facts ~chosen ~inner ~later clauses =
+  let open Num in
+  let zero = num_of_int 0 and one = num_of_int 1 in
+  let proved (prem, a) =
+    match unimplied_checked ~round_int:true (prem @ facts) [a] with
+    | Unimplied rest -> rest = []
+    | Unsat_premise -> true
+    | Limit _ -> false in
+  (* The clauses that [facts] leave to show, each once. *)
+  let unproved clauses =
+    let repeats (prem, a) (prem', a') =
+      same_atom a a' && List.equal same_atom prem prem' in
+    List.rev (List.fold_left (fun acc clause ->
+        if proved clause || List.exists (repeats clause) acc then acc
+        else clause :: acc) [] clauses) in
+  let mentions vs a = not (VarSet.disjoint vs (fvs_atom a)) in
+  let rec define chosen inner clauses =
+    let definition = List.find_map (function
+        | [], a ->
+          let find vs = match linear_definition vs a with
+            | None -> direct_definition vs a
+            | found -> found in
+          (match find inner with
+           | None -> Option.bind (find chosen) (fun (v, t) ->
+               if VarSet.disjoint later (fvs_typ t) then Some (v, t) else None)
+           | found -> found)
+        | _ -> None) clauses in
+    match definition with
+    | None -> chosen, inner, clauses
+    | Some (v, t) ->
+      let subst phi = List.map norm_num_atom
+          (subst_formula (VarMap.singleton v (t, dummy_loc)) phi) in
+      (* A chosen variable depends on what its definition mentions. *)
+      let inherited = if VarSet.mem v chosen then VarSet.inter inner (fvs_typ t)
+        else VarSet.empty in
+      define (VarSet.remove v (VarSet.union chosen inherited))
+        (VarSet.remove v (VarSet.diff inner inherited))
+        (unproved (List.concat_map (fun (prem, a) ->
+             List.map (fun a -> subst prem, a) (subst [a])) clauses)) in
+  let row t = match linear_of_term t with
+    | None -> raise Undecided
+    | Some row -> integer_row row in
+  let minus a b = NumDefs.Add [a; NumDefs.scale_term (-1) 1 b] in
+  let nonpositive t =
+    norm_num_atom (Terms.A (Num_atom (NumDefs.Leq (t, NumDefs.Cst (0, 1), dummy_loc)))) in
+  let eliminate clauses v =
+    let on_v, rest = List.partition (fun (_, a) -> VarSet.mem v (fvs_atom a)) clauses in
+    if on_v = [] then clauses
+    (* The variable could also falsify the premise. *)
+    else if List.exists (fun (prem, _) -> VarSet.mem v (fvs_formula prem)) clauses
+    then raise Undecided
+    else
+      let extrema, bounds = List.partition_map (function
+          | prem, Terms.A (Num_atom (NumDefs.Opti (a, b, _))) ->
+            Either.Left [prem, row a; prem, row b]
+          | prem, Terms.A (Num_atom (NumDefs.Leq (a, b, _))) ->
+            Either.Right [prem, row (minus a b)]
+          | prem, Terms.A (Num_atom (NumDefs.Eq (a, b, _))) ->
+            Either.Right [prem, row (minus a b); prem, row (minus b a)]
+          | _ -> raise Undecided) on_v in
+      let coefficient (_, (vars, _, _)) =
+        Option.value ~default:zero (List.assoc_opt v vars) in
+      let extremum = List.concat extrema in
+      (* The variable can cancel out of a bound, which then stays to be shown. *)
+      let free, bounds = List.partition (fun r -> coefficient r =/ zero)
+          (List.concat bounds) in
+      let is_lower r = coefficient r </ zero in
+      let integral (_, (vars, _, _)) =
+        List.for_all (fun (w, _) -> var_sort w = Int_sort) vars in
+      let lower, upper = List.partition is_lower (extremum @ bounds) in
+      (* The least of the upper bounds, or the greatest of the lower ones, is a
+         value for the variable where nothing else bounds it on that side. *)
+      (match extrema with
+       | [] -> ()
+       | [[_, (_, _, exact1) as r1; _, (_, _, exact2) as r2]]
+         when exact1 && exact2 && coefficient r1 =/ coefficient r2
+              && (var_sort v <> Int_sort || integral r1 && integral r2)
+              && abs_num (coefficient r1) =/ one
+              && List.for_all (fun r -> is_lower r <> is_lower r1) bounds -> ()
+       | _ -> raise Undecided);
+      let pair (prem1, (vars1, cst1, _) as l) (prem2, (vars2, cst2, _) as u) =
+        let a = abs_num (coefficient l) and b = coefficient u in
+        if var_sort v = Int_sort
+           && not (integral l && integral u && (a =/ one || b =/ one))
+        then raise Undecided;
+        let scale c = List.map (fun (w, d) -> w, c */ d) in
+        let sum = term_of_linear
+            (scale b vars1 @ scale a vars2, b */ cst1 +/ a */ cst2) in
+        dedup_atoms (prem1 @ prem2), nonpositive sum in
+      if List.compare_length_with lower 32 > 0 || List.compare_length_with upper 32 > 0
+      then raise Undecided;
+      let free = List.map (fun (prem, (vars, cst, _)) ->
+          prem, nonpositive (term_of_linear (vars, cst))) free in
+      unproved (free @ List.concat_map (fun l -> List.map (pair l) upper) lower) @ rest in
+  try
+    let chosen, inner, clauses = define chosen inner
+        (unproved (List.map (fun (prem, a) ->
+             List.map norm_num_atom prem, norm_num_atom a) clauses)) in
+    let clauses = List.fold_left eliminate clauses (VarSet.elements inner) in
+    if List.exists (fun (prem, a) ->
+        mentions chosen a && not (VarSet.disjoint later (fvs_formula (a :: prem)))) clauses
+    then raise Undecided;
+    List.fold_left eliminate clauses (VarSet.elements chosen) = []
+  with Undecided | Not_found | NumDefs.Coefficient_overflow -> false
 
 let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
     ~written:(w_vs, w_phi, w_ty) ~published:(s_vs, s_phi, s_ty) () =
