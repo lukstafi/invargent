@@ -4736,7 +4736,7 @@ external let id : ∀a. a → a = "fun x -> x"
       let r = function y when " ^ guard ^ " -> (assert num " ^ bound ^ " <= h; True) | _ -> True in True" in
    let unpack = "fun b -> match b with MkP x -> let rec h = ? in let _ = Two (h, x) in " in
    (* The reports of a program's holes in source order. *)
-   let callers = `Refused "an index that a caller chooses" in
+   let callers = `Refused "an index or a type that a caller chooses" in
    let check (label, program, expected) =
        label >:: (fun () ->
            let rs, _ = run_hole_obs_test ~unanswered:true ({hole|datatype Two : type
@@ -5070,6 +5070,18 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "call at a written index under a guard",
      "let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let rec m = fun x -> \
       (match u with y when u <= 10 -> (let _ = Two (h, u) in 0) | _ -> 0) in True",
+     [callers];
+     (* The arm makes the written type [Bool], so [v] and [True] both fill the
+        hole. *)
+     "call at a type that an arm gives the scheme's",
+     "datatype Tag : type\ndatacons TBool : Tag Bool\ndatacons TInt : Tag Int\n\
+      let f : ∀a. Tag a → a → Bool = fun t v -> let rec h = ? in let rec m = fun x -> \
+      (match t with TBool -> (let _ = Two (h, True) in 0) | TInt -> 0) in True",
+     [callers];
+     "call at the scheme's type under an arm that gives it",
+     "datatype Tag : type\ndatacons TBool : Tag Bool\ndatacons TInt : Tag Int\n\
+      let f : ∀a. Tag a → a → Bool = fun t v -> let rec h = ? in let rec m = fun x -> \
+      (match t with TBool -> (let _ = Two (h, v) in 0) | TInt -> 0) in True",
      [callers];
    ]]);
   ("#888: ignored local argument" >:::

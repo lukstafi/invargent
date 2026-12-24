@@ -235,7 +235,7 @@ end) = struct
      pattern gives a discarded result. For an expression hole that the graph
      does not refuse, [Infer.hole_reports] reads what such uses require from
      the item's constraint (#1100). It refuses the hole where those requirements
-     could restrict an index that a caller chooses (#1151). A guard hole or a case split gets no such
+     could restrict an index or a type that a caller chooses (#1151). A guard hole or a case split gets no such
      reading, so two more uses can leave its goal too general: one of a
      recursive call's result behind a [let rec] alias (#1099), and one of a
      local [let rec]'s result after its definition, as in [g 1 + 1] (#1100).
@@ -369,7 +369,7 @@ end) = struct
   let obs_external_cb_msg = "hole requirement depends on a constrained function passed as a callback"
   let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
   let obs_later_use_msg = "hole requirement depends on a later use of its result"
-  let obs_callers_msg = "hole requirement may restrict an index that a caller chooses"
+  let obs_callers_msg = "hole requirement may restrict an index or a type that a caller chooses"
   let obs_recursive_use_msg = "hole requirement depends on a use of a recursive call's result"
   let obs_detached_guard_msg =
     "hole requirement may depend on the detached branches of a guard hole"

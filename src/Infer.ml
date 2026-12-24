@@ -6304,7 +6304,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let goal = solve h.hole_goal in
     (* Whether a call leaves every index of the type free, so that only bounds
        with premises of their own restrict it. *)
-    let states_nothing own ty bounds =
+    let frees_indices own ty bounds =
       let rec indices acc = function
         | TCons (_, args) -> List.fold_left indices acc args
         | Fun (a, b) -> indices (indices acc a) b
@@ -6316,6 +6316,30 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | None -> false) indices
       && List.compare_lengths indices (unique_sorted indices) = 0
       && List.for_all (fun (under, _) -> under <> []) bounds in
+    let renames_goal own ty =
+      same_up_to_private (own, ty, [])
+        (VarSet.diff (fvs_typ goal) (fvs_typ ty), goal, []) in
+    (* Whether a premise may equate types that differ at the hole, as a
+       constructor pattern can. *)
+    let equates_types under =
+      let equations = List.filter (function Eqty _ -> true | _ -> false) under in
+      match unify ~use_quants:false empty_q
+              (subst_formula given_sep.cnj_typ equations) with
+      | exception (Contradiction _ | NoAnswer _) -> true
+      | sep ->
+        let images = List.map (fun v -> var_of_typ (subst_typ sep.cnj_typ (TVar v)))
+            (VarSet.elements (VarSet.filter (fun v -> var_sort v = Type_sort)
+                                (VarSet.union in_scope rigid))) in
+        List.mem None images
+        || List.compare_lengths images (unique_sorted images) <> 0 in
+    (* Whether a call under a premise says more than some caller needs. A
+       filling has one type for all callers, so a bound on their indices leaves
+       the constructors of that type to be stated. Equal types do not: the
+       filling can then have either. *)
+    let guards_type own ty bounds under =
+      not (holds_at_hole under)
+      && not (frees_indices own ty bounds
+              && (renames_goal own ty || not (equates_types under))) in
     (* The type a call fixes under a premise is not known to hold elsewhere. *)
     let guarded_call = ref false in
     let visited = ref [] in
@@ -6361,8 +6385,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     (bounds passed conditions equations ty) in
                 let hidden = VarSet.of_list (List.map snd (varmap_to_assoc fresh)) in
                 let shown, bounds = define_hidden hidden (hvsubst_typ ren ty) bounds in
-                if callers_choose && not (states_nothing hidden shown bounds)
-                   && not (holds_at_hole call_under) then guarded_call := true;
+                if callers_choose && guards_type hidden shown bounds call_under
+                then guarded_call := true;
                 at_calls path (VarSet.union created fresh_vars) passed conditions equations
                   ((hidden, shown, bounds) :: acc) ty)
                 acc calls)

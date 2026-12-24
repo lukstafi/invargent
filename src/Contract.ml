@@ -617,18 +617,10 @@ exception Undecided
    solution. [exact] says that it was not. *)
 let integer_row (vars, cst) =
   let open Num in
-  let denominator c = Ratio.denominator_ratio (Ratio.normalize_ratio (ratio_of_num c)) in
-  let fold f z = List.fold_left (fun acc (_, c) -> f acc c) z vars in
-  let scale = num_of_big_int
-      (fold (fun acc c -> lcm_big_int acc (denominator c)) Big_int.unit_big_int) in
-  let factor = fold (fun acc c ->
-      Big_int.gcd_big_int acc (big_int_of_num (c */ scale))) Big_int.zero_big_int in
-  let scale = if Big_int.sign_big_int factor = 0 then scale
-    else scale // num_of_big_int factor in
-  let cst = cst */ scale in
+  let vars, cst, () = NumLogic.norm_by_gcd (NumLogic.norm_by_lcd (vars, cst, ())) in
   let rounded = if List.for_all (fun (v, _) -> var_sort v = Int_sort) vars
     then ceiling_num cst else cst in
-  List.map (fun (v, c) -> v, c */ scale) vars, rounded, rounded =/ cst
+  vars, rounded, rounded =/ cst
 
 (* Whether [chosen] and [inner] have values that meet every clause, whatever
    values that meet [facts] the other variables take. A clause is an atom with

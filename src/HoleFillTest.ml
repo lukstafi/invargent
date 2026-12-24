@@ -87,7 +87,11 @@ let infer ?on_holes source =
       ignore (InvarGenT.infer ~check:false ?on_holes
                 (Infer.normalize_program program)))
 
-let breaks_contract = String.starts_with ~prefix:"The written type of"
+(* Whether inference refuses the written type, or could not decide about it. *)
+let breaks_contract msg =
+  if Aux.contains msg " is a contract, and the inferred type needs more:" then Some Mismatch
+  else if Aux.contains msg " is a contract, and the check could not decide" then Some Gave_up
+  else None
 
 (* A message missing here fails the case, so that a new reason to refuse a
    program is classified before it can hide a lost requirement. *)
@@ -99,7 +103,8 @@ let outcome_of_failure = function
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     Out_of_range
   (* The program with its hole keeps the written type, or it is not judged. *)
-  | Defs.Report_toplevel (msg, _) when breaks_contract msg -> Mismatch
+  | Defs.Report_toplevel (msg, _) when breaks_contract msg <> None ->
+    Option.get (breaks_contract msg)
   | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
     when List.mem msg [
         "term abduction failed"; "Quantifier violation"; "Unreachable match arm";
@@ -215,7 +220,7 @@ let report_of source =
   match infer ~on_holes:(fun rs -> reports := rs @ !reports) source with
   | exception (Terms.Contradiction _ | Terms.NoAnswer _ | Defs.Attempt_timeout
               | Fun.Finally_raised Defs.Attempt_timeout) -> None
-  | exception (Defs.Report_toplevel (msg, _)) when breaks_contract msg -> None
+  | exception (Defs.Report_toplevel (msg, _)) when breaks_contract msg <> None -> None
   | () ->
     (match !reports with
      | [r] -> Some r
@@ -640,7 +645,7 @@ let named = [
     {|let f = fun b -> match b with Packed u -> let p = ? in assert num p <= 3; True|},
     "Integer k, k ≤ 3", Agrees;
     {|let f = fun b -> let p = ? in match b with Packed u -> assert num p <= u; True|},
-    "unavailable: hole requirement may restrict an index that a caller chooses", Refused;
+    "unavailable: hole requirement may restrict an index or a type that a caller chooses", Refused;
   ];
   "#1151: a multiple of the hole", [
     {|let f = fun u -> let p = ? in assert num 3 * p <= 3; 0|},
@@ -812,11 +817,14 @@ let check_boundary (source, within, beyond) =
       let ty = Terms.(TCons (CNam "Integer", [num (NumDefs.Cst (value, 1))])) in
       let admitted = admits ~callers:true r ty in
       let declare = sp "external let filled : Integer (%d) = \"0\"\n" value in
-      value, admitted, fill ~declare source "filled" = Accepted in
+      value, admitted, match fill ~declare source "filled" with
+        | Accepted -> "accepted"
+        | Mismatch | Out_of_range -> "refused"
+        | Gave_up -> "undecided" in
     assert_equal ~msg:source
-      ~printer:(fun results -> String.concat ", " (List.map (fun (value, admitted, accepted) ->
-          sp "%d admitted: %b, accepted: %b" value admitted accepted) results))
-      [within, true, true; beyond, false, false]
+      ~printer:(fun results -> String.concat ", " (List.map (fun (value, admitted, outcome) ->
+          sp "%d admitted: %b, %s" value admitted outcome) results))
+      [within, true, "accepted"; beyond, false, "refused"]
       (List.map try_integer [within; beyond])
 
 let tests = "HoleFill" >::: [
