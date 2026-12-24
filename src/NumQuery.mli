@@ -79,7 +79,8 @@ val constant_witness :
     when [admission] already fixes the inputs. Each band must be a single
     integer comparison. Return the sampled input equalities, payload and
     instantiated inequality, or [None] on a miss or limit. The refutation
-    is a shortcut: a step that exhausts the samples goes to the search. *)
+    is a shortcut: a step that exhausts the samples, or the [max_rows]
+    cells built between them, goes to the search. *)
 val refuted_package_bound :
   max_rows:int -> inputs:NumDefs.term list -> result:Defs.var_name ->
   admission:NumDefs.formula -> post:NumDefs.formula -> bands:NumDefs.formula list ->

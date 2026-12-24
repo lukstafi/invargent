@@ -2107,6 +2107,35 @@ let tests = "NumLogic" >::: [
     check "an overflow in the refuted bound" (at 1)
       (refuted ~domain:"i=0 ∧ x=0" ~band:"3<=l" ~required:(two_first (Add [l;n (-1)]))
          ~post:[leq (n 1) l] [leq (Lin (large,1,vi "l")) (n 0)]));
+  "a rigid successor builds a bounded number of cells (#1161)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    let i = Lin (1,1,vi "i") in
+    let gaps v = concat_map (fun (a,b) ->
+        numeric_formula (Printf.sprintf "min(%s + -%d,%d + -1 %s)<=0" v a b v)) in
+    let refuted ?(max_rows=8192) ~domain ~post ~band successor =
+      refuted_package_bound ~max_rows ~inputs:[i] ~result:(vi "l") ~admission:domain ~post
+        ~bands:[numeric_formula band] ~required:[]
+        ~successor:(numeric_formula successor) dummy_loc
+      |> Option.map (fun (_,payload,_) -> payload) in
+    let printer = function None -> "none" | Some p -> Format.asprintf "%a" pr_term p in
+    let check msg = assert_equal ~msg ~printer in
+    (* The proof overflows at every payload that is not a multiple of the
+       coefficient's denominator, and the allowed payloads have five parts. *)
+    let overflowing denominator =
+      let scaled = Lin (1 lsl (Sys.int_size-2),denominator,vi "l") in
+      refuted ~domain:(numeric_formula "i=1 ∧ x=0") ~band:"121<=l"
+        ~post:(numeric_formula "2<=l ∧ l<=120" @ gaps "l" [20,25;45,50;70,75;95,100] @
+               [Leq (Lin (1,1,VNam (Num_sort,"x")),scaled,dummy_loc)]) in
+    check "no proof has an answer" None (overflowing 1 "2<=1 ∧ 1<=120");
+    check "the sixth proof has an answer" (Some (Cst (7,1))) (overflowing 7 "2<=1");
+    (* Key 8 excludes payload 0, and payload 11 is allowed. Each inequality
+       first multiplies its cells by the allowed ones. *)
+    let repeated n = refuted ~max_rows:400
+        ~domain:(numeric_formula "i=1 ∧ 0<=x ∧ x<=8" @ gaps "x" [1,3;5,7])
+        ~post:(numeric_formula "x<=l ∧ l<=16" @ gaps "l" [9,11;13,15]) ~band:"17<=l"
+        (String.concat " ∧ " (List.init n (fun _ -> "x<= -1"))) in
+    check "one inequality" (Some (Cst (11,1))) (repeated 1);
+    check "too many inequalities for the cells" None (repeated 40));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in
