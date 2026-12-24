@@ -10380,6 +10380,17 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           let outcome, spliced = report true "need_pos ()" in
           assert_equal Holes.Guard_failed outcome;
           assert_rejects "the types clash" Type_mismatch spliced));
+  "#1157 hole: a goal keeps a package's sole parameter that is a tuple" >:: (fun () ->
+      (* The written package and the inferred one, which has two indices, get
+         the same number from two counters. *)
+      let r = match fst (run_hole_obs_test
+          "external let take : ∀a. a → (() → ∃m[0 ≤ m]. (a, Integer m)) → () = \"fun _ _ -> ()\"\n\
+           let f = fun b x y -> let g = fun c -> eif c then (x, y) else (y, x + 1) in \
+           take (True, False) ?\n") with
+        | [r] -> r
+        | _ -> assert_failure "expected one hole" in
+      let out = Format.asprintf "%a" (Holes.pr_report ?source:None) r in
+      assert_bool out (contains out "goal: () → ∃m[0 ≤ m].((Bool, Bool), Integer m)"));
   "#1157 guard: a search that runs out of fuel is undecided" >:: (fun () ->
       let source = input_file (example_path "binomial_heap" ^ ".gadt") in
       let _, g = single_guard (replace_once ~sub:"i<=j && j<=i -> ins_tree (link (t, t'))"

@@ -36,9 +36,10 @@ let uninformative = function
   | Terms.Guard_when -> "0 <= 0"
   | Guard_if | Guard_eif -> "unknown"
 
-(* Guards over the integers in scope at a hole, to look for one that a report
-   missed. The conjunctions hold at one value of an index alone. *)
-let menu variables =
+(* Guards to look for one that a report missed: one that says nothing, and
+   comparisons of the integers in scope. The conjunctions hold at one value of
+   an index alone. *)
+let menu kind variables =
   let bounds v = List.map (fun (a, b) -> a ^ " <= " ^ b)
       ["0", v; "1", v; "2", v; v, "0"; v, "1"] in
   let equal v w = Printf.sprintf "%s <= %s && %s <= %s" v w w v in
@@ -47,7 +48,8 @@ let menu variables =
     | v :: rest ->
       List.concat_map (fun w -> [v ^ " <= " ^ w; w ^ " <= " ^ v; equal v w]) rest
       @ pairs rest in
-  List.concat_map (fun v -> bounds v @ [equal v "0"; equal v "1"]) variables
+  uninformative kind
+  :: List.concat_map (fun v -> bounds v @ [equal v "0"; equal v "1"]) variables
   @ pairs variables
 
 type claim =
@@ -95,8 +97,8 @@ let infer = HoleFillTest.infer ~prelude
 let is_refusal = function
   | Terms.Contradiction _ | Terms.NoAnswer _ -> true
   | Defs.Report_toplevel (msg, _) ->
-    String.starts_with ~prefix:"The written type of f is a contract, and the inferred type needs more"
-      msg
+    String.starts_with ~prefix:"The written type of " msg
+    && InvarGenTTest.contains msg " is a contract, and the inferred type needs more"
   | _ -> false
 
 (** The verdict on [claim], which says that inference types each of the
@@ -114,16 +116,18 @@ let verdict_of claim spliced =
   let rec all = function
     | [] -> Holds
     | source :: rest -> match judge_one source with Holds -> all rest | v -> v in
-  let rec none = function
-    | [] -> Holds
+  (* A program that inference gives up on may have a type. *)
+  let rec none verdict = function
+    | [] -> verdict
     | source :: rest ->
       match judge_one source with
       | Holds -> Rejected claim
       | Timed_out _ as v -> v
-      | _ -> none rest in
+      | Gave_up _ as v -> none v rest
+      | _ -> none verdict rest in
   match claim with
   | Suggests _ | No_guard_needed -> all spliced
-  | No_guard_found -> none spliced
+  | No_guard_found -> none Holds spliced
 
 (** What the report on the hole of [source] claims, and the programs that test
     the claim. The report counts also when inference then refuses the
@@ -156,7 +160,7 @@ let claim_of source =
      | Some rep, _ -> Some (Some (Suggests (String.trim rep.rep_text), [splice rep]))
      | None, Holes.Guard_not_needed ->
        Some (Some (No_guard_needed, [fill (uninformative g.guard_kind)]))
-     | None, Guard_failed -> Some (Some (No_guard_found, List.map fill (menu integers)))
+     | None, Guard_failed -> Some (Some (No_guard_found, List.map fill (menu g.guard_kind integers)))
      | None, (Guard_abduced | Guard_undecided) -> Some None)
   | rs -> assert_failure
             (Printf.sprintf "%d reports for %s" (List.length rs) source)
@@ -319,6 +323,7 @@ let missed =
     counted ^ "let rec h y = assert num 1 <= (g y); () in ()", Suggests "1 <= k";
     counted ^ "let rec h y = assert num 1 <= (g (y - 1)); () in ()", Suggests "1 <= k";
     counted ^ "let rec h y = assert num y <= (g x); () in ()", Suggests "1 <= k";
+    counted ^ "let rec h y = assert num (g y) <= 0; () in ()", Suggests "1 <= k";
     counted ^ "let rec h y = assert num 1 <= y; assert num y <= (g 3); () in ()",
     Suggests "1 <= k";
     (* No guard types these. *)
@@ -337,18 +342,26 @@ let once_denied = [
   (* Inference specializes the written type of [h]. *)
   "let f x = let rec h : ∀a[_]. a → () = fun y -> let rec g k = if ? then need_pos y \
    else () in g y; () in h x; ()", "1 <= y";
+  (* The first arm of [h] returns [0], but no call needs [h 1] to be 0. *)
+  "let f x = let rec h = function y when y <= 0 && 0 <= y -> 0 | y -> y in \
+   if ? then (need_pos x; need_pos (h 1)) else ()", "1 <= x";
 ]
 
 (* The report claims nothing here. An enclosing call holds the first guard and
    the program uses the second one's result. The next two call [h], so [g]
-   must meet what [h] then requires. No argument of the last [h] meets both of
-   its assertions. *)
+   must meet what [h] then requires. No argument of the other [h] meets all of
+   its assertions, the last of which holds for every [m]. *)
 let unclaimed = [
   written ^ "need_pos ((if ? then need_pos x else ()); 1)";
   written ^ "let y = ((); (if ? then (need_pos x; 4) else 4)) in assert num y <= 3; ()";
   counted ^ "let rec h y = assert num 1 <= (g y); () in h 0";
   counted ^ "let rec h y = assert num y <= (g x); () in h 0";
   counted ^ "let rec h y = assert num 1 <= y; assert num y <= (g 0); () in ()";
+  counted ^ "let rec h y = assert num 1 <= y; assert num (g y) <= 0; () in ()";
+  counted ^ "let rec h y = assert num y <= 0; let rec j : ∀m. Integer m → () = fun z -> \
+             assert num y <= z + (g 0); () in () in ()";
+  counted ^ "let rec h y = let rec j : ∀m. Integer m → () = fun z -> \
+             assert num (g y) <= z; () in () in ()";
 ]
 
 (* The issues' own programs, and a correct neighbour of each. *)
