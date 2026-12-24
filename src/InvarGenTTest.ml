@@ -5479,6 +5479,10 @@ let f : ∀n. Integer n → |hole} ^ body ^ "\n")) with
                             | y when u <= x -> assert false | _ -> 1) ?";
           "component of a tuple", "Bool = fun u -> \
                                    (fun x -> match (x, 1) with (a, b) -> let _ = below u a in below a 5) ?";
+          (* The arm to reach is no reason to say less. *)
+          "component that an arm tests", "Bool = fun u -> \
+                                          (fun x -> match (x, 1) with (a, b) -> let _ = below u a in \
+                                           let _ = below a 5 in if 3 <= a then True else False) ?";
           (* An odd [n] leaves no value. *)
           "choice whose result is bound",
           "Integer 1 = fun u -> (fun x -> let m = (match u with y when 2 * x <= u - 1 -> assert false \

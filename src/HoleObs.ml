@@ -143,11 +143,6 @@ end) = struct
         took a tuple apart, or the hole must falsify a dead arm's premise.
         Code that the replay does not read can then ask for more. A
         constructor pattern can fix the hole's type there, for instance. *)
-    hole_unread_body : bool ref;
-    (** The replay met a closure that can use the hole's value, and did not
-        read its body. The item's constraint need not show what the body asks
-        for: a call of a local function hides its inferred precondition, and an
-        [assert false] arm states no atom. *)
     hole_gamma : (string * typ_scheme) list;
     hole_outer : (string * typ_scheme) list;
     hole_cases : (typ * Holes.split_site) option;
@@ -213,8 +208,8 @@ end) = struct
      [Infer.hole_reports] reports any type instead of the refusal (#1153).
      A report that rests on the replay of a choice outside tail position, on a
      tuple's component or on a dead arm's complement is withheld where the
-     replay met a closure that it did not read, and where the answer picks an
-     index that the item's equations leave open (#1153).
+     item's constraint holds an obligation that nothing has read, and where the
+     answer picks an index that the item's equations leave open (#1153).
      Discovery (#774) tracks a hole returned as a value separately from a hole in
      an unevaluated body. A later use as an operator or argument after a
      [let] or a partial application can fall outside the original attachment.
@@ -991,15 +986,6 @@ end) = struct
       let unavailable = ref None in
       let set_unavail msg = if !unavailable = None then unavailable := Some msg in
       let past_choice = ref false in
-      (* The names bound within [oe], the closures that capture one or hold a
-         hole, and the closures applied. A closure's constraints are the same
-         wherever it is applied, but under an arm they gain its premise, so
-         the last two go by context. *)
-      let inner_names = Hashtbl.create 8 in
-      let closures = Hashtbl.create 8 and applied = Hashtbl.create 8 in
-      let bind_obs_env env whole other v =
-        List.iter (fun x -> Hashtbl.replace inner_names x ()) (List.rev_append whole other);
-        bind_obs_env env whole other v in
       let emit id cns =
         if not (Hashtbl.mem emitted id) then
           Hashtbl.add emitted id !open_attaches;
@@ -1148,8 +1134,6 @@ end) = struct
         | Oe_global_alias (x, _) -> lookup_var env x None, false
         | Oe_lam (eq, arms, shadowed_arms) ->
           emit oe.oe_id [eq];
-          if oe.oe_lo <= oe.oe_hi || List.exists (Hashtbl.mem inner_names) oe.oe_fvs then
-            Hashtbl.replace closures (oe.oe_id, !context.ac_id) ();
           intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env, false
         | Oe_let (whole, other, rhs, body, has_prem, _) ->
           let v, rhs_branched = eval ~tail:false env rhs in
@@ -1171,7 +1155,6 @@ end) = struct
           end
         | Oe_letrec (x, rhs, body, written) ->
           let rd, env_rec = intern_rec_def oe.oe_id env x rhs written in
-          Hashtbl.replace inner_names x ();
           let v_rhs, rhs_branched = eval ~tail:false env_rec rhs in
           if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
           rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
@@ -1239,7 +1222,6 @@ end) = struct
           set_unavail obs_ambiguous_msg;
           v, true
         | Ov_lam (v1_id, lam_oe_id, arms, shadowed_arms, cap_env, _, v1_caller_dep) ->
-          Hashtbl.replace applied (lam_oe_id, !context.ac_id) ();
           let v2 = if immediate_choice then v2 else mark_caller_dep v2 in
           let key = (v1_id, obs_val_id v2, tail, !context.ac_id) in
           match Hashtbl.find_opt active_cache key with
@@ -1321,10 +1303,8 @@ end) = struct
         |> List.map (fun ctx ->
             {ar_premise = ctx.ac_premise; ar_binders = ctx.ac_binders;
              ar_atoms = List.rev ctx.ac_atoms}) in
-      let unread = Hashtbl.fold (fun closure () unread ->
-          unread || not (Hashtbl.mem applied closure)) closures false in
-      List.rev every_path.ac_atoms, arm_requires, (!past_choice, unread),
-      !unavailable, !visited_attaches in
+      List.rev every_path.ac_atoms, arm_requires, !past_choice, !unavailable,
+      !visited_attaches in
     let recurs = Hashtbl.create 8 in
     let recur_of ?(written = false) source =
       let key = match source with
@@ -1752,7 +1732,7 @@ end) = struct
                   let env_key = List.map (fun (x, id, _) -> x, id) entries in
                   let single_target = match targets with [h] -> Some h.hole_id | _ -> None in
                   let akey = (oe.oe_id, path, single_target, env_key) in
-                  let atoms, arm_requires, (past_choice, unread), unavail, visited_attaches =
+                  let atoms, arm_requires, past_choice, unavail, visited_attaches =
                     match Hashtbl.find_opt attached_done akey with
                     | Some res -> res
                     | None ->
@@ -1779,7 +1759,6 @@ end) = struct
                       | Some msg -> set_hole_unavailable msg h
                       | None ->
                         if past_choice then h.hole_unproved := true;
-                        if unread then h.hole_unread_body := true;
                         h.hole_requires := atoms @ !(h.hole_requires);
                         h.hole_arm_requires := arm_requires @ !(h.hole_arm_requires))
                     targets

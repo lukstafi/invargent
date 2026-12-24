@@ -1905,7 +1905,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_unproved = ref false; hole_unread_body = ref false;
+            hole_recursive_use = ref false; hole_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -2033,7 +2033,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_unproved = ref false; hole_unread_body = ref false;
+            hole_recursive_use = ref false; hole_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
             hole_seq_eligible = ref false;
@@ -2393,7 +2393,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t2; hole_scope = pattern_scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_unproved = ref false; hole_unread_body = ref false;
+            hole_recursive_use = ref false; hole_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -7408,6 +7408,74 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             var_sort v = Int_sort && match VarMap.find_opt v sb with
             | Some (t, _) -> VarSet.is_empty (fvs_typ t)
             | None -> false) (fvs_typs (List.map (subst_typ typ) (h.hole_goal :: locals))) in
+  (* Whether the item's constraint asks for something that neither the graph
+     nor [item_requires] has read, wherever the program states it (#1153).
+     They read the asserted atoms and type equations. The rest is:
+     - the inferred precondition of a local definition at a call, whose bounds
+       its body states on its own variables, and likewise what an inferred
+       package promises;
+     - an [assert false], unless the graph has read an arm that must fail for
+       no more than the premise here;
+     - an arm that has to be reachable, where its premise says something of an
+       index that depends on the hole's value, or fixes a type of the hole. *)
+  let arms_to_reach = lazy (
+    let rec go under acc = function
+      | ArmCheck _ -> stated_premises (subst_formula sb under) :: acc
+      | A _ | RigidInhab _ -> acc
+      | And cns -> List.fold_left (go under) acc cns
+      | All (_, cn) | Ex (_, cn) -> go under acc cn
+      | Impl (prem, cn) -> go (prem @ under) acc cn
+      | Or (_, disjs, cn) ->
+        List.fold_left (fun acc (_, c_cn, _, _) -> go under acc c_cn)
+          (go under acc cn) disjs in
+    List.sort_uniq compare (go [] [] item_cn)) in
+  let unread_obligation h =
+    let atoms, _ = Lazy.force solved_item in
+    (* The item also asserts that each definition has some type. No other atom
+       has the indices of that type, as it would have those of a call's. *)
+    let called instance =
+      let indices a = VarSet.filter (fun v -> var_sort v <> Type_sort) (fvs_atom a) in
+      let own = indices instance in
+      VarSet.is_empty own || List.exists (fun (_, a) ->
+          a != instance && not (VarSet.disjoint own (indices a))) atoms in
+    let hides_bound i = match List.assoc_opt i chi_sb with
+      | Some (_, phi) ->
+        List.exists (function Eqty _ | NotEx _ -> false | _ -> true) phi
+      | None -> true in
+    let no_facts = unify ~use_quants:false empty_q [] in
+    let read = List.filter_map (fun r -> match r.ar_premise with
+        | Some premise when List.exists (function CFalse _ -> true | _ -> false) r.ar_atoms ->
+          Some (resolve premise)
+        | _ -> None) !(h.hole_arm_requires) in
+    (* The variables that the item's atoms, or the calls of a definition that
+       generalizes one, connect to the hole. *)
+    let reached =
+      let goal_vs = fvs_typ (subst_typ sb h.hole_goal) in
+      let linked = List.concat_map (fun (_, a) ->
+          List.map fvs_atom (match a with
+              | Eqty (t1, t2, loc) -> index_equations loc [] (t1, t2)
+              | a -> [a])) atoms
+        @ List.map (fun (bound, _, _, calls) ->
+            VarSet.union bound (fvs_typs (List.map snd calls))) (Lazy.force definitions) in
+      List.fold_left VarSet.union goal_vs (connected_by Fun.id goal_vs linked) in
+    let may_exclude under =
+      not (VarSet.disjoint (fvs_formula under) reached) &&
+      match unify ~use_quants:false empty_q under with
+      | exception (Contradiction _ | NoAnswer _) -> true
+      | sep ->
+        sep_formula sep <> []
+        || VarMap.exists (fun v _ -> var_sort v <> Type_sort) sep.cnj_typ
+        || VarSet.exists (fun v -> match subst_typ sep.cnj_typ (TVar v) with
+            | TVar _ -> false
+            | _ -> true) (fvs_typ (subst_typ sb h.hole_goal)) in
+    List.exists (function
+        | (Premise | Alternative), _
+        | Asserted _, (Eqty _ | Terms.A _ | NotEx _) -> false
+        | Asserted _, (PredVarU (i, _, _) as instance) -> hides_bound i && called instance
+        | Asserted _, (PredVarB _ | RetType _) -> true
+        | Asserted under, CFalse _ ->
+          not (List.exists (follows_from no_facts [] [] under) read)) atoms
+    || List.exists may_exclude (Lazy.force arms_to_reach) in
   let report h =
     let unread = match !(h.hole_obs_unavailable) with
       | None when !(h.hole_recursive_use) -> Some obs_recursive_use_msg
@@ -7422,8 +7490,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           VarSet.exists (fun v -> var_sort v = Type_sort) (fvs_typ t)) in
       if scope = Some false && h.hole_guard = None
       then refused h.hole_loc obs_later_use_msg
-      else if !(h.hole_unproved)
-              && (!(h.hole_unread_body) || open_type () || fixes_index h)
+      else if !(h.hole_unproved) && r.status = Holes.Goal
+              && (unread_obligation h || open_type () || fixes_index h)
               && scope <> Some true
       then refused h.hole_loc obs_ambiguous_msg else r
     | Some msg ->
