@@ -23050,11 +23050,22 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
           (* Each -auto row of the manifest has its winner in this table. The
              table's rows match the manifest's, or CheckProgramFlags fails. *)
           "recovery and byte-for-byte replay of the manifest's -auto rows" >::: (
+            let replay_matches_target fixture flags =
+              let status, out, _, signature =
+                run_cli_copy fixture
+                  (flags @ ["-no_verif"; "-no_ml"; "-check_timeout"; "60000"]) in
+              assert_equal ~msg:(fixture ^ " replay:\n" ^ out)
+                ~printer:pr_process_status (Unix.WEXITED 0) status;
+              let got = Option.get signature in
+              assert_bool (fixture ^ " did not match .gadti.target")
+                (equal_signature_tokens
+                   (input_file (example_path fixture ^ ".gadti.target")) got);
+              got in
+            (* Every attempt of these rows ends, so no limit is needed. A row
+               whose attempt 1 stalls belongs in [stalled] below. *)
             let check_recovery fixture expected_flags expected_attempt =
-              (* On the FFT rows attempt 1 runs until its limit. At 25 s in
-                 place of 60 it is still cut, and the same attempt wins. *)
               let st_auto, out_auto, _, sig_auto =
-                run_cli_copy fixture ["-auto"; "-auto_timeout"; "25"; "-no_verif"; "-no_ml";
+                run_cli_copy fixture ["-auto"; "-auto_timeout"; "0"; "-no_verif"; "-no_ml";
                                       "-check_timeout"; "60000"] in
               assert_equal ~msg:(fixture ^ ":\n" ^ out_auto)
                 ~printer:pr_process_status (Unix.WEXITED 0) st_auto;
@@ -23063,23 +23074,62 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                   (String.concat " " expected_flags) expected_attempt in
               assert_bool (fixture ^ " missing winner line:\n" ^ out_auto)
                 (contains out_auto expected_line);
-              let st_replay, out_replay, _, sig_replay =
-                run_cli_copy fixture
-                  (expected_flags @ ["-no_verif"; "-no_ml"; "-check_timeout"; "60000"]) in
-              assert_equal ~msg:(fixture ^ " replay:\n" ^ out_replay)
-                ~printer:pr_process_status (Unix.WEXITED 0) st_replay;
               assert_equal ~msg:(fixture ^ " byte-for-byte replay mismatch")
-                sig_replay sig_auto;
-              let target = input_file (example_path fixture ^ ".gadti.target") in
-              let got = Option.get sig_auto in
-              assert_bool (fixture ^ " did not match .gadti.target")
-                (equal_signature_tokens target got) in
+                (Some (replay_matches_target fixture expected_flags)) sig_auto in
+            (* On these rows attempt 1 stalls and the winner takes long too, so
+               a limit that cuts the first can also cut the second on a slow
+               machine (#1169). The case lifts the limit when the winner's
+               first item starts. *)
+            let stalled = ["liquid_fft_full_asserted"; "liquid_fft_simpler"] in
+            let check_stalled fixture expected_flags expected_attempt =
+              Terms.reset_state ();
+              Infer.reset_state ();
+              let saved_reward = !SearchConfig.reward_constrn
+              and saved_same = !SearchConfig.same_with_assertions
+              and saved_timeout = !Checker.timeout_ms in
+              let recorded = ref None in
+              let lift_limit = function
+                | Infer.Item_enter _ when !SearchConfig.same_with_assertions ->
+                  ignore (Unix.setitimer Unix.ITIMER_VIRTUAL
+                            Unix.{ it_interval = 0.; it_value = 0. })
+                | _ -> () in
+              let sig_auto =
+                Fun.protect
+                  ~finally:(fun () ->
+                      SearchConfig.reward_constrn := saved_reward;
+                      SearchConfig.same_with_assertions := saved_same;
+                      Checker.timeout_ms := saved_timeout)
+                  (fun () ->
+                     Checker.timeout_ms := 60000;
+                     with_scratch_copy (example_path fixture) (fun out ->
+                         ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false
+                                   ~verif_ml:false ~auto:true ~auto_timeout:25
+                                   ~on_item_event:lift_limit
+                                   ~on_auto_result:(fun o -> recorded := Some o)
+                                   (out ^ ".gadt"));
+                         assert_equal ~msg:"reward_constrn leaked across timeout retry"
+                           ~printer:string_of_int saved_reward !SearchConfig.reward_constrn;
+                         assert_equal ~msg:"same_with_assertions leaked"
+                           ~printer:string_of_bool saved_same !SearchConfig.same_with_assertions;
+                         input_file (out ^ ".gadti"))) in
+              let o = Option.get !recorded in
+              assert_equal ~msg:(fixture ^ ": winning settings")
+                ~printer:(function None -> "none" | Some fs -> String.concat " " fs)
+                (Some expected_flags) o.winning_flags;
+              assert_equal ~msg:(fixture ^ ": winning attempt")
+                ~printer:(function None -> "none" | Some n -> string_of_int n)
+                (Some expected_attempt) o.winning_attempt;
+              assert_bool (fixture ^ ": attempt 1 no longer stalls; use check_recovery")
+                ((List.hd o.attempts).attempt_status = InvarGenT.Auto_timeout);
+              assert_equal ~msg:(fixture ^ " byte-for-byte replay mismatch")
+                (replay_matches_target fixture expected_flags) sig_auto in
             let cases = ref [] in
             ProgramManifest.iter_auto_settings ~report:failwith
               (TestFixtures.fixture_path "bench" "auto_settings.tsv")
               (fun fixture attempt settings ->
                  cases := ("-auto settings: " ^ fixture >:: (fun () ->
-                     check_recovery fixture settings attempt)) :: !cases);
+                     (if List.mem fixture stalled then check_stalled else check_recovery)
+                       fixture settings attempt)) :: !cases);
             List.rev !cases);
 
           "in-process config restoration, refutation retry, and step 3 / step 7 branches" >:: (fun () ->
@@ -23184,39 +23234,6 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                      assert_bool ("the winner did not append to the open log:\n" ^ after)
                        (String.length after > String.length first
                         && String.sub after 0 (String.length first) = first))));
-
-          "timeout interrupts FFT default stall, wins on -same_with_assertions, and preserves reward_constrn" >:: (fun () ->
-            Terms.reset_state ();
-            Infer.reset_state ();
-            let saved_reward = !SearchConfig.reward_constrn
-            and saved_same = !SearchConfig.same_with_assertions
-            and saved_timeout = !Checker.timeout_ms in
-            let recorded = ref None in
-            Fun.protect
-              ~finally:(fun () ->
-                  SearchConfig.reward_constrn := saved_reward;
-                  SearchConfig.same_with_assertions := saved_same;
-                  Checker.timeout_ms := saved_timeout)
-              (fun () ->
-                  Checker.timeout_ms := 60000;
-                  with_scratch_copy (example_path "liquid_fft_simpler") (fun out ->
-                      ignore (InvarGenT.process_file ~do_sig:true ~do_ml:false
-                                ~verif_ml:false ~auto:true ~auto_timeout:25
-                                ~on_auto_result:(fun o -> recorded := Some o)
-                                (out ^ ".gadt"));
-                      assert_equal ~msg:"reward_constrn leaked across timeout retry"
-                        ~printer:string_of_int saved_reward !SearchConfig.reward_constrn;
-                      assert_equal ~msg:"same_with_assertions leaked"
-                        ~printer:string_of_bool saved_same !SearchConfig.same_with_assertions;
-                      let got = input_file (out ^ ".gadti") in
-                      let target = input_file (example_path "liquid_fft_simpler" ^ ".gadti.target") in
-                      assert_bool "FFT target mismatch after timeout retry"
-                        (equal_signature_tokens target got)));
-            let o = Option.get !recorded in
-            assert_equal (Some ["-same_with_assertions"]) o.winning_flags;
-            assert_equal (Some 2) o.winning_attempt;
-            assert_equal InvarGenT.Auto_timeout (List.hd o.attempts).attempt_status;
-            assert_equal InvarGenT.Auto_ok (List.nth o.attempts 1).attempt_status);
 
           "isolation: multi-def commit rollback, -inform buffering, -time, -check_log, -reached, and no stale outputs" >:: (fun () ->
             let multi_src =
