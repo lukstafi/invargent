@@ -992,6 +992,12 @@ type guard_check_verdict =
   | Guard_fails of string option
   | Guard_check_undecided of string
 
+type guard_index =
+  | One_index
+  | No_index
+  | Index_not_found
+  | Index_undecided
+
 type guard_abduce_result =
   | Guard_abduced of NumDefs.atom list
   | Guard_no_guard_needed
@@ -1017,7 +1023,7 @@ type guard_solver = {
   gs_check_branch :
     guard_branch_input ->
     guard_check_verdict;
-  gs_one_index : guard_branch_input -> bool option;
+  gs_one_index : guard_branch_input -> guard_index;
   gs_check_instances :
     guard_branch_input ->
     guard_check_verdict;
@@ -5964,7 +5970,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               does not. The edit stays in two cases. The solver may be undecided
               for another reason, even about the arms alone. And where a
               requirement contains [max] or [min], the search for one index
-              cannot tell, and only a definite failure withholds the edit. *)
+              cannot tell, and only a definite failure withholds the edit.
+              Nothing that goes wrong after the solver's answer changes it. *)
            let check_known_type comps_raw =
              match gh.gh_kind, gh.gh_ex_link, else_body_opt, comps_raw with
              | Guard_if, None, Some (else_cn, else_unres), [comp]
@@ -5999,19 +6006,18 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  All (later, Ex (own, And (clauses_by_premise bounds))) in
                let indices = VarSet.elements (VarSet.filter (fun v -> var_sort v = Int_sort)
                    (VarSet.inter ex_enclosing (fvs_typ raw_goal))) in
+               let attempt default f = try f () with
+                 | Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
+                 | NumLogic.Nonlinear_elimination | NumDefs.Coefficient_overflow _ -> default in
                (* An arm may force some of the indices only. *)
                let results cn = List.filter_map (fun v ->
                    Option.map (fun t -> Eqty (TVar v, t, h.hole_loc))
-                     (forced_result v cn)) indices in
+                     (attempt None (fun () -> forced_result v cn))) indices in
                (* A requirement can make the result a [min] or [max]. *)
-               let linear () = List.for_all (function
+               let linear = attempt true (fun () -> List.for_all (function
                    | Terms.A (Num_atom NumDefs.(Opti _ | Subopti _)) -> false
-                   | _ -> true) (base_requires_raw @ List.map snd (bounds_on [])) in
+                   | _ -> true) (base_requires_raw @ List.map snd (bounds_on []))) in
                let of_then = results then_cn and of_else = results else_cn in
-               let fails cns = match gs.gs_check_branch
-                                       (wrap_body (And cns, then_unres || else_unres)) with
-                 | Guard_fails _ -> true
-                 | Guard_checks | Guard_check_undecided _ -> false in
                let side prem cn result =
                  Impl (prem, And [strip_arm_checks cn; requirement result]) in
                let holds c = [Terms.A (Num_atom c)] in
@@ -6019,8 +6025,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                                             Option.fold ~none:[] ~some:(fun c ->
                                                 [else_arm (holds c) else_cn])
                                               (NumDefs.int_complement comp) in
-               let sides of_then of_else =
-                 arms (fun prem cn -> side prem cn of_then) (fun prem cn -> side prem cn of_else) in
+               (* The arms with the requirement, at the result of each arm or at
+                  the one given. *)
+               let sides result =
+                 let at own prem cn = side prem cn (Option.value result ~default:own) in
+                 arms (at of_then) (at of_else) in
+               let alone _ =
+                 let arm prem cn = Impl (prem, strip_arm_checks cn) in arms arm arm in
                (* The solver tries the terms that the arms give. Where these
                   differ by a constant, a linear result can also lie between
                   them: the one of the [then] arm where the sides of [comp] are
@@ -6041,29 +6052,38 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                            | _ -> None) of_else
                        | _ -> []) of_then
                  | _ -> [] in
-               let one_index cns =
-                 gs.gs_one_index (wrap_body (And cns, then_unres || else_unres)) in
-               let agree cns with_result = match one_index cns with
-                 | Some false ->
-                   (match between () with
-                    | [] -> Some false
-                    | result -> Some (one_index (A result :: with_result result) = Some true))
+               let ask cns = attempt Index_undecided (fun () ->
+                   gs.gs_one_index (wrap_body (And (cns ()), then_unres || else_unres))) in
+               let agree arms = match ask (fun () -> arms None) with
+                 | Index_not_found ->
+                   (match attempt [] between with
+                    | [] -> Index_not_found
+                    | result ->
+                      match ask (fun () -> A result :: arms (Some result)) with
+                      | One_index -> One_index
+                      | _ -> Index_not_found)
                  | answer -> answer in
-               let clash =
-                 if not (linear ()) then fails (sides of_then of_else) else
-                   Some false = match agree (sides of_then of_else) (fun r -> sides r r) with
-                   | Some _ as answer -> answer
-                   | None ->
-                     let alone prem cn = Impl (prem, strip_arm_checks cn) in
-                     let alone = arms alone alone in
-                     agree alone (fun _ -> alone) in
-               if not clash then Guard_checks, None else
-                 let msg =
-                   if List.for_all (fun result -> fails [A result; requirement result])
-                       [of_then; of_else]
-                   then "neither branch gives a result that meets the requirements on it"
-                   else "the result differs between the branches under this guard" in
+               let answer = if linear then
+                   match agree sides with
+                   | Index_undecided -> agree alone
+                   | answer -> answer
+                 else
+                   match ask (fun () -> sides None) with
+                   | No_index -> No_index
+                   | _ -> Index_undecided in
+               let reason other =
+                 if List.for_all (fun result ->
+                     ask (fun () -> [A result; requirement result]) = No_index) [of_then; of_else]
+                 then "neither branch gives a result that meets the requirements on it"
+                 else other in
+               (match answer with
+               | One_index | Index_undecided -> Guard_checks, None
+               | No_index ->
+                 let msg = reason "the result differs between the branches under this guard" in
                  Guard_fails (Some msg), Some msg
+               | Index_not_found ->
+                 let msg = reason "no one result was found for both branches under this guard" in
+                 Guard_check_undecided msg, Some msg)
              | _ -> Guard_checks, None in
            let forced_msg = "the result the arms force" in
            (* Give the arms the result [t], and let it follow the arguments of
@@ -6317,12 +6337,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    | Guard_checks ->
                      (match check_joint_if_result comps_raw with
                       | Guard_checks, None ->
-                        (match check_known_type comps_raw with
-                         | verdict -> verdict
-                         | exception (Contradiction _ | NoAnswer _
-                                     | NumLogic.Projection_limit _
-                                     | NumLogic.Nonlinear_elimination
-                                     | NumDefs.Coefficient_overflow _) -> Guard_checks, None)
+                        check_known_type comps_raw
                       | verdict -> verdict)
                    | v -> v, None in
                  (match v_final with

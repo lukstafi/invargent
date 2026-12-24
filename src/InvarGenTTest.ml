@@ -11429,52 +11429,60 @@ external let positive_pair : ∀i, j[0 ≤ i]. (Integer i, Integer j) → Bool =
       withheld neither Num_abduction (written "3");
       (* The branches agree only where [x] is 1. *)
       let differs = "the result differs between the branches under this guard" in
+      let unfound = "no one result was found for both branches under this guard" in
       let different = "let _ = positive (if ? then x else 1) in ()" in
-      withheld ~edit:"0 <= x" differs Num_deadcode different;
+      withheld ~edit:"0 <= x" unfound Num_deadcode different;
       ignore (infer_source (replace_once ~sub:"?" ~by:"1 <= x && x <= 1" (program different)));
-      withheld differs Num_deadcode ("let _ = positive " ^ choice "x" "1" ^ " in ()");
+      withheld unfound Num_deadcode ("let _ = positive " ^ choice "x" "1" ^ " in ()");
       (* An index that no branch fixes does not hide the other one. *)
       let pair a b = "let _ = positive_pair (if ? then " ^ a ^ " else " ^ b ^ ") in ()" in
-      withheld ~edit:"0 <= x" differs Num_deadcode (pair "(x, pick ())" "(1, pick ())");
+      withheld ~edit:"0 <= x" unfound Num_deadcode (pair "(x, pick ())" "(1, pick ())");
       offered (pair "(need_pos x; (1, pick ()))" "(1, pick ())");
       (* Two values of [x] leave room for a result that neither branch names,
          and three need not. *)
       let upto n = "let f : ∀n[0 ≤ n ∧ n ≤ " ^ n ^ "]. Integer n → () = fun x -> " in
       let zero = "let zero = f 0\n" in
       offered ~run:zero ~caller:(upto "1") ("let _ = positive " ^ choice "1" "0" ^ " in ()");
-      withheld ~caller:(upto "2") differs Num_deadcode
+      withheld ~caller:(upto "2") unfound Num_deadcode
         ("let _ = positive " ^ choice "1" "0" ^ " in ()");
       offered ~run:zero ~caller:(upto "2") ("let _ = positive " ^ choice "x" "0" ^ " in ()");
-      withheld ~caller:(upto "2") differs Num_deadcode
+      withheld ~caller:(upto "2") unfound Num_deadcode
         (pair "(need_pos x; (1, pick ()))" "(0, pick ())");
       offered ~run:zero ~caller:(upto "1") (pair "(need_pos x; (1, pick ()))" "(0, pick ())");
       (* One branch alone gives the result, also where the other one runs. *)
       let either bound = "let y = " ^ choice "1" "pick ()" ^
                          " in assert num y <= " ^ bound ^ "; ()" in
-      withheld ~caller:(upto "2") differs Num_budget (either "x");
+      withheld ~caller:(upto "2") unfound Num_budget (either "x");
       offered ~run:zero ~caller:(upto "2") (either "x + 1");
       let to_three = "let y = (if ? then (need_pos (x - 1); 1) else pick ()) in assert num y <= " in
-      withheld ~edit:"2 <= x" ~caller:(upto "3") differs (needs_more "1 ≤ n") (to_three ^ "x; ()");
+      withheld ~edit:"2 <= x" ~caller:(upto "3") unfound (needs_more "1 ≤ n") (to_three ^ "x; ()");
       check_guard_offered ~edit:"2 <= x" ~run:zero
         (program ~caller:(upto "3") (to_three ^ "x + 1; ()"));
       (* Both branches together rule a result out, though neither does alone. *)
       let square = "let f : ∀n, m[0 ≤ n ∧ n ≤ 1 ∧ 0 ≤ m ∧ m ≤ 1]. \
                     Integer n → Integer m → () = fun x y -> " in
-      check_guard_withheld ~edit:"1 <= x + y" ~reason:differs (needs_more "2 m ≤ n")
+      check_guard_withheld ~edit:"1 <= x + y" ~reason:unfound (needs_more "2 m ≤ n")
         (program ~caller:square
            "let _ = positive (if ? then (need_pos (x + y); 1) else 0) in ()");
-      withheld ~caller:square differs (needs_more "m = 0") ("let _ = positive " ^ choice "y" "0" ^ " in ()");
+      withheld ~caller:square unfound (needs_more "m = 0") ("let _ = positive " ^ choice "y" "0" ^ " in ()");
       offered ~run:"" ~caller:square ("let _ = positive " ^ choice "y + 1" "y" ^ " in ()");
       (* The result [2 * x] fits, but the check does not try it. *)
       let lost = program ~caller:(upto "1") ("let _ = positive " ^ choice "x + 1" "0" ^ " in ()") in
       let _, g = single_guard lost in
       assert_equal ~printer:(Option.value ~default:"none") None g.Holes.guard_edit;
-      assert_equal ~printer:(Option.value ~default:"none") (Some differs) g.guard_reason;
+      assert_equal ~printer:(Option.value ~default:"none") (Some unfound) g.guard_reason;
+      assert_equal (Some (Holes.Else_undecided unfound)) g.else_status;
       ignore (infer_source (replace_once ~sub:"?" ~by:"1 <= x" lost));
+      (* Coefficients out of range end the search between the results of the
+         branches, and it stays without one. *)
+      let far = "(if ? then (need_pos (x - 2999999999); 3000000000) else 0)" in
+      withheld ~edit:"3000000000 <= x" unfound Num_abduction ("let _ = positive " ^ far ^ " in ()");
+      withheld ~edit:"3000000000 <= x" unfound Num_abduction
+        ("let y = " ^ far ^ " in assert num 3000000000 * y <= 5; ()");
       (* The solver cannot decide the requirement of [h], but the branches. *)
       let undecided a = "let y = " ^ choice a "1" ^
                         " in let rec h z = assert num z <= y; () in h 0" in
-      withheld differs Num_deadcode (undecided "x");
+      withheld unfound Num_deadcode (undecided "x");
       offered (undecided "1");
       (* The requirement itself makes the result a [max]. *)
       check_guard_offered ~edit:"x <= z" ~run:""

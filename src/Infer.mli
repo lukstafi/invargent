@@ -215,6 +215,14 @@ type guard_check_verdict =
   | Guard_fails of string option
   | Guard_check_undecided of string
 
+(** Whether one index serves all branches. The search for it is incomplete, so
+    there may be one where it is [Index_not_found]. *)
+type guard_index =
+  | One_index
+  | No_index
+  | Index_not_found
+  | Index_undecided  (** The solver stopped for another reason. *)
+
 type guard_abduce_result =
   | Guard_abduced of NumDefs.atom list
   | Guard_no_guard_needed
@@ -240,10 +248,7 @@ type guard_solver = {
   gs_check_branch :
     guard_branch_input ->
     guard_check_verdict;
-  gs_one_index : guard_branch_input -> bool option;
-  (** [Some true] if the branches check with one index for them all, and
-      [Some false] if they fail or the search finds no such index, although
-      there may be one. [None] if the solver is undecided for another reason. *)
+  gs_one_index : guard_branch_input -> guard_index;
   gs_check_instances :
     guard_branch_input ->
     guard_check_verdict;

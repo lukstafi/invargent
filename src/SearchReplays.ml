@@ -68,9 +68,10 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
         Guard_abd_impl.check_branches ~env ~extra_guard:[] prob in
     let gs_check_branch branch_input = map_check_verdict (check_branch branch_input) in
     let gs_one_index branch_input = match check_branch branch_input with
-      | GuardAbd.Checks -> Some true
-      | GuardAbd.Fails _ | GuardAbd.No_shared_index -> Some false
-      | GuardAbd.Undecided _ -> None in
+      | GuardAbd.Checks -> Infer.One_index
+      | GuardAbd.Fails _ -> Infer.No_index
+      | GuardAbd.No_shared_index -> Infer.Index_not_found
+      | GuardAbd.Undecided _ -> Infer.Index_undecided in
     (* The copy of a loop's body only has to agree with the original on the
        result, so the clauses that show an arm unreachable play no part. *)
     let gs_check_instances branch_input =
