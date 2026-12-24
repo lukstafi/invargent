@@ -2073,6 +2073,40 @@ let tests = "NumLogic" >::: [
       (Option.map (fun (fixed,payload,_) ->
            List.map (function Eq (_,Cst (n,1),_) -> n | _ -> assert false) fixed,payload)
          exhausted));
+  "a rigid successor moves past a payload whose proof has no answer (#1161)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    let i = Lin (1,1,vi "i") and l = Lin (1,1,vi "l") in
+    let n k = Cst (k,1) and leq a b = Leq (a,b,dummy_loc) in
+    let refuted ~domain ~post ~band ~required successor =
+      refuted_package_bound ~max_rows:8192 ~inputs:[i] ~result:(vi "l")
+        ~admission:(numeric_formula domain) ~post ~bands:[numeric_formula band] ~required
+        ~successor dummy_loc
+      |> Option.map (fun (fixed,payload,_) -> fixed,payload) in
+    let at payload = Some ([Eq (i,n 0,dummy_loc)],n payload) in
+    let printer = function
+      | None -> "none"
+      | Some (phi,p) -> Format.asprintf "%a at %a" pr_term p pr_formula phi in
+    let check msg = assert_equal ~msg ~printer in
+    (* The key is 1. The proof at payload 0 splits the minima without that
+       fact and runs out of rows, but the projection knows it and keeps 0. *)
+    let choices = List.init 14 (fun j ->
+        Printf.sprintf "min(x + -%d,2 x + -%d)<=0" (j+2) (2*j+5)) in
+    check "a proof out of rows" (at 1)
+      (refuted ~domain:"i=0 ∧ x=1" ~band:"2<=l" ~required:[]
+         ~post:(numeric_formula (String.concat " ∧ "
+              ("0<=l" :: "min(1 + -1 x,3 + -2 x)<=0" :: choices @
+               ["min(x + 1 + -3 l,1 + -1 x)<=0"])))
+         [leq (n 0) (n (-1))]);
+    (* The first sampled payload is 2, and doubling [large] overflows. *)
+    let large = 1 lsl (Sys.int_size-2) in
+    let two_first other = [Subopti (Add [n 2;Lin (-1,1,vi "l")],other,dummy_loc)] in
+    check "a proof with an overflow" (at 0)
+      (refuted ~domain:"i=0 ∧ x=0" ~band:"3<=l" ~required:(two_first l)
+         ~post:[leq (n 0) l; leq (Lin (1,1,VNam (Num_sort,"x"))) (Lin (large,1,vi "l"))]
+         [leq (n 0) (n (-1))]);
+    check "an overflow in the refuted bound" (at 1)
+      (refuted ~domain:"i=0 ∧ x=0" ~band:"3<=l" ~required:(two_first (Add [l;n (-1)]))
+         ~post:[leq (n 1) l] [leq (Lin (large,1,vi "l")) (n 0)]));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in

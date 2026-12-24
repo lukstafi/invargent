@@ -686,8 +686,8 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
   let complement = function
     | [a] -> (match int_complement a with Some b -> b | None -> raise Not_found)
     | _ -> raise Not_found in
-  (* A query that runs out of rows gives no answer of its own. It must not
-     end the search: another sample or inequality can still refute. *)
+  (* A query can run out of rows or overflow a coefficient. It then has no
+     answer, but must not end the search: another sample can still refute. *)
   let attempt query =
     try Some (query ())
     with Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
@@ -718,18 +718,20 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
     (* A region is a list of cells, and stands for their union. After a
        failed sample, cut the region into disjoint parts that leave the
        sample out, so no inequality meets a sample twice. The other payloads
-       at its inputs come last, limited to those that every key allows. When
-       that projection runs out of rows, cut out only the tried payload.
-       Each coordinate takes an integer value, so [a < b] is [a + 1 <= b]. *)
+       at its inputs come last, limited to those that every key allows when
+       that projection has an answer. Always cut out the tried payload: after
+       a proof without an answer, the projection can still contain it. Each
+       coordinate takes an integer value, so [a < b] is [a + 1 <= b]. *)
     let less a b = Leq (add a (Cst (1,1)),b,loc) in
     let opened_result = Lin (1,1,result) in
     let other_payloads admission payload =
+      let cuts = [less opened_result payload; less payload opened_result] in
       let vars = VarSet.remove result
           (VarSet.union (fvs_formula admission) (fvs_formula post)) in
       match project (fun ~charge -> region_project_forall_charged ~charge ~vars ~admission
                         [{ closed = post; strict = [] }]) with
-      | Some cells -> [cells]
-      | None -> [[[less opened_result payload]]; [[less payload opened_result]]] in
+      | Some cells -> [concat_map (fun cell -> List.map (fun cut -> cut :: cell) cuts) cells]
+      | None -> List.map (fun cut -> [[cut]]) cuts in
     let rec outside payloads = function
       | Eq (t,at,_) as here :: rest ->
         [[less t at]] :: [[less at t]] ::
@@ -739,8 +741,11 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
       concat_map (fun cell -> List.map (fun limits -> limits @ cell) part) region in
     (* Breadth first, so every inequality has its first sample before any
        has a second, and other inputs are queued before other payloads. Only
-       a sample counts against [left]. A cell that
-       is empty, or whose query runs out of rows, costs one query. *)
+       a sample counts against [left]. The search is a shortcut bounded by
+       that budget, and it is not complete. A proof without an answer still
+       spends its sample. An inequality whose projection has no answer, or a
+       cell whose witness search has none, is dropped and not retried. A
+       step that needs more goes to inference, which is accepted. *)
     let rec search left = function
       | (_,[]) :: rest -> search left rest
       | (bound,(cell :: cells as region)) :: rest when left > 0 ->
@@ -752,13 +757,15 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
               any key admitted at that input, even if the sample did not. *)
            let admission = fixed @ admission in
            let sb = VarMap.singleton result (payload,loc) in
-           let allowed () =
+           let refuted () =
              let opened = subst_num_formula sb post in
              let vars = VarSet.union (fvs_formula admission) (fvs_formula opened) in
-             quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened] in
-           if attempt allowed = Some true
-           then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
-           else search (left - 1)
+             if quantified_clauses_valid ~max_rows ~prefix:[Forall vars] [admission,opened]
+             then Some (fixed, payload, subst_atom (fun _ _ t -> t) sb bound)
+             else None in
+           match Option.join (attempt refuted) with
+           | Some _ as found -> found
+           | None -> search (left - 1)
                (rest @ List.map (fun part -> bound,meet region part)
                    (outside (other_payloads admission payload) fixed)))
       | _ -> None in
