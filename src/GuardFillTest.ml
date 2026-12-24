@@ -5,8 +5,8 @@
     of two claims that inference can test:
     - it offers an edit, so the program types with the edit for its guard;
     - it says that no guard is needed, so the program types whatever its guard
-      is. {!unknown_guard} stands for such a guard: a Boolean whose value
-      inference does not know.
+      is. {!uninformative} stands for such a guard: inference learns nothing
+      from it.
 
     {!named} and {!families} list by cause the claims that inference is known
     not to confirm. A case fails when such a claim is not listed, and when
@@ -30,7 +30,11 @@ external let close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j = "fu
 external let unknown : Bool = "true"
 |}
 
-let unknown_guard = "unknown"
+(* A [when] clause takes only comparisons. Its later arms learn nothing from
+   its failure, so one that always holds tells inference nothing either. *)
+let uninformative = function
+  | Terms.Guard_when -> "0 <= 0"
+  | Guard_if | Guard_eif -> "unknown"
 
 type claim =
   | Suggests of string
@@ -88,14 +92,18 @@ let verdict_of claim spliced =
 
 (** What the report on the hole of [source] claims, and the program that tests
     the claim. The report counts also when inference then refuses the
-    program, because a user sees it all the same. *)
+    program, because a user sees it all the same.
+    @raise Defs.Attempt_timeout at the CPU limit, when it came before the
+    report. *)
 let claim_of source =
   let reports = ref [] in
-  (try infer ~on_holes:(fun rs -> reports := rs @ !reports) source
-   with Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> ()
-      | exn when is_refusal exn -> ());
+  let timed_out =
+    match infer ~on_holes:(fun rs -> reports := rs @ !reports) source with
+    | () -> false
+    | exception (Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout) -> true
+    | exception exn when is_refusal exn -> false in
   match !reports with
-  | [] -> None
+  | [] -> if timed_out then raise Defs.Attempt_timeout else None
   | [{Holes.guard = None; _}] -> Some None
   | [{Holes.guard = Some g; _} as r] ->
     let full = prelude ^ source in
@@ -107,16 +115,18 @@ let claim_of source =
      | Some rep, _ -> Some (Some (Suggests (String.trim rep.rep_text), splice rep))
      | None, Holes.Guard_not_needed ->
        let rep = {Holes.rep_start = r.loc.beg_pos; rep_end = r.loc.end_pos;
-                  rep_text = unknown_guard} in
+                  rep_text = uninformative g.guard_kind} in
        Some (Some (No_guard_needed, splice rep))
      | None, (Guard_abduced | Guard_failed | Guard_undecided) -> Some None)
   | rs -> assert_failure
             (Printf.sprintf "%d reports for %s" (List.length rs) source)
 
 let judge source =
-  Option.map (function
-      | None -> No_claim
-      | Some (claim, spliced) -> verdict_of claim spliced) (claim_of source)
+  match claim_of source with
+  | exception Defs.Attempt_timeout -> Some Timed_out
+  | None -> None
+  | Some None -> Some No_claim
+  | Some (Some (claim, spliced)) -> Some (verdict_of claim spliced)
 
 (** {2 Programs} *)
 
@@ -240,6 +250,8 @@ let named = [
     written ^ "let y = (if ? then (need_pos x; 4) else 4) in assert num y <= 4; ()", Holds;
     written ^ closure "if ? then need_pos x else ()" ^ "if b then (g (); ()) else ()", Holds;
     "let f : ∀n. Integer n → ∃k[0 ≤ k]. Integer k = fun x -> eif ? then x else 0", Holds;
+    (* No guard is needed here, and [when] takes no Boolean. *)
+    written ^ "match b with _ when ? -> () | _ -> ()", Holds;
   ];
   inner_index, [
     loop "g k" one_inner_if "let _ = g x in ()", Gave_up No_guard_needed;
@@ -289,11 +301,12 @@ let sweep_family family =
       (List.length judged)
       (count (function None | Some No_claim -> false | Some _ -> true))
       (count (( = ) (Some Holds))) (count (( = ) (Some Timed_out)));
-    let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
+    let listed = known_entries family @ List.concat_map snd named in
+    let found = List.filter (fun entry -> not (List.mem entry listed))
         (unconfirmed judged) in
     if found <> [] then
       assert_failure (String.concat "\n" (HoleFillTest.list_entries ~show:show_verdict
-        (Printf.sprintf "%d unconfirmed claims outside the fixed run's list"
+        (Printf.sprintf "%d unconfirmed claims that no list names"
            (List.length found)) found))
 
 let check_named (source, verdict) =
@@ -310,7 +323,7 @@ let check_wrong_claims () =
   expect (Suggests "1 <= x") "1 <= x" Holds;
   expect (Suggests "0 <= x") "0 <= x" (Rejected (Suggests "0 <= x"));
   expect (Suggests "x <= 1") "x <= 1" (Rejected (Suggests "x <= 1"));
-  expect No_guard_needed unknown_guard (Rejected No_guard_needed)
+  expect No_guard_needed (uninformative Terms.Guard_if) (Rejected No_guard_needed)
 
 let tests = "GuardFill" >::: [
     "#1158: a wrong claim is rejected" >:: check_wrong_claims;
