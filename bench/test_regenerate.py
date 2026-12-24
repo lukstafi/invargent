@@ -454,9 +454,16 @@ class FaultStudy(unittest.TestCase):
         self.assertEqual(set(receipt["sha256"]),
                          {*regen.files_for_comparison(False), "mutation/plan.csv",
                           "mutation/results.csv", "mutation/annotated.csv"})
-        out, _, error = self.host(False, mutation=True, fail="mutation")
+
+    def test_refused_mutation_study_stops_before_the_long_steps(self):
+        self.host(True, mutation=True)
+        self.assertEqual(self.steps,
+                         ["check_patches", "check_auto_winners", "mutation", "study"])
+        out, commands, error = self.host(True, mutation=True, fail="mutation")
         self.assertEqual(error, "mutation failed")
         self.assertFalse((out / "run.json").exists())
+        self.assertEqual(self.steps, ["check_patches", "check_auto_winners", "mutation"])
+        self.assertEqual(commands[-1][-1], "--recheck")
 
     def mutation_study(self, subset, fail=None):
         """Run the mutation step with doubles for the study and its two readers."""
