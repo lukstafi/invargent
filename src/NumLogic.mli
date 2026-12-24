@@ -642,6 +642,22 @@ val solve :
   cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
   cmp_w:(w -> w -> int) ->
   (Defs.VarSet.elt -> bool) -> w_subst * ineqs * (w * w) list * (w * w) list
+
+(** [solve ~eqs ~ineqs ~eqn:(unsubst solved) ~ineqn], for equations [solved]
+    that are already reduced. It adds [eqs] to [solved] and not the reverse,
+    which is less work when [solved] is the larger. If every row is linear, the
+    result and the rows charged are the same. *)
+val solve_joined :
+  ?charge:(int -> unit) ->
+  solved:w_subst ->
+  eqs:w_subst ->
+  ineqs:ineqs ->
+  optis:(w * w) list ->
+  suboptis:(w * w) list ->
+  ineqn:w list ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  (Defs.VarSet.elt -> bool) -> w_subst * ineqs * (w * w) list * (w * w) list
 val fvs_w : (mon * 'a) list * 'b * 'c -> Defs.VarSet.t
 val fvs_2w :
   ((mon * 'a) list * 'b * 'c) *

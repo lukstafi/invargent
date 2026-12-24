@@ -78,12 +78,15 @@ type solve_input = {
 }
 
 (** Diagnostic observation of a single solver call inside
-    [NumAbdBranches.abd_branches.validate]. *)
+    [NumAbdBranches.abd_branches.validate]. [joined] tells that the call was
+    [NumLogic.solve_joined], which adds the equations of [input.state] to
+    [input.eqn] and not the reverse. *)
 type validate_solve = {
   kind : validate_query_kind;
   hit : bool;
   rows : int;
   guarded : bool;
+  joined : bool;
   input : solve_input;
 }
 

@@ -98,6 +98,7 @@ type validate_solve = {
   hit : bool;
   rows : int;
   guarded : bool;
+  joined : bool;
   input : solve_input;
 }
 

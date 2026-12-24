@@ -495,27 +495,32 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
          !cache_hits * 10 < !cache_hits + !cache_misses then (
         cache_active := false;
         ValidateTbl.clear validate_cache) in
-    let solve_validated kind ~ei_hash ~eqn_hash ~charge
+    (* [join] holds the equations [eqn] in solved form if [solve_joined] is to
+       add the state's equations to them. *)
+    let solve_validated ?(join = lazy None) kind ~ei_hash ~eqn_hash ~charge
         ~eqs ~ineqs ~optis ~suboptis ~eqn ~ineqn =
+      let solve_query ~charge =
+        match Lazy.force join with
+        | Some solved ->
+          solve_joined ~charge ~solved ~eqs ~ineqs ~optis ~suboptis
+            ~ineqn ~cmp_v ~cmp_w q.uni_v
+        | None ->
+          solve ~charge ~eqs ~ineqs ~optis ~suboptis
+            ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v in
       let notify_validate ~hit ~rows =
         match venv.on_validate with
         | None -> ()
         | Some observe ->
-          observe { NumEnv.kind; hit; rows; guarded; input = {
+          let joined = not hit && Option.is_some (Lazy.force join) in
+          observe { NumEnv.kind; hit; rows; guarded; joined; input = {
               state = eqs, ineqs, optis, suboptis; eqn; ineqn; cmp_v } } in
       if guarded || not !cache_active then
         match venv.on_validate with
-        | None ->
-          solve ~charge ~eqs ~ineqs ~optis ~suboptis
-            ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v,
-          dummy_hash
+        | None -> solve_query ~charge, dummy_hash
         | Some _ ->
           let rows = ref 0 in
           let counted_charge n = rows := !rows + n; charge n in
-          (match
-             solve ~charge:counted_charge ~eqs ~ineqs ~optis ~suboptis
-               ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v
-           with
+          (match solve_query ~charge:counted_charge with
            | st ->
              notify_validate ~hit:false ~rows:!rows;
              st, dummy_hash
@@ -541,10 +546,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
         | None ->
           let rows = ref 0 in
           let counted_charge n = rows := !rows + n; charge n in
-          match
-            solve ~charge:counted_charge ~eqs ~ineqs ~optis ~suboptis
-              ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v
-          with
+          match solve_query ~charge:counted_charge with
           | (st_eqs, st_ineqs, _, _) as st ->
             record_miss ();
             let out_h =
@@ -650,6 +652,13 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
     let cand_ineqn = lazy (unsolve ineqs) in
     let cand_eqn_hash =
       lazy (ValidateKey.hash_eqn_ineqn (Lazy.force cand_eqn) (Lazy.force cand_ineqn)) in
+    let cand_nonlin = lazy (state_has_nonlinear (eqs, ineqs, optis, suboptis)) in
+    (* A product is charged by the substitutions made into it, and joining
+       makes other ones. *)
+    let join_larger ~br_prem_nonlin d_eqs eqs = lazy (
+      if MonMap.cardinal eqs > MonMap.cardinal d_eqs &&
+         not (br_prem_nonlin || Lazy.force cand_nonlin)
+      then Some eqs else None) in
     let cand_components = lazy (eq_components cand_eqs) in
     let cand_added_vs = lazy (
       VarSet.diff
@@ -695,7 +704,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                   else if cand_empty then
                     (d_eqs, d_ineqs, [], []), prem_state_hash
                   else
-                    solve_validated NumEnv.Validate_prem
+                    solve_validated ~join:(join_larger ~br_prem_nonlin d_eqs eqs)
+                      NumEnv.Validate_prem
                       ~ei_hash:prem_state_hash ~eqn_hash:cand_eqn_hash
                       ~charge ~eqs:d_eqs ~ineqs:d_ineqs ~optis ~suboptis
                       ~eqn:(Lazy.force cand_eqn) ~ineqn:(Lazy.force cand_ineqn) in
@@ -766,7 +776,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                    let sub_hash =
                      if eqs_sub == eqs then cand_eqn_hash
                      else lazy (ValidateKey.hash_eqn_ineqn sub_eqn (Lazy.force cand_ineqn)) in
-                   ignore (solve_validated NumEnv.Validate_live
+                   ignore (solve_validated ~join:(join_larger ~br_prem_nonlin d_eqs eqs_sub)
+                             NumEnv.Validate_live
                              ~ei_hash:prem_state_hash ~eqn_hash:sub_hash
                              ~charge:(NumEnv.validate_row_charge venv "abd_branches.validate")
                              ~eqs:d_eqs ~ineqs:d_ineqs ~optis ~suboptis

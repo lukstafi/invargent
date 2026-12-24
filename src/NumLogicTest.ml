@@ -634,6 +634,77 @@ let tests = "NumLogic" >::: [
     let implies = implies_ineq ~charge:ignore ~cmp_v:compare ~cmp_w:(order_rows compare) in
     refused "implies_ineq, row" (fun () -> implies MonMap.empty w);
     refused "implies_ineq, bounds" (fun () -> implies bounds (row compare 1)));
+  "#1110: joining two solved states gives the state and charges of solving anew" >:: (fun () ->
+    let cmp_v = compare in
+    let cmp_w = order_rows cmp_v in
+    let rand = Random.State.make [|1110|] in
+    let int n = Random.State.int rand n in
+    let row n_vars =
+      norm_w ~cmp_v
+        (List.init n_vars (fun _ ->
+             Coord.of_var (VId (Num_sort, int 9)), !/(int 5 - 2)),
+         !/(int 7 - 3), dummy_loc) in
+    let rows n n_vars = List.init n (fun _ -> row n_vars) in
+    let solve = solve ~cmp_v ~cmp_w in
+    let bare rows = List.sort compare
+        (List.map (fun (vars, cst, _) ->
+             List.map (fun (m, k) -> m, Num.string_of_num k) vars,
+             Num.string_of_num cst) rows) in
+    let bare2 pairs = List.sort compare
+        (List.map (fun (w1, w2) -> bare [w1], bare [w2]) pairs) in
+    (* A budget checks each debit before it accepts it, so the debits have to
+       agree one by one. A debit of no rows never trips it. *)
+    let run f =
+      let debits = ref [] in
+      let res = match f ~charge:(fun n -> if n <> 0 then debits := n :: !debits) with
+        | eqs, ineqs, optis, suboptis ->
+          Some (bare (unsubst eqs), bare (unsolve ineqs), bare2 optis, bare2 suboptis)
+        | exception Terms.Contradiction _ -> None in
+      res, List.rev !debits in
+    let solved = ref 0 and refuted = ref 0 in
+    for case = 1 to 2000 do
+      match
+        solve ~eqn:(rows (int 3) 3) ~ineqn:(rows (1 + int 4) 3) (fun _ -> false),
+        solve ~eqn:(rows (2 + int 4) 3) (fun _ -> false)
+      with
+      | exception Terms.Contradiction _ -> ()
+      | (eqs, ineqs, _, _), (candidate, _, _, _) ->
+        let ineqn = rows (int 3) 3
+        and optis = List.init (int 2) (fun _ -> row 2, row 2)
+        and suboptis = List.init (int 2) (fun _ -> row 2, row 2) in
+        let anew, anew_debits = run (fun ~charge ->
+            solve ~charge ~eqs ~ineqs ~optis ~suboptis
+              ~eqn:(unsubst candidate) ~ineqn (fun _ -> false))
+        and joined, joined_debits = run (fun ~charge ->
+            solve_joined ~charge ~solved:candidate ~eqs ~ineqs ~optis ~suboptis
+              ~ineqn ~cmp_v ~cmp_w (fun _ -> false)) in
+        incr (if anew = None then refuted else solved);
+        let msg what = Printf.sprintf "%s of case %d" what case in
+        assert_bool (msg "state") (anew = joined);
+        assert_equal ~msg:(msg "debits") ~printer:(fun ds ->
+            String.concat " " (List.map string_of_int ds)) anew_debits joined_debits
+    done;
+    assert_bool (Printf.sprintf "solved %d, refuted %d" !solved !refuted)
+      (!solved > 100 && !refuted > 100));
+  "#1110: joining does not eliminate the larger state's equations again" >:: (fun () ->
+    let comparisons = ref 0 in
+    let cmp_v a b = incr comparisons; compare a b in
+    let cmp_w = order_rows cmp_v in
+    let v i = Coord.of_var (VId (Num_sort, i)) in
+    let row vars = norm_w ~cmp_v (vars, !/0, dummy_loc) in
+    let n = 200 in
+    let solved, _, _, _ = solve ~cmp_v ~cmp_w (fun _ -> false)
+        ~eqn:(List.init n (fun i -> row [v i, !/1; v (n + i), !/(-1)]))
+    and eqs, ineqs, _, _ = solve ~cmp_v ~cmp_w (fun _ -> false)
+        ~eqn:[row [v 0, !/1; v 1, !/(-1)]] ~ineqn:[row [v 2, !/1; v 3, !/(-1)]] in
+    let count f = comparisons := 0; ignore (f ()); !comparisons in
+    let anew = count (fun () ->
+        solve ~eqs ~ineqs ~eqn:(unsubst solved) ~cmp_v ~cmp_w (fun _ -> false))
+    and joined = count (fun () ->
+        solve_joined ~solved ~eqs ~ineqs ~optis:[] ~suboptis:[] ~ineqn:[]
+          ~cmp_v ~cmp_w (fun _ -> false)) in
+    assert_bool (Printf.sprintf "%d comparisons joined, %d anew" joined anew)
+      (joined * 10 < anew));
   "#1106: revert_uni returns bindings in the caller's order" >:: (fun () ->
     let v name = VNam (Num_sort, name) in
     let u = v "u" and x = v "x" and r = v "r" in
