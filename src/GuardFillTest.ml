@@ -316,7 +316,7 @@ let families = [
         (List.concat_map (fun use -> [false, use; true, use])
            ["let _ = g x in ()"; "assert num x <= (g x); ()"; local_precondition ^ "h 0";
             "let rec h y = (let _ = pick (g 1) (g y) in ()) in ()"]);
-    marks = "=rrrrrrrrrr=rrrrrrrrrr=rrr=rrrrrrrrrrrr==rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=rrrrrrrr";
+    marks = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr";
     known = [] };
 ]
 
