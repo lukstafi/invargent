@@ -567,11 +567,12 @@ class GenNumbersCliTest(unittest.TestCase):
         header, fields, rows = _read_csv_with_header(root / "round_trip.csv")
         accepted = [r for r in rows if r["invargent"] == "accepts"]
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
-        self.assertEqual(saved["RoundTripAccepted"], str(len(accepted)))
+        verified = sum(r["round_trip"] == "verified" for r in accepted)
         self.assertEqual(saved["RoundTripVerified"],
-                         str(sum(r["round_trip"] == "verified" for r in accepted)))
+                         f"all {verified}" if verified == len(accepted) else
+                         f"{verified} of the {len(accepted)}")
         prose = (DOC_DIR / "sec-conclusion.tex").read_text(encoding="utf-8")
-        for name in ("Revision", "Accepted", "Verified", "Failed", "Classes"):
+        for name in ("Revision", "Verified", "Failures"):
             self.assertIn(r"\NRoundTrip" + name, prose)
 
         def with_accepted(**cells):
@@ -613,8 +614,6 @@ class GenNumbersCliTest(unittest.TestCase):
                 refuse(f"unexpected round_trip {outcome!r}", rows=with_accepted(round_trip=outcome))
             refuse("unexpected round_trip 'verified'",
                    rows=[dict(r, round_trip="verified") for r in rows])
-            refuse("no failures", rows=[
-                dict(r, round_trip="verified") if r in accepted else r for r in rows])
 
             # Only a verified row can also be cut right after its outcome.
             cut = next(r for r in accepted if r["round_trip"] == "verified")
@@ -629,20 +628,23 @@ class GenNumbersCliTest(unittest.TestCase):
                     self.assertIn("round_trip.csv: incomplete row for " + cut["program"],
                                   proc.stderr)
 
-            outcomes = ["verified", "timeout", "refuted", "timeout"]
-            sample = [dict(r, round_trip=o) for r, o in zip(accepted, outcomes)]
-            limited = [f"programs: {len(sample)}" if line.startswith("programs: ") else
-                       re.sub("-verify [0-9]+ s", "-verify 123 s", line) for line in header]
-            path.write_bytes(_serialize_csv(limited, fields, sample))
-            proc = _run_gen_numbers(args)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            macros = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text(encoding="utf-8"))
-            self.assertEqual(macros["RoundTripAccepted"], "4")
-            self.assertEqual(macros["RoundTripVerified"], "1")
-            self.assertEqual(macros["RoundTripFailed"], "3")
-            self.assertEqual(
-                macros["RoundTripClasses"],
-                r"the time limit of 123\,s (2) and an answer that the checker refutes (1)")
+            for outcomes, verified, failures in (
+                    (["verified", "timeout", "refuted", "timeout"], "1 of the 4",
+                     r" The other 3 fail on the time limit of 123\,s (2) and "
+                     "an answer that the checker refutes (1)."),
+                    (["verified"] * 4, "all 4", "")):
+                with self.subTest(verified=verified):
+                    sample = [dict(r, round_trip=o) for r, o in zip(accepted, outcomes)]
+                    limited = [f"programs: {len(sample)}" if line.startswith("programs: ") else
+                               re.sub("-verify [0-9]+ s", "-verify 123 s", line)
+                               for line in header]
+                    path.write_bytes(_serialize_csv(limited, fields, sample))
+                    proc = _run_gen_numbers(args)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    macros = _parse_tex_macros(
+                        (Path(tmp) / "numbers.tex").read_text(encoding="utf-8"))
+                    self.assertEqual(macros["RoundTripVerified"], verified)
+                    self.assertEqual(macros["RoundTripFailures"], failures)
 
     def test_mutation_counts(self):
         root = ROOT / "bench/results/mutation"

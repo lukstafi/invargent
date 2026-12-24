@@ -1767,20 +1767,20 @@ class RoundTripTest(unittest.TestCase):
 
     def test_live_programs(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
-            # The cycle's -verify does not converge, so a short limit is enough to see it fail.
-            proc = run_evaluate(["--round-trip", "--verify-timeout", "5", "--out", scratch,
-                                 "broader_guard", "folded_quadratic_cycle"])
+            # The sort takes about a second to infer and many times that to verify.
+            proc = run_evaluate(["--round-trip", "--verify-timeout", "1", "--out", scratch,
+                                 "broader_guard", "liquid_heapsort"])
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("1 of 2 accepted programs verify", proc.stderr)
             self.assertEqual(os.listdir(scratch), ["round_trip.csv"])
             header, _, rows = evaluate.read_csv_with_header(Path(scratch, "round_trip.csv"))
             self.assertIn("programs: %d" % len(evaluate.load_programs()), header)
             self.assertIn("limits: InvarGenT 180 s per program, checker -check_timeout 60000 "
-                          "(60 s), -verify 5 s per program", header)
+                          "(60 s), -verify 1 s per program", header)
             self.assertEqual(
                 [(r["program"], r["invargent"], r["round_trip"], r["detail"]) for r in rows],
                 [("broader_guard", "accepts", "verified", ""),
-                 ("folded_quadratic_cycle", "accepts", "timeout", "")])
+                 ("liquid_heapsort", "accepts", "timeout", "")])
             self.assertEqual(rows[0]["fixture_sha256"], evaluate.fixture_sha256("broader_guard"))
 
     def outcome(self, first, second, *, flags="", rewrite=False):
