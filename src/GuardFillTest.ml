@@ -27,6 +27,7 @@ let prelude = {|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun _
 external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let id : ∀a. a → a = "fun x -> x"
 external let close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j = "fun x -> x"
+external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = "fun _ x -> x"
 external let unknown : Bool = "true"
 |}
 
@@ -230,6 +231,24 @@ let nested_inner_ifs =
   "close (if k <= x then (if 0 <= k then x - 1 else g (k + 1)) else (if k <= 0 then x else g k))"
 let local_precondition = "let rec h y = assert num y <= (g y); () in "
 
+(* A branch with a recursive definition of its own (#1155), the other branch,
+   and the loop's use beside the order of the two. *)
+let own_definitions = [
+  "let rec h j = j in h k"; "let rec h j = j + 1 in h k"; "let rec h j = 0 in h k";
+  "let rec h j = x in h k"; "let rec h j = if j <= 0 then x else h (j - 1) in h k";
+  "let rec h j = if j <= 0 then j else h (j - 1) in h k";
+  "let rec h j = if j <= 0 then g (k - 1) else h (j - 1) in h k";
+  "let rec h j = (need_pos j; j) in h k";
+  "let rec h j = if j <= 5 then need_pos j else () in (h k; k)";
+  "let rec h i j = pick i j in let z = g k in h (z + 1) z";
+  "let rec h j = (let rec l i = j in l 0) in h k";
+  "let rec h j = j in let _ = h unknown in h k";
+  "let rec h j = " ^ one_inner_if ^ " in h k";
+]
+let own_definition own other (own_first, use) =
+  let own = "(" ^ own ^ ")" in
+  if own_first then loop own other use else loop other own use
+
 let inner_index = "#1154: no claim where the inner branches need one index"
 let dead_arm = "the result makes an arm of a later match unreachable"
 let written_type = "the written type fails whatever the guard is"
@@ -290,6 +309,14 @@ let families = [
         choices places
         ["@; ()"; "(); @"; "(); @; ()"; "(if b then @ else ()); ()"];
     marks = "===rrr---";
+    known = [] };
+  { name = "a branch's own definition"; step = 9;
+    programs = combine own_definition own_definitions
+        ["k"; "x"; "0"; "g (k - 1)"; "g (k - 1) + 1"; "k + 1"; "(need_pos k; g (k - 1))"]
+        (List.concat_map (fun use -> [false, use; true, use])
+           ["let _ = g x in ()"; "assert num x <= (g x); ()"; local_precondition ^ "h 0";
+            "let rec h y = (let _ = pick (g 1) (g y) in ()) in ()"]);
+    marks = "=rrrrrrrrrr=rrrrrrrrrr=rrr=rrrrrrrrrrrr==rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=rrrrrrrr";
     known = [] };
 ]
 

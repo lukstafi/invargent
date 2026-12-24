@@ -10517,18 +10517,148 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           let source = loop "if ? then g (k + 1) else k" in
           assert_equal ~msg:source ~printer (Holes.Guard_not_needed, None) (report source);
           ignore (infer_source (splice source "0 <= 1")));
-      (* The other arm's own loop leaves its result unknown, not different. *)
+      (* The other arm's own loop returns what the enclosing loop does
+         (#1155). *)
       let own_loop = loop
           "if ? then () else (let rec h j = if j <= 0 then g (k + 1) else h (j - 1) in h k)" in
-      let printer (outcome, reason) =
-        (match outcome with
-         | Holes.Guard_undecided -> "undecided: "
-         | Holes.Guard_not_needed -> "not needed: "
-         | _ -> "other: ") ^ Option.value ~default:"none" reason in
-      assert_equal ~msg:own_loop ~printer
-        (Holes.Guard_undecided,
-         Some "the result differs between recursive calls unless a guard fixes it") (report own_loop);
-      ignore (infer_source (splice own_loop "1 <= k")));
+      not_needed own_loop);
+  "#1155 guard: a branch's own definitions are typed before the branches are compared" >:: (fun () ->
+      let header =
+        "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
+         external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n\
+         external let unknown : Bool = \"true\"\n" in
+      let loop ?(caller = "let f x = ") ?(use = "g x") arms =
+        header ^ caller ^ "let rec g k = " ^ arms ^ " in " ^ use in
+      let splice source guard = replace_once ~sub:"?" ~by:guard source in
+      let outcome source = (snd (single_guard source)).Holes.guard_outcome in
+      let not_needed source =
+        assert_bool source (outcome source = Holes.Guard_not_needed);
+        List.iter (fun guard -> ignore (infer_source (splice source guard)))
+          ["unknown"; "k <= 4"] in
+      let undecided source =
+        assert_bool source (outcome source = Holes.Guard_undecided) in
+      let refused expected source =
+        undecided source;
+        assert_rejects source expected (splice source "unknown") in
+      let written precondition =
+        "if ? then k else (let rec h j = j in let rec l : ∀i" ^ precondition ^
+        ". Integer i → () = fun y -> () in h k)" in
+      List.iter (fun arms -> not_needed (loop arms)) [
+        "if ? then g (k - 1) + 1 else (let rec h j = j in h k)";
+        "if ? then (let rec h j = j in h k) else k";
+        "if ? then (let rec h j = j in h k) else (let rec h j = j + 0 in h k)";
+        (* The result is a value of the enclosing scope, also where only a
+           branch of the definition gives it. *)
+        "if ? then g (k - 1) else (let rec h j = x in h k)";
+        "if ? then g (k - 1) else (let rec h j = if j <= 0 then x else h (j - 1) in h k)";
+        (* The definition calls the enclosing loop. *)
+        "if ? then x else (let rec h j = if j <= 0 then g (k - 1) else h (j - 1) in h k)";
+        (* Definitions in a definition, or after one. *)
+        "if ? then k else (let rec h j = (let rec l i = j in l 0) in h k)";
+        "if ? then k else (let rec h j = j in let rec l j = h (j + 0) in l k)";
+        "if ? then () else (let rec h j =\n\
+         \  (let rec l i = if i <= 0 then h (j - 1) else l (i - 1) in\n\
+         \   if j <= 0 then () else l j) in h k)";
+        (* The recursive arm types only with the result of the other. *)
+        "if ? then g (k - 1) + 1 else (let rec h j = j + 1 in h k)";
+        "if ? then (let rec h j = j in g (h (k - 1)) + 1) else k + 1";
+        (* Each use has a type of its own. *)
+        "if ? then k else (let rec h j = j in let _ = h True in h k)";
+        "if ? then k + 1 else (let rec h j = j + 1 in let _ = h 0 in h k)";
+        (* The facts at the hole or at the use prove the precondition. *)
+        "assert num 1 <= k; if ? then k else (let rec h j = (need_pos j; j) in h k)";
+        "if ? then k else (let rec h i j = pick i j in h (k - 1) k)";
+        written "[1 ≤ i]"];
+      (* No number satisfies the written precondition. *)
+      refused Num_contradiction (loop (written "[2 i = 1]"));
+      (* The types agree, but the results differ. *)
+      refused Num_abduction (loop "if ? then k else (let rec h j = j + 1 in h k)");
+      refused Num_abduction (loop "if ? then g (k - 1) + 1 else (let rec h j = x in h k)");
+      (* The definition asks of the loop's own result what cannot hold. *)
+      refused Num_abduction
+        (loop "if ? then g (k - 1) else (let rec h i j = pick i j in let z = g k in h (z + 1) z)");
+      (* A caller asks too much of the result. *)
+      refused (Source "The written type of f is a contract")
+        (loop ~caller:"let f : ∀n. Integer n → () = fun x -> " ~use:"assert num x <= (g x); ()"
+           "if ? then g (k - 1) else (let rec h j = 0 in h k)");
+      (* The answer counts only where the check settles all that the callers
+         ask of the result. It does not read the precondition of an inferred
+         local, a relation between two results, a comparison of the result, a
+         call of another local, or the calls of another loop that returns the
+         result or gives a branch its own. *)
+      List.iter (fun (expected, arms, use) ->
+          refused expected
+            (loop ~caller:"let f : ∀n. Integer n → () = fun x -> " ~use arms))
+        (let follows = "if ? then k + 1 else (let rec h j = j + 1 in h k)" in
+         let constant = "if ? then (let rec h j = j in h x) else g (k - 1)" in
+         let zero = "if ? then 0 else (let rec h j = 0 in h k)" in
+         let contract = Source "The written type of f is a contract" in
+         [contract, constant, "let rec h y = assert num y <= (g y); () in h 0";
+          Num_abduction, follows,
+          "let rec h y = (let _ = pick (g 1) (g 0) in ()) in ()";
+          Num_abduction, follows,
+          "let rec h y = if g y <= 0 then need_pos (g y) else () in ()";
+          Num_abduction, zero, "let rec h z = need_pos z in let rec m y = h (g y) in ()";
+          (* [h] calls itself with an argument that no call shows. *)
+          Num_abduction, zero, "let rec h y = (assert num y <= (g y); h (y + 1)) in h 0";
+          (* The calls double at each definition, until the check copies no
+             further requirement of [h]. Inference runs out of its search too. *)
+          Num_budget, zero,
+          "let rec h z = need_pos z in let rec m1 z = (h z; h (z + 1)) in \
+           let rec m2 z = (m1 z; m1 (z + 1)) in let rec m3 z = (m2 z; m2 (z + 1)) in \
+           let rec m4 z = (m3 z; m3 (z + 1)) in let rec m y = m4 (g y) in ()";
+          Num_abduction,
+          "(let rec o i = (if ? then g (k - 1) else (let rec h j = j in h k)) in o k)",
+          "()";
+          Num_abduction,
+          "(let rec q r = (let rec o i = (if ? then o (i - 1) else (let rec h j = 1 in h i)) in \
+           o k) in q k)", "let (y, z) = (g x, x) in assert num 3 <= y; ()"]);
+      (* The report stays undecided here, though inference accepts the program:
+         the check finds no type of the result that settles both calls. *)
+      let two = loop ~caller:"let f : ∀n. Integer n → () = fun x -> "
+          ~use:"let rec c y = (assert num (g x) <= (g (x + 1)); ()) in ()"
+          "if ? then (let rec h j = k + 1 in h k) else g (k - 1) + 1" in
+      undecided two;
+      ignore (infer_source (splice two "unknown"));
+      (* A caller can also ask something of a result whose index is known. The
+         report stays undecided there, even where the result would do. *)
+      let known use =
+        header ^ "let f : ∀n. Integer n → () = fun x -> "
+        ^ replace_once ~sub:"@" ~by:"(if ? then (let rec l j = j in l 4) else 4)" use in
+      List.iter (fun (expected, rejected, accepted) ->
+          refused expected (known rejected);
+          undecided (known accepted);
+          ignore (infer_source (splice (known accepted) "unknown")))
+        [Num_abduction, "assert num @ <= 3; ()", "assert num @ <= 5; ()";
+         Num_abduction, "let rec h y = assert num y <= @; () in h 5",
+         "let rec h y = assert num y <= @; () in h 3"];
+      (* A result without an index has nothing to constrain. *)
+      List.iter (fun use -> not_needed
+                    (header ^ "external after : ∀k[1 ≤ k]. () → Integer k → ()\n\
+                               let f : ∀n[1 ≤ n]. Integer n → () = fun k -> " ^ use))
+        ["after (if ? then () else (let rec h j = need_pos j in h k)) k";
+         "let rec c y = after (if ? then () else (let rec h j = () in h k)) y in c 1"];
+      (* Arms that return [()] still owe what their definitions need, here
+         the end of the count that the guard would give. *)
+      refused Not_converging
+        (loop "if ? then () else (let rec h j = if j <= 0 then (need_pos (5 - k); g (k + 1)) \
+               else h (j - 1) in h k)");
+      (* An inner branch that never runs is refused. *)
+      refused Unreachable_arm
+        (loop "if ? then k else (let rec h j = j in if 1 <= 0 then 0 else h k)");
+      (* Nor is a requirement of the [else] arm left out where the recursive
+         arm takes that arm's result. *)
+      refused Not_converging
+        (loop "if ? then (let rec h j = j in g (h (k - 1)) + 1) else (need_pos k; k)");
+      (* A failure with the type read from the body is no proof. *)
+      refused Num_abduction (loop "if ? then (let rec h j = j in g (h (k - 1)) + 2) else k");
+      (* The check does not look for a precondition of the loop itself, nor
+         for a guard that implies the definition's. *)
+      List.iter (fun arms ->
+          undecided (loop arms);
+          ignore (infer_source (splice (loop arms) "unknown")))
+        ["if ? then k else (let rec h j = (need_pos j; j) in h k)";
+         "if ? then (let rec h j = (need_pos j; j) in h k) else k"]);
   "#1105 guard: a caller's assertion is checked under its own premises" >:: (fun () ->
       let program ?(caller = "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ") use =
         recursive_guard ~caller ~use "g (k - 1) + 1" in
@@ -10828,9 +10958,8 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       (* The result can follow the arguments as the [else] arm asks. *)
       List.iter (fun base -> not_needed (loop ("if ? then g (k - 1) + 1 else " ^ base)))
         ["k"; "k + 1"];
-      (* Nothing says what a definition local to an arm returns, so the check
-         cannot take the result of the other arms for its own. No guard types
-         the first two. A guard types the last, but the check cannot tell. *)
+      (* The check cannot take the result of the other arms for that of a
+         definition local to an arm. No guard types these. *)
       let pick = "external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n" in
       let unsettled = expect Holes.Guard_undecided (Some none_suffices) in
       let helper_refused ~above ~below ~at body =
@@ -10842,10 +10971,6 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
         "let rec h i j = pick i j in let z = g k m in h (z + 1) z";
       helper_refused ~above:Type_abduction ~below:Type_abduction ~at:Type_abduction
         "let rec h j = True in h k";
-      let harmless = loop "if ? then g (k - 1) + 1 else (let rec h j = j in h k)" in
-      expect Holes.Guard_undecided
-        (Some "branch contains an unresolved local recursive definition") harmless;
-      types harmless "0 <= k && k <= 0";
       (* A result proposed for the calls has to meet the requirements of the
          [else] arm too. *)
       let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
