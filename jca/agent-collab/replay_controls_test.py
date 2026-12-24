@@ -4,8 +4,10 @@ Uses a stand-in Python compiler and stand-in drivers to test every injection mod
 targeting rule, fail-closed error, Python `.ml` write audit hook, `ocaml` shim,
 `--expect-differs`, `--check-timeout` forwarding, `--strict`, and `--base`/`--compare-base` via `git archive`.
 
-With no arguments, runs every top-level `test_*` function of this file. Given names of such
-functions, runs only those.
+With no arguments, calls every top-level `test_*` function of this file and requires each to
+return None. Given names of such functions, calls only those. This does not detect a decorator
+that swallows the call, a test that returns early, or a `test_*` function defined inside another
+function or a class.
 """
 import argparse
 import ast
@@ -2847,17 +2849,14 @@ def find_tests():
     """Return the top-level test_* functions by name, in file order.
 
     Read from the source, because a second definition of a name replaces the first
-    in the module without a trace. Refuses every test that a plain call would not run,
-    and every test_* name of the module that is not a top-level function.
+    in the module without a trace. Refuses a test_* name of the module that is not
+    a top-level function.
     """
     tests = {}
     for node in ast.parse(Path(__file__).read_text(encoding="utf-8")).body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
             assert node.name not in tests, f"{node.name} is defined twice"
-            test = globals()[node.name]
-            assert isinstance(node, ast.FunctionDef), f"{node.name} is async, so a call would not run it"
-            assert not inspect.isgeneratorfunction(test), f"{node.name} is a generator, so a call would not run it"
-            tests[node.name] = test
+            tests[node.name] = globals()[node.name]
     missed = [name for name in globals() if name.startswith("test_") and name not in tests]
     assert not missed, f"not a top-level function: {', '.join(missed)}"
     return tests
@@ -2888,7 +2887,9 @@ def main():
         setup = {"work": work, "compiler": compiler, "fixed_driver": fixed_driver}
         for name, test in tests.items():
             if not chosen or name in chosen:
-                test(*(setup[parameter] for parameter in inspect.signature(test).parameters))
+                result = test(*(setup[parameter] for parameter in inspect.signature(test).parameters))
+                # Calling a generator or an async function returns an object and runs none of its body.
+                assert result is None, f"{name} returned {result!r}, not None"
 
     if chosen:
         print("Ran only the chosen tests: " + ", ".join(name for name in tests if name in chosen))
