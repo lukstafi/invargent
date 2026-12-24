@@ -11335,6 +11335,157 @@ let f : ∀n|hole} ^ premise ^ {hole|. Integer n → () = fun x ->
       shown [] source ("edit withheld: " ^ need_le);
       shown ["-holes_json"] source ("\"reason\": \"" ^ need_le ^ "\"");
       shown [] (fixed "assert num x <= (g x); ()") ("edit withheld: " ^ whatever));
+  "#1156 guard: a local's precondition is checked at the calls of the local" >:: (fun () ->
+      let pick = "external let pick : ∀m. () → Integer m = \"fun () -> 0\"\n" in
+      let program ?(base = "0") ?(step = "g (k - 1)") use =
+        recursive_guard ~caller:(pick ^ written_unit_caller) ~base ~use step in
+      let withheld ?base ?step expected use =
+        check_guard_withheld ~reason:"a caller's assertion fails on the shared result"
+          expected (program ?base ?step use) in
+      let offered ?base ?step use = check_guard_offered (program ?base ?step use) in
+      let h = "let rec h y = assert num y <= (g y); () in " in
+      withheld Num_deadcode (h ^ "h 1");
+      offered (h ^ "h 0");
+      withheld (needs_more "n ≤ 0") (h ^ "h x");
+      (* Every call counts. *)
+      withheld Num_deadcode (h ^ "let u = h 0 in h 1");
+      offered (h ^ "let u = h 0 in h (0 - 4)");
+      offered (h ^ "let z = pick () in h z");
+      (* The caller can be a local with a precondition of its own. *)
+      withheld Num_deadcode (h ^ "let rec m z = h (z + 1) in m 0");
+      offered (h ^ "let rec m z = h (z + 1) in m (0 - 1)");
+      withheld Num_deadcode (h ^ "let m = fun u -> h u in m 1");
+      let nested = "let rec h y = let rec m z = assert num y <= (g z); () in m 3 in " in
+      withheld Num_deadcode (nested ^ "h 1");
+      offered (nested ^ "h 0");
+      (* Each level passes its argument on to the next one. *)
+      let rec levels i n =
+        let y = "y" ^ string_of_int i in
+        let body = if i = n then "assert num " ^ y ^ " <= (g " ^ y ^ "); ()"
+          else levels (i + 1) n ^ y in
+        Printf.sprintf "let rec h%d %s = %s in h%d " i y body i in
+      withheld Num_deadcode (levels 1 5 ^ "1");
+      offered (levels 1 5 ^ "0");
+      offered (levels 1 8 ^ "0");
+      (* The result comes from outside the local. *)
+      withheld Num_deadcode "let w = g x in let rec h y = assert num y <= w; () in h 1";
+      (* A call relates its arguments. *)
+      let pair = "let rec h y z = assert num y <= z + (g y); () in let u = h 1 1 in " in
+      withheld Num_deadcode (pair ^ "h 8 7");
+      offered (pair ^ "h 5 7");
+      (* Without recursion the result follows what the call passes. *)
+      let follows bound = "let rec h y = assert num (y + " ^ bound ^ ") <= (g y); () in h 1" in
+      withheld Num_deadcode ~base:"k + 1" ~step:"k + 1" (follows "2");
+      offered ~base:"k + 1" ~step:"k + 1" (follows "1"));
+  "#1156 guard: the branches must give one result that meets its requirements" >:: (fun () ->
+      let program ?(caller = written_unit_caller) body =
+        {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun k -> assert (k > 0)"
+external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let pick : ∀m. () → Integer m = "fun () -> 0"
+external let positive_pair : ∀i, j[0 ≤ i]. (Integer i, Integer j) → Bool = "fun _ -> true"
+|hole} ^ caller ^ body ^ "\n" in
+      let choice a b = "(if ? then (need_pos x; " ^ a ^ ") else " ^ b ^ ")" in
+      let four = choice "4" "4" in
+      let withheld ?caller ?(edit = "1 <= x") reason expected body =
+        check_guard_withheld ~edit ~reason expected (program ?caller body) in
+      let offered ?caller ?run body =
+        check_guard_offered ~edit:"1 <= x" ?run (program ?caller body) in
+      let neither = "neither branch gives a result that meets the requirements on it" in
+      withheld neither Num_abduction ("let y = " ^ four ^ " in assert num y <= 3; ()");
+      withheld neither Num_abduction ("assert num " ^ four ^ " <= 3; ()");
+      withheld neither Num_abduction ("assert num 5 <= " ^ four ^ "; ()");
+      withheld neither Num_deadcode
+        ("let y = " ^ four ^ " in let z = y + x in assert num z <= x + 3; ()");
+      offered ("let y = " ^ four ^ " in assert num y <= 4; ()");
+      offered ("let y = " ^ four ^ " in let z = y + x in assert num z <= x + 4; ()");
+      (* The callers of a written type choose [x]. *)
+      withheld neither (needs_more "n ≤ 4") ("assert num x <= " ^ four ^ "; ()");
+      offered ~run:"let zero = f 0\n" ~caller:"let f : ∀n[n ≤ 4]. Integer n → () = fun x -> "
+        ("assert num x <= " ^ four ^ "; ()");
+      offered ("if x <= 4 then (assert num x <= " ^ four ^ "; ()) else ()");
+      offered ("assert num x <= " ^ choice "x" "x" ^ "; ()");
+      (* An inferred definition can narrow its argument instead, which the
+         check of a call takes into account, and a witness can be small. *)
+      offered ~caller:"let f = fun x -> " ("assert num x <= " ^ four ^ "; ()");
+      let around = "let rec h y = assert num y <= " ^ four ^ "; () in " in
+      offered (around ^ "h 3");
+      withheld neither Num_budget (around ^ "h 5");
+      withheld neither (needs_more "n ≤ 4") (around ^ "h x");
+      offered (around ^ "let rec m z = h (z + 1) in m 3");
+      withheld neither Num_budget (around ^ "let rec m z = h (z + 1) in m 4");
+      let follows = "let rec h z = let u = z + 1 in let y = " ^ choice "z" "z" ^
+                    " in assert num y <= 4; () in " in
+      offered (follows ^ "h 3");
+      withheld neither Num_budget (follows ^ "h 5");
+      offered ("let z = pick () in assert num z <= " ^ four ^ "; ()");
+      let later = "let y = " ^ four ^ " in let rec h z = assert num z <= y; () in " in
+      offered (later ^ "h 3");
+      withheld neither Num_abduction (later ^ "h 5");
+      (* A bound counts where the premise of a later local allows it to. *)
+      let written bound = "let y = " ^ four ^ " in let rec h : ∀m[0 ≤ m]. Integer m → () = \
+                           fun z -> assert num y <= " ^ bound ^ "; () in ()" in
+      offered (written "z + 4");
+      withheld neither (needs_more "1 ≤ m") (written "z + 3");
+      withheld neither Num_abduction (written "3");
+      (* The branches agree only where [x] is 1. *)
+      let differs = "the result differs between the branches under this guard" in
+      let different = "let _ = positive (if ? then x else 1) in ()" in
+      withheld ~edit:"0 <= x" differs Num_deadcode different;
+      ignore (infer_source (replace_once ~sub:"?" ~by:"1 <= x && x <= 1" (program different)));
+      withheld differs Num_deadcode ("let _ = positive " ^ choice "x" "1" ^ " in ()");
+      (* An index that no branch fixes does not hide the other one. *)
+      let pair a b = "let _ = positive_pair (if ? then " ^ a ^ " else " ^ b ^ ") in ()" in
+      withheld ~edit:"0 <= x" differs Num_deadcode (pair "(x, pick ())" "(1, pick ())");
+      offered (pair "(need_pos x; (1, pick ()))" "(1, pick ())");
+      (* Two values of [x] leave room for a result that neither branch names,
+         and three need not. *)
+      let upto n = "let f : ∀n[0 ≤ n ∧ n ≤ " ^ n ^ "]. Integer n → () = fun x -> " in
+      let zero = "let zero = f 0\n" in
+      offered ~run:zero ~caller:(upto "1") ("let _ = positive " ^ choice "1" "0" ^ " in ()");
+      withheld ~caller:(upto "2") differs Num_deadcode
+        ("let _ = positive " ^ choice "1" "0" ^ " in ()");
+      offered ~run:zero ~caller:(upto "2") ("let _ = positive " ^ choice "x" "0" ^ " in ()");
+      withheld ~caller:(upto "2") differs Num_deadcode
+        (pair "(need_pos x; (1, pick ()))" "(0, pick ())");
+      offered ~run:zero ~caller:(upto "1") (pair "(need_pos x; (1, pick ()))" "(0, pick ())");
+      (* One branch alone gives the result, also where the other one runs. *)
+      let either bound = "let y = " ^ choice "1" "pick ()" ^
+                         " in assert num y <= " ^ bound ^ "; ()" in
+      withheld ~caller:(upto "2") differs Num_budget (either "x");
+      offered ~run:zero ~caller:(upto "2") (either "x + 1");
+      let to_three = "let y = (if ? then (need_pos (x - 1); 1) else pick ()) in assert num y <= " in
+      withheld ~edit:"2 <= x" ~caller:(upto "3") differs (needs_more "1 ≤ n") (to_three ^ "x; ()");
+      check_guard_offered ~edit:"2 <= x" ~run:zero
+        (program ~caller:(upto "3") (to_three ^ "x + 1; ()"));
+      (* Both branches together rule a result out, though neither does alone. *)
+      let square = "let f : ∀n, m[0 ≤ n ∧ n ≤ 1 ∧ 0 ≤ m ∧ m ≤ 1]. \
+                    Integer n → Integer m → () = fun x y -> " in
+      check_guard_withheld ~edit:"1 <= x + y" ~reason:differs (needs_more "2 m ≤ n")
+        (program ~caller:square
+           "let _ = positive (if ? then (need_pos (x + y); 1) else 0) in ()");
+      withheld ~caller:square differs (needs_more "m = 0") ("let _ = positive " ^ choice "y" "0" ^ " in ()");
+      offered ~run:"" ~caller:square ("let _ = positive " ^ choice "y + 1" "y" ^ " in ()");
+      (* The result [2 * x] fits, but the check does not try it. *)
+      let lost = program ~caller:(upto "1") ("let _ = positive " ^ choice "x + 1" "0" ^ " in ()") in
+      let _, g = single_guard lost in
+      assert_equal ~printer:(Option.value ~default:"none") None g.Holes.guard_edit;
+      assert_equal ~printer:(Option.value ~default:"none") (Some differs) g.guard_reason;
+      ignore (infer_source (replace_once ~sub:"?" ~by:"1 <= x" lost));
+      (* The solver cannot decide the requirement of [h], but the branches. *)
+      let undecided a = "let y = " ^ choice a "1" ^
+                        " in let rec h z = assert num z <= y; () in h 0" in
+      withheld differs Num_deadcode (undecided "x");
+      offered (undecided "1");
+      (* The requirement itself makes the result a [max]. *)
+      check_guard_offered ~edit:"x <= z" ~run:""
+        {hole|external let need_max : ∀k, n, i[i=max (k, n)]. Integer k → Integer n → Integer i → () =
+  "fun _ _ _ -> ()"
+let f : ∀k, n. Integer k → Integer n → () = fun x z -> need_max x z (if ? then z else x)
+|hole};
+      offered ("let _ = positive " ^ choice "1" "1" ^ " in ()");
+      offered ("let y = " ^ choice "pick ()" "4" ^ " in assert num y <= 4; ()");
+      withheld differs Num_deadcode
+        ("let y = " ^ choice "pick ()" "4" ^ " in assert num y <= 3; ()"));
   "#1035 guard: arms that give a shared result different types withhold the edit" >:: (fun () ->
       let arms ?(base = "0") a b =
         recursive_guard ~caller:"let f = fun b x -> " ~base

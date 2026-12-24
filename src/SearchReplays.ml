@@ -35,6 +35,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
     | GuardAbd.Checks -> Infer.Guard_checks
     | GuardAbd.Fails msg -> Infer.Guard_fails msg
     | GuardAbd.Undecided msg -> Infer.Guard_check_undecided msg
+    | GuardAbd.No_shared_index -> Infer.Guard_check_undecided GuardAbd.no_shared_index
 
   let guard_solver : Infer.guard_solver =
     let gs_abduce ~guard_vars ~entry_prem ?else_input then_input =
@@ -59,12 +60,17 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
       | Ok else_prob ->
         let env = SearchWiring.num_env () in
         map_check_verdict (Guard_abd_impl.check_else_negation ~env ~comparisons else_prob) in
-    let gs_check_branch branch_input =
+    let check_branch branch_input =
       match prepare_guard_problem branch_input with
-      | Error msg -> Infer.Guard_fails (Some msg)
+      | Error msg -> GuardAbd.Fails (Some msg)
       | Ok prob ->
         let env = SearchWiring.num_env () in
-        map_check_verdict (Guard_abd_impl.check_branches ~env ~extra_guard:[] prob) in
+        Guard_abd_impl.check_branches ~env ~extra_guard:[] prob in
+    let gs_check_branch branch_input = map_check_verdict (check_branch branch_input) in
+    let gs_one_index branch_input = match check_branch branch_input with
+      | GuardAbd.Checks -> Some true
+      | GuardAbd.Fails _ | GuardAbd.No_shared_index -> Some false
+      | GuardAbd.Undecided _ -> None in
     (* The copy of a loop's body only has to agree with the original on the
        result, so the clauses that show an arm unreachable play no part. *)
     let gs_check_instances branch_input =
@@ -79,7 +85,8 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
           let env = SearchWiring.num_env () in
           map_check_verdict (Guard_abd_impl.check_branches ~env ~extra_guard:[]
                                { prob with GuardAbd.branches; arms = [] }) in
-    { Infer.gs_abduce; gs_check_else_negation; gs_check_branch; gs_check_instances }
+    { Infer.gs_abduce; gs_check_else_negation; gs_check_branch; gs_one_index;
+      gs_check_instances }
 
   let preserving_reachable_assert ~get_round ~set_round ~is_limit orig retry =
     match orig with

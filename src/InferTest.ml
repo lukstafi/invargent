@@ -339,6 +339,34 @@ let tests = "Infer" >::: [
             (match published_ty with TCons (t, [TVar _]) when t = numtype -> true | _ -> false))
         shapes);
 
+  "#1156: the copies of a chain of definitions stay within the budget" >:: (fun () ->
+    let open Defs in
+    let open Terms in
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let v i = TVar (VNam (Type_sort, "b" ^ string_of_int i)) in
+    let call i t = PredVarU (i, t, dummy_loc) in
+    let bool = TCons (CNam "Bool", []) in
+    (* Each definition calls the last one twice, so the copies double. *)
+    let chain n =
+      List.concat (List.init n (fun i ->
+          let own = call i (v i) in
+          let inside a = (), Asserted [own], a in
+          ((), Premise, own) ::
+          if i = 0 then [inside (Eqty (v 0, bool, dummy_loc))]
+          else [inside (call (i - 1) (v i)); inside (call (i - 1) (v i))]))
+      @ [(), Asserted [], call (n - 1) bool] in
+    let follow atoms = follow_calls ~known:[] ~bound:(fun _ -> VarSet.empty)
+        ~local:(fun _ -> false) ~renamed:(fun _ _ -> ()) atoms in
+    (* What the first definition needs reaches the call of the last one. *)
+    let reached atoms = List.length (List.filter (function
+        | (), Asserted [], Eqty (t, t', _) -> t = bool && t' = bool
+        | _ -> false) (follow atoms)) in
+    assert_bool "a short chain is followed" (reached (chain 3) >= 4);
+    let long = chain 16 in
+    let copied = List.length (follow long) - List.length long in
+    assert_bool (Printf.sprintf "%d copied atoms" copied) (0 < copied && copied <= 1024));
+
   "#1151: Contract.has_witnesses" >::: List.map
     (fun (name, expected, facts, chosen, inner, later, clauses) ->
        name >:: (fun () ->

@@ -17,6 +17,14 @@ type check_verdict =
   | Checks
   | Fails of string option
   | Undecided of string
+  | No_shared_index
+
+let no_shared_index = "no single index was found for all inner branches"
+
+let undecided_reason = function
+  | Undecided r -> Some r
+  | No_shared_index -> Some no_shared_index
+  | Checks | Fails _ -> None
 
 type abduce_result =
   | Abduced of NumDefs.atom list
@@ -817,6 +825,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
 
   let combine_verdicts v1 v2 = match v1, v2 with
     | Fails _ as f, _ | _, (Fails _ as f) -> f
+    | No_shared_index, _ | _, No_shared_index -> No_shared_index
     | Undecided _ as u, _ | _, (Undecided _ as u) -> u
     | Checks, Checks -> Checks
 
@@ -1271,7 +1280,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 close init_int int_exists in
             if survives_rounding uncertified_int_exists clauses then
               if have_common_witnesses ~max_rows prob.q used_prefix pairs then Checks
-              else Undecided "no single index was found for all inner branches"
+              else No_shared_index
             else
               let refuted = List.exists (fun cl ->
                   cl.prem_feas = Feas_sat
@@ -1532,21 +1541,19 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 | Checks -> No_guard_needed
                 | Undecided r when prep.negatives = [] && prep.live_clauses = [] ->
                   Undecided_abd r
-                | (Fails _ | Undecided _) as init_verdict ->
+                | (Fails _ | Undecided _ | No_shared_index) as init_verdict ->
                   let int_guard_vars =
                     VarSet.filter (fun v -> var_sort v = Int_sort) guard_vars in
                   if VarSet.is_empty int_guard_vars then
-                    (match init_verdict with
-                     | Undecided r -> Undecided_abd r
-                     | Fails _ | Checks ->
+                    (match undecided_reason init_verdict with
+                     | Some r -> Undecided_abd r
+                     | None ->
                        Failed "no integer index variables are carried by local bindings in scope")
                   else
                     let hit_limit = ref None in
                     let note_limit msg =
                       if !hit_limit = None then hit_limit := Some msg in
-                    (match init_verdict with
-                     | Undecided r -> note_limit r
-                     | _ -> ());
+                    Option.iter note_limit (undecided_reason init_verdict);
                     let charge = NumLogic.row_charge (Some max_rows) in
                     let prune cand =
                       let rec loop kept = function
@@ -1578,8 +1585,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                            | Checks ->
                              let cand = prune cand in
                              if cand = [] then None else Some cand
-                           | Fails _ -> None
-                           | Undecided r -> note_limit r; None)
+                           | verdict -> Option.iter note_limit (undecided_reason verdict); None)
                         | Feas_unsat -> None
                         | Feas_unknown r -> note_limit r; None in
                     let prefer_better best cand =
@@ -1595,7 +1601,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                           | Some ep ->
                             let rank = function
                               | Checks -> 2
-                              | Undecided _ -> 1
+                              | Undecided _ | No_shared_index -> 1
                               | Fails _ -> 0 in
                             let r_new = rank (check_else_negation ~env ~comparisons:cand ep) in
                             let r_cur = rank (check_else_negation ~env ~comparisons:cur ep) in
