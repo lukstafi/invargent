@@ -285,10 +285,12 @@ let unwind_app expr =
    [locals] holds the local names whose bare use is no package, innermost first:
    a [let] has opened what it binds, and an argument cannot be existential. That
    holds for the whole value. A name that a pattern binds inside a tuple or a
-   constructor can still be a package, so it is not in [locals]. The list
-   also holds a recursive name inside its own definition, whose result it cannot
-   be, and an unwritten local [let rec], which can be an alias of a local name.
-   Such a name can still be a function or a tuple that holds packages. A
+   constructor can still be a package, so it is not in [locals]. Nor is an
+   unwritten local [let rec] that is an alias of such a name. A [let] opens one
+   layer, so a name that it binds to a package directly inside a package is still
+   one. Only types could tell, and such a name counts as opened. The list also
+   holds a recursive name inside its own definition, whose result it cannot be.
+   A name in [locals] can still be a function or a tuple that holds packages. A
    recursive name comes with the target of its written type, if any: a self-call
    has that type already and stays a tail call. *)
 let normalize_with_target ?target ?recursive e =
@@ -304,6 +306,19 @@ let normalize_with_target ?target ?recursive e =
     List.map (fun x -> x, None) (whole_pat_vars p)
     @ List.filter (fun (x, _) -> not (List.mem x bound)) locals in
   let within target x locals = (x, target) :: locals in
+  let rec after_letrec sch x e locals =
+    let others = List.filter (fun (y, _) -> y <> x) locals in
+    match sch, signature_target sch with
+    | Some _, Some (Package _) -> others
+    | None, _ when aliases_package (within None x locals) e -> others
+    | _ -> within None x locals
+  (* Whether the value [e] is a name that can be a package. *)
+  and aliases_package locals = function
+    | Var (x, _) -> not (List.mem_assoc x locals)
+    | Letin (_, p, _, e, _) -> aliases_package (bind p locals) e
+    | Letrec (_, sch, x, e1, e2, _) -> aliases_package (after_letrec sch x e1 locals) e2
+    | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) -> aliases_package locals e
+    | _ -> false in
   let holds_other_packages target locals e = match target, unwind_app e with
     | Package _, (Var (x, _), []) -> not (List.mem_assoc x locals)
     | _, (Var (f, _), args) ->
@@ -365,12 +380,9 @@ let normalize_with_target ?target ?recursive e =
     | _, _, Letrec (docu, sch, x, e1, e2, lc) ->
       (* A written existential result is packed as at toplevel. *)
       let written = signature_target sch in
-      let after = match written with
-        | Some (Package _) -> List.filter (fun (y, _) -> y <> x) locals
-        | _ -> (x, None) :: locals in
       Letrec (docu, sch, x,
               aux ?target:written ~locals:(within written x locals) None e1,
-              aux ?target ~locals:after k' e2, lc)
+              aux ?target ~locals:(after_letrec sch x e1 locals) k' e2, lc)
     | _, _, Letin (docu, p, e1, e2, lc) ->
       Letin (docu, p, aux ~locals None e1,
              aux ?target ~locals:(bind p locals) k' e2, lc)

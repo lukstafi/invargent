@@ -24750,6 +24750,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                ["fun x -> x"; "fun a -> a"; "fun x -> let y = g x in y";
                 "fun x -> let (p as q) = g x in q"; "fun x -> 3";
                 "fun a -> let rec q = a in q";
+                "fun x -> let rec q = (let y = 3 in y) in q";
                 "fun a -> let y = (let rec z : ∃k[1 ≤ k]. Integer k = a in z) in g a"];
              List.iter (fun guard ->
                  refused guard "Type mismatch"
@@ -24852,7 +24853,10 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                        producers ^ "datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" ^ body in
                      refused body "Type mismatch" (verify dir source (generate dir source)))
                    ["let h x = Box (g x)\n";
-                    "let h = efunction x -> Box (g x)\n"]));
+                    "let h = efunction x -> Box (g x)\n";
+                    (* The [let] opens the outer package only, and [a] is the inner one. *)
+                    "let nest : ∀n[1 ≤ n]. Integer n → ∃.∃k[n ≤ k]. Integer k = fun x -> g x\n\
+                     let h = efunction x -> let a = nest x in a, 1\n"]));
 
            "#1163: packages from a pattern or inside a package verify and still run alike" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1163_shapes_" (fun dir ->
@@ -24864,6 +24868,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                     let first x = let (a, b) = pair x in a\n\
                     let both x = let (a, b) = pair x in a, b\n\
                     let unboxed x = match Box (g x) with Box a -> a\n\
+                    let made = g 19\n\
+                    let alias_made x = let rec q = made in q\n\
+                    let alias x = let (a, b) = (g x, 1) in let rec q = (let y = 1 in a) in q\n\
                     let nested = efunction x -> let u = say 2 in g x, 1\n\
                     let nested_alias x = nested x\n\
                     let nested_first x = let (a, b) = nested x in a\n\
@@ -24877,10 +24884,11 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                       let () = List.iter (fun f -> mark (f ()))\n\
                       [(fun () -> shown (bound 20)); (fun () -> shown (first 21)); (fun () -> shown (fst (both 22)));\n\
                        (fun () -> shown (unboxed 23)); (fun () -> shown (Obj.field (content (nested 24)) 0));\n\
-                       (fun () -> shown (Obj.field (content (nested_alias 25)) 0)); (fun () -> shown (nested_first 26))]\n\
+                       (fun () -> shown (Obj.field (content (nested_alias 25)) 0)); (fun () -> shown (nested_first 26));\n\
+                       (fun () -> shown (alias_made 0)); (fun () -> shown (alias 29))]\n\
                       let pair = content (staged 27)\n\
                       let () = mark (shown (Obj.field pair 1)); mark (shown ((Obj.obj (Obj.field pair 0) : int -> Obj.t) 28))\n" in
-                 let expected = "20 1 21 1 22 23 2 24 2 25 2 26 3 27 4 28 " in
+                 let expected = "20 1 21 1 22 23 2 24 2 25 2 26 19 29 3 27 4 28 " in
                  let src_file = Filename.concat dir "p.gadt" in
                  write_text_file src_file source;
                  accepted "infer" (run_invargent_cli [src_file]);
@@ -24907,6 +24915,8 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                     "∃k[LOW ≤ k]. Integer k";
                     "let h = efunction x -> g x, 1\n",
                     "∃.(∃k[LOW ≤ k]. Integer k, Integer 1)";
+                    "let h x = let (a, b) = (g x, 1) in let rec q = a in q\n",
+                    "∃k[LOW ≤ k]. Integer k";
                     "let h = efunction x -> g x\n", "∃.∃k[LOW ≤ k]. Integer k";
                     "let nest : ∀n[1 ≤ n]. Integer n → ∃.∃k[n ≤ k]. Integer k = fun x -> g x\n\
                      let h = efunction x -> nest x\n", "∃.∃k[LOW ≤ k]. Integer k";
