@@ -3857,7 +3857,7 @@ let guard_input_shapes ~inputs ~fixed ~result ~solve ~aliases gh =
     VarMap.map (fun (t, lc) ->
         erase_index_args (ref VarSet.empty) (hvsubst_typ rename t), lc) shapes
 
-(* The variables that occur in [cn] outside the scheme that binds [v]. The
+(* The variables that occur in [cn] outside the binder of [v]. The
    inhabitation check of a scheme repeats its precondition outside the binder,
    so it does not count. *)
 let rec outside_scheme_of v = function
@@ -3873,21 +3873,6 @@ let rec outside_scheme_of v = function
             (VarSet.union (fvs_formula entered) (outside_scheme_of v c_cn))))
       (VarSet.add b (outside_scheme_of v cn)) disjs
   | ArmCheck _ | RigidInhab _ -> VarSet.empty
-
-(* Each definition in [cn], with the definitions nested in it. A definition is
-   known by the variable of its predicate. *)
-let rec nested_definitions = function
-  | Impl (prem, cn) ->
-    let inner = nested_definitions cn in
-    let names = vars_of_list (List.map fst inner) in
-    List.filter_map (function
-        | PredVarU (_, TVar v, _) -> Some (v, names)
-        | _ -> None) prem @ inner
-  | All (_, cn) | Ex (_, cn) -> nested_definitions cn
-  | And cns -> List.concat_map nested_definitions cns
-  | Or (_, disjs, cn) ->
-    List.concat_map nested_definitions (cn :: List.map (fun (_, c_cn, _, _) -> c_cn) disjs)
-  | A _ | ArmCheck _ | RigidInhab _ -> []
 
 (* [rigid_params] holds the variables of the item's written schemes, at any
    depth. *)
@@ -7188,14 +7173,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      pattern opens counts as open, and inference gives up on such a filling.
      Indices are ignored. In [if m <= i then ? else loop (i + 1)], the type of
      [i] has another index at the call, and refusing the hole would lose the
-     report for most loops. A variable whose type mentions the new type stays
-     outside, since it has the hole's own type. No hole of a recursive function
-     can be filled with a pair that holds its result.
+     report for most loops.
      The answer is [None] when the item's equations cannot tell. Without any
      filling, they have no common solution where a pattern contradicts them.
-     An unmarked hole then keeps its report, which is nearly always right.
-     Running out of the budget is no such sign, so the answer is then
-     [Some false]. *)
+     An unmarked hole then keeps its report, which is nearly always right. *)
   let admits_scope h =
     let new_type = TCons (CNam "a new type", []) in
     let rec mentions types = function
@@ -7212,128 +7193,115 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             solve (subst_typ cnj_typ (TVar v))) (VarSet.elements vs)) in
         let outer = VarSet.diff (fvs_formula phi) bound in
         VarSet.diff (vars_in bound) (vars_in outer), shape (solve (subst_typ cnj_typ ty)) in
-      (* Each definition's generalized variables, its type and its calls. The
-         calls that share a variable of no scheme are in one body. They form a
-         group, kept with these variables. *)
-      let defs = List.map (fun (bound, phi, def, calls) ->
-          let bound, ty = resolved bound phi def in
-          def, bound, ty, List.map (fun (_, call) -> shape (solve call)) calls)
-          (Lazy.force definitions) in
       let types = VarSet.filter (fun v -> var_sort v = Type_sort) in
-      let around = List.fold_left (fun vs o -> match Lazy.force o with
-          | Rigid vs' -> VarSet.union vs' vs
-          | Evaluated _ | Entered_let _ | Local_precond _ -> vs)
-          (if written then body_names else VarSet.empty) h.hole_scope in
+      let around = List.fold_left (fun acc o -> match Lazy.force o with
+          | Rigid {vars; flexible = false} -> VarSet.union vars acc
+          | _ -> acc) (if rigid_top then body_names else VarSet.empty) h.hole_scope in
       let rigid = types (vars_of (VarSet.union around rigid_params)) in
-      let in_schemes = List.fold_left (fun vs (_, bound, _, _) -> VarSet.union bound vs)
-          rigid defs in
-      let hidden calls = VarSet.diff (fvs_typs calls) in_schemes in
-      let rec group calls others =
-        let vs = hidden calls in
-        match List.partition (fun c -> VarSet.disjoint vs (hidden [c])) others with
-        | _, [] -> (calls, vs), others
-        | others, near -> group (near @ calls) others in
-      let rec groups = function
-        | [] -> []
-        | call :: calls ->
-          let first, others = group [call] calls in
-          first :: groups others in
-      let nested = nested_definitions item_cn in
-      (* The variables that an instance renames are those of the definition and
-         of the definitions nested in it. *)
-      let defs = List.map (fun (def, bound, ty, calls) ->
-          let inner = Option.value ~default:VarSet.empty
-              (Option.bind (var_of_typ def) (fun v -> List.assoc_opt v nested)) in
-          let instance = List.fold_left (fun vs (def, bound, _, _) ->
-              if VarSet.disjoint inner (fvs_typ def) then vs else VarSet.union bound vs)
-              bound defs in
-          bound, instance, ty, groups calls) defs in
-      let size = ref 0 in
+      (* The variables that occur outside the scheme, or the definition, that
+         binds [v]. *)
+      let outer_of v = types (vars_of (types (outside_scheme_of v item_cn))) in
+      (* Each definition's variable, its type, and the variables that all its
+         instances share. *)
+      let defs = List.filter_map (fun (bound, phi, def, _) ->
+          Option.map (fun v ->
+              let bound, ty = resolved bound phi def in
+              v, (ty, VarSet.union rigid (VarSet.diff (outer_of v) bound)))
+            (var_of_typ def)) (Lazy.force definitions) in
       let equations = List.map (fun (t1, t2) -> Eqty (t1, t2, h.hole_loc)) in
-      (* What the equations of an instance say about the variables outside it.
-         Passing on only this keeps a chain of definitions cheap. *)
-      let solved created eqs =
-        let {cnj_typ; _} = unify ~use_quants:false (make_arm_q created) (equations eqs) in
+      let vars_in eqs = fvs_typs (List.concat_map (fun (t1, t2) -> [t1; t2]) eqs) in
+      (* What the equations say about the variables other than [hidden]. *)
+      let solved hidden eqs =
+        let {cnj_typ; _} = unify ~use_quants:false (make_arm_q hidden) (equations eqs) in
         List.filter_map (fun (v, (t, _)) ->
-            if VarSet.mem v created then None else Some (TVar v, t))
+            if VarSet.mem v hidden then None else Some (TVar v, t))
           (varmap_to_assoc cnj_typ) in
-      (* The equations at the calls that [eqs] reaches. They hold inside the
-         definitions that generalize their variables. Each instance also
-         renames [own], the variables of the body that no scheme shows. *)
-      let rec at_calls path own eqs =
-        List.concat_map (fun (bound, instance, ty, groups as def) ->
-            let vars = fvs_typs (List.concat_map (fun (t1, t2) -> [t1; t2]) eqs) in
-            if VarSet.disjoint bound vars || List.memq def path then [] else
-            let instances own eqs calls =
-              let created, found = List.fold_left (fun (created, found) call ->
-                  size := !size + 1 + List.length eqs;
-                  if !size > 4096 then raise Exit;
-                  let vs, ren = freshening (VarSet.elements (VarSet.union instance own)) in
-                  let ren = hvsubst_typ ren in
-                  add_vars vs created,
-                  (ren ty, call) :: List.map (fun (t1, t2) -> ren t1, ren t2) eqs @ found)
-                (VarSet.empty, []) calls in
-              created, solved created found in
-            (* A recursive call relates two instances of its definition, and
-               this must hold at every other call. *)
-            let recursive (calls, _) = not (VarSet.disjoint bound (fvs_typs calls)) in
-            let own, body = List.fold_left (fun (own', body) (calls, hidden) ->
-                let created, found = instances own eqs calls in
-                VarSet.union own' (VarSet.union created hidden), found @ body)
-                (own, eqs) (List.filter recursive groups) in
-            body @ List.concat_map (fun (calls, hidden as group) ->
-                let created, found = instances own body calls in
-                if recursive group then found
-                else found @ at_calls (def :: path) (VarSet.union created hidden) found)
-              groups) defs in
+      (* The equations of the item when [start] holds at the hole. As in
+         inference, a definition is solved and each call takes an instance of
+         the solution. A recursive call takes it from the previous pass. The
+         second pass thus relates two instances of a definition, and the third
+         relates them at the other recursive calls too. The work is one
+         instance for each call in each pass. *)
+      let at_calls start =
+        let solutions = Hashtbl.create 16 and all = ref start in
+        let instance i call = match Hashtbl.find_opt solutions i with
+          | None -> []
+          | Some (ty, shared, eqs) ->
+            let own = VarSet.diff (vars_in ((ty, ty) :: eqs)) shared in
+            let vs, ren = freshening (VarSet.elements own) in
+            let ren = hvsubst_typ ren in
+            solved (vars_of_list vs)
+              ((ren ty, shape (solve call)) :: List.map (fun (a, b) -> ren a, ren b) eqs) in
+        let rec body cn = match ordinary_let cn, cn with
+          | Some (_, c_cn, _, cn), _ -> let eqs = body c_cn in eqs @ body cn
+          | None, And cns -> List.concat_map body cns
+          | None, (All (_, cn) | Ex (_, cn) | Or (_, _, cn)) -> body cn
+          | None, Impl (prem, cn) ->
+            (match List.find_map (function
+                | PredVarU (i, TVar v, _) ->
+                  Option.map (fun def -> i, def) (List.assoc_opt v defs)
+                | _ -> None) prem with
+             | None -> body cn
+             | Some (i, (ty, shared)) ->
+               let eqs = body cn in
+               let eqs = if VarSet.subset (vars_in start) shared then eqs else start @ eqs in
+               all := eqs @ !all;
+               let hidden = VarSet.diff (vars_in eqs) (VarSet.union shared (fvs_typ ty)) in
+               Hashtbl.replace solutions i (ty, shared, solved hidden eqs);
+               (* The item calls each definition after its body, also when the
+                  program does not, and that call says the rest. *)
+               [])
+          | None, A atoms -> List.concat_map (function
+              | PredVarU (i, call, _) -> instance i call
+              | _ -> []) atoms
+          | None, (ArmCheck _ | RigidInhab _) -> [] in
+        ignore (body item_cn);
+        ignore (body item_cn);
+        let eqs = body item_cn in
+        eqs @ !all in
       let written_type v = TCons (CNam ("written " ^ var_str v), []) in
       let fixed = List.map (fun v -> TVar v, written_type v) (VarSet.elements rigid) in
-      (* The variables that occur outside each written scheme, with the types
-         that they may not mention. A type that also occurs outside is not
-         private to the scheme. It can come from a precondition such as
-         [b = (a, a)] with an outer [a]. *)
+      (* Each written scheme's outer variables, with the types that they may
+         not mention. A type that also occurs outside is not private to the
+         scheme. It can come from a precondition such as [b = (a, a)] with an
+         outer [a]. *)
       let outside = List.map (fun v ->
-          let outer = types (vars_of (types (outside_scheme_of v item_cn))) in
+          let outer = outer_of v in
           let own = types (vars_of (VarSet.singleton v)) in
           outer, List.map written_type (VarSet.elements (VarSet.diff own outer)))
           (VarSet.elements (types rigid_params)) in
       let fill filling =
-        size := 0;
         let start = [TVar goal, filling] in
         match unify ~use_quants:false empty_q
-                (equations (fixed @ start @ at_calls [] VarSet.empty start)) with
+                (equations (fixed @ at_calls start)) with
         | {cnj_typ; _} ->
-          if List.exists (fun (vs, inner) -> VarSet.exists (fun v ->
-              mentions inner (subst_typ cnj_typ (TVar v))) vs) outside
-          then None else Some cnj_typ
-        | exception Contradiction _ -> None in
-      if fill (TVar goal) = None then None
-      else match fill new_type with
-        | None -> Some false
-        | Some sb ->
-          let in_scope = List.filter_map (fun (x, (vs, phi, ty as sch)) ->
-              if List.assoc x h.hole_gamma != sch then None
-              else
-                (* A local function's scheme can mention the parameters of
-                   the definitions around it. *)
-                let vs, phi = List.fold_left (fun (vs, phi) -> function
-                    | PredVarU (i, t, _) ->
-                      let vs', phi' = Option.value ~default:([], []) (List.assoc_opt i chi_sb) in
-                      vs' @ vs, sb_phi_unary t phi' @ phi
-                    | a -> vs, a :: phi) (vs, []) phi in
-                let bound, ty = resolved (vars_of_list vs) phi ty in
-                let ty = hvsubst_typ (snd (freshening (VarSet.elements bound))) ty in
-                if mentions [new_type] (subst_typ sb ty) then None else Some ty) h.hole_gamma in
-          Some (fill (TCons (tuple, new_type :: in_scope)) <> None) in
+          not (List.exists (fun (vs, inner) -> VarSet.exists (fun v ->
+              mentions inner (subst_typ cnj_typ (TVar v))) vs) outside)
+        | exception Contradiction _ -> false in
+      if not (fill (TVar goal)) then None
+      else if not (fill new_type) then Some false
+      else
+        let in_scope = List.filter_map (fun (x, (vs, phi, ty as sch)) ->
+            if List.assoc x h.hole_gamma != sch then None
+            else
+              (* A local function's scheme can mention the parameters of
+                 the definitions around it. *)
+              let vs, phi = List.fold_left (fun (vs, phi) -> function
+                  | PredVarU (i, t, _) ->
+                    let vs', phi' = Option.value ~default:([], []) (List.assoc_opt i chi_sb) in
+                    vs' @ vs, sb_phi_unary t phi' @ phi
+                  | a -> vs, a :: phi) (vs, []) phi in
+              let bound, ty = resolved (vars_of_list vs) phi ty in
+              Some (hvsubst_typ (snd (freshening (VarSet.elements bound))) ty))
+            h.hole_gamma in
+        Some (fill (TCons (tuple, new_type :: in_scope))) in
     match Lazy.force item_types with
     | None -> None
     | Some (solve, _) ->
       match var_of_typ (solve h.hole_goal) with
       | None -> None
       | Some goal ->
-        try check solve goal with
-        | Contradiction _ | NoAnswer _ -> None
-        | Exit -> Some false in
+        try check solve goal with Contradiction _ | NoAnswer _ -> None in
   (* A recursive call has its own instance of the hole's type, so a use of its
      result constrains the hole only through the item's constraint (#1099).
      Only a hole of any type is cleared. An index could have a bound that

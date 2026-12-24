@@ -670,6 +670,16 @@ let f = fun u v -> (fun x -> match u with Zero when x <= 5 -> positive v | Twice
 (* Fillings that use the variables in the scope of a hole, and whether they fit,
    so that the report is "any type" (#1152). *)
 let uses_k = ["k"; "(k, k)"]
+
+(* [a7 1] reaches [g] along [2 ^ 7] paths, and so does [b7 1]. *)
+let many_paths result =
+  "let f = fun u -> let rec g = fun k -> (fun z -> ?) in \
+   let rec a0 = fun x -> g x in let rec b0 = fun x -> g x in "
+  ^ String.concat "" (List.init 7 (fun i ->
+      let pair = Printf.sprintf "fun x -> Two (a%d x, b%d x)" i i in
+      Printf.sprintf "let rec a%d = %s in let rec b%d = %s in " (i + 1) pair (i + 1) pair))
+  ^ "let _ = Two (a7 1, b7 1) in " ^ result
+
 let scopes = [
   "results that must agree",
   {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)|}, uses_k, false;
@@ -705,15 +715,21 @@ let scopes = [
   {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a. a → Bool = fun v -> let _ = Two (g v, g v) in True in True|}, uses_k, true;
   "calls that reach a written type through another function",
   {|let f : ∀a. a → Bool = fun u -> let rec g = fun k -> (fun u -> ?) in let rec h = fun x -> Two (g u, g x) in let _ = h True in True|}, uses_k, false;
-  (* The calls in [Two (a7 1, b7 1)] reach [g] along more paths than the
-     check's budget allows. *)
-  "more calls than the check follows",
-  "let f = fun u -> let rec g = fun k -> (fun z -> ?) in \
-   let rec a0 = fun x -> g x in let rec b0 = fun x -> g x in "
-  ^ String.concat "" (List.init 7 (fun i ->
-      let pair = Printf.sprintf "fun x -> Two (a%d x, b%d x)" i i in
-      Printf.sprintf "let rec a%d = %s in let rec b%d = %s in " (i + 1) pair (i + 1) pair))
-  ^ "let _ = Two (a7 1, b7 1) in Two (g 1, g True)", uses_k, false;
+  "many paths to a call, and results that must agree", many_paths "Two (g 1, g True)", uses_k, false;
+  "many paths to a call, and results that agree", many_paths "Two (g 1, g 1)", uses_k, true;
+  (* With [_], filling [x] makes [a] an integer. *)
+  "a flexible signature",
+  {|let f : ∀a[_]. a → Bool = fun k -> let rec g = fun x -> (fun z -> ?) in let _ = Two (g 1, g k) in True|}, ["k"; "x"], true;
+  "a flexible local signature",
+  {|let f = fun u -> let rec h : ∀a[_]. a → Bool = fun k -> let rec g = fun x -> (fun z -> ?) in let _ = Two (g 1, g k) in True in h 1|}, ["k"; "x"], true;
+  "a flexible local signature at two types",
+  {|let f = fun u -> let rec h : ∀a[_]. a → Bool = fun k -> let rec g = fun x -> (fun z -> ?) in let _ = Two (g 1, g k) in True in let _ = h True in h 1|}, ["x"], false;
+  (* The two calls of [h] can give its [w] different types. *)
+  "calls of a function that hides a type",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec h = fun y -> g (fun w -> w) in let _ = Two (h 1, g (fun x -> match x with True -> False | False -> True)) in Two (h 1, g (fun x -> match x with Two (a, b) -> Two (b, a)))|}, uses_k, true;
+  (* The body of [j] makes [x] an integer, though nothing calls [j]. *)
+  "a definition that fixes a variable outside it",
+  {|let f = fun u -> let rec h = fun x -> let rec g = fun k -> (fun z -> ?) in let rec j = fun y -> let _ = Two (g 1, g x) in y in x in h True|}, uses_k, false;
   "a recursive call alone",
   {|let rec g = fun k -> match k with True -> ? | False -> g True|}, uses_k, true;
   "a written type that no use reaches",
