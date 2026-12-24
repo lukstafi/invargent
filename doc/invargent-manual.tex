@@ -829,6 +829,16 @@ Use these names in the string. For a type with no parameters, omit the
 colon and sorts, as in \tmverbatim{external type Text = "string"}.
 In a signature, omit the equals sign and the string.
 
+The string can name other types of the program by their OCaml names. For
+example, \tmverbatim{external type P = "u list"} names the datatype
+\tmverbatim{U}. The exporter does not read the string. When a constructor of a
+datatype has a \tmverbatim{P} argument, the exporter prints \tmverbatim{p}
+together with that datatype, even if the source declares \tmverbatim{P} later.
+If \tmverbatim{u} is not printed by then, \tmverbatim{ocamlc} stops with
+\tmverbatim{Unbound type constructor u}. To avoid the error, declare
+\tmverbatim{U} first, then \tmverbatim{P}, and then the datatype whose
+constructor uses \tmverbatim{P}.
+
 Like in OCaml, types of arguments in declarations of constructors are
 separated by asterisks. However, the type constructor for tuples is
 represented by commas, like in Haskell but unlike in OCaml.
