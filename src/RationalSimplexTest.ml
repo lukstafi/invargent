@@ -1047,6 +1047,33 @@ let tests = "RationalSimplex" >::: [
         check "simplex" (fun () -> simplex_reducer ~stats NumLinear.Lp_with_ineqs)
           (fun () -> stats.reduce.infeasible_stops));
 
+    "#29: a stronger premise drops a row without an LP query" >:: (fun () ->
+        let cmp_v = compare in
+        let cmp_m = cmp_mon cmp_v in
+        let row s =
+          let _, leqs, _, _ = split_flatten ~cmp_v (numeric_formula s) in
+          List.hd leqs in
+        (* The duplicate check remembers only rows that may be premises, so it
+           misses a weak row that comes before the stronger one. *)
+        let weak = row "x ≤ 3" and strong = row "x ≤ 2" in
+        let allow_premise_row w = w != weak in
+        let mode = NumLinear.Lp_with_ineqs and pivot_budget = 1_000 in
+        let check name (reducer : NumLogic.proj_reducer)
+            (stats : NumLinear.lp_reduce_stats) =
+          let added, pending = reducer ~cmp_m MonMap.empty [weak; strong] [] in
+          assert_bool (name ^ " keeps the stronger row alone")
+            ((added, pending) = ([strong], []));
+          assert_equal ~msg:(name ^ " LP drops") ~printer:string_of_int
+            1 stats.lp_dropped_new;
+          assert_equal ~msg:(name ^ " LP queries") ~printer:string_of_int
+            0 stats.lp_queries in
+        let stats = NumLinear.make_lp_reduce_stats () in
+        check "Seidel" (NumLinear.make_pending_reducer ~mode ~pivot_budget
+                          ~allow_premise_row ~stats ()) stats;
+        let stats = RationalSimplex.make_stats () in
+        check "simplex" (RationalSimplex.make_pending_reducer ~mode ~pivot_budget
+                           ~allow_premise_row ~stats ()) stats.reduce);
+
     "#29: both reducers stop at infeasible premises on heap branch 6" >:: (fun () ->
         let replayed = List.mapi (fun i (r : NumEnv.region_solve) ->
             let name = Printf.sprintf "heap choice %d" (i + 1) in
