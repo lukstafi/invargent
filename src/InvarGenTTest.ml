@@ -4714,6 +4714,10 @@ external let id : ∀a. a → a = "fun x -> x"
      "harmless use beside an unresolved branch",
      "let rec g = fun a -> let m = function True -> (fun x -> 0) (g 0 True) | False -> 0 in \
         fun b -> match b with True -> ? | False -> g a b in g",
+     [any];
+     "constraining use beside an unresolved branch",
+     "let rec g = fun a -> let m = function True -> positive (g 0 True) | False -> True in \
+        fun b -> match b with True -> ? | False -> g a b in g",
      [`Refused "unresolved branch"];
    ] @ [
      "command line" >:: (fun () ->
