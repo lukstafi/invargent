@@ -139,6 +139,7 @@
   FixtureRegistry
   InvarGenTTest
   HoleFillTest
+  GuardFillTest
   CheckerTest
   HornTest
   StrategyTest
@@ -166,6 +167,7 @@
   (env_var INVARGENT_TEST_SLICE)
   (env_var INVARGENT_SIMPLEX_STOPS)
   (env_var INVARGENT_HOLE_SWEEP)
+  (env_var INVARGENT_GUARD_SWEEP)
   (env_var INVARGENT_PASS_COUNTS)))
 
 (test

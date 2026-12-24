@@ -173,6 +173,8 @@ Two `RationalSimplex` cases skip by default because their searches run for minut
 
 The `HoleFill` cases check typed-hole reports against inference. Each case generates small programs with one hole, fills the hole with a boolean, integers, a pair and a function, and compares what inference accepts with what the report admits. `src/HoleFillTest.ml` lists the known disagreements by issue, and a case fails when its list is out of date in either direction. `INVARGENT_HOLE_SWEEP=SEED/COUNT dune exec src/Tests.exe -- -only-name '#1100: wide sweep'` draws up to COUNT programs per family from another seed. It fails with every disagreement that the lists lack, including new programs with a known cause.
 
+The `GuardFill` cases do the same for a guard hole, `if ?`, `eif ?` or `when ?`. Each case puts the edit that the report suggests in place of the hole and infers the result. Where the report says that no guard is needed, it puts in a Boolean that inference knows nothing about. `src/GuardFillTest.ml` lists the reports that inference is known not to confirm, and a case fails when its list is out of date in either direction. The suite judges a sample of each family of programs. `INVARGENT_GUARD_SWEEP=1 dune exec src/Tests.exe -- -only-name '#1158: wide sweep'` judges them all, and fails with every such report that the lists lack.
+
 CI pins z3 5.4.1 because resource counts depend on the solver version. Before changing the pin or the default `-check_rlimit`, run these two tests with the proposed settings.
 
 ```sh

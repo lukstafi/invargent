@@ -73,7 +73,7 @@ type outcome =
    sweep from hanging. *)
 let cpu_seconds = 10
 
-let infer ?on_holes source =
+let infer ?(prelude = prelude) ?on_holes source =
   Terms.reset_state ();
   Infer.reset_state ();
   Defs.clear_solver_flags ();
@@ -534,12 +534,12 @@ let programs ~seed ~count { name; numeric_guard; generate; _ } =
 
 (** {2 Cases} *)
 
-let show_entry (source, verdict) =
-  Printf.sprintf "  {|%s|},\n  %s;" source (show_verdict verdict)
-
-let list_entries title = function
+let list_entries ~show title = function
   | [] -> []
-  | entries -> [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
+  | entries ->
+    let show_entry (source, verdict) =
+      Printf.sprintf "  {|%s|},\n  %s;" source (show verdict) in
+    [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
 
 let judge_all { open_fillings; _ } sources =
   List.map (fun source -> source, Option.map snd (judge ~open_fillings source)) sources
@@ -554,24 +554,29 @@ let known_entries family = List.concat_map snd family.known
 (* Of the seeds tried, 3 reaches the most causes in so few programs. *)
 let fixed_seed = 3 and fixed_count = 30
 
-let check_family family =
-  let judged = judge_all family (programs ~seed:fixed_seed ~count:fixed_count family) in
-  let found = disagreements judged and known = known_entries family in
+(** Fails unless the programs' marks are [marks] and their disagreements are
+    exactly [known]. *)
+let check_fixed_run ~mark ~show ~marks ~known ~found judged =
   let without entries = List.filter (fun entry -> not (List.mem entry entries)) in
-  let marks = String.of_seq (Seq.map (fun (_, v) -> mark v) (List.to_seq judged)) in
+  let now = String.of_seq (Seq.map (fun (_, v) -> mark v) (List.to_seq judged)) in
   let changed =
-    if marks = family.marks then []
+    if now = marks then []
     else
-      Printf.sprintf "[marks] is now %S:" marks
+      Printf.sprintf "[marks] is now %S:" now
       :: List.concat (List.mapi (fun i (source, _) ->
-          let was = if i < String.length family.marks then family.marks.[i] else ' ' in
-          if was = marks.[i] then []
-          else [Printf.sprintf "  '%c' became '%c': %s" was marks.[i] source]) judged) in
+          let was = if i < String.length marks then marks.[i] else ' ' in
+          if was = now.[i] then []
+          else [Printf.sprintf "  '%c' became '%c': %s" was now.[i] source]) judged) in
   let problems =
-    list_entries "Disagreements that [known] lacks" (without known found)
-    @ list_entries "Entries of [known] that no longer hold" (without found known)
+    list_entries ~show "Disagreements that [known] lacks" (without known found)
+    @ list_entries ~show "Entries of [known] that no longer hold" (without found known)
     @ changed in
   if problems <> [] then assert_failure (String.concat "\n" problems)
+
+let check_family family =
+  let judged = judge_all family (programs ~seed:fixed_seed ~count:fixed_count family) in
+  check_fixed_run ~mark ~show:show_verdict ~marks:family.marks
+    ~known:(known_entries family) ~found:(disagreements judged) judged
 
 let sweep_variable = "INVARGENT_HOLE_SWEEP"
 
@@ -591,7 +596,7 @@ let sweep_family family =
     Printf.printf "%s: %d programs judged\n%!" family.name
       (List.length (List.filter (fun (_, v) -> v <> None) judged));
     if found <> [] then
-      assert_failure (String.concat "\n" (list_entries
+      assert_failure (String.concat "\n" (list_entries ~show:show_verdict
         (Printf.sprintf "%d disagreements outside the fixed run's list"
            (List.length found))
         (List.sort (fun (a, _) (b, _) ->
