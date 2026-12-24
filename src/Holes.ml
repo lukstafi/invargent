@@ -107,7 +107,8 @@ and report = {
   any_type : bool;
   (** Nothing constrains the goal: it is a variable that no written scheme
       quantifies and that no premise, requirement or local binding
-      mentions. *)
+      mentions. The types of the variables in scope fit it, up to their
+      indices (#1152). *)
   given : formula;
   (** What holds on entry to the hole: the written precondition, the facts
       of the enclosing patterns, the comparisons of the guards that passed,

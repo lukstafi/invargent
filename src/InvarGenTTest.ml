@@ -4748,6 +4748,10 @@ external let id : ∀a. a → a = "fun x -> x"
    let unpack = "fun b -> match b with MkP x -> let rec h = ? in let _ = Two (h, x) in " in
    (* The reports of a program's holes in source order. *)
    let callers = `Refused "an index or a type that a caller chooses" in
+   let doubled =
+     "let f = fun u -> let rec h = ? in let rec a0 = h in let rec b0 = h in "
+     ^ String.concat "" (List.init 5 (fun i -> Printf.sprintf
+         "let rec a%d = Two (a%d, b%d) in let rec b%d = Two (a%d, b%d) in " (i + 1) i i (i + 1) i i)) in
    let check (label, program, expected) =
        label >:: (fun () ->
            let rs, _ = run_hole_obs_test ~unanswered:true ({hole|datatype Two : type
@@ -4867,13 +4871,21 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      ^ String.concat "" (List.init 70 (fun _ -> "let _ = g True in ")) ^ "g 1 + 1",
      [`Kept ("Integer (n + -1)", [])];
      (* The search for calls stops at a limit here, and the report is then
-        that of the hole's own context. *)
+        that of the hole's own context, unless the calls fix its type
+        (#1152). *)
      "definitions that double the paths to a hole",
-     "let f = fun u -> let rec h = ? in let rec a0 = h in let rec b0 = h in "
-     ^ String.concat "" (List.init 5 (fun i -> Printf.sprintf
-         "let rec a%d = Two (a%d, b%d) in let rec b%d = Two (a%d, b%d) in " (i + 1) i i (i + 1) i i))
-     ^ "let _ = Two (a5, b5) in 0",
+     doubled ^ "let _ = Two (a5, b5) in 0",
      [`Kept ("any type", [])];
+     "definitions that double the paths to a hole of a fixed type",
+     doubled ^ "let _ = Two (a5, b5) in let _ = Two (h, True) in 0",
+     [`Refused "later use"];
+     (* A filling that holds [k] and [x] makes the type of [g6] mention its
+        argument's type 2^64 times (#1152). *)
+     "definitions that compose the one before with itself",
+     "let f = fun u -> let rec g0 = fun (k as x) -> (fun z -> match True with ?) in "
+     ^ String.concat "" (List.init 6 (fun i ->
+         Printf.sprintf "let rec g%d = fun t -> g%d (g%d t) in " (i + 1) i i)) ^ "g6 True",
+     [`Refused "later use"];
      "a long chain of definitions",
      "let f = fun u -> let rec h0 = ? in "
      ^ String.concat "" (List.init 70 (fun i -> Printf.sprintf "let rec h%d = h%d in " (i + 1) i)) ^ "0",

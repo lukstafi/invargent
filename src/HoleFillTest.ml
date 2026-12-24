@@ -389,6 +389,24 @@ let uses_beside g x y =
       | 1 -> sp "let m = fun y -> (%s0) in " use
       | _ -> use))
 
+(* Two calls of the function [g]. Most pairs share a result type, so a hole in
+   [g] may not have the type of its parameter (#1152). *)
+let shared g =
+  let call () =
+    let result = "g " ^ pick g ["1"; "True"; "u"; "(u, u)"; "(fun z -> z)"] in
+    pick g [result; result; sp "g (%s)" result] in
+  let one = call () in
+  let two = call () in
+  pick g [
+      sp "Two (%s, %s)" one two; sp "(%s, %s)" one two;
+      sp "let _ = Two (%s, %s) in 0" one two;
+      sp "(match u with True -> %s | False -> %s)" one two;
+      sp "fun x -> Two (g x, %s)" one;
+      sp "let h = fun x -> Two (g x, %s) in h True" one;
+      sp "let h = fun x -> Two (g x, %s) in (h True, h 1)" one;
+      "let h = fun x -> g x in Two (h 1, h True)";
+      "let h = fun x -> Two (x, g x) in h 1"]
+
 let maybe_rec g = pick g [""; " rec"]
 let hole_result g = pick g [
     "?"; "?"; "?"; "(?, 0)"; "(fun z -> ?)"; "(match u with True -> ? | False -> 0)"]
@@ -468,6 +486,25 @@ let families = [
         {|let f = fun u -> let rec h = fun x -> let m = fun y -> x in 0 in let rec g = fun k -> let _ = h (g True) in ? in g|},
         Refuses_needlessly;
         {|let f = fun u -> let rec g = fun k -> let _ = (fun x -> (x, 0)) (g k) in ? in g|},
+        Refuses_needlessly;
+      ];
+    ] };
+  { name = "calls that share a result"; numeric_guard = false; callers = false;
+    open_fillings = ["k"; "(k, k)"; "(u, k)"];
+    generate = (fun g ->
+      let maybe_rec = maybe_rec g in
+      let result = pick g [
+          "(fun _ -> ?)"; "(fun _ -> ?)"; "(fun _ -> (?, 0))";
+          "(match u with True -> ? | False -> g True)"] in
+      sp "let f = fun u -> let%s g = fun k -> %s in %s"
+        (if String.ends_with ~suffix:"g True)" result then " rec" else maybe_rec)
+        result (shared g));
+    marks = "r=---!r!-=--=-=-=-=-rrr-r--r-=";
+    known = [
+      wide_refusal, [
+        {|let f = fun u -> let rec g = fun k -> (match u with True -> ? | False -> g True) in Two (g u, g u)|},
+        Refuses_needlessly;
+        {|let f = fun u -> let rec g = fun k -> (fun _ -> ?) in (match u with True -> g (g 1) | False -> g (fun z -> z))|},
         Refuses_needlessly;
       ];
     ] };
@@ -628,6 +665,85 @@ let f = fun u v -> (fun x -> match u with Zero when x <= 5 -> positive v | Twice
      first. *)
   {|let f = fun u v w -> (fun x -> match u with y when x <= 5 && w <= 0 -> below v x | y when x <= 5 && u <= 0 -> positive v | y when x <= 5 && 1 <= u -> positive v | _ -> True) ?|};
   {|let f = fun u v w -> (fun x -> match u with y when x <= 5 && w <= 0 -> below v x | y when x <= 5 && u <= w -> positive v | y when x <= 5 && w <= u -> positive v | _ -> True) ?|};
+]
+
+(* Fillings that use the variables in the scope of a hole, and whether they fit,
+   so that the report is "any type" (#1152). *)
+let uses_k = ["k"; "(k, k)"]
+
+(* [a7 1] reaches [g] along [2 ^ 7] paths, and so does [b7 1]. *)
+let many_paths result =
+  "let f = fun u -> let rec g = fun k -> (fun z -> ?) in \
+   let rec a0 = fun x -> g x in let rec b0 = fun x -> g x in "
+  ^ String.concat "" (List.init 7 (fun i ->
+      let pair = Printf.sprintf "fun x -> Two (a%d x, b%d x)" i i in
+      Printf.sprintf "let rec a%d = %s in let rec b%d = %s in " (i + 1) pair (i + 1) pair))
+  ^ "let _ = Two (a7 1, b7 1) in " ^ result
+
+let scopes = [
+  "results that must agree",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)|}, uses_k, false;
+  "results that agree in another function",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec h = fun x -> Two (g x, g 1) in h True|}, uses_k, false;
+  (* Only [h] can still name the parameter of [g]. *)
+  "a local function that returns the parameter",
+  {|let f = fun u -> let rec g = fun k -> let rec h = fun x -> k in (fun k -> ?) in Two (g 1, g True)|}, ["h"], false;
+  (* The recursive call makes [k] a boolean, and the other call an integer. *)
+  "a recursive call and another call",
+  {|let rec g = fun k -> fun u -> let _ = g 1 True in match u with True -> ? | False -> g True u|}, uses_k, false;
+  (* The parameter [x] can be an integer. *)
+  "a call with an open type",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in fun x -> Two (g x, g 1)|}, uses_k, true;
+  "a function called at two types",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec h = fun x -> let _ = g x in 0 in (h 0, h True)|}, uses_k, true;
+  (* [k] would make the local signature's [a] an integer. *)
+  "a call at a local signature's type",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a. a → Bool = fun v -> let _ = Two (g 1, g v) in True in True|}, uses_k, false;
+  "calls at two types of a local signature",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a, b. a → b → Bool = fun v w -> let _ = Two (g w, g v) in True in 0|}, uses_k, false;
+  (* The type of [x] cannot be [a], which is bound inside [m]. *)
+  "a local signature's type and a variable outside it",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in fun x -> let rec m : ∀a. a → Bool = fun v -> let _ = Two (g x, g v) in True in x|}, uses_k, false;
+  (* The precondition of [m] makes [b] a pair of the escaping [a]. *)
+  "a local signature with a precondition and a variable outside it",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in fun x -> let rec m : ∀a, b[b = (a, a)]. a → b → Bool = fun v w -> let _ = Two (g x, g v) in True in x|}, uses_k, false;
+  "results that must agree beside a precondition",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a, b[b = (a, a)]. a → b → Bool = fun v w -> True in Two (g 1, g True)|}, uses_k, false;
+  "results that must agree beside a precondition on an outer type",
+  {|let f : ∀a. a → Bool = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀b[b = (a, a)]. b → a = fun y -> u in let _ = Two (g 1, g True) in True|}, uses_k, false;
+  "a lone call at a local signature's type",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec m : ∀a. a → Bool = fun v -> let _ = Two (g v, g v) in True in True|}, uses_k, true;
+  "calls that reach a written type through another function",
+  {|let f : ∀a. a → Bool = fun u -> let rec g = fun k -> (fun u -> ?) in let rec h = fun x -> Two (g u, g x) in let _ = h True in True|}, uses_k, false;
+  "many paths to a call, and results that must agree", many_paths "Two (g 1, g True)", uses_k, false;
+  "many paths to a call, and results that agree", many_paths "Two (g 1, g 1)", uses_k, true;
+  (* With [_], filling [x] makes [a] an integer. *)
+  "a flexible signature",
+  {|let f : ∀a[_]. a → Bool = fun k -> let rec g = fun x -> (fun z -> ?) in let _ = Two (g 1, g k) in True|}, ["k"; "x"], true;
+  "a flexible local signature",
+  {|let f = fun u -> let rec h : ∀a[_]. a → Bool = fun k -> let rec g = fun x -> (fun z -> ?) in let _ = Two (g 1, g k) in True in h 1|}, ["k"; "x"], true;
+  "a flexible local signature at two types",
+  {|let f = fun u -> let rec h : ∀a[_]. a → Bool = fun k -> let rec g = fun x -> (fun z -> ?) in let _ = Two (g 1, g k) in True in let _ = h True in h 1|}, ["x"], false;
+  (* The two calls of [h] can give its [w] different types. *)
+  "calls of a function that hides a type",
+  {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in let rec h = fun y -> g (fun w -> w) in let _ = Two (h 1, g (fun x -> match x with True -> False | False -> True)) in Two (h 1, g (fun x -> match x with Two (a, b) -> Two (b, a)))|}, uses_k, true;
+  (* The body of [j] makes [x] an integer, though nothing calls [j]. *)
+  "a definition that fixes a variable outside it",
+  {|let f = fun u -> let rec h = fun x -> let rec g = fun k -> (fun z -> ?) in let rec j = fun y -> let _ = Two (g 1, g x) in y in x in h True|}, uses_k, false;
+  "a function composed with itself",
+  {|let f = fun u -> let rec g = fun (k as x) -> (fun z -> ?) in let rec h = fun t -> g (g t) in h True|}, ["k"; "(k, x)"], true;
+  "a recursive call alone",
+  {|let rec g = fun k -> match k with True -> ? | False -> g True|}, uses_k, true;
+  "a written type that no use reaches",
+  {|let f : ∀a. a → Bool = fun k -> let rec h = (fun z -> ?) in let _ = h in True|}, uses_k, true;
+  (* No call can reach the hole. *)
+  "a call that contradicts the pattern",
+  {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+let f : Eq (Integer 0, Bool) → Bool = fun k -> let h = (function Refl -> ?) in let _ = h k in True|}, uses_k, true;
+  (* [r] has the hole's own type. *)
+  "a variable of the hole's own type",
+  {|let f = fun u -> let rec g = fun k -> let r = g k in let _ = g (fun x -> r) in ? in g 1|}, uses_k, true;
 ]
 
 (* The issues' own programs, each with its report as well as its verdict.
@@ -856,6 +972,23 @@ let check_named cause (source, report, verdict) =
       ~printer:(fun (report, verdict) -> report ^ " -- " ^ show_verdict verdict)
       (report, verdict) found
 
+let show_outcome = function
+  | Accepted -> "Accepted" | Mismatch -> "Mismatch"
+  | Out_of_range -> "Out_of_range" | Gave_up -> "Gave_up"
+
+let check_scope (_, source, open_fillings, fits) =
+  let report = match report_of source with
+    | None -> assert_failure ("inference does not finish " ^ source)
+    | Some r -> show_report r in
+  let expected = if fits then Accepted else Mismatch in
+  assert_equal ~msg:source ~printer:(String.concat "\n")
+    ((if fits then "any type"
+      else "unavailable: hole requirement depends on a later use of its result")
+     :: List.map (fun filling -> filling ^ " " ^ show_outcome expected) open_fillings
+     @ List.map (fun filling -> filling ^ " Accepted") ["True"; "0"])
+    (report :: List.map (fun filling -> filling ^ " " ^ show_outcome (fill source filling))
+       (open_fillings @ ["True"; "0"]))
+
 (* Inference reaches a search limit on [-1] in half of these programs, so
    {!judge} would let the report admit it. *)
 let check_joint source =
@@ -901,6 +1034,8 @@ let tests = "HoleFill" >::: [
         List.iter (fun source ->
             assert_bool source (fill source "minus" = Out_of_range))
           [same_premise; nested_premises]);
+    "#1152: a variable in scope fits any type" >::: List.map (fun (label, _, _, _ as case) ->
+        label >:: (fun () -> check_scope case)) scopes;
     "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
     "#1151: the integers on both sides of a bound" >:: (fun () ->
