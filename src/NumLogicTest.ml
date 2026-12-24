@@ -634,7 +634,7 @@ let tests = "NumLogic" >::: [
     let implies = implies_ineq ~charge:ignore ~cmp_v:compare ~cmp_w:(order_rows compare) in
     refused "implies_ineq, row" (fun () -> implies MonMap.empty w);
     refused "implies_ineq, bounds" (fun () -> implies bounds (row compare 1)));
-  "#1110: joining two solved states gives the state and rows of solving anew" >:: (fun () ->
+  "#1110: joining two solved states gives the state and charges of solving anew" >:: (fun () ->
     let cmp_v = compare in
     let cmp_w = order_rows cmp_v in
     let rand = Random.State.make [|1110|] in
@@ -652,13 +652,15 @@ let tests = "NumLogic" >::: [
              Num.string_of_num cst) rows) in
     let bare2 pairs = List.sort compare
         (List.map (fun (w1, w2) -> bare [w1], bare [w2]) pairs) in
+    (* A budget checks each debit before it accepts it, so the debits have to
+       agree one by one. A debit of no rows never trips it. *)
     let run f =
-      let used = ref 0 in
-      let res = match f ~charge:(fun n -> used := !used + n) with
+      let debits = ref [] in
+      let res = match f ~charge:(fun n -> if n <> 0 then debits := n :: !debits) with
         | eqs, ineqs, optis, suboptis ->
           Some (bare (unsubst eqs), bare (unsolve ineqs), bare2 optis, bare2 suboptis)
         | exception Terms.Contradiction _ -> None in
-      res, !used in
+      res, List.rev !debits in
     let solved = ref 0 and refuted = ref 0 in
     for case = 1 to 2000 do
       match
@@ -670,16 +672,17 @@ let tests = "NumLogic" >::: [
         let ineqn = rows (int 3) 3
         and optis = List.init (int 2) (fun _ -> row 2, row 2)
         and suboptis = List.init (int 2) (fun _ -> row 2, row 2) in
-        let anew, anew_rows = run (fun ~charge ->
+        let anew, anew_debits = run (fun ~charge ->
             solve ~charge ~eqs ~ineqs ~optis ~suboptis
               ~eqn:(unsubst candidate) ~ineqn (fun _ -> false))
-        and joined, joined_rows = run (fun ~charge ->
+        and joined, joined_debits = run (fun ~charge ->
             solve_joined ~charge ~solved:candidate ~eqs ~ineqs ~optis ~suboptis
               ~ineqn ~cmp_v ~cmp_w (fun _ -> false)) in
         incr (if anew = None then refuted else solved);
         let msg what = Printf.sprintf "%s of case %d" what case in
         assert_bool (msg "state") (anew = joined);
-        assert_equal ~msg:(msg "rows") ~printer:string_of_int anew_rows joined_rows
+        assert_equal ~msg:(msg "debits") ~printer:(fun ds ->
+            String.concat " " (List.map string_of_int ds)) anew_debits joined_debits
     done;
     assert_bool (Printf.sprintf "solved %d, refuted %d" !solved !refuted)
       (!solved > 100 && !refuted > 100));
