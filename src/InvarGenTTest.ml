@@ -10574,6 +10574,72 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         (Holes.Guard_undecided,
          Some "the result differs between recursive calls unless a guard fixes it") (report own_loop);
       ignore (infer_source (splice own_loop "1 <= k")));
+  "#1155 guard: a branch's own definitions leave the report undecided" >:: (fun () ->
+      let header =
+        "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
+         external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n\
+         external only_zero : Integer 0 → Bool\n\
+         external let unknown : Bool = \"true\"\n" in
+      let undecided source =
+        assert_bool source
+          ((snd (single_guard source)).Holes.guard_outcome = Holes.Guard_undecided) in
+      let unguarded source = replace_once ~sub:"?" ~by:"unknown" source in
+      let unit = "let f : ∀n. Integer n → () = fun x -> " in
+      let loop ?(caller = "let f x = ") ?(use = "g x") arms =
+        header ^ caller ^ "let rec g k = " ^ arms ^ " in " ^ use in
+      let written precondition =
+        "if ? then k else (let rec h j = j in let rec l : ∀i" ^ precondition ^
+        ". Integer i → () = fun y -> () in h k)" in
+      let known use =
+        header ^ unit
+        ^ replace_once ~sub:"@" ~by:"(if ? then (let rec l j = j in l 4) else 4)" use in
+      (* "No guard needed" would be wrong for these: inference refuses them
+         under a guard that says nothing. *)
+      List.iter (fun (expected, source) ->
+          undecided source;
+          assert_rejects source expected (unguarded source))
+        (let contract = Source "The written type of f is a contract" in
+         let zero = "if ? then 0 else (let rec h j = 0 in h k)" in
+         let follows = "if ? then k + 1 else (let rec h j = j + 1 in h k)" in
+         let calls arms use = loop ~caller:unit ~use arms in
+         [ (* The branches differ, or the definition does not check. *)
+           Num_abduction, loop "if ? then k else (let rec h j = j + 1 in h k)";
+           Num_contradiction, loop (written "[2 i = 1]");
+           Num_abduction, loop "if ? then g (k - 1) else \
+                                (let rec h i j = pick i j in let z = g k in h (z + 1) z)";
+           Unreachable_arm, loop "if ? then k else (let rec h j = j in if 1 <= 0 then 0 else h k)";
+           (* A caller asks too much of the result: directly, of two results
+              at once, below a comparison of it, or through another local. *)
+           contract, calls "if ? then g (k - 1) else (let rec h j = 0 in h k)"
+             "assert num x <= (g x); ()";
+           Num_abduction, calls follows "let rec h y = (let _ = pick (g 1) (g 0) in ()) in ()";
+           Num_abduction, calls follows
+             "let rec h y = if g y <= 0 then need_pos (g y) else () in ()";
+           Num_abduction, calls zero "let rec h z = need_pos z in let rec m y = h (g y) in ()";
+           Num_abduction, calls zero "let rec h y = (assert num y <= (g y); h (y + 1)) in h 0";
+           (* The hole gives the result of two loops. *)
+           Num_abduction,
+           calls "(let rec o i = (if ? then g (k - 1) else (let rec h j = j in h k)) in o k)" "()";
+           (* The index of the result is known where the caller uses it. *)
+           Num_abduction, known "assert num @ <= 3; ()";
+           Num_abduction, known "let rec h y = assert num y <= @; () in h 5";
+           (* The caller wants another type, or a function on other numbers. *)
+           Type_mismatch, loop ~caller:"let f : ∀n. Integer n → Bool = fun x -> "
+             "if ? then g (k - 1) else (let rec h j = j in h 0)";
+           Num_abduction, loop ~caller:"let f : ∀n. Integer n → Integer 1 → Bool = fun x -> "
+             "if ? then g (k - 1) else (let rec h j = only_zero in h k)"]);
+      (* These type without a guard. A check that reads the definition's body
+         could say that no guard is needed. *)
+      List.iter (fun source ->
+          undecided source;
+          ignore (infer_source (unguarded source)))
+        [loop "if ? then g (k - 1) + 1 else (let rec h j = j in h k)";
+         loop "if ? then g (k - 1) else (let rec h j = if j <= 0 then x else h (j - 1) in h k)";
+         loop "if ? then k else (let rec h j = (let rec l i = j in l 0) in h k)";
+         loop "if ? then k else (let rec h j = (need_pos j; j) in h k)";
+         loop (written "[1 ≤ i]");
+         known "assert num @ <= 5; ()";
+         known "let rec h y = assert num y <= @; () in h 3"]);
   "#1105 guard: a caller's assertion is checked under its own premises" >:: (fun () ->
       let program ?(caller = "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ") use =
         recursive_guard ~caller ~use "g (k - 1) + 1" in
