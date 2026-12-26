@@ -23915,6 +23915,10 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
           (* Each -auto row of the manifest has its winner in this table. The
              table's rows match the manifest's, or CheckProgramFlags fails. *)
           "recovery and byte-for-byte replay of the manifest's -auto rows" >::: (
+            let assert_target fixture got =
+              assert_bool (fixture ^ " did not match .gadti.target")
+                (equal_signature_tokens
+                   (input_file (example_path fixture ^ ".gadti.target")) got) in
             let replay_matches_target fixture flags =
               let status, out, _, signature =
                 run_cli_copy fixture
@@ -23922,9 +23926,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               assert_equal ~msg:(fixture ^ " replay:\n" ^ out)
                 ~printer:pr_process_status (Unix.WEXITED 0) status;
               let got = Option.get signature in
-              assert_bool (fixture ^ " did not match .gadti.target")
-                (equal_signature_tokens
-                   (input_file (example_path fixture ^ ".gadti.target")) got);
+              assert_target fixture got;
               got in
             (* Every attempt of these rows ends, so no limit is needed. A row
                whose attempt 1 stalls belongs in [stalled] below. *)
@@ -23944,7 +23946,8 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             (* On these rows attempt 1 stalls and the winner takes long too, so
                a limit that cuts the first can also cut the second on a slow
                machine (#1169). The case lifts the limit when the winner's
-               first item starts. *)
+               first item starts. It does not replay the winner: the row's
+               fixture case runs the same search against the same target. *)
             let stalled = ["liquid_fft_full_asserted"; "liquid_fft_simpler"] in
             let check_stalled fixture expected_flags expected_attempt =
               Terms.reset_state ();
@@ -23989,8 +23992,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               assert_equal ~msg:(fixture ^ ": recorded attempts")
                 [InvarGenT.Auto_timeout; InvarGenT.Auto_ok]
                 (List.map (fun (a : InvarGenT.auto_attempt) -> a.attempt_status) o.attempts);
-              assert_equal ~msg:(fixture ^ " byte-for-byte replay mismatch")
-                (replay_matches_target fixture expected_flags) sig_auto in
+              assert_target fixture sig_auto in
             let cases = ref [] in
             ProgramManifest.iter_auto_settings ~report:failwith
               (TestFixtures.fixture_path "bench" "auto_settings.tsv")
