@@ -207,10 +207,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           unify ~use_quants:false q ~sb:prem.cnj_typ atoms in
         update_sep ~typ_updated:true ~more:{prem with cnj_typ = res.cnj_typ} res in
       (* The search tests whether the premise, the partial answer and the
-         candidates still pending imply the conclusion, and tests again
-         after each candidate it drops. A suffix of the pending candidates
-         therefore carries the premise that assumes the whole suffix, so
-         that a test adds one equation and not all of them. *)
+         pending candidates imply the conclusion, and tests again after each
+         candidate it drops. Every suffix of the pending candidates therefore
+         carries the premise that assumes the answer and that suffix. A test
+         then adds one equation and not all of them. *)
       let assume_pending ans cand =
         let base = lazy (assume prem (to_formula ans)) in
         base, List.fold_right (fun sx rest ->

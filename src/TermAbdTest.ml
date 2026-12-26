@@ -127,6 +127,35 @@ let tests = "TermAbd" >::: [
     let validation = [fvs_sb sb, { MS.empty_state with Sort.typ = sb }] in
     test_simple "ta = ta" "tb = (Wrap ta)" ~validation 0 "none");
 
+  "#1208: dropping a candidate does not assume the partial answer again" >:: (fun () ->
+    (* [unify] asks [cmp_v] to orient each equation between two variables.
+       The first branch puts [equations] of them into the partial answer. The
+       premise of the second branch offers as many candidates to drop, and
+       only the work it adds is counted. *)
+    let oriented equations =
+      let eq i = Eqty (TVar (VId (Type_sort, 2*i)), TVar (VId (Type_sort, 2*i+1)), dummy_loc) in
+      let eqs first = List.init equations (fun i -> eq (first + i)) in
+      let first = br_simple [] (eqs 0)
+      and second = br_simple (eqs equations) [eq (2*equations)] in
+      let solve answers brs =
+        let asked = ref 0 in
+        let q = {q with cmp_v = (fun v w -> incr asked; cmp_v v w)} in
+        let _, _, _, ans, _ =
+          Term.abd_typ (SearchWiring.settings_of_globals ()) q
+            ~bvs:VarSet.empty ~dissociate:false ~validation:[]
+            ~neg_validate:(fun _ -> 0) ~discard:[]
+            ~flags:(ref empty_solver_flags) brs in
+        assert_equal ~msg:"the answer has the conclusions and no premise"
+          ~printer:string_of_int answers (VarMap.cardinal ans);
+        !asked in
+      solve (equations + 1) [first; second] - solve equations [first] in
+    let once = oriented 40 and twice = oriented 80 in
+    assert_bool
+      (Printf.sprintf
+         "expected under 3 times the oriented equations for twice the premise, got %d and %d"
+         once twice)
+      (twice < 3 * once));
+
   "an impossible interval yields no local restriction" >:: (fun () ->
     Terms.reset_state ();
     Infer.reset_state ();

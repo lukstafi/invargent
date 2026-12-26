@@ -3647,6 +3647,25 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
       assert_bool
         (Printf.sprintf "expected linear observation visits (< 2000), got %d" visits)
         (visits > 0 && visits < 2000));
+  "#1208: inference allocates in proportion to the constraint of a local function's calls" >:: (fun () ->
+      (* The nth call is solved under a premise of n equations, so the
+         constraint grows fourfold when the calls double. Allocation counts
+         the work without timing it. *)
+      let words calls =
+        let src = String.concat "\n"
+            (["let f = fun u ->"; "  let rec g = fun k -> (fun z -> k) in"]
+             @ List.init calls (fun _ -> "  let _ = g True in")
+             @ ["  g True"]) in
+        let before = Gc.minor_words () in
+        let _, annot = infer_source ~check:false src in
+        ignore annot;
+        Gc.minor_words () -. before in
+      let once = words 25 and twice = words 50 in
+      assert_bool
+        (Printf.sprintf
+           "expected at most 6 times the words for twice the calls, got %.0f and %.0f (%.1f times)"
+           once twice (twice /. once))
+        (twice <= 6. *. once));
   "#470: closure hash-consing avoids exhaustion on g13 and exhaustion reports Unavailable" >:: (fun () ->
       let mk_g13 g0_rhs items =
         let buf = Buffer.create 1024 in
