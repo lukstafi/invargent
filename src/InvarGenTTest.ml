@@ -2193,6 +2193,28 @@ let monomorphic_local r name =
 let unproved msg = "the branch does not check at the types inferred without it: " ^ msg
 let none_suffices = unproved "no satisfiable comparison guard suffices"
 
+let expect_guard_without_edit outcome reason source =
+  let _, g = single_guard source in
+  assert_equal ~msg:source None g.Holes.guard_edit;
+  assert_equal ~msg:source ~printer:(fun (_, reason) -> Option.value ~default:"none" reason)
+    (outcome, reason) (g.guard_outcome, g.guard_reason)
+
+let splice_guard source guard = replace_once ~sub:"?" ~by:guard source
+let guard_types source guard = ignore (infer_source (splice_guard source guard))
+let guard_refused source (guard, expected) =
+  assert_rejects (guard ^ " in " ^ source) expected (splice_guard source guard)
+
+(* [guards] should type the program too. *)
+let guard_not_needed ~guards source =
+  expect_guard_without_edit Holes.Guard_not_needed None source;
+  List.iter (guard_types source) guards
+
+let guard_follows_else source good bad =
+  expect_guard_without_edit Holes.Guard_undecided
+    (Some "the recursive branch needs a guard to return the result of the else branch") source;
+  guard_types source good;
+  guard_refused source bad
+
 let no_guard_reason ~proved msg =
   if proved then Holes.Guard_failed, Some msg else Holes.Guard_undecided, Some (unproved msg)
 
@@ -10921,15 +10943,8 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       withheld (undecided ^ "quantified integer obligation could not be certified") Num_deadcode
         "let z = pick () in let rec h : ∀m. Integer m → () = fun y -> assert num y <= z + (g x); () in ()");
   "#1103 guard: branches that give different results are not reported as needing no guard" >:: (fun () ->
-      let splice source guard = replace_once ~sub:"?" ~by:guard source in
-      let printer (_, reason) = Option.value ~default:"none" reason in
-      let expect outcome reason source =
-        let _, g = single_guard source in
-        assert_equal ~msg:source None g.Holes.guard_edit;
-        assert_equal ~msg:source ~printer (outcome, reason) (g.guard_outcome, g.guard_reason) in
-      let types source guard = ignore (infer_source (splice source guard)) in
-      let refused source (guard, expected) =
-        assert_rejects (guard ^ " in " ^ source) expected (splice source guard) in
+      let expect = expect_guard_without_edit in
+      let types = guard_types and refused = guard_refused and follows = guard_follows_else in
       let refused_all ?(above = Num_abduction) ?(below = Num_abduction)
           ?(at = Num_abduction) source =
         List.iter (refused source) ["1 <= k", above; "k <= 4", below; "0 <= k && k <= 0", at] in
@@ -10944,19 +10959,12 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
                  type fixes it") in
       let repaired source good bad = undecided source; types source good; refused source bad in
       let not_needed ?(guards = ["1 <= k"; "k <= 4"; "0 <= k && k <= 0"]) source =
-        expect Holes.Guard_not_needed None source;
-        List.iter (types source) guards in
+        guard_not_needed ~guards source in
       (* The branches agree, and only some guards type the program. *)
       let unconfirmed ?(item = "f") ?(msg = "numerical abduction failed") ~guards source =
         expect Holes.Guard_undecided (Some (unconfirmed item msg)) source;
-        assert_rejects source Num_abduction ("external let unknown : Bool = \"true\"\n" ^ splice source "unknown");
+        assert_rejects source Num_abduction ("external let unknown : Bool = \"true\"\n" ^ splice_guard source "unknown");
         List.iter (types source) guards in
-      let follows source good bad =
-        expect Holes.Guard_undecided
-          (Some "the recursive branch needs a guard to return the result of the else branch")
-          source;
-        types source good;
-        refused source bad in
       let loop arms = "let f x = let rec g k = " ^ arms ^ " in g x" in
       let curried arms = "let f x y = let rec g k m = " ^ arms ^ " in g x y" in
       (* The arms disagree within one call. *)
@@ -11291,11 +11299,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
                     external either : Bool\n" in
       let loop arms = header ^ "let f x = let rec g k = " ^ arms ^ " in g x" in
       let curried arms = header ^ "let f x y = let rec g k m = " ^ arms ^ " in g x y" in
-      let types source guard = ignore (infer_source (replace_once ~sub:"?" ~by:guard source)) in
-      let not_needed source =
-        let _, g = single_guard source in
-        assert_equal ~msg:source Holes.Guard_not_needed g.Holes.guard_outcome;
-        List.iter (types source) ["1 <= k"; "k <= 4"] in
+      let not_needed = guard_not_needed ~guards:["1 <= k"; "k <= 4"] in
       (* The result that an arm gives. *)
       let same = "(if x <= 0 then g (k - 1) + 1 else g (k - 1) + 1)" in
       not_needed (loop ("if ? then " ^ same ^ " else k + 1"));
@@ -11305,23 +11309,14 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       not_needed (header ^ "let f x y = let rec g k m = if ? then k else \
                             (let _ = pick (if y <= 0 then y else y) y in m) in ()");
       (* The result of the [else] arm, which the other gives only under a guard. *)
-      let source = loop ("if ? then (need_pos k; " ^ same ^ ") else k + 1") in
-      let _, g = single_guard source in
-      assert_equal ~msg:source ~printer:(Option.value ~default:"none")
-        (Some "the recursive branch needs a guard to return the result of the else branch")
-        g.Holes.guard_reason;
-      types source "1 <= k";
-      assert_rejects source Num_abduction (replace_once ~sub:"?" ~by:"k <= 4" source));
+      guard_follows_else (loop ("if ? then (need_pos k; " ^ same ^ ") else k + 1"))
+        "1 <= k" ("k <= 4", Num_abduction));
   "#1201 guard: an inconclusive check says why it gave up" >:: (fun () ->
       let loop arms =
         "external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = \"fun _ x -> x\"\n\
          let f : ∀n. Integer n → () = fun x -> let rec g k = " ^ arms ^ " in let _ = g x in ()" in
       let reported expected source =
-        let _, g = single_guard source in
-        assert_equal ~msg:source Holes.Guard_undecided g.Holes.guard_outcome;
-        assert_equal ~msg:source None g.guard_edit;
-        assert_equal ~msg:source ~printer:(Option.value ~default:"none")
-          (Some expected) g.guard_reason;
+        expect_guard_without_edit Holes.Guard_undecided (Some expected) source;
         let json, _ = assert_guard_cli ~stderr:(incomplete_note 1) ~args:["-holes_json"] source in
         assert_bool json (contains json ("\"reason\": \"" ^ expected ^ "\"")) in
       reported "no single index was found for all inner branches"
