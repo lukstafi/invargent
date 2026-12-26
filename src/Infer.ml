@@ -605,14 +605,16 @@ type guard_filling =
 (* The normalized [item] with [filling] in place of the guard hole at [loc]
    (#1199, #1200). As a guard that says nothing, an [if ?] or [eif ?] gets the
    Boolean variable [unknown_guard]. A [when] clause takes only comparisons, and
-   [0 <= 0] tells later arms nothing. [None] for an unwritten [eif ?], whose arms
-   [normalize_expr] has not packed as it packs those of other matches. *)
+   [0 <= 0] tells later arms nothing. Also gives the branches: both arms of an
+   [if ?] or [eif ?], and the body of a [when] clause. [None] for an unwritten
+   [eif ?], whose arms [normalize_expr] has not packed as it packs those of other
+   matches. *)
 let fill_guard filling loc item =
-  let filled = ref false in
+  let branches = ref None in
   let fill_when (p, guards, body) =
     p, List.map (function
         | Hole (Guard Guard_when, q_loc), _ when q_loc = loc ->
-          filled := true;
+          branches := Some [body];
           (match filling with
            | Says_nothing -> Num (0, q_loc), Num (0, q_loc)
            | Comparison (lhs, rhs) -> lhs, rhs)
@@ -621,7 +623,7 @@ let fill_guard filling loc item =
     | App (Lam (ann, cls, lam_loc), (Cons (CNam "Tuple", [], _) as unit), app_loc) as e ->
       (match guard_if_arms cls with
        | Some (_, q_loc, e1, e2) when q_loc = loc ->
-         filled := true;
+         branches := Some [e1; e2];
          let arms, arg = match filling with
            | Says_nothing ->
              [PCons (CNam "True", [], expr_loc e1), [], e1;
@@ -641,7 +643,14 @@ let fill_guard filling loc item =
       LetRecVal (docu, x, fill e, ty, List.map fill tests, lc)
     | LetVal (docu, p, e, ty, lc) -> LetVal (docu, p, fill e, ty, lc)
     | item -> item in
-  if !filled then Some item else None
+  Option.map (fun branches -> item, branches) !branches
+
+let rec has_letrec = function
+  | Letrec _ -> true
+  | e ->
+    let found = ref false in
+    ignore (map_subexprs (fun e -> if has_letrec e then found := true; e) e);
+    !found
 
 let normalize_program prog =
   OrderDefs.with_order (order_of_struct_items prog) (fun () ->
@@ -2928,6 +2937,34 @@ let rec erase_index_args extra = function
     TVar v'
   | TCons (c, args) -> TCons (c, List.map (erase_index_args extra) args)
   | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
+
+(* Whether the scheme [filled], found with a hole filled, asks no more of the
+   arguments than [opened], found with the hole open. A variable of [opened]
+   can stand for a type that only the branches show, and then takes its
+   structure from [filled], but at any indices. A definition can also return
+   functions, or be a tuple of them. *)
+let keeps_domain ~opened:(_, phi, ty) (vs, phi', ty') =
+  preserving_fresh_ids @@ fun () ->
+  let rec shapes sb = function
+    | TVar v, t when var_sort v = Type_sort ->
+      if VarMap.mem v sb then sb
+      else VarMap.add v (erase_index_args (ref VarSet.empty) t, dummy_loc) sb
+    | Fun (a, r), Fun (a', r') -> shapes (shapes sb (a, a')) (r, r')
+    | TCons (c, args), TCons (c', args')
+      when c = c' && List.compare_lengths args args' = 0 ->
+      List.fold_left shapes sb (List.combine args args')
+    | _ -> sb in
+  let rec has_fun = function
+    | Fun _ -> true
+    | TCons (_, args) -> List.exists has_fun args
+    | TVar _ | Alien _ -> false in
+  let rec domain = function
+    | Fun (a, r) -> Fun (a, domain r)
+    | TCons (c, args) when List.exists has_fun args -> TCons (c, List.map domain args)
+    | _ -> TCons (tuple, []) in
+  let sb = shapes VarMap.empty (ty, ty') in
+  let phi = subst_formula sb phi and ty = domain (subst_typ sb ty) in
+  Contract.covers_written_domain (closed_vars [] phi [ty], phi, ty) (vs, phi', domain ty')
 
 let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma p e ta =
   let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e) in
@@ -12437,53 +12474,86 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        it (#1199). The search may give up on such an item, so its refusal does
        not show that a guard is needed, or that the edit is wrong.
        [before] is the state that the item's own inference started from. That
-       inference has solved the item's packages by the time of the report. *)
+       inference has solved the item's packages by the time of the report.
+       The comparison does not know what a recursive function that a branch
+       defines returns, and leaves the report undecided. Inference is asked there
+       too (#1155). Nothing has compared the branches then, and inference alone
+       can accept two that differ. So the claim also needs the checker, which
+       takes no other hole. *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
-      let infer_filled guard filling item =
+      (* [typed] gets the values in scope of the item, and all items so far. It
+         runs before the state is restored. *)
+      let infer_filled ~typed guard filling item =
         let bindings = match filling with
           | Says_nothing -> [unknown_guard, ([], [], TCons (booltype, []))]
           | Comparison _ -> [] in
         (* The filling can bring arithmetic into a program without any. *)
         let check_guards = check_guards && can_use_assertion_goals [packages, item] in
-        let refusal = match item_non_value item with
+        let answer = match item_non_value item with
           (* The edit can call a function in a definition that must be a value. *)
-          | Some (msg, _) -> Some msg
+          | Some (msg, _) -> Error msg
           | None -> preserving_fresh_ids @@ fun () ->
           diagnose ~bindings driver (fun driver ->
               Proposer.restore (Lazy.force before);
+              let scope = Proposer.gamma driver in
               (* The item's other holes stay open, and their reports are not
                  needed. *)
               match infer_one ~check_guards ~ordinal ~driver ~rigid_without_chi:true
                       ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse ~on_holes:(Some ignore)
                       (packages, item) rest with
-              | () -> None
+              | () -> Ok (typed scope (snd (Proposer.results driver)))
               | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
-                          | Report_toplevel (msg, _)) -> Some msg
+                          | Report_toplevel (msg, _)) -> Error msg
               | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
-                          | NumDefs.Coefficient_overflow _) -> Some "numeric limit") in
-        Option.map (fun msg ->
+                          | NumDefs.Coefficient_overflow _) -> Error "numeric limit") in
+        Result.map_error (fun msg ->
             (* The later lines of a message show types of the second run. *)
             let msg = List.hd (String.split_on_char '\n' msg) in
             Printf.sprintf "inference does not type %s with %s: %s" r.Holes.item guard msg)
-          refusal in
-      let refusal guard filling = match fill_guard filling r.Holes.loc item with
-        | Some item -> infer_filled guard filling item
-        | None -> Some "unwritten eif has no written existential result type" in
-      let unless refusal withdraw =
-        Option.fold ~none:r ~some:(fun reason -> withdraw reason r) refusal in
+          answer in
+      let unless_refused guard filling withdraw =
+        match fill_guard filling r.Holes.loc item with
+        | None -> withdraw "unwritten eif has no written existential result type" r
+        | Some (item, _) ->
+          match infer_filled ~typed:(fun _ _ -> ()) guard filling item with
+          | Ok () -> r
+          | Error reason -> withdraw reason r in
+      let unknown = function
+        | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
+        | Guard_when -> "a guard that always holds" in
+      (* An item without a written type can type at fewer arguments, where
+         another guard might allow them all. The checker sees only the types of
+         the earlier values, whose definitions can have holes. *)
+      let holds_without_guard opened scope items =
+        let values, committed = List.partition (function
+            | ILetRecVal _ | ILetVal _ | IPrimVal _ -> true | _ -> false) items in
+        match List.rev values with
+        | (ILetRecVal (_, _, _, filled, _, _, _, _)
+          | ILetVal (_, _, _, filled, _, _, _, _) as item) :: _ ->
+          let earlier = List.rev_map (fun (x, sch) ->
+              IPrimVal (None, x, sch, Left "", dummy_loc)) scope in
+          !Checker.enabled && keeps_domain ~opened filled
+          && Proposer.checker_agrees ~declarations (committed @ earlier @ [item])
+        | _ -> false in
       match r.Holes.guard with
       | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
-        let guard = match guard_kind with
-          | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
-          | Guard_when -> "a guard that always holds" in
-        unless (refusal guard Says_nothing) Holes.withdraw_not_needed
+        unless_refused (unknown guard_kind) Says_nothing Holes.withdraw_not_needed
+      | Some { Holes.guard_outcome = Guard_undecided; guard_kind; _ } ->
+        (match fill_guard Says_nothing r.loc item, r.item_scheme with
+         | Some (item, branches), Some opened
+           when List.exists has_letrec branches && struct_item_holes item = [] ->
+           (match infer_filled ~typed:(holds_without_guard opened)
+                    (unknown guard_kind) Says_nothing item with
+            | Ok true -> Holes.claim_not_needed r
+            | Ok false | Error _ -> r)
+         | _ -> r)
       | Some { Holes.guard_edit = Some edit; _ } ->
         (* Parsing gives inference what an editor would put in the program, at
            the same place. *)
         let lexbuf = Lexing.from_string edit in
         Lexing.set_position lexbuf r.loc.beg_pos;
         let lhs, rhs = Parser.comparison Lexer.token lexbuf in
-        unless (refusal "this guard" (Comparison (lhs, rhs))) Holes.withhold_edit
+        unless_refused "this guard" (Comparison (lhs, rhs)) Holes.withhold_edit
       | _ -> r in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
