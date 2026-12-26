@@ -25231,15 +25231,14 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                (binary ^ "let f = efunction Zero -> (efunction Zero -> Zero)\n")
                (val_f "n + 1"));
            "a postcondition that an arm contradicts is refused before the search" >:: (fun () ->
-             (* The arm for two zeros returns 0, which each bound excludes. A
-                rotation could not change that, so none may be tried. *)
+             (* Some arm returns a number that the bound excludes. A rotation
+                could not change that, so none may be tried. *)
              List.iter (fun bounds ->
                  let interface = replace_once ~sub:"i ≤ n + k ∧ n ≤ i ∧\n     k ≤ i"
                      ~by:bounds (target "binary_upper_bound") in
                  with_export_dir ~prefix:"invargent_1110_" (fun dir ->
                      let st, out, err = verify_interface ~streams:Split dir
-                         ["-no_ml"; "-trace"; "-num_abduction_candidates"; "100";
-                          "-num_abduction_timeout"; "100"]
+                         ["-no_ml"; "-trace"; "-num_abduction_candidates"; "0"]
                          (example "binary_upper_bound") interface in
                      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
                      assert_bool out (contains out contradictory);

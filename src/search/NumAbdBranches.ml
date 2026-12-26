@@ -382,11 +382,11 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
     (optis = [] && suboptis = []) ||
     exists_linear_case ~charge ~cmp_v ~cmp_w q.uni_v (fun _ _ -> true)
       eqs ineqs (choice_arms ~cmp_v ~intro_cho_ineq:false optis suboptis) in
-  let limited charge test =
-    try test charge
-    with Projection_limit _ | Coefficient_overflow _ -> true in
+  (* [None] when the rows run out before the answer is known. *)
+  let within_limit test =
+    try Some (test ()) with Projection_limit _ | Coefficient_overflow _ -> None in
   let new_charge () = NumEnv.traced_row_charge env "abd_branches.answerable" in
-  let consistent ?(charge = new_charge ()) ?eqs ?ineqs (eqn, ineqn) = limited charge (fun charge ->
+  let consistent ~charge ?eqs ?ineqs (eqn, ineqn) = within_limit (fun () ->
       match solve ~charge ?eqs ?ineqs ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v with
       | _ -> true
       | exception Terms.Contradiction _ -> false) in
@@ -432,7 +432,9 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                     has the same work left. *)
                  if tests_arms && not !answerable then (
                    gathered := (eqs, ineqs, g_optis, g_suboptis) :: !gathered;
-                   answerable := consistent ~eqs ~ineqs (c_eqn, c_ineqn));
+                   answerable :=
+                     consistent ~charge:(new_charge ()) ~eqs ~ineqs (c_eqn, c_ineqn)
+                     <> Some false);
                  let sample = match env.fits.affine with
                    | Ordinary | Observe _ -> None
                    | Recover ->
@@ -462,28 +464,24 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
               rows, and says less when that runs out. *)
            let charge = new_charge () in
            let only keep = List.filter keep eqn, List.filter keep ineqn in
-           let clash part = part <> ([], []) &&
-             List.for_all (fun (eqs, ineqs, _, _) ->
-                 not (consistent ~charge ~eqs ~ineqs part)) !gathered in
+           let in_case part (eqs, ineqs, _, _) = consistent ~charge ~eqs ~ineqs part in
+           let clash part =
+             List.for_all (fun case -> in_case part case = Some false) !gathered in
            (* Suggest -allow_dead_code where the arm is dead already: its
               [max] and [min] cases, which the solves above leave out, can
               all contradict what holds in it. Suggest it also where an answer
               can make the arm dead, by a restriction on a parameter. *)
            let dead_already =
-             not (List.exists (fun state ->
-                 limited charge (fun charge -> has_case ~charge state)) !gathered)
+             List.for_all (fun case ->
+                 within_limit (fun () -> has_case ~charge case) = Some false) !gathered
            and assumable =
-             (* The parameters in [bvs], and what equations tie to them here. *)
+             (* Of the conclusion, leave out what mentions the parameters in
+                [bvs], or what equations tie to them here. *)
              let eqs, _, _, _ = List.hd !gathered in
-             let rec tied vs =
-               let more = List.fold_left (fun vs w ->
-                   let ws = fvs_w w in
-                   if VarSet.disjoint vs ws then vs else VarSet.union vs ws)
-                   vs (unsubst eqs) in
-               if VarSet.equal more vs then vs else tied more in
-             let vs = tied bvs in
-             consistent ~charge (eqn, ineqn) &&
-             not (clash (only (fun w -> VarSet.disjoint vs (fvs_w w)))) in
+             let vs = close_vs_with_components (eq_components eqs) bvs in
+             let rest = only (fun w -> VarSet.disjoint vs (fvs_w w)) in
+             consistent ~charge (eqn, ineqn) = Some true &&
+             List.exists (fun case -> in_case rest case = Some true) !gathered in
            if dead_already || assumable then ctx.flags.deadcode <- true;
            (* Blame one call where it suffices for the contradiction. *)
            let calls_of (_, _, loc) = guard_calls loc in
