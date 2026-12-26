@@ -3929,9 +3929,15 @@ let fixes_index atoms =
         | None -> false) (fvs_typs (List.map (subst_typ cnj_typ) types))
 
 (* The same for the indices of [ty] and of the comparisons in [facts]. An index
-   whose value the equations imply is not open. *)
+   whose value the equations imply is not open. The equations are those of
+   [facts] and the ones that [atoms] assert under no premise, since another arm
+   of a [match] can contradict them. *)
 let chooses_index atoms sb ty facts =
-  let equations = List.filter (function Eqty _ -> true | _ -> false) atoms in
+  let equation = function Eqty _ -> true | _ -> false in
+  let equations = List.filter equation facts
+    @ List.filter_map (function
+        | Asserted under, a when equation a && stated_premises under = [] -> Some a
+        | _ -> None) atoms in
   match unify ~use_quants:false empty_q equations with
   | exception (Contradiction _ | NoAnswer _) -> true
   | sep ->
@@ -7578,8 +7584,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   let with_arms h r = match r.Holes.status, h.hole_cases with
     | Holes.Unavailable _, Some (scrutinee, _) ->
       let facts = List.concat_map observed_with_links h.hole_scope in
-      let chosen = lazy (chooses_index (List.map snd (fst (Lazy.force item_atoms)))
-          sb scrutinee facts) in
+      let chosen = lazy (chooses_index (fst (Lazy.force item_atoms)) sb scrutinee facts) in
       let without_goal = function
         | pat, Holes.Open arm ->
           pat, Holes.Open {arm with Holes.status = r.status; goal = None; any_type = false;

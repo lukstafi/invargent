@@ -1639,6 +1639,35 @@ let f = fun u -> let rec g = fun k -> match three with ? in let _ = g 1 0 in g 1
       integer_1 : Integer i
     | Negative -> assert false
 |}, {|"(match three with | Natural integer_1 -> ?\n| Negative -> assert false)"|};
+  (* The two patterns give [s] different types. *)
+  "an arm that contradicts a written index, beside patterns that disagree",
+  {|external let three : Signed 3 = "3"
+let f = fun u -> let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in let rec g = fun k -> match three with ? in let _ = g 1 0 in g 1 + 1|},
+  {|  split on Signed 3:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      given: i = 3 ∧ 0 ≤ i
+      u : a
+      m : Tag b → Integer 0
+      g : ∀s, t. s → t
+      k : c
+      integer_1 : Integer i
+    | Negative -> assert false
+|}, {|"(match three with | Natural integer_1 -> ?\n| Negative -> assert false)"|};
+  "an arm that contradicts the pattern around it",
+  {|let f = fun s v -> match (s, v) with (Natural i, True) -> (let rec g = fun k -> match s with ? in let _ = g 1 0 in g 1 + 1) | _ -> 0|},
+  {|  split on Signed n:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      given: m = n ∧ j = n ∧ 0 ≤ j ∧ 0 ≤ m
+      s : Signed n
+      v : Bool
+      i : Integer j
+      g : ∀c, r. c → r
+      k : a
+      integer_1 : Integer m
+    | Negative -> assert false
+|}, {|"(match s with | Natural integer_1 -> ?\n| Negative -> assert false)"|};
   (* Inference picks 2 for the index of [u]. The filling [0] in the second arm
      makes it pick a negative one. *)
   "an arm that contradicts an index that inference picks",
@@ -1666,6 +1695,23 @@ let f = fun u -> let rec g = fun k -> match three with ? in let _ = g 1 0 in g 1
       goal: unavailable: hole requirement depends on an unresolved branch
       given: -n + 1 ≤ 0
       u : Integer n
+|}, {|"(match signed (neg u) with | Natural integer_1 -> ?\n| Negative -> ?)"|};
+  "an arm that contradicts a local inferred precondition",
+  {|let f = fun w -> let rec g = fun u -> let h = (match signed (neg u) with ?) in let m = (match u with y when h <= u -> assert false | _ -> True) in let m = function y when u <= 2 -> below h 3 | _ -> True in True in True|},
+  {|  split on Signed (-k):
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on an unresolved branch
+      given: i = -k ∧ 0 ≤ i
+      w : a
+      g : ∀j[2 ≤ j]. Integer j → Bool
+      u : Integer k
+      integer_1 : Integer i
+    | Negative -> ?
+      goal: unavailable: hole requirement depends on an unresolved branch
+      given: -k + 1 ≤ 0
+      w : a
+      g : ∀i[2 ≤ i]. Integer i → Bool
+      u : Integer k
 |}, {|"(match signed (neg u) with | Natural integer_1 -> ?\n| Negative -> ?)"|};
   "an arm that contradicts a written precondition",
   {|let f : ∀n[0 ≤ n]. Signed n → Integer 0 = fun s -> let rec g = fun k -> match s with ? in let _ = g 1 0 in let _ = g 1 + 1 in 0|},
