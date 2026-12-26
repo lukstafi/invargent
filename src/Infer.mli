@@ -89,7 +89,6 @@ val package_view : Terms.typ_scheme -> Terms.typ list ->
 (** The checks of a hole's report that refuse where they lack information
     (#1153). *)
 val hides_bound : (int * (Defs.var_name list * Terms.formula)) list -> int -> bool
-val fixes_index : Terms.formula -> Terms.subst -> Terms.typ list -> bool
 val may_exclude : reached:Defs.VarSet.t -> Terms.formula -> bool
 
 (** Tests can observe each candidate tried by the guarded domain filter. *)
@@ -186,6 +185,13 @@ val build_alias_candidate :
 (** Where a constraint holds an atom: asserted under the given premises,
     itself a premise, or one of several alternatives. *)
 type position = Asserted of Terms.formula | Premise | Alternative
+
+(** Whether an answer picks an index of the hole's type that the constraint
+    leaves open (#1211). [None] stands for [Some false] when type equations of
+    the constraint contradict each other. *)
+val picks_index :
+  (position * Terms.atom) list -> Terms.subst ->
+  given:Terms.formula -> locals:Terms.typ list -> Terms.typ -> bool option
 
 (** Atoms with a tag and a position, and what the body of each inferred
     definition asserts once more at its calls. The copies hold at most
