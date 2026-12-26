@@ -10,7 +10,6 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +20,8 @@ import diff_hole_reports as dhr  # noqa: E402
 # its hole, and takes a program only when it has a definition.
 COMPILER = f"""#!{sys.executable}
 import json, sys
-text = open(sys.argv[-1], "rb").read()
+with open(sys.argv[-1], "rb") as program:
+    text = program.read()
 if b"=  0 " in text:
     print('File "p.gadt", line 1, characters 8-9:\\nContradiction in type: Type mismatch')
     sys.exit(2)
@@ -54,18 +54,6 @@ class DiffHoleReportsTest(unittest.TestCase):
                         encoding="utf-8")
         path.chmod(0o755)
         return str(path)
-
-    def solver(self, directory, script="exit 0"):
-        path = self.root / directory / "z3"
-        path.parent.mkdir()
-        path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
-        path.chmod(0o755)
-        return path
-
-    def search_first(self, *directories):
-        """Put the directories first on `PATH`, as they are spelled."""
-        path = os.pathsep.join([*directories, os.environ["PATH"]])
-        return mock.patch.dict(os.environ, {"PATH": path})
 
     def compare(self, base, new, text, *options):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -138,67 +126,56 @@ let () = check "let \"g\" = \
                 self.assertNotIn("True:", out)
 
     # The definition of `h` hides what the `else` branch gives, so the compiler
-    # claims that the hole needs no guard only when it can ask the checker.
+    # claims that the hole needs no guard only when the checker is on.
     GUARD_PROGRAM = ("let p = {|external need_pos : ∀i[1 ≤ i]. Integer i → ()\n"
                      "let f x = if ? then () else (let rec h j = () in h x)|}")
 
-    def compiler_that_asks(self, z3):
-        """Claims that no guard is needed when it can run `z3` from its directory."""
-        path = Path(self.compiler("asks", "Bool", guard={"status": "undecided"}))
-        path.write_text(path.read_text().replace("'undecided'", (
-            "'undecided' if '-no_check' in sys.argv or "
-            f"__import__('shutil').which('z3') != {str(z3)!r} else 'no_guard_needed'")),
-            encoding="utf-8")
-        return str(path)
+    def change(self, compiler, old, new):
+        path = Path(compiler)
+        text = path.read_text()
+        self.assertEqual(text.count(old), 1, old)
+        path.write_text(text.replace(old, new), encoding="utf-8")
+        return compiler
 
     def test_a_claim_made_with_the_checker_on_is_compared_under_check(self):
         base = self.compiler("base", "Bool", guard={"status": "undecided"})
-        asks = self.compiler_that_asks(self.solver("bin"))
-        with self.search_first(str(self.root / "bin")):
-            status, out = self.compare(base, asks, self.GUARD_PROGRAM)
-            self.assertEqual(status, 0, out)
-            for pair, side in (((base, asks), "new: "), ((asks, base), "base:")):
-                with self.subTest(asks=side):
-                    status, out = self.compare(*pair, self.GUARD_PROGRAM, "--check")
-                    self.assertEqual(status, 1, out)
-                    self.assertIn(side + ' {"guard": {"status": "no_guard_needed"}}', out)
+        claims = self.change(
+            self.compiler("claims", "Bool", guard={"status": "undecided"}), "'undecided'",
+            "'undecided' if '-no_check' in sys.argv else 'no_guard_needed'")
+        status, out = self.compare(base, claims, self.GUARD_PROGRAM)
+        self.assertEqual(status, 0, out)
+        for pair, side in (((base, claims), "new: "), ((claims, base), "base:")):
+            with self.subTest(claims=side):
+                status, out = self.compare(*pair, self.GUARD_PROGRAM, "--check")
+                self.assertEqual(status, 1, out)
+                self.assertIn(side + ' {"guard": {"status": "no_guard_needed"}}', out)
 
-    def test_the_compilers_run_the_z3_that_the_tool_finds(self):
-        base = self.compiler("base", "Bool", guard={"status": "undecided"})
-        self.solver("other")
-        # The compilers do not run in the directory that `bin` is relative to.
-        self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.root)
-        asks = self.compiler_that_asks(os.path.join(os.getcwd(), self.solver("bin").relative_to(
-            self.root)))
-        with self.search_first("bin", str(self.root / "other")):
-            status, out = self.compare(base, asks, self.GUARD_PROGRAM, "--check")
-        self.assertEqual(status, 1, out)
-        self.assertIn('new:  {"guard": {"status": "no_guard_needed"}}', out)
+    def test_check_names_a_compiler_whose_checker_does_not_work(self):
+        works = self.compiler("works", "Bool")
+        # Like InvarGenT without z3, it refuses only a program without holes.
+        fails = self.change(
+            self.compiler("fails", "Bool"), "at = [",
+            "if b'?' not in text and '-no_check' not in sys.argv:\n"
+            "    print('\\nChecker: no solver')\n    sys.exit(2)\nat = [")
+        for pair, name in (((fails, works), "BASE"), ((works, fails), "NEW")):
+            with self.subTest(fails=name), \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                status, out = self.compare(*pair, self.GUARD_PROGRAM, "--check")
+                self.assertEqual(status, 2, out)
+                self.assertEqual(err.getvalue(), f"diff_hole_reports: {name} fails the checker's "
+                                                 "probe: Checker: no solver\n")
+                status, out = self.compare(*pair, self.GUARD_PROGRAM)
+                self.assertEqual(status, 0, out)
 
     def test_fillings_are_not_checked(self):
-        base, new = self.compiler("base", "Bool"), self.compiler("new", "Int")
-        path = Path(new)
-        path.write_text(path.read_text().replace(
-            "at = [", "if b'?' not in text and '-no_check' not in sys.argv: "
-            "sys.exit('checked')\nat = [", 1), encoding="utf-8")
-        self.solver("bin")
-        with self.search_first(str(self.root / "bin")):
-            status, out = self.compare(base, new, 'let p = "let f = ?"', "--check")
+        base = self.compiler("base", "Bool")
+        new = self.change(
+            self.compiler("new", "Int"), "at = [",
+            f"if b'?' not in text and text.strip() != {dhr.PROBE.encode()!r} "
+            "and '-no_check' not in sys.argv: sys.exit('checked')\nat = [")
+        status, out = self.compare(base, new, 'let p = "let f = ?"', "--check")
         self.assertEqual(status, 1, out)
         self.assertIn("   True: type-checks\n", out)
-
-    def test_check_without_a_working_z3_is_an_error(self):
-        base = self.compiler("base", "Bool")
-        self.solver("broken", "exit 3")
-        for path, message in ((str(self.root), "--check needs z3 on PATH"),
-                              (str(self.root / "broken"), "--check cannot run z3: ")):
-            with self.subTest(message=message), \
-                 mock.patch.dict(os.environ, {"PATH": path}), \
-                 contextlib.redirect_stderr(io.StringIO()) as err:
-                status, out = self.compare(base, base, self.GUARD_PROGRAM, "--check")
-                self.assertEqual(status, 2, out)
-                self.assertIn(message, err.getvalue())
 
     def test_a_filling_stays_apart_from_its_neighbours(self):
         for program, filled in (("let f = g?", "let f = g True "), ("let f = x-?", "let f = x- 4 "),
