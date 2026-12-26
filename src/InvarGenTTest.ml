@@ -10772,7 +10772,12 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let outcomes source = List.map (fun (_, g) -> g.Holes.guard_outcome)
           (refused_guard_reports source) in
       assert_equal [Holes.Guard_not_needed; Guard_not_needed] (outcomes (two "2"));
-      assert_equal [Holes.Guard_not_needed; Guard_undecided] (outcomes (two "1")));
+      assert_equal [Holes.Guard_not_needed; Guard_undecided] (outcomes (two "1"));
+      (* A split on a package types only in a run that reports holes. *)
+      assert_equal [Holes.Guard_not_needed]
+        (outcomes (header ^ "external let produce : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun x -> x\"\n\
+                             let f : ∀n. Integer n → () = fun x -> let _ = (if ? then 4 else 4) in \
+                             let _ = (match produce x with ?) in ()")));
   "#1200 guard: eif and when holes" >:: (fun () ->
       let outcome source = (snd (single_guard source)).Holes.guard_outcome in
       List.iter (fun source -> assert_equal ~msg:source Holes.Guard_not_needed (outcome source))

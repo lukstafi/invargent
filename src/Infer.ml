@@ -595,35 +595,38 @@ let normalize_item item =
     let extys, e = normalize_with_target ?target e in
     extys, LetVal (docu, p, e, ty, lc)
 
+(* No source program can use this name. *)
+let unknown_guard = "guard ?"
+
 (* The normalized [item] with a guard that says nothing in place of the guard
-   hole at [loc] (#1200). An [if ?] or [eif ?] gets the condition [(?)], a
-   Boolean of which inference knows nothing. A [when] clause takes only
-   comparisons, and [0 <= 0] tells later arms nothing. An unwritten [eif ?]
-   keeps its arms unpacked, so they are packed here, each as a whole. *)
+   hole at [loc] (#1200). An [if ?] or [eif ?] gets the Boolean variable
+   [unknown_guard]. A [when] clause takes only comparisons, and [0 <= 0] tells
+   later arms nothing. [None] for an unwritten [eif ?], whose arms
+   [normalize_expr] has not packed as it packs those of other matches. *)
 let forget_guard loc item =
+  let packed = ref true in
   let rec fill = function
     | App ((Lam (_, cls, lam_loc) | ExLam (_, cls, lam_loc) as fn),
            Cons (CNam "Tuple", [], _), app_loc) as e ->
       (match guard_if_arms cls with
        | Some (kind, q_loc, e1, e2) when q_loc = loc ->
-         let arms pack = [
-           PCons (CNam "True", [], expr_loc e1), [], pack e1;
-           PCons (CNam "False", [], expr_loc e2), [], pack e2] in
+         let arms = [PCons (CNam "True", [], expr_loc e1), [], e1;
+                     PCons (CNam "False", [], expr_loc e2), [], e2] in
          let fn = match fn with
            | ExLam (k, _, _) ->
-             let pack e =
-               if kind = Guard_eif && not (ex_intro_elim e) then pack_value k e else e in
-             ExLam (k, arms pack, lam_loc)
-           | _ -> Lam ((), arms Fun.id, lam_loc) in
-         App (fn, Hole (Fill, q_loc), app_loc)
+             if kind = Guard_eif then packed := false;
+             ExLam (k, arms, lam_loc)
+           | _ -> Lam ((), arms, lam_loc) in
+         App (fn, Var (unknown_guard, q_loc), app_loc)
        | _ -> map_subexprs fill e)
     | Hole (Guard Guard_when, q_loc) when q_loc = loc -> Num (0, q_loc)
     | e -> map_subexprs fill e in
-  match item with
-  | LetRecVal (docu, x, e, ty, tests, lc) ->
-    LetRecVal (docu, x, fill e, ty, List.map fill tests, lc)
-  | LetVal (docu, p, e, ty, lc) -> LetVal (docu, p, fill e, ty, lc)
-  | item -> item
+  let item = match item with
+    | LetRecVal (docu, x, e, ty, tests, lc) ->
+      LetRecVal (docu, x, fill e, ty, List.map fill tests, lc)
+    | LetVal (docu, p, e, ty, lc) -> LetVal (docu, p, fill e, ty, lc)
+    | item -> item in
+  if !packed then Some item else None
 
 let normalize_program prog =
   OrderDefs.with_order (order_of_struct_items prog) (fun () ->
@@ -11940,20 +11943,22 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
         false in
     (* Runs [f] with a private driver and undoes what it does to the state. *)
-    let diagnose driver f =
+    let diagnose ?bindings driver f =
       let saved_flags = Defs.save_solver_flags () in
       let saved_deadcode = !Defs.deadcode_flag in
       let saved_packages = Proposer.save () in
       let saved_uses_pos = !uses_pos_assertions in
+      let saved_pass = !SearchConfig.last_solve_pass in
       Fun.protect
         ~finally:(fun () ->
+            SearchConfig.last_solve_pass := saved_pass;
             Proposer.restore saved_packages;
             Defs.restore_solver_flags saved_flags;
             Defs.deadcode_flag := saved_deadcode;
             uses_pos_assertions := saved_uses_pos)
         (fun () ->
            fst (Strategy.preserving_reached (fun () ->
-               f (Proposer.fork_for_diagnostics driver)))) in
+               f (Proposer.fork_for_diagnostics ?bindings driver)))) in
     (* The comparison of the branches reads some requirements of the callers and
        of the branches, and not others. So a report that no guard is needed
        stands only when inference types the item with a guard that says nothing
@@ -11962,29 +11967,36 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        [before] is the state that the item's own inference started from. That
        inference has solved the item's packages by the time of the report. *)
     let confirm_not_needed ~driver ~before ordinal (packages, item) rest r =
+      let confirm guard_kind item =
+        let refusal = preserving_fresh_ids @@ fun () ->
+          diagnose ~bindings:[unknown_guard, ([], [], TCons (booltype, []))] driver (fun driver ->
+              Proposer.restore (Lazy.force before);
+              (* The item's other holes stay open, and their reports are not
+                 needed. *)
+              match infer_one ~ordinal ~driver ~rigid_without_chi:true ~diagnostic_retry:true
+                      ~on_written_schemes:Contract.refuse ~on_holes:(Some ignore)
+                      (packages, item) rest with
+              | () -> None
+              | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
+                          | Report_toplevel (msg, _)) -> Some msg
+              | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
+                          | NumDefs.Coefficient_overflow _) -> Some "numeric limit") in
+        Option.map (fun msg ->
+            (* The later lines of a message show types of the second run. *)
+            let msg = List.hd (String.split_on_char '\n' msg) in
+            let guard = match guard_kind with
+              | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
+              | Guard_when -> "a guard that always holds" in
+            Printf.sprintf "inference does not type %s with %s: %s" r.Holes.item guard msg)
+          refusal in
       match r.Holes.guard with
       | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
-        let source = packages, forget_guard r.loc item in
-        let refusal = preserving_fresh_ids @@ fun () -> diagnose driver (fun driver ->
-            Proposer.restore (Lazy.force before);
-            match infer_one ~ordinal ~driver ~rigid_without_chi:true ~diagnostic_retry:true
-                    ~on_written_schemes:Contract.refuse ~on_holes:None source rest with
-            | () -> None
-            | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
-                        | Report_toplevel (msg, _)) -> Some msg
-            | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
-                        | NumDefs.Coefficient_overflow _) -> Some "numeric limit") in
+        let refusal = match forget_guard r.loc item with
+          | Some item -> confirm guard_kind item
+          | None -> Some "unwritten eif has no written existential result type" in
         (match refusal with
          | None -> r
-         | Some msg ->
-           (* The later lines of a message show types of the second run. *)
-           let msg = List.hd (String.split_on_char '\n' msg) in
-           let guard = match guard_kind with
-             | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
-             | Guard_when -> "a guard that always holds" in
-           Holes.withdraw_not_needed
-             (Printf.sprintf "inference does not type %s with %s: %s"
-                r.item guard msg) r)
+         | Some reason -> Holes.withdraw_not_needed reason r)
       | _ -> r in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
