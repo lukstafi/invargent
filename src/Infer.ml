@@ -9238,11 +9238,7 @@ let eliminates_integer scheme =
    of an interface changes these. *)
 let same_term t u =
   t = u ||
-  try
-    let open NumDefs in
-    let mons, cst =
-      add_poly (poly_of_term t) (scale_poly (Num.num_of_int (-1)) (poly_of_term u)) in
-    MonMap.is_empty mons && Num.sign_num cst = 0
+  try NumDefs.same_poly t u
   with NumDefs.Projection_limit NumDefs.Expansion -> false
 
 let rec same_typ t u = match t, u with
