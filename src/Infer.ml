@@ -6087,30 +6087,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              Option.bind (solve_facts ~known:outer (arm_facts [] cn)) (fun arm_sb ->
                  let t = subst_typ arm_sb (TVar r) in
                  if VarSet.subset (fvs_typ t) outer then Some t else None) in
-           (* The most premises that hold side by side in an arm. A [let] nests
-              what follows it, and its alternatives concern its type alone. An
-              inner [if] has a premise in each branch. In an inner [match], a
-              branch without a guard whose pattern matches everything has
-              none. *)
-           let rec branches = function
-             | A _ | ArmCheck _ | RigidInhab _ -> 0
-             | And cs -> List.fold_left (fun n c -> n + branches c) 0 cs
-             | Ex (_, c) | Impl ([], c) | Or (_, _, c) -> branches c
-             | Impl (_, c) | All (_, c) -> max 1 (branches c) in
-           (* Whether the arms may be found to agree once the comparison has
-              failed, on a result proposed to them or on shapes assumed for
-              the parameters. Two inner branches with a premise in one arm rule
-              this out, as in
-              [pick (if x <= 0 then g (k - 1) else g (k - 2)) (k + k)]. The
-              exclusion dates from a check that let each inner branch choose
-              its own index. The solver now looks for one that serves them all
-              (#1154), so the exclusion may no longer be needed.
-              An inner [match] with one guarded branch and a wildcard is not
-              excluded. *)
-           let unbranched = lazy (match plain_if with
-               | Some (_, else_cn, _) ->
-                 branches (fst then_body) <= 1 && branches else_cn <= 1
-               | None -> false) in
            (* Whether the arms give one result under the guard [comps_raw],
               where the hole's type is known up to its indices, and whether that
               result meets [result_bounds]. Inference needs one index for both
@@ -6385,7 +6361,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                       = Guard_checks in
                match verdict with
                | Guard_checks -> Result_shared
-               | _ when Lazy.force unbranched && agree_on_shapes () -> Result_shared
+               | _ when agree_on_shapes () -> Result_shared
                | _ ->
                  let needs_guard =
                    Result_guarded (if between_calls then Calls else Branches) in
@@ -6401,7 +6377,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    (match Option.map (fun t -> follow r t else_arm) forced with
                     | None -> unknown
                     | Some (_, joint, callers) when checks joint ->
-                      if not (Lazy.force unbranched) then unknown else
                       (match Lazy.force callers with
                        | Guard_checks -> Result_shared
                        | Guard_fails _ -> Result_unknown (could_not_verify forced_msg)
@@ -6428,7 +6403,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               call, as [g (k - 1) + 1], may still return the one the [else] arm
               gives, once that follows the arguments. *)
            let retry_else_result () = match plain_if, loop, VarSet.elements open_result with
-             | Some (else_arm, else_cn, _), Some _, [r] when Lazy.force unbranched ->
+             | Some (else_arm, else_cn, _), Some _, [r] ->
                Option.bind (forced_result r else_cn) (fun t ->
                    let _, joint, callers =
                      follow ~relax:(relax_arm ~droppable:(fun _ -> true)) r t else_arm in
