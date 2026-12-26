@@ -2629,7 +2629,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          follow-up: a proof by cases, which covers each alternative. *)
       assert_hole_report (hole_avl_rotr ()) {hole|File "<src>", line 41, characters 10-11:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
-  goal: unavailable: hole requirement depends on an index that inference picked
+  goal: unavailable: hole requirement depends on an index or a type that inference picked
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: a hole after an opened package sees its postcondition" >:: (fun () ->
@@ -6146,7 +6146,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          the goal. *)
       assert_hole_report source {hole|File "<src>", line 36, characters 23-24:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
-  goal: unavailable: hole requirement depends on an index that inference picked
+  goal: unavailable: hole requirement depends on an index or a type that inference picked
   given: k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j
   l : Avl (a, k)
   x : a
@@ -6157,7 +6157,7 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
   split on Avl (a, j):
     | Empty -> assert false
     | Node (avl_1, x_1, avl_2, integer_1) -> ?
-      goal: unavailable: hole requirement depends on an index that inference picked
+      goal: unavailable: hole requirement depends on an index or a type that inference picked
       given: m + 1 = j ∧ k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j ∧ m=max (n1, k1) ∧ n1 ≤ k1 + 2 ∧ k1 ≤ n1 + 2 ∧ 0 ≤ k1 ∧ 0 ≤ n1
       l : Avl (a, k)
       x : a
@@ -6542,7 +6542,7 @@ let skipped : Z 0 → Bool → Integer 0 = fun z b ->
 let both = fun x -> match ? with ?
 |hole} {hole|File "<src>", line 9, characters 62-63:
 Hole in ematch_plain : ∀a. a → a → ∃.Bool
-  goal: unavailable: hole requirement depends on an index that inference picked
+  goal: unavailable: hole requirement depends on an index or a type that inference picked
 File "<src>", line 10, characters 54-55:
 Hole in ematch_split : ∀a, b. b → b → a
   goal: any type

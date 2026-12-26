@@ -1232,13 +1232,13 @@ let named = [
   ];
   package_choice, [
     {|let f = fun u -> let k = efunction True -> ? | False -> 3 in let r = k True in True|},
-    "unavailable: hole requirement depends on an index that inference picked", Refuses_needlessly;
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
     {|let f = fun u -> let k = efunction True -> ? | False -> True in let r = k True in True|},
-    "unavailable: hole requirement depends on an index that inference picked", Refuses_needlessly;
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
     (* Here the hole is not the content itself. A number fits as well as a
        [Bool], since the package then hides both types. *)
     {|let f = fun u -> (fun x -> let k = efunction True -> x | False -> True in let r = k True in True) ?|},
-    "unavailable: hole requirement depends on an index that inference picked", Refuses_needlessly;
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
     (* With one package around the match, [x] has to be 3. With a package in
        each branch, it can be any number that is not negative. *)
     {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> 3) in let r = k True in let _ = positive r in x) ?|},
@@ -1395,16 +1395,16 @@ let named = [
      of the definition. A filling can make it pick another. *)
   "#1211: an index that inference picked", [
     {|let f = fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|},
-    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
     {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) ?|},
-    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
     {|let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let h = ? in let m = function y when u <= -1 -> below u h | _ -> True in let _ = assert num h <= 3; True in True|},
-    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
     {|let f = fun u -> (fun x -> let m = function y when u <= -1 -> positive (neg x) | _ -> True in let m = function y when x <= u -> below u x | _ -> True in True) ?|},
-    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
     (* The report gave the hole the index of [u], and [u + 1] fits. *)
     {|let f = fun u -> (fun x -> assert num u <= x; assert num 2 * x <= 3; True) ?|},
-    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
   ];
   "#1211: an index that the program requires", [
     {|let f = fun u -> (fun x -> match u with True -> positive (neg x) | False -> positive x) ?|},
@@ -1907,7 +1907,7 @@ let f : ∀c, m, k[c = Kind (Integer m) ∧ 0 ≤ k ∧ k ≤ m]. Integer k → 
 let check_escape (declare, source, filling) =
   List.iter (fun source ->
       assert_equal ~msg:source ~printer:Fun.id
-        "unavailable: hole requirement depends on an index that inference picked"
+        "unavailable: hole requirement depends on an index or a type that inference picked"
         (Option.fold ~none:"no report" ~some:show_report (report_of source)))
     [source; declare ^ source];
   assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
@@ -1926,7 +1926,7 @@ let let_reports = [
   "Integer k, 0 ≤ k, n ≤ -1 ⟹ k ≤ 3", "(upz u)";
   (* Inference still picks the index [n] here, and [upz u] is no [Integer n]. *)
   {|let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let h = ? in let m = function y when u <= -1 -> below u h | _ -> True in let _ = assert num h <= 3; True in True|},
-  "unavailable: hole requirement depends on an index that inference picked", "(upz u)";
+  "unavailable: hole requirement depends on an index or a type that inference picked", "(upz u)";
 ]
 
 let check_let_report (source, report, filling) =
@@ -2063,12 +2063,12 @@ let f = fun u -> let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in let r
   {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) (match signed u with ?)|},
   {|  split on Signed 2:
     | Natural integer_1 -> ?
-      goal: unavailable: hole requirement depends on an index that inference picked
+      goal: unavailable: hole requirement depends on an index or a type that inference picked
       given: n = 2 ∧ 0 ≤ n
       u : Integer 2
       integer_1 : Integer n
     | Negative -> ?
-      goal: unavailable: hole requirement depends on an index that inference picked
+      goal: unavailable: hole requirement depends on an index or a type that inference picked
 |}, {|"(match signed u with | Natural integer_1 -> ?\n| Negative -> ?)"|};
   (* Inference finds the precondition [2 ≤ n], and the filling [0] in the
      first arm gives another. *)
