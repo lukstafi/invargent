@@ -3928,6 +3928,23 @@ let fixes_index atoms =
         | Some (t, _) -> VarSet.is_empty (fvs_typ t)
         | None -> false) (fvs_typs (List.map (subst_typ cnj_typ) types))
 
+(* The same for the indices of [ty] and of the comparisons in [facts]. An index
+   whose value the equations imply is not open. *)
+let chooses_index atoms sb ty facts =
+  let equations = List.filter (function Eqty _ -> true | _ -> false) atoms in
+  match unify ~use_quants:false empty_q equations with
+  | exception (Contradiction _ | NoAnswer _) -> true
+  | sep ->
+    let compared = List.filter (function Terms.A (Num_atom _) -> true | _ -> false) facts in
+    let values = VarSet.fold (fun v acc -> match VarMap.find_opt v sb with
+        | Some (t, loc) when var_sort v = Int_sort && VarSet.is_empty (fvs_typ t) ->
+          index_equations loc acc (TVar v, t)
+        | _ -> acc)
+        (VarSet.union (fvs_typ (subst_typ sep.cnj_typ ty)) (fvs_formula compared)) [] in
+    match Contract.unimplied_checked (sep_formula sep) values with
+    | Contract.Unimplied chosen -> chosen <> []
+    | Contract.Unsat_premise | Contract.Limit _ -> true
+
 (* Whether a filling can make the arm with the premise [under] unreachable:
    the premise limits an index. [reached] has the variables that depend on the
    hole's value. A premise that fixes the hole's type does not count, since a
@@ -7551,11 +7568,42 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           if r.any_type && admits_scope h = Some true then r else refusal) with
         | {Holes.status = Holes.Goal; _} as r -> r
         | _ -> refusal in
+  (* A refusal concerns what the hole must be. The arms of a split depend only
+     on the type of its scrutinee and on the facts in scope, so they are listed
+     all the same, and each has the refusal in place of a goal (#1206). An arm
+     that contradicts the facts is dead only while they hold, and a filling can
+     change what inference chose with the hole open. So an inferred
+     precondition does not count here, and where the facts have an index whose
+     value was a choice, every arm stays open. *)
+  let with_arms h r = match r.Holes.status, h.hole_cases with
+    | Holes.Unavailable _, Some (scrutinee, _) ->
+      let facts = List.concat_map observed_with_links h.hole_scope in
+      let chosen = lazy (chooses_index (List.map snd (fst (Lazy.force item_atoms)))
+          sb scrutinee facts) in
+      let without_goal = function
+        | pat, Holes.Open arm ->
+          pat, Holes.Open {arm with Holes.status = r.status; goal = None; any_type = false;
+                                    requires = []; conditional = []}
+        | _, Holes.Impossible as arm when not (Lazy.force chosen) -> arm
+        | pat, Holes.Impossible -> pat, Holes.Open r in
+      let listed = try_report h.hole_loc (fun () ->
+          let given = resolve facts in
+          (* [facts] has the written precondition of a local definition. *)
+          let h = {h with
+                   hole_in_body = h.hole_in_body && rigid_top;
+                   hole_scope = List.filter (fun o -> match Lazy.force o with
+                       | Local_precond (PredVarU _, _) -> false
+                       | _ -> true) h.hole_scope} in
+          report_with_entry ~plain:false ~unguarded:(ref None) h given [] []
+            (unify ~use_quants:false empty_q given, plain_entry)) in
+      {r with split = Option.map (fun s ->
+           {s with Holes.arms = List.map without_goal s.Holes.arms}) listed.split}
+    | _ -> r in
   let seen = Hashtbl.create 8 in
   List.filter_map (fun h ->
       if Hashtbl.mem seen h.hole_loc then None else (
         Hashtbl.add seen h.hole_loc ();
-        Some (try_report h.hole_loc (fun () -> report h))))
+        Some (with_arms h (try_report h.hole_loc (fun () -> report h)))))
     (List.rev observations)
 
 (* The path to [v] in [solved], restricted to steps that [Terms.var_at_path]
