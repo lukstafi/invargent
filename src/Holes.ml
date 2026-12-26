@@ -135,6 +135,11 @@ let withdraw_not_needed reason r =
         { g with guard_outcome = Guard_undecided; else_status = None;
                  guard_reason = Some reason }) r.guard }
 
+(** The report with its comparison, but without an edit to apply. *)
+let withhold_edit reason r =
+  { r with guard = Option.map (fun g ->
+        { g with guard_edit = None; guard_reason = Some reason }) r.guard }
+
 (** One source range, one report, in source order. *)
 let compare_reports r1 r2 =
   compare (r1.loc.beg_pos.Lexing.pos_cnum, r1.loc.end_pos.Lexing.pos_cnum)

@@ -118,6 +118,12 @@ val guard_hole_of_guards :
 val guard_if_arms :
   ('a, 'b) clause list ->
   (guard_hole_kind * lc * ('a, 'b) expr * ('a, 'b) expr) option
+(** [comparison_arms ineqs e1 e2 loc1 loc2] is the clause list of
+    [if ineqs then e1 else e2] and of its [eif]. The [else] clause of a single
+    comparison states the complement. *)
+val comparison_arms :
+  (('a, 'b) expr * ('a, 'b) expr) list -> ('a, 'b) expr -> ('a, 'b) expr ->
+  lc -> lc -> ('a, 'b) clause list
 (** The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
     and literals, with arithmetic on values, and with a [let] or a [match]
     of values around values. Only the definition of a value is generalized

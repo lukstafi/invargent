@@ -30,6 +30,7 @@ external let close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j = "fu
 external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = "fun _ x -> x"
 external let need_zero : Integer 0 → Bool = "fun _ -> true"
 external let less : ∀i, j[i + 1 ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
+external let any : ∀m. () → Integer m = "fun _ -> 0"
 external let unknown : Bool = "true"
 |}
 
@@ -275,8 +276,38 @@ let requirements =
   (false, "(less x (x - 1 + 1); 1)")
   :: List.concat_map (fun arm -> [false, arm; true, arm]) either
 
+(* The causes of #1199. A loop [g] whose guard has to make the argument of
+   [need_pos] positive, below what uses it. *)
+let guarded_loops = List.concat_map (fun first -> List.map (fun second -> first, second)
+                                        ["0"; "k"; "x"])
+    ["(need_pos k; g (k - 1))"; "(need_pos k; g (k - 1) + 1)"; "(need_pos k; k)";
+     "(need_pos x; g (k - 1))"]
+
+(* A caller that calls itself, with an argument that may leave the range where
+   the result of [g] meets the assertion. *)
+let self_caller choice assertion again =
+  returning "()" ("let rec h y = " ^ assertion ^ "; " ^ again) false (choose choice)
+
+(* Only the branches show that the parameter of [h] is an integer. *)
+let branch_argument choice use call =
+  "let f : ∀n. Integer n → () = fun x -> let rec h z = let y = (" ^ choose choice ^ ") in "
+  ^ use ^ " in " ^ call
+
+(* A [match] on the choice, with an arm that may be unreachable. *)
+let matched choice clause place =
+  written ^ put place ("match (" ^ choose choice ^ ") with " ^ clause)
+
+(* The index of [w] is the enclosing definition's, and is open while inference
+   looks for the precondition of [h]. *)
+let captured choice definition call =
+  returning "()" ("let w = g x in " ^ definition ^ " in " ^ call) false (choose choice)
+
+(* Nothing calls [h]. *)
+let uncalled choice first rest =
+  returning "()" ("let rec h y = " ^ first ^ rest ^ " in ()") false (choose choice)
+
 let inner_index = "#1154: no claim where the inner branches need one index"
-let dead_arm = "the result makes an arm of a later match unreachable"
+let dead_arm = "#1199: the result makes an arm of a later match unreachable"
 
 let families = [
   { name = "a closure's branch"; step = 7;
@@ -374,6 +405,54 @@ let families = [
          "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "assert num 0 <= (g x); ()"];
     marks = "rrr==r=rr=rrr===rrrr===r==r=======rrrrr==r=====rrrrrrrrrrrrrrrrrr==rrrrrr";
     known = [] };
+  { name = "a caller that calls itself"; step = 11;
+    programs = combine self_caller guarded_loops
+        ["assert num y <= (g y)"; "assert num (g y) <= y"; "assert num (g y) <= 0";
+         "assert num y <= (g x)"]
+        ["h (y + 1) in h 0"; "h (y - 1) in h 0"; "h y in h 1"; "h (y + 1) in ()";
+         "(if y <= 3 then h (y + 1) else ()) in h 0"];
+    marks = "r=rrrrrrrrrrr=rrr=rrrr";
+    known = [] };
+  { name = "an argument that only the branches show to be an integer"; step = 7;
+    programs = combine branch_argument
+        ["(need_pos x; z)", "z"; "(need_pos z; z)", "z"; "(need_pos x; z)", "0";
+         "(need_pos z; 4)", "z"; "z", "(need_pos x; z)"]
+        ["assert num y <= 4; ()"; "assert num 1 <= y; ()"; "assert num y <= x; ()";
+         "need_pos y"; "()"; "assert num y <= 4; h (z - 1)"]
+        ["h 5"; "h 4"; "h x"; "()"];
+    marks = "r=r=r==rrrrrrrrrrr";
+    known = [] };
+  { name = "a match on the choice"; step = 7;
+    programs = combine matched
+        ["(need_pos x; 4)", "4"; "(need_pos x; x)", "x"; "(need_pos x; 4)", "3";
+         "(need_pos x; x)", "4"]
+        ["y when y <= 3 -> () | _ -> ()"; "y when y <= 4 -> () | _ -> ()";
+         "y when 4 <= y -> () | _ -> ()"; "y when y <= x -> () | _ -> ()";
+         "y when y <= 3 -> () | y -> need_pos y";
+         "y when y <= 4 && 4 <= y -> () | y when y <= 3 -> () | _ -> ()"]
+        places;
+    marks = "r=r==rrrrrr";
+    known = [] };
+  { name = "a result that a later definition captures"; step = 11;
+    programs = combine captured guarded_loops
+        ["let rec h y = assert num y <= w; ()"; "let rec h y = assert num w <= y; ()";
+         "let h = fun y -> assert num y <= w; ()"; "let rec h y = less y (w + 1); ()";
+         "let rec h : ∀i[i ≤ 0]. Integer i → () = fun y -> assert num y <= w; ()"]
+        ["()"; "h 0"; "h x"; "h w"];
+    marks = "rrrrrrrr=rrrrrrrrrrrrr";
+    known = [] };
+  { name = "a definition that nothing calls"; step = 11;
+    programs = combine uncalled guarded_loops
+        [""; "assert num 1 <= y; "; "assert num y <= 0; "]
+        (["assert num 1 <= (g y); ()"; "assert num (g y) <= 0; ()"; "assert num y <= (g y); ()";
+          "assert num (g y) <= (g x); ()"; "assert num y <= (g x); ()";
+          "assert num 1 <= (g (y - 1)); ()"; "assert num (g y) <= x; ()"]
+         @ List.map (fun body ->
+             "let rec j : ∀m. Integer m → () = fun v -> let z = any () in " ^ body ^ " in ()")
+           ["assert num v <= z + (g y); assert num z + (g y) <= v; ()";
+            "assert num v <= z + (g y); ()"; "assert num z <= (g y); assert num (g y) <= z; ()"]);
+    marks = "r==rrr===rr===rrrrrr==rrrrr=rrrr=";
+    known = [] };
 ]
 
 let counted = "let f : ∀n. Integer n → () = fun x -> \
@@ -456,9 +535,9 @@ let named = [
   ];
   dead_arm, [
     written ^ "match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () | _ -> ()",
-    Rejected (Suggests "1 <= x");
+    No_claim;
     written ^ "if b then (match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () \
-               | _ -> ()) else ()", Rejected (Suggests "1 <= x");
+               | _ -> ()) else ()", No_claim;
   ];
   "#1156: inference rejects the abduced comparison, so the edit is withheld", [
     loop "(need_pos k; g (k - 1))" "0" (local_precondition ^ "h 1"), No_claim;

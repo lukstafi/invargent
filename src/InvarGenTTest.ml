@@ -1628,6 +1628,10 @@ let apply_replacement ~source rep =
 let unconfirmed item msg =
   Printf.sprintf "inference does not type %s with an unknown Boolean for the guard: %s" item msg
 
+(* The same for an edit that the report withholds (#1199). *)
+let refused_edit item msg =
+  Printf.sprintf "inference does not type %s with this guard: %s" item msg
+
 let apply_guard source =
   let r, _ = single_guard source in
   match Holes.guard_replacement ~source r with
@@ -10813,8 +10817,118 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         ("\"status\": \"undecided\", \"condition\": [], \"carriers\": [], \
           \"else_status\": null, \"else_checks\": null, \"else_reason\": null, \
           \"reason\": \"" ^ fails ^ "\", \"replacement\": null"));
-  "#1200 guard: the second inference leaves the rest of the run alone" >:: (fun () ->
-      let header = "external let unknown : Bool = \"true\"\n" in
+  "#1199 guard: no edit that inference rejects" >:: (fun () ->
+      let header =
+        "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
+         external let any : ∀m. () → Integer m = \"fun _ -> 0\"\n" in
+      let unit = "let f : ∀n. Integer n → () = fun x -> " in
+      let run = "let run = f 2\n" in
+      let withheld ?(edit = "1 <= k") (expected, msg) source =
+        let source = header ^ unit ^ source ^ "\n" in
+        check_guard_withheld ~edit ~reason:(refused_edit "f" msg) expected source;
+        let _, g = single_guard ~reports:refused_guard_reports source in
+        (* The comparison stays, so the report still says what the branches need. *)
+        assert_equal ~msg:source (Holes.Guard_abduced, Some Holes.Else_checks, 1)
+          (g.Holes.guard_outcome, g.else_status, List.length g.comparisons) in
+      let offered ?edit source = check_guard_offered ?edit ~run (header ^ unit ^ source ^ "\n") in
+      (* The hint about unreachable branches tells these two apart. *)
+      let abduction = Num_abduction, "numerical abduction failed"
+      and hinted = Num_deadcode, "numerical abduction failed" in
+      let dead = Unreachable_arm, "Unreachable match arm" in
+      let g = "let rec g k = if ? then (need_pos k; g (k - 1)) else 0 in " in
+      (* The caller's own call breaks its precondition. *)
+      let caller = g ^ "let rec h y = assert num y <= (g y); " in
+      withheld hinted (caller ^ "h (y + 1) in h 0");
+      let descending = header ^ unit ^ caller ^ "h (y - 1) in h 0" in
+      (* It types, but never ends, so the test does not run it. *)
+      assert_equal (Some "1 <= k") (snd (single_guard descending)).Holes.guard_edit;
+      ignore (infer_source (apply_guard descending));
+      (* Only the branches show that [z] is an integer. *)
+      let bounded = "let rec h z = let y = (if ? then (need_pos x; z) else z) in \
+                     assert num y <= 4; () in h " in
+      withheld ~edit:"1 <= x" abduction (bounded ^ "5");
+      offered ~edit:"1 <= x" (bounded ^ "4");
+      let matched bound =
+        "match (if ? then (need_pos x; 4) else 4) with y when y <= " ^ bound ^ " -> () | _ -> ()" in
+      withheld ~edit:"1 <= x" dead (matched "3");
+      offered ~edit:"1 <= x" (matched "x");
+      (* The guard is right here, but inference does not find the types of a
+         [let rec] that compares its argument to an index nothing has bounded
+         yet. The program without the guard shows it, and so does a written
+         type for [h]. *)
+      let captured h = g ^ "let w = g x in let rec h " ^ h ^ "assert num y <= w; () in h 0" in
+      withheld hinted (captured "y = ");
+      offered (captured ": ∀i[i ≤ 0]. Integer i → () = fun y -> ");
+      assert_rejects "no guard" Num_abduction
+        (header ^ unit ^ "let w = any () in let rec h y = assert num y <= w; () in ()");
+      let uncalled arms h =
+        "let rec g k = if ? then (need_pos k; " ^ arms ^ " in let rec h " ^ h
+        ^ "assert num 1 <= y; let rec j : ∀m. Integer m → () = fun v -> let z = any () in \
+           assert num v <= z + (g y); assert num z + (g y) <= v; () in () in ()" in
+      let follows = uncalled "g (k - 1) + 1) else k" in
+      withheld (Num_budget, "numerical abduction failed") (follows "y = ");
+      ignore (infer_source (header ^ unit ^ replace_once ~sub:"?" ~by:"1 <= k"
+                              (follows ": ∀i[1 ≤ i]. Integer i → () = fun y -> ")));
+      offered (uncalled "g (k - 1)) else x" "y = ");
+      let source = header ^ unit ^ matched "3" in
+      let has args text =
+        let _, out, _, _ = run_hole_cli ~args source in
+        assert_bool out (contains out text) in
+      let reason = refused_edit "f" "Unreachable match arm" in
+      has [] ("    else branch: checks under negation\n    edit withheld: " ^ reason);
+      has ["-holes_json"] ("\"reason\": \"" ^ reason ^ "\", \"replacement\": null");
+      (* The option that lets an arm be dead lets the program type. *)
+      has ["-allow_dead_code"] "suggest: 1 <= x");
+  "#1199 guard: an edit with arithmetic turns assertion goals off" >:: (fun () ->
+      (* The written bound on [l] needs assertion goals, and any arithmetic in the
+         program turns them off. Here the edit brings the first. *)
+      let run guard =
+        "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n\
+         external let need_sum : ∀i, j[3 ≤ 2 i + j]. Integer i → Integer j → () = \"fun _ _ -> ()\"\n\
+         let rec run : ∀x,n,m[1≤x ∧ x≤n ∧ n≤2]. Integer n → Integer m → Nat →\n\
+        \  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -x,x+1 + -l)≤0]. Integer l =\n\
+        \  fun size y -> efunction\n\
+        \  | Z -> let () = (if " ^ guard ^ " then need_sum size y else ()) in 0\n\
+        \  | S d -> let prior = run size y d in\n\
+        \    (match prior with r when 1 <= r && r <= size -> assert false | _ -> 0)\n" in
+      ignore (infer_source (run "1 <= y"));
+      check_guard_withheld ~edit:"3 <= 2 * size + y"
+        ~reason:(refused_edit "run" "numerical abduction failed")
+        (needs_more "n = 1") (run "?"));
+  "#1199 guard: the edit is inferred as an editor would write it" >:: (fun () ->
+      let header =
+        "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
+         external let need_sum : ∀i, j[3 ≤ 2 i + j]. Integer i → Integer j → () = \"fun _ _ -> ()\"\n\
+         external let small : ∀k[k ≤ 0]. Integer k → () = \"fun _ -> ()\"\n" in
+      let offered edit source =
+        let source = header ^ source ^ "\n" in
+        let _, g = single_guard source in
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none") (Some edit) g.Holes.guard_edit;
+        check_and_run (snd (infer_source (apply_guard source))) in
+      let unit = "let f : ∀n. Integer n → () = fun x -> " in
+      (* The [else] arm needs the complement of the edit. *)
+      offered "1 <= x" (unit ^ "if ? then need_pos x else small x");
+      offered "3 <= 2 * x + y"
+        "let f : ∀n, m. Integer n → Integer m → () = fun x y -> if ? then need_sum x y else ()";
+      offered "1 <= x" "let f : ∀n. Integer n → ∃k. Integer k = fun x -> eif ? then (need_pos x; x) else 3";
+      offered "1 <= y" (unit ^ "match x with y when ? -> need_pos y | _ -> ()");
+      offered "y <= 0" (unit ^ "match x with y when ? -> small x | _ -> ()");
+      (* A guard in a [test]. *)
+      offered "1 <= x"
+        "let rec f = fun y -> y\n\
+         test (let rec h : ∀n. Integer n → Bool = fun x -> if ? then (need_pos x; True) else True in h 0)";
+      (* Each hole's edit is inferred with the other hole open. *)
+      let edits source = List.map (fun (_, g) -> g.Holes.guard_edit)
+          (refused_guard_reports (header ^ unit ^ source)) in
+      assert_equal [Some "1 <= x"; Some "x <= 0"]
+        (edits "let _ = (if ? then need_pos x else ()) in if ? then small x else ()");
+      assert_equal [Some "1 <= x"; None]
+        (edits "let _ = (if ? then need_pos x else ()) in \
+                match (if ? then (small x; 4) else 4) with y when y <= 3 -> () | _ -> ()"));
+  "#1199, #1200 guard: the second inference leaves the rest of the run alone" >:: (fun () ->
+      let header =
+        "external let unknown : Bool = \"true\"\n\
+         external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n" in
       let program f =
         header ^ f ^ "\nlet h y = eif y <= 0 then y else y + 1\n\
                       let i : ∀n[0 ≤ n]. Integer n → Integer n = \
@@ -10837,15 +10951,21 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         match reports (program (replace_once ~sub:"?" ~by:"unknown" guard ^ "5; ()")) with
         | [], ([_] as rest) -> texts rest
         | _ -> assert_failure "expected one report, on a later item" in
-      List.iter (fun (bound, outcome) ->
-          let source = program (guard ^ bound ^ "; ()") in
+      let edit bound =
+        "let f : ∀n. Integer n → () = fun x -> \
+         match (if ? then (need_pos x; 4) else 4) with y when y <= " ^ bound ^ " -> () | _ -> ()" in
+      List.iter (fun (f, outcome) ->
+          let source = program f in
           match reports source with
           | [{ Holes.guard = Some g; _ }], rest ->
             assert_equal ~msg:source outcome (g.Holes.guard_outcome, g.guard_reason);
             assert_equal ~msg:source ~printer:(String.concat "\n") expected (texts rest)
           | _ -> assert_failure ("expected one guard report on f: " ^ source))
-        ["5", (Holes.Guard_not_needed, None);
-         "3", (Holes.Guard_undecided, Some (unconfirmed "f" NumLogic.contradictory_arm_msg))];
+        [guard ^ "5; ()", (Holes.Guard_not_needed, None);
+         guard ^ "3; ()",
+         (Holes.Guard_undecided, Some (unconfirmed "f" NumLogic.contradictory_arm_msg));
+         edit "x", (Holes.Guard_abduced, None);
+         edit "3", (Holes.Guard_abduced, Some (refused_edit "f" "Unreachable match arm"))];
       (* Each hole is judged with the others open. *)
       let two bound =
         header ^ "let f : ∀n. Integer n → () = fun x -> let a = (if ? then 1 else 1) in \

@@ -157,14 +157,7 @@ let extract_datatyp allvs loc = function
 			         Some loc))
 
 let expand_if_syntax_nums is_ex ineqs e1 e2 cond_lc case1_lc case2_lc lc =
-  let cases =
-    match ineqs with
-    (* Numeric guards have Integer operands. The generated literal marks
-       the implicit else complement for the overflow scan. *)
-    | [lhs, rhs] ->
-      [One case1_lc, ineqs, e1;
-       One case2_lc, [NumAdd (rhs, Num (1, dummy_loc), case2_lc), lhs], e2]
-    | _ -> [One case1_lc, ineqs, e1; One case2_lc, [], e2] in
+  let cases = comparison_arms ineqs e1 e2 case1_lc case2_lc in
   if is_ex
   then (incr extype_id;
         App (ExLam (!extype_id, cases, lc),
@@ -509,11 +502,12 @@ let finalize_program raw_items =
 %nonassoc prec_constr_appl              /* above AS BAR COLONCOLON COMMA */
 %nonassoc LPAREN LBRACKET
 
-%start program signature interface typ formula cn_branches
+%start program signature interface typ formula cn_branches comparison
 %type <Terms.struct_item list> program signature
 %type <(Terms.struct_item * Terms.sig_val_kind option) list> interface
 %type <Terms.typ> simple_typ typ
 %type <Terms.formula> formula
+%type <Terms.uexpr * Terms.uexpr> comparison
 %type <(Terms.formula * Terms.formula) list> cn_branches
 
 /* Grammar follows */
@@ -1330,6 +1324,11 @@ sig_item:
 sig_item_list:
   | sig_item    { [ $1 ] }
   | sig_item_list sig_item { $2 :: $1 }
+;
+
+/* The edit that a guard hole's report suggests. */
+comparison:
+  | expr LESSEQUAL expr EOF { $1, $3 }
 ;
 
 signature:

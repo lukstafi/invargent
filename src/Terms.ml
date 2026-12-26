@@ -447,6 +447,14 @@ let guard_if_arms = function
     Some (kind, q_loc, e1, e2)
   | _ -> None
 
+let comparison_arms ineqs e1 e2 loc1 loc2 = match ineqs with
+  (* Numeric guards have Integer operands. The generated literal marks
+     the implicit else complement for the overflow scan. *)
+  | [lhs, rhs] ->
+    [One loc1, ineqs, e1;
+     One loc2, [NumAdd (rhs, Num (1, dummy_loc), loc2), lhs], e2]
+  | _ -> [One loc1, ineqs, e1; One loc2, [], e2]
+
 let cns_str = function
   | CNam c -> c
   | Extype i -> "Ex"^string_of_int i
