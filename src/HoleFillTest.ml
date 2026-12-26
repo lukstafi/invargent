@@ -1115,6 +1115,10 @@ let doubled n =
       let both = sp "fun k -> Two (a%d k, b%d k)" i i in
       sp "let rec a%d = %s in let rec b%d = %s in " (i + 1) both (i + 1) both))
 
+(* The program of #1210. *)
+let beside_package =
+  {|let f = fun u -> (fun x -> let k = efunction y -> x in let q = (match u with True -> True | False -> True) in q) ?|}
+
 (* The issues' own programs, each with its report as well as its verdict.
    Refusals and correct reports are pinned here too. *)
 let named = [
@@ -1212,7 +1216,7 @@ let named = [
     "Integer n", Agrees;
   ];
   package_beside, [
-    {|let f = fun u -> (fun x -> let k = efunction y -> x in let q = (match u with True -> True | False -> True) in q) ?|},
+    beside_package,
     "any type", Agrees;
     {|let f = fun u -> (fun x -> let k = efunction y -> x in let q = (match u with True -> positive x | False -> True) in q) ?|},
     "Integer n, 0 ≤ n", Agrees;
@@ -2194,6 +2198,10 @@ let tests = suite_name >::: [
         List.iter check_deciding deciding);
     "#1151: the integers on both sides of a bound" >:: (fun () ->
         List.iter check_boundary boundaries);
+    (* [Agrees] takes one filling that inference accepts, if it refutes none. *)
+    "#1210: inference accepts every filling beside an inferred package" >:: (fun () ->
+        List.iter (fun (name, filling, _) ->
+            assert_bool name (fill beside_package filling = Accepted)) fillings);
     "#1211: fillings that a picked index would exclude" >:: (fun () ->
         List.iter check_escape escapes);
     "#1211: a let that could open a package" >:: (fun () ->
