@@ -11635,7 +11635,20 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       (* The branches of another guard are out of the proposal's sight. *)
       assert_equal [None; None] (List.map (fun (_, g) -> g.Holes.guard_edit)
         (guard_reports (need_pos ^
-           "let f x = let _ = (if ? then need_pos x else ()) in if ? then need_pos x else ()"))));
+           "let f x = let _ = (if ? then need_pos x else ()) in if ? then need_pos x else ()")));
+      (* Inference refuses this proposal only when its searches run out of
+         steps. They get a tenth of the usual number. *)
+      let (), lines = Trace.capture (fun () ->
+          undecided (unproved "no satisfiable comparison guard suffices")
+            "external close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j\n\
+             let f : ∀n. Integer n → () = fun x -> let rec g k = \
+             if ? then (need_pos k; g (k - 1) + 1) \
+             else close (if k <= x then (if 0 <= k then x - 1 else g (k + 1)) \
+             else (if k <= 0 then x else g k)) in let _ = g x in ()") in
+      let limits = List.filter (fun line -> contains line "exhausted=true") lines in
+      assert_bool "the searches run out of steps" (limits <> []);
+      List.iter (fun line -> assert_bool line
+          (contains line (Printf.sprintf "limit=%d " (!GuardBudget.abd_timeout_count / 10)))) limits);
   "#1201 guard: an inconclusive check says why it gave up" >:: (fun () ->
       let loop arms =
         "external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = \"fun _ x -> x\"\n\

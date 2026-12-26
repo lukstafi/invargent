@@ -12564,6 +12564,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   | Report_toplevel (msg, _)) -> Some msg
       | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
                   | NumDefs.Coefficient_overflow _) -> Some "numeric limit" in
+    (* Many proposals are wrong, and inference then runs several searches to
+       their limits. A definition that types with one needs far fewer steps. *)
+    let with_fewer_steps f =
+      let steps = !GuardBudget.abd_timeout_count in
+      GuardBudget.abd_timeout_count := (steps + 9) / 10;
+      Fun.protect ~finally:(fun () -> GuardBudget.abd_timeout_count := steps) f in
     let rec all_confirmed ~driver ordinal = function
       | [] -> true
       | source :: rest ->
@@ -12584,7 +12590,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        [before] is the state that the item's own inference started from. That
        inference has solved the item's packages by the time of the report. *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
-      let infer_filled ?(accept = fun _ -> None) guard filling item =
+      let infer_filled ?accept guard filling item =
         let bindings = match filling with
           | Says_nothing -> [unknown_guard, ([], [], TCons (booltype, []))]
           | Comparison _ -> [] in
@@ -12598,9 +12604,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               Proposer.restore (Lazy.force before);
               (* The item's other holes stay open, and their reports are not
                  needed. *)
-              match confirming ~check_guards ~driver ordinal (packages, item) rest with
-              | None -> accept driver
-              | refusal -> refusal) in
+              let infer () = confirming ~check_guards ~driver ordinal (packages, item) rest in
+              match accept with
+              | None -> infer ()
+              | Some accept ->
+                match with_fewer_steps infer with
+                | None -> accept driver
+                | refusal -> refusal) in
         Option.map (fun msg ->
             (* The later lines of a message show types of the second run. *)
             let msg = List.hd (String.split_on_char '\n' msg) in
