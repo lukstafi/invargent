@@ -980,7 +980,7 @@ python3 -B bench/parity_tally.py classify-suite \
 
 [`results/invariant_retries.csv`](results/invariant_retries.csv) records how many definitions the checker retried with datatype invariants in each accepted program. A retry follows a failed first check and adds premises from a datatype invariant. Deriving a bound alone does not count. The paper counts each program with a retry once.
 
-Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. It builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. A row with `-auto` runs under the `auto_settings` that `results.csv` records, so the count comes from one search. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
+Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. On Linux, Z3 adds a build hash to its version line, which the replay ignores. The replay builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. A row with `-auto` runs under the `auto_settings` that `results.csv` records, so the count comes from one search. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
 
 ```bash
 python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"
@@ -998,7 +998,7 @@ For those grouped rows, the replay builds the archived revision and prints the c
 
 The input comes from the archived revision, with the row's original flags and the benchmark's `-no_verif -no_ml -horn <program>.smt2` options. The header identifies the archive and the replay's compiler and toolchain. Each row hashes the fixture bytes. In all three undecided replays, the checker reported that the solver ran out of its limit. That message covers both resource and wall-clock limits. The replay records no per-program times.
 
-To reproduce the table, use a checkout with the archive commits available, OCaml 5.5.1, Dune, `num` and Z3 5.4.1. Pass a scratch directory to keep the replay build and diagnostics there. The script writes `pre_witness.csv` after reading the archive and attempting the grouped rows. A timed-out replay or a changed rejection headline leaves a reason in the row. A build failure, version mismatch, or matching rejection without the instrumentation tag stops generation.
+To reproduce the table, use a checkout with the archive commits available, OCaml 5.5.1, Dune, `num` and Z3 5.4.1. Pass a scratch directory to keep the replay build and diagnostics there. The script writes `pre_witness.csv` after reading the archive and attempting the grouped rows. A timed-out replay or a changed rejection headline leaves a reason in the row. A build failure, a version mismatch other than Z3's build hash, or a matching rejection without the instrumentation tag stops generation.
 
 ```bash
 python3 -B bench/pre_witness.py --out /path/to/scratch

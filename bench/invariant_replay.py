@@ -58,7 +58,7 @@ def replay_results(parent, results, revision):
     header, _, rows = ev.read_csv_with_header(results, strict=True)
     meta = ev.parse_header_meta(header)
     if (meta["invargent"] != revision or meta["ocaml"] != ev.first_line(["ocamlopt", "-version"])
-            or meta["z3"] != ev.first_line(["z3", "--version"])
+            or ev.z3_version(meta["z3"]) != ev.z3_version(ev.first_line(["z3", "--version"]))
             or ev.format_checker_limit(ev.effective_check_timeout(args)) not in meta["limits"]):
         raise ValueError("expected the recorded compiler, OCaml, Z3 and checker limit")
     scratch = Path(tempfile.mkdtemp(prefix="invariants-", dir=parent.resolve()))
