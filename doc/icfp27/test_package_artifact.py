@@ -178,6 +178,14 @@ class Artifact(unittest.TestCase):
         self.assertIn(f"recorded {recorded}", str(error.exception))
         self.assertIn(f"actual {actual}", str(error.exception))
 
+    def test_patches_ported_after_the_study_are_refused(self):
+        catalogue = b"fault\tpatch_sha256\n"
+        files = {package.SF_CATALOGUE: catalogue, package.SF_MEASURED_CATALOGUE: catalogue}
+        package.check_catalogue(files)
+        files[package.SF_CATALOGUE] += b"03\tnew\n"
+        with self.assertRaisesRegex(ValueError, "changed since the search-fault study"):
+            package.check_catalogue(files)
+
     def test_search_faults_redaction_and_digest_rebind(self):
         ab_src = self.files[package.ABLATION]
         sf_base = b"# box: LukaszsacStudio.fritz.box\nprogram\np\n"

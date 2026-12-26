@@ -291,7 +291,9 @@
        ../bench/suite_options.py
        ../bench/results/ablation.csv
        (glob_files ../bench/search_faults/*)
+       (glob_files search/*.ml) Infer.ml NumQuery.ml
        ../bench/results/search_faults/results.csv
+       ../bench/results/search_faults/manifest.tsv
        ../examples/liquid_bsearch2_harder4_exact.gadt
        ../examples/affine_quarters.gadt
        ../examples/liquid_bsearch2_simpler.gadt

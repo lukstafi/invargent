@@ -59,7 +59,7 @@ def run_gen_numbers_on_results(
     results_dir = fake_root / "bench" / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
     create_floor_placeholders(fake_root)
-    for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv", "bench/search_faults/manifest.tsv"):
+    for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv"):
         dst = fake_root / rel
         if not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)

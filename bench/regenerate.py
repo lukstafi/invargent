@@ -9,7 +9,8 @@ refuses existing files, directories, links, FIFOs, devices, descriptor paths
 and all other existing nodes. Use a stable parent without descriptor aliases
 or concurrent writers. Inside the new directory the evaluator alone rewrites
 its own regular ablation files for the serial recheck. Dune manages _build.
-The opt-in search-fault study creates four absent CSVs in a new subdirectory.
+The opt-in search-fault study creates four absent CSVs in a new subdirectory,
+with a copy of the fault catalogue it used.
 The paper's generator must accept them, or the half fails. The opt-in
 mutation study creates three absent CSVs in another new subdirectory.
 mutation_study.py --report must accept them, and on a full run the paper's
@@ -55,8 +56,9 @@ SAMPLE = ("liquid_bsearch", "non_pointwise_leq")
 FLOOR_SAMPLE = ("liquid_bsearch",)
 # The recheck needs an `other type` ablation cell, which SAMPLE lacks.
 FAULT_SAMPLE = ("liquid_bsearch2_simpler",)
-FAULT_FILES = tuple(f"search_faults/{name}.csv" for name in
-                    ("baseline", "ablation_other_type", "results", "annotated"))
+FAULT_FILES = tuple(f"search_faults/{name}" for name in
+                    ("baseline.csv", "ablation_other_type.csv", "results.csv", "annotated.csv",
+                     "manifest.tsv"))
 MUTATION_FILES = tuple(f"mutation/{name}.csv" for name in ("plan", "results", "annotated"))
 SOLVERS = "spacer,spacer_int,eldarica,golem"
 
@@ -135,7 +137,10 @@ def refuse_tool_errors(path):
 
 
 def run_fault_study(out, revision, ablation, selection):
-    baseline, recheck, results, annotated = (out / path for path in FAULT_FILES)
+    baseline, recheck, results, annotated, manifest = (out / path for path in FAULT_FILES)
+    # The CSVs name this catalogue by digest, and the one in bench/search_faults
+    # moves on with the search.
+    shutil.copyfile(search_faults.MANIFEST, manifest)
     # A seeded fault may crash its compiler. The intact one may not, and
     # stopping here saves the twelve builds and their runs.
     search_faults.write_output(search_faults.run_baseline(
@@ -148,7 +153,7 @@ def run_fault_study(out, revision, ablation, selection):
         ["all"], baseline, jobs=4, revision=revision, selection=selection), results)
     search_faults.write_output(search_faults.retry_exports(
         results, baseline, revision=revision), annotated)
-    gen_numbers.search_fault_counts(baseline.parent, search_faults.MANIFEST, ablation)
+    gen_numbers.search_fault_counts(baseline.parent, ablation)
 
 
 def create_output(out):

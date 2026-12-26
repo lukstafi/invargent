@@ -64,6 +64,8 @@ SF_BASELINE = "bench/results/search_faults/baseline.csv"
 SF_ABLATION = "bench/results/search_faults/ablation_other_type.csv"
 SF_RESULTS = "bench/results/search_faults/results.csv"
 SF_ANNOTATED = "bench/results/search_faults/annotated.csv"
+SF_MEASURED_CATALOGUE = "bench/results/search_faults/manifest.tsv"
+SF_CATALOGUE = "bench/search_faults/manifest.tsv"
 CROSS_HOST = "bench/results/cross_host.json"
 CROSS_HOST_TABLES = ("results.csv", "entry_any.csv", "floor_division.csv", "ablation.csv")
 MEASURED = (
@@ -75,13 +77,13 @@ PUBLISHED = (
     "bench/dsolve.tsv", "bench/liquidhaskell.tsv", "bench/liquid",
     "bench/setup.sh", "bench/evaluate.py", "bench/checker_solvers.py",
     "tools/diff_check_logs.py", "bench/floor_division.py", "bench/mutation_study.py",
-    "bench/search_faults.py", "bench/search_faults/manifest.tsv", "bench/search_faults/*.patch",
+    "bench/search_faults.py", SF_CATALOGUE, "bench/search_faults/*.patch",
     "bench/pre_witness.py", "bench/invariant_replay.py",
     RESULTS, RETRIES, "bench/results/toolchain.txt",
     "bench/results/entry_any.csv", "bench/results/ablation.csv",
     "bench/results/checker_solvers.csv", "bench/results/floor_division.csv",
     "bench/results/pre_witness.csv", "bench/results/round_trip.csv", CROSS_HOST, "bench/results/mutation/*.csv",
-    "bench/results/search_faults/*.csv",
+    "bench/results/search_faults/*.csv", SF_MEASURED_CATALOGUE,
     f"{PAPER}/gen_numbers.py", f"{PAPER}/numbers.tex", f"{PAPER}/tables.tex",
     f"{PAPER}/count_checker.ml", f"{PAPER}/checker-lines.tex", f"{PAPER}/artifact.md",
     f"{PAPER}/artifact-lakefile.toml", "lean/lean-toolchain",
@@ -208,6 +210,12 @@ def add_compiler(root, files):
     print(f"compiler {revision}, {len(rows)} programs")
 
 
+def check_catalogue(files):
+    """Require the packaged patches to be the ones behind the packaged fault counts."""
+    if files[SF_CATALOGUE] != files[SF_MEASURED_CATALOGUE]:
+        raise ValueError(f"{SF_CATALOGUE} has changed since the search-fault study was published")
+
+
 def _rebind_digest(files, target_path, source_path, field, orig_digest):
     """Preserve a `# <field>: <sha256>` link across redaction when it already matched."""
     if target_path not in files or source_path not in files:
@@ -307,6 +315,7 @@ def main():
     publication = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).strip().decode()
     print(f"publication {publication}")
     files = snapshot(publication, PUBLISHED)
+    check_catalogue(files)
     files["README.md"] = files.pop(f"{PAPER}/artifact.md")
     select_proofs(files, cited_modules(snapshot(publication, CITING)))
     with tempfile.TemporaryDirectory() as tmp:

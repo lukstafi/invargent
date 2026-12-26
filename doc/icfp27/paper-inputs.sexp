@@ -19,7 +19,7 @@
  (glob_files %{project_root}/bench/results/cross_host.json)
  (glob_files %{project_root}/bench/results/mutation/*.csv)
  (glob_files %{project_root}/bench/results/search_faults/*.csv)
- %{project_root}/bench/search_faults/manifest.tsv
+ %{project_root}/bench/results/search_faults/manifest.tsv
  %{project_root}/bench/results/toolchain.txt
  %{project_root}/bench/dsolve.tsv
  %{project_root}/bench/liquidhaskell.tsv

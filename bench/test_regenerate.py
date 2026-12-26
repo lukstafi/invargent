@@ -384,7 +384,7 @@ class FaultStudy(unittest.TestCase):
                           self.double("search_fault_counts", fail=fail)):
             regen.run_fault_study(out, "a" * 40, out / "ablation.csv", ())
         self.assertEqual([(out / path).read_text(encoding="utf-8") for path in regen.FAULT_FILES],
-                         list(texts.values()))
+                         [*texts.values(), regen.search_faults.MANIFEST.read_text(encoding="utf-8")])
 
     ORDER = ["run_baseline", "run_ablation_other_type", "run_fault_batch",
              "retry_exports", "search_fault_counts"]

@@ -17,6 +17,10 @@ The scratch parent must be an existing directory. All writes start at
 absent paths inside fresh private directories. No existing file, link,
 FIFO, device, descriptor path or other destination is supported. The
 completed CSV goes to stdout.
+
+Programs named after the scratch directory restrict the run to those rows.
+The header of such a table reads "programs: N of M", which gen_numbers.py
+refuses, so a trial cannot be published by mistake.
 """
 
 import sys
@@ -174,14 +178,20 @@ def benchmark(row, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path)
+    parser.add_argument("programs", nargs="*",
+                        help="programs to run (default: all of bench/programs.tsv)")
     args = parser.parse_args()
-    rows = ev.one_search(ev.load_programs())
+    manifest = ev.one_search(ev.load_programs())
+    try:
+        rows = ev.select_programs(manifest, args.programs)
+    except ValueError as exc:
+        parser.error(str(exc))
     names = [r[0] for r in rows]
     if not names or len(set(names)) != len(names) or not all(re.fullmatch(r"\w+", n) for n in names):
         parser.error("expected distinct fixture names")
     ev.prepare_compiler()
     header = ev.toolchain() + [
-        f"programs: {len(rows)}",
+        f"programs: {len(rows)}" + (f" of {len(manifest)}" if len(rows) < len(manifest) else ""),
         "cvc5: " + ev.first_line(["cvc5", "--version"]),
         "limits: 600 s per compiler run, " + ev.format_checker_limit(ev.effective_check_timeout(args))]
     try:
