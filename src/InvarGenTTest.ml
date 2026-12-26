@@ -2621,26 +2621,13 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
 |hole} in
       assert_hole_report (hole_avl_create ()) expected);
   "#432: an existential goal and the indices of pattern variables" >:: (fun () ->
+      (* Inference can open the package of the result or make a new one. Only
+         these alternatives give the hole its type, so the index counts as
+         picked. The goal [∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)] waits for a
+         follow-up: a proof by cases, which covers each alternative. *)
       assert_hole_report (hole_avl_rotr ()) {hole|File "<src>", line 41, characters 10-11:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
-  goal: ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
-  given: k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j ∧ j=max (m + 1, n1 + 1) ∧ 0 ≤ m ∧ 0 ≤ n1 ∧ n1 ≤ m + 2 ∧ m ≤ n1 + 2 ∧ i1=max (i + 1, m + 1) ∧ i ≤ m + 2 ∧ m ≤ i + 2 ∧ k1=max (n1 + 1, n + 1) ∧ n1 ≤ n + 2 ∧ n ≤ n1 + 2 ∧ 0 ≤ n
-  l : Avl (a, k)
-  x : a
-  r : Avl (a, n)
-  lr : Avl (a, j)
-  lx : a
-  ll : Avl (a, i)
-  lrr : Avl (a, n1)
-  lrx : a
-  lrl : Avl (a, m)
-  l' : Avl (a, i1)
-  r' : Avl (a, k1)
-  in scope:
-    singleton : ∀a. a → Avl (a, 1)
-    create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
-    height : ∀n, a. Avl (a, n) → Integer n
-    compare : ∀a. a → a → LinOrder
+  goal: unavailable: hole requirement depends on an index that inference picked
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: a hole after an opened package sees its postcondition" >:: (fun () ->
@@ -5497,6 +5484,24 @@ let f = fun u v -> (fun x -> |hole} ^ body ^ ") " ^ filling ^ "\n" in
      "match Wrap x with y when 0 <= 1 -> True | Wrap z -> positive v | Other -> True",
      Some ("k", ["0 ≤ n"]);
    ]);
+  "#1211: a sum in a written type" >:: (fun () ->
+      let report src = match run_hole_obs_test src with
+        | [r], _ -> r
+        | rs, _ -> assert_failure (string_of_int (List.length rs) ^ " reports") in
+      (* The arms name their own indices alike in the answer, which equates
+         nothing. *)
+      assert_hole_goal_req "written sum" (Some "Binary j") ["0 ≤ j"; "2 j + 1 = i + k + n"]
+        (report {hole|datatype Binary : int
+datatype Carry : int
+datacons Zero : Binary 0
+datacons PZero : ∀n[0 ≤ n]. Binary n ⟶ Binary (2 n)
+datacons POne : ∀n[0 ≤ n]. Binary n ⟶ Binary (2 n + 1)
+datacons CZero : Carry 0
+datacons COne : Carry 1
+let rec plus : ∀i, k, n. Carry i → Binary k → Binary n → Binary (n + k + i) = function
+  | CZero -> (function PZero a -> (function PZero b -> PZero (plus CZero a b)))
+  | COne -> (function Zero -> (function Zero -> POne ? | PZero b -> POne b))
+|hole}));
   ("#1101: a choice between constructors, and globals without a precondition" >:::
    let case (label, item, goal, reqs) =
      label >:: (fun () ->
@@ -6134,9 +6139,12 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           create l' lrx r'|hole}
           ~by:"        ematch lr with ?"
           (avl_before "let rotl") in
+      (* Only alternatives give this goal its type, as in "#432: an existential
+         goal and the indices of pattern variables". The arms do not depend on
+         the goal. *)
       assert_hole_report source {hole|File "<src>", line 36, characters 23-24:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
-  goal: ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
+  goal: unavailable: hole requirement depends on an index that inference picked
   given: k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j
   l : Avl (a, k)
   x : a
@@ -6147,7 +6155,7 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
   split on Avl (a, j):
     | Empty -> assert false
     | Node (avl_1, x_1, avl_2, integer_1) -> ?
-      goal: ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
+      goal: unavailable: hole requirement depends on an index that inference picked
       given: m + 1 = j ∧ k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j ∧ m=max (n1, k1) ∧ n1 ≤ k1 + 2 ∧ k1 ≤ n1 + 2 ∧ 0 ≤ k1 ∧ 0 ≤ n1
       l : Avl (a, k)
       x : a
