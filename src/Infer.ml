@@ -13155,10 +13155,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | _ -> false in
       let holds_when_proposed p = match p.Holes.guard with
         | Some { Holes.guard_edit = Some edit; _ } ->
-          (match fill_guard (comparison edit) r.loc item with
+          let filling = comparison edit in
+          (match fill_guard filling r.loc item with
            | Some (item, _) ->
              infer_filled ~proposed:true ~typed:keeps_callers "this guard"
-               (comparison edit) item = Ok true
+               filling item = Ok true
            | None -> false)
         | _ -> false in
       let confirmed = match r.Holes.guard with
