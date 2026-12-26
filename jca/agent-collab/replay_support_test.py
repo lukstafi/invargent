@@ -262,9 +262,6 @@ assert result.returncode == 0, result
             else:
                 raise AssertionError(f"replay() did not fail on a leaking child ({label})")
 
-    if str(HERE) not in sys.path:
-        sys.path.insert(0, str(HERE))
-
     found = ".".join(map(str, sys.version_info[:3]))
     replay_support.require_python("suite.py", sys.version_info[:2], "a feature")
     replay_support.require_python("suite.py", sys.version_info[:3], "a feature")
