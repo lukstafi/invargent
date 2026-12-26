@@ -24946,6 +24946,95 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             "liquid_heapsort_heapify_simpler3", [];
             "folded_quadratic_cycle", ["-full_annot"];
             "inferred_folded_cycle", ["-full_annot"]]);
+      "#1204: an alias keeps the integer indices of its source" >:::
+        (let cell = "datatype Cell : int\n" in
+         let program ?(decl = cell) ?(alias = "alias") scheme =
+           decl ^ "external let source : " ^ scheme ^ " = \"Obj.magic 0\"\n"
+           ^ "let " ^ alias ^ " = source\n" in
+         let bounds slack = "2 k ≤ n ∧ n ≤ 2 k + 1 ∧ 0 ≤ k ∧ 3 k ≤ n + " ^ slack in
+         let half = "∀n, k[" ^ bounds "7" ^ "]. Cell n" in
+         let even = "∀n, k[n = 2 k ∧ 0 ≤ k]. Cell n" in
+         let refused needle (st, out, _) =
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+           assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
+             (contains out needle) in
+         let in_dir f = with_export_dir ~prefix:"invargent_1204_" f in
+         let run = run_cli_on_source ~streams:Merged ["-no_ml"] in
+         let accepted (st, out, _) =
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st in
+         List.map (fun (label, decl, scheme) ->
+             label >:: (fun () ->
+               let source = program ~decl scheme in
+               (* The checker refuses a wrong type, so the search alone must
+                  also give the right one. *)
+               List.iter (fun check ->
+                   let sigs, _ = infer_source ~check source in
+                   let scheme_of x = Terms.pr_to_str Terms.pr_typscheme (List.assoc x sigs) in
+                   assert_equal ~printer:Fun.id (scheme_of "source") (scheme_of "alias"))
+                 [false; true];
+               (* The printer need not repeat the source's spelling. *)
+               in_dir (fun dir ->
+                   let file = Filename.concat dir "p.gadt" in
+                   write_text_file file source;
+                   accepted (run_cli ~streams:Merged ["-no_ml"; file]);
+                   accepted (run_cli ~streams:Merged ["-verify"; "-no_ml"; file]))))
+           ["bounds on a private index", cell, half;
+            "a private half", cell, even;
+            "two private summands", cell,
+            "∀n, i, j[2 i + 3 j = n ∧ 0 ≤ i ∧ 0 ≤ j ∧ i ≤ j + 5]. Cell n";
+            "a public multiple", cell, "∀n[0 ≤ n]. Cell (2 n)";
+            "a public combination", cell, "∀i, j[0 ≤ i ∧ 0 ≤ j]. Cell (2 i + 3 j)";
+            "a function", cell, "∀n, k[" ^ bounds "7" ^ "]. Cell n → Cell n";
+            "a type parameter", cell, "∀a, n, k[" ^ bounds "7" ^ "]. Cell n → a → (a, Cell n)";
+            "an unlisted private index", cell, "∀n[" ^ bounds "7" ^ "]. Cell n";
+            "an unlisted public multiple", cell, "Cell (2 n)";
+            "a repeated bound", cell, "∀n, k[" ^ bounds "7" ^ " ∧ 0 ≤ k]. Cell n → Cell n";
+            "a zero summand", cell, "∀i, j[0 ≤ i ∧ 0 ≤ j]. Cell (2 i + 3 j + 0)";
+            "a rational parameter equal to an integer", "datatype Cell : num\n",
+            "∀x, k[x = k]. Cell x"]
+         @ [
+           "a contract may rename the source's indices and list them or not" >:: (fun () ->
+             let unlisted = "∀i[2 j ≤ i ∧ i ≤ 2 j + 1 ∧ 0 ≤ j ∧ 3 j ≤ i + 7]. Cell i" in
+             List.iter (fun (scheme, written) ->
+                 accepted (run (program ~alias:("alias : " ^ written) scheme)))
+               [half, unlisted; unlisted, half]);
+           "the exported alias runs" >:: (fun () ->
+             let _, annot = infer_source ~check:true (program half) in
+             ignore (compile_exported_ml
+                       ~run_suffix:"let () = assert (Obj.repr alias == Obj.repr source)" annot));
+           "a caller may use only the source's instances" >:: (fun () ->
+             let caller n = program even ^ "let use : Cell " ^ n ^ " = alias\n" in
+             ignore (infer_source ~check:true (caller "6"));
+             refused "Residual integer divisibility constraint" (run (caller "7")));
+           "a private rational index is still eliminated" >:: (fun () ->
+             let sigs, _ = infer_source ~check:true
+                 (program ~decl:"datatype Cell : num\n"
+                    "∀x, y[2 y ≤ x ∧ x ≤ 2 y + 1 ∧ 0 ≤ y ∧ 3 y ≤ x + 7]. Cell x") in
+             assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+               "∀x[x ≤ 17 ∧ 0 ≤ x]. Cell x"
+               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "alias" sigs)));
+           "an alias of an empty type is refused" >:: (fun () ->
+             refused "satisfiability of the type of alias"
+               (run (program "∀n, k[n ≤ k ∧ k ≤ 10 ∧ 11 ≤ n]. Cell n")));
+         ]
+         @ List.concat_map (fun (label, scheme, written, needle) ->
+             [label ^ " is refused in the source" >:: (fun () ->
+                 refused needle (run (program ~alias:("alias : " ^ written) scheme)));
+              label ^ " is refused in the interface" >:: (fun () ->
+                 in_dir (fun dir ->
+                     refused needle
+                       (verify_interface ~streams:Merged dir ["-no_ml"] (program scheme)
+                          ("val alias : " ^ written ^ "\n"))))])
+           (let congruence = "outside supported congruence shapes" in
+            ["the rational projection", half, "∀n[n ≤ 17 ∧ 0 ≤ n]. Cell n", congruence;
+             "a weaker bound", half, "∀n, k[" ^ bounds "8" ^ "]. Cell n",
+             "numerical abduction failed";
+             "a weaker bound on an unlisted index", "∀n[" ^ bounds "7" ^ "]. Cell n",
+             "∀n[" ^ bounds "8" ^ "]. Cell n", "numerical abduction failed";
+             "a weaker bound on a function", "∀n, k[" ^ bounds "7" ^ "]. Cell n → Cell n",
+             "∀n, k[" ^ bounds "8" ^ "]. Cell n → Cell n", "numerical abduction failed";
+             "a type that forgets parity", even, "∀n[0 ≤ n]. Cell n",
+             "Residual integer divisibility constraint"]));
       "#1042: a returned package takes the identity of the written result" >:::
         (let producers =
            "external let g : ∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k = \"fun n -> n\"\n\

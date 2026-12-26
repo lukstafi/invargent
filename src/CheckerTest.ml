@@ -1295,6 +1295,37 @@ let same x = mk x (x + 1)
         let wrong = [{wvar = num_v "m"; wdef = WEq (TVar (num_v "u"))}] in
         refuted_by_witness "m = n"
           (with_use "q" wrong abs_refs (annotated hidden_index)));
+    "#1204: an alias passes its source's private indices as witnesses" >:: (fun () ->
+        (* Without the witnesses z3 does not decide these eight indices. An index
+           that the source does not list after ∀ needs one too. *)
+        List.iter (fun listed ->
+            let items = infer_source ({|
+datatype Cell : int
+external let source : ∀|} ^ listed ^ {|[2 i ≤ n ∧ n ≤ 2 i + 1 ∧ 2 j ≤ i ∧
+  i ≤ 2 j + 1 ∧ 2 k ≤ j ∧ j ≤ 2 k + 1 ∧ 3 l ≤ k + i ∧ k + i ≤ 3 l + 2 ∧ 3 m ≤ l + j ∧
+  l + j ≤ 3 m + 1 ∧ 5 i1 ≤ m + n ∧ m + n ≤ 5 i1 + 3 ∧ 2 j1 ≤ i1 + i ∧ i1 + i ≤ 2 j1 + 1 ∧
+  3 k1 ≤ j1 + n ∧ j1 + n ≤ 3 k1 + 1 ∧ 0 ≤ n]. Cell n = "source"
+let alias = source
+|}) in
+            (match counted items with
+             | None, quantified -> assert_equal ~printer:string_of_int 0 quantified
+             | Some (_, msg), _ -> assert_failure msg);
+            (* Each index in turn stands for [n]. *)
+            let indices = List.concat_map (function
+                | ILetVal (_, _, _, _, _, {uses = [_, (ws, _)]; _}, _, _) ->
+                  List.map (fun w -> w.wvar) ws
+                | _ -> []) items in
+            assert_equal ~printer:string_of_int 8 (List.length indices);
+            List.iter (fun wrong ->
+                refuted_by_witness (var_str wrong ^ " = n") (List.map (function
+                    | ILetVal (d, p, e, sch, b, ch, prov, lc) ->
+                      let n = VNam (Int_sort, "n") in
+                      let uses = List.map (fun (key, (ws, refs)) ->
+                          key, (ws, List.map2 (fun w (ph, r) ->
+                              ph, if w.wvar = wrong then WScope n else r) ws refs)) ch.uses in
+                      ILetVal (d, p, e, sch, b, {ch with uses}, prov, lc)
+                    | item -> item) items)) indices)
+          ["n, i, j, k, l, m, i1, j1, k1"; "n, i"]);
     "a witness out of scope is rejected" >:: (fun () ->
         let refs = [num_v "u", WScope (num_v "zz")] in
         match counted (with_use "q" abs_witness refs (annotated hidden_index)) with

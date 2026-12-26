@@ -632,6 +632,17 @@ let freshen_val_scheme (vs, phi, res) =
   let vs, renaming = freshening vs in
   vs, hvsubst_formula renaming phi, hvsubst_typ renaming res
 
+let closed_vars vs phi tys =
+  VarSet.elements
+    (add_vars vs (VarSet.union (fvs_formula phi) (fvs_typs tys)))
+
+(* A toplevel written scheme binds every variable it names, listed after ∀ or
+   not. The unlisted ones follow the listed ones, in the order of their names. *)
+let closed_scheme (vs, phi, ty) =
+  let listed = vars_of_list vs in
+  vs @ List.filter (fun v -> not (VarSet.mem v listed)) (closed_vars vs phi [ty]),
+  phi, ty
+
 (* Rename the written schemes of local [let rec] definitions. A nested scheme
    that rebinds a renamed name renames its binder too, so it keeps its own
    variable. *)
@@ -8104,8 +8115,9 @@ let export_defs ~resolve ~skip ~name defs =
    enclosing scheme, whose variables [outer] the witnesses may mention.
    They are the search's tight opening, exported only when it satisfies
    the instance on the whole premise. *)
-let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
+let opening_witnesses ~premise ~outer scheme args loc =
   preserving_fresh_ids @@ fun () ->
+  let vs,phi,ty = closed_scheme scheme in
   match ty with
   | TCons (_,ts) when List.length ts=List.length args &&
       List.for_all typ_is_numeric (ts @ args) ->
@@ -8128,15 +8140,73 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
      with Not_found -> None)
   | _ -> None
 
+let index_variable = function
+  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+  | Alien (Order_term (OrderDefs.OVar v))
+  | Alien (Lattice_term (LatticeDefs.LVar v)) -> Some v
+  | _ -> None
+
+(* Whether some integer index of a scheme is nowhere an argument of its type
+   on its own: it is private, or occurs only within a sum or a multiple. The
+   search eliminates such an index over the rationals, so for
+   [∀n, k[n = 2 k]. Cell n] it answers [∀n. Cell n], odd [n] included. *)
+let eliminates_integer scheme =
+  let vs,_,ty = closed_scheme scheme in
+  let argument t = match index_variable t with
+    | Some v -> VarSet.singleton v
+    | None -> VarSet.empty in
+  let arguments = typ_fold
+      { (typ_make_fold VarSet.union VarSet.empty) with
+        fold_tvar = (fun v -> argument (TVar v));
+        fold_alien = (fun a -> argument (Alien a)) } ty in
+  List.exists (fun v -> var_sort v = Int_sort && not (VarSet.mem v arguments)) vs
+
+(* Whether two index terms, types or constraints are equal up to the order and
+   grouping of summands and the side of a relation they stand on. The printer
+   of an interface changes these. *)
+let same_term t u =
+  t = u ||
+  try
+    let open NumDefs in
+    let mons, cst =
+      add_poly (poly_of_term t) (scale_poly (Num.num_of_int (-1)) (poly_of_term u)) in
+    MonMap.is_empty mons && Num.sign_num cst = 0
+  with NumDefs.Projection_limit NumDefs.Expansion -> false
+
+let rec same_typ t u = match t, u with
+  | TCons (a, ts), TCons (b, us) ->
+    a = b && List.compare_lengths ts us = 0 && List.for_all2 same_typ ts us
+  | Fun (a, b), Fun (c, d) -> same_typ a c && same_typ b d
+  | _ when typ_is_numeric t && typ_is_numeric u ->
+    same_term (NumLogic.num_of t) (NumLogic.num_of u)
+  | _ -> t = u
+
+let same_atom (a : Terms.atom) (b : Terms.atom) =
+  let same_sum ts us = same_term (NumDefs.Add ts) (NumDefs.Add us) in
+  match a, b with
+  | A (Num_atom (Leq (t1, t2, _))), A (Num_atom (Leq (u1, u2, _))) ->
+    same_sum [t1; u2] [u1; t2]
+  | A (Num_atom (Eq (t1, t2, _))), A (Num_atom (Eq (u1, u2, _))) ->
+    same_sum [t1; u2] [u1; t2] || same_sum [t1; u1] [t2; u2]
+  | A (Num_atom (Opti (t1, t2, _))), A (Num_atom (Opti (u1, u2, _)))
+  | A (Num_atom (Subopti (t1, t2, _))), A (Num_atom (Subopti (u1, u2, _))) ->
+    same_term t1 u1 && same_term t2 u2 || same_term t1 u2 && same_term t2 u1
+  | _ -> eq_atom a b
+
 (* The renaming of [actual]'s binders, taken in order, that turns it into
-   [written]. An interface repeats the scheme of a source for its alias. Ten
-   private indices, as in [folded_quadratic_cycle], are too many to project. *)
-let numeric_scheme_renaming (vs,phi,result) (ws,premise,expected) =
-  if List.compare_lengths vs ws = 0 && List.compare_lengths phi premise = 0 &&
+   [written], whose constraints can stand in another order and repeat. An
+   interface repeats the scheme of a source for its alias. Ten private indices,
+   as in [folded_quadratic_cycle], are too many to project. *)
+let numeric_scheme_renaming actual written =
+  let vs,phi,result = closed_scheme actual
+  and ws,premise,expected = closed_scheme written in
+  if List.compare_lengths vs ws = 0 &&
      List.for_all2 (fun v w -> var_sort v = var_sort w) vs ws then
     let renaming = varmap_of_assoc (List.combine vs ws) in
-    if hvsubst_typ renaming result = expected &&
-       List.for_all2 eq_atom (hvsubst_formula renaming phi) premise
+    let phi = hvsubst_formula renaming phi in
+    let within phi psi = List.for_all (fun a -> List.exists (same_atom a) psi) phi in
+    if same_typ (hvsubst_typ renaming result) expected &&
+       within phi premise && within premise phi
     then Some renaming else None
   else None
 
@@ -8144,8 +8214,9 @@ let numeric_scheme_renaming (vs,phi,result) (ws,premise,expected) =
    enclosing definition has the same scheme, with [v] named [enclosing v].
    A written scheme can quantify a variable twice, and the checker takes one
    definition for each. *)
-let identity_witnesses ?(enclosing = Fun.id) (vs,_,ty) =
+let identity_witnesses ?(enclosing = Fun.id) scheme =
   preserving_fresh_ids @@ fun () ->
+  let vs,_,ty = closed_scheme scheme in
   let hidden = VarSet.elements (VarSet.diff (vars_of_list vs) (fvs_typ ty)) in
   if hidden = [] then None else
   let placeholders, _ = freshening hidden in
@@ -8154,27 +8225,24 @@ let identity_witnesses ?(enclosing = Fun.id) (vs,_,ty) =
 
 let covers_numeric_alias actual written loc =
   let renames = numeric_scheme_renaming actual written <> None in
-  let vs,phi,result = freshen_val_scheme actual in
-  let _,premise,expected = freshen_val_scheme written in
+  let vs,phi,result = freshen_val_scheme (closed_scheme actual) in
+  let _,premise,expected = freshen_val_scheme (closed_scheme written) in
+  let inhabited premise = NumLinear.Linear.(cycle_point (cycle_rows premise)) <> None in
   match result,expected with
+  | _ when renames && eliminates_integer actual ->
+    (try inhabited (numeric_admission premise) with Not_found -> false)
   | TCons (name,ts),TCons (head,us) when head=name && List.length ts=List.length us &&
       List.for_all typ_is_numeric (ts @ us) &&
       not (VarSet.subset (fvs_formula phi) (fvs_typ result)) ->
     (try
        let premise = numeric_admission premise in
-       if renames then NumLinear.Linear.(cycle_point (cycle_rows premise)) <> None else
+       if renames then inhabited premise else
        let eqs = List.map2 (fun t u -> NumDefs.Eq (NumLogic.num_of t,NumLogic.num_of u,loc)) ts us in
        NumLinear.cycle_alias ~budget:!GuardBudget.abd_timeout_count
          ~premise ~hidden:(vars_of_list vs)
          (eqs @ numeric_admission phi) loc
      with Not_found -> false)
   | _ -> false
-
-let index_variable = function
-  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
-  | Alien (Order_term (OrderDefs.OVar v))
-  | Alien (Lattice_term (LatticeDefs.LVar v)) -> Some v
-  | _ -> None
 
 (* A first-order input with constructor heads and bare index variables
    determines a ground substitution for every hole it exposes. Align those
@@ -9506,9 +9574,6 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
   let renaming vs =
     let ws = List.map (fun v -> fresh (var_sort v)) vs in
     ws, varmap_of_assoc (List.combine vs ws) in
-  let closed_vars vs phi tys =
-    VarSet.elements
-      (add_vars vs (VarSet.union (fvs_formula phi) (fvs_typs tys))) in
   let close (vs, phi, ty) = closed_vars vs phi [ty], phi, ty in
   let is_idx_sort s = s = Order_sort || s = Lattice_sort in
   let scheme_has_idx (vs, _, _) =
@@ -11490,6 +11555,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let alias_layer = match source with
           | [], LetVal (docu, (PVar (x, _) as pat), Var (y, lc), written, loc) ->
             let written_sch = Option.map (fun w -> w.scheme) written in
+            let reuse old = Answer (direct_answer
+                (build_alias_candidate ?witness:(identity_witnesses old)
+                   docu pat y lc written_sch loc x old)) in
             [
               make_layer [
                 {
@@ -11498,17 +11566,15 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       match List.assoc_opt y p.ctx.gamma, written_sch with
                       | Some old, Some s when covers_numeric_alias old s loc ->
                         Some (fun () ->
-                            let witness = match s with
-                              | svs, sphi, TCons (_, us) ->
-                                (match numeric_scheme_renaming old s with
-                                 | Some renaming ->
-                                   identity_witnesses old
-                                     ~enclosing:(fun v -> VarMap.find v renaming)
-                                 | None ->
-                                   try opening_witnesses ~premise:sphi ~outer:svs old us lc
-                                   with Not_found -> None)
-                              | _ -> None in
-                            let (svs, _, _) = s in
+                            let (svs, _, _) as closed = closed_scheme s in
+                            let witness = match numeric_scheme_renaming old s, closed with
+                              | Some renaming, _ ->
+                                identity_witnesses old
+                                  ~enclosing:(fun v -> VarMap.find v renaming)
+                              | None, (_, sphi, TCons (_, us)) ->
+                                (try opening_witnesses ~premise:sphi ~outer:svs old us lc
+                                 with Not_found -> None)
+                              | None, _ -> None in
                             let solved =
                               if rigid_without_chi then Contract.empty_item_solved
                               else
@@ -11520,11 +11586,17 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 };
                 {
                   switch = Some Strategy.alias_reuse;
+                  ask = Instead (fun p ->
+                      match List.assoc_opt y p.ctx.gamma, written_sch with
+                      | Some old, None when eliminates_integer old ->
+                        Some (fun () -> reuse old)
+                      | _ -> None);
+                };
+                {
+                  switch = Some Strategy.alias_reuse;
                   ask = On_failure (fun p fail ->
                       match List.assoc_opt y p.ctx.gamma, written_sch, fail.exn with
-                      | Some old, None, NoAnswer _ ->
-                        Some (fun () ->
-                            Answer (direct_answer (build_alias_candidate docu pat y lc written_sch loc x old)))
+                      | Some old, None, NoAnswer _ -> Some (fun () -> reuse old)
                       | _ -> None);
                 };
               ];
