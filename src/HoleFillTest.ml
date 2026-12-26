@@ -637,6 +637,65 @@ let uncalled g =
   then sp "let f = fun u -> %s%s(fun x -> %s%s) ?" helper closure call use
   else sp "let f = fun u -> %s(fun x -> %s%s%s) ?" helper closure call use
 
+(* A function [k] that infers a package, beside a use of [x] in a choice whose
+   result goes on to more code. The package can hold [x], and the program can
+   open it and use what it finds. *)
+let packages g =
+  let content () = pick g [
+      "x"; "x"; "0"; "neg x"; "(x, 0)"; "x + 1"; "let _ = positive x in x"] in
+  let other () = pick g ["x"; "0"; "3"] in
+  let define = match g.int 5 with
+    | 0 -> sp "efunction True -> %s | False -> %s" (content ()) (other ())
+    (* Inference packs the result of the match, or else that of each branch. *)
+    | 1 -> sp "efunction y -> (match y with True -> %s | False -> %s)" (content ()) (other ())
+    | _ -> sp "efunction y -> %s" (content ()) in
+  let ask r = pick g [
+      sp "positive %s" r; sp "positive %s" r; sp "positive (neg %s)" r; sp "below %s 3" r;
+      sp "let _ = %s + 1 in True" r; sp "let _ = Two (%s, 0) in True" r; "True"; "True"] in
+  let opened = pick g [
+      ""; ""; sp "let r = k True in let _ = %s in " (ask "r");
+      sp "let r = k True in let _ = %s in " (ask "r");
+      sp "let m = fun y -> (let r = k True in %s) in " (ask "r")] in
+  let choice = match g.int 4 with
+    | 0 -> ask "x"
+    | 1 -> sp "(match u with y when u <= 3 -> %s | _ -> %s)" (ask "x") (ask "x")
+    | _ -> sp "(match u with True -> %s | False -> %s)" (ask "x") (ask "x") in
+  let last = pick g [sp "let q = %s in q" choice; sp "let q = %s in q" choice; choice] in
+  sp "let k = %s in %s%s" define opened last
+
+(* An inferred package beside an integer [u] that the callers choose. The hole
+   is an argument [x], or a value that the package holds. *)
+let packages_beside g =
+  let inside = g.int 3 = 0 in
+  let content () = pick g (
+      ["u"; "u + 1"; "3"] @ if inside then ["?"] else ["x"; "x"; "x + 1"; "x + u"; "(x, u)"]) in
+  let first = if inside then "?" else content () in
+  let content () = if inside then pick g ["u"; "u + 1"; "3"; "0"] else content () in
+  let define = match g.int 5 with
+    | 0 | 1 -> sp "efunction True -> %s | False -> %s" first (content ())
+    (* A function as the only content stops the solver on an assertion. *)
+    | 2 | 3 when inside || g.int 2 = 0 ->
+      sp "efunction z when %s -> %s | _ -> %s"
+        (pick g ["u <= 3"; "0 <= u"; "z <= u"]) first (content ())
+    | _ when inside -> sp "efunction True -> %s | False -> %s" (content ()) first
+    | _ -> sp "efunction y -> %s" first in
+  let ask r =
+    let x = if inside then "u" else "x" in
+    pick g [
+      sp "positive %s" r; sp "below %s 3" r; sp "below %s u" r; sp "below u %s" r;
+      sp "below %s %s" x r; sp "below %s %s" r x; sp "let _ = Two (%s, %s) in True" r x;
+      sp "let _ = Two (%s, 0) in True" r; sp "let _ = %s + 1 in True" r; "True"] in
+  let arg = if String.starts_with ~prefix:"efunction z" define then "u" else "True" in
+  let opened = pick g [
+      sp "let r = k %s in let _ = %s in " arg (ask "r");
+      sp "let r = k %s in let _ = %s in " arg (ask "r");
+      sp "let m = fun y -> (let r = k %s in %s) in " arg (ask "r")] in
+  let use = if inside then "" else sp "let _ = %s in " (ask "x") in
+  let last = pick g ["True"; sp "let q = (match u with y when u <= 3 -> %s | _ -> True) in q"
+                       (if inside then "True" else ask "x")] in
+  let body = sp "let k = %s in %s%s%s" define opened use last in
+  if inside then body else sp "(fun x -> %s) ?" body
+
 (* Uses of [x] where a constructor pattern fixes a type, beside one that the
    observation graph does not follow. *)
 let refining g x =
@@ -671,7 +730,8 @@ let split_uses g =
   if g.int 2 = 0 then first ^ use () else first
 
 (* The causes of the known disagreements. Those that name no issue are wider
-   refusals that the header of [HoleObs.ml] states as its boundary. *)
+   refusals that the header of [HoleObs.ml] states as its boundary, except for
+   [packed_match]. *)
 let wide_refusal = "a refusal wider than needed"
 let correct = "a correct report, which a fix must keep"
 let item_use = "#1100: a use that only the item's constraint shows"
@@ -681,6 +741,9 @@ let two_uses = "#1151: two uses of a generalized hole in one bound"
 let refined = "#1151: a use under a pattern that fixes a type"
 let unread_closure = "#1151: a bound inside a closure that nothing calls"
 let reachable = "#1151: an arm that a filling can make unreachable"
+let package_beside = "#1210: a package that the definition infers"
+let packed_match = "a match in a package, which inference can also pack branch by branch"
+let package_choice = "#1210: a package whose other content inference takes for the hole's"
 (* The report's requirement relates the hole to an input. Together with the
    filling it leaves no input for an arm, or none for the definition. *)
 let no_input = "a filling that leaves no input"
@@ -765,6 +828,21 @@ let families = [
     generate = uncalled;
     marks = "=====??================?======";
     known = [] };
+  { name = "an inferred package"; numeric_guard = true; open_fillings = []; callers = false;
+    generate = (fun g -> sp "let f = fun u -> (fun x -> %s) ?" (packages g));
+    marks = "----=r---rr-r===r--=r-=r=r===-";
+    known = [] };
+  { name = "a package and an input"; numeric_guard = true; open_fillings = ["u"]; callers = true;
+    generate = (fun g ->
+      let facts = pick g [""; ""; "[0 ≤ n]"; "[n ≤ 3]"] in
+      sp "let f : ∀n%s. Integer n → Bool = fun u -> %s" facts (packages_beside g));
+    marks = "-rr---r--r---=-=---=r--r-!-=--";
+    known = [
+      wide_refusal, [
+        {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let k = efunction z when z <= u -> ? | _ -> 3 in let m = fun y -> (let r = k u in let _ = r + 1 in True) in True|},
+        Refuses_needlessly;
+      ];
+    ] };
   { name = "a type-refining pattern"; numeric_guard = false; open_fillings = []; callers = false;
     generate = (fun g -> match g.int 4 with
       | 0 -> sp "let f = fun u v -> let h = ? in %s0" (refining g "h")
@@ -1133,6 +1211,40 @@ let named = [
     {|let f = fun u -> let rec h = fun x -> fun y -> below x y in let rec p = ? in let _ = h p in 0|},
     "Integer n", Agrees;
   ];
+  package_beside, [
+    {|let f = fun u -> (fun x -> let k = efunction y -> x in let q = (match u with True -> True | False -> True) in q) ?|},
+    "any type", Agrees;
+    {|let f = fun u -> (fun x -> let k = efunction y -> x in let q = (match u with True -> positive x | False -> True) in q) ?|},
+    "Integer n, 0 ≤ n", Agrees;
+    (* The call opens the package. What it finds is any number that is not
+       negative, so only the other uses restrict [x]. *)
+    {|let f = fun u -> (fun x -> let k = efunction y -> let _ = positive x in x in let r = k True in let _ = positive r in (match u with True -> True | False -> below x 3)) ?|},
+    "Integer n, 0 ≤ n, n ≤ 3", Agrees;
+    {|let f = fun u -> (fun x -> let k = efunction y -> x in let r = k True in let q = (match u with True -> True | False -> True) in q) ?|},
+    "any type", Agrees;
+    (* The body of [m] says nothing of what [k] returns. *)
+    {|let f = fun u -> (fun x -> let k = efunction y -> let _ = positive x in x in let r = k True in let _ = positive r in let m = fun y -> below x 3 in let q = (match u with True -> True | False -> positive x) in q) ?|},
+    "Integer n, 0 ≤ n, n ≤ 3", Agrees;
+  ];
+  package_choice, [
+    {|let f = fun u -> let k = efunction True -> ? | False -> 3 in let r = k True in True|},
+    "unavailable: hole requirement depends on an index that inference picked", Refuses_needlessly;
+    {|let f = fun u -> let k = efunction True -> ? | False -> True in let r = k True in True|},
+    "unavailable: hole requirement depends on an index that inference picked", Refuses_needlessly;
+    (* Here the hole is not the content itself. A number fits as well as a
+       [Bool], since the package then hides both types. *)
+    {|let f = fun u -> (fun x -> let k = efunction True -> x | False -> True in let r = k True in True) ?|},
+    "unavailable: hole requirement depends on an index that inference picked", Refuses_needlessly;
+    (* With one package around the match, [x] has to be 3. With a package in
+       each branch, it can be any number that is not negative. *)
+    {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> 3) in let r = k True in let _ = positive r in x) ?|},
+    "unavailable: hole requirement may restrict an index or a type that a caller chooses", Refused;
+  ];
+  packed_match, [
+    (* The report has one package around the match, so that [x] has to be 0. *)
+    {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> 0) in True) ?|},
+    "Integer 0", Excludes "bool -1 4 pair fun";
+  ];
   unread_closure, [
     (* Nothing calls [m], and its body states a bound. *)
     {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
@@ -1415,14 +1527,16 @@ let judge_refused _ source = match report_of source with
   | _ -> None
 
 (* The right side of a [let rec] is a value, and a [match] is not one, also
-   under a constructor. Only a function around it makes it one. *)
+   under a constructor. Only a function around it makes it one. Inference can
+   give up on a [match] that is a branch of an [efunction]. *)
 let can_split source =
   let before = List.hd (String.split_on_char '?' source) in
   let rec bound = function
     | "let" :: "rec" :: rest -> not (List.mem "in" rest || List.mem "fun" rest) || bound rest
     | _ :: rest -> bound rest
     | [] -> false in
-  not (bound (List.concat_map (String.split_on_char '(')
+  not (Aux.contains before "efunction" && String.ends_with ~suffix:"-> " before)
+  && not (bound (List.concat_map (String.split_on_char '(')
                 (String.split_on_char ' ' before)))
 
 let disagreements judged =
