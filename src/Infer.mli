@@ -187,8 +187,8 @@ val build_alias_candidate :
 type position = Asserted of Terms.formula | Premise | Alternative
 
 (** Whether an answer picks an index of the hole's type that the constraint
-    leaves open, or [None] when the type equations contradict each other
-    (#1211). *)
+    leaves open (#1211). [None] stands for [Some false] when type equations of
+    the constraint contradict each other. *)
 val picks_index :
   (position * Terms.atom) list -> Terms.subst ->
   given:Terms.formula -> locals:Terms.typ list -> Terms.typ -> bool option

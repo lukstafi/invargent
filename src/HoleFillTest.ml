@@ -747,7 +747,7 @@ let families = [
     known = [] };
   { name = "a choice's arms"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u v -> (fun x -> %s) ?" (choice g 1));
-    marks = "==-====-======================";
+    marks = "==-===r-=========r============";
     known = [] };
   { name = "a choice before more code"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u -> (fun x -> %s) ?" (choice_inside g));
@@ -824,7 +824,7 @@ let families = [
       let first = use () in
       let second = use () in
       sp "let f = fun u -> (fun x -> %s%sTrue) ?" first second);
-    marks = "=--=rr=r--rr-=rr-r=rr--==-=r-=";
+    marks = "=--=rr=r--rr-=rr-r=rr--==-=r-r";
     known = [] };
   { name = "a local signature"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
@@ -832,7 +832,7 @@ let families = [
                                    "let h = ? in ", ""; "let rec h = ? in ", ""] in
       sp "let f = fun w -> %slet rec m : ∀n. Integer n → Bool = fun u -> %s%sTrue in True"
         before inside (uses_beside g "h" "u"));
-    marks = "--==r-=-r=r-r--r-r?rr=r==r-=--";
+    marks = "--==r-=-r=r-r--r-r?rr=r==r-r--";
     known = [] };
   { name = "a constructor pattern"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
@@ -1652,6 +1652,12 @@ let escapes =
   "", signature, "zero";
   "", signature, "minus";
   "", {|let f = fun u -> (fun x -> assert num u <= x; assert num 2 * x <= 3; True) ?|}, "(u + 1)";
+  (* Each arm bounds the hole for its own inputs. *)
+  "", {|let f = fun u -> (fun x -> match u with y when u <= 3 -> positive x | _ -> positive (neg x)) ?|},
+  "(3 + neg u)";
+  (* The patterns of [m] contradict each other and do not concern the hole. *)
+  "", {|let f = fun u -> let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|},
+  "zero";
   {|external let grow : ∀n. Integer n → ∃k[k = max (n, 2 n)]. Integer k = "fun x -> max x (2 * x)"
 |},
   {|let f : ∀n[-3 ≤ n]. Signed n → Integer n → Bool = fun s u -> let h = ? in let m = function y when u <= 2 -> below u h | _ -> True in let m = function y when u <= -1 -> below h u | _ -> True in True|},
@@ -1664,6 +1670,37 @@ let check_escape (declare, source, filling) =
     (Option.fold ~none:"no report" ~some:show_report (report_of source));
   assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
     (fill ~declare source filling)
+
+(* Splits that an unresolved branch kept from a report before #1211: each with
+   the report of the hole, and with the integers that inference accepts and
+   refuses in the arm that is not dead. *)
+let split_reports = [
+  {|let f = fun u -> let s = signed zero in (fun h -> let m = (match u with y when 0 <= h -> assert false | _ -> True) in True) (match s with ?)|},
+  "Integer n, n + 1 ≤ 0", ["minus"], ["zero"; "four"];
+  {|let f = fun u -> let s = signed zero in (fun h -> let m = (match u with y when 0 <= h -> assert false | _ -> let _ = below h 3 in below u h) in True) (match s with ?)|},
+  "Integer k, n ≤ k, k ≤ 3, k + 1 ≤ 0",
+  (* Inference gives up on [zero] here. *)
+  ["minus"; "(neg four)"], ["four"];
+]
+
+let check_split_report (source, expected, within, beyond) =
+  let r = match report_of source with
+    | Some r -> r
+    | None -> assert_failure ("inference does not finish " ^ source) in
+  assert_equal ~msg:source ~printer:Fun.id expected (show_report r);
+  let arms = match r.Holes.split with
+    | Some {Holes.arms; _} -> arms
+    | None -> assert_failure ("no split: " ^ source) in
+  (match arms with
+   | [_, Holes.Open natural; _, Holes.Impossible] ->
+     assert_equal ~msg:("Natural in " ^ source) ~printer:Fun.id expected (show_report natural)
+   | _ -> assert_failure ("not one open arm: " ^ source));
+  let outcome filling =
+    fill source (sp "Natural k -> %s | Negative -> assert false" filling) in
+  List.iter (fun (fillings, expected) -> List.iter (fun filling ->
+      assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome expected
+        (outcome filling)) fillings)
+    [within, Accepted; beyond, Out_of_range]
 
 let check_boundary (source, within, beyond) =
   match report_of source with
@@ -1889,6 +1926,8 @@ let tests = suite_name >::: [
         List.iter check_boundary boundaries);
     "#1211: fillings that a picked index would exclude" >:: (fun () ->
         List.iter check_escape escapes);
+    "#1211: splits that have a report again" >:: (fun () ->
+        List.iter check_split_report split_reports);
     "#1100: fixed run" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family (judge_filled Expression) family)) families;
     "#1171: a split reports what the hole reports" >::: List.map (fun family ->
