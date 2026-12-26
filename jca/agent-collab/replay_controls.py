@@ -1593,16 +1593,6 @@ def _nonzero_exit_code(raw):
     return value
 
 
-def _positive_timeout(raw):
-    try:
-        value = float(raw)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError("timeout must be a positive number") from err
-    if not math.isfinite(value) or value <= 0:
-        raise argparse.ArgumentTypeError("timeout must be positive and finite")
-    return value
-
-
 def _write_logs(log_dir, results):
     log_dir = Path(log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -1713,7 +1703,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--stall-timeout",
-        type=_positive_timeout,
+        type=replay_support.positive_timeout,
         metavar="SECONDS",
         help="cap compiler subprocess timeouts in --mode stall via replay_support.compiler_timeout",
     )

@@ -71,6 +71,7 @@ subprocess timeouts at that many seconds. `sorted_indices` and `index_names` pro
 `-help` for `-num_is` once per compiler so drivers can emit either post-#158
 sorted index syntax or legacy pre-#158 syntax.
 """
+import argparse
 import ast
 import builtins
 import contextlib
@@ -122,6 +123,21 @@ def require_python(file, version, feature):
         needed, found = (".".join(map(str, v)) for v in (version, sys.version_info[:3]))
         sys.exit(f"{Path(file).name} needs Python {needed} or later for {feature}. "
                  f"{sys.executable} is Python {found}.")
+
+
+def positive_timeout(raw):
+    """An option's value as a positive, finite number of seconds.
+
+    A limit that is not positive stops every run at once, and each would be
+    reported as a real timeout. A whole number is returned as an int, so that
+    a report prints it as the caller wrote it."""
+    try:
+        value = float(raw)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError("timeout must be a positive number") from err
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("timeout must be positive and finite")
+    return int(value) if value.is_integer() else value
 
 
 @contextlib.contextmanager
