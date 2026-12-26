@@ -202,53 +202,68 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       let prem = update_sep ~typ_updated:true ~more:more_prem prem in
       let {cnj_typ=concl; _} =
         subst_solved ~use_quants:false q ans0 ~cnj:concl in
-      let prem_and ans =
+      let assume prem atoms =
         let res =
-          unify ~use_quants:false q ~sb:prem.cnj_typ ans in
+          unify ~use_quants:false q ~sb:prem.cnj_typ atoms in
         update_sep ~typ_updated:true ~more:{prem with cnj_typ = res.cnj_typ} res in
-      let implies_concl ans cand =
-        let more_prem = prem_and
-            (assoc_to_formula cand @ to_formula ans) in
+      (* The search tests whether the premise, the partial answer and the
+         candidates still pending imply the conclusion, and tests again
+         after each candidate it drops. A suffix of the pending candidates
+         therefore carries the premise that assumes the whole suffix, so
+         that a test adds one equation and not all of them. *)
+      let assume_pending ans cand =
+        let base = lazy (assume prem (to_formula ans)) in
+        base, List.fold_right (fun sx rest ->
+            let below = match rest with [] -> base | (_, state) :: _ -> state in
+            (sx, lazy (assume (Lazy.force below) (assoc_to_formula [sx]))) :: rest)
+          cand [] in
+      let assumed (base, pending) =
+        Lazy.force (match pending with [] -> base | (_, state) :: _ -> state) in
+      let implies_concl more_prem =
         let res = residuum q more_prem.cnj_typ concl in
         let cnj = update_sep ~typ_updated:true ~more:res more_prem in
         VarMap.is_empty res.cnj_typ &&
         List.for_all (fun (Sort.Sort (module S)) -> is_right (S.satisfiable (S.part cnj)))
           L.sorts in
-      let unpack_cand reorder bvs init_cand =
-        let rec aux acc cand =
-          match cand with
-          | (_,(TVar y,_) as sx)::cand when VarSet.mem y bvs ->
-            true, sx, cand @ List.rev acc
-          | (x,_ as sx)::cand when VarSet.mem x bvs ->
-            true, sx, cand @ List.rev acc
-          | sx::cand when reorder -> aux (sx::acc) cand
-          | _ ->
-            false, List.hd init_cand, List.tl init_cand in
-        aux [] init_cand in
+      let touches bvs = function
+        | _, (TVar y, _) when VarSet.mem y bvs -> true
+        | x, _ -> VarSet.mem x bvs in
+      let unpack_pending bvs ans (base, pending) =
+        let rec aux acc = function
+          | (sx, _) :: rest when touches bvs sx ->
+            (* Only a suffix keeps its assumed premises. *)
+            true, sx,
+            if acc = [] then base, rest
+            else assume_pending ans (List.map fst rest @ List.rev acc)
+          | (sx, _) :: rest -> aux (sx :: acc) rest
+          | [] -> false, fst (List.hd pending), (base, List.tl pending) in
+        aux [] pending in
       let rec abstract deep c_sb repls bvs vs ans validation = function
-        | [], [] ->
-          if implies_concl ans [] then
+        | [], (_, [] as pending) ->
+          if implies_concl (assumed pending) then
             let _, clean_ans = cleanup q vs ans in
             if not (List.exists (implies_ans dissociate clean_ans) discard) then
               raise (Found (bvs, vs, ans, validation))
-        | guess_cand, full_cand ->
+        | guess_cand, pending ->
           let is_guess_cand = guess_cand <> [] in
-          let is_p, (x, (t, lc)), (_, full_cand as rem_cand) =
-            if guess_cand = [] then
-              let is_p, sx, full_cand = unpack_cand true bvs full_cand in
-              is_p, sx, (guess_cand, full_cand)
-            else
-              let is_p, sx, guess_cand = unpack_cand false bvs guess_cand in
-              is_p, sx, (guess_cand, full_cand) in
+          let is_p, (x, (t, lc)), (_, pending as rem_cand) =
+            match guess_cand with
+            | [] ->
+              let is_p, sx, pending = unpack_pending bvs ans pending in
+              is_p, sx, ([], pending)
+            | sx :: guess_cand ->
+              touches bvs sx, sx, (guess_cand, pending) in
+          let full_cand = List.map fst (snd pending) in
           charge ();
 
           let drop () =
-            if implies_concl ans full_cand then
+            if implies_concl (assumed pending) then
               abstract deep c_sb repls bvs vs ans validation rem_cand in
           let generalized = if settings.revert_cst then c_subst_typ c_sb t else t in
           let candidate = x, (generalized, lc) in
           let keep () =
-            if not settings.more_general && implies_concl ans (candidate :: full_cand) then
+            if not settings.more_general &&
+               implies_concl (assume (assumed pending) (assoc_to_formula [candidate])) then
               try
                 commit deep c_sb repls is_p bvs vs ans validation rem_cand x generalized lc
               with Contradiction _ -> () in
@@ -267,7 +282,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         let new_vs = connecteds_vs affected ans in
         let upd = unify ~bvs ~sb:ans q [Eqty (TVar x, t, lc)] in
         let validation = validate q validation new_vs x t lc in
-        abstract deep c_sb repls bvs vs upd.cnj_typ validation rem_cand
+        let guess_cand, (_, pending) = rem_cand in
+        let ans = upd.cnj_typ in
+        abstract deep c_sb repls bvs vs ans validation
+          (guess_cand, assume_pending ans (List.map fst pending))
       and step deep c_sb x lc loc repls is_p bvs vs ans validation rem_cand =
         charge ();
         let advance ~charge_conflict loc repls vs =
@@ -296,10 +314,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           else (preserve (); abstract_subterm (); descend ());
           reuse ())
       in
-      if implies_concl ans0 [] then Solved ((bvs, (vs, ans0)), validation)
+      if implies_concl (assume prem (to_formula ans0)) then Solved ((bvs, (vs, ans0)), validation)
       else
         let prem_n_concl =
-          prem_and (to_formula concl) in
+          assume prem (to_formula concl) in
         let guess_cand = cand_var_eqs settings q bvs prem_n_concl.cnj_typ in
         let c_sb, init_cand =
           revert_uni settings q ~bvs ans0
@@ -318,14 +336,13 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                       (VarSet.add v (fvs_typ t)))) in
         let init_cand = filter_cand init_cand
         and guess_cand = filter_cand guess_cand in
+        let rem_cand = guess_cand, assume_pending ans0 init_cand in
 
         try
           if not settings.more_general
-          then abstract false c_sb [] bvs vs ans0
-              validation (guess_cand, init_cand);
+          then abstract false c_sb [] bvs vs ans0 validation rem_cand;
 
-          abstract true c_sb [] bvs vs ans0
-            validation (guess_cand, init_cand); Unsolved
+          abstract true c_sb [] bvs vs ans0 validation rem_cand; Unsolved
         with Found (bvs, vs, ans, validation) ->
           let {cnj_typ=ans; cnj_num; cnj_so=_} =
             unify ~bvs q (to_formula ans) in
