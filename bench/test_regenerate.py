@@ -2,7 +2,7 @@
 """Controls for regenerate.py. Only the test of its samples reads the live manifest."""
 
 import argparse
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import functools
 import io
 import json
@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pre_witness
 import regenerate as regen
 
 
@@ -290,6 +291,65 @@ class Regeneration(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "timeout"):
                 regen.check_versions()
             tc.assert_not_called()
+
+
+class SameZ3(unittest.TestCase):
+    """A Mac and Linux print different version lines for the same z3."""
+
+    MAC = "Z3 version 5.4.1 - 64 bit"
+    LINUX = MAC + " - build hashcode 145c0c51570a357cc558ce898ce77573ba9d4fbf"
+    OTHERS = ("Z3 version 5.4.2 - 64 bit", LINUX.replace("5.4.1", "5.4.2"),
+              "Z3 version 5.4.1 - 32 bit", MAC + " - build hashcode 145c0c5", "not installed")
+
+    class Passed(Exception):
+        """The replay got past its version check."""
+
+    def replay_invariants(self, recorded):
+        with tempfile.TemporaryDirectory() as scratch:
+            results = Path(scratch, "results.csv")
+            limit = regen.ev.format_checker_limit(60000)
+            results.write_text(f"# invargent: abc\n# ocaml: 5.5.1\n# z3: {recorded}\n"
+                               f"# limits: {limit}\nprogram,invargent\n", encoding="utf-8")
+            with patch.object(regen.invariant_replay, "git", side_effect=self.Passed), \
+                 redirect_stderr(io.StringIO()):
+                regen.invariant_replay.replay_results(Path(scratch), results, "abc")
+
+    def replay_pre_witness(self, recorded):
+        archived = f"invargent: {pre_witness.REVISION}\nocaml: 5.5.1\nspacer: {recorded}\n"
+        with tempfile.TemporaryDirectory() as scratch, \
+             patch.object(pre_witness, "git", return_value=archived.encode()), \
+             patch.object(pre_witness, "build_replay", side_effect=self.Passed), \
+             patch("sys.argv", ["pre_witness.py", "--out", scratch]), \
+             redirect_stdout(io.StringIO()):
+            pre_witness.main()
+
+    def test_replays_accept_the_recorded_release_only(self):
+        for replay, refusal in ((self.replay_invariants, "expected the recorded .* Z3"),
+                                (self.replay_pre_witness, "requires the archived .* Z3")):
+            for recorded in (self.MAC, self.LINUX):
+                for installed in (self.MAC, self.LINUX, *self.OTHERS):
+                    def first_line(cmd):
+                        return installed if cmd[0] == "z3" else "5.5.1"
+
+                    expected = ((ValueError, refusal) if installed in self.OTHERS
+                                else (self.Passed, ""))
+                    with self.subTest(replay=replay.__name__, recorded=recorded,
+                                      installed=installed), \
+                         patch.object(regen.ev, "first_line", first_line), \
+                         patch.object(pre_witness, "first_line", first_line), \
+                         self.assertRaisesRegex(*expected):
+                        replay(recorded)
+
+    def test_paper_toolchain_accepts_its_release_only(self):
+        for z3 in (self.MAC, self.LINUX, *self.OTHERS):
+            lines = ["ocaml: 5.5.1", f"z3: {z3}", "eldarica: Eldarica v2.3", "golem: Golem 0.9.0"]
+            with self.subTest(z3=z3), patch("shutil.which", return_value="timeout"), \
+                 patch.object(regen.ev, "toolchain", return_value=lines):
+                if z3 in self.OTHERS:
+                    with self.assertRaisesRegex(ValueError, "expected the paper toolchain"):
+                        regen.check_versions()
+                else:
+                    regen.check_versions()
 
 
 class FaultStudy(unittest.TestCase):

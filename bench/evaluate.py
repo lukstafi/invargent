@@ -452,6 +452,11 @@ def first_line(cmd):
         return "not installed"
 
 
+def z3_version(line):
+    """A `z3 --version` line without the build hash, which only some builds of a release print."""
+    return re.sub(r" - build hashcode [0-9a-f]{40}\Z", "", line)
+
+
 def file_sha256(path):
     """SHA-256 hex digest of a file's raw bytes."""
     h = hashlib.sha256()

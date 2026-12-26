@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 
 from evaluate import (MEASURED_PROFILE, ROOT, first_line, legacy_checker_verdict,
-                      normalize_flags, run, toolchain)
+                      normalize_flags, run, toolchain, z3_version)
 
 
 ARCHIVE = "3b05d8c2f8d054110a8f3f285979f6ce838dffd0"
@@ -114,7 +114,7 @@ def main():
         raise ValueError("archive and replay compiler revisions differ")
     ocaml_version = first_line(["ocamlopt", "-version"])
     if (ocaml_version != archived["ocaml"]
-            or first_line(["z3", "--version"]) != archived["spacer"]):
+            or z3_version(first_line(["z3", "--version"])) != z3_version(archived["spacer"])):
         raise ValueError("replay requires the archived OCaml and Z3 versions")
     compiler = build_replay(scratch)
     header = toolchain(compiler=compiler, revision=REVISION, ocaml_version=ocaml_version,

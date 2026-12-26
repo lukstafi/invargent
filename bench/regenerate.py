@@ -77,8 +77,7 @@ def check_versions():
                                     {"ocaml", "z3", "eldarica", "golem"})
     if (versions["ocaml"] != "5.5.1" or versions["eldarica"] != "Eldarica v2.3"
             or versions["golem"] != "Golem 0.9.0"
-            or not re.fullmatch(r"Z3 version 5\.4\.1 - 64 bit( - build hashcode [0-9a-f]{40})?",
-                                versions["z3"])):
+            or ev.z3_version(versions["z3"]) != "Z3 version 5.4.1 - 64 bit"):
         raise ValueError(f"expected the paper toolchain, found {versions}")
 
 
