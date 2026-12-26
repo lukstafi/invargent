@@ -221,11 +221,13 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                   let reduce_pending = match opti_subopti with
                     | [] -> None
                     | _ ->
-                      Some (NumLinear.make_pending_reducer
+                      Some (RationalSimplex.make_pending_reducer
                               ~mode:NumLinear.Lp_with_ineqs
                               ~pivot_budget:disjelim_lp_pivot_budget
                               ~min_batch:disjelim_lp_min_batch
-                              ~allow_premise_row ~stats:lp_stats ()) in
+                              ~allow_premise_row
+                              ~stats:{ (RationalSimplex.make_stats ()) with
+                                       reduce = lp_stats } ()) in
                   let dropped_before = lp_dropped () in
                   let eqs', ineqs', _, _ =
                     solve ~charge ?reduce_pending ~eqs ~ineqs

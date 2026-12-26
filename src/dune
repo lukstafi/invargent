@@ -15,6 +15,7 @@
   BuildProfile
   NumLogic
   NumLinear
+  RationalSimplex
   NumQuery
   OrderDefs
   OrderLogic
@@ -127,7 +128,6 @@
   OrderLogicTest
   LatticeLogicTest
   NumLogicTest
-  RationalSimplex
   RationalSimplexTest
   TermAbdTest
   TermDisjElimTest

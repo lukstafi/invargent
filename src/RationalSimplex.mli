@@ -1,11 +1,12 @@
 (** Bounded exact rational simplex prototype for LP pending-row reduction
     (#953, #29).
 
-    Test-only module: linked into [Tests.exe] and kept out of the production
-    libraries and compiler binary while the backend decision on #29 remains
-    open. Uses OCaml arbitrary-precision rationals ({!Num.num}) and pure
-    Bland's rule so every bounded query is exact and terminates without
-    cycling. Every entry point allocates only per-call state.
+    On this branch the search's disjunction elimination uses it in place of
+    {!NumLinear.seidel}, so that the two methods can be compared while the
+    backend decision on #29 remains open. Not for merging. Uses OCaml
+    arbitrary-precision rationals ({!Num.num}) and pure Bland's rule so every
+    bounded query is exact and terminates without cycling. Every entry point
+    allocates only per-call state.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013–2026

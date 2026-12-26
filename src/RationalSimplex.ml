@@ -1,7 +1,7 @@
 (** Bounded exact rational simplex prototype for LP pending-row reduction
     (#953, #29).
 
-    Test-only module kept out of production libraries. Implements textbook
+    Linked into the search on this comparison branch only. Implements textbook
     Phase-I / Phase-II dictionary simplex over OCaml {!Num.num} with pure
     Bland's rule so degenerate polyhedral cones terminate without cycling.
 

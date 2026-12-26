@@ -15,6 +15,7 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/BuildProfile/index.html}[BuildProfile]} — Whether this build checks the order of numeric rows (every profile but release).
 - {{:../invargent_shared@c32d1b4d57ae/NumLogic/index.html}[NumLogic]} — Stateless row algebra and Fourier-Motzkin elimination kernel for the numeric sort.
 - {{:../invargent_shared@c32d1b4d57ae/NumLinear/index.html}[NumLinear]} — Stateless linear polytope, cycle-fibre, and hidden-opening helpers over [NumLogic].
+- {{:../invargent_shared@c32d1b4d57ae/RationalSimplex/index.html}[RationalSimplex]} — Exact rational simplex for pending-row reduction, on this comparison branch only (#29).
 - {{:../invargent_shared@c32d1b4d57ae/NumQuery/index.html}[NumQuery]} — Stateless numeric projection, quantified-clause, witness, and recursive-step checks over [NumLogic].
 - {{:../invargent_shared@c32d1b4d57ae/OrderDefs/index.html}[OrderDefs]} — Definitions for the closed-world finite partial-order sort.
 - {{:../invargent_shared@c32d1b4d57ae/OrderLogic/index.html}[OrderLogic]} — Stateless decision, projection, and witness kernel for the closed-world order sort.
