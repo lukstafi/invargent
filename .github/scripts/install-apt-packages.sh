@@ -16,7 +16,7 @@ download() {
 }
 
 if ! download 120s; then
-  echo "::warning::Runner apt sources failed or timed out. Retrying from archive.ubuntu.com."
+  echo "::warning::Runner apt sources could not supply the packages. Retrying from archive.ubuntu.com."
   # An empty ubuntu.sources (actions/runner-images#15501) takes this path
   # too. Exclude all runner mirrors for both the retry and the install.
   # shellcheck source=/dev/null
