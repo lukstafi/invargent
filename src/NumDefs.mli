@@ -66,6 +66,9 @@ val poly_of_term : term -> poly
 val add_poly : poly -> poly -> poly
 val scale_poly : Num.num -> poly -> poly
 val mul_poly : poly -> poly -> poly
+(** Whether two terms expand to the same polynomial. Raises
+    [Projection_limit Expansion] past {!max_poly_monomials}. *)
+val same_poly : term -> term -> bool
 (** Visit the leaves of nested products in source order, stopping at [None]. *)
 val fold_product : ('a -> term -> 'a option) -> 'a -> term -> 'a option
 (** Greatest rational that divides a nonzero polynomial to integer coefficients. *)

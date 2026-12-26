@@ -2761,8 +2761,6 @@ let interval_call_key arrow body bands =
 let hidden_extremum_msg =
   "A min/max requirement constrains an index beyond its precondition or branch premise"
 
-let unreachable_arm_msg = "Unreachable match arm"
-
 let is_unreachable_arm = function
   | Contradiction (_, msg, _, _) -> msg = unreachable_arm_msg
   | _ -> false
@@ -4407,9 +4405,10 @@ let chooses_index atoms sb ty facts =
     | Contract.Unimplied chosen -> chosen <> []
     | Contract.Unsat_premise | Contract.Limit _ -> true
 
-(* How many type constructors and variables [admits_scope] walks for one hole.
-   No hole of the examples, the test suite or the generated programs needs more
-   than 32,000, apart from the test of this limit. *)
+(* How many type constructors and variables [admits_scope] visits through its
+   [children] for one hole, as it tries its fillings. No hole of the examples,
+   the test suite or the generated programs needs more than 32,000, apart from
+   the test of this limit. *)
 let scope_types_limit = 1_000_000
 
 (* The equations between a filling and its uses have no solution. *)
@@ -6131,7 +6130,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  (* The precondition must leave the local some input, so all
                     that the item asks of the inputs counts. The input comes
                     before whatever the local's body binds, and after what the
-                    guard's own scope does. *)
+                    guard's own scope does.
+                    [recover] refuses a called local through the variables of
+                    its type. Those are not in [freed] when the hole stands
+                    inside the local, so its calls are looked for here too. *)
                  (match recover ~freed freed with
                   | Some more when List.for_all uncalled locals ->
                     let obligations, phi, univ, ex =
@@ -7672,6 +7674,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       | Contract.Unimplied rest -> rest = []
       | Contract.Unsat_premise | Contract.Limit _ -> false in
     let goal = solve h.hole_goal in
+    (* Whether [sb] maps the type variables of [vs] to distinct variables. *)
+    let stay_apart sb vs =
+      let images = List.map (fun v -> var_of_typ (subst_typ sb (TVar v)))
+          (VarSet.elements (VarSet.filter (fun v -> var_sort v = Type_sort) vs)) in
+      not (List.mem None images)
+      && List.compare_lengths images (unique_sorted images) = 0 in
     (* Whether a call leaves every index of the type free, so that only bounds
        with premises of their own restrict it. *)
     let frees_indices own ty bounds =
@@ -7696,12 +7704,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       match unify ~use_quants:false empty_q
               (subst_formula given_sep.cnj_typ equations) with
       | exception (Contradiction _ | NoAnswer _) -> true
-      | sep ->
-        let images = List.map (fun v -> var_of_typ (subst_typ sep.cnj_typ (TVar v)))
-            (VarSet.elements (VarSet.filter (fun v -> var_sort v = Type_sort)
-                                (VarSet.union in_scope rigid))) in
-        List.mem None images
-        || List.compare_lengths images (unique_sorted images) <> 0 in
+      | sep -> not (stay_apart sep.cnj_typ (VarSet.union in_scope rigid)) in
     (* Whether a call under a premise says more than some caller needs. A
        filling has one type for all callers, so a bound on their indices leaves
        the constructors of that type to be stated. Equal types do not: the
@@ -7898,12 +7901,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                |> subst_formula sb |> List.rev_append facts) in
         (* One input that reaches an arm is enough, so the inputs under which a
            conditional requirement holds can serve. The hole must not decide its
-           premise. *)
+           premise. Only an arm that depends on the hole asks for these. *)
         let worlds, solve_given =
           let vs = VarSet.union hole visible in
           let facts, defs = facts_over vs in
           let solve phi = defs (solve_here phi) in
-          List.map (fun more ->
+          lazy (List.map (fun more ->
               at_calls ~own:Fun.id [] VarMap.empty (vs, more @ facts))
             ([] :: List.filter_map (fun {Holes.premise; conclusion} ->
                  let premise = solve premise in
@@ -7911,7 +7914,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  && VarSet.subset (fvs_formula premise) vs
                  then Some (premise @ List.filter (fun a ->
                      VarSet.subset (fvs_atom a) vs) (solve conclusion))
-                 else None) conditional),
+                 else None) conditional)),
           defs in
         let instances, facts = at_calls ~own [] VarMap.empty
             (hole, fst (facts_over hole)) in
@@ -7949,7 +7952,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     (* Such inputs also have to lead to the arm. *)
                     && let inputs = rest @ List.filter (fun a ->
                         VarSet.disjoint hole (fvs_atom a)) facts in
-                    witnesses [] inputs ~inner:(fvs_formula inputs)) worlds) in
+                    witnesses [] inputs ~inner:(fvs_formula inputs))
+                  (Lazy.force worlds)) in
         let hole_types = VarSet.filter (fun v -> var_sort v = Type_sort) hole in
         let outer = VarSet.union in_scope rigid in
         let needs_type under =
@@ -8088,17 +8092,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            their common type, as [fun x -> x] meets [Integer 0 → Integer n]
            and [Integer m → Integer 1]. One call must state the others, and
            calls that relate several indices must agree. *)
-        let stay_apart vs =
-          let images = List.filter_map (fun v ->
-              if var_sort v = Type_sort
-              then Some (var_of_typ (subst_typ sep.cnj_typ (TVar v))) else None)
-              (VarSet.elements vs) in
-          not (List.mem None images)
-          && List.compare_lengths images (unique_sorted images) = 0 in
         let combined = match types with
           | [] | [_] -> true
           | _ -> List.for_all (fun ty -> indices ty < 2) types
-                 && List.exists (fun ty -> stay_apart (fvs_typ ty)) types in
+                 && List.exists (fun ty -> stay_apart sep.cnj_typ (fvs_typ ty)) types in
         if not combined then `Conflict
         else
           (* Where a call's variable equals one of the scheme's, the report
@@ -8323,12 +8320,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      An unmarked hole then keeps its report, which is nearly always right.
      A filling's type can grow exponentially in the program, as it can in
      inference. A definition that calls another one on its own result squares
-     what it holds. The answer is [Some false] past [scope_types_limit]. *)
+     what it holds. The answer is [Some false] past [scope_types_limit], which
+     counts the visits of [children]. Two kinds of copies are not counted. The
+     program's own types are as large as inference made them. A call renames
+     the equations of a definition after [vars_in] has visited them. *)
   let admits_scope h =
     let new_type = TCons (CNam "a new type", []) in
     let walked = ref 0 in
-    (* The check takes types apart only here, so it stops before it walks or
-       copies more than the limit. *)
+    (* The equations of a filling are solved through this function, so their
+       solution cannot grow past the limit. *)
     let children t =
       incr walked;
       if !walked > scope_types_limit then raise Exit;
@@ -9239,11 +9239,7 @@ let eliminates_integer scheme =
    of an interface changes these. *)
 let same_term t u =
   t = u ||
-  try
-    let open NumDefs in
-    let mons, cst =
-      add_poly (poly_of_term t) (scale_poly (Num.num_of_int (-1)) (poly_of_term u)) in
-    MonMap.is_empty mons && Num.sign_num cst = 0
+  try NumDefs.same_poly t u
   with NumDefs.Projection_limit NumDefs.Expansion -> false
 
 let rec same_typ t u = match t, u with
@@ -13156,10 +13152,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | _ -> false in
       let holds_when_proposed p = match p.Holes.guard with
         | Some { Holes.guard_edit = Some edit; _ } ->
-          (match fill_guard (comparison edit) r.loc item with
+          let filling = comparison edit in
+          (match fill_guard filling r.loc item with
            | Some (item, _) ->
              infer_filled ~proposed:true ~typed:keeps_callers "this guard"
-               (comparison edit) item = Ok true
+               filling item = Ok true
            | None -> false)
         | _ -> false in
       let confirmed = match r.Holes.guard with

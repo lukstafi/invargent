@@ -147,7 +147,6 @@ let not_converging ~(flags : Defs.solver_flags) loc =
   { sort = Defs.Type_sort; exn; flags; limit = true }
 
 let reachable_assert_msg = "assert false is reachable"
-let unreachable_arm_msg = "Unreachable match arm"
 
 let is_reachable_assert = function
   | Terms.NoAnswer (_, msg, _, _) | Terms.Contradiction (_, msg, _, _) ->

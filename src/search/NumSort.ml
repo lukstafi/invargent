@@ -10,6 +10,8 @@ open Terms
 (* Limits the work of explaining one refusal. *)
 let clash_checks = 5_000
 
+let abduction_failed_msg = "numerical abduction failed"
+
 module type ENV = sig
   val env : unit -> NumEnv.t
 end
@@ -796,7 +798,7 @@ module Make
                    | _ -> lc)
                 | _ -> lc
               with Prim.Projection_limit _ | NumLogic.Projection_limit _ -> lc in
-            raise (NoAnswer (Num_sort, "numerical abduction failed", None,
+            raise (NoAnswer (Num_sort, abduction_failed_msg, None,
                              at_clash blamed)) in
       let ans_num =
         if call.any_negatives || discard <> [] ||

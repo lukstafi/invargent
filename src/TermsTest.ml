@@ -10,10 +10,6 @@ open Defs
 open NumDefs
 open Terms
 
-let same_poly t1 t2 =
-  let mons, cst = poly_of_term (diff t1 t2) in
-  MonMap.is_empty mons && Num.sign_num cst = 0
-
 (* A product of two sums of 65 rational variables, plus one. Its exact sort
    needs the 4,225-monomial expansion, which exceeds the limit (#439), so
    paths that promise to skip exact classification can be told apart. *)

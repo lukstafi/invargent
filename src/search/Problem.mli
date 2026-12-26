@@ -140,5 +140,4 @@ val not_converging : flags:Defs.solver_flags -> Defs.loc -> failure
 
 (** Whether an exception reports a reachable [assert false] branch. *)
 val reachable_assert_msg : string
-val unreachable_arm_msg : string
 val is_reachable_assert : exn -> bool

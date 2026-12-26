@@ -452,7 +452,7 @@ let tests = "TermAbd" >::: [
                    ~nonparam_vars:VarSet.empty
                    [true, [], [], []]
                    [p_formula "n ≤ 0", dummy_loc] with
-           | Error (NoAnswer (Num_sort, "numerical abduction failed", _, _), _) -> true
+           | Error (NoAnswer (Num_sort, msg, _, _), _) -> msg = NumSort.abduction_failed_msg
            | _ -> false in
          assert_bool "discarded negative guard must fail rather than drop search_neg" rejected;
          (* Stale global budget flags must not leak into the returned flags of a
@@ -466,7 +466,7 @@ let tests = "TermAbd" >::: [
                    [true, [], p_formula "k = 0", p_formula "n = 1";
                     true, [], p_formula "k = 1", p_formula "n = 2"]
                    [p_formula "n = 1", dummy_loc] with
-           | Error (NoAnswer (Num_sort, "numerical abduction failed", _, _), fl) -> true, fl
+           | Error (NoAnswer (Num_sort, msg, _, _), fl) when msg = NumSort.abduction_failed_msg -> true, fl
            | _ -> false, empty_solver_flags in
          assert_bool "conflicting positive branches must still fail" stale_rejected;
          assert_bool "stale timeout flag must not leak onto current failure"
@@ -491,7 +491,7 @@ let tests = "TermAbd" >::: [
                 match run_host_abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
                         [true, [], [], p_formula "n = 1"]
                         [p_formula "n = 1", dummy_loc] with
-                | Error (NoAnswer (Num_sort, "numerical abduction failed", _, _), _) -> true
+                | Error (NoAnswer (Num_sort, msg, _, _), _) -> msg = NumSort.abduction_failed_msg
                 | _ -> false in
               assert_bool "budget-stopped rounded retry must block positive-only fallback"
                 retry_blocked)));

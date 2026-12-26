@@ -2391,10 +2391,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
            (Contradiction (Num_sort, SearchChecks.hidden_extremum_budget_msg, None, dummy_loc)));
       assert_bool "numerical abduction failed without flags is not a limit"
         (not (SearchChecks.is_solver_limit empty_solver_flags
-                (NoAnswer (Num_sort, "numerical abduction failed", None, dummy_loc))));
+                (NoAnswer (Num_sort, NumSort.abduction_failed_msg, None, dummy_loc))));
       assert_bool "numerical abduction failed with num_timeout is a limit"
         (SearchChecks.is_solver_limit { empty_solver_flags with num_timeout = true }
-           (NoAnswer (Num_sort, "numerical abduction failed", None, dummy_loc)));
+           (NoAnswer (Num_sort, NumSort.abduction_failed_msg, None, dummy_loc)));
       assert_bool "term abduction timeout is excluded from solver limits"
         (not (SearchChecks.is_solver_limit { empty_solver_flags with term_timeout = true }
                 (NoAnswer (Type_sort, "term abduction failed", None, dummy_loc))));

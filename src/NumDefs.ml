@@ -224,6 +224,8 @@ let diff_poly t1 t2 =
 
 let is_zero_poly (mons, cst) = MonMap.is_empty mons && Num.sign_num cst = 0
 
+let same_poly t1 t2 = is_zero_poly (diff_poly t1 t2)
+
 let rec fold_product f acc = function
   | Mul terms ->
     List.fold_left (fun acc t ->
@@ -746,9 +748,7 @@ let rec is_zero_term t =
   | Add ts when List.for_all is_zero_term ts -> true
   | Mul ts when List.exists is_zero_term ts -> true
   | t ->
-    (try
-       let mons, cst = poly_of_term t in
-       MonMap.is_empty mons && Num.sign_num cst = 0
+    (try is_zero_poly (poly_of_term t)
      with Projection_limit Expansion -> false)
 
 (* [t ≤ 0] with the variables of negative coefficient moved to the right,
