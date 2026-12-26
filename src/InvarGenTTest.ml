@@ -12694,7 +12694,7 @@ test (let p = run 3 (S (S Z)) in observe p)
             let shown = reject (positive ^ "\n" ^ negative)
                 "function x -> (positive x, negative x)" in
             assert_bool shown (String.starts_with
-                ~prefix:"File \"<inline source>\", lines 1-4, characters 29-48:" shown);
+                ~prefix:"File \"<inline source>\", line 4, characters 25-47:" shown);
             List.iter (fun span ->
                 assert_bool shown (contains shown (span ^ ":\nNote: A guard is required at this call.")))
               ["line 4, characters 25-35"; "line 4, characters 37-47"];
@@ -12744,7 +12744,7 @@ test (let p = run 3 (S (S Z)) in observe p)
                let bad = function x ->\n  (positive x, negative x)\n";
             let status, out = run_invargent_cli [src_file] in
             assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
-            let expected_multi_line = Printf.sprintf "File \"%s\", lines 1-4, characters 29-26:" src_file in
+            let expected_multi_line = Printf.sprintf "File \"%s\", line 4, characters 3-25:" src_file in
             let expected_note_line = Printf.sprintf "File \"%s\", line 4, characters 3-13:" src_file in
             assert_bool out (contains out (expected_multi_line ^ "\nNo answer in num:"));
             assert_bool out (contains out (expected_note_line ^ "\nNote: A guard is required at this call."))));
@@ -20235,6 +20235,82 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_bool ("missing limit hint:\n" ^ out) (contains out hint);
           assert_scheme ~check:true "∀n[n ≤ 1 ∧ 0 ≤ n]. Bool → Integer n → Bool" "f"
             (program "1"));
+        "#1202: a numeric refusal names every call of a contradiction" >:: (fun () ->
+          let run flags source = run_invargent_cli_on_source ("-no_ml" :: flags) source in
+          let refused (status, out) =
+            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_bool out (contains out "No answer in num: numerical abduction failed");
+            out in
+          let clash_at span places source =
+            let out = refused (run [] source) in
+            assert_bool out (contains out (span ^ ":\nNo answer in num:"));
+            let note = "Note: A guard is required at this call." in
+            assert_equal ~msg:out ~printer:string_of_int (List.length places)
+              (List.length (List.filter ((=) note) (String.split_on_char '\n' out)));
+            List.iter (fun place ->
+                assert_bool out (contains out (place ^ ":\n" ^ note))) places;
+            assert_bool ("unexpected suggestion:\n" ^ out)
+              (not (contains out "Perhaps increase" || contains out dead_code_hint)) in
+          let joint =
+            "external let need : ∀i[0 ≤ i]. Integer i → Bool = \"fun _ -> true\"\n\
+             external let same : ∀i, j[i = j]. Integer i → Integer j → Bool = \"fun _ _ -> true\"\n\
+             external let neg : ∀j[j ≤ -1]. Integer j → Bool = \"fun _ -> true\"\n\
+             let f = fun x y ->\n\
+            \  let r = need x in\n\
+            \  let s = same x y in\n\
+            \  neg y\n" in
+          clash_at "lines 5-7, characters 10-7"
+            ["line 5, characters 10-16"; "line 6, characters 10-18"; "line 7, characters 2-7"]
+            joint;
+          (* The search still compares the location that it blamed itself. *)
+          (match infer_source joint with
+           | _ -> assert_failure "the three calls contradict each other"
+           | exception Terms.NoAnswer (_, _, _, loc) ->
+             assert_equal ~printer:Fun.id "lines 2-7, characters 28-5"
+               (Format.asprintf "%a" Defs.pr_loc_span loc));
+          let calls =
+            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n" in
+          clash_at "lines 3-5, characters 29-36"
+            ["line 3, characters 29-38"; "line 4, characters 35-45"; "line 5, characters 25-36"]
+            (calls ^
+             "let f = fun u v x -> let _ = below x 5 in\n\
+             \  match u with True when x <= 5 -> positive v\n\
+             \  | False when x <= 5 -> below v (-1) | _ -> True\n");
+          (* The guard that this call breaks is its own. [negative p] is not to blame. *)
+          clash_at "line 3, characters 21-29" []
+            "external let run : ∀k[0 ≤ k]. Integer k → ∃j[j ≤ k]. Integer j = \"fun k -> k\"\n\
+             external let negative : ∀i[i ≤ 0]. Integer i → Bool = \"fun _ -> true\"\n\
+             let broken = let p = run (-3) in negative p\n";
+          (* No call takes part, and the argument stays in the span. *)
+          clash_at "line 2, characters 8-53" []
+            "external let four : Integer 4 = \"4\"\n\
+             let f = fun u -> (fun x -> assert num x <= 3; 0) four\n";
+          (* Only the arm contradicts itself, so allowing it to be dead helps. *)
+          let dead_arm = calls ^
+            "let f = fun u v -> match u with y when 1 <= v -> below v 0 | _ -> True\n" in
+          let out = refused (run [] dead_arm) in
+          assert_bool ("missing suggestion:\n" ^ out) (contains out dead_code_hint);
+          let status, out = run ["-allow_dead_code"] dead_arm in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
+        "#1202: a span shown for several calls excludes their guards" >:: (fun () ->
+          let at a b =
+            let pos n = {Lexing.dummy_pos with pos_lnum = 1; pos_cnum = n} in
+            Defs.make_loc (pos a) (pos b) in
+          let shown loc = Format.asprintf "%a" Defs.pr_loc_span
+              (Defs.error_span loc) in
+          let first = Defs.at_guard_use (at 50 55) (at 10 15)
+          and second = Defs.at_guard_use (at 60 65) (at 20 25) in
+          let check msg expected locs =
+            assert_equal ~msg ~printer:Fun.id ("line 1, characters " ^ expected)
+              (shown (List.fold_left Defs.loc_union Defs.dummy_loc locs)) in
+          check "one call" "50-55" [first];
+          check "two calls" "50-65" [first; second];
+          check "an assertion after the calls" "50-75" [first; second; at 70 75];
+          check "an assertion before the calls" "50-65" [first; second; at 35 45];
+          check "guards declared after the calls" "35-65"
+            [Defs.at_guard_use (at 50 55) (at 80 85);
+             Defs.at_guard_use (at 60 65) (at 90 95); at 35 45]);
       ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction

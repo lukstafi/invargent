@@ -61,9 +61,15 @@ type loc = {
   end_pos : Lexing.position;
   call_guards : (span * span option) list;
   (** Each pair gives the call span and the guard's source span, if known. *)
+  shown : loc option;
+  (** What an error displays instead of this location. The search compares the
+      location of an error with those of expressions, so a better account of
+      the error goes here, where it cannot move an answer. *)
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
+(** Equality of what the search compares, without [shown]. *)
+val same_loc : loc -> loc -> bool
 (** [at_guard_use call guard] records where a guard was instantiated. *)
 val at_guard_use : loc -> loc -> loc
 val guard_calls : loc -> span list
@@ -156,6 +162,9 @@ val current_file_name : string ref
 
 val pr_loc_span : Format.formatter -> loc -> unit
 val pr_loc_long : Format.formatter -> loc -> unit
+(** The span that {!pr_error_loc} prints. It covers the calls whose guards an
+    error is about, and not the declarations of those guards. *)
+val error_span : loc -> loc
 val pr_error_loc : Format.formatter -> loc -> unit
 val pr_guard_notes : Format.formatter -> loc -> unit
 val pr_loc : Format.formatter -> loc -> unit
