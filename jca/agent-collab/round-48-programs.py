@@ -19,6 +19,8 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
+import replay_support
+
 sys.setrecursionlimit(1000000)
 HERE = Path(__file__).resolve().parent
 
@@ -392,7 +394,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--compiler', help='an InvarGenT executable; without it only the '
                         'translation is checked')
-    parser.add_argument('--timeout', type=int, default=120,
+    parser.add_argument('--timeout', type=replay_support.positive_timeout, default=120,
                         help='seconds allowed for one program')
     parser.add_argument('--save', type=Path, help='write the programs to this directory')
     parser.add_argument('--save-annotated', action='store_true',

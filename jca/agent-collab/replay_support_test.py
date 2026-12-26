@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import replay_support
 import replay_test_support
 
 COMPILER = """#!/usr/bin/env python3
@@ -119,7 +120,33 @@ def replay(work, revision, before="", variable="0123456", compiler="compiler", t
     )
 
 
+def test_positive_timeout():
+    for raw, seconds in (("1", "1"), ("7200", "7200"), ("2.0", "2"), ("0.5", "0.5")):
+        assert str(replay_support.positive_timeout(raw)) == seconds, raw
+
+    # The interpreter that runs this suite in CI has no z3. Review 41 imports it
+    # and calls only `Reals` before it reads its options.
+    z3 = "def Reals(names):\n    return names.split()\n"
+    with TemporaryDirectory() as tmp:
+        (Path(tmp) / "z3.py").write_text(z3, encoding="utf-8")
+        env = dict(os.environ, PYTHONPATH=tmp)
+        # A script that accepts the limit goes on to `--help` and exits 0.
+        for script, option in (("replay-all.py", "--timeout"),
+                               ("round-48-programs.py", "--timeout"),
+                               ("thesis-review-41.py", "--case-timeout")):
+            for bad in ("-1", "0", "-0.5", "nan", "inf", "soon"):
+                res = replay_test_support.run_python(
+                    [HERE / script, f"{option}={bad}", "--help"], env=env, label=script)
+                where = (script, bad, res)
+                assert res.returncode == 2 and res.stdout == "", where
+                assert f"error: argument {option}: timeout must be " in res.stderr, where
+            res = replay_test_support.run_python(
+                [HERE / script, f"{option}=2", "--help"], env=env, label=script)
+            assert res.returncode == 0 and res.stdout.startswith("usage: "), (script, res)
+
+
 def main():
+    test_positive_timeout()
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         compiler = work / "compiler"
@@ -237,7 +264,6 @@ assert result.returncode == 0, result
 
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
-    import replay_support
 
     found = ".".join(map(str, sys.version_info[:3]))
     replay_support.require_python("suite.py", sys.version_info[:2], "a feature")

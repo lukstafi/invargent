@@ -464,7 +464,7 @@ if __name__=="__main__":
     cli.add_argument("--before",type=Path)
     cli.add_argument("--stress",action="store_true",
                      help="also compare 480 seeded dense formulas against Z3")
-    cli.add_argument("--case-timeout",type=float,metavar="SECONDS",
+    cli.add_argument("--case-timeout",type=replay_support.positive_timeout,metavar="SECONDS",
                      help="limit each stress query and report every unfinished case")
     args = cli.parse_args()
     if args.before and not args.compiler:
@@ -473,8 +473,8 @@ if __name__=="__main__":
         cli.error("--mutant-driver requires --driver")
     if args.stress and not args.driver:
         cli.error("--stress requires --driver")
-    if args.case_timeout is not None and (not args.stress or args.case_timeout <= 0):
-        cli.error("--case-timeout requires --stress and a positive duration")
+    if args.case_timeout is not None and not args.stress:
+        cli.error("--case-timeout requires --stress")
     synthesize()
     verify_denominator_clearing_spec()
     if args.driver:
