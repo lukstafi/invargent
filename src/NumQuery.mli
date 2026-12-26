@@ -69,16 +69,18 @@ val constant_witness :
   NumDefs.term option
 
 (** Sample integer [inputs] and a payload reaching the live arm, meeting
-    its call requirements and violating a successor inequality at some
-    admitted outer key. The inequality may mention a rational key, but an
-    equation or a minimum gets no sample. At those inputs every admitted key must allow the payload. When some key excludes
-    it, sample the remaining inputs and, at that input, the payloads that
-    every key allows, breadth first. One inequality gets at most eight
-    samples, each an input with a payload. Each further inequality adds
-    one, and all of them share the total. Pass [[]]
+    its call requirements and violating a successor atom at some admitted
+    outer key. The atom may mention a rational key. At those inputs every
+    admitted key must allow the payload. When some key excludes it, sample
+    the remaining inputs and, at that input, the payloads that every key
+    allows, breadth first. An inequality or a minimum has one way to be
+    violated, an equation two, and a maximum three. All ways share one
+    budget of samples, each an input with a payload: eight, and one more
+    for each way after the first. Their order can decide which sample is
+    returned. Pass [[]]
     when [admission] already fixes the inputs. Each band must be a single
     integer comparison. Return the sampled input equalities, payload and
-    instantiated inequality, or [None] on a miss or limit. The refutation
+    instantiated atom, or [None] on a miss or limit. The refutation
     is a shortcut: a step that exhausts the samples, or the [max_rows]
     cells built between them, goes to the search. *)
 val refuted_package_bound :

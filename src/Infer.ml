@@ -8361,9 +8361,10 @@ let iter_unconditional_arms written body visit =
   walk [] [] [] arg_tys body
 
 (* Both the conditional key and its induction check need a direct opening in an
-   unconditional arm, with unchanged numeric arguments. The package has one
-   numeric parameter and a numeric payload. The continuation matches that
-   payload with leading guarded assertions and one live affine return. *)
+   unconditional arm, with unchanged numeric arguments. The package has a
+   numeric payload and at most one parameter, the numeric [key]. The
+   continuation matches that payload with leading guarded assertions and one
+   live affine return. *)
 let iter_package_steps ~gamma ~name ~scheme ~body ~opening visit =
   let open NumDefs in
   let num_index = function
@@ -8384,19 +8385,25 @@ let iter_package_steps ~gamma ~name ~scheme ~body ~opening visit =
            let i = opening p in
            let tag = Extype i in
            let key = match return_type arrow with
-             | TCons (t,[k]) when t=tag && typ_is_numeric k -> bare (NumLogic.num_of k)
+             | TCons (t,[]) when t=tag -> None
+             | TCons (t,[k]) when t=tag && typ_is_numeric k -> Some (bare (NumLogic.num_of k))
              | _ -> raise Not_found in
+           let keys = vars_of_list (Option.to_list key) in
            let _,phi,fields,_,formals = freshen_cns_scheme (Hashtbl.find sigma tag) in
-           let result,formal = match fields,formals with
-             | [t],[v] -> bare (num_index t),v
+           let result = match fields with
+             | [t] -> bare (num_index t)
              | _ -> raise Not_found in
-           if formal=result then raise Not_found;
+           if List.mem result formals then raise Not_found;
+           let actuals = match key,formals with
+             | Some key,[formal] -> [formal,Lin (1,1,key)]
+             | None,[] -> []
+             | _ -> raise Not_found in
            let result_term = Lin (1,1,result) in
-           let post = substitute loc [formal,Lin (1,1,key)] (numeric_admission phi) in
-           if not (VarSet.subset (fvs_formula post) (vars_of_list [key;result])) then
+           let post = substitute loc actuals (numeric_admission phi) in
+           if not (VarSet.subset (fvs_formula post) (VarSet.add result keys)) then
              raise Not_found;
            let unchanged (ty,param) arg =
-             not (VarSet.mem key (fvs_typ ty)) &&
+             VarSet.is_empty (VarSet.inter keys (fvs_typ ty)) &&
              (not (has_num_sort ty) || match param,arg with
               | Some a, Var (b,_) -> a=b
               | _ -> false) in
@@ -8444,9 +8451,7 @@ let iter_package_steps ~gamma ~name ~scheme ~body ~opening visit =
              | _ -> raise Not_found in
            let successor = substitute loc [result,output] post in
            let admission = numeric_admission admission in
-           let indices = VarSet.add key (vars_of_map fvs_typ (arg_types arrow)) in
-           if not (VarSet.subset (fvs_formula admission) (VarSet.inter scope indices)) then
-             raise Not_found;
+           if not (VarSet.subset (fvs_formula admission) scope) then raise Not_found;
            visit p ~constructors ~rhs ~live ~scope ~key ~result ~admission ~post
              ~bands ~required ~successor loc
          with Not_found | Contradiction _ -> ()
@@ -8461,9 +8466,12 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
     let i = List.assq p paired in
     if List.assq p opened <> Some i then raise Not_found;
     i in
+  let indices = let _,_,arrow = scheme in fvs_typ arrow in
   iter_package_steps ~gamma ~name ~scheme ~body ~opening
     (fun p ~constructors:_ ~rhs:_ ~live:_ ~scope ~key ~result ~admission ~post
         ~bands ~required ~successor loc ->
+       let key = match key with Some key -> key | None -> raise Not_found in
+       if not (VarSet.subset (NumDefs.fvs_formula admission) indices) then raise Not_found;
        let required = required @ successor in
        match NumQuery.conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc with
        | None -> ()
@@ -8780,25 +8788,25 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
     | TCons (n,[t]) when n=integertype && typ_is_numeric t -> Some (NumLogic.num_of t)
     | _ -> None in
   let opening _ = match return_type arrow with
-    | TCons (Extype i,[_]) -> i
+    | TCons (Extype i,_) -> i
     | _ -> raise Not_found in
   (* A test can pass an unindexed argument by name. Only a constructor
      tree witnesses its type here, so keep looking at the other calls. *)
   let fixed_inputs loc args =
     try
-      let fixed = List.fold_right2 (fun ty arg acc ->
+      Some (List.fold_right2 (fun ty arg acc ->
           match integer_index ty,arg with
           | Some t, Num (c,_) -> Eq (t,Cst (c,1),loc) :: acc
           | _ when constructor_value ty arg -> acc
-          | _ -> raise Not_found) inputs args [] in
-      if fixed = [] then None else Some fixed
+          | _ -> raise Not_found) inputs args [])
     with Not_found -> None in
   try
     iter_package_steps ~gamma ~name ~scheme ~body ~opening
       (fun _ ~constructors ~rhs ~live ~scope ~key ~result ~admission ~post
           ~bands ~required ~successor loc ->
          let variable = function Var _ -> true | _ -> false in
-         if not (VarSet.mem key scope && VarSet.subset (vars_of_map fvs_typ inputs) scope &&
+         if not (Option.fold ~none:true ~some:(fun key -> VarSet.mem key scope) key &&
+                 VarSet.subset (vars_of_map fvs_typ inputs) scope &&
                  List.for_all variable (snd (unwind_app rhs)) &&
                  List.for_all variable (snd (unwind_app live))) then raise Not_found;
          let check inputs fixed =
@@ -8806,9 +8814,12 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
                    ~result ~admission:(fixed @ admission) ~post ~bands ~required ~successor loc with
            | None -> ()
            | Some (sampled,payload,bound) ->
-             let msg = Format.asprintf "%s%a for recursive result %a at %a"
+             let at ppf = function
+               | [] -> ()
+               | inputs -> Format.fprintf ppf " at %a" NumDefs.pr_formula inputs in
+             let msg = Format.asprintf "%s%a for recursive result %a%a"
                  successor_bound_msg NumDefs.pr_atom bound NumDefs.pr_term payload
-                 NumDefs.pr_formula (fixed @ sampled) in
+                 at (fixed @ sampled) in
              raise (Refuted_step (msg,expr_loc live)) in
          List.iter (fun (_,args) ->
              if List.for_all (matches_arm args) constructors then
@@ -8819,7 +8830,7 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
                | Some _ as t -> t
                | None when inhabited (Lazy.force known) ty -> None
                | None -> raise Not_found) inputs in
-           if terms <> [] then sampled := (fun () -> check terms []) :: !sampled);
+           sampled := (fun () -> check terms []) :: !sampled);
     List.iter (fun sample -> sample ()) (List.rev !sampled);
     None
   with Refuted_step (msg,loc) -> Some (Contradiction (Num_sort,msg,None,loc))
