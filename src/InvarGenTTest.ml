@@ -10622,6 +10622,15 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           let outcome, spliced = report true "need_pos ()" in
           assert_equal Holes.Guard_failed outcome;
           assert_rejects "the types clash" Type_mismatch spliced));
+  "#1214 guard: the calls of a local that holds the guard leave its callers undecided" >:: (fun () ->
+      (* The type of [p] is no unknown of the check, since the guard stands
+         inside [p], so only the test for calls of [p] shows the first one. *)
+      let source use =
+        "let f : ∀n. Integer n → () = fun x -> let rec p u =\n\
+        \  (let rec g k = if ? then g (k - 1) + 1 else k in\n\
+        \   let rec h y = assert num (g y) <= 0; () in ()) in " ^ use ^ "\n" in
+      ignore (check_identity_refusal ~unverified:true (source "p x"));
+      guard_not_needed ~guards:["True"; "1 <= k"; "k <= 0"] (source "()"));
   "#1210 guard: a let that the branches can make open a package proves nothing" >:: (fun () ->
       (* Without the branches, [y] is an ordinary integer. The first branch
          gives [x] the type of a package, and the [let] of [y] can open it. *)

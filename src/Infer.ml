@@ -4407,9 +4407,10 @@ let chooses_index atoms sb ty facts =
     | Contract.Unimplied chosen -> chosen <> []
     | Contract.Unsat_premise | Contract.Limit _ -> true
 
-(* How many type constructors and variables [admits_scope] walks for one hole.
-   No hole of the examples, the test suite or the generated programs needs more
-   than 32,000, apart from the test of this limit. *)
+(* How many type constructors and variables [admits_scope] walks for one hole
+   as it tries its fillings. No hole of the examples, the test suite or the
+   generated programs needs more than 32,000, apart from the test of this
+   limit. *)
 let scope_types_limit = 1_000_000
 
 (* The equations between a filling and its uses have no solution. *)
@@ -6131,7 +6132,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  (* The precondition must leave the local some input, so all
                     that the item asks of the inputs counts. The input comes
                     before whatever the local's body binds, and after what the
-                    guard's own scope does. *)
+                    guard's own scope does.
+                    [recover] refuses a called local through the variables of
+                    its type. Those are not in [freed] when the hole stands
+                    inside the local, so its calls are looked for here too. *)
                  (match recover ~freed freed with
                   | Some more when List.for_all uncalled locals ->
                     let obligations, phi, univ, ex =
@@ -7672,6 +7676,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       | Contract.Unimplied rest -> rest = []
       | Contract.Unsat_premise | Contract.Limit _ -> false in
     let goal = solve h.hole_goal in
+    (* Whether [sb] maps the type variables of [vs] to distinct variables. *)
+    let stay_apart sb vs =
+      let images = List.map (fun v -> var_of_typ (subst_typ sb (TVar v)))
+          (VarSet.elements (VarSet.filter (fun v -> var_sort v = Type_sort) vs)) in
+      not (List.mem None images)
+      && List.compare_lengths images (unique_sorted images) = 0 in
     (* Whether a call leaves every index of the type free, so that only bounds
        with premises of their own restrict it. *)
     let frees_indices own ty bounds =
@@ -7696,12 +7706,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       match unify ~use_quants:false empty_q
               (subst_formula given_sep.cnj_typ equations) with
       | exception (Contradiction _ | NoAnswer _) -> true
-      | sep ->
-        let images = List.map (fun v -> var_of_typ (subst_typ sep.cnj_typ (TVar v)))
-            (VarSet.elements (VarSet.filter (fun v -> var_sort v = Type_sort)
-                                (VarSet.union in_scope rigid))) in
-        List.mem None images
-        || List.compare_lengths images (unique_sorted images) <> 0 in
+      | sep -> not (stay_apart sep.cnj_typ (VarSet.union in_scope rigid)) in
     (* Whether a call under a premise says more than some caller needs. A
        filling has one type for all callers, so a bound on their indices leaves
        the constructors of that type to be stated. Equal types do not: the
@@ -8088,17 +8093,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            their common type, as [fun x -> x] meets [Integer 0 → Integer n]
            and [Integer m → Integer 1]. One call must state the others, and
            calls that relate several indices must agree. *)
-        let stay_apart vs =
-          let images = List.filter_map (fun v ->
-              if var_sort v = Type_sort
-              then Some (var_of_typ (subst_typ sep.cnj_typ (TVar v))) else None)
-              (VarSet.elements vs) in
-          not (List.mem None images)
-          && List.compare_lengths images (unique_sorted images) = 0 in
         let combined = match types with
           | [] | [_] -> true
           | _ -> List.for_all (fun ty -> indices ty < 2) types
-                 && List.exists (fun ty -> stay_apart (fvs_typ ty)) types in
+                 && List.exists (fun ty -> stay_apart sep.cnj_typ (fvs_typ ty)) types in
         if not combined then `Conflict
         else
           (* Where a call's variable equals one of the scheme's, the report
@@ -8323,12 +8321,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      An unmarked hole then keeps its report, which is nearly always right.
      A filling's type can grow exponentially in the program, as it can in
      inference. A definition that calls another one on its own result squares
-     what it holds. The answer is [Some false] past [scope_types_limit]. *)
+     what it holds. The answer is [Some false] past [scope_types_limit], which
+     counts the work on the fillings. The program's own types are as large as
+     inference made them, and the check copies them without counting. *)
   let admits_scope h =
     let new_type = TCons (CNam "a new type", []) in
     let walked = ref 0 in
-    (* The check takes types apart only here, so it stops before it walks or
-       copies more than the limit. *)
+    (* The types that a filling gives are taken apart only here, so the check
+       stops before it walks or copies more of them than the limit. *)
     let children t =
       incr walked;
       if !walked > scope_types_limit then raise Exit;
