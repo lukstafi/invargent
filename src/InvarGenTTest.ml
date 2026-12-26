@@ -24959,10 +24959,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
              (contains out needle) in
          let in_dir f = with_export_dir ~prefix:"invargent_1204_" f in
-         let run source = in_dir (fun dir ->
-             let file = Filename.concat dir "p.gadt" in
-             write_text_file file source;
-             run_cli ~streams:Merged ["-no_ml"; file]) in
+         let run = run_cli_on_source ~streams:Merged ["-no_ml"] in
+         let accepted (st, out, _) =
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st in
          List.map (fun (label, decl, scheme) ->
              label >:: (fun () ->
                let source = program ~decl scheme in
@@ -24973,11 +24972,12 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                    let scheme_of x = Terms.pr_to_str Terms.pr_typscheme (List.assoc x sigs) in
                    assert_equal ~printer:Fun.id (scheme_of "source") (scheme_of "alias"))
                  [false; true];
+               (* The printer need not repeat the source's spelling. *)
                in_dir (fun dir ->
-                   let st, out, _ =
-                     verify_interface ~streams:Merged dir ["-no_ml"] source
-                       ("val alias : " ^ scheme ^ "\n") in
-                   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st)))
+                   let file = Filename.concat dir "p.gadt" in
+                   write_text_file file source;
+                   accepted (run_cli ~streams:Merged ["-no_ml"; file]);
+                   accepted (run_cli ~streams:Merged ["-verify"; "-no_ml"; file]))))
            ["bounds on a private index", cell, half;
             "a private half", cell, even;
             "two private summands", cell,
@@ -24986,9 +24986,18 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             "a public combination", cell, "∀i, j[0 ≤ i ∧ 0 ≤ j]. Cell (2 i + 3 j)";
             "a function", cell, "∀n, k[" ^ bounds "7" ^ "]. Cell n → Cell n";
             "a type parameter", cell, "∀a, n, k[" ^ bounds "7" ^ "]. Cell n → a → (a, Cell n)";
+            "an unlisted private index", cell, "∀n[" ^ bounds "7" ^ "]. Cell n";
+            "an unlisted public multiple", cell, "Cell (2 n)";
+            "a repeated bound", cell, "∀n, k[" ^ bounds "7" ^ " ∧ 0 ≤ k]. Cell n → Cell n";
+            "a zero summand", cell, "∀i, j[0 ≤ i ∧ 0 ≤ j]. Cell (2 i + 3 j + 0)";
             "a rational parameter equal to an integer", "datatype Cell : num\n",
             "∀x, k[x = k]. Cell x"]
          @ [
+           "a contract may rename the source's indices and list them or not" >:: (fun () ->
+             let unlisted = "∀i[2 j ≤ i ∧ i ≤ 2 j + 1 ∧ 0 ≤ j ∧ 3 j ≤ i + 7]. Cell i" in
+             List.iter (fun (scheme, written) ->
+                 accepted (run (program ~alias:("alias : " ^ written) scheme)))
+               [half, unlisted; unlisted, half]);
            "the exported alias runs" >:: (fun () ->
              let _, annot = infer_source ~check:true (program half) in
              ignore (compile_exported_ml
@@ -25020,6 +25029,8 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             ["the rational projection", half, "∀n[n ≤ 17 ∧ 0 ≤ n]. Cell n", congruence;
              "a weaker bound", half, "∀n, k[" ^ bounds "8" ^ "]. Cell n",
              "numerical abduction failed";
+             "a weaker bound on an unlisted index", "∀n[" ^ bounds "7" ^ "]. Cell n",
+             "∀n[" ^ bounds "8" ^ "]. Cell n", "numerical abduction failed";
              "a weaker bound on a function", "∀n, k[" ^ bounds "7" ^ "]. Cell n → Cell n",
              "∀n, k[" ^ bounds "8" ^ "]. Cell n → Cell n", "numerical abduction failed";
              "a type that forgets parity", even, "∀n[0 ≤ n]. Cell n",
