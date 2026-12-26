@@ -7903,12 +7903,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                |> subst_formula sb |> List.rev_append facts) in
         (* One input that reaches an arm is enough, so the inputs under which a
            conditional requirement holds can serve. The hole must not decide its
-           premise. *)
+           premise. Only an arm that depends on the hole asks for these. *)
         let worlds, solve_given =
           let vs = VarSet.union hole visible in
           let facts, defs = facts_over vs in
           let solve phi = defs (solve_here phi) in
-          List.map (fun more ->
+          lazy (List.map (fun more ->
               at_calls ~own:Fun.id [] VarMap.empty (vs, more @ facts))
             ([] :: List.filter_map (fun {Holes.premise; conclusion} ->
                  let premise = solve premise in
@@ -7916,7 +7916,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  && VarSet.subset (fvs_formula premise) vs
                  then Some (premise @ List.filter (fun a ->
                      VarSet.subset (fvs_atom a) vs) (solve conclusion))
-                 else None) conditional),
+                 else None) conditional)),
           defs in
         let instances, facts = at_calls ~own [] VarMap.empty
             (hole, fst (facts_over hole)) in
@@ -7954,7 +7954,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     (* Such inputs also have to lead to the arm. *)
                     && let inputs = rest @ List.filter (fun a ->
                         VarSet.disjoint hole (fvs_atom a)) facts in
-                    witnesses [] inputs ~inner:(fvs_formula inputs)) worlds) in
+                    witnesses [] inputs ~inner:(fvs_formula inputs))
+                  (Lazy.force worlds)) in
         let hole_types = VarSet.filter (fun v -> var_sort v = Type_sort) hole in
         let outer = VarSet.union in_scope rigid in
         let needs_type under =
