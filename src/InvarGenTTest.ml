@@ -11605,14 +11605,37 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       undecided quantifier ("let (f, g) = (" ^ differing ^ ", fun x -> x)");
       run ~use:"let zero = f 0\nlet two = g 2\n" "1 <= x"
         "let (f, g) = ((fun x -> if ? then need_pos x else ()), fun x -> x)";
+      (* A guard can give an argument a narrower type, or two arguments one
+         type. The later definitions decide whether [f] can afford that. *)
+      let one = "let f k = if ? then need_pos k else ()\n" in
+      let shared =
+        "external let same : ∀a. a → a → () = \"fun _ _ -> ()\"\n\
+         let f k x y = if ? then need_pos k else same x y\n" in
+      let box = "datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" in
+      List.iter (fun source -> guard_proposed (need_pos ^ source) "1 <= k")
+        [one ^ "let later () = f 0";
+         one ^ box ^ "let boxed () = Box (f 1)\nlet later () = boxed ()";
+         one ^ "let f x = x\nlet later () = f True";
+         shared ^ "let later () = f 0 1 1";
+         shared ^ "let later () = f 0 True False"];
+      List.iter (fun (expected, source) ->
+          undecided quantifier source;
+          assert_rejects source expected (splice_guard (need_pos ^ source) "1 <= k"))
+        [Type_mismatch, one ^ "let later () = f True";
+         Type_mismatch, one ^ "let g x = f x\nlet later () = g True";
+         Type_mismatch, one ^ box ^ "let later () = f (Box 1)";
+         Num_abduction, shared ^ "let later () = f 0 0 1";
+         Type_mismatch, shared ^ "let later () = f 0 0 True"];
+      (* Where a later use fails anyway, the guard could break it again. *)
+      undecided ~reports:refused_guard_reports quantifier (one ^ "let later () = f (need_pos 0)");
       (* A comparison is not enough, or one arm of [h] would be dead. *)
       undecided quantifier "let f x y = if ? then (need_pos x; need_pos y) else ()";
       undecided quantifier
         "let f x = let rec h j = j in if ? then (need_pos x; need_pos (h (x - 1))) else ()";
       (* The branches of another guard are out of the proposal's sight. *)
-      List.iter (fun (_, g) -> assert_equal None g.Holes.guard_edit)
+      assert_equal [None; None] (List.map (fun (_, g) -> g.Holes.guard_edit)
         (guard_reports (need_pos ^
-           "let f x = let _ = (if ? then need_pos x else ()) in if ? then need_pos x else ()")));
+           "let f x = let _ = (if ? then need_pos x else ()) in if ? then need_pos x else ()"))));
   "#1201 guard: an inconclusive check says why it gave up" >:: (fun () ->
       let loop arms =
         "external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = \"fun _ x -> x\"\n\

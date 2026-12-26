@@ -12505,16 +12505,26 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             && (List.exists (fun (a, b) ->
                     expr_uses_typed_var names a || expr_uses_typed_var names b) guards
                 || expr_uses_typed_var names body)) cls in
-    let uses_unavailable = function
-      | _ when Strings.is_empty !unavailable -> false
+    let item_uses names = function
+      | _ when Strings.is_empty names -> false
       | LetRecVal (_, x, e, _, tests, _) ->
-        let names = Strings.remove x !unavailable in
+        let names = Strings.remove x names in
         not (Strings.is_empty names)
         && List.exists (expr_uses_typed_var names) (e :: tests)
       | LetVal (_, _, e, _, _) ->
-        expr_uses_typed_var !unavailable e
+        expr_uses_typed_var names e
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
         false in
+    (* The items up to the last one that uses one of [names], directly or
+       through a definition between them. *)
+    let through_last_use names items =
+      let _, _, kept = List.fold_left (fun (names, seen, kept) source ->
+          let item = snd source in
+          let seen = source :: seen in
+          if item_uses names item then add_strings (bound_names item) names, seen, seen
+          else List.fold_right Strings.remove (bound_names item) names, seen, kept)
+          (names, [], []) items in
+      List.rev kept in
     (* Runs [f] with a private driver and undoes what it does to the state. *)
     let diagnose ?bindings driver f =
       let saved_flags = Defs.save_solver_flags () in
@@ -12532,6 +12542,33 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         (fun () ->
            fst (Strategy.preserving_reached (fun () ->
                f (Proposer.fork_for_diagnostics ?bindings driver)))) in
+    (* Undoes the declarations that [f] makes among later items. *)
+    let undeclaring f =
+      let saved = Proposer.save ~include_constructors:true () in
+      let saved_lattice = LatticeDefs.current_lattice () in
+      let saved_declared = Hashtbl.copy declared in
+      Fun.protect
+        ~finally:(fun () ->
+            Hashtbl.reset declared;
+            Hashtbl.replace_seq declared (Hashtbl.to_seq saved_declared);
+            LatticeDefs.set_lattice saved_lattice;
+            Proposer.restore saved)
+        f in
+    (* Why inference refuses an item when it tests a claim, if it does. *)
+    let confirming ?check_guards ~driver ordinal source rest =
+      match infer_one ?check_guards ~ordinal ~driver ~rigid_without_chi:true
+              ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse
+              ~on_holes:(Some ignore) source rest with
+      | () -> None
+      | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
+                  | Report_toplevel (msg, _)) -> Some msg
+      | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
+                  | NumDefs.Coefficient_overflow _) -> Some "numeric limit" in
+    let rec all_confirmed ~driver ordinal = function
+      | [] -> true
+      | source :: rest ->
+        confirming ~driver ordinal source rest = None
+        && all_confirmed ~driver (ordinal + 1) rest in
     (* The comparison of the branches reads some requirements of the callers and
        of the branches, and not others. So a report that no guard is needed
        stands only when inference types the item with a guard that says nothing
@@ -12540,7 +12577,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        not show that a guard is needed, or that the edit is wrong. An undecided
        report gives way to the first of its proposals that inference accepts
        without asking more of the arguments of an inferred definition, on which
-       a later one may rely (#1201).
+       a later one may rely (#1201). The proposal can still give an argument
+       a narrower type, such as an integer where any type would do. Many
+       right guards do, so it must leave the later definitions that use the
+       item well typed.
        [before] is the state that the item's own inference started from. That
        inference has solved the item's packages by the time of the report. *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
@@ -12558,14 +12598,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               Proposer.restore (Lazy.force before);
               (* The item's other holes stay open, and their reports are not
                  needed. *)
-              match infer_one ~check_guards ~ordinal ~driver ~rigid_without_chi:true
-                      ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse ~on_holes:(Some ignore)
-                      (packages, item) rest with
-              | () -> accept driver
-              | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
-                          | Report_toplevel (msg, _)) -> Some msg
-              | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
-                          | NumDefs.Coefficient_overflow _) -> Some "numeric limit") in
+              match confirming ~check_guards ~driver ordinal (packages, item) rest with
+              | None -> accept driver
+              | refusal -> refusal) in
         Option.map (fun msg ->
             (* The later lines of a message show types of the second run. *)
             let msg = List.hd (String.split_on_char '\n' msg) in
@@ -12584,17 +12619,25 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let lhs, rhs = Parser.comparison Lexer.token lexbuf in
         refusal ?accept "this guard" (Comparison (lhs, rhs)) in
       let narrowed driver =
-        let written = match item with
-          | LetRecVal (_, _, _, Some w, _, _) | LetVal (_, _, _, Some w, _) -> not w.flexible
-          | _ -> false in
-        if written then None else
-          let filled = List.find_map (function
-              | ILetRecVal (_, _, _, scheme, _, _, _, _)
-              | ILetVal (_, _, _, scheme, _, _, _, _) -> Some scheme
-              | _ -> None) (List.rev (snd (Proposer.results driver))) in
-          match r.Holes.item_scheme, filled with
-          | Some before, Some after when not (narrows_arguments ~before ~after) -> None
-          | _ -> Some ("this guard narrows the type of " ^ r.item) in
+        let filled = List.find_map (function
+            | ILetRecVal (_, _, _, scheme, _, _, _, _)
+            | ILetVal (_, _, _, scheme, _, _, _, _) -> Some scheme
+            | _ -> None) (List.rev (snd (Proposer.results driver))) in
+        match r.Holes.item_scheme, filled with
+        | Some before, Some after when not (narrows_arguments ~before ~after) -> None
+        | _ -> Some ("this guard narrows the type of " ^ r.item) in
+      let breaks_user driver =
+        let users = through_last_use (strings_of_list (bound_names item)) rest in
+        if undeclaring (fun () -> all_confirmed ~driver (ordinal + 1) users) then None
+        else Some ("a later definition fails with this guard in " ^ r.item) in
+      let accept driver = match item with
+        (* The edit does not change a written type. *)
+        | LetRecVal (_, _, _, Some { flexible = false; _ }, _, _)
+        | LetVal (_, _, _, Some { flexible = false; _ }, _) -> None
+        | _ ->
+          match narrowed driver with
+          | None -> breaks_user driver
+          | refusal -> refusal in
       let confirmed = match r.Holes.guard with
         | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
           let guard = match guard_kind with
@@ -12609,7 +12652,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         Option.value ~default:confirmed (List.find_opt (fun p ->
             match p.Holes.guard with
             | Some { Holes.guard_edit = Some edit; _ } ->
-              edit_refusal ~accept:narrowed edit = None
+              edit_refusal ~accept edit = None
             | _ -> false) (Lazy.force r.proposals))
       | _ -> confirmed in
     let run_item ordinal source rest =
@@ -12678,7 +12721,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let name, loc = struct_item_name_loc item in
         (* A size limit that escapes the item's search names the item. *)
         let committed =
-          not (uses_unavailable item) &&
+          not (item_uses !unavailable item) &&
           try NumDefs.locate_size_limit name loc (fun () -> run_item ordinal source rest)
           with Not_found ->
             let backtrace = Printexc.get_raw_backtrace () in
