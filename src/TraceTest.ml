@@ -793,7 +793,21 @@ let rec outer : ∀e[e ≤ A]. Cap e → Cap e = fun x ->
         let needs = "need_pos x; " in
         assert_equal ~printer:(String.concat "\n")
           [primary; "TRACE item outer guard_confirmation"] (guard_items ~needs "5");
-        assert_equal ~printer:(String.concat "\n") [primary] (guard_items ~needs "3"));
+        assert_equal ~printer:(String.concat "\n") [primary] (guard_items ~needs "3");
+        (* Nor is a branch's own definition a reason to ask inference when the
+           checker, which has the last word, is off (#1155). *)
+        let own checked =
+          let enabled = !Checker.enabled in
+          Fun.protect ~finally:(fun () -> Checker.enabled := enabled) (fun () ->
+              Checker.enabled := checked;
+              let _, lines = Trace.capture ~search:false ~answers:true (fun () ->
+                  InvarGenTTest.guard_reports
+                    "let outer x = let rec g k = if ? then g (k - 1) + 1 \
+                     else (let rec h j = j in h k) in g x\n") in
+              List.filter is_item lines) in
+        assert_equal ~printer:(String.concat "\n")
+          [primary; "TRACE item outer guard_confirmation"] (own true);
+        assert_equal ~printer:(String.concat "\n") [primary] (own false));
 
     "per-pass answer trace prints proposed preconditions and postconditions" >:: (fun () ->
         let strip_time line =

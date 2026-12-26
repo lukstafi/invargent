@@ -19,7 +19,8 @@
 
     The test reads the edit that an editor would apply. A report makes no claim
     here when it says that the question is undecided or that the edit is
-    withheld. The test runs without the checker. *)
+    withheld. The test runs without the checker, although a report can rest on
+    it (#1155). *)
 
 open OUnit
 
@@ -365,7 +366,7 @@ let families = [
         (List.concat_map (fun use -> [false, use; true, use])
            ["let _ = g x in ()"; "assert num x <= (g x); ()"; local_precondition ^ "h 0";
             "let rec h y = (let _ = pick (g 1) (g y) in ()) in ()"]);
-    marks = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr";
+    marks = "==rr=rrrrr==r=r=rrr=rr=rr==rrrrrrrrrrrr===rrrrrrrrrrrrrrrrrrrrr=rr=rr=rr=rrrrrrrr";
     known = [] };
   { name = "a caller that wants another type"; step = 7;
     programs = combine (fun nested choice (result, use) ->

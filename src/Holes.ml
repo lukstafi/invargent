@@ -135,6 +135,14 @@ let withdraw_not_needed reason r =
         { g with guard_outcome = Guard_undecided; else_status = None;
                  guard_reason = Some reason }) r.guard }
 
+(** An undecided report that says, after all, that no guard is needed (#1155). *)
+let claim_not_needed r =
+  { r with guard = Option.map (fun g ->
+        { g with guard_outcome = Guard_not_needed; guard_reason = None;
+                 else_status = (match g.guard_kind with
+                     | Guard_if | Guard_eif -> Some Else_unreachable
+                     | Guard_when -> None) }) r.guard }
+
 (** The report with its comparison, but without an edit to apply. *)
 let withhold_edit reason r =
   { r with guard = Option.map (fun g ->
