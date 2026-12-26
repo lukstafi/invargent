@@ -7576,7 +7576,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         | _ -> refusal in
   (* A refusal concerns what the hole must be. The arms of a split depend only
      on the type of its scrutinee and on the facts in scope, so they are listed
-     all the same, and each has the refusal in place of a goal (#1206). An arm
+     all the same, and each has the refusal in place of a goal (#1206). So does
+     the split, which keeps its facts and the variables in scope. An arm
      that contradicts the facts is dead only while they hold, and a filling can
      change what inference chose with the hole open. So an inferred
      precondition does not count here, and where the facts have an index whose
@@ -7585,10 +7586,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | Holes.Unavailable _, Some (scrutinee, _) ->
       let facts = List.concat_map observed_with_links h.hole_scope in
       let chosen = lazy (chooses_index (fst (Lazy.force item_atoms)) sb scrutinee facts) in
-      let without_goal = function
-        | pat, Holes.Open arm ->
-          pat, Holes.Open {arm with Holes.status = r.status; goal = None; any_type = false;
-                                    requires = []; conditional = []}
+      let without_goal report =
+        {report with Holes.status = r.status; goal = None; any_type = false;
+                     requires = []; conditional = []} in
+      let refused_arm = function
+        | pat, Holes.Open arm -> pat, Holes.Open (without_goal arm)
         | _, Holes.Impossible as arm when not (Lazy.force chosen) -> arm
         | pat, Holes.Impossible -> pat, Holes.Open r in
       let listed = try_report h.hole_loc (fun () ->
@@ -7601,8 +7603,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                        | _ -> true) h.hole_scope} in
           report_with_entry ~plain:false ~unguarded:(ref None) h given [] []
             (unify ~use_quants:false empty_q given, plain_entry)) in
-      {r with split = Option.map (fun s ->
-           {s with Holes.arms = List.map without_goal s.Holes.arms}) listed.split}
+      {(without_goal listed) with split = Option.map (fun s ->
+           {s with Holes.arms = List.map refused_arm s.Holes.arms}) listed.split}
     | _ -> r in
   let seen = Hashtbl.create 8 in
   List.filter_map (fun h ->
