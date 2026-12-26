@@ -10888,7 +10888,9 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         let _, out, _, _ = run_hole_cli ~args source in
         assert_bool out (contains out text) in
       let reason = refused_edit "f" "Unreachable match arm" in
-      has [] ("    else branch: checks under negation\n    edit withheld: " ^ reason);
+      has [] ("  guard (if): 1 ≤ n\n    carried by: n in x : Integer n\n\
+              \    else branch: checks under negation\n    edit withheld: " ^ reason);
+      has ["-holes_json"] "\"condition\": [\"1 ≤ n\"]";
       has ["-holes_json"] ("\"reason\": \"" ^ reason ^ "\", \"replacement\": null");
       (* The option that lets an arm be dead lets the program type. *)
       has ["-allow_dead_code"] "suggest: 1 <= x");
