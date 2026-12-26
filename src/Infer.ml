@@ -8128,6 +8128,26 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
      with Not_found -> None)
   | _ -> None
 
+let index_variable = function
+  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+  | Alien (Order_term (OrderDefs.OVar v))
+  | Alien (Lattice_term (LatticeDefs.LVar v)) -> Some v
+  | _ -> None
+
+(* Whether some integer index of a scheme is nowhere an argument of its type
+   on its own: it is private, or occurs only within a sum or a multiple. The
+   search eliminates such an index over the rationals, so for
+   [∀n, k[n = 2 k]. Cell n] it answers [∀n. Cell n], odd [n] included. *)
+let eliminates_integer (vs,_,ty) =
+  let argument t = match index_variable t with
+    | Some v -> VarSet.singleton v
+    | None -> VarSet.empty in
+  let arguments = typ_fold
+      { (typ_make_fold VarSet.union VarSet.empty) with
+        fold_tvar = (fun v -> argument (TVar v));
+        fold_alien = (fun a -> argument (Alien a)) } ty in
+  List.exists (fun v -> var_sort v = Int_sort && not (VarSet.mem v arguments)) vs
+
 (* The renaming of [actual]'s binders, taken in order, that turns it into
    [written]. An interface repeats the scheme of a source for its alias. Ten
    private indices, as in [folded_quadratic_cycle], are too many to project. *)
@@ -8156,25 +8176,22 @@ let covers_numeric_alias actual written loc =
   let renames = numeric_scheme_renaming actual written <> None in
   let vs,phi,result = freshen_val_scheme actual in
   let _,premise,expected = freshen_val_scheme written in
+  let inhabited premise = NumLinear.Linear.(cycle_point (cycle_rows premise)) <> None in
   match result,expected with
+  | _ when renames && eliminates_integer actual ->
+    (try inhabited (numeric_admission premise) with Not_found -> false)
   | TCons (name,ts),TCons (head,us) when head=name && List.length ts=List.length us &&
       List.for_all typ_is_numeric (ts @ us) &&
       not (VarSet.subset (fvs_formula phi) (fvs_typ result)) ->
     (try
        let premise = numeric_admission premise in
-       if renames then NumLinear.Linear.(cycle_point (cycle_rows premise)) <> None else
+       if renames then inhabited premise else
        let eqs = List.map2 (fun t u -> NumDefs.Eq (NumLogic.num_of t,NumLogic.num_of u,loc)) ts us in
        NumLinear.cycle_alias ~budget:!GuardBudget.abd_timeout_count
          ~premise ~hidden:(vars_of_list vs)
          (eqs @ numeric_admission phi) loc
      with Not_found -> false)
   | _ -> false
-
-let index_variable = function
-  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
-  | Alien (Order_term (OrderDefs.OVar v))
-  | Alien (Lattice_term (LatticeDefs.LVar v)) -> Some v
-  | _ -> None
 
 (* A first-order input with constructor heads and bare index variables
    determines a ground substitution for every hole it exposes. Align those
@@ -11490,6 +11507,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let alias_layer = match source with
           | [], LetVal (docu, (PVar (x, _) as pat), Var (y, lc), written, loc) ->
             let written_sch = Option.map (fun w -> w.scheme) written in
+            let reuse old = Answer (direct_answer
+                (build_alias_candidate ?witness:(identity_witnesses old)
+                   docu pat y lc written_sch loc x old)) in
             [
               make_layer [
                 {
@@ -11498,16 +11518,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       match List.assoc_opt y p.ctx.gamma, written_sch with
                       | Some old, Some s when covers_numeric_alias old s loc ->
                         Some (fun () ->
-                            let witness = match s with
-                              | svs, sphi, TCons (_, us) ->
-                                (match numeric_scheme_renaming old s with
-                                 | Some renaming ->
-                                   identity_witnesses old
-                                     ~enclosing:(fun v -> VarMap.find v renaming)
-                                 | None ->
-                                   try opening_witnesses ~premise:sphi ~outer:svs old us lc
-                                   with Not_found -> None)
-                              | _ -> None in
+                            let witness = match numeric_scheme_renaming old s, s with
+                              | Some renaming, _ ->
+                                identity_witnesses old
+                                  ~enclosing:(fun v -> VarMap.find v renaming)
+                              | None, (svs, sphi, TCons (_, us)) ->
+                                (try opening_witnesses ~premise:sphi ~outer:svs old us lc
+                                 with Not_found -> None)
+                              | None, _ -> None in
                             let (svs, _, _) = s in
                             let solved =
                               if rigid_without_chi then Contract.empty_item_solved
@@ -11520,11 +11538,17 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 };
                 {
                   switch = Some Strategy.alias_reuse;
+                  ask = Instead (fun p ->
+                      match List.assoc_opt y p.ctx.gamma, written_sch with
+                      | Some old, None when eliminates_integer old ->
+                        Some (fun () -> reuse old)
+                      | _ -> None);
+                };
+                {
+                  switch = Some Strategy.alias_reuse;
                   ask = On_failure (fun p fail ->
                       match List.assoc_opt y p.ctx.gamma, written_sch, fail.exn with
-                      | Some old, None, NoAnswer _ ->
-                        Some (fun () ->
-                            Answer (direct_answer (build_alias_candidate docu pat y lc written_sch loc x old)))
+                      | Some old, None, NoAnswer _ -> Some (fun () -> reuse old)
                       | _ -> None);
                 };
               ];
