@@ -2,7 +2,7 @@ Place for TODOs/FIXMEs, especially if not expressed in other places. See README.
 
 * TODO: calibrate timeout parameters (number of iterations before forced exit from simple abduction, joint abduction etc.)
 * TODO: more parsimonious use of parentheses in printing expressions and types.
-* TODO: term abduction seems to no longer need alien premises. Rethink and remove.
+* TODO: term abduction seems to no longer need alien premises: `TermHost.abd` passes it the numeric, order and lattice facts of each branch, and the test suite passes without them. Rethink and remove.
 * FIXME: report missing datatype declarations.
 * FIXME: check consistency of the order of `w` variables throughout `NumS`.
 * FIXME: optimize solved form of numerical inequalities by only storing GLB and LUB constants.
