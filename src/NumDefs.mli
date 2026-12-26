@@ -161,12 +161,12 @@ val scale_term : int -> int -> term -> term
 (** Convert a rational to a reduced [(num, den)] pair when both fit in OCaml [int]. *)
 val source_fraction_opt : Num.num -> (int * int) option
 
-(** Raised where an exact rational is converted to source coefficients and
-    its reduced numerator or denominator does not fit an [int]. Exact
-    arithmetic itself never raises it. *)
-(** A number has no spelling in source coefficients. The numeric layer raises
-    no other exception for this. [Search] and [Infer.with_numeric_range_error]
-    turn it into a [Terms.NoAnswer] with a location.
+(** A rational has no spelling in source coefficients, because its reduced
+    numerator or denominator does not fit an [int]. Only the conversion to
+    source coefficients raises this. Exact arithmetic never does. The numeric
+    layer raises no other exception for it. [Search] and
+    [Infer.with_numeric_range_error] turn it into a [Terms.NoAnswer] with a
+    location.
     The argument locates the written constraint whose scale could not be
     recovered, or is [dummy_loc]. It is not the location of the row that
     overflows: a row keeps its location when an unrelated equation rewrites it. *)
