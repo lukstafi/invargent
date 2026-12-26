@@ -3851,6 +3851,42 @@ let rec index_equations lc acc = function
     Terms.A (Num_atom NumDefs.(Eq (NumLogic.num_of t1, NumLogic.num_of t2, lc))) :: acc
   | t1, t2 -> Eqty (t1, t2, lc) :: acc
 
+(* Whether the arguments of the functions in the scheme [after] have a
+   requirement that those in [before] lack, beyond the types they have. An index
+   is free where [before] leaves a type open. A requirement that cannot be
+   decided counts (#1201). *)
+let narrows_arguments ~before:(_, facts, before) ~after:(vs, phi, after) =
+  let vs, ren = freshening vs in
+  let phi = hvsubst_formula ren phi and after = hvsubst_typ ren after in
+  let shapes = Hashtbl.create 8 in
+  let rec equate acc = function
+    | TVar v, t when var_sort v = Type_sort ->
+      let shape = match Hashtbl.find_opt shapes v with
+        | Some shape -> shape
+        | None ->
+          let shape = erase_index_args (ref VarSet.empty) t in
+          Hashtbl.add shapes v shape; shape in
+      index_equations dummy_loc acc (shape, t)
+    | Fun (a, r), Fun (a', r') -> equate (equate acc (a, a')) (r, r')
+    | TCons (c, ts), TCons (c', ts')
+      when c = c' && List.compare_lengths ts ts' = 0 ->
+      List.fold_left equate acc (List.combine ts ts')
+    | t, t' -> index_equations dummy_loc acc (t, t') in
+  let rec arguments acc = function
+    | Fun (a, r), Fun (a', r') -> arguments (equate acc (a, a')) (r, r')
+    | TCons (c, ts), TCons (c', ts')
+      when c = c' && List.compare_lengths ts ts' = 0 ->
+      List.fold_left arguments acc (List.combine ts ts')
+    | TVar _, Fun (a, r) -> arguments acc (Fun (unknown (), unknown ()), Fun (a, r))
+    | TVar _, TCons (_, ts) ->
+      List.fold_left (fun acc t -> arguments acc (unknown (), t)) acc ts
+    | _ -> acc
+  and unknown () = TVar (fresh_typ_var ()) in
+  let indices = List.filter (function Terms.A _ -> true | _ -> false) in
+  let asked = arguments [] (before, after) @ indices phi in
+  not (Contract.has_witnesses ~facts:(indices facts) ~chosen:(vars_of_list vs)
+         ~inner:VarSet.empty ~later:VarSet.empty (List.map (fun a -> [], a) asked))
+
 (* The types at which [cn] calls predicate [i], at any depth. *)
 let rec chi_calls i acc = function
   | A atoms ->
@@ -4137,7 +4173,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     {Holes.loc; item; item_scheme = Some scheme;
      status = Holes.Unavailable msg; goal = None;
      any_type = false; given = []; requires = []; conditional = []; bindings = []; split = None;
-     guard = None} in
+     guard = None; proposals = lazy []} in
   let try_report loc f =
     try f () with
     | (Contradiction _ | NoAnswer _ | Report_toplevel _
@@ -4541,7 +4577,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       | _ -> false in
     {Holes.loc = h.hole_loc; item; item_scheme = Some scheme; status = Holes.Goal;
      goal = Some goal; any_type; given; requires; conditional; bindings = locals @ outer;
-     split = None; guard = None},
+     split = None; guard = None; proposals = lazy []},
     raw_scrut, scrut_shown, typ_sb, rename, raw_locals, raw_outer, requires_sep in
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
   (* The item's constraint holds every atom on a variable it generated, while
@@ -4660,8 +4696,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                      shared_uses = lazy {uses = []; atoms = []; lets = VarSet.empty; hosts = VarMap.empty};
                      caller_atoms = None; instance_vars = VarSet.empty; loop = None;
                      unowned = VarSet.empty} in
-  let guard_entry h gh given_sep requires =
-    let locals = if gh.gh_kind <> Guard_if || gh.gh_then_holes then [] else
+  (* With [open_types], what the branches say of an inferred type counts for the
+     goal too, and in every definition. The goal's own indices are then open. *)
+  let guard_entry ?(open_types = false) h gh given_sep requires =
+    let locals =
+      if gh.gh_then_holes || gh.gh_kind <> Guard_if && not open_types then [] else
         List.filter_map (fun o -> match Lazy.force o with
             | Local_precond (PredVarU (i, TVar b, _), Some uses) -> Some (i, (b, uses))
             | _ -> None) h.hole_scope in
@@ -4693,7 +4732,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  o.hole_loc = h.hole_loc || not (VarSet.mem v (dependent o))) observations
            | _ -> false)
       | _ -> false in
-    if locals = [] then
+    if locals = [] && not open_types then
       let links = if free_result () then drop_reflexive links else links in
       (given_sep, {plain_entry with local_preconds = links}), None
     else
@@ -4755,7 +4794,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let inputs = VarSet.filter (fun v ->
           var_sort v = Type_sort
           && (open_guard_inputs
-              || VarSet.mem v candidates && not (VarSet.mem v rigid_here))) in_locals in
+              || VarSet.mem v candidates && not (VarSet.mem v rigid_here)))
+          (if open_types then VarSet.union in_locals (fvs_typ goal) else in_locals) in
       let fixed = VarSet.diff (VarSet.union visible (fvs_typ goal)) inputs in
       (* A call can force the same structure on an open outer argument.
          Erasure below still gives the two inputs independent indices. *)
@@ -5107,6 +5147,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    callers = List.map instance uses }
           | _ -> None in
         let linked = fvs_formula (subst_formula cnj_typ links) in
+        let open_result = if not open_types then open_result else
+            let typed t = fvs_typ (subst_typ cnj_typ t) in
+            VarSet.union open_result (VarSet.diff (typed goal)
+                (List.fold_left (fun vs t -> VarSet.union vs (typed t))
+                   VarSet.empty local_types)) in
         {given_sep with cnj_typ},
         {local_preconds = sep_formula entry @ entry.cnj_so; open_result;
          linked = VarSet.union linked rigid; calls; use_checks; identity_uses;
@@ -5120,11 +5165,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            | _ -> None)
         | _ -> None in
       hypothesis None, alternative in
-  let resolve_branch_cn ~chi_sb ~typ_sb ~local_chis:(chi_lo, chi_hi) cn =
+  (* With [skip_calls], the branch says nothing of the calls of inferred
+     definitions from outside it. *)
+  let resolve_branch_cn ?(skip_calls = false) ~chi_sb ~typ_sb ~local_chis:(chi_lo, chi_hi) cn =
     let unresolved = ref false in
     let subst_t t = subst_typ typ_sb (subst_typ sb t) in
     let subst_f f = subst_formula typ_sb (subst_formula sb f) in
-    let expand_atoms atoms =
+    let expand_atoms ?(skip_calls = false) atoms =
       let rec go vs_acc atoms_acc = function
         | [] -> vs_acc, List.rev atoms_acc
         | PredVarU (id, t, lc) :: rest ->
@@ -5133,6 +5180,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                reports [Undecided] if this branch is reachable, while dead
                branches are discarded first. *)
             go vs_acc (PredVarU (id, t, lc) :: atoms_acc) rest
+          else if skip_calls then go vs_acc atoms_acc rest
           else
             (match List.assoc_opt id chi_sb with
              | Some (vs, phi) ->
@@ -5173,7 +5221,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let rec walk = function
       | (ArmCheck _ | RigidInhab _) as c -> c
       | A atoms ->
-        let vs, atoms' = expand_atoms atoms in
+        let vs, atoms' = expand_atoms ~skip_calls atoms in
         if VarSet.is_empty vs then A atoms' else Ex (vs, A atoms')
       | And cns -> And (List.map walk cns)
       | Ex (vs, c) -> Ex (vs, walk c)
@@ -5377,8 +5425,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   (* [unguarded] receives what the arms say of their result, where the [then]
      arm checks without a guard. [unverified] receives the reason when the
      check cannot settle what the callers of an identity need. The report it
-     goes with then supposes that they hold. *)
-  let report_with_entry ~plain ~unguarded ?(unverified = ref None)
+     goes with then supposes that they hold. [proposals], if given, receives
+     reports with the comparisons that the branches ask for by themselves, and
+     the result says nothing of the guard. *)
+  let report_with_entry ?proposals ~plain ~unguarded ?(unverified = ref None)
       ?(result_bounds = fun _ -> []) h base_given
       base_requires conditional (base_given_sep, entry) =
     let extra_scrut = Option.map fst h.hole_cases in
@@ -6458,45 +6508,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                then Some Holes.Else_unreachable else None in
              mk_guard outcome ~comparisons:[] ~carriers:[] ~else_status ~edit:None
                ~reason:(unshared_result_reason result) in
-           match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
-                   ?else_input:else_input_opt then_input with
-           | Guard_abduce_failed msg ->
-             (match retry_else_result () with
-              | Some result -> report_unguarded result
-              | None ->
-                mk_guard Holes.Guard_failed ~comparisons:[] ~carriers:[]
-                  ~else_status:None ~edit:None ~reason:(Some msg))
-           | Guard_abduce_undecided msg ->
-             mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
-               ~else_status:None ~edit:None ~reason:(Some msg)
-           | Guard_no_guard_needed ->
-             if unwritten_eif_unconstrained then
-               mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
-                 ~else_status:None ~edit:None
-                 ~reason:(Some "unwritten eif has no written existential result type")
-             else
-               report_unguarded (check_unguarded_result ())
-           | Guard_abduced comps_raw ->
-             let else_status, cause = match gh.gh_else, else_input_opt with
-               | None, _ -> None, None
-               | Some _, None when else_has_holes ->
-                 Some (Holes.Else_undecided "else branch contains an unresolved hole"), None
-               | Some _, Some ei ->
-                 let v_else = gs.gs_check_else_negation ~comparisons:comps_raw ei in
-                 let v_final, cause = match v_else with
-                   | Guard_checks when unwritten_eif_unconstrained ->
-                     Guard_check_undecided "unwritten eif has no written existential result type", None
-                   | Guard_checks ->
-                     (match check_joint_if_result comps_raw with
-                      | Guard_checks, None ->
-                        check_known_type comps_raw
-                      | verdict -> verdict)
-                   | v -> v, None in
-                 (match v_final with
-                  | Guard_checks -> Some Holes.Else_checks
-                  | Guard_fails msg -> Some (Holes.Else_fails msg)
-                  | Guard_check_undecided msg -> Some (Holes.Else_undecided msg)), cause
-               | Some _, None -> None, None in
+           let report_abduced comps_raw ~else_status ~cause =
              let display_index v = norm_num_typ (hvsubst_typ rename (name_typ (TVar v))) in
              let comps_shown = List.map (fun comp ->
                  let named = NumDefs.hvsubst_atom nice_sb comp in
@@ -6540,7 +6552,80 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                                "conjunction of %d comparisons; single-comparison edits only"
                                (List.length comps_raw)) in
              mk_guard Holes.Guard_abduced ~comparisons:comps_shown ~carriers
-               ~else_status ~edit ~reason)
+               ~else_status ~edit ~reason in
+           (* What a branch asks of the indices in scope, with the calls of
+              inferred definitions left out: inference may give these other
+              types once the branch is there. The guard asks this for the
+              [then] branch, or denies it for the [else] branch. Only
+              inference can tell whether the comparison is enough. *)
+           let propose () =
+             let asked cn chis =
+               let arm = resolve_branch_cn ~skip_calls:true
+                   ~chi_sb:calls ~typ_sb ~local_chis:chis cn in
+               match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
+                       (wrap_body ~use_checks:[] arm) with
+               | Guard_abduced [comp] -> Some comp
+               | Guard_abduced _ | Guard_no_guard_needed
+               | Guard_abduce_failed _ | Guard_abduce_undecided _ -> None in
+             let denied = function
+               | NumDefs.Leq (l, r, loc) ->
+                 (* [l > r], with the constants together. *)
+                 let l, r = NumDefs.(leq_zero_sides (add (diff r l) (Cst (1, 1)))) in
+                 NumDefs.Leq (l, r, loc)
+               | comp -> comp in
+             let from_then = asked gh.gh_then_cn gh.gh_then_chis in
+             let from_else, else_status = match gh.gh_else with
+               | Some (cn, chis, _) ->
+                 Option.map denied (asked cn chis), Some Holes.Else_checks
+               | None -> None, None in
+             List.filter (function
+                 | {Holes.guard = Some {guard_edit = Some _; _}; _} -> true
+                 | _ -> false)
+               (List.map (fun comp -> report_abduced [comp] ~else_status ~cause:None)
+                  (Option.to_list from_then @ Option.to_list from_else)) in
+           match proposals with
+           | Some found -> found := propose (); outer_report
+           | None ->
+           match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
+                   ?else_input:else_input_opt then_input with
+           | Guard_abduce_failed msg ->
+             (match retry_else_result () with
+              | Some result -> report_unguarded result
+              | None ->
+                mk_guard Holes.Guard_failed ~comparisons:[] ~carriers:[]
+                  ~else_status:None ~edit:None ~reason:(Some msg))
+           | Guard_abduce_undecided msg ->
+             mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
+               ~else_status:None ~edit:None ~reason:(Some msg)
+           | Guard_no_guard_needed ->
+             if unwritten_eif_unconstrained then
+               mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
+                 ~else_status:None ~edit:None
+                 ~reason:(Some "unwritten eif has no written existential result type")
+             else
+               report_unguarded (check_unguarded_result ())
+           | Guard_abduced comps_raw ->
+             let else_status, cause = match gh.gh_else, else_input_opt with
+               | None, _ -> None, None
+               | Some _, None when else_has_holes ->
+                 Some (Holes.Else_undecided "else branch contains an unresolved hole"), None
+               | Some _, Some ei ->
+                 let v_else = gs.gs_check_else_negation ~comparisons:comps_raw ei in
+                 let v_final, cause = match v_else with
+                   | Guard_checks when unwritten_eif_unconstrained ->
+                     Guard_check_undecided "unwritten eif has no written existential result type", None
+                   | Guard_checks ->
+                     (match check_joint_if_result comps_raw with
+                      | Guard_checks, None ->
+                        check_known_type comps_raw
+                      | verdict -> verdict)
+                   | v -> v, None in
+                 (match v_final with
+                  | Guard_checks -> Some Holes.Else_checks
+                  | Guard_fails msg -> Some (Holes.Else_fails msg)
+                  | Guard_check_undecided msg -> Some (Holes.Else_undecided msg)), cause
+               | Some _, None -> None, None in
+             report_abduced comps_raw ~else_status ~cause)
     | None ->
     match h.hole_cases, raw_scrut_opt, scrut_shown_opt with
     | None, _, _ -> outer_report
@@ -7733,6 +7818,23 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        | Some {guard_outcome = Guard_undecided; _}, Some (Result_unknown _), None -> second
        | _ -> first)
     | _ -> first in
+    let proposing r = match r.Holes.guard, h.hole_guard with
+      | Some {guard_outcome = Guard_undecided | Guard_not_needed; _}, Some gh
+        when not gh.gh_then_holes
+          && (match gh.gh_else with Some (_, _, holes) -> not holes | None -> true)
+          (* Inference would not see what the branches of another guard ask. *)
+          && List.for_all (fun o -> o.hole_guard = None || o.hole_loc = h.hole_loc)
+            observations ->
+        {r with proposals = lazy (preserving_fresh_ids @@ fun () ->
+             let found = ref [] in
+             ignore (try_report h.hole_loc (fun () ->
+                 let entry, _ =
+                   guard_entry ~open_types:true h gh base_given_sep base_requires in
+                 report_with_entry ~proposals:found ~plain ~unguarded:(ref None)
+                   h base_given base_requires conditional entry));
+             !found)}
+      | _ -> r in
+    proposing @@
     match chosen.guard, first_result, h.hole_guard with
     | Some ({guard_outcome = Guard_failed; guard_reason; _} as g), None, Some gh
       when not (no_guard_types h gh) ->
@@ -12435,11 +12537,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        stands only when inference types the item with a guard that says nothing
        (#1200), and an edit is offered only when inference types the item with
        it (#1199). The search may give up on such an item, so its refusal does
-       not show that a guard is needed, or that the edit is wrong.
+       not show that a guard is needed, or that the edit is wrong. An undecided
+       report gives way to the first of its proposals that inference accepts
+       without asking more of the arguments of an inferred definition, on which
+       a later one may rely (#1201).
        [before] is the state that the item's own inference started from. That
        inference has solved the item's packages by the time of the report. *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
-      let infer_filled guard filling item =
+      let infer_filled ?(accept = fun _ -> None) guard filling item =
         let bindings = match filling with
           | Says_nothing -> [unknown_guard, ([], [], TCons (booltype, []))]
           | Comparison _ -> [] in
@@ -12456,7 +12561,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               match infer_one ~check_guards ~ordinal ~driver ~rigid_without_chi:true
                       ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse ~on_holes:(Some ignore)
                       (packages, item) rest with
-              | () -> None
+              | () -> accept driver
               | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
                           | Report_toplevel (msg, _)) -> Some msg
               | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
@@ -12466,25 +12571,47 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let msg = List.hd (String.split_on_char '\n' msg) in
             Printf.sprintf "inference does not type %s with %s: %s" r.Holes.item guard msg)
           refusal in
-      let refusal guard filling = match fill_guard filling r.Holes.loc item with
-        | Some item -> infer_filled guard filling item
+      let refusal ?accept guard filling = match fill_guard filling r.Holes.loc item with
+        | Some item -> infer_filled ?accept guard filling item
         | None -> Some "unwritten eif has no written existential result type" in
       let unless refusal withdraw =
         Option.fold ~none:r ~some:(fun reason -> withdraw reason r) refusal in
-      match r.Holes.guard with
-      | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
-        let guard = match guard_kind with
-          | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
-          | Guard_when -> "a guard that always holds" in
-        unless (refusal guard Says_nothing) Holes.withdraw_not_needed
-      | Some { Holes.guard_edit = Some edit; _ } ->
+      let edit_refusal ?accept edit =
         (* Parsing gives inference what an editor would put in the program, at
            the same place. *)
         let lexbuf = Lexing.from_string edit in
         Lexing.set_position lexbuf r.loc.beg_pos;
         let lhs, rhs = Parser.comparison Lexer.token lexbuf in
-        unless (refusal "this guard" (Comparison (lhs, rhs))) Holes.withhold_edit
-      | _ -> r in
+        refusal ?accept "this guard" (Comparison (lhs, rhs)) in
+      let narrowed driver =
+        let written = match item with
+          | LetRecVal (_, _, _, Some w, _, _) | LetVal (_, _, _, Some w, _) -> not w.flexible
+          | _ -> false in
+        if written then None else
+          let filled = List.find_map (function
+              | ILetRecVal (_, _, _, scheme, _, _, _, _)
+              | ILetVal (_, _, _, scheme, _, _, _, _) -> Some scheme
+              | _ -> None) (List.rev (snd (Proposer.results driver))) in
+          match r.Holes.item_scheme, filled with
+          | Some before, Some after when not (narrows_arguments ~before ~after) -> None
+          | _ -> Some ("this guard narrows the type of " ^ r.item) in
+      let confirmed = match r.Holes.guard with
+        | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
+          let guard = match guard_kind with
+            | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
+            | Guard_when -> "a guard that always holds" in
+          unless (refusal guard Says_nothing) Holes.withdraw_not_needed
+        | Some { Holes.guard_edit = Some edit; _ } ->
+          unless (edit_refusal edit) Holes.withhold_edit
+        | _ -> r in
+      match confirmed.guard with
+      | Some { Holes.guard_outcome = Guard_undecided; _ } ->
+        Option.value ~default:confirmed (List.find_opt (fun p ->
+            match p.Holes.guard with
+            | Some { Holes.guard_edit = Some edit; _ } ->
+              edit_refusal ~accept:narrowed edit = None
+            | _ -> false) (Lazy.force r.proposals))
+      | _ -> confirmed in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
       let before = lazy (Proposer.save ()) in
