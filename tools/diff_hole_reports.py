@@ -45,6 +45,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -213,6 +214,9 @@ def main(argv=None):
                         help="also list the strings that gave no program")
     args = parser.parse_args(argv)
     try:
+        # Without z3, a compiler reports as with `-no_check`, and does not say so.
+        if args.check and not shutil.which("z3"):
+            raise ToolError("--check needs z3 on PATH")
         texts = hole_strings(args.source)
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(

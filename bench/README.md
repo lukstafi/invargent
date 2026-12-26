@@ -560,8 +560,12 @@ The patches follow the current sources. When a change stops one from applying,
 the test suite names it. Port it with that change: rewrite the patch so that it
 injects the same fault, and update its `patch_sha256` in the catalogue. The
 suite checks that each patch applies, not that the patched compiler builds, so
-commit the port and rehearse the study with
-`bench/regenerate.py run --subset --search-faults`.
+commit the port and rehearse the study, with an absent destination outside the
+checkout:
+
+```sh
+python3 -B bench/regenerate.py run --subset --search-faults "$scratch/rehearsal"
+```
 
 The published counts are unaffected, because
 `results/search_faults/manifest.tsv` keeps the catalogue they were measured

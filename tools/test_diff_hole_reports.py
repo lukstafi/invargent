@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -53,6 +54,10 @@ class DiffHoleReportsTest(unittest.TestCase):
                         encoding="utf-8")
         path.chmod(0o755)
         return str(path)
+
+    def z3(self, found):
+        """Whether the tool finds z3. The compilers here do not run it."""
+        return mock.patch.object(dhr.shutil, "which", return_value="z3" if found else None)
 
     def compare(self, base, new, text, *options):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -138,7 +143,8 @@ let () = check "let \"g\" = \
         new.chmod(0o755)
         status, out = self.compare(base, str(new), self.GUARD_PROGRAM)
         self.assertEqual(status, 0, out)
-        status, out = self.compare(base, str(new), self.GUARD_PROGRAM, "--check")
+        with self.z3(found=True):
+            status, out = self.compare(base, str(new), self.GUARD_PROGRAM, "--check")
         self.assertEqual(status, 1, out)
         self.assertIn('new:  {"guard": {"outcome": "not_needed"}}', out)
 
@@ -148,9 +154,19 @@ let () = check "let \"g\" = \
         path.write_text(path.read_text().replace(
             "at = [", "if b'?' not in text and '-no_check' not in sys.argv: sys.exit('checked')\nat = [",
             1), encoding="utf-8")
-        status, out = self.compare(base, new, 'let p = "let f = ?"', "--check")
+        with self.z3(found=True):
+            status, out = self.compare(base, new, 'let p = "let f = ?"', "--check")
         self.assertEqual(status, 1, out)
         self.assertIn("   True: type-checks\n", out)
+
+    def test_check_without_z3_is_an_error(self):
+        base = self.compiler("base", "Bool")
+        with self.z3(found=False), contextlib.redirect_stderr(io.StringIO()) as err:
+            status, out = self.compare(base, base, self.GUARD_PROGRAM, "--check")
+            self.assertEqual(status, 2, out)
+            self.assertIn("--check needs z3 on PATH", err.getvalue())
+            status, out = self.compare(base, base, self.GUARD_PROGRAM)
+            self.assertEqual(status, 0, out)
 
     def test_a_filling_stays_apart_from_its_neighbours(self):
         for program, filled in (("let f = g?", "let f = g True "), ("let f = x-?", "let f = x- 4 "),
