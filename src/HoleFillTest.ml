@@ -125,12 +125,15 @@ let outcome_of_failure = function
     Out_of_range
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = NumLogic.contradictory_arm_msg -> Out_of_range
+  (* The program with its hole has no such arm, or it is not judged. *)
+  | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
+    when msg = Infer.unreachable_arm_msg -> Mismatch
   (* The program with its hole keeps the written type, or it is not judged. *)
   | Defs.Report_toplevel (msg, _) when breaks_contract msg <> None ->
     Option.get (breaks_contract msg)
   | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
     when List.mem msg [
-        "term abduction failed"; "Quantifier violation"; "Unreachable match arm";
+        "term abduction failed"; "Quantifier violation";
         "Recursive call leaves the guard domain"]
       || String.starts_with ~prefix:"A branch discarded as dead code" msg ->
     Gave_up
@@ -248,6 +251,9 @@ let mark = function
   | Some (Admits _ | Excludes _ | Admits_and_excludes _ | Refuses_needlessly | Raised _) -> '!'
 
 let is_disagreement verdict = mark (Some verdict) = '!'
+
+let decides_arm =
+  "unavailable: a match arm could become unreachable, depending on the hole's value"
 
 let show_report r =
   String.concat ", " (Holes.goal_str r :: Holes.atoms_str r.Holes.requires
@@ -671,14 +677,13 @@ let correct = "a correct report, which a fix must keep"
 let item_use = "#1100: a use that only the item's constraint shows"
 let callers_choose = "#1151: callers that choose an index"
 let other_body = "#1151: a bound that the body of another function asserts"
-(* Each use has its own instance of the hole's type, and the report does not
-   say that the two have one index. *)
-let two_uses = "two uses of a generalized hole in one bound"
 (* With the hole open, inference picks one index for an input of the
    definition. A filling can make it pick another. *)
 let fixed_index = "an index of an input that inference fixes"
-let refined = "a use under a pattern that fixes a type"
-let unread_closure = "a bound that an uncalled closure asks for, beside a direct call"
+let two_uses = "#1151: two uses of a generalized hole in one bound"
+let refined = "#1151: a use under a pattern that fixes a type"
+let unread_closure = "#1151: a bound inside a closure that nothing calls"
+let reachable = "#1151: an arm that a filling can make unreachable"
 
 type family = {
   name : string;
@@ -695,7 +700,7 @@ let families = [
   { name = "a bound hole"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in %s0" (maybe_rec g) (uses g "h"));
-    marks = "rrrr=rr-rrrrr-rrr=-r-=rr=rrr==";
+    marks = "rrrrrrr-rrrrr-rrr=-r-=rr=rrr==";
     known = [] };
   { name = "a local function's result"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -733,7 +738,7 @@ let families = [
   { name = "a toplevel recursive call"; numeric_guard = false; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
-    marks = "-=-=-=======-====r=----===-===";
+    marks = "-=-=-=======-====r=----===-==r";
     known = [] };
   { name = "a callback's argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -750,11 +755,11 @@ let families = [
     known = [] };
   { name = "a choice's arms"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u v -> (fun x -> %s) ?" (choice g 1));
-    marks = "==-====-======================";
+    marks = "==-====-====r======r=r========";
     known = [] };
   { name = "a choice before more code"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u -> (fun x -> %s) ?" (choice_inside g));
-    marks = "==!-r====r--=-==rr===r===r=r=r";
+    marks = "==!-r====r--=-==rr===rrr=r=r=r";
     known = [
       fixed_index, [
         {|let f = fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|},
@@ -763,35 +768,16 @@ let families = [
     ] };
   { name = "a closure that nothing calls"; numeric_guard = true; open_fillings = []; callers = false;
     generate = uncalled;
-    marks = "rrr!rrr=!r=rrr!r!===rrrr=!=rrr";
-    known = [
-      unread_closure, [
-        {|let f = fun u -> let rec h = fun z -> assert num z <= 3; 0 in (fun x -> let m = fun y -> h y in let k = fun z -> 0 in let _ = Two (m, k) in let _ = k x in positive x) ?|},
-        Admits "4";
-        {|let f = fun u -> let rec h = fun z -> assert num z <= 3; 0 in (fun x -> let m = fun y -> h x in neg x) ?|},
-        Admits "4";
-        {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h x in neg x) ?|},
-        Admits "-1";
-        {|let f = fun u -> let m = fun y -> (match y with z when 3 <= y -> assert false | _ -> 1) in let k = fun z -> 1 in let _ = Two (m, k) in (fun x -> let _ = k x in neg x) ?|},
-        Admits "4";
-        {|let f = fun u -> (fun x -> let m = fun y -> (match y with z when 3 <= y -> assert false | _ -> 1) in let k = fun z -> 1 in let _ = Two (m, k) in let _ = k x in positive x) ?|},
-        Admits "4";
-      ];
-    ] };
+    marks = "=====??====r=r========r?======";
+    known = [] };
   { name = "a type-refining pattern"; numeric_guard = false; open_fillings = []; callers = false;
     generate = (fun g -> match g.int 4 with
       | 0 -> sp "let f = fun u v -> let h = ? in %s0" (refining g "h")
       | 1 -> sp "let f = fun u v -> let rec h = ? in %s0" (refining g "h")
       | 2 -> sp "let f = fun u v -> (fun x -> %s0) ?" (refining g "x")
       | _ -> sp "let f = fun u v -> let rec g = fun k -> ? in %s0" (refining g "(g 0)"));
-    marks = "rrr!r!!rrrrr=r!rrrr!rrr!r!=!!!";
+    marks = "rrr!r!!rrrrr=rrrrrrrrrr!r!=!!!";
     known = [
-      refined, [
-        {|let f = fun u v -> let rec g = fun k -> ? in let m = fun s -> (match s with TBool -> (let _ = Two ((g 0), True) in 0) | TInt -> 0) in 0|},
-        Admits "-1 0 4 pair fun";
-        {|let f = fun u v -> (fun x -> let m = fun s -> (match s with TBool -> (let _ = (fun z -> Two (z, True)) x in 0) | TInt -> 0) in let _ = (fun z -> (z, 0)) x in 0) ?|},
-        Admits "-1 0 4 pair fun";
-      ];
       wide_refusal, [
         {|let f = fun u v -> let rec g = fun k -> ? in let _ = (match v with True -> (let _ = (g 0) in 0) | False -> 0) in let m = fun s -> (match s with TBool -> (let _ = (fun b -> b (g 0)) (fun z -> z) in 0) | TInt -> 0) in 0|},
         Refuses_needlessly;
@@ -846,15 +832,8 @@ let families = [
           sp "let _ = positive (%s * h) in " factor;
           sp "assert num h + %s * h <= 3; " factor] in
       place g (sp "let%s h = ? in " rec_ ^ use) |> sp "let f = fun u -> %s0");
-    marks = "======r==!=!==r=rr====?=======";
-    known = [
-      two_uses, [
-        {|let f = fun u -> let rec h = ? in assert num h + 3 * h <= 3; 0|},
-        Admits "4";
-        {|let f = fun u -> let m = fun y -> (let rec h = ? in assert num h + 1 * h <= 3; 0) in let _ = m 0 in 0|},
-        Admits "4";
-      ];
-    ] };
+    marks = "======r=======r=rr====?=======";
+    known = [] };
   { name = "a hole under a constructor"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       let use () = pick g [
@@ -884,21 +863,8 @@ let families = [
       | 1 -> sp "let f = fun u -> %slet rec p = ? in %s0" helper (call "p")
       | 2 -> sp "let rec g = fun u -> %s%s?" helper (call "(g True)")
       | _ -> sp "let f = fun u -> %slet rec g = fun k -> ? in %s0" helper (call "(g 0)"));
-    marks = "!r==!=====r!==!=====r!==rr=r=r";
-    known = [
-      other_body, [
-        {|let rec g = fun u -> let rec h = fun x -> let _ = positive x in x in let _ = h (g True) in ?|},
-        Admits "-1";
-        {|let f = fun u -> let rec h = fun x -> assert num x <= 3; 0 in let rec p = ? in let m = fun y -> h p in 0|},
-        Admits "4";
-        {|let f = fun u -> let rec h = fun x -> assert num x <= 3; 0 in let rec p = ? in let _ = h p in 0|},
-        Admits "4";
-        {|let f = fun u -> let rec h = fun x -> (match u with True -> positive x | False -> True) in let rec g = fun k -> ? in let m = fun y -> h (g 0) in 0|},
-        Admits "-1";
-        {|let rec g = fun u -> let rec h = fun x -> positive x in let _ = h (g True) in ?|},
-        Admits "-1";
-      ];
-    ] };
+    marks = "=r========r=========r===rr=r=r";
+    known = [] };
 ]
 
 (* The hole of each program is a split on [s : Signed n]. The function has a
@@ -913,7 +879,7 @@ let arm_families = [
           "(fun h -> %sTrue) (match s with ?)"; "(fun h -> %sTrue) (match s with ?)"] in
       sp "let f : ∀n%s. Signed n → Integer n → Bool = fun s u -> %s"
         facts (sp body (split_uses g)));
-    marks = "r===?r?rrr===rrr?-r?-r=-=rr=rr";
+    marks = "====???r=?===rr=?-r?-==-==r=r=";
     known = [] };
 ]
 
@@ -936,7 +902,7 @@ let refused_families = [
           format_of_string "let h = (match s with ?) in %sTrue";
           "(fun h -> %sTrue) (match s with ?)"] in
       sp "let f = fun u -> let s = %s in %s" scrutinee (sp body uses));
-    marks = "-r--rr--rrrrr-------rrrrr-r-r-";
+    marks = "-r--r---rrrrr-------rrrrr-r-r-";
     known = [] };
 ]
 
@@ -1094,9 +1060,6 @@ let named = [
     "Integer n, n ≤ 3", Agrees;
     {|let f = fun u -> let h = ? in let m = fun y -> positive h in 0|},
     "Integer n, 0 ≤ n", Agrees;
-    (* The program of #1099. *)
-    {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
-    "Integer n", Agrees;
   ];
   callers_choose, [
     {|let f : ∀n. Integer n → Bool = fun u -> let p = ? in assert num p <= 3; True|},
@@ -1129,7 +1092,120 @@ let named = [
   ];
   other_body, [
     {|let rec g = fun k -> let rec h = fun x -> positive x in let _ = h (g 0) in ?|},
-    "Integer n", Admits "-1";
+    "Integer n, 0 ≤ n", Agrees;
+    {|let f = fun u -> let rec h = fun x -> assert num x <= 3; 0 in let rec p = ? in let _ = h p in 0|},
+    "Integer n, n ≤ 3", Agrees;
+    (* The helper passes its argument to another one. *)
+    {|let rec g = fun u -> let rec h = fun x -> positive x in let rec k = fun x -> h x in let _ = k (g 0) in ?|},
+    "Integer n, 0 ≤ n", Agrees;
+    (* The bound holds where the helper's own arm runs. *)
+    {|let f = fun u -> let rec h = fun x -> match u with y when u <= 10 -> positive x | _ -> True in let rec p = ? in let m = fun z -> h p in 0|},
+    "Integer k, n ≤ 10 ⟹ 0 ≤ k", Agrees;
+    (* The helper calls itself, and its body states the bound. *)
+    {|let f = fun u -> let rec h = fun x -> (match u with True -> positive x | False -> h (x + 1)) in let rec p = ? in let m = fun z -> h p in 0|},
+    "Integer n, 0 ≤ n", Agrees;
+    {|let f = fun u -> let rec h = fun x -> fun k -> (match u with True -> assert num x <= k; True | False -> h (x + 1) (k + 1)) in let rec p = ? in let m = fun z -> h p 3 in 0|},
+    "Integer n, n ≤ 3", Agrees;
+    (* The inner call swaps the arguments, so the bound on [y] is in no single
+       copy of the body. *)
+    {|let f = fun u -> let rec h = fun x -> fun y -> let _ = positive x in h y x in let rec p = ? in let m = fun z -> h 1 p in 0|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    {|let rec g = fun u -> let rec h = fun x -> fun y -> let _ = positive x in h y x in let m = fun z -> h 1 (g 0) in ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* The helper's bound is on another argument, and any [p] has a [y]. *)
+    {|let f = fun u -> let rec h = fun x -> fun y -> below x y in let rec p = ? in let _ = h p in 0|},
+    "Integer n", Agrees;
+  ];
+  unread_closure, [
+    (* Nothing calls [m], and its body states a bound. *)
+    {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
+    "Integer n, 0 ≤ n", Agrees;
+    {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let rec m = fun y -> h x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
+    "Integer n, 0 ≤ n", Agrees;
+    {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h x in match u with y when x <= -5 -> assert false | _ -> 1) ?|},
+    "Integer n, 0 ≤ n", Agrees;
+    (* So does its dead arm. *)
+    {|let f = fun u -> (fun x -> let m = fun y -> (match y with z when x <= 0 -> assert false | _ -> 1) in let b = (match u with True -> positive x | False -> True) in b) ?|},
+    "Integer n, 0 ≤ n, 1 ≤ n", Agrees;
+    (* [m] has its bound on [y], which has the type of [x] because [m] and [k]
+       have one type. *)
+    {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h y in let k = fun z -> True in let _ = Two (m, k) in let _ = k x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
+    "Integer n, 0 ≤ n", Agrees;
+    {|let f = fun u -> (fun x -> let m = fun y -> (match y with z when y <= 0 -> assert false | _ -> 1) in let k = fun z -> 1 in let _ = Two (m, k) in let _ = k x in let b = (match u with True -> positive x | False -> True) in b) ?|},
+    "Integer n, 0 ≤ n, 1 ≤ n", Agrees;
+    (* Here [m] is made outside the call, and the bound is a fact given at the
+       hole. *)
+    {|let f = fun u -> let rec h = fun z -> positive z in let m = fun y -> h y in (fun x -> let k = fun z -> True in let _ = Two (m, k) in let _ = k x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
+    "Integer n", Agrees;
+    {|let f = fun u -> let rec h = fun z -> positive z in let k = fun z -> True in let _ = Two (h, k) in (fun x -> let _ = k x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
+    "Integer n", Agrees;
+  ];
+  two_uses, [
+    {|let f = fun u -> let rec h = ? in assert num h + 3 * h <= 3; 0|},
+    "Integer n, 4 n ≤ 3", Agrees;
+    {|let f = fun u -> let rec h = ? in assert num h + 1 * h <= 3; 0|},
+    "Integer n, 2 n ≤ 3", Agrees;
+    {|let f = fun u -> let rec h = ? in let m = function y when u <= 10 -> positive (3 * h) | _ -> True in 0|},
+    "Integer k, n ≤ 10 ⟹ 0 ≤ 3 k", Agrees;
+    (* The two results can differ, as those of [k] do, so no bound on one
+       index states this. *)
+    {|let f = fun u -> let rec g = fun k -> ? in assert num (g 0) <= g 1; 0|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+  ];
+  refined, [
+    {|let f = fun u v -> (fun x -> let _ = (match u with TBool -> (let _ = Two (x, True) in 0) | _ -> 0) in 0) ?|},
+    decides_arm, Refused;
+    {|let f = fun u v -> (fun x -> let _ = (match v with True -> (let _ = x in 0) | False -> 0) in let m = fun s -> (match s with TBool -> (let _ = Two (x, True) in 0) | TInt -> 0) in 0) ?|},
+    decides_arm, Refused;
+    {|let f = fun u v -> let rec g = fun k -> ? in let m = fun s -> (match s with TBool -> (let _ = Two ((g 0), True) in 0) | TInt -> 0) in 0|},
+    decides_arm, Refused;
+    {|let f = fun u v -> let h = ? in let m = fun s -> (match s with TBool -> (let _ = Two (h, True) in 0) | TInt -> 0) in 0|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* No arm uses the hole. *)
+    {|let f = fun u v -> let rec g = fun k -> ? in let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in 0|},
+    "any type", Agrees;
+  ];
+  reachable, [
+    (* [4] makes the first arm unreachable. *)
+    {|let f = fun u -> let p = ? in let m = function y when p <= 3 -> True | _ -> False in 0|},
+    decides_arm, Refused;
+    (* The guard compares an alias of the hole, which a second definition
+       gives the type of the first. *)
+    {|let f = fun u -> let rec h = ? in let rec a = h in let m = function y when a <= 3 -> True | _ -> False in 0|},
+    decides_arm, Refused;
+    {|let f = fun u -> let rec h = fun z -> ? in let rec a = h in let m = function y when a 0 <= 3 -> True | _ -> False in 0|},
+    decides_arm, Refused;
+    {|let f = fun u -> let rec h = ? in let rec a = h in let m = function y when a <= y -> True | _ -> False in 0|},
+    "Integer n", Agrees;
+    {|let f = fun u -> (fun x -> let m = (match x with y when 3 <= x -> True | _ -> False) in m) ?|},
+    decides_arm, Refused;
+    (* [1] makes the second arm unreachable. *)
+    {|let f = fun u -> (fun x -> match u with y when x <= 0 -> assert false | y when 2 <= x -> below x 3 | _ -> True) ?|},
+    decides_arm, Refused;
+    (* [2] does, because of the bound on [y]. *)
+    {|let f = fun u -> (fun x -> let m = fun y -> let _ = below y x in (match y with z when 3 <= y -> True | _ -> False) in let b = (match u with True -> neg x | False -> neg x) in 0) ?|},
+    decides_arm, Refused;
+    (* Any negative integer does, since it fits only [Negative]. *)
+    {|let f = fun u -> (fun x -> match x with Natural k -> positive u | Negative -> True) ?|},
+    decides_arm, Refused;
+    same_premise, decides_arm, Refused;
+    nested_premises, decides_arm, Refused;
+    (* The program of #1099. *)
+    {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
+    decides_arm, Refused;
+    (* Each value of the hole leaves some [y] for each arm, and the value cannot
+       depend on [y]. *)
+    {|let f = fun u -> let p = ? in let m = function y when p <= y -> True | _ -> False in 0|},
+    "Integer n", Agrees;
+    (* The first arm's requirement makes the inner guard true where [u] is 10,
+       and the last arm does not exclude such a [u]. *)
+    {|let f = fun u v -> (fun x -> match u with y when u <= 10 -> (assert num x <= 3; 0) | _ -> (let m = function y when x <= 3 -> True | _ -> False in 0)) ?|},
+    "Integer k, n ≤ 10 ⟹ k ≤ 3", Agrees;
+    {|let f = fun u v -> (fun x -> match u with Any k when k <= 3 -> (let _ = positive (neg x) in 0) | _ -> (let m = function y when x <= 3 -> True | _ -> False in 0)) ?|},
+    "Integer k, n ≤ 3 ⟹ 0 ≤ -k", Agrees;
+    (* The hole's value can depend on [u]. *)
+    {|let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
+    decides_arm, Refused;
   ];
   "#1101: a function with a branch", [
     {|let f = fun u -> (fun x -> match u with True -> positive x | False -> True) ?|},
@@ -1142,11 +1218,9 @@ let named = [
     "Integer k, 0 ≤ k", Agrees;
     {|let f = fun u -> (fun x -> match u with Natural k -> positive x | Negative -> True) ?|},
     "Integer k, 0 ≤ n ⟹ 0 ≤ k", Agrees;
-    (* Inference accepts [-1] and gives [f] a precondition on [v]. *)
+    (* [v + 1] makes the first arm unreachable. *)
     {|let f = fun u v -> (fun x -> match u with y when x <= v -> positive v | _ -> True) ?|},
-    "Integer k, k ≤ n ⟹ 0 ≤ n", Agrees;
-    same_premise, "Integer k, k ≤ 5 ⟹ 0 ≤ n, k ≤ 5 ⟹ n ≤ k", Agrees;
-    nested_premises, "Integer k, k ≤ 5 ⟹ 0 ≤ n, k ≤ 10 ⟹ n ≤ k", Agrees;
+    decides_arm, Refused;
     {|let f = fun u -> (fun x -> match u with True -> (fun y -> positive x) | False -> (fun y -> True)) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
   ];
@@ -1212,33 +1286,6 @@ let named = [
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     {|let f = fun u -> let rec h = fun x -> positive x in (fun x -> let _ = id (0, fun y -> h x) in 0) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
-    (* Nothing calls [m], and its body asks for more than the report would. *)
-    {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u -> (fun x -> let m = fun y -> (match y with z when x <= 0 -> assert false | _ -> 1) in let b = (match u with True -> positive x | False -> True) in b) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h x in match u with y when x <= -5 -> assert false | _ -> 1) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let rec m = fun y -> h x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    (* [m] has its bound on [y], which has the type of [x] because [m] and [k]
-       have one type. [m] can be made inside the call or outside it. *)
-    {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h y in let k = fun z -> True in let _ = Two (m, k) in let _ = k x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u -> (fun x -> let m = fun y -> (match y with z when y <= 0 -> assert false | _ -> 1) in let k = fun z -> 1 in let _ = Two (m, k) in let _ = k x in let b = (match u with True -> positive x | False -> True) in b) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u -> let rec h = fun z -> positive z in let m = fun y -> h y in (fun x -> let k = fun z -> True in let _ = Two (m, k) in let _ = k x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u -> let rec h = fun z -> positive z in let k = fun z -> True in let _ = Two (h, k) in (fun x -> let _ = k x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    (* An arm must be reachable. Here [0] makes the first arm unreachable, then
-       [1] the second, and then [2], because of the bound on [y]. *)
-    {|let f = fun u -> (fun x -> let m = (match x with y when 3 <= x -> True | _ -> False) in m) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u -> (fun x -> match u with y when x <= 0 -> assert false | y when 2 <= x -> below x 3 | _ -> True) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u -> (fun x -> let m = fun y -> let _ = below y x in (match y with z when 3 <= y -> True | _ -> False) in let b = (match u with True -> neg x | False -> neg x) in 0) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The search for calls stops at its limit before it reads the bound that
        the same program shows above with fewer definitions. *)
     {|let f = fun u -> |}
@@ -1258,11 +1305,6 @@ let named = [
     (* The hole has the type of [v], as above. *)
     {|let f = fun u v -> (fun x -> let q = (match u with True -> 0 | False -> 0) in let _ = Two (x, v) in q) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refuses_needlessly;
-    (* A pattern fixes the type that the hole needs. *)
-    {|let f = fun u v -> (fun x -> let _ = (match u with TBool -> (let _ = Two (x, True) in 0) | _ -> 0) in 0) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let f = fun u v -> (fun x -> let _ = (match v with True -> (let _ = x in 0) | False -> 0) in let m = fun s -> (match s with TBool -> (let _ = Two (x, True) in 0) | TInt -> 0) in 0) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
     {|let f = fun u -> (fun x -> match (x, fun y -> positive y) with (a, b) -> b a) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     {|let f = fun u -> (fun x -> let m = (match u with True -> x | False -> 0) in positive m) ?|},
@@ -1587,9 +1629,13 @@ let check_scope (_, source, open_fillings, fits) =
        (open_fillings @ ["True"; "0"]))
 
 (* Inference reaches a search limit on [-1] in half of these programs, so
-   {!judge} would let the report admit it. *)
+   {!judge} would let the report admit it. Some of the holes decide whether an
+   arm is reachable, and have a report only where dead code is allowed. *)
 let check_joint source =
-  match report_of source with
+  let nodeadcode = !Defs.nodeadcode in
+  Defs.nodeadcode := false;
+  match Fun.protect (fun () -> report_of source)
+          ~finally:(fun () -> Defs.nodeadcode := nodeadcode) with
   | None -> assert_failure ("inference does not finish " ^ source)
   | Some r ->
     assert_equal ~msg:source ~printer:(String.concat " ") ["0"; "4"]
@@ -1605,7 +1651,45 @@ let boundaries = [
   {|let f = fun w -> let rec h = Cell ? in let _ = Two (h, Cell 2) in True|}, 2, 1;
   {|let f = fun w -> let rec h = Cell ? in let _ = Two (h, Cell 2) in True|}, 2, 3;
   {|let f = fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?|}, 1, 0;
+  {|let rec g = fun k -> let rec h = fun x -> positive x in let _ = h (g 0) in ?|}, 0, -1;
+  {|let f = fun u -> let rec h = fun x -> assert num x <= 3; 0 in let rec p = ? in let _ = h p in 0|}, 3, 4;
+  {|let f = fun u -> let rec h = ? in assert num h + 3 * h <= 3; 0|}, 0, 1;
+  {|let f = fun u -> let rec h = ? in assert num h + 1 * h <= 3; 0|}, 1, 2;
+  {|let f = fun u -> (fun x -> let m = fun y -> (match y with z when 3 <= x -> assert false | _ -> 1) in positive x) ?|}, 2, 3;
+  {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|}, 0, -1;
 ]
+
+(* Programs whose hole decides that an arm is reachable (#1151), with a filling
+   that inference accepts and one that makes an arm unreachable. No integer does
+   that to an arm of the first five: the filling has to depend on a variable in
+   scope. *)
+let deciding = [
+  {|let f = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
+  "zero", "(u + 1)";
+  {|let f : ∀n. Integer n → Bool = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
+  "zero", "(u + 1)";
+  {|let f = fun u -> let rec g = fun z -> ? in let a = function y when g y <= y -> True | _ -> False in 0|},
+  "zero", "(z + 1)";
+  {|let f = fun u -> let rec g = fun z -> ? in let rec k = g in let a = function y when k y <= y -> True | _ -> False in 0|},
+  "zero", "(z + 1)";
+  (* [u] is at least 11 on the way to the inner guard, where nothing bounds the
+     hole. *)
+  {|let f = fun u v -> (fun x -> match u with y when u <= 10 -> (assert num x <= 3; 0) | y when 11 <= u -> (let m = function y when x <= 3 -> True | _ -> False in 0) | _ -> 0) ?|},
+  "zero", "(u + -7)";
+  (* The uses of [h] have one index, in the guards too. *)
+  {|let f = fun u -> let rec h = ? in let a = function y when h <= y -> True | _ -> False in let b = function y when h <= 3 -> True | _ -> False in let c = function y when h <= y -> True | _ -> False in 0|},
+  "zero", "four";
+]
+
+let check_deciding (source, keeps, kills) =
+  (match report_of source with
+   | None -> assert_failure ("inference does not finish " ^ source)
+   | Some r -> assert_equal ~msg:source ~printer:Fun.id decides_arm (show_report r));
+  assert_bool (sp "%s filled with %s" source keeps) (fill source keeps = Accepted);
+  match infer (replace_hole source kills) with
+  | exception Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _)) ->
+    assert_equal ~msg:source ~printer:Fun.id Infer.unreachable_arm_msg msg
+  | () -> assert_failure (sp "inference accepts %s in %s" kills source)
 
 let check_boundary (source, within, beyond) =
   match report_of source with
@@ -1827,6 +1911,8 @@ let tests = suite_name >::: [
         label >:: (fun () -> check_scope case)) scopes;
     "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
+    "#1151: a filling that keeps every arm reachable and one that does not" >:: (fun () ->
+        List.iter check_deciding deciding);
     "#1151: the integers on both sides of a bound" >:: (fun () ->
         List.iter check_boundary boundaries);
     "#1100: fixed run" >::: List.map (fun family ->

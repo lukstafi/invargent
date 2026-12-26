@@ -554,13 +554,7 @@ let tests = "Infer" >::: [
     check "an index that stays open" false (fixes_index [is bool] VarMap.empty types);
     check "an index that the answer fixes" true
       (fixes_index [is bool] (VarMap.singleton n (num (NumDefs.Cst (0, 1)), dummy_loc)) types);
-    check "contradictory equations" true (fixes_index contradictory VarMap.empty types);
-    let reached = vars_of_list [a; n] in
-    check "a premise on a type" false (may_exclude ~reached [is bool]);
-    check "a premise on an index" true (may_exclude ~reached [nonnegative]);
-    check "a premise that the hole does not reach" false
-      (may_exclude ~reached:VarSet.empty [nonnegative]);
-    check "a contradictory premise" true (may_exclude ~reached contradictory));
+    check "contradictory equations" true (fixes_index contradictory VarMap.empty types));
 
   "#1110: an alias that repeats its source's scheme is covered without projection" >:: (fun () ->
     let open Defs in
