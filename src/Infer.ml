@@ -13040,19 +13040,35 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
           visible_bvs := VarSet.union (fvs_typ t) !visible_bvs
         | _ -> ()) prem in
   (* From unary predicate variable to the existential type of its
-     result (if any). *)
+     result (if any), as in [v_exty]. It comes from the definition only: a
+     polymorphic definition can return a package in one use and a number in
+     another. *)
   let chi_exty = Hashtbl.create 2 in
   (* Inverse of [chi_exty]. *)
   let exty_res_chi = Hashtbl.create 2 in
-  (* Existential type compatible with the variable. *)
+  (* Existential type compatible with the variable, and the number of
+     arguments before it. A function returning a package can itself be named
+     or passed to a function: only a variable with no arguments left is a
+     package. The number is unknown while the type of an [efunction] can still
+     hide a returned function, and the variable then counts as a package. *)
   let v_exty = Hashtbl.create 8 in
-  (* A function returning a package can itself be passed to a function.
-     NotEx tests the outer constructor of its argument. *)
-  let head_exty = Hashtbl.create 8 in
-  let record_package v i =
-    Hashtbl.replace v_exty v i;
-    Hashtbl.replace head_exty v i in
+  let learn packages x package =
+    match Hashtbl.find_opt packages x with
+    | None -> Hashtbl.add packages x package
+    | Some (_, None) when snd package <> None -> Hashtbl.replace packages x package
+    | Some _ -> () in
+  let arity t = List.length (arg_types t) in
+  (* Predicate variable whose definition's result is the result of the
+     variable, the number of arguments that the definition has taken before it
+     has the type of the variable, and whether the variable belongs to the
+     definition itself. Otherwise it belongs to a use, which is one instance. *)
   let v_chi = Hashtbl.create 8 in
+  (* A definition whose result is the result of a use of another one, as an
+     alias of a local definition is (#1203), the other definition, and how many
+     more arguments the first takes. The first returns the package of the other,
+     which can be found in a later branch. It takes the package only once the
+     number of arguments is known, because the search cannot undo an opening. *)
+  let same_result = ref [] in
   let dead_guards = Hashtbl.create 8 in
   let record_guard (steps, prem, guard, _) =
     (* Let openings prepend negative IDs. The first implication owns the
@@ -13121,15 +13137,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
              else List.filter (function NotEx _ -> false | _ -> true) concl_so in
            (* 2 *)
            VarMap.iter (fun v (t, _) ->
-               (match t with
-                | TCons (Extype i, _) -> Hashtbl.replace head_exty v i
-                | _ -> ());
                match return_type t with
-               | TCons (Extype i, _) when not (Hashtbl.mem v_exty v) ->
+               | TCons (Extype i, _) ->
                  (*[* Format.printf
                    "dsj-chi-exty: [2] v=%s i=%d@\n%!"
                    (var_str v) i; *]*)
-                 Hashtbl.add v_exty v i
+                 learn v_exty v (i, Some (arity t))
                | _ -> ())
              sb;
            (* 3 *)
@@ -13140,17 +13153,17 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
              List.iter
                (function
                  | RetType (t, TVar a, _) ->
-                   let i =
+                   let i, _ =
                      try Hashtbl.find v_exty a
                      with Not_found -> assert false in
                    (*[* Format.printf
                      "dsj-chi-exty: [3] t=%a a=%s i=%d@\n%!"
                      pr_ty t (var_str a) i; *]*)
                    (match return_type t with
-                    | TVar v -> record_package v i
+                    | TVar v -> learn v_exty v (i, None)
                     | _ -> assert false);
                    (match return_type (subst_typ sb t) with
-                    | TVar v -> record_package v i
+                    | TVar v -> learn v_exty v (i, None)
                     | _ -> assert false)
                  | _ -> ()) concl;
            (* 4 *)
@@ -13161,43 +13174,64 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                  (*[* Format.printf
                    "dsj-chi-exty: [4] b=%s i=%d@\n%!"
                    (var_str b) i; *]*)
-                 Hashtbl.add v_chi b i
+                 let defines = List.exists (function
+                     | PredVarU (_, TVar a, _) -> a = b
+                     | _ -> false) prem in
+                 Hashtbl.add v_chi b (i, 0, defines)
                (* | NotEx _ -> assert false *)
                | _ -> ()) (prem @ concl);
            (* 5 *)
            VarMap.iter (fun v (t, _) ->
                match return_type t with
-               | TVar w when Hashtbl.mem v_chi v &&
-                             not (Hashtbl.mem v_chi w)->
+               | TVar w when Hashtbl.mem v_chi v ->
+                 let i, taken, defines = Hashtbl.find v_chi v in
+                 let taken = taken + arity t in
                  (*[* Format.printf
                    "dsj-chi-exty: [5] v=%s w=%s i=%d@\n%!"
-                   (var_str v) (var_str w) (Hashtbl.find v_chi v); *]*)
-                 Hashtbl.add v_chi w (Hashtbl.find v_chi v)
+                   (var_str v) (var_str w) i; *]*)
+                 (match Hashtbl.find_opt v_chi w with
+                  | None -> Hashtbl.add v_chi w (i, taken, defines)
+                  | Some (j, taken', defines') ->
+                    let link =
+                      if defines then i, j, taken - taken'
+                      else j, i, taken' - taken in
+                    if i <> j && defines <> defines' &&
+                       not (List.mem link !same_result) then
+                      same_result := link :: !same_result)
                | _ -> ())
              sb;
            (* 6 *)
            Hashtbl.iter
-             (fun b i ->
-                if Hashtbl.mem v_exty b &&
-                   not (Hashtbl.mem chi_exty i)
-                then (
+             (fun b (i, taken, defines) ->
+                match Hashtbl.find_opt v_exty b with
+                | Some (exty, left) when defines ->
                   (*[* Format.printf
                     "dsj-chi-exty: [6] b=%s i=%d->j=%d@\n%!"
-                    (var_str b) i (Hashtbl.find v_exty b); *]*)
-                  let exty = Hashtbl.find v_exty b in
-                  Hashtbl.add exty_res_chi exty i;
-                  Hashtbl.add chi_exty i exty))
+                    (var_str b) i exty; *]*)
+                  Hashtbl.replace exty_res_chi exty i;
+                  learn chi_exty i (exty, Option.map ((+) taken) left)
+                | _ -> ())
              v_chi;
+           let rec share () =
+             let give (i, j, more) =
+               match Hashtbl.find_opt chi_exty j, Hashtbl.find_opt chi_exty i with
+               | _, Some (_, Some _) -> false
+               | Some (exty, Some args), _ ->
+                 learn chi_exty i (exty, Some (args + more));
+                 true
+               | _ -> false in
+             if List.exists give !same_result then share () in
+           share ();
            (* 7 *)
            Hashtbl.iter
-             (fun b i ->
-                if Hashtbl.mem chi_exty i &&
-                   not (Hashtbl.mem v_exty b)
-                then (
+             (fun b (i, taken, _) ->
+                match Hashtbl.find_opt chi_exty i with
+                | Some (exty, args) ->
                   (*[* Format.printf
                     "dsj-chi-exty: [7] b=%s i=%d->j=%d@\n%!"
-                    (var_str b) i (Hashtbl.find chi_exty i); *]*)
-                  record_package b (Hashtbl.find chi_exty i)))
+                    (var_str b) i exty; *]*)
+                  learn v_exty b (exty, Option.map (fun args -> args - taken) args)
+                | None -> ())
              v_chi;
            project steps prem,
            match List.find_map
@@ -13333,9 +13367,10 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
     VarMap.for_all
       (fun v -> function
         | (TCons (cn, _), _) when Hashtbl.mem v_exty v ->
+          let exty, _ = Hashtbl.find v_exty v in
           (*[* Format.printf "dsj-test: ex case =%s v=%s v_chi=%d@\n%!"
-            (cns_str cn) (var_str v) (Hashtbl.find v_exty v); *]*)
-          cn = Extype (Hashtbl.find v_exty v)
+            (cns_str cn) (var_str v) exty; *]*)
+          cn = Extype exty
         | _ -> true) in
   (* Takes the result of [flat_dsj], returns the [sol] part of one
      of the disjuncts as Left (calls trigger first), or the filtered
@@ -13381,12 +13416,13 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
             raise (Contradiction
                      (Type_sort, "Should not be existential",
                       Some (t, t), loc))
-          | NotEx (TVar v as t, loc) when Hashtbl.mem head_exty v ->
-            let st =
-              TCons (Extype (Hashtbl.find head_exty v), []) in
-            raise (Contradiction
-                     (Type_sort, "Should not be existential",
-                      Some (t, st), loc))
+          | NotEx (TVar v as t, loc) ->
+            (match Hashtbl.find_opt v_exty v with
+             | Some (i, (None | Some 0)) ->
+               raise (Contradiction
+                        (Type_sort, "Should not be existential",
+                         Some (t, TCons (Extype i, [])), loc))
+             | _ -> ())
           | _ -> ())
         so;
       (*[* let res = *]*) check_chi_exty sb' (*[* in
