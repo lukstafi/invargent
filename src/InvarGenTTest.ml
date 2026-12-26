@@ -10626,7 +10626,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
          | _ -> "other: ") ^ Option.value ~default:"none" reason in
       assert_equal ~msg:own_loop ~printer
         (Holes.Guard_undecided,
-         Some "the result differs between recursive calls unless a guard fixes it") (report own_loop);
+         Some "branch contains an unresolved local recursive definition") (report own_loop);
       ignore (infer_source (splice own_loop "1 <= k")));
   "#1155 guard: a branch's own definitions leave the report undecided" >:: (fun () ->
       let header =
@@ -11198,9 +11198,8 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
                \  pick (if x <= 0 then g (k - 1) else g (k - 2)) (k + k)";
          curried "if ? then g (k - 1) m + 1 else\n\
                   \  pick (if m <= 0 then g (k - 1) (m - 1) else g (k - 1) (m + 1)) (k + m)"];
-      (* So no result is proposed to arms with branches, even where one would
-         do. A [let] is no branch, though it may open the package of any
-         existential type in scope. *)
+      (* An arm's result is read outside its inner branches, so where only
+         they give one, none is proposed. *)
       List.iter (fun source ->
           open_ source;
           types source "0 <= k && k <= 0")
@@ -11222,7 +11221,8 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
         (loop "if ? then g (k - 1) + 1 else\n\
                \  (match k with z when z + 1 <= k -> z + 1 | _ -> k + 1)");
       (* The calls can return one sum, so the direct comparison fails only
-         because it holds that sum fixed. No result is proposed here either. *)
+         because it holds that sum fixed. The inner branches of these [else]
+         arms do not agree on it. *)
       let sum_loop arm = pick ^ "let f : ∀n, m. Integer n → Integer m → () =\n\
                                 \  let rec g k m = if ? then g (k + 1) (m - 1) else " ^ arm ^ " in\n\
                                 \  fun x y -> let _ = g x y in ()" in
@@ -11232,7 +11232,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       budget_open ~above:Unreachable_arm
         (sum_loop ("(if k <= 0 then k + m else " ^ two_values ^ ")"));
       budget_open (sum_loop two_values);
-      (* Nor is one type assumed for the two parameters. *)
+      (* Nor do they once the two parameters have one type. *)
       budget_open (pick ^ "let f x y = let rec g k m = if ? then k else\n\
                            \  (let _ = pick (if y <= 0 then y - 1 else y) y in m) in ()");
       List.iter (fun source ->
@@ -11285,6 +11285,54 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       Fun.protect ~finally:(fun () -> Defs.nodeadcode := dead) (fun () ->
           let source = loop "if ? then k else k + 1" in
           unconfirmed ~guards:["0 <= 1"] source));
+  "#1201 guard: a result is proposed to arms with inner branches" >:: (fun () ->
+      let header = "external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n\
+                    external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
+                    external either : Bool\n" in
+      let loop arms = header ^ "let f x = let rec g k = " ^ arms ^ " in g x" in
+      let curried arms = header ^ "let f x y = let rec g k m = " ^ arms ^ " in g x y" in
+      let types source guard = ignore (infer_source (replace_once ~sub:"?" ~by:guard source)) in
+      let not_needed source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source Holes.Guard_not_needed g.Holes.guard_outcome;
+        List.iter (types source) ["1 <= k"; "k <= 4"] in
+      (* The result that an arm gives. *)
+      let same = "(if x <= 0 then g (k - 1) + 1 else g (k - 1) + 1)" in
+      not_needed (loop ("if ? then " ^ same ^ " else k + 1"));
+      not_needed (curried "if ? then g (k + 1) (m - 1) else pick (if k <= x then k + m else m + k) (k + m)");
+      (* One type for the two parameters. *)
+      not_needed (curried "if ? then (if either then k else k) else m");
+      not_needed (header ^ "let f x y = let rec g k m = if ? then k else \
+                            (let _ = pick (if y <= 0 then y else y) y in m) in ()");
+      (* The result of the [else] arm, which the other gives only under a guard. *)
+      let source = loop ("if ? then (need_pos k; " ^ same ^ ") else k + 1") in
+      let _, g = single_guard source in
+      assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+        (Some "the recursive branch needs a guard to return the result of the else branch")
+        g.Holes.guard_reason;
+      types source "1 <= k";
+      assert_rejects source Num_abduction (replace_once ~sub:"?" ~by:"k <= 4" source));
+  "#1201 guard: an inconclusive check says why it gave up" >:: (fun () ->
+      let loop arms =
+        "external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = \"fun _ x -> x\"\n\
+         let f : ∀n. Integer n → () = fun x -> let rec g k = " ^ arms ^ " in let _ = g x in ()" in
+      let reported expected source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source Holes.Guard_undecided g.Holes.guard_outcome;
+        assert_equal ~msg:source None g.guard_edit;
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+          (Some expected) g.guard_reason;
+        let json, _ = assert_guard_cli ~stderr:(incomplete_note 1) ~args:["-holes_json"] source in
+        assert_bool json (contains json ("\"reason\": \"" ^ expected ^ "\"")) in
+      reported "no single index was found for all inner branches"
+        (loop "if ? then g k else pick (if x <= 0 then g (k + 1) else 0) x");
+      (* The check with the result [m] fails, since it takes [k] for another
+         index. The comparison of the branches did not decide before that. *)
+      reported "branch reachability depends on incomplete operand constraints"
+        "let f x y = let rec g k m = if ? then k else (let _ = (let i = k + m in i) in m) in g x y";
+      (* These results do differ. *)
+      reported "the result differs between the branches unless a guard or a parameter's type fixes it"
+        (loop "if ? then 1 else (if k <= 0 then k else 0)"));
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
       let withheld source =
         let r, g = single_guard source in
