@@ -2673,7 +2673,7 @@ let register_notex v = Hashtbl.add registered_notex_vars v ()
 let is_old_notex v = Hashtbl.mem registered_notex_vars v
 
 (** Separate type sort and number sort constraints,  *)
-let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
+let unify ?use_quants ?bvs ?(sb=VarMap.empty) ?(on_visit=ignore) q cnj =
   let use_quants, bvs =
     match use_quants, bvs with
     | None, None -> (* assert false *)false, VarSet.empty
@@ -2689,10 +2689,51 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
              (Contradiction (Type_sort, "Quantifier violation",
                              Some (TVar w, t'), loc)) in
   let generation = ref 0 in
+  (* Binding [v] rewrites the bindings that mention [v]. The first new
+     binding inspects all of [sb] for them. The later ones look them up in an
+     index from a variable to the bindings that mention it, for otherwise a
+     long conjunction would take quadratic time. The bindings that stay are
+     shared with [sb], since a caller may keep many extensions of it. *)
+  let users = ref None in
+  let add_users w t index =
+    VarSet.fold (fun v index ->
+        VarMap.update v (function
+            | None -> Some (VarSet.singleton w)
+            | Some ws -> Some (VarSet.add w ws)) index)
+      (fvs_typ t) index in
   let bind sb v t loc =
     if use_quants then check_quant_viol v t loc;
     incr generation;
-    update_one_sb_check use_quants check_quant_viol v (t, loc) sb in
+    let more_sb = VarMap.singleton v (t, loc) in
+    let occurs = has_var_typ v in
+    let mentions w t = on_visit w; occurs t in
+    let rewrite w sb =
+      let old, old_loc = VarMap.find w sb in
+      let t = subst_typ more_sb old in
+      if use_quants then check_quant_viol w t old_loc;
+      VarMap.add w (t, old_loc) sb in
+    let sb' =
+      if !generation = 1 then
+        VarMap.fold (fun w (old, _) sb' ->
+            if mentions w old then rewrite w sb' else sb') sb sb
+      else begin
+        let index = match !users with
+          | Some index -> index
+          | None ->
+            VarMap.fold (fun w (t, _) -> on_visit w; add_users w t) sb VarMap.empty in
+        let listed =
+          Option.value ~default:VarSet.empty (VarMap.find_opt v index) in
+        (* A listed binding may have been replaced since by one without [v]. *)
+        let rewritten = VarSet.filter (fun w ->
+            mentions w (fst (VarMap.find w sb))) listed in
+        let sb' = VarSet.fold rewrite rewritten sb in
+        users := Some (
+            VarSet.fold (fun w -> add_users w (fst (VarMap.find w sb'))) rewritten
+              (VarMap.remove v index)
+            |> add_users v t);
+        sb'
+      end in
+    VarMap.add v (t, loc) sb' in
   let new_notex, cnj = sep_unsolved cnj in
   let rec aux sb num_cn ord_cn lat_cn = function
     | [] -> sb, num_cn, ord_cn, lat_cn

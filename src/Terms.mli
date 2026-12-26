@@ -566,10 +566,11 @@ val register_notex : Defs.var_name -> unit
     is the unifier, the second are numeric constraints including
     equations, the third one are predicate variables and [NotEx]
     atoms. The substitution is not applied to the third element
-    atoms! *)
+    atoms! [on_visit] is called for each binding inspected to find the ones
+    that a new binding rewrites. *)
 val unify :
   ?use_quants:bool -> ?bvs:Defs.VarSet.t ->
-  ?sb:subst -> Defs.quant_ops ->
+  ?sb:subst -> ?on_visit:(Defs.var_name -> unit) -> Defs.quant_ops ->
   atom list -> sep_formula
 val solve_retypes :
   ?use_quants:bool -> ?bvs:Defs.VarSet.t ->
