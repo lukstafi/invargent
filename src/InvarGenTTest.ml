@@ -1587,20 +1587,31 @@ let decides_arm_msg = "a match arm could become unreachable, depending on the ho
 (* [expected] is the report where dead code is allowed. Otherwise inference
    refuses a filling that makes an arm unreachable, and no report says so. The
    holes of the definitions [deciding] can do that, so they are refused
-   (#1151). *)
+   (#1151), and the other reports stay as they are. *)
 let assert_hole_report_with_dead_code ~deciding source expected =
   assert_hole_report ~args:["-allow_dead_code"] source expected;
-  let _, out, _, _ = run_hole_cli source in
-  let refused = List.filter_map (fun line ->
-      match String.split_on_char ' ' line with
-      | "Hole" :: "in" :: name :: _ -> Some (`Hole name)
-      | _ when contains line decides_arm_msg -> Some `Unreachable
-      | _ -> None) (String.split_on_char '\n' out) in
-  let rec names = function
-    | `Hole name :: `Unreachable :: rest -> name :: names rest
-    | _ :: rest -> names rest
-    | [] -> [] in
-  assert_equal ~printer:(String.concat ", ") deciding (names refused)
+  let status, out, err, produced = run_hole_cli source in
+  assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+  assert_equal ~printer:Fun.id "" err;
+  assert_bool "no output file" (produced = []);
+  (* Each report starts with the line of its location. *)
+  let reports text =
+    List.rev_map (fun lines -> List.rev lines)
+      (List.fold_left (fun reports line -> match reports with
+           | report :: rest when not (String.starts_with ~prefix:"File " line) ->
+             (line :: report) :: rest
+           | _ -> [line] :: reports) [] (String.split_on_char '\n' text)) in
+  let decides = List.exists (fun line -> contains line decides_arm_msg) in
+  let name = function
+    | _ :: line :: _ -> List.nth (String.split_on_char ' ' line) 2
+    | _ -> assert_failure "a report without a name" in
+  let expected = reports expected and out = reports out in
+  assert_equal ~printer:string_of_int (List.length expected) (List.length out);
+  assert_equal ~printer:(String.concat ", ") deciding
+    (List.map name (List.filter decides out));
+  List.iter2 (fun expected report ->
+      if not (decides report) then
+        assert_equal ~printer:(String.concat "\n") expected report) expected out
 
 let assert_guard_cli ?args ?(msg = "") ?(stderr = "") source =
   let status, out, err, produced = run_hole_cli ?args source in
@@ -5021,6 +5032,17 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "call under a guard that may fail",
      "let rec g = fun k -> let _ = (match k with y when k <= 10 -> positive (g 0) | _ -> True) in ?",
      [`Refused "unresolved branch"];
+     (* The first arm is dead unless the hole is at most the package's index. *)
+     "guard that compares the hole with an opened package",
+     "external let produce : ∀n. Integer n → ∃i[i ≤ 0]. Integer i = \"fun _ -> 0\"\n\
+      let f = fun u -> (fun p -> let y = produce 0 in \
+      match u with n when p <= y -> True | _ -> False) ?",
+     [`Refused decides_arm_msg];
+     "guard that every opened package leaves open",
+     "external let produce : ∀n. Integer n → ∃i[i ≤ 0]. Integer i = \"fun _ -> 0\"\n\
+      let f = fun u -> (fun p -> let y = produce 0 in \
+      match u with n when y <= p -> True | _ -> False) ?",
+     [`Kept ("Integer n", [])];
      "guard that compares the hole",
      "let f = fun u -> let p = ? in let m = function y when p <= 3 -> True | _ -> False in 0",
      [`Refused decides_arm_msg];

@@ -6679,19 +6679,35 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       { outer_report with
         Holes.split = Some { Holes.scrutinee = scrut_shown; site; arms; reason } }
     | _ -> outer_report in
-  (* The solved premises of the arms that inference checks to be reachable. *)
+  (* The solved premises of the arms that inference checks to be reachable, and
+     the facts of the packages opened on the way to each. *)
   let arms_to_reach = lazy (
-    let rec go under acc = function
-      | ArmCheck _ -> stated_premises (subst_formula sb under) :: acc
+    (* What the [let] with the alternatives [disjs] opens in the solution. *)
+    let opens disjs =
+      let tag = List.find_map (function
+          | _, A [NotEx (rhs, _)], _, _ ->
+            (match subst_typ sb rhs with
+             | TCons ((Extype _ as tag), _) -> Some tag
+             | _ -> None)
+          | _ -> None) disjs in
+      Option.value ~default:[] (List.find_map (fun (_, c_cn, entered, _) ->
+          if List.exists (function
+              | Eqty (TCons (c, _), _, _) | Eqty (_, TCons (c, _), _) -> Some c = tag
+              | _ -> false) (shallow_atoms [] c_cn)
+          then Some entered else None) disjs) in
+    let rec go under opened acc = function
+      | ArmCheck _ ->
+        let solved phi = stated_premises (subst_formula sb phi) in
+        (solved under, solved opened) :: acc
       | A _ | RigidInhab _ -> acc
-      | And cns -> List.fold_left (go under) acc cns
-      | All (_, cn) | Ex (_, cn) -> go under acc cn
-      | Impl (prem, cn) -> go (List.rev_append prem under) acc cn
+      | And cns -> List.fold_left (go under opened) acc cns
+      | All (_, cn) | Ex (_, cn) -> go under opened acc cn
+      | Impl (prem, cn) -> go (List.rev_append prem under) opened acc cn
       | Or (_, disjs, cn) ->
-        List.fold_left (fun acc (_, c_cn, _, _) -> go under acc c_cn)
-          (go under acc cn) disjs in
+        List.fold_left (fun acc (_, c_cn, _, _) -> go under opened acc c_cn)
+          (go under (List.rev_append (opens disjs) opened) acc cn) disjs in
     if !nodeadcode || !force_nodeadcode
-    then List.sort_uniq compare (go [] [] item_cn) else []) in
+    then List.sort_uniq compare (go [] [] [] item_cn) else []) in
   let solved_item = lazy (
     let atoms, lets = Lazy.force item_atoms in
     List.map (fun (pos, a) ->
@@ -6921,28 +6937,33 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let subjects under = function
       | CFalse _ -> fvs_formula under
       | a -> fvs_atom a in
-    (* Two results of a function can differ. These are the indices of each pair
-       that the item relates: an atom speaks of both, or the solution gives one
-       in terms of the other. *)
-    let related =
+    (* Two results of a function can differ. Whether the item relates two of
+       them, one of which has an index in [hole]: an atom speaks of both, or the
+       solution gives one in terms of the other. *)
+    let relates_results hole =
       let index_of (_, call) = VarSet.filter (fun v -> var_sort v <> Type_sort && not (fixed v))
           (fvs_typ (return_type call)) in
-      let rec pairs = function
-        | [] -> []
-        | vs :: rest -> List.map (fun vs' -> vs, vs') rest @ pairs rest in
-      List.concat_map (fun (_, _, _, calls) ->
+      let rec some_pair related = function
+        | [] -> false
+        | vs :: rest ->
+          List.exists (fun vs' ->
+              not (VarSet.disjoint hole (VarSet.union vs vs')) && related vs vs') rest
+          || some_pair related rest in
+      List.exists (fun (_, _, _, calls) ->
           let results = List.sort_uniq VarSet.compare (List.filter_map (function
               | _, Fun _ as call -> Some (index_of call)
               | _ -> None) calls) in
-          List.filter_map (fun (vs, vs') ->
-              let own = VarSet.diff vs vs' and own' = VarSet.diff vs' vs in
-              if not (VarSet.disjoint vs vs')
-              || List.exists (fun (_, a) ->
-                  let used = fvs_atom a in
-                  not (VarSet.disjoint own used || VarSet.disjoint own' used))
-                (asserted @ more)
-              then Some (VarSet.union vs vs') else None) (pairs results))
-        definitions in
+          let using vars = List.filter (fun vs -> not (VarSet.disjoint vs vars)) results in
+          let shared, _ = List.fold_left (fun (shared, seen) vs ->
+              VarSet.union (VarSet.inter vs seen) shared, VarSet.union vs seen)
+              (VarSet.empty, VarSet.empty) results in
+          some_pair (fun vs vs' -> not (VarSet.disjoint vs vs')) (using shared)
+          || List.exists (fun (_, a) ->
+              let used = fvs_atom a in
+              some_pair (fun vs vs' ->
+                  not (VarSet.disjoint (VarSet.diff vs vs') used
+                       || VarSet.disjoint (VarSet.diff vs' vs) used)) (using used))
+            (asserted @ more)) definitions in
     (* The variables of the written schemes around the hole. *)
     let rigid = List.fold_left (fun acc o -> match Lazy.force o with
         | Rigid {vars = vs; _} -> VarSet.fold (fun v acc ->
@@ -7325,13 +7346,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                |> subst_formula sb |> List.rev_append facts) in
         let instances, facts = at_calls [] VarMap.empty (hole, facts) in
         let instances, hole = VarSet.diff instances hole, instances in
-        let reachable under =
+        let reachable (under, opened) =
           let facts_there = List.filter_map (fun (under', a) ->
               if List.for_all (fun a -> List.mem a under) under'
               && (under' = [] || not (List.for_all (fun a -> List.mem a under') under))
               then Some a else None)
               (asserted @ more) in
-          let atoms = solve_here (under @ facts_there) in
+          let atoms = solve_here (under @ opened @ facts_there) in
           let inner = VarSet.diff (fvs_formula atoms) hole in
           match unify ~use_quants:false (make_arm_q inner) atoms with
           | exception (Contradiction _ | NoAnswer _) -> false
@@ -7425,7 +7446,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         else if not (List.for_all reachable (Lazy.force arms_to_reach))
         then Some obs_reachable_msg
         else if not (List.for_all states recursive_calls) then Some obs_ambiguous_msg
-        else if List.exists (fun vs -> not (VarSet.disjoint hole vs)) related
+        else if relates_results hole
         then Some obs_later_use_msg else None in
     let rec indices = function
       | TCons (_, args) -> List.fold_left (fun n t -> n + indices t) 0 args
