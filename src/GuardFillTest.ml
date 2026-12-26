@@ -30,6 +30,7 @@ external let close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j = "fu
 external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = "fun _ x -> x"
 external let need_zero : Integer 0 → Bool = "fun _ -> true"
 external let less : ∀i, j[i + 1 ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
+external let any : ∀m. () → Integer m = "fun _ -> 0"
 external let unknown : Bool = "true"
 |}
 
@@ -61,7 +62,7 @@ type claim =
   | No_guard_found
 
 type verdict =
-  | Holds
+  | Holds of claim
   | No_claim
   | Rejected of claim
   | Gave_up of claim
@@ -71,6 +72,9 @@ type verdict =
   (** The CPU limit of {!HoleFillTest.infer} came before the report, or while
       inference tested the claim. It depends on the box, so no list may name
       it, and it fails the fixed run and the sweep alike. *)
+  | Raised of string
+  (** The program stopped the judge, which may be a fault of the compiler or of
+      the test. The other programs still have their verdicts. *)
 
 let show_claim = function
   | Suggests edit -> Printf.sprintf "Suggests %S" edit
@@ -78,21 +82,23 @@ let show_claim = function
   | No_guard_found -> "No_guard_found"
 
 let show_verdict = function
-  | Holds -> "Holds"
+  | Holds claim -> Printf.sprintf "Holds (%s)" (show_claim claim)
   | No_claim -> "No_claim"
   | Rejected claim -> Printf.sprintf "Rejected (%s)" (show_claim claim)
   | Gave_up claim -> Printf.sprintf "Gave_up (%s)" (show_claim claim)
   | Timed_out None -> "Timed_out None"
   | Timed_out (Some claim) -> Printf.sprintf "Timed_out (Some (%s))" (show_claim claim)
+  | Raised msg -> Printf.sprintf "Raised %S" msg
 
 (** One character for each program of a family. *)
 let mark = function
   | None -> '-'  (** Inference gives the hole no report. *)
-  | Some Holds -> '='
+  | Some (Holds _) -> '='
   | Some No_claim -> 'r'
   | Some (Rejected _) -> '!'
   | Some (Gave_up _) -> '?'
   | Some (Timed_out _) -> 't'
+  | Some (Raised _) -> 'x'
 
 let infer = HoleFillTest.infer ~prelude
 
@@ -111,26 +117,26 @@ let verdict_of claim spliced =
     | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
     | _ -> false in
   let judge_one source = match infer source with
-    | () -> Holds
+    | () -> Holds claim
     | exception exn when timed_out exn -> Timed_out (Some claim)
     | exception exn when Invargent_search.SearchChecks.is_solver_limit
           (Defs.save_solver_flags ()) exn -> Gave_up claim
     | exception exn when is_refusal exn -> Rejected claim in
   let rec all = function
-    | [] -> Holds
-    | source :: rest -> match judge_one source with Holds -> all rest | v -> v in
+    | [] -> Holds claim
+    | source :: rest -> match judge_one source with Holds _ -> all rest | v -> v in
   (* A program that inference gives up on may have a type. *)
   let rec none verdict = function
     | [] -> verdict
     | source :: rest ->
       match judge_one source with
-      | Holds -> Rejected claim
+      | Holds _ -> Rejected claim
       | Timed_out _ as v -> v
       | Gave_up _ as v -> none v rest
       | _ -> none verdict rest in
   match claim with
   | Suggests _ | No_guard_needed -> all spliced
-  | No_guard_found -> none Holds spliced
+  | No_guard_found -> none (Holds claim) spliced
 
 (** What the report on the hole of [source] claims, and the programs that test
     the claim. The report counts also when inference then refuses the
@@ -270,8 +276,38 @@ let requirements =
   (false, "(less x (x - 1 + 1); 1)")
   :: List.concat_map (fun arm -> [false, arm; true, arm]) either
 
+(* The causes of #1199. A loop [g] whose guard has to make the argument of
+   [need_pos] positive, below what uses it. *)
+let guarded_loops = List.concat_map (fun first -> List.map (fun second -> first, second)
+                                        ["0"; "k"; "x"])
+    ["(need_pos k; g (k - 1))"; "(need_pos k; g (k - 1) + 1)"; "(need_pos k; k)";
+     "(need_pos x; g (k - 1))"]
+
+(* A caller that calls itself, with an argument that may leave the range where
+   the result of [g] meets the assertion. *)
+let self_caller choice assertion again =
+  returning "()" ("let rec h y = " ^ assertion ^ "; " ^ again) false (choose choice)
+
+(* Only the branches show that the parameter of [h] is an integer. *)
+let branch_argument choice use call =
+  "let f : ∀n. Integer n → () = fun x -> let rec h z = let y = (" ^ choose choice ^ ") in "
+  ^ use ^ " in " ^ call
+
+(* A [match] on the choice, with an arm that may be unreachable. *)
+let matched choice clause place =
+  written ^ put place ("match (" ^ choose choice ^ ") with " ^ clause)
+
+(* The index of [w] is the enclosing definition's, and is open while inference
+   looks for the precondition of [h]. *)
+let captured choice definition call =
+  returning "()" ("let w = g x in " ^ definition ^ " in " ^ call) false (choose choice)
+
+(* Nothing calls [h]. *)
+let uncalled choice first rest =
+  returning "()" ("let rec h y = " ^ first ^ rest ^ " in ()") false (choose choice)
+
 let inner_index = "#1154: no claim where the inner branches need one index"
-let dead_arm = "the result makes an arm of a later match unreachable"
+let dead_arm = "#1199: the result makes an arm of a later match unreachable"
 
 let families = [
   { name = "a closure's branch"; step = 7;
@@ -369,6 +405,54 @@ let families = [
          "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "assert num 0 <= (g x); ()"];
     marks = "rrr==r=rr=rrr===rrrr===r==r=======rrrrr==r=====rrrrrrrrrrrrrrrrrr==rrrrrr";
     known = [] };
+  { name = "a caller that calls itself"; step = 11;
+    programs = combine self_caller guarded_loops
+        ["assert num y <= (g y)"; "assert num (g y) <= y"; "assert num (g y) <= 0";
+         "assert num y <= (g x)"]
+        ["h (y + 1) in h 0"; "h (y - 1) in h 0"; "h y in h 1"; "h (y + 1) in ()";
+         "(if y <= 3 then h (y + 1) else ()) in h 0"];
+    marks = "r=rrrrrrrrrrr=rrr=rrrr";
+    known = [] };
+  { name = "an argument that only the branches show to be an integer"; step = 7;
+    programs = combine branch_argument
+        ["(need_pos x; z)", "z"; "(need_pos z; z)", "z"; "(need_pos x; z)", "0";
+         "(need_pos z; 4)", "z"; "z", "(need_pos x; z)"]
+        ["assert num y <= 4; ()"; "assert num 1 <= y; ()"; "assert num y <= x; ()";
+         "need_pos y"; "()"; "assert num y <= 4; h (z - 1)"]
+        ["h 5"; "h 4"; "h x"; "()"];
+    marks = "r=r=r==rrrrrrrrrrr";
+    known = [] };
+  { name = "a match on the choice"; step = 7;
+    programs = combine matched
+        ["(need_pos x; 4)", "4"; "(need_pos x; x)", "x"; "(need_pos x; 4)", "3";
+         "(need_pos x; x)", "4"]
+        ["y when y <= 3 -> () | _ -> ()"; "y when y <= 4 -> () | _ -> ()";
+         "y when 4 <= y -> () | _ -> ()"; "y when y <= x -> () | _ -> ()";
+         "y when y <= 3 -> () | y -> need_pos y";
+         "y when y <= 4 && 4 <= y -> () | y when y <= 3 -> () | _ -> ()"]
+        places;
+    marks = "r=r==rrrrrr";
+    known = [] };
+  { name = "a result that a later definition captures"; step = 11;
+    programs = combine captured guarded_loops
+        ["let rec h y = assert num y <= w; ()"; "let rec h y = assert num w <= y; ()";
+         "let h = fun y -> assert num y <= w; ()"; "let rec h y = less y (w + 1); ()";
+         "let rec h : ∀i[i ≤ 0]. Integer i → () = fun y -> assert num y <= w; ()"]
+        ["()"; "h 0"; "h x"; "h w"];
+    marks = "rrrrrrrr=rrrrrrrrrrrrr";
+    known = [] };
+  { name = "a definition that nothing calls"; step = 11;
+    programs = combine uncalled guarded_loops
+        [""; "assert num 1 <= y; "; "assert num y <= 0; "]
+        (["assert num 1 <= (g y); ()"; "assert num (g y) <= 0; ()"; "assert num y <= (g y); ()";
+          "assert num (g y) <= (g x); ()"; "assert num y <= (g x); ()";
+          "assert num 1 <= (g (y - 1)); ()"; "assert num (g y) <= x; ()"]
+         @ List.map (fun body ->
+             "let rec j : ∀m. Integer m → () = fun v -> let z = any () in " ^ body ^ " in ()")
+           ["assert num v <= z + (g y); assert num z + (g y) <= v; ()";
+            "assert num v <= z + (g y); ()"; "assert num z <= (g y); assert num (g y) <= z; ()"]);
+    marks = "r==rrr===rr===rrrrrr==rrrrr=rrrr=";
+    known = [] };
 ]
 
 let counted = "let f : ∀n. Integer n → () = fun x -> \
@@ -436,13 +520,13 @@ let unclaimed = [
 (* The issues' own programs, and a correct neighbour of each. *)
 let named = [
   "a correct report, which a fix must keep", [
-    loop "g k" "x" "let _ = g x in ()", Holds;
-    loop "(need_pos k; g (k - 1))" "0" (local_precondition ^ "h 0"), Holds;
-    written ^ "let y = (if ? then (need_pos x; 4) else 4) in assert num y <= 4; ()", Holds;
-    written ^ closure "if ? then need_pos x else ()" ^ "if b then (g (); ()) else ()", Holds;
-    "let f : ∀n. Integer n → ∃k[0 ≤ k]. Integer k = fun x -> eif ? then x else 0", Holds;
+    loop "g k" "x" "let _ = g x in ()", Holds No_guard_needed;
+    loop "(need_pos k; g (k - 1))" "0" (local_precondition ^ "h 0"), Holds (Suggests "1 <= k");
+    written ^ "let y = (if ? then (need_pos x; 4) else 4) in assert num y <= 4; ()", Holds (Suggests "1 <= x");
+    written ^ closure "if ? then need_pos x else ()" ^ "if b then (g (); ()) else ()", Holds (Suggests "1 <= x");
+    "let f : ∀n. Integer n → ∃k[0 ≤ k]. Integer k = fun x -> eif ? then x else 0", Holds (Suggests "0 <= x");
     (* No guard is needed here, and [when] takes no Boolean. *)
-    written ^ "match b with _ when ? -> () | _ -> ()", Holds;
+    written ^ "match b with _ when ? -> () | _ -> ()", Holds No_guard_needed;
   ];
   inner_index, [
     loop "g k" one_inner_if "let _ = g x in ()", No_claim;
@@ -451,9 +535,9 @@ let named = [
   ];
   dead_arm, [
     written ^ "match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () | _ -> ()",
-    Rejected (Suggests "1 <= x");
+    No_claim;
     written ^ "if b then (match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () \
-               | _ -> ()) else ()", Rejected (Suggests "1 <= x");
+               | _ -> ()) else ()", No_claim;
   ];
   "#1156: inference rejects the abduced comparison, so the edit is withheld", [
     loop "(need_pos k; g (k - 1))" "0" (local_precondition ^ "h 1"), No_claim;
@@ -465,17 +549,15 @@ let named = [
 
 (** {2 Cases} *)
 
-let judge_all = List.map (fun source -> source, judge source)
+let judge_all = HoleFillTest.judge_each ~raised:(fun msg -> Raised msg) judge
 
-let unconfirmed judged =
+let entries p judged =
   List.filter_map (function
-      | source, Some (Rejected _ | Gave_up _ as verdict) -> Some (source, verdict)
+      | source, Some verdict when p verdict -> Some (source, verdict)
       | _ -> None) judged
 
-let timed_out judged =
-  List.filter_map (function
-      | source, Some (Timed_out _ as verdict) -> Some (source, verdict)
-      | _ -> None) judged
+let unconfirmed = entries (function Rejected _ | Gave_up _ | Raised _ -> true | _ -> false)
+let timed_out = entries (function Timed_out _ -> true | _ -> false)
 
 let known_entries family = List.concat_map snd family.known
 
@@ -485,6 +567,39 @@ let check_family family =
     ~known:(known_entries family) ~found:(unconfirmed judged) judged
 
 let sweep_variable = "INVARGENT_GUARD_SWEEP"
+let rows_variable = "INVARGENT_GUARD_SWEEP_DIR"
+
+let guard_sweep =
+  { HoleFillTest.label = "Guard sweep"; variable = sweep_variable; log = None }
+
+let suite_name = "GuardFill" and sweep_title = "#1158: wide sweep"
+let sweep_case family = String.concat ":" [suite_name; sweep_title; family.name]
+let guard_cases = List.map sweep_case families
+
+let claim_of_verdict = function
+  | Holds claim | Rejected claim | Gave_up claim | Timed_out (Some claim) -> Some claim
+  | No_claim | Timed_out None | Raised _ -> None
+
+(** Writes one JSON object per program to a new file of the directory that
+    {!rows_variable} names, for a comparison of two builds. The directory must
+    exist. Anything already at the file's path, a link or a device included,
+    fails the family, and nothing is overwritten. *)
+let write_rows family judged = match Sys.getenv_opt rows_variable with
+  | None | Some "" -> ()
+  | Some dir ->
+    let name = String.map (function
+        | 'a'..'z' | 'A'..'Z' | '0'..'9' as c -> c
+        | _ -> '_') family.name in
+    let ch = open_out_gen [Open_wronly; Open_creat; Open_excl; Open_binary] 0o644
+        (Filename.concat dir (name ^ ".jsonl")) in
+    Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
+        List.iter (fun (source, verdict) ->
+            let claim = Option.bind verdict claim_of_verdict in
+            Printf.fprintf ch "%s\n" (Holes.json_object [
+                "program", Holes.json_string source;
+                "mark", Holes.json_string (String.make 1 (mark verdict));
+                "claim", Option.fold ~none:"null" ~some:(fun c ->
+                    Holes.json_string (show_claim c)) claim])) judged)
 
 let sweep_family family =
   match Sys.getenv_opt sweep_variable with
@@ -492,22 +607,27 @@ let sweep_family family =
     skip_if true ("a wide sweep; set " ^ sweep_variable ^ "=1 to run it")
   | Some _ ->
     let judged = judge_all family.programs in
+    write_rows family judged;
     let count p = List.length (List.filter (fun (_, v) -> p v) judged) in
+    let raised = count (function Some (Raised _) -> true | _ -> false) in
     Printf.printf "%s: %d programs, %d claims, %d confirmed\n%!" family.name
       (List.length judged)
-      (count (function
-           | None | Some (No_claim | Timed_out None) -> false
-           | Some (Holds | Rejected _ | Gave_up _ | Timed_out (Some _)) -> true))
-      (count (( = ) (Some Holds)));
+      (count (fun v -> Option.bind v claim_of_verdict <> None))
+      (count (function Some (Holds _) -> true | _ -> false));
     let listed = known_entries family @ List.concat_map snd named in
     let unlisted = List.filter (fun entry -> not (List.mem entry listed))
         (unconfirmed judged) in
+    let timed_out = timed_out judged in
+    HoleFillTest.log_finished guard_sweep
+      { case = sweep_case family; drawn = List.length judged;
+        judged = count Option.is_some - raised; raised;
+        unlisted = List.length unlisted };
     let list title entries =
       HoleFillTest.list_entries ~show:show_verdict
         (Printf.sprintf "%d %s" (List.length entries) title) entries in
     let problems =
       list "unconfirmed claims that no list names" unlisted
-      @ list "programs that reached the CPU limit" (timed_out judged) in
+      @ list "programs that reached the CPU limit" timed_out in
     if problems <> [] then assert_failure (String.concat "\n" problems)
 
 let check_named (source, verdict) =
@@ -519,11 +639,12 @@ let check_missed () =
       match claim_of source with
       | Some (Some (found, spliced)) ->
         assert_equal ~msg:source ~printer:show_claim claim found;
-        assert_equal ~msg:source ~printer:show_verdict Holds (verdict_of claim spliced)
+        assert_equal ~msg:source ~printer:show_verdict (Holds claim) (verdict_of claim spliced)
       | _ -> assert_failure ("no claim about " ^ source)) missed;
   List.iter (fun (source, guard) ->
-      assert_equal ~msg:guard ~printer:show_verdict Holds
-        (verdict_of (Suggests guard) [TestFixtures.replace_all source ~sub:"?" ~by:guard]);
+      let claim = Suggests guard in
+      assert_equal ~msg:guard ~printer:show_verdict (Holds claim)
+        (verdict_of claim [TestFixtures.replace_all source ~sub:"?" ~by:guard]);
       match claim_of source with
       | Some (Some (No_guard_found, _)) -> assert_failure ("a guard types " ^ source)
       | _ -> ()) once_denied;
@@ -539,21 +660,31 @@ let check_wrong_claims () =
   let expect claim guard verdict =
     assert_equal ~msg:guard ~printer:show_verdict verdict
       (verdict_of claim [TestFixtures.replace_all source ~sub:"?" ~by:guard]) in
-  check_named (source, Holds);
-  expect (Suggests "1 <= x") "1 <= x" Holds;
+  check_named (source, Holds (Suggests "1 <= x"));
+  expect (Suggests "1 <= x") "1 <= x" (Holds (Suggests "1 <= x"));
   expect (Suggests "0 <= x") "0 <= x" (Rejected (Suggests "0 <= x"));
   expect (Suggests "x <= 1") "x <= 1" (Rejected (Suggests "x <= 1"));
   expect No_guard_needed (uninformative Terms.Guard_if) (Rejected No_guard_needed);
   expect No_guard_found "1 <= x" (Rejected No_guard_found);
-  expect No_guard_found "0 <= x" Holds
+  expect No_guard_found "0 <= x" (Holds No_guard_found);
+  assert_equal ["a", Some "Not_found"; "b", Some "judged"]
+    (HoleFillTest.judge_each ~raised:Fun.id
+       (function "a" -> raise Not_found | _ -> Some "judged") ["a"; "b"]);
+  (* The first program has two holes, so it stops the judge. *)
+  let two = "let f = fun x -> ((if ? then 0 else 0), (if ? then 0 else 0))" in
+  match judge_all [two; source] with
+  | [_, Some (Raised msg); _, Some (Holds _)] ->
+    assert_equal ~printer:Fun.id ("2 reports for " ^ two) msg
+  | judged -> assert_failure (String.concat "\n" (List.map (fun (source, verdict) ->
+      source ^ ": " ^ Option.fold ~none:"none" ~some:show_verdict verdict) judged))
 
-let tests = "GuardFill" >::: [
+let tests = suite_name >::: [
     "#1158: a wrong claim is rejected" >:: check_wrong_claims;
     "#1157: programs whose guard a report missed" >:: check_missed;
     "#1158: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter check_named entries)) named;
     "#1158: fixed run" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family family)) families;
-    "#1158: wide sweep" >::: List.map (fun family ->
+    sweep_title >::: List.map (fun family ->
         family.name >:: (fun () -> sweep_family family)) families;
   ]

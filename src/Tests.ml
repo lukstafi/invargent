@@ -232,7 +232,7 @@ let () =
     OUnitLogger.infof logger "Runner: %s" runner_name;
     OUnitLogger.infof logger "Chooser: %s" chooser_name;
     init_suite_counts !slice;
-    HoleFillTest.start_sweep ();
+    HoleFillTest.(start_sweep hole_sweep; start_sweep GuardFillTest.guard_sweep);
     let results = OUnitCore.run_test_tt conf logger runner chooser selected in
     (* [-only-test] can name a group, so a case can be selected by the path of
        a group around it. A selected case may still be skipped. *)
@@ -245,6 +245,12 @@ let () =
           Option.map (fun name -> name, result)
             (List.assoc_opt (OUnitTest.string_of_path path) all_cases)
         else None) results in
-    exit (match HoleFillTest.end_sweep by_case_name with
-        | Some status -> status
-        | None -> if OUnitResultSummary.was_successful results then 0 else 1)
+    (* Each sweep answers for its own families and for the other cases. *)
+    let without cases = List.filter (fun (case, _) -> not (List.mem case cases)) by_case_name in
+    let sweeps = HoleFillTest.[
+        end_sweep hole_sweep ~cases:hole_cases (without GuardFillTest.guard_cases);
+        end_sweep GuardFillTest.guard_sweep ~cases:GuardFillTest.guard_cases (without hole_cases)] in
+    exit (match List.filter_map Fun.id sweeps with
+        | [] -> if OUnitResultSummary.was_successful results then 0 else 1
+        | statuses when List.mem 1 statuses -> 1
+        | statuses -> List.fold_left max 0 statuses)

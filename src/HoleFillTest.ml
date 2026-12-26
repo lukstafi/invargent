@@ -1298,12 +1298,15 @@ let list_entries ~show title = function
     [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
 
 (* A program that stops the judge must not hide the verdicts on the rest. *)
-let judge_all judge sources =
+let judge_each ~raised judge sources =
   List.map (fun source ->
       source, match judge source with
-      | judged -> Option.map snd judged
-      | exception OUnitTest.OUnit_failure msg -> Some (Raised msg)
-      | exception exn -> Some (Raised (Printexc.to_string exn))) sources
+      | judged -> judged
+      | exception OUnitTest.OUnit_failure msg -> Some (raised msg)
+      | exception exn -> Some (raised (Printexc.to_string exn))) sources
+
+let judge_all judge =
+  judge_each ~raised:(fun msg -> Raised msg) (fun source -> Option.map snd (judge source))
 
 let judge_filled site { open_fillings; callers; _ } = judge ~open_fillings ~callers ~site
 let judge_filled_arms { callers; _ } = judge_arms ~callers
@@ -1400,15 +1403,22 @@ type finished = {
   unlisted : int;  (** Disagreements that no list names, with the [raised]. *)
 }
 
-(* OUnit runs the families in worker processes, which inherit this path. *)
-let sweep_log = ref None
+(** The sweep that the environment variable [variable] turns on. *)
+type sweep_run = {
+  label : string;
+  variable : string;
+  mutable log : string option;
+  (** OUnit runs the families in worker processes, which inherit this path. *)
+}
+
+let hole_sweep = { label = "Hole sweep"; variable = sweep_variable; log = None }
 
 (** Call this before OUnit starts its workers. *)
-let start_sweep () = match Sys.getenv_opt sweep_variable with
+let start_sweep run = match Sys.getenv_opt run.variable with
   | None | Some "" -> ()
-  | Some _ -> sweep_log := Some (Filename.temp_file "hole_sweep" ".log")
+  | Some _ -> run.log <- Some (Filename.temp_file "sweep" ".log")
 
-let log_finished finished = match !sweep_log with
+let log_finished run finished = match run.log with
   | None -> ()
   | Some path ->
     let ch = open_out_gen [Open_append; Open_binary] 0o600 path in
@@ -1431,7 +1441,7 @@ let status_disagreements = 3
     sweep's [cases] is among the [results] of the selected cases. A family
     outside [finished] stopped early, whatever stopped it. So did one that OUnit
     stopped before it could list its disagreements. *)
-let conclude ~spec ~cases ~finished results =
+let conclude ~sweep ~cases ~finished results =
   let ran = List.filter (fun (case, _) -> List.mem case cases) results in
   let finished = List.filter (fun f -> match List.assoc_opt f.case ran with
       | Some OUnitTest.(RSuccess | RFailure _) -> true
@@ -1445,8 +1455,8 @@ let conclude ~spec ~cases ~finished results =
       (total (fun f -> f.raised)) (total (fun f -> f.unlisted)) in
   if ran = [] then None
   else if missing <> [] then
-    Some (sp "Hole sweep %s is INCOMPLETE: %d of %d families finished (%s). Not finished: %s"
-            spec (List.length ran - List.length missing) (List.length ran) counts
+    Some (sp "%s is INCOMPLETE: %d of %d families finished (%s). Not finished: %s"
+            sweep (List.length ran - List.length missing) (List.length ran) counts
             (String.concat "; " (List.map fst missing)), 1)
   else
     let failed = List.filter (function
@@ -1454,23 +1464,25 @@ let conclude ~spec ~cases ~finished results =
         | _ -> true) results in
     let explained (case, _) =
       List.exists (fun f -> f.case = case && f.unlisted > 0) finished in
-    Some (sp "Hole sweep %s is complete: all %d families finished (%s)"
-            spec (List.length ran) counts,
+    Some (sp "%s is complete: all %d families finished (%s)"
+            sweep (List.length ran) counts,
           if failed = [] then 0
           else if List.for_all explained failed then status_disagreements
           else 1)
 
-(** Ends the sweep that {!start_sweep} began. Prints its last line and returns
-    the exit status. *)
-let end_sweep results = match !sweep_log with
+let hole_cases =
+  List.concat_map (fun sweep -> List.map (sweep_case sweep) sweep.swept) sweeps
+
+(** Ends the sweep that {!start_sweep} began, which consists of [cases]. Prints
+    its last line and returns the exit status. *)
+let end_sweep run ~cases results = match run.log with
   | None -> None
   | Some path ->
     let finished = read_finished path in
     Sys.remove path;
-    let cases = List.concat_map (fun sweep ->
-        List.map (sweep_case sweep) sweep.swept) sweeps in
+    let sweep = run.label ^ " " ^ Sys.getenv run.variable in
     Option.map (fun (line, status) -> Printf.printf "%s\n%!" line; status)
-      (conclude ~spec:(Sys.getenv sweep_variable) ~cases ~finished results)
+      (conclude ~sweep ~cases ~finished results)
 
 let sweep_family sweep family =
   match Sys.getenv_opt sweep_variable with
@@ -1498,8 +1510,9 @@ let sweep_family sweep family =
       (count (function Some (Admits _ | Admits_and_excludes _) -> true | _ -> false))
       (count (function Some (Excludes _ | Admits_and_excludes _) -> true | _ -> false))
       (count ((=) (Some Refuses_needlessly))) raised;
-    log_finished { case = sweep_case sweep family; drawn = List.length drawn;
-                   judged = with_verdict; raised; unlisted = List.length found };
+    log_finished hole_sweep
+      { case = sweep_case sweep family; drawn = List.length drawn;
+        judged = with_verdict; raised; unlisted = List.length found };
     if found <> [] then
       assert_failure (String.concat "\n" (list_entries ~show:show_verdict
         (Printf.sprintf "%d disagreements outside the fixed run's list"
@@ -1524,7 +1537,7 @@ let check_conclusion () =
       ~printer:(Option.fold ~none:"no sweep" ~some:(fun (line, status) ->
           sp "%s -- %d" line status))
       (Option.map (fun (line, status) -> "Hole sweep 7/9 is " ^ line, status) expected)
-      (conclude ~spec:"7/9" ~cases:["a"; "b"] ~finished results) in
+      (conclude ~sweep:"Hole sweep 7/9" ~cases:["a"; "b"] ~finished results) in
   let full unlisted =
     sp "complete: all 2 families finished (18 programs drawn, 14 judged, \
         2 stopped the judge, %d disagreements outside the lists)" unlisted in

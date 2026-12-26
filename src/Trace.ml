@@ -98,7 +98,7 @@ let elapsed () = Sys.time () -. !solve_start
 type item_run =
   | Item_itself
   | Flexible_retry  (** after a rigid failure, for its diagnostic *)
-  | Guard_confirmation  (** to test that a guard hole needs no guard (#1200) *)
+  | Guard_confirmation  (** to test what a guard hole's report claims (#1199, #1200) *)
 
 let item ~run name =
   if any_enabled () then

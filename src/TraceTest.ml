@@ -776,17 +776,24 @@ let rec outer : ∀e[e ≤ A]. Cap e → Cap e = fun x ->
         assert_equal ~printer:(String.concat "\n") ["later"] !holes;
         check_trace [primary; diagnostic; "TRACE item later"] lines;
         (* The run that confirms a guard hole's claim is not a retry (#1200). *)
-        let guard_items bound =
+        let guard_items ?(needs = "") bound =
           let source =
-            "let outer : ∀n. Integer n → () = fun x -> assert num (if ? then 4 else 4) <= "
-            ^ bound ^ "; ()\n" in
+            "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
+             let outer : ∀n. Integer n → () = fun x -> assert num (if ? then (" ^ needs
+            ^ "4) else 4) <= " ^ bound ^ "; ()\n" in
           let _, lines = Trace.capture ~search:false ~answers:true (fun () ->
               InvarGenTTest.refused_guard_reports source) in
           List.filter is_item lines in
         List.iter (fun bound ->
             assert_equal ~msg:bound ~printer:(String.concat "\n")
               [primary; "TRACE item outer guard_confirmation"] (guard_items bound))
-          ["5"; "3"]);
+          ["5"; "3"];
+        (* So does the run that tries an edit, and an edit that the report
+           withholds by itself has none (#1199). *)
+        let needs = "need_pos x; " in
+        assert_equal ~printer:(String.concat "\n")
+          [primary; "TRACE item outer guard_confirmation"] (guard_items ~needs "5");
+        assert_equal ~printer:(String.concat "\n") [primary] (guard_items ~needs "3"));
 
     "per-pass answer trace prints proposed preconditions and postconditions" >:: (fun () ->
         let strip_time line =
