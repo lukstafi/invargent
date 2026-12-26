@@ -178,7 +178,7 @@ A report gives:
 
 For example, take `bad : ∀m, n, k[k=max (m, n)]. Integer m → Integer n → Integer k` with the body `fun a b -> if b <= a then ? else ?`. The first hole's goal is `Integer k` given `k=max (m, n) ∧ n ≤ m`, and the second's is the same given `m + 1 ≤ n`. The report uses the inferred scheme's names.
 
-Some requirements come from the constructor or call whose argument the hole is. The rest of the definition places others: an `assert num` on the hole's value, what a later call of a local `let rec` does with it, or what the body of a local function asserts of an argument that the hole's value becomes. A requirement that one call of a function places on its result is stated for the hole as a whole.
+Some requirements come from the constructor or call whose argument the hole is. The rest of the definition places others, such as an `assert num` on the hole's value, what a later call of a local `let rec` does with it, or what the body of a local function asserts of an argument that the hole's value becomes. A requirement that one call of a function places on its result is stated for the hole as a whole.
 
 A hole in code that typing skips is reported as unreached. An example is the code after a `let` over `assert false`, in an arm that never runs.
 
@@ -212,7 +212,7 @@ With `-allow_dead_code`, the check is off and all three holes are reported.
 
 A hole that nothing constrains has any type, and then the types of the variables in its scope fit too. In `fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)`, where `Two` takes two values of one type, `0` fills the hole but `k` does not, since it is an integer in one call and a boolean in the other. The report therefore says that the hole is unavailable.
 
-The check tries fillings built from the scope. Where it cannot tell, the report stays "any type". This is so where two arms of a `match` contradict each other's types.
+To decide this, `invargent` tries fillings built from the scope. Where the check cannot tell, the report stays "any type". This is so where two arms of a `match` contradict each other's types.
 
 The types of the fillings can grow exponentially, as when `fun t -> g (g t)` is itself composed in the same way a few times over. As it tries the fillings for one hole, the check walks at most a million type constructors and variables. Past that, it reports the hole as unavailable. The count leaves out the types of the variables in scope, which the check copies once beforehand.
 
@@ -259,6 +259,8 @@ Under `-holes_json`, the edit replaces only that arm, without its leading `|`. I
 
 Writing a bare `?` in guard position (`if ? then e1 else e2`, `eif ? then e1 else e2`, or `| pat when ? -> e`) asks for a guard condition. Inference abduces a conjunction of integer comparisons over the indices carried by local bindings so that the guarded branch checks. For `if ?` and `eif ?` it then reports whether the `else` branch checks under the guard's negation. A guard hole with a [conditional requirement](#conditional-requirements) gets no report.
 
+In the examples below, `need_pos` takes an `Integer k` with `1 ≤ k`, and `positive` takes an `Integer n` with `0 ≤ n`.
+
 `bench/guard_holes.py` evaluates guard-hole edits across the benchmark suite (see [Guard holes](bench/README.md#guard-holes)).
 
 #### A comparison to put in place of the hole
@@ -267,12 +269,12 @@ The report suggests replacing `?` with a comparison, in both text output and `-h
 
 - One comparison suffices, and any explicit `else` branch checks.
 - An inferred result of the guarded local meets what the enclosing definition requires of it: each `assert num`, the precondition of each function or constructor that takes it, and each written type.
-- The check finds one result for both branches of an `if` that meets such requirements.
+- The search finds one result for both branches of an `if` that meets such requirements.
 - No written type of the definition already fails with the hole open.
 - Each index operand is either directly bound as an `Integer` variable in scope (preferred) or exposed by a unique, precondition-justified call to a pure exhaustive projection in scope, such as `height l`. Ambiguous, uncertified or unjustified calls withhold the edit but keep the report of what carries each index.
 - Inference has typed the definition again with the comparison in place of `?`.
 
-If that second inference refuses, the report still shows the comparison, but withholds the edit and quotes the reason. In `match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () | _ -> ()`, for instance, where `need_pos` takes an `Integer k` with `1 ≤ k` and `x` is an integer, `1 <= x` makes the branch check, but the first arm can never run.
+If that second inference refuses, the report still shows the comparison, but withholds the edit and quotes the reason. In `match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () | _ -> ()`, for instance, where `x` is an integer, `1 <= x` makes the branch check, but the first arm can never run.
 
 #### A comparison that a branch proposes
 
@@ -284,7 +286,7 @@ The report suggests such a comparison under four conditions:
 
 1. Inference types the definition with it, in a tenth of the steps that `-num_abduction_timeout` allows.
 2. An inferred definition places no new bound or equation on the indices of its arguments. In `let f x y = let rec h z = need_pos z in if ? then (need_pos x; h y) else ()`, the guard `1 <= x` would leave every caller of `f` to prove `1 ≤ y`, so the report stays undecided.
-3. Inference also types the later toplevel definitions that use this one. The guard may still give an argument a narrower type: in `let f k = if ? then need_pos k else ()`, it makes `k` an integer. After a later `let g () = f True`, the report on `f` stays undecided.
+3. Inference also types the later toplevel definitions that use this one, because the guard may still give an argument a narrower type. In `let f k = if ? then need_pos k else ()`, it makes `k` an integer. After a later `let g () = f True`, the report on `f` stays undecided.
 4. The comparison does not bring the first arithmetic into the program. That would turn off assertion goals in every definition. Inference proves with them that a guarded `assert false` arm cannot run, so a definition that needs them could fail. No other setting of the whole program depends on a comparison.
 
 So an offered comparison promises three things: the definition types, the later definitions that use it type, and the program keeps its assertion goals.
@@ -297,15 +299,15 @@ When the guarded branch checks as it stands, the report can say that no guard is
 
 The report says so only after inference has typed the definition again with a guard that tells it nothing. If inference refuses, the report is undecided and quotes the reason. In `assert num (if ? then 4 else 4) <= 3`, for instance, the branches agree but the assertion fails. Where the branches agree on their own, a requirement of the `else` branch alone, such as a callee's precondition, is left to that second inference.
 
-The check does not know what a recursive function that a branch defines returns. Where it leaves such a report undecided and the definition has no other hole, the report says that no guard is needed if three things hold:
+The comparison of the branches does not know what a recursive function that a branch defines returns. So when a branch defines one, and the comparison leaves the report undecided, `invargent` asks inference and the checker. If the definition has no other hole, the report then says that no guard is needed if three things hold:
 
 - the definition types with a guard that says nothing;
 - its type asks no more of the indices of the arguments than with the hole open;
 - the checker accepts the result.
 
-So `if ? then g (k - 1) + 1 else (let rec h j = j in h k)` needs no guard. With `-no_check` inference is not asked, and the report stays undecided.
+For instance, `if ? then g (k - 1) + 1 else (let rec h j = j in h k)` needs no guard. With `-no_check` inference is not asked, and the report stays undecided.
 
-Only indices are compared. With the hole open, the branches do not take part in inference, so an argument can turn out to be an `Integer`, and two arguments can turn out to share one type, as in `let f x y = if ? then x else (let rec h j = j in h y)`. With `(need_pos j; j)` as the body of `h` there, the definition types only for a positive argument, and the report stays undecided.
+Only indices are compared. With the hole open, the branches do not take part in inference, so an argument can turn out to be an `Integer`, and two arguments can turn out to share one type, as in `let f x y = if ? then x else (let rec h j = j in h y)`. With `(need_pos j; j)` as the body of `h` and no written type for `f`, the definition types only for a positive argument, and the report stays undecided.
 
 #### No guard found
 
@@ -326,13 +328,13 @@ The report is undecided too when the check cannot decide what the `else` branch 
 ### What the reports do not promise
 
 - The facts in a report are those of inference with the hole open, and a filling can change what inference chose.
-- "Any type" promises nothing about indices. With `Two (g 1, g 2)` in the example of [such a hole](#holes-of-any-type) it is still the report, although `k` has a different index in each call.
+- "Any type" promises nothing about indices. With `Two (g 1, g 2)` in [the example of `Two`](#holes-of-any-type) it is still the report, although `k` has a different index in each call.
 - "Any type" leaves out variables of the hole's own type. In `let rec g = fun k -> let r = g k in ?`, the pair `(r, r)` does not fit.
 - "Any type" rests on a test of fillings from the scope and not on a proof.
-- A refused comparison is not shown to be wrong, because inference can fail to find types that exist.
+- When inference refuses a comparison, that does not show that the comparison is wrong, because inference can fail to find types that exist.
 - The second inference that confirms a comparison covers this definition alone, with its other holes still open. It does not cover the other definitions, which arithmetic in the comparison can affect. Only for a comparison that [a branch proposes](#a-comparison-that-a-branch-proposes) does it cover the later definitions that use this one.
 - The checker does not run on a suggested edit.
-- Callers outside the program are not seen.
+- An offered comparison does not account for callers outside the program.
 
 ## Other options, tests and goals
 

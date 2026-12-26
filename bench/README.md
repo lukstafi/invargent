@@ -564,10 +564,10 @@ commit the port and rehearse the study with
 `bench/regenerate.py run --subset --search-faults`.
 
 The published counts are unaffected, because
-`results/search_faults/manifest.tsv` keeps the catalogue they were measured with. To replay the published study,
-check out the revision its headers name, which holds its patches and fixtures.
-That revision can predate the ablation table published with the counts. Copy the
-published table to a scratch directory and pass it to the recheck as
+`results/search_faults/manifest.tsv` keeps the catalogue they were measured
+with. To replay the published study, check out the revision its headers name,
+which holds its patches and fixtures. That revision can predate the ablation
+table published with the counts. Copy the published table to a scratch directory and pass it to the recheck as
 `--ablation-csv`. (`f5916c7c` lacks the option, but already holds the table.)
 
 `bench/search_faults.py` drives the study using `src/FaultProbe.ml`, which
