@@ -245,10 +245,12 @@ let () =
           Option.map (fun name -> name, result)
             (List.assoc_opt (OUnitTest.string_of_path path) all_cases)
         else None) results in
+    (* Each sweep answers for its own families and for the other cases. *)
+    let without cases = List.filter (fun (case, _) -> not (List.mem case cases)) by_case_name in
     let sweeps = HoleFillTest.[
-        end_sweep hole_sweep ~cases:hole_cases by_case_name;
-        end_sweep GuardFillTest.guard_sweep ~cases:GuardFillTest.guard_cases by_case_name] in
-    (* Neither sweep explains the failures of the other. *)
+        end_sweep hole_sweep ~cases:hole_cases (without GuardFillTest.guard_cases);
+        end_sweep GuardFillTest.guard_sweep ~cases:GuardFillTest.guard_cases (without hole_cases)] in
     exit (match List.filter_map Fun.id sweeps with
-        | status :: rest -> if List.for_all (( = ) status) rest then status else 1
-        | [] -> if OUnitResultSummary.was_successful results then 0 else 1)
+        | [] -> if OUnitResultSummary.was_successful results then 0 else 1
+        | statuses when List.mem 1 statuses -> 1
+        | statuses -> List.fold_left max 0 statuses)

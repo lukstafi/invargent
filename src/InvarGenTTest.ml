@@ -10870,6 +10870,19 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       ignore (infer_source (header ^ unit ^ replace_once ~sub:"?" ~by:"1 <= k"
                               (follows ": ∀i[1 ≤ i]. Integer i → () = fun y -> ")));
       offered (uncalled "g (k - 1)) else x" "y = ");
+      (* An edit can call a function, and the right side of a [let rec] has to be
+         a value. *)
+      let boxed form =
+        "datatype Box : num\ndatacons Box : ∀n. Integer n ⟶ Box n\n\
+         datatype R\ndatacons Other : R\ndatacons Pos : ∀n[1 ≤ n]. Box n ⟶ R\n\
+         let size : ∀n. Box n → Integer n = function Box n -> n\n\
+         let f : ∀n. Box n → R = fun b -> let " ^ form
+        ^ " = let _ = (if ? then Pos b else Other) in Other in r\n" in
+      let no_value = "The right-hand side of let rec r is not a value: \
+                      a function, a constructor applied to values, or another variable" in
+      check_guard_withheld ~edit:"1 <= size b" ~reason:(refused_edit "f" no_value)
+        (Source no_value) (boxed "rec r");
+      check_guard_offered ~edit:"1 <= size b" ~run:"let r = f (Box 1)\n" (boxed "r");
       let source = header ^ unit ^ matched "3" in
       let has args text =
         let _, out, _, _ = run_hole_cli ~args source in

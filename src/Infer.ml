@@ -12042,7 +12042,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | Comparison _ -> [] in
         (* The filling can bring arithmetic into a program without any. *)
         let check_guards = check_guards && can_use_assertion_goals [packages, item] in
-        let refusal = preserving_fresh_ids @@ fun () ->
+        let refusal = match item_non_value item with
+          (* The edit can call a function in a definition that must be a value. *)
+          | Some (msg, _) -> Some msg
+          | None -> preserving_fresh_ids @@ fun () ->
           diagnose ~bindings driver (fun driver ->
               Proposer.restore (Lazy.force before);
               (* The item's other holes stay open, and their reports are not

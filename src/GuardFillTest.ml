@@ -621,7 +621,7 @@ let sweep_family family =
     HoleFillTest.log_finished guard_sweep
       { case = sweep_case family; drawn = List.length judged;
         judged = count Option.is_some - raised; raised;
-        unlisted = List.length unlisted + List.length timed_out };
+        unlisted = List.length unlisted };
     let list title entries =
       HoleFillTest.list_entries ~show:show_verdict
         (Printf.sprintf "%d %s" (List.length entries) title) entries in
