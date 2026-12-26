@@ -156,6 +156,35 @@ let tests = "TermAbd" >::: [
          once twice)
       (twice < 3 * once));
 
+  "#1208: the premises kept for backtracking share their index facts" >:: (fun () ->
+    (* Every conclusion is kept, so at the last candidate the search holds the
+       premises of all the earlier ones. [neg_validate] is called twice per
+       candidate, and its last call measures them. *)
+    let equations = 100 and bounds = 300 in
+    let live bounds =
+      let eq i = Eqty (TVar (VId (Type_sort, 2*i)), TVar (VId (Type_sort, 2*i+1)), dummy_loc) in
+      let bound i = A (Num_atom NumDefs.(
+          Leq (Cst (0,1), Lin (1,1,VId (Num_sort, 2*equations+i)), dummy_loc))) in
+      let br = br_simple (List.init bounds bound) (List.init equations eq) in
+      let words () = Gc.full_major (); (Gc.stat ()).Gc.live_words in
+      let before = words () and calls = ref 0 and last = ref 0 in
+      let _, _, _, ans, _ =
+        Term.abd_typ (SearchWiring.settings_of_globals ()) q
+          ~bvs:VarSet.empty ~dissociate:false ~validation:[]
+          ~neg_validate:(fun _ ->
+              incr calls;
+              if !calls = 2 * equations then last := words ();
+              0)
+          ~discard:[] ~flags:(ref empty_solver_flags) [br] in
+      assert_equal ~printer:string_of_int equations (VarMap.cardinal ans);
+      assert_equal ~printer:string_of_int (2 * equations) !calls;
+      !last - before in
+    let without = live 0 and with_bounds = live bounds in
+    assert_bool
+      (Printf.sprintf "%d numeric facts add %d live words to %d"
+         bounds (with_bounds - without) without)
+      (with_bounds - without < 100 * bounds));
+
   "an impossible interval yields no local restriction" >:: (fun () ->
     Terms.reset_state ();
     Infer.reset_state ();

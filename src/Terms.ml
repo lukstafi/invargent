@@ -758,19 +758,6 @@ let update_one_sb x sx sb =
          then subst_typ more_sb t, loc
          else st) sb)
 
-let update_one_sb_check do_check f x sx sb =
-  if not do_check then update_one_sb x sx sb
-  else
-    let more_sb = VarMap.singleton x sx in
-    VarMap.add x sx
-      (VarMap.mapi (fun v (t, loc as st) ->
-         if has_var_typ x t
-         then (
-           let t = subst_typ more_sb t in
-           f v t loc;
-           t, loc)
-         else st) sb)
-
 let revert_renaming sb =
   varmap_of_assoc
     (List.map
@@ -1020,13 +1007,16 @@ let hvsubst_formula sb phi =
   List.map (hvsubst_atom sb) phi
 
 let update_sep ?(typ_updated=false) ~more phi =
+  (* [@] copies its left argument even when the right one is empty. A caller
+     that keeps many extensions of a long premise needs them to share it. *)
+  let append left right = if right = [] then left else left @ right in
   {cnj_typ =
      if typ_updated then more.cnj_typ
      else update_sb ~more_sb:more.cnj_typ phi.cnj_typ;
-   cnj_num = more.cnj_num @ phi.cnj_num;
-   cnj_ord = more.cnj_ord @ phi.cnj_ord;
-   cnj_lat = more.cnj_lat @ phi.cnj_lat;
-   cnj_so = more.cnj_so @ phi.cnj_so}
+   cnj_num = append more.cnj_num phi.cnj_num;
+   cnj_ord = append more.cnj_ord phi.cnj_ord;
+   cnj_lat = append more.cnj_lat phi.cnj_lat;
+   cnj_so = append more.cnj_so phi.cnj_so}
 
 let typ_sort = function
   | TCons _ | Fun _ -> Type_sort

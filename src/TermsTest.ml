@@ -90,9 +90,6 @@ let tests = "Terms" >::: [
       | _ -> assert_failure "missing substitution");
 
   "#1208: unify inspects the bindings that mention a new one, and shares the others" >:: (fun () ->
-      let q0 = {cmp_v = (fun _ _ -> Same_quant); uni_v = (fun _ -> false);
-                same_as = (fun _ _ -> ()); upward_of = (fun _ _ -> false);
-                b_renaming = (fun _ -> VarMap.empty)} in
       let var i = VId (Type_sort, i) in
       let box t = TCons (CNam "Box", [t]) in
       let eq a b = Eqty (a, b, dummy_loc) in
@@ -100,7 +97,7 @@ let tests = "Terms" >::: [
          every earlier binding of the chain at each step. *)
       let chain = List.init 4 (fun i -> eq (TVar (var i)) (box (TVar (var (i+1))))) in
       List.iter (fun chain ->
-          let solved = (unify ~use_quants:false q0 chain).cnj_typ in
+          let solved = (unify ~use_quants:false empty_q chain).cnj_typ in
           List.iteri (fun i t ->
               assert_equal ~msg:(var_str (var i)) t (fst (VarMap.find (var i) solved)))
             [box (box (box (box (TVar (var 4))))); box (box (box (TVar (var 4))));
@@ -109,14 +106,16 @@ let tests = "Terms" >::: [
       let n = 400 in
       let binding i = eq (TVar (var i)) (box (TVar (var (n+i)))) in
       let visited = ref 0 in
-      let solved =
-        (unify ~use_quants:false ~on_visit:(fun _ -> incr visited) q0
-           (List.init n binding)).cnj_typ in
+      let unify_counted = unify ~use_quants:false ~on_visit:(fun _ -> incr visited) empty_q in
+      ignore (unify_counted (List.rev chain));
+      assert_bool "the rewritten bindings of a chain are inspected" (!visited > 0);
+      visited := 0;
+      let solved = (unify_counted (List.init n binding)).cnj_typ in
       assert_equal ~printer:string_of_int n (VarMap.cardinal solved);
       assert_bool (Printf.sprintf "%d bindings inspected to solve %d apart" !visited n)
         (!visited <= n);
       let before = Gc.minor_words () in
-      let more = unify ~use_quants:false ~sb:solved q0
+      let more = unify ~use_quants:false ~sb:solved empty_q
           [eq (TVar (var n)) (TCons (CNam "Unit", []))] in
       let words = Gc.minor_words () -. before in
       assert_equal (box (TCons (CNam "Unit", []))) (fst (VarMap.find (var 0) more.cnj_typ));
