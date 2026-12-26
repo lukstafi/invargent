@@ -854,6 +854,7 @@ val satisfiable :
   NumDefs.atom list ->
   (exn, w_subst * ineqs * (w * w) list * (w * w) list) Aux.choice
 val abd_projection_limit_msg : string
+val contradictory_arm_msg : string
 val intersect_integer_bound :
   Num.num option * Num.num option ->
   Num.num * Num.num -> Num.num option * Num.num option

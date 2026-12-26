@@ -11945,6 +11945,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                           | "Unsatisfiable integer precondition"), _, _) -> true
       | NoAnswer (_, "Could not witness satisfiability of numeric precondition", _, _) -> true
       | Contradiction (_, msg, _, _) when msg = unavailable_key_msg -> true
+      (* Inferring the written constraint cannot make the arm's own agree. *)
+      | Contradiction (_, msg, _, _) when msg = NumLogic.contradictory_arm_msg -> true
       | Contradiction (Num_sort, msg, _, _) when String.starts_with ~prefix:successor_bound_msg msg -> true
       | NoAnswer (_, msg, _, _) when msg = NumDefs.guard_search_limit_msg -> true
       | _ -> false in

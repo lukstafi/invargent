@@ -255,7 +255,7 @@ let split_tie_tests ?order_expected ?lattice_expected name split_invariant =
   ]
 
 let host_call ~bvs ~has_guards : Sort.abd_call = {
-  bvs; rigid_params = Defs.VarSet.empty; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
+  bvs; rigid_params = Defs.VarSet.empty; under_contract = false; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
   upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
   allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
   recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = has_guards;
@@ -739,7 +739,7 @@ let tests = "Search" >::: [
           ] in
           let pred = Problem.Pred.make ~kind:Invariant 1 in
           let call : Sort.abd_call = {
-            bvs; rigid_params = Defs.VarSet.empty; xbvs = [pred, bvs]; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
+            bvs; rigid_params = Defs.VarSet.empty; under_contract = false; xbvs = [pred, bvs]; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
             upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
             allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
             recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = false } in

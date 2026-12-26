@@ -221,6 +221,7 @@ type flags = {
 type ctx = {
   env : t;
   nodeadcode : bool;
+  under_contract : bool;  (** {!Sort.abd_call} *)
   flags : flags;
   mutable retry : retry_pool option;
 }
@@ -233,7 +234,7 @@ type saved_flags = {
   num_fail : bool;
 }
 
-val new_ctx : nodeadcode:bool -> t -> ctx
+val new_ctx : ?under_contract:bool -> nodeadcode:bool -> t -> ctx
 val clear_abd_flags : ctx -> unit
 val save_flags : ctx -> saved_flags
 val restore_flags : ctx -> saved_flags -> unit

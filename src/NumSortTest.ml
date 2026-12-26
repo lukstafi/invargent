@@ -287,7 +287,7 @@ let r3_min_int_tests =
         parse_num_formula
           ("z = 2 x - 2 y ∧ 1/" ^ max_s ^ " = " ^ min_s ^ " z ∧ 0 ≤ x ∧ x ≤ -1") in
       let call = {
-        Sort.bvs; rigid_params = VarSet.empty; xbvs = [];
+        Sort.bvs; rigid_params = VarSet.empty; under_contract = false; xbvs = [];
         orig_ren = Hashtbl.create 4; b_of_v = (fun v -> v);
         upward_of = (fun _ _ -> false);
         nonparam_vars = VarSet.empty; allow_fractional = (fun _ -> false);
@@ -410,7 +410,7 @@ let wrapper_and_routing_tests =
       let sat_before_abd = !sat_calls and impl_before_abd = !impl_calls in
       let call : Sort.abd_call = {
         bvs = vars_of_list [i];
-        rigid_params = VarSet.empty;
+        rigid_params = VarSet.empty; under_contract = false;
         xbvs = [];
         orig_ren = Hashtbl.create 0;
         b_of_v = Fun.id;
@@ -898,6 +898,7 @@ let mk_abd_call ?(bvs = VarSet.empty) ?(rigid_params = VarSet.empty) ?(xbvs = []
   {
     bvs;
     rigid_params;
+    under_contract = not (VarSet.is_empty rigid_params);
     xbvs;
     orig_ren = Hashtbl.create 0;
     b_of_v = Fun.id;

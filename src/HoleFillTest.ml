@@ -123,6 +123,8 @@ let outcome_of_failure = function
   | Terms.NoAnswer (Defs.Num_sort,
                     ("numerical abduction failed" | "assert false is reachable"), _, _) ->
     Out_of_range
+  | Terms.Contradiction (Defs.Num_sort, msg, _, _)
+    when msg = NumLogic.contradictory_arm_msg -> Out_of_range
   (* The program with its hole keeps the written type, or it is not judged. *)
   | Defs.Report_toplevel (msg, _) when breaks_contract msg <> None ->
     Option.get (breaks_contract msg)

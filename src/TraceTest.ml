@@ -439,7 +439,7 @@ let tests = "Trace" >::: [
                                      uni_v = (fun _ -> false)} in
         let call : Invargent_search.Sort.abd_call = {
           bvs = public;
-          rigid_params = Defs.VarSet.empty;
+          rigid_params = Defs.VarSet.empty; under_contract = false;
           xbvs = [];
           orig_ren = Hashtbl.create 4;
           b_of_v = Fun.id;

@@ -336,7 +336,8 @@ module Make
 
   let abd ~(settings : Settings.t) q (call : Sort.abd_call) ~discard ~negatives brs =
     let env = E.env () in
-    let ctx = NumEnv.new_ctx ~nodeadcode:settings.nodeadcode env in
+    let ctx = NumEnv.new_ctx ~under_contract:call.under_contract
+        ~nodeadcode:settings.nodeadcode env in
     let bvs = call.bvs in
     let xbvs = List.map (fun (p, vs) -> Problem.Pred.id p, vs) call.xbvs in
     let verif_brs_num =
@@ -667,6 +668,25 @@ module Make
       let live_proposal, live_origs, live_count, dead_count =
         if call.neg_before_abd then neg_num ~stage:"search" []
         else [], [], 0, 0 in
+      (* Where a refusal is reported when the conclusions that hold in every
+         case clash. *)
+      let at_clash blamed =
+        match
+          forced_clash (List.map (fun (_, _, prem, concl) -> prem, concl) brs_num)
+        with
+        | None -> blamed
+        | Some where ->
+          let at_limit = NumEnv.hit_abd_budget ctx in
+          (* No answer exists, so neither a larger limit (#1159) nor a
+             dead arm (#1202) would help. *)
+          NumEnv.clear_abd_flags ctx;
+          ctx.flags.deadcode <- false;
+          if where = dummy_loc then blamed
+          else if at_limit then where
+          (* Without a call, the arm or definition that [blamed] covers
+             says more than the few atoms that clash. *)
+          else if where.call_guards = [] && blamed.call_guards = [] then blamed
+          else {blamed with shown = Some where} in
       let nvs, ans_num, used_search_neg =
         if not run_num_abd then [], [], []
         else
@@ -745,6 +765,8 @@ module Make
                  raise first)
             | Error (first, _) -> raise first
           with
+          | Contradiction (sort, msg, tys, lc) when msg = NumLogic.contradictory_arm_msg ->
+            raise (Contradiction (sort, msg, tys, at_clash lc))
           | Contradiction _ as e -> raise e
           | Suspect (cnj, lc) ->
             let blamed =
@@ -774,24 +796,8 @@ module Make
                    | _ -> lc)
                 | _ -> lc
               with Prim.Projection_limit _ | NumLogic.Projection_limit _ -> lc in
-            let lc =
-              match
-                forced_clash (List.map (fun (_, _, prem, concl) -> prem, concl) brs_num)
-              with
-              | None -> blamed
-              | Some where ->
-                let at_limit = NumEnv.hit_abd_budget ctx in
-                (* No answer exists, so neither a larger limit (#1159) nor a
-                   dead arm (#1202) would help. *)
-                NumEnv.clear_abd_flags ctx;
-                ctx.flags.deadcode <- false;
-                if where = dummy_loc then blamed
-                else if at_limit then where
-                (* Without a call, the arm or definition that [blamed] covers
-                   says more than the few atoms that clash. *)
-                else if where.call_guards = [] && blamed.call_guards = [] then blamed
-                else {blamed with shown = Some where} in
-            raise (NoAnswer (Num_sort, "numerical abduction failed", None, lc)) in
+            raise (NoAnswer (Num_sort, "numerical abduction failed", None,
+                             at_clash blamed)) in
       let ans_num =
         if call.any_negatives || discard <> [] ||
            not (List.exists (function NumDefs.Subopti _ -> true | _ -> false) ans_num)
