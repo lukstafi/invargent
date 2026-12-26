@@ -193,7 +193,7 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = fun vs -> Contr
           if List.mem loc reached then None
           else Some {Holes.loc; item; item_scheme = None; status;
                      goal = None; any_type = false; given = []; requires = []; conditional = [];
-                     bindings = []; split = None; guard = None}) locs) holed in
+                     bindings = []; split = None; guard = None; proposals = lazy []}) locs) holed in
   let reports = !reports @ missing in
   let locs = List.concat_map (fun (_, _, locs) -> locs) holed in
   let count = List.length (List.sort_uniq compare locs) in

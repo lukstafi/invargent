@@ -334,14 +334,14 @@ let families = [
          "(if k <= 0 then 0 else k)"; "(if x <= 0 then x else g (k - 1))"]
         ["let _ = g x in ()"; "assert num x <= (g x); ()";
          local_precondition ^ "h 1"; local_precondition ^ "h 0"];
-    marks = "==rr==rr=rrrrrr=rrrrrrrrr";
+    marks = "==rr==rr=rrrrrr=rr=rrrrrr";
     known = [] };
   { name = "a curried loop's branch"; step = 3;
     programs = combine curried
         ["g (k - 1) m + 1"; "g (k - 1) (m + 1)"; "g k (m - 1) + 1"; "g m k";
          "(need_pos k; g (k - 1) m + 1)"]
         ["k + m"; "k"; "m"; "x"] ["let _ = g x 1 in ()"; "assert num x <= (g x 1); ()"];
-    marks = "=======r=r=rrr";
+    marks = "=======r=r==rr";
     known = [] };
   { name = "a branch beside a package"; step = 5;
     programs = combine (fun package choice use ->
@@ -350,7 +350,7 @@ let families = [
         ["if ? then need_pos y else ()"; "if ? then (need_pos y; 4) else 4";
          "if ? then need_pos x else ()"; "if ? then need_pos (y - 1) else ()"]
         ["let _ = @ in ()"; "let g = fun () -> @ in let _ = g () in ()"];
-    marks = "=r=r=";
+    marks = "=====";
     known = [] };
   { name = "a branch beside a sequence"; step = 7;
     programs = combine (fun choice place use ->
@@ -365,7 +365,7 @@ let families = [
         (List.concat_map (fun use -> [false, use; true, use])
            ["let _ = g x in ()"; "assert num x <= (g x); ()"; local_precondition ^ "h 0";
             "let rec h y = (let _ = pick (g 1) (g y) in ()) in ()"]);
-    marks = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr";
+    marks = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=rrrrrrrrrrr=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr";
     known = [] };
   { name = "a caller that wants another type"; step = 7;
     programs = combine (fun nested choice (result, use) ->
@@ -403,7 +403,7 @@ let families = [
          "let f : ∀n. Integer n → () = fun x -> ", "let _ = g x in ()";
          "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "let _ = g x in ()";
          "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "assert num 0 <= (g x); ()"];
-    marks = "rrr==r=rr=rrr===rrrr===r==r=======rrrrr==r=====rrrrrrrrrrrrrrrrrr==rrrrrr";
+    marks = "rr========rrr===rrrr==============rrrr=========rrrrrrrrrrrrrrrrrr==rrrrrr";
     known = [] };
   { name = "a caller that calls itself"; step = 11;
     programs = combine self_caller guarded_loops
@@ -411,7 +411,7 @@ let families = [
          "assert num y <= (g x)"]
         ["h (y + 1) in h 0"; "h (y - 1) in h 0"; "h y in h 1"; "h (y + 1) in ()";
          "(if y <= 3 then h (y + 1) else ()) in h 0"];
-    marks = "r=rrrrrrrrrrr=rrr=rrrr";
+    marks = "r=rrrrrr=rrrr=rrr=rrrr";
     known = [] };
   { name = "an argument that only the branches show to be an integer"; step = 7;
     programs = combine branch_argument
@@ -420,7 +420,7 @@ let families = [
         ["assert num y <= 4; ()"; "assert num 1 <= y; ()"; "assert num y <= x; ()";
          "need_pos y"; "()"; "assert num y <= 4; h (z - 1)"]
         ["h 5"; "h 4"; "h x"; "()"];
-    marks = "r=r=r==rrrrrrrrrrr";
+    marks = "r=r=r==rrrrrrrrr==";
     known = [] };
   { name = "a match on the choice"; step = 7;
     programs = combine matched
@@ -479,6 +479,20 @@ let missed =
     counted ^ "let rec h y = assert num (g y) <= 0; () in ()", Suggests "1 <= k";
     counted ^ "let rec h y = assert num 1 <= y; assert num y <= (g 3); () in ()",
     Suggests "1 <= k";
+    (* Inference without the branches gives a local or the definition a type at
+       which no comparison is enough. A branch proposes one, and inference with
+       it finds other types (#1201). The first arm of this [h] returns [0], but
+       no call needs [h 1] to be 0. *)
+    "let f x = let rec h = function y when y <= 0 && 0 <= y -> 0 | y -> y in \
+     if ? then (need_pos x; need_pos (h 1)) else ()", Suggests "1 <= x";
+    "let f x y = let rec g k m = if ? then (need_pos k; g (k - 1) m + 1) else k + m in g x y",
+    Suggests "1 <= k";
+    "let f x = match x with y when ? -> need_pos y | _ -> ()", Suggests "1 <= y";
+    "let rec f x = if ? then (need_pos x; f (x - 1)) else 0", Suggests "1 <= x";
+    (* The [else] branch proposes the opposite of what it needs. *)
+    "let rec f : ∀n. Integer n → () = fun x -> \
+     if ? then () else (need_pos x; f (x - 1))", Suggests "x <= 0";
+    "let f x = if ? then x else (need_pos x; x)", Suggests "x <= 0";
     (* No guard types these. *)
     "let f x = let rec h : ∀a. a → () = fun y -> let rec g k = if ? then need_pos y \
      else () in g y; () in h x; ()", No_guard_found;
@@ -495,15 +509,15 @@ let once_denied = [
   (* Inference specializes the written type of [h]. *)
   "let f x = let rec h : ∀a[_]. a → () = fun y -> let rec g k = if ? then need_pos y \
    else () in g y; () in h x; ()", "1 <= y";
-  (* The first arm of [h] returns [0], but no call needs [h 1] to be 0. *)
-  "let f x = let rec h = function y when y <= 0 && 0 <= y -> 0 | y -> y in \
-   if ? then (need_pos x; need_pos (h 1)) else ()", "1 <= x";
 ]
 
 (* The report claims nothing here. An enclosing call holds the first guard and
    the program uses the second one's result. The next two call [h], so [g]
    must meet what [h] then requires. No argument of the other [h] meets all of
-   its assertions, the last of which holds for every [m]. *)
+   its assertions, the last of which holds for every [m]. The last three
+   programs type with no single comparison that a branch proposes: with
+   [1 <= x], inference would ask every caller for [1 <= y], or for a [y] that
+   makes the results equal, or it finds a dead arm in [h]. *)
 let unclaimed = [
   written ^ "need_pos ((if ? then need_pos x else ()); 1)";
   written ^ "let y = ((); (if ? then (need_pos x; 4) else 4)) in assert num y <= 3; ()";
@@ -515,6 +529,9 @@ let unclaimed = [
              assert num y <= z + (g 0); () in () in ()";
   counted ^ "let rec h y = let rec j : ∀m. Integer m → () = fun z -> \
              assert num (g y) <= z; () in () in ()";
+  "let f x y = let rec h z = need_pos z in if ? then (need_pos x; h y) else ()";
+  "let f x y = if ? then (need_pos x; y - 1) else x - 2";
+  "let f x = let rec h j = j in if ? then (need_pos x; need_pos (h (x - 1))) else ()";
 ]
 
 (* The issues' own programs, and a correct neighbour of each. *)

@@ -171,7 +171,7 @@ liquid_fft_full	5292	5298	if	no_guard_needed
 liquid_fft_full	5323	5329	if	undecided		
 liquid_fft_full	5973	5981	if	index_only		
 liquid_fft_full	6384	6391	if	unavailable		"hole requirement depends on an invoked local closure"
-liquid_fft_full	6920	6927	if	undecided		
+liquid_fft_full	6920	6927	if	accepted	np <= 1	
 liquid_fft_full_asserted			baseline	accepted		
 liquid_fft_full_asserted	2237	2243	if	index_only		
 liquid_fft_full_asserted	2662	2669	if	undecided		
@@ -184,7 +184,7 @@ liquid_fft_full_asserted	5370	5376	if	no_guard_needed
 liquid_fft_full_asserted	5401	5407	if	undecided		
 liquid_fft_full_asserted	6051	6059	if	index_only		
 liquid_fft_full_asserted	6462	6469	if	unavailable		"hole requirement depends on an invoked local closure"
-liquid_fft_full_asserted	6998	7005	if	undecided		
+liquid_fft_full_asserted	6998	7005	if	accepted	np <= 1	
 liquid_fft_simpler			baseline	accepted		
 liquid_fft_simpler	2588	2595	if	undecided		
 liquid_fft_simpler	3088	3099	if	unavailable		"hole requirement depends on an invoked local closure"
@@ -197,7 +197,7 @@ liquid_fft_simpler	5327	5333	if	undecided
 liquid_fft_tests			baseline	accepted		
 liquid_fft_tests	2913	2921	if	index_only		
 liquid_fft_tests	3324	3331	if	unavailable		"hole requirement depends on an invoked local closure"
-liquid_fft_tests	3860	3867	if	undecided		
+liquid_fft_tests	3860	3867	if	accepted	np <= 1	
 liquid_gauss			baseline	accepted		
 liquid_gauss	2053	2068	if	index_only		
 liquid_gauss	2340	2355	if	index_only		
