@@ -1438,7 +1438,7 @@ let check_conclusion () =
       "nothing to report", [finished "a" 0; finished "b" 0],
       ["a", RSuccess; "b", RSuccess; "c", RSkip ""], Some (full 0, 0);
       "a disagreement", [finished "a" 3; finished "b" 0],
-      ["a", failure; "b", RSuccess], Some (full 3, status_disagreements);
+      ["a", failure; "b", RSuccess], Some (full 3, 3);
       "another case that failed", [finished "a" 3; finished "b" 0],
       ["a", failure; "b", RSuccess; "c", failure], Some (full 3, 1);
       "no family of the sweep", [], ["c", failure], None;
