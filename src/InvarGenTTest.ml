@@ -993,6 +993,31 @@ let pr_process_status = function
 
 let dead_code_hint = "To allow unreachable branches, try -allow_dead_code."
 
+(** Two functions whose requirements [0 ≤ n] and [m ≤ n] can contradict. *)
+let positive_and_below =
+  "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+   external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n"
+
+let assert_numeric_refusal (status, out) =
+  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_bool out (contains out "No answer in num: numerical abduction failed");
+  out
+
+(** Asserts a numeric refusal, given as exit status and output, that lists
+    exactly [calls] and suggests no option. A single call has no note, so it
+    shows only in [span]. *)
+let assert_clash ?span ~calls result =
+  let out = assert_numeric_refusal result in
+  Option.iter (fun span ->
+      assert_bool out (contains out (span ^ ":\nNo answer in num:"))) span;
+  let note = "Note: A guard is required at this call." in
+  assert_equal ~msg:out ~printer:string_of_int (List.length calls)
+    (List.length (List.filter ((=) note) (String.split_on_char '\n' out)));
+  List.iter (fun call ->
+      assert_bool out (contains out (call ^ ":\n" ^ note))) calls;
+  assert_bool ("unexpected suggestion:\n" ^ out)
+    (not (contains out "Perhaps increase" || contains out dead_code_hint))
+
 (** Runs the CLI on [source] and asserts a rejection that prints [expect]
     and no [-allow_dead_code] hint (#389, #440). *)
 let assert_cli_rejects_without_hint ~expect flags source =
@@ -20194,37 +20219,24 @@ let check_half : ∀x. Num x → Bool = fun x ->
               assert_bool ("expected -num_abduction_candidates hint in:\n" ^ c_out)
                 (contains c_out "Perhaps increase the -num_abduction_candidates parameter.")));
         "#1159: arms that contradict each other suggest no limit" >:: (fun () ->
-          let calls =
-            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
-             external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n" in
-          let program arg = calls ^
+          let program arg = positive_and_below ^
             "let f = fun u v -> (fun x -> match u with True when x <= 5 -> positive v\n\
             \  | False when x <= 5 -> below v x | _ -> True) (" ^ arg ^ ")\n" in
           let hint = "Perhaps increase the -num_abduction_timeout parameter." in
           let run flags source = run_invargent_cli_on_source ("-no_ml" :: flags) source in
-          let clash_at places (status, out) =
-            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-            assert_bool ("unexpected limit hint:\n" ^ out)
-              (not (contains out "Perhaps increase"));
-            assert_bool out (contains out "No answer in num: numerical abduction failed");
-            let note = "Note: A guard is required at this call." in
-            assert_equal ~msg:out ~printer:string_of_int (List.length places)
-              (List.length (List.filter ((=) note) (String.split_on_char '\n' out)));
-            List.iter (fun place ->
-                assert_bool out (contains out (place ^ ":\n" ^ note))) places in
           let both = ["line 3, characters 62-72"; "line 4, characters 25-34"] in
-          clash_at both (run [] (program "-1"));
-          clash_at both (run ["-num_abduction_timeout"; "1"] (program "-1"));
+          assert_clash ~calls:both (run [] (program "-1"));
+          assert_clash ~calls:both (run ["-num_abduction_timeout"; "1"] (program "-1"));
           (* The first call makes both premises hold. The second is harmless. *)
-          clash_at ["line 3, characters 31-40"; "line 5, characters 55-65"; "line 6, characters 35-44"]
-            (run [] (calls ^
+          assert_clash ~calls:["line 3, characters 31-40"; "line 5, characters 55-65"; "line 6, characters 35-44"]
+            (run [] (positive_and_below ^
               "let f = fun u v y z -> let _ = below y 5 in\n\
               \  let _ = positive z in\n\
               \  (fun x -> match u with True when y <= 5 && x <= 5 -> positive v\n\
               \  | False when y <= 5 && x <= 5 -> below v x | _ -> True) (-1)\n"));
           let zs = List.init 10 (Printf.sprintf "z%d") in
-          clash_at ["line 4, characters 32-42"; "line 5, characters 25-34"]
-            (run [] (calls ^ "let f = fun u v " ^ String.concat " " zs
+          assert_clash ~calls:["line 4, characters 32-42"; "line 5, characters 25-34"]
+            (run [] (positive_and_below ^ "let f = fun u v " ^ String.concat " " zs
               ^ " -> (fun x -> match u with True when x <= 5 -> "
               ^ String.concat " " (List.map (Printf.sprintf "let _ = positive %s in") zs)
               ^ "\n                                positive v\n\
@@ -20237,20 +20249,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             (program "1"));
         "#1202: a numeric refusal names every call of a contradiction" >:: (fun () ->
           let run flags source = run_invargent_cli_on_source ("-no_ml" :: flags) source in
-          let refused (status, out) =
-            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-            assert_bool out (contains out "No answer in num: numerical abduction failed");
-            out in
-          let clash_at span places source =
-            let out = refused (run [] source) in
-            assert_bool out (contains out (span ^ ":\nNo answer in num:"));
-            let note = "Note: A guard is required at this call." in
-            assert_equal ~msg:out ~printer:string_of_int (List.length places)
-              (List.length (List.filter ((=) note) (String.split_on_char '\n' out)));
-            List.iter (fun place ->
-                assert_bool out (contains out (place ^ ":\n" ^ note))) places;
-            assert_bool ("unexpected suggestion:\n" ^ out)
-              (not (contains out "Perhaps increase" || contains out dead_code_hint)) in
+          let clash_at span calls source = assert_clash ~span ~calls (run [] source) in
           let joint =
             "external let need : ∀i[0 ≤ i]. Integer i → Bool = \"fun _ -> true\"\n\
              external let same : ∀i, j[i = j]. Integer i → Integer j → Bool = \"fun _ _ -> true\"\n\
@@ -20268,12 +20267,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
            | exception Terms.NoAnswer (_, _, _, loc) ->
              assert_equal ~printer:Fun.id "lines 2-7, characters 28-5"
                (Format.asprintf "%a" Defs.pr_loc_span loc));
-          let calls =
-            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
-             external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n" in
           clash_at "lines 3-5, characters 29-36"
             ["line 3, characters 29-38"; "line 4, characters 35-45"; "line 5, characters 25-36"]
-            (calls ^
+            (positive_and_below ^
              "let f = fun u v x -> let _ = below x 5 in\n\
              \  match u with True when x <= 5 -> positive v\n\
              \  | False when x <= 5 -> below v (-1) | _ -> True\n");
@@ -20287,18 +20283,29 @@ let check_half : ∀x. Num x → Bool = fun x ->
             "external let four : Integer 4 = \"4\"\n\
              let f = fun u -> (fun x -> assert num x <= 3; 0) four\n";
           (* Only the arm contradicts itself, so allowing it to be dead helps. *)
-          let dead_arm = calls ^
+          let dead_arm = positive_and_below ^
             "let f = fun u v -> match u with y when 1 <= v -> below v 0 | _ -> True\n" in
-          let out = refused (run [] dead_arm) in
+          let out = assert_numeric_refusal (run [] dead_arm) in
           assert_bool ("missing suggestion:\n" ^ out) (contains out dead_code_hint);
           let status, out = run ["-allow_dead_code"] dead_arm in
           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
+        "#1202: an error of another sort keeps its span" >:: (fun () ->
+          List.iter (fun (sort, v) ->
+              let status, out = run_invargent_cli_on_source ["-no_ml"]
+                  (sort ^ " A, B\ndatatype Cap : " ^ sort ^ "\n\
+                   external let above : ∀" ^ v ^ "[A ≤ " ^ v ^ "]. Cap " ^ v ^ " → Bool = \"fun _ -> true\"\n\
+                   external let under : ∀" ^ v ^ "[" ^ v ^ " ≤ B]. Cap " ^ v ^ " → Bool = \"fun _ -> true\"\n\
+                   let f = fun x -> let _ = above x in under x\n") in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+              assert_bool out (contains out
+                  ("lines 3-5, characters 26-43:\nNo answer in " ^ sort ^ ":")))
+            ["order", "o"; "lattice", "e"]);
         "#1202: a span shown for several calls excludes their guards" >:: (fun () ->
           let at a b =
             let pos n = {Lexing.dummy_pos with pos_lnum = 1; pos_cnum = n} in
             Defs.make_loc (pos a) (pos b) in
           let shown loc = Format.asprintf "%a" Defs.pr_loc_span
-              (Defs.error_span loc) in
+              (Defs.error_span Defs.Num_sort loc) in
           let first = Defs.at_guard_use (at 50 55) (at 10 15)
           and second = Defs.at_guard_use (at 60 65) (at 20 25) in
           let check msg expected locs =

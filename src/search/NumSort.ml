@@ -786,7 +786,7 @@ module Make
                 NumEnv.clear_abd_flags ctx;
                 ctx.flags.deadcode <- false;
                 if where = dummy_loc then blamed
-                else if at_limit || blamed = dummy_loc then where
+                else if at_limit then where
                 (* Without a call, the arm or definition that [blamed] covers
                    says more than the few atoms that clash. *)
                 else if where.call_guards = [] && blamed.call_guards = [] then blamed
