@@ -755,11 +755,11 @@ let families = [
     known = [] };
   { name = "a choice's arms"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u v -> (fun x -> %s) ?" (choice g 1));
-    marks = "==-====-====r===r==r=r========";
+    marks = "==-====-====r======r=r========";
     known = [] };
   { name = "a choice before more code"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u -> (fun x -> %s) ?" (choice_inside g));
-    marks = "==!-r====r--=-===r===r=r=r=r=r";
+    marks = "==!-r====r--=-==rr===rrr=r=r=r";
     known = [
       fixed_index, [
         {|let f = fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|},
@@ -1175,8 +1175,8 @@ let named = [
     decides_arm, Refused;
     {|let f = fun u -> let rec h = fun z -> ? in let rec a = h in let m = function y when a 0 <= 3 -> True | _ -> False in 0|},
     decides_arm, Refused;
-    {|let f = fun u -> let rec h = ? in let rec a = h in let m = function y when u <= a -> True | _ -> False in 0|},
-    "Integer k", Agrees;
+    {|let f = fun u -> let rec h = ? in let rec a = h in let m = function y when a <= y -> True | _ -> False in 0|},
+    "Integer n", Agrees;
     {|let f = fun u -> (fun x -> let m = (match x with y when 3 <= x -> True | _ -> False) in m) ?|},
     decides_arm, Refused;
     (* [1] makes the second arm unreachable. *)
@@ -1193,10 +1193,17 @@ let named = [
     (* The program of #1099. *)
     {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
     decides_arm, Refused;
-    (* Each value of the hole leaves some [u] for the arm. *)
-    {|let f = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
-    "Integer k", Agrees;
-    (* A written bound on [u] does not. *)
+    (* Each value of the hole leaves some [y] for each arm, and the value cannot
+       depend on [y]. *)
+    {|let f = fun u -> let p = ? in let m = function y when p <= y -> True | _ -> False in 0|},
+    "Integer n", Agrees;
+    (* The first arm's requirement makes the inner guard true where [u] is 10,
+       and the last arm does not exclude such a [u]. *)
+    {|let f = fun u v -> (fun x -> match u with y when u <= 10 -> (assert num x <= 3; 0) | _ -> (let m = function y when x <= 3 -> True | _ -> False in 0)) ?|},
+    "Integer k, n ≤ 10 ⟹ k ≤ 3", Agrees;
+    {|let f = fun u v -> (fun x -> match u with Any k when k <= 3 -> (let _ = positive (neg x) in 0) | _ -> (let m = function y when x <= 3 -> True | _ -> False in 0)) ?|},
+    "Integer k, n ≤ 3 ⟹ 0 ≤ -k", Agrees;
+    (* The hole's value can depend on [u]. *)
     {|let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
     decides_arm, Refused;
   ];
@@ -1211,9 +1218,9 @@ let named = [
     "Integer k, 0 ≤ k", Agrees;
     {|let f = fun u -> (fun x -> match u with Natural k -> positive x | Negative -> True) ?|},
     "Integer k, 0 ≤ n ⟹ 0 ≤ k", Agrees;
-    (* Inference accepts [-1] and gives [f] a precondition on [v]. *)
+    (* [v + 1] makes the first arm unreachable. *)
     {|let f = fun u v -> (fun x -> match u with y when x <= v -> positive v | _ -> True) ?|},
-    "Integer k, k ≤ n ⟹ 0 ≤ n", Agrees;
+    decides_arm, Refused;
     {|let f = fun u -> (fun x -> match u with True -> (fun y -> positive x) | False -> (fun y -> True)) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
   ];
@@ -1652,6 +1659,38 @@ let boundaries = [
   {|let f = fun u -> let rec h = fun z -> positive z in (fun x -> let m = fun y -> h x in match (x, 1) with (a, b) -> let _ = neg a in b) ?|}, 0, -1;
 ]
 
+(* Programs whose hole decides that an arm is reachable (#1151), with a filling
+   that inference accepts and one that makes an arm unreachable. No integer does
+   that to an arm of the first five: the filling has to depend on a variable in
+   scope. *)
+let deciding = [
+  {|let f = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
+  "zero", "(u + 1)";
+  {|let f : ∀n. Integer n → Bool = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
+  "zero", "(u + 1)";
+  {|let f = fun u -> let rec g = fun z -> ? in let a = function y when g y <= y -> True | _ -> False in 0|},
+  "zero", "(z + 1)";
+  {|let f = fun u -> let rec g = fun z -> ? in let rec k = g in let a = function y when k y <= y -> True | _ -> False in 0|},
+  "zero", "(z + 1)";
+  (* [u] is at least 11 on the way to the inner guard, where nothing bounds the
+     hole. *)
+  {|let f = fun u v -> (fun x -> match u with y when u <= 10 -> (assert num x <= 3; 0) | y when 11 <= u -> (let m = function y when x <= 3 -> True | _ -> False in 0) | _ -> 0) ?|},
+  "zero", "(u + -7)";
+  (* The uses of [h] have one index, in the guards too. *)
+  {|let f = fun u -> let rec h = ? in let a = function y when h <= y -> True | _ -> False in let b = function y when h <= 3 -> True | _ -> False in let c = function y when h <= y -> True | _ -> False in 0|},
+  "zero", "four";
+]
+
+let check_deciding (source, keeps, kills) =
+  (match report_of source with
+   | None -> assert_failure ("inference does not finish " ^ source)
+   | Some r -> assert_equal ~msg:source ~printer:Fun.id decides_arm (show_report r));
+  assert_bool (sp "%s filled with %s" source keeps) (fill source keeps = Accepted);
+  match infer (replace_hole source kills) with
+  | exception Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _)) ->
+    assert_equal ~msg:source ~printer:Fun.id Infer.unreachable_arm_msg msg
+  | () -> assert_failure (sp "inference accepts %s in %s" kills source)
+
 let check_boundary (source, within, beyond) =
   match report_of source with
   | None -> assert_failure ("inference does not finish " ^ source)
@@ -1872,6 +1911,8 @@ let tests = suite_name >::: [
         label >:: (fun () -> check_scope case)) scopes;
     "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
+    "#1151: a filling that keeps every arm reachable and one that does not" >:: (fun () ->
+        List.iter check_deciding deciding);
     "#1151: the integers on both sides of a bound" >:: (fun () ->
         List.iter check_boundary boundaries);
     "#1100: fixed run" >::: List.map (fun family ->

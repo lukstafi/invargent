@@ -2668,7 +2668,7 @@ Hole in rf : ∀a. a
     operand : ∀m, n. Integer m → Integer n → Integer n
 InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole} in
-      assert_hole_report {hole|let operand : ∀m, n. Integer m → Integer n → Integer n =
+      assert_hole_report_with_dead_code ~deciding:["operand"] {hole|let operand : ∀m, n. Integer m → Integer n → Integer n =
   fun a b -> if ? <= a then b else b
 let shadow = fun a -> (fun a -> ?) True
 let rec rf = ?
@@ -2997,7 +2997,7 @@ let f = fun x -> ?
       assert_bool out (contains out "{\"name\": \"f\", \"type\": \"Integer 0\", \"local\": false}" &&
                        not (contains out "{\"name\": \"f\", \"type\": \"∀")));
   "#432: a guard operand sees the comparisons that passed before it" >:: (fun () ->
-      assert_hole_report {hole|let f = function x when 0 <= x && ? <= x -> True | _ -> False
+      assert_hole_report_with_dead_code ~deciding:["f"] {hole|let f = function x when 0 <= x && ? <= x -> True | _ -> False
 |hole} {hole|File "<src>", line 1, characters 34-35:
 Hole in f : ∀n. Integer n → Bool
   goal: Integer k
@@ -5385,6 +5385,8 @@ let h = fun u -> ?
      "enclosing guard proves the requirement", "(-1)";
      "guard on the hole does not prove the requirement", "6";
      "guard on the hole, requirement on another parameter", "1";
+     "guard proves a requirement on another parameter", "(v + 1)";
+     "guard on the hole and another parameter", "(v + 1)";
    ] in
    (* [Some (index, reqs)] is the report of an integer hole; [None] refuses it, because
       its arm may not run and the report cannot state the condition. *)
@@ -5734,13 +5736,17 @@ let f : ∀n. Integer n → Tag n → Bool = fun u w ->
       | [r], _ -> assert_hole_unavail "uses that conflict" "a later use of its result" r
       | rs, _ -> assert_failure (Printf.sprintf "uses that conflict: %d reports" (List.length rs)));
   "#1101: a case split keeps an arm that only a conclusion contradicts" >:: (fun () ->
-      let rs, _ = run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+      let reports () = fst (run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 datatype Sign : int
 datacons Minus : ∀n[n ≤ -1]. Sign n
 datacons Plus : ∀n[0 ≤ n]. Sign n
 let f : ∀n. Integer n → Sign n → Bool = fun u w ->
   (fun x -> match u with y when x <= u -> positive u | _ -> True) (match w with ?)
-|hole} in
+|hole}) in
+      (* [u + 1] in both arms makes the guarded arm unreachable (#1151). *)
+      assert_hole_unavail "dead code refused" decides_arm_msg (List.hd (reports ()));
+      with_nodeadcode false @@ fun () ->
+      let rs = reports () in
       match (List.hd rs).Holes.split with
       | Some {Holes.arms = [_, Holes.Open minus; _, Holes.Open plus]; _} ->
         (* A value above [u] avoids the obligation. *)

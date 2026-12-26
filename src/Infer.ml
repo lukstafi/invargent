@@ -6772,7 +6772,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         (), map_premises (subst_formula sb) pos, subst_atom sb a)
         (fst (Lazy.force item_atoms)) in
     (* [added] and the item's atoms, then what the bodies of the definitions
-       outside [known] assert at each call. The third list holds the variables
+       outside [known] assert at each call. The third list holds the type
        of each call that a limit left out and that can have a bound. *)
     let followed ~known added =
       (* A definition's argument can show its index in the solved type alone. *)
@@ -6785,7 +6785,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let omitted = ref [] in
       let own = added @ types @ raw in
       let copies = follow_calls ~known ~bound:generalized_by ~renamed:(fun _ _ -> ())
-          ~on_limit:(fun i t -> if hides_bound chi_sb i then omitted := fvs_typ t :: !omitted)
+          ~on_limit:(fun i t -> if hides_bound chi_sb i then omitted := t :: !omitted)
           ~local:(fun v -> not (VarSet.mem v in_scope)
                            && (VarSet.mem v lets || not (q.uni_v v))) own in
       own, List.drop (List.length own) copies, !omitted in
@@ -6840,7 +6840,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | _ -> []) in
     (* An integer has one index wherever it is used (#1151). The equations that
        do not define a call's own variable are left. *)
-    let atoms, copies, definitions, one_index =
+    let atoms, copies, definitions, one_index, solve_calls, solve_call =
       let definitions = Lazy.force definitions in
       let equations = if h.hole_guard <> None then [] else
           List.concat_map (fun (_, _, _, calls) ->
@@ -6859,15 +6859,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let vs = fvs_atom a in
           VarSet.cardinal vs > 1 && VarSet.for_all own vs) equations in
       let solve_calls, between_calls = define_away own between_calls in
+      let solve_call t = match solve_calls [Eqty (t, t, h.hole_loc)] with
+        | [Eqty (t, _, _)] -> t
+        | _ -> t in
       let subst = List.map (fun (pos, a) ->
           map_premises solve_calls pos, List.hd (solve_calls [a])) in
       subst atoms, subst copies,
       List.map (fun (bound, phi, def, calls) ->
           let calls = List.map (fun (under, call) ->
-              solve_calls under,
-              match solve_calls [Eqty (call, call, h.hole_loc)] with
-              | [Eqty (call, _, _)] -> call
-              | _ -> call) calls in
+              solve_calls under, solve_call call) calls in
           (* So its type at one use holds wherever another use is reached. *)
           bound, phi, def, List.map (function
               | under, (TCons (CNam "Integer", _) as call) ->
@@ -6878,7 +6878,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                       Some (under', call)
                     | _ -> None) calls) ~default:(under, call)
               | call -> call) calls) definitions,
-      between_calls @ others in
+      between_calls @ others, solve_calls, solve_call in
+    let omitted = List.map (fun t -> fvs_typ (solve_call t)) omitted in
+    let recursive_calls = List.map (fun (under, i, call) ->
+        solve_calls under, i, solve_call call) recursive_calls in
     let asserted = List.filter_map (function
         | Asserted under, (Terms.A _ as a) -> Some (under, a)
         | _ -> None) atoms in
@@ -7268,7 +7271,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        [requires] that it states (#1151), as the reason to refuse the hole:
        - an arm has to be reachable for some input. The hole's indices, here and
          at the calls of the definitions that generalize them, are taken as
-         given, and any other index can be chosen;
+         given. So are the indices of the variables in scope, since the hole's
+         value can depend on them. Any other index can be chosen;
        - an arm that fixes a type can need a type of the hole;
        - a definition that calls itself can ask for more than the body that
          [follow_calls] copies. Its solved precondition has all of it. *)
@@ -7291,12 +7295,17 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | Fun (a, b) -> VarSet.union (chosen a) (chosen b)
           | t -> fvs_typ t in
         let hole = own (chosen (subst_typ sep.cnj_typ goal)) in
-        let facts =
+        (* A variable whose type is open can get an index at a call. *)
+        let visible = VarSet.fold (fun v vs ->
+            VarSet.union (fvs_typ (subst_typ sep.cnj_typ (TVar v))) vs)
+            in_scope VarSet.empty in
+        (* The facts over [vs], and the definitions of the other variables. *)
+        let facts_over vs =
           let num, others = List.partition (function
               | Terms.A (Num_atom _) -> true | _ -> false)
               (sep_formula given_sep @ sep_formula sep) in
-          let defs, num = define_away (fun v -> not (VarSet.mem v hole)) num in
-          List.filter (fun a -> VarSet.subset (fvs_atom a) hole) (num @ defs others) in
+          let defs, num = define_away (fun v -> not (VarSet.mem v vs)) num in
+          List.filter (fun a -> VarSet.subset (fvs_atom a) vs) (num @ defs others), defs in
         (* The parts of a call's type that stand for variables in [vs]. *)
         let rec passed vs acc = function
           | TCons (c, args), TCons (c', args')
@@ -7310,11 +7319,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            call is an alias of the hole, or returns the hole's value, and its own
            calls fix the type. An integer keeps its index, and any other type
            gets new ones. *)
-        let rec aliased acc = function
+        let rec aliased ~own acc = function
           | TCons (c, args), TCons (c', args')
             when c = c' && List.compare_lengths args args' = 0 ->
-            List.fold_left aliased acc (List.combine args args')
-          | Fun (a, b), Fun (a', b') -> aliased (aliased acc (a, a')) (b, b')
+            List.fold_left (aliased ~own) acc (List.combine args args')
+          | Fun (a, b), Fun (a', b') -> aliased ~own (aliased ~own acc (a, a')) (b, b')
           | (TCons _ | Fun _ as t), t' ->
             (match t, var_of_typ t' with
              | _, None -> acc
@@ -7323,7 +7332,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                let _, ren = freshening (VarSet.elements (own (fvs_typ t))) in
                VarMap.add v (hvsubst_typ ren t, h.hole_loc) acc)
           | _ -> acc in
-        let rec at_calls seen aliases (vs, facts as acc) =
+        let rec at_calls ~own seen aliases (vs, facts as acc) =
           let aliased_vs = VarMap.fold (fun v _ -> VarSet.add v) aliases VarSet.empty in
           let next = List.find_map (fun (bound, phi, def, calls) ->
               if VarSet.disjoint bound (List.fold_left VarSet.union vs [fvs_typ goal; aliased_vs])
@@ -7337,14 +7346,32 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             let {cnj_typ; _} = unify ~use_quants:false empty_q phi in
             let def' = subst_typ aliases
                 (subst_typ sep.cnj_typ (subst_typ cnj_typ def)) in
-            let aliases = aliased aliases (def', call) in
+            let aliases = aliased ~own aliases (def', call) in
             let sb = passed vs VarMap.empty (def', subst_typ aliases call) in
-            at_calls ((def, call) :: seen) aliases
+            at_calls ~own ((def, call) :: seen) aliases
               (VarMap.fold (fun _ (t, _) vs -> VarSet.union (own (fvs_typ t)) vs) sb vs,
                List.filter (fun a -> VarMap.exists (fun v _ ->
                    VarSet.mem v (fvs_atom a)) sb) facts
                |> subst_formula sb |> List.rev_append facts) in
-        let instances, facts = at_calls [] VarMap.empty (hole, facts) in
+        (* One input that reaches an arm is enough, so the inputs under which a
+           conditional requirement holds can serve. The hole must not decide its
+           premise. *)
+        let worlds, solve_given =
+          let vs = VarSet.union hole visible in
+          let facts, defs = facts_over vs in
+          let solve phi = defs (solve_here phi) in
+          List.map (fun more ->
+              at_calls ~own:Fun.id [] VarMap.empty (vs, more @ facts))
+            ([] :: List.filter_map (fun {Holes.premise; conclusion} ->
+                 let premise = solve premise in
+                 if VarSet.disjoint hole (fvs_formula premise)
+                 && VarSet.subset (fvs_formula premise) vs
+                 then Some (premise @ List.filter (fun a ->
+                     VarSet.subset (fvs_atom a) vs) (solve conclusion))
+                 else None) conditional),
+          defs in
+        let instances, facts = at_calls ~own [] VarMap.empty
+            (hole, fst (facts_over hole)) in
         let instances, hole = VarSet.diff instances hole, instances in
         let reachable (under, opened) =
           let facts_there = List.filter_map (fun (under', a) ->
@@ -7352,6 +7379,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               && (under' = [] || not (List.for_all (fun a -> List.mem a under') under))
               then Some a else None)
               (asserted @ more) in
+          let solve_here phi = solve_given (solve_here phi) in
           let atoms = solve_here (under @ opened @ facts_there) in
           let inner = VarSet.diff (fvs_formula atoms) hole in
           match unify ~use_quants:false (make_arm_q inner) atoms with
@@ -7368,9 +7396,17 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             let near = connected_undirected hole atoms in
             VarMap.for_all (fun v _ -> VarSet.mem v inner) sep.cnj_typ
             && (List.for_all (fun a -> VarSet.disjoint decided (fvs_atom a)) premise
-                || Contract.has_witnesses ~facts ~chosen:VarSet.empty
-                  ~inner:(VarSet.diff (fvs_formula near) hole) ~later:VarSet.empty
-                  (List.map (fun a -> [], a) near)) in
+                || let rest = List.filter (fun a -> not (List.memq a near)) atoms in
+                let witnesses facts ~inner atoms =
+                  Contract.has_witnesses ~facts ~chosen:VarSet.empty ~inner
+                    ~later:VarSet.empty (List.map (fun a -> [], a) atoms) in
+                List.exists (fun (given, facts) ->
+                    witnesses facts near
+                      ~inner:(VarSet.diff (fvs_formula near) (VarSet.union hole given))
+                    (* Such inputs also have to lead to the arm. *)
+                    && let inputs = rest @ List.filter (fun a ->
+                        VarSet.disjoint hole (fvs_atom a)) facts in
+                    witnesses [] inputs ~inner:(fvs_formula inputs)) worlds) in
         let hole_types = VarSet.filter (fun v -> var_sort v = Type_sort) hole in
         let outer = VarSet.union in_scope rigid in
         let needs_type under =
@@ -7443,7 +7479,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                | Asserted (_ :: _ as under), Eqty _ -> Some under
                | _ -> None) (atoms @ copies)))
         then Some obs_ambiguous_msg
-        else if not (List.for_all reachable (Lazy.force arms_to_reach))
+        else if not (List.for_all reachable (List.map (fun (under, opened) ->
+            solve_calls under, solve_calls opened) (Lazy.force arms_to_reach)))
         then Some obs_reachable_msg
         else if not (List.for_all states recursive_calls) then Some obs_ambiguous_msg
         else if relates_results hole
