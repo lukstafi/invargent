@@ -10699,11 +10699,13 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         ^ use in
       withheld abduction (nested "k" "let _ = g x in ()");
       kept (nested "0" "let _ = g x in ()");
-      let inner_ifs premise =
+      let inner_ifs premise inner =
         "let f x = let rec g k = if ? then g k else (if 0 <= k then (if " ^ premise
-        ^ " then g k else x) else x) in let _ = g x in ()" in
-      withheld (Unreachable_arm, "Unreachable match arm") (inner_ifs "0 <= k");
-      kept (inner_ifs "1 <= k");
+        ^ " then g k else " ^ inner ^ ") else x) in let _ = g x in ()" in
+      let dead = Unreachable_arm, "Unreachable match arm" in
+      withheld dead (inner_ifs "0 <= k" "x - 1");
+      withheld dead (inner_ifs "0 <= k" "x");
+      kept (inner_ifs "1 <= k" "x");
       let bound upper =
         "let f x = let rec g k = if ? then g k else (less x (" ^ upper ^ "); 1) in \
          let _ = g x in ()" in
@@ -10717,12 +10719,14 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let contract = Source "The written type of f is a contract" in
       let caller precondition use =
         "let f : ∀n" ^ precondition ^ ". Integer n → () = fun x -> " ^ use in
-      List.iter (fun use ->
+      List.iter (fun (precondition, use) ->
           withheld (contract, "numerical abduction failed") (caller "" use);
-          kept (caller "[0 ≤ n]" use))
-        ["let rec g k = if ? then x else g (k - 1) in let rec h y = assert num y <= (g y); () in h 0";
-         "let rec g k = if ? then g (k - 1) else (if x <= 0 then x else g (k - 1)) in \
-          let rec h y = assert num y <= (g y); () in h 0"];
+          kept (caller precondition use))
+        ["[n ≤ 0]", "let rec g k = if ? then g (k - 1) else 0 in assert num x <= (g x); ()";
+         "[0 ≤ n]", "let rec g k = if ? then x else g (k - 1) in \
+                     let rec h y = assert num y <= (g y); () in h 0";
+         "[0 ≤ n]", "let rec g k = if ? then g (k - 1) else (if x <= 0 then x else g (k - 1)) in \
+                     let rec h y = assert num y <= (g y); () in h 0"];
       (* The written type fails already with the hole open, so the report needs
          no second run to withdraw the claim. *)
       let fails = "the written type of f fails whatever fills the hole" in
@@ -10740,30 +10744,37 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           \"reason\": \"" ^ fails ^ "\", \"replacement\": null"));
   "#1200 guard: the second inference leaves the rest of the run alone" >:: (fun () ->
       let header = "external let unknown : Bool = \"true\"\n" in
-      let choice = "let f x = let rec g k = if ? then g (k - 1) else " in
-      let after = " in g x\nlet h y = eif y <= 0 then y else y + 1\n\
-                   let i : ∀n[0 ≤ n]. Integer n → Integer n = fun z -> let u = h z in if u <= 0 then ? else z\n" in
-      (* The later reports are those of the program without the guard hole,
-         apart from the type of [f]. *)
-      let texts source =
+      let program f =
+        header ^ f ^ "\nlet h y = eif y <= 0 then y else y + 1\n\
+                      let i : ∀n[0 ≤ n]. Integer n → Integer n = \
+                      fun z -> let u = h z in if u <= 0 then ? else z\n" in
+      let reports source =
         Terms.reset_state ();
         Infer.reset_state ();
         let reports = ref [] in
         ignore (infer_program ~check:false ~on_holes:(fun rs -> reports := rs @ !reports)
                   (InvarGenT.parse (Lexing.from_string source)));
-        List.filter_map (fun r ->
-            if r.Holes.item = "f" then None
-            else Some (Format.asprintf "%a" (Holes.pr_report ?source:None)
-                         { r with loc = Defs.dummy_loc;
-                                  bindings = List.filter (fun b -> b.Holes.name <> "f") r.bindings }))
-          !reports in
-      let program base = header ^ choice ^ base ^ after in
-      let expected = texts (replace_once ~sub:"if ?" ~by:"if unknown" (program "0")) in
-      assert_equal ~printer:string_of_int 1 (List.length expected);
-      (* The second inference types the first and refuses the second. *)
-      List.iter (fun base ->
-          assert_equal ~msg:(program base) ~printer:(String.concat "\n")
-            expected (texts (program base))) ["0"; "k"];
+        List.partition (fun r -> r.Holes.item = "f") !reports in
+      let texts = List.map (fun r ->
+          Format.asprintf "%a" (Holes.pr_report ?source:None)
+            { r with Holes.loc = Defs.dummy_loc;
+                     bindings = List.filter (fun b -> b.Holes.name <> "f") r.Holes.bindings }) in
+      let guard = "let f : ∀n. Integer n → () = fun x -> assert num (if ? then 4 else 4) <= " in
+      (* The later reports are those of the program without the guard hole,
+         apart from the type of [f]. *)
+      let expected =
+        match reports (program (replace_once ~sub:"?" ~by:"unknown" guard ^ "5; ()")) with
+        | [], ([_] as rest) -> texts rest
+        | _ -> assert_failure "expected one report, on a later item" in
+      List.iter (fun (bound, outcome) ->
+          let source = program (guard ^ bound ^ "; ()") in
+          match reports source with
+          | [{ Holes.guard = Some g; _ }], rest ->
+            assert_equal ~msg:source outcome (g.Holes.guard_outcome, g.guard_reason);
+            assert_equal ~msg:source ~printer:(String.concat "\n") expected (texts rest)
+          | _ -> assert_failure ("expected one guard report on f: " ^ source))
+        ["5", (Holes.Guard_not_needed, None);
+         "3", (Holes.Guard_undecided, Some (unconfirmed "f" "numerical abduction failed"))];
       (* Each hole is judged with the others open. *)
       let two bound =
         header ^ "let f : ∀n. Integer n → () = fun x -> let a = (if ? then 1 else 1) in \

@@ -774,7 +774,19 @@ let rec outer : ∀e[e ≤ A]. Cap e → Cap e = fun x ->
             | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ()
             | _ -> assert_failure "expected deferred rigid refusal") in
         assert_equal ~printer:(String.concat "\n") ["later"] !holes;
-        check_trace [primary; diagnostic; "TRACE item later"] lines);
+        check_trace [primary; diagnostic; "TRACE item later"] lines;
+        (* The run that confirms a guard hole's claim is not a retry (#1200). *)
+        let guard_items bound =
+          let source =
+            "let outer : ∀n. Integer n → () = fun x -> assert num (if ? then 4 else 4) <= "
+            ^ bound ^ "; ()\n" in
+          let _, lines = Trace.capture ~search:false ~answers:true (fun () ->
+              InvarGenTTest.refused_guard_reports source) in
+          List.filter is_item lines in
+        List.iter (fun bound ->
+            assert_equal ~msg:bound ~printer:(String.concat "\n")
+              [primary; "TRACE item outer guard_confirmation"] (guard_items bound))
+          ["5"; "3"]);
 
     "per-pass answer trace prints proposed preconditions and postconditions" >:: (fun () ->
         let strip_time line =

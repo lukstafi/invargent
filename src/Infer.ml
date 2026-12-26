@@ -11074,8 +11074,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | LetVal (_, _, e, w_opt, _) ->
         w_opt <> None || has_written_local e
       | _ -> false in
-    let infer_one ~ordinal ~driver ~rigid_without_chi ~diagnostic_retry
+    let infer_one ~ordinal ~driver ~rigid_without_chi ~run
         ~on_written_schemes ~on_holes source remaining =
+      let diagnostic_retry = run <> Trace.Item_itself in
       let def_meta = match snd source with
         | LetRecVal (_, x, _, _, _, loc) -> Some (x, Item_letrec, loc)
         | LetVal (_, PVar (x, _), _, _, loc) -> Some (x, Item_let_var, loc)
@@ -11190,8 +11191,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         else Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
       if Trace.any_enabled () then (match snd source with
         | LetRecVal (_, x, _, _, _, _)
-        | LetVal (_, PVar (x, _), _, _, _) -> Trace.item ~diagnostic_retry x
-        | LetVal (_, p, _, _, _) -> Trace.item ~diagnostic_retry (item_name_of_pat p)
+        | LetVal (_, PVar (x, _), _, _, _) -> Trace.item ~run x
+        | LetVal (_, p, _, _, _) -> Trace.item ~run (item_name_of_pat p)
         | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
       match source with
       | _, OrderDecl (docu, chains, lc) ->
@@ -11973,8 +11974,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               Proposer.restore (Lazy.force before);
               (* The item's other holes stay open, and their reports are not
                  needed. *)
-              match infer_one ~ordinal ~driver ~rigid_without_chi:true ~diagnostic_retry:true
-                      ~on_written_schemes:Contract.refuse ~on_holes:(Some ignore)
+              match infer_one ~ordinal ~driver ~rigid_without_chi:true
+                      ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse ~on_holes:(Some ignore)
                       (packages, item) rest with
               | () -> None
               | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
@@ -12008,7 +12009,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           on_holes in
       let infer () =
         infer_one ~ordinal ~driver:active_driver ~rigid_without_chi:true
-          ~diagnostic_retry:false ~on_written_schemes
+          ~run:Trace.Item_itself ~on_written_schemes
           ~on_holes:(on_holes active_driver) source rest;
         true in
       if not (item_has_rigid_written source) then infer ()
@@ -12030,7 +12031,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             if skip_diag_resolve exn then false else (
               try
                 infer_one ~ordinal ~driver:diag_driver
-                  ~rigid_without_chi:false ~diagnostic_retry:true
+                  ~rigid_without_chi:false ~run:Trace.Flexible_retry
                   ~on_written_schemes ~on_holes:(on_holes diag_driver) source rest;
                 true
               with NoAnswer _ | Contradiction _ | Report_toplevel _
@@ -12047,7 +12048,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let diag_ok = diagnose driver (fun diag_driver ->
                 try
                   infer_one ~ordinal ~driver:diag_driver
-                    ~rigid_without_chi:false ~diagnostic_retry:true
+                    ~rigid_without_chi:false ~run:Trace.Flexible_retry
                     ~on_written_schemes:(fun vs -> diag_verdicts := !diag_verdicts @ vs)
                     ~on_holes:None source rest;
                   true

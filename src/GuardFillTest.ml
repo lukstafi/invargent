@@ -4,9 +4,9 @@
     Each program here has one [?] in place of a guard. Its report can make one
     of three claims that inference can test:
     - it offers an edit, so the program types with the edit for its guard;
-    - it says that no guard is needed, so the program types whatever its guard
-      is. {!uninformative} stands for such a guard: inference learns nothing
-      from it;
+    - it says that no guard is needed, so the program types with the
+      {!uninformative} guard, from which inference learns nothing. Another
+      guard can still contradict what a branch requires;
     - it says that no guard was found, so none types the program (#1157). The
       test tries each guard of {!menu}. It can only refute this claim.
 
@@ -362,11 +362,12 @@ let families = [
         header ^ "let rec g k = " ^ choose (first, second) ^ " in " ^ use)
         ["g (k - 1)"; "g k"; "0"; "k"]
         requirements
-        ["let f x = ", "g x"; "let f x = ", "g 0"; "let f x = ", "let _ = g 3 in ()";
+        ["let f x = ", "g x"; "let f x = ", "g 0"; "let f x = ", "let _ = g x in ()";
+         "let f x = ", "let _ = g 3 in ()";
          "let f : ∀n. Integer n → () = fun x -> ", "let _ = g x in ()";
          "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "let _ = g x in ()";
          "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "assert num 0 <= (g x); ()"];
-    marks = "rrr=r=rr=rr===rrrr==r========rrrrr=r====rrrrrrrrrrrrrrrr==rrrrr";
+    marks = "rrr==r=rr=rrr===rrrr===r==r=======rrrrr==r=====rrrrrrrrrrrrrrrrrr==rrrrrr";
     known = [] };
 ]
 
