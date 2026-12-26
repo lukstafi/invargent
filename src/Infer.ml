@@ -595,6 +595,39 @@ let normalize_item item =
     let extys, e = normalize_with_target ?target e in
     extys, LetVal (docu, p, e, ty, lc)
 
+(* No source program can use this name. *)
+let unknown_guard = "guard ?"
+
+(* The normalized [item] with a guard that says nothing in place of the guard
+   hole at [loc] (#1200). An [if ?] or [eif ?] gets the Boolean variable
+   [unknown_guard]. A [when] clause takes only comparisons, and [0 <= 0] tells
+   later arms nothing. [None] for an unwritten [eif ?], whose arms
+   [normalize_expr] has not packed as it packs those of other matches. *)
+let forget_guard loc item =
+  let packed = ref true in
+  let rec fill = function
+    | App ((Lam (_, cls, lam_loc) | ExLam (_, cls, lam_loc) as fn),
+           Cons (CNam "Tuple", [], _), app_loc) as e ->
+      (match guard_if_arms cls with
+       | Some (kind, q_loc, e1, e2) when q_loc = loc ->
+         let arms = [PCons (CNam "True", [], expr_loc e1), [], e1;
+                     PCons (CNam "False", [], expr_loc e2), [], e2] in
+         let fn = match fn with
+           | ExLam (k, _, _) ->
+             if kind = Guard_eif then packed := false;
+             ExLam (k, arms, lam_loc)
+           | _ -> Lam ((), arms, lam_loc) in
+         App (fn, Var (unknown_guard, q_loc), app_loc)
+       | _ -> map_subexprs fill e)
+    | Hole (Guard Guard_when, q_loc) when q_loc = loc -> Num (0, q_loc)
+    | e -> map_subexprs fill e in
+  let item = match item with
+    | LetRecVal (docu, x, e, ty, tests, lc) ->
+      LetRecVal (docu, x, fill e, ty, List.map fill tests, lc)
+    | LetVal (docu, p, e, ty, lc) -> LetVal (docu, p, fill e, ty, lc)
+    | item -> item in
+  if !packed then Some item else None
+
 let normalize_program prog =
   OrderDefs.with_order (order_of_struct_items prog) (fun () ->
       LatticeDefs.with_lattice LatticeDefs.empty_poset (fun () ->
@@ -11052,8 +11085,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | LetVal (_, _, e, w_opt, _) ->
         w_opt <> None || has_written_local e
       | _ -> false in
-    let infer_one ~ordinal ~driver ~rigid_without_chi ~diagnostic_retry
+    let infer_one ~ordinal ~driver ~rigid_without_chi ~run
         ~on_written_schemes ~on_holes source remaining =
+      let diagnostic_retry = run <> Trace.Item_itself in
       let def_meta = match snd source with
         | LetRecVal (_, x, _, _, _, loc) -> Some (x, Item_letrec, loc)
         | LetVal (_, PVar (x, _), _, _, loc) -> Some (x, Item_let_var, loc)
@@ -11155,6 +11189,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       | reason ->
                         { r with Holes.guard = Some { g with
                             guard_edit = None; guard_reason = reason } })
+                   | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
+                     (match refusal guard_kind with
+                      | None -> r
+                      | Some reason -> Holes.withdraw_not_needed reason r)
                    | _ -> r) rs in
                report rs
              | _ -> ());
@@ -11164,8 +11202,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         else Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
       if Trace.any_enabled () then (match snd source with
         | LetRecVal (_, x, _, _, _, _)
-        | LetVal (_, PVar (x, _), _, _, _) -> Trace.item ~diagnostic_retry x
-        | LetVal (_, p, _, _, _) -> Trace.item ~diagnostic_retry (item_name_of_pat p)
+        | LetVal (_, PVar (x, _), _, _, _) -> Trace.item ~run x
+        | LetVal (_, p, _, _, _) -> Trace.item ~run (item_name_of_pat p)
         | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
       match source with
       | _, OrderDecl (docu, chains, lc) ->
@@ -11916,11 +11954,74 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         expr_uses_typed_var !unavailable e
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
         false in
+    (* Runs [f] with a private driver and undoes what it does to the state. *)
+    let diagnose ?bindings driver f =
+      let saved_flags = Defs.save_solver_flags () in
+      let saved_deadcode = !Defs.deadcode_flag in
+      let saved_packages = Proposer.save () in
+      let saved_uses_pos = !uses_pos_assertions in
+      let saved_pass = !SearchConfig.last_solve_pass in
+      Fun.protect
+        ~finally:(fun () ->
+            SearchConfig.last_solve_pass := saved_pass;
+            Proposer.restore saved_packages;
+            Defs.restore_solver_flags saved_flags;
+            Defs.deadcode_flag := saved_deadcode;
+            uses_pos_assertions := saved_uses_pos)
+        (fun () ->
+           fst (Strategy.preserving_reached (fun () ->
+               f (Proposer.fork_for_diagnostics ?bindings driver)))) in
+    (* The comparison of the branches reads some requirements of the callers and
+       of the branches, and not others. So a report that no guard is needed
+       stands only when inference types the item with a guard that says nothing
+       (#1200). The search may give up on such an item, so its refusal does not
+       show that a guard is needed.
+       [before] is the state that the item's own inference started from. That
+       inference has solved the item's packages by the time of the report. *)
+    let confirm_not_needed ~driver ~before ordinal (packages, item) rest r =
+      let confirm guard_kind item =
+        let refusal = preserving_fresh_ids @@ fun () ->
+          diagnose ~bindings:[unknown_guard, ([], [], TCons (booltype, []))] driver (fun driver ->
+              Proposer.restore (Lazy.force before);
+              (* The item's other holes stay open, and their reports are not
+                 needed. *)
+              match infer_one ~ordinal ~driver ~rigid_without_chi:true
+                      ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse ~on_holes:(Some ignore)
+                      (packages, item) rest with
+              | () -> None
+              | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
+                          | Report_toplevel (msg, _)) -> Some msg
+              | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
+                          | NumDefs.Coefficient_overflow _) -> Some "numeric limit") in
+        Option.map (fun msg ->
+            (* The later lines of a message show types of the second run. *)
+            let msg = List.hd (String.split_on_char '\n' msg) in
+            let guard = match guard_kind with
+              | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
+              | Guard_when -> "a guard that always holds" in
+            Printf.sprintf "inference does not type %s with %s: %s" r.Holes.item guard msg)
+          refusal in
+      match r.Holes.guard with
+      | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
+        let refusal = match forget_guard r.loc item with
+          | Some item -> confirm guard_kind item
+          | None -> Some "unwritten eif has no written existential result type" in
+        (match refusal with
+         | None -> r
+         | Some reason -> Holes.withdraw_not_needed reason r)
+      | _ -> r in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
+      let before = lazy (Proposer.save ()) in
+      if on_holes <> None && struct_item_holes (snd source) <> [] then
+        ignore (Lazy.force before);
+      let on_holes driver = Option.map (fun report rs ->
+          report (List.map (confirm_not_needed ~driver ~before ordinal source rest) rs))
+          on_holes in
       let infer () =
         infer_one ~ordinal ~driver:active_driver ~rigid_without_chi:true
-          ~diagnostic_retry:false ~on_written_schemes ~on_holes source rest;
+          ~run:Trace.Item_itself ~on_written_schemes
+          ~on_holes:(on_holes active_driver) source rest;
         true in
       if not (item_has_rigid_written source) then infer ()
       else
@@ -11941,8 +12042,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             if skip_diag_resolve exn then false else (
               try
                 infer_one ~ordinal ~driver:diag_driver
-                  ~rigid_without_chi:false ~diagnostic_retry:true
-                  ~on_written_schemes ~on_holes source rest;
+                  ~rigid_without_chi:false ~run:Trace.Flexible_retry
+                  ~on_written_schemes ~on_holes:(on_holes diag_driver) source rest;
                 true
               with NoAnswer _ | Contradiction _ | Report_toplevel _
                  | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
@@ -11955,29 +12056,16 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                polluting solver flags, mutating [sigma], or marking strategies
                reached. *)
             let diag_verdicts = ref [] in
-            let saved_flags = Defs.save_solver_flags () in
-            let saved_deadcode = !Defs.deadcode_flag in
-            let saved_packages = Proposer.save () in
-            let saved_uses_pos = !uses_pos_assertions in
-            let diag_ok =
-              Fun.protect
-                ~finally:(fun () ->
-                    Proposer.restore saved_packages;
-                    Defs.restore_solver_flags saved_flags;
-                    Defs.deadcode_flag := saved_deadcode;
-                    uses_pos_assertions := saved_uses_pos)
-                (fun () ->
-                   fst (Strategy.preserving_reached (fun () ->
-                       let diag_driver = Proposer.fork_for_diagnostics driver in
-                       try
-                         infer_one ~ordinal ~driver:diag_driver
-                           ~rigid_without_chi:false ~diagnostic_retry:true
-                           ~on_written_schemes:(fun vs -> diag_verdicts := !diag_verdicts @ vs)
-                           ~on_holes:None source rest;
-                         true
-                       with NoAnswer _ | Contradiction _ | Report_toplevel _
-                          | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
-                         false))) in
+            let diag_ok = diagnose driver (fun diag_driver ->
+                try
+                  infer_one ~ordinal ~driver:diag_driver
+                    ~rigid_without_chi:false ~run:Trace.Flexible_retry
+                    ~on_written_schemes:(fun vs -> diag_verdicts := !diag_verdicts @ vs)
+                    ~on_holes:None source rest;
+                  true
+                with NoAnswer _ | Contradiction _ | Report_toplevel _
+                   | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
+                  false) in
             if diag_ok && !diag_verdicts <> [] then
               on_written_schemes !diag_verdicts;
             raise exn) in

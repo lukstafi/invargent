@@ -265,6 +265,9 @@ type item_kind =
   | Item_let_var
   | Item_let_pat
 
+(** [diagnostic_retry] holds for every private run of an item: the flexible
+    retry after a rigid failure, and the one that confirms that a guard hole
+    needs no guard. *)
 type item_event =
   | Item_declarations of Terms.annot_item list
   | Item_enter of {

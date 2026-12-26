@@ -149,8 +149,9 @@ let create
     report;
   }
 
-let fork_for_diagnostics d =
+let fork_for_diagnostics ?(bindings = []) d =
   { d with
+    gamma = bindings @ d.gamma;
     accept = (fun _ -> Accepted);
     on_commit = ignore;
     report = (fun _ _ _ -> ()) }

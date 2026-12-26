@@ -140,11 +140,12 @@ val create :
   unit ->
   driver
 
-(** Continue from the same bindings, reusable cycle schemes, committed items
-    and strategy selection. The fork accepts candidates without checking them.
+(** Continue from the same bindings, with [bindings] added in front, and the
+    same reusable cycle schemes, committed items and strategy selection. The fork accepts candidates without checking them.
     Its commits update only the fork and call none of the parent's callbacks.
     The caller still saves and restores global package state. *)
-val fork_for_diagnostics : driver -> driver
+val fork_for_diagnostics :
+  ?bindings:(string * Terms.typ_scheme) list -> driver -> driver
 
 (** Build a checker-backed [accept] and [on_commit] pair from a persistent
     {!Checker.session}. *)

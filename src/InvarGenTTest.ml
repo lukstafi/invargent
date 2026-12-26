@@ -1619,6 +1619,11 @@ let apply_replacement ~source rep =
   String.sub source 0 beg ^ rep.Holes.rep_text ^
   String.sub source end_ (String.length source - end_)
 
+(* Why the report on a guard hole in [item] does not claim that no guard is
+   needed, where only inference refuses the claim (#1200). *)
+let unconfirmed item msg =
+  Printf.sprintf "inference does not type %s with an unknown Boolean for the guard: %s" item msg
+
 let apply_guard source =
   let r, _ = single_guard source in
   match Holes.guard_replacement ~source r with
@@ -10067,7 +10072,9 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
       (match guard_reports siblings with
        | [(_, then_g); (_, else_g)] ->
          assert_equal (Some "1 <= x") then_g.Holes.guard_edit;
-         assert_equal Holes.Guard_not_needed else_g.Holes.guard_outcome
+         assert_equal ~printer:(Option.value ~default:"none")
+           (Some (unconfirmed "f" "numerical abduction failed")) else_g.Holes.guard_reason;
+         assert_equal Holes.Guard_undecided else_g.guard_outcome
        | rs -> assert_failure (Printf.sprintf "expected 2 guards, got %d" (List.length rs)));
       (* The caller's callback runs only in the other branch. The signature
          implies its requirement, so the report cannot show a charge; the
@@ -10580,12 +10587,15 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       not_needed (curried "if ? then g (k + 1) m else m");
       not_needed (loop "if ? then g (k + 1) else 0");
       not_needed (loop "if ? then g (k + 1) else x");
-      (* A constant guard types the loop once an arm may be dead. *)
+      (* A constant guard types the loop once an arm may be dead. Others do
+         not. *)
       let dead = !Defs.nodeadcode in
       Defs.nodeadcode := false;
       Fun.protect ~finally:(fun () -> Defs.nodeadcode := dead) (fun () ->
           let source = loop "if ? then g (k + 1) else k" in
-          assert_equal ~msg:source ~printer (Holes.Guard_not_needed, None) (report source);
+          assert_equal ~msg:source ~printer
+            (Holes.Guard_undecided, Some (unconfirmed "f" "numerical abduction failed"))
+            (report source);
           ignore (infer_source (splice source "0 <= 1")));
       (* The other arm's own loop leaves its result unknown, not different. *)
       let own_loop = loop
@@ -10665,6 +10675,151 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
          loop (written "[1 ≤ i]");
          known "assert num @ <= 5; ()";
          known "let rec h y = assert num y <= @; () in h 3"]);
+  "#1200 guard: no claim that inference refuses to confirm" >:: (fun () ->
+      let header =
+        "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
+         external let need_zero : Integer 0 → Bool = \"fun _ -> true\"\n\
+         external let less : ∀i, j[i + 1 ≤ j]. Integer i → Integer j → () = \"fun _ _ -> ()\"\n\
+         external let unknown : Bool = \"true\"\n" in
+      let printer (outcome, reason) =
+        (match outcome with
+         | Holes.Guard_undecided -> "undecided: "
+         | Holes.Guard_not_needed -> "not needed: "
+         | _ -> "other: ") ^ Option.value ~default:"none" reason in
+      let report source =
+        match refused_guard_reports source with
+        | [_, g] -> g
+        | rs -> assert_failure (Printf.sprintf "%d reports for %s" (List.length rs) source) in
+      let unguarded source = replace_once ~sub:"?" ~by:"unknown" source in
+      let kept source =
+        let source = header ^ source in
+        let g = report source in
+        assert_equal ~msg:source ~printer (Holes.Guard_not_needed, None)
+          (g.Holes.guard_outcome, g.guard_reason);
+        check_and_run (snd (infer_source (unguarded source))) in
+      let withheld ?(reason = unconfirmed "f") (expected, msg) source =
+        let source = header ^ source in
+        let g = report source in
+        assert_equal ~msg:source ~printer (Holes.Guard_undecided, Some (reason msg))
+          (g.Holes.guard_outcome, g.guard_reason);
+        assert_equal ~msg:source None g.else_status;
+        assert_equal ~msg:source None g.guard_edit;
+        assert_rejects source expected (unguarded source) in
+      let abduction = Num_abduction, "numerical abduction failed" in
+      let unit = "let f : ∀n. Integer n → () = fun x -> " in
+      let loop result arms = "let f : ∀n. Integer n → " ^ result ^ " = fun x -> let rec g k = "
+                             ^ arms ^ " in g x" in
+      (* Each program that a caller, a branch or a written type refuses stands
+         beside one that types. *)
+      withheld abduction (unit ^ "assert num (if ? then 4 else 4) <= 3; ()");
+      kept (unit ^ "assert num (if ? then 4 else 4) <= 5; ()");
+      let zero = "if ? then g (k - 1) else 0" in
+      withheld (Type_mismatch, "Type mismatch") (loop "Bool" zero);
+      kept (loop "Integer 0" zero);
+      let applied = "if ? then g (k - 1) else need_zero" in
+      withheld abduction (loop "Integer 1 → Bool" applied);
+      kept (loop "Integer 0 → Bool" applied);
+      let nested base use =
+        unit ^ "let rec g k = (let rec o i = (if ? then g (k - 1) else " ^ base ^ ") in o k) in "
+        ^ use in
+      withheld abduction (nested "k" "let _ = g x in ()");
+      kept (nested "0" "let _ = g x in ()");
+      let inner_ifs premise inner =
+        "let f x = let rec g k = if ? then g k else (if 0 <= k then (if " ^ premise
+        ^ " then g k else " ^ inner ^ ") else x) in let _ = g x in ()" in
+      let dead = Unreachable_arm, "Unreachable match arm" in
+      withheld dead (inner_ifs "0 <= k" "x - 1");
+      withheld dead (inner_ifs "0 <= k" "x");
+      kept (inner_ifs "1 <= k" "x");
+      let bound upper =
+        "let f x = let rec g k = if ? then g k else (less x (" ^ upper ^ "); 1) in \
+         let _ = g x in ()" in
+      withheld abduction (bound "x - 1 + 1");
+      kept (bound "x + 1");
+      (* The other branch alone needs [1 <= i], and its own call breaks it. *)
+      let counting base = "let f x = let rec g i = if ? then () else (need_pos " ^ base
+                          ^ "; g (i - 1)) in g 0" in
+      withheld abduction (counting "i");
+      kept (counting "1");
+      let contract = Source "The written type of f is a contract" in
+      let caller precondition use =
+        "let f : ∀n" ^ precondition ^ ". Integer n → () = fun x -> " ^ use in
+      List.iter (fun (precondition, use) ->
+          withheld (contract, "numerical abduction failed") (caller "" use);
+          kept (caller precondition use))
+        ["[n ≤ 0]", "let rec g k = if ? then g (k - 1) else 0 in assert num x <= (g x); ()";
+         "[0 ≤ n]", "let rec g k = if ? then x else g (k - 1) in \
+                     let rec h y = assert num y <= (g y); () in h 0";
+         "[0 ≤ n]", "let rec g k = if ? then g (k - 1) else (if x <= 0 then x else g (k - 1)) in \
+                     let rec h y = assert num y <= (g y); () in h 0"];
+      (* The written type fails already with the hole open, so the report needs
+         no second run to withdraw the claim. *)
+      let fails = "the written type of f fails whatever fills the hole" in
+      let beside = "assert num 0 <= x; let _ = (if ? then 4 else 4) in ()" in
+      withheld ~reason:Fun.id (contract, fails) (caller "" beside);
+      kept (caller "[0 ≤ n]" beside);
+      let cli args = let _, out, _, produced = run_hole_cli ~args (header ^ caller "" beside) in
+        assert_equal ~printer:(String.concat ", ") [] produced;
+        out in
+      let has out text = assert_bool out (contains out text) in
+      has (cli []) ("guard (if): undecided (" ^ fails ^ ")");
+      has (cli ["-holes_json"])
+        ("\"status\": \"undecided\", \"condition\": [], \"carriers\": [], \
+          \"else_status\": null, \"else_checks\": null, \"else_reason\": null, \
+          \"reason\": \"" ^ fails ^ "\", \"replacement\": null"));
+  "#1200 guard: the second inference leaves the rest of the run alone" >:: (fun () ->
+      let header = "external let unknown : Bool = \"true\"\n" in
+      let program f =
+        header ^ f ^ "\nlet h y = eif y <= 0 then y else y + 1\n\
+                      let i : ∀n[0 ≤ n]. Integer n → Integer n = \
+                      fun z -> let u = h z in if u <= 0 then ? else z\n" in
+      let reports source =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let reports = ref [] in
+        ignore (infer_program ~check:false ~on_holes:(fun rs -> reports := rs @ !reports)
+                  (InvarGenT.parse (Lexing.from_string source)));
+        List.partition (fun r -> r.Holes.item = "f") !reports in
+      let texts = List.map (fun r ->
+          Format.asprintf "%a" (Holes.pr_report ?source:None)
+            { r with Holes.loc = Defs.dummy_loc;
+                     bindings = List.filter (fun b -> b.Holes.name <> "f") r.Holes.bindings }) in
+      let guard = "let f : ∀n. Integer n → () = fun x -> assert num (if ? then 4 else 4) <= " in
+      (* The later reports are those of the program without the guard hole,
+         apart from the type of [f]. *)
+      let expected =
+        match reports (program (replace_once ~sub:"?" ~by:"unknown" guard ^ "5; ()")) with
+        | [], ([_] as rest) -> texts rest
+        | _ -> assert_failure "expected one report, on a later item" in
+      List.iter (fun (bound, outcome) ->
+          let source = program (guard ^ bound ^ "; ()") in
+          match reports source with
+          | [{ Holes.guard = Some g; _ }], rest ->
+            assert_equal ~msg:source outcome (g.Holes.guard_outcome, g.guard_reason);
+            assert_equal ~msg:source ~printer:(String.concat "\n") expected (texts rest)
+          | _ -> assert_failure ("expected one guard report on f: " ^ source))
+        ["5", (Holes.Guard_not_needed, None);
+         "3", (Holes.Guard_undecided, Some (unconfirmed "f" "numerical abduction failed"))];
+      (* Each hole is judged with the others open. *)
+      let two bound =
+        header ^ "let f : ∀n. Integer n → () = fun x -> let a = (if ? then 1 else 1) in \
+                  let b = (if ? then 2 else 2) in assert num a <= 1; assert num b <= " ^ bound
+        ^ "; ()" in
+      let outcomes source = List.map (fun (_, g) -> g.Holes.guard_outcome)
+          (refused_guard_reports source) in
+      assert_equal [Holes.Guard_not_needed; Guard_not_needed] (outcomes (two "2"));
+      assert_equal [Holes.Guard_not_needed; Guard_undecided] (outcomes (two "1"));
+      (* A split on a package types only in a run that reports holes. *)
+      assert_equal [Holes.Guard_not_needed]
+        (outcomes (header ^ "external let produce : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun x -> x\"\n\
+                             let f : ∀n. Integer n → () = fun x -> let _ = (if ? then 4 else 4) in \
+                             let _ = (match produce x with ?) in ()")));
+  "#1200 guard: eif and when holes" >:: (fun () ->
+      let outcome source = (snd (single_guard source)).Holes.guard_outcome in
+      List.iter (fun source -> assert_equal ~msg:source Holes.Guard_not_needed (outcome source))
+        ["let f : ∀n. Integer n → ∃k[n ≤ k]. Integer k = fun x -> eif ? then x + 1 else x";
+         "let f : ∀n. Integer n → () = fun x -> \
+          assert num (match x with _ when ? -> 4 | _ -> 4) <= 5; ()"]);
   "#1105 guard: a caller's assertion is checked under its own premises" >:: (fun () ->
       let program ?(caller = "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ") use =
         recursive_guard ~caller ~use "g (k - 1) + 1" in
@@ -10771,6 +10926,11 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       let repaired source good bad = undecided source; types source good; refused source bad in
       let not_needed ?(guards = ["1 <= k"; "k <= 4"; "0 <= k && k <= 0"]) source =
         expect Holes.Guard_not_needed None source;
+        List.iter (types source) guards in
+      (* The branches agree, and only some guards type the program. *)
+      let unconfirmed ?(item = "f") ?(msg = "numerical abduction failed") ~guards source =
+        expect Holes.Guard_undecided (Some (unconfirmed item msg)) source;
+        assert_rejects source Num_abduction ("external let unknown : Bool = \"true\"\n" ^ splice source "unknown");
         List.iter (types source) guards in
       let follows source good bad =
         expect Holes.Guard_undecided
@@ -10925,7 +11085,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       List.iter (fun source -> open_ source; types source "0 <= k")
         [less ^ exactly ^ written ^ "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)";
          less ^ exactly ^ loop "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)"];
-      not_needed ~guards:["k <= 4"]
+      unconfirmed ~item:"g" ~guards:["k <= 4"]
         ("external up : ∀n. Integer n → ∃m[n + 1 ≤ m]. Integer m\n\
           let rec g : ∀n[0 ≤ n]. Integer n → Integer n = fun k ->\n\
           \  if ? then g (k + 1) - 1 else (let _ = g (k - 5) in k)");
@@ -11099,13 +11259,13 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       not_needed ~guards:["1 <= i"; "n <= i"]
         "let f n = let rec l j k = eif j <= k then j + k else l (j - k) k in\n\
          let rec g i j = if ? then () else (let u = l j n in g (i + 1) u) in g 1 1";
-      (* A constant guard types the program once an arm may be dead. *)
+      (* A constant guard types the program once an arm may be dead. Others do
+         not. *)
       let dead = !Defs.nodeadcode in
       Defs.nodeadcode := false;
       Fun.protect ~finally:(fun () -> Defs.nodeadcode := dead) (fun () ->
           let source = loop "if ? then k else k + 1" in
-          expect Holes.Guard_not_needed None source;
-          types source "0 <= 1"));
+          unconfirmed ~guards:["0 <= 1"] source));
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
       let withheld source =
         let r, g = single_guard source in

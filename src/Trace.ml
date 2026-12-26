@@ -94,9 +94,18 @@ let capture ?(search=true) ?(answers=false) f =
 
 let elapsed () = Sys.time () -. !solve_start
 
-let item ~diagnostic_retry name =
+(** Why inference solves an item. *)
+type item_run =
+  | Item_itself
+  | Flexible_retry  (** after a rigid failure, for its diagnostic *)
+  | Guard_confirmation  (** to test that a guard hole needs no guard (#1200) *)
+
+let item ~run name =
   if any_enabled () then
-    let suffix = if diagnostic_retry then " diagnostic_retry=flexible" else "" in
+    let suffix = match run with
+      | Item_itself -> ""
+      | Flexible_retry -> " diagnostic_retry=flexible"
+      | Guard_confirmation -> " guard_confirmation" in
     emit (Printf.sprintf "TRACE item %s%s" name suffix)
 
 let solve_begin () =
