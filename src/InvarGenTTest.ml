@@ -6522,6 +6522,8 @@ InvarGenT: 5 typed holes; the program is incomplete, so it was not checked and n
       let status, out, _, _ = run_hole_cli ~args:["-holes_json"] source in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_bool out (not (contains out "\"text\":")));
+  (* The other branches of [ematch_plain] return [Bool]. A number fits as well,
+     and the package then hides the type of what it holds (#1210). *)
   "#432 split: ordinary ematch hole unchanged, unwritten ematch split, skipped, unsolved, and nested hole" >:: (fun () ->
       assert_hole_report {hole|datatype LinOrder
 datacons LT : LinOrder
@@ -6538,11 +6540,7 @@ let skipped : Z 0 → Bool → Integer 0 = fun z b ->
 let both = fun x -> match ? with ?
 |hole} {hole|File "<src>", line 9, characters 62-63:
 Hole in ematch_plain : ∀a. a → a → ∃.Bool
-  goal: ∃.Bool
-  x : a
-  y : a
-  in scope:
-    compare : ∀a. a → a → LinOrder
+  goal: unavailable: hole requirement depends on an index that inference picked
 File "<src>", line 10, characters 54-55:
 Hole in ematch_split : ∀a, b. b → b → a
   goal: any type
@@ -10624,6 +10622,13 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           let outcome, spliced = report true "need_pos ()" in
           assert_equal Holes.Guard_failed outcome;
           assert_rejects "the types clash" Type_mismatch spliced));
+  "#1210 guard: a let that the branches can make open a package proves nothing" >:: (fun () ->
+      (* Without the branches, [y] is an ordinary integer. The first branch
+         gives [x] the type of a package, and the [let] of [y] can open it. *)
+      guard_undecided
+        "external let pack : ∀n. Integer n → ∃k[0 ≤ k]. Integer k = \"fun x -> max x 0\"\n\
+         external let same : ∀a. a → a → Bool = \"fun _ _ -> true\"\n\
+         let f = fun x -> let y = x in let _ = y + 0 in if ? then same x (pack 1) else True\n");
   "#1157 hole: a goal keeps a package's sole parameter that is a tuple" >:: (fun () ->
       (* The written package and the inferred one, which has two indices, get
          the same number from two counters. *)
