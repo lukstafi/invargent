@@ -74,9 +74,10 @@ val constant_witness :
     admitted key must allow the payload. When some key excludes it, sample
     the remaining inputs and, at that input, the payloads that every key
     allows, breadth first. An inequality or a minimum has one way to be
-    violated, an equation two, and a maximum three. The first way gets at
-    most eight samples, each an input with a payload. Each further one adds
-    one, and all of them share the total. Pass [[]]
+    violated, an equation two, and a maximum three. All ways share one
+    budget of samples, each an input with a payload: eight, and one more
+    for each way after the first. Their order can decide which sample is
+    returned. Pass [[]]
     when [admission] already fixes the inputs. Each band must be a single
     integer comparison. Return the sampled input equalities, payload and
     instantiated atom, or [None] on a miss or limit. The refutation

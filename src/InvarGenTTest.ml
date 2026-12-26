@@ -16979,11 +16979,18 @@ let rec run : %s =
             "a bound without a key kept runs", runs (no_key "2 j + -1" "2*r-1");
             "an equation without a key kept runs", runs (no_key_equation "2 j + -1" "2*r-1");
             "no integer input kept runs", runs (no_input keyless "2 j + -1" "2*r-1");
-            "no integer input, reached by a test", (fun () ->
-                refutes ~line:14
-                  ("reached by a test",lazy (!!(no_input keyless "j + 1" "r+1") ^
-                                             "test (let p = run (S Z) in observe p)\n"),
-                   "1 + 1 = 1 for recursive result 1"));
+            (* Alone the sampler names the S arm. The test reaches only T. *)
+            "no integer input, a later arm reached by a test", (fun () ->
+                let arm = "  | S d -> let prior = run d in\n" ^
+                          "           (match prior with r when 2 <= r -> assert false | r -> next r)\n" in
+                let two_arms = lazy (!!(no_input keyless "j + 1" "r+1")
+                  |> replace_all ~sub:"datacons S : Nat ⟶ Nat\n"
+                       ~by:"datacons S : Nat ⟶ Nat\ndatacons T : Nat ⟶ Nat\n"
+                  |> replace_all ~sub:arm ~by:(arm ^ replace_all ~sub:"| S d" ~by:"| T d" arm)) in
+                let bound = "1 + 1 = 1 for recursive result 1" in
+                refutes ~line:15 ("no test",two_arms,bound);
+                refutes ~line:17
+                  ("a test of T",lazy (!!two_arms ^ "test (let p = run (T Z) in observe p)\n"),bound));
             "no integer input", (fun () ->
                 refutes ~line:14 ("no integer input",no_input keyless "j + 1" "r+1",
                                   "1 + 1 = 1 for recursive result 1"));

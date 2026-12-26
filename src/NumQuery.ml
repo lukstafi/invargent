@@ -679,7 +679,8 @@ let close_strict { closed; strict } =
     | _ -> assert false in
   closed @ List.map close strict
 
-(* Samples, each an input and a payload, for a single way to violate the successor. *)
+(* Samples, each an input and a payload, when there is a single way to violate
+   the successor. Each further way adds one to the shared total. *)
 let package_input_samples = 8
 
 let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~required ~successor loc =
@@ -703,8 +704,9 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
        List.exists is_nonlinear_atom (premise @ successor)
     then None else
     let input_vars = List.fold_left (fun vs t -> VarSet.union vs (fvs_term t)) VarSet.empty inputs in
-    (* Each way to violate an atom is a region of its own, so [l=1] gets the
-       samples of [1<=l] and [l<=1]. A strict row between integers has a
+    (* Each way to violate an atom is a region of its own, so [l=1] has the
+       regions and the budget of [1<=l] and [l<=1]. Their order can differ,
+       and with it the sample found. A strict row between integers has a
        closed form. One on a rational key stays strict: project the key out,
        and what remains relates the inputs and the payload. *)
     let violated bound (_,strict) =
