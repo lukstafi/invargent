@@ -234,13 +234,17 @@ let () =
     init_suite_counts !slice;
     HoleFillTest.start_sweep ();
     let results = OUnitCore.run_test_tt conf logger runner chooser selected in
-    let names keep = List.filter_map (fun ((path, _, _) as result) ->
-        if keep result then List.assoc_opt (OUnitTest.string_of_path path) all_cases
+    (* [-only-test] can name a group, so a case can be selected by the path of
+       a group around it. A selected case may still be skipped. *)
+    let chosen = Aux.Strings.of_list filter_paths in
+    let rec is_chosen path =
+      Aux.Strings.mem (OUnitTest.string_of_path path) chosen
+      || match path with [] -> false | _ :: outer -> is_chosen outer in
+    let by_case_name = List.filter_map (fun (path, result, _) ->
+        if filter_paths = [] || is_chosen path then
+          Option.map (fun name -> name, result)
+            (List.assoc_opt (OUnitTest.string_of_path path) all_cases)
         else None) results in
-    let succeeded = OUnitResultSummary.was_successful results in
-    let sweep_status = HoleFillTest.end_sweep
-        ~ran:(names (function _, OUnitTest.RSkip _, _ -> false | _ -> true))
-        ~failed:(names (fun result -> not (OUnitResultSummary.was_successful [result]))) in
-    exit (match sweep_status with
+    exit (match HoleFillTest.end_sweep by_case_name with
         | Some status -> status
-        | None -> if succeeded then 0 else 1)
+        | None -> if OUnitResultSummary.was_successful results then 0 else 1)

@@ -370,8 +370,7 @@ let judge_arms ?callers source =
         let results = List.concat_map (fun (arm, fillings) ->
             let results = List.map (fun (name, filling, admitted) ->
                 name, admitted, fill arm filling) fillings in
-            let some_integer = List.exists (fun (name, _, o) ->
-                List.mem name integers && o = Accepted) results in
+            let some_integer = List.exists (fun (_, _, o) -> o = Accepted) results in
             List.map (fun (name, admitted, o) ->
                 sp "%s:%s" arm name,
                 suits_both name && (o = Mismatch || o = Out_of_range && some_integer),
@@ -1210,7 +1209,6 @@ let judge_all judge sources =
   List.map (fun source ->
       source, match judge source with
       | judged -> Option.map snd judged
-      | exception (Out_of_memory | Sys.Break as exn) -> raise exn
       | exception OUnitTest.OUnit_failure msg -> Some (Raised msg)
       | exception exn -> Some (Raised (Printexc.to_string exn))) sources
 
@@ -1331,45 +1329,50 @@ let read_finished path =
     when its options are wrong. *)
 let status_disagreements = 3
 
-(** The line that ends a sweep, and the exit status. [ran] and [failed] name
-    the cases that OUnit did not skip, and those that did not succeed. A family
-    outside [finished] stopped early, whatever stopped it. *)
-let conclude ~spec ~finished ~ran ~failed =
+(** The line that ends a sweep, and the exit status, or [None] when none of the
+    sweep's [cases] is among the [results] of the selected cases. A family
+    outside [finished] stopped early, whatever stopped it. So did one that OUnit
+    stopped before it could list its disagreements. *)
+let conclude ~spec ~cases ~finished results =
+  let ran = List.filter (fun (case, _) -> List.mem case cases) results in
+  let finished = List.filter (fun f -> match List.assoc_opt f.case ran with
+      | Some OUnitTest.(RSuccess | RFailure _) -> true
+      | _ -> false) finished in
+  let is_finished (case, _) = List.exists (fun f -> f.case = case) finished in
+  let missing = List.filter (fun result -> not (is_finished result)) ran in
   let total field = List.fold_left (fun sum f -> sum + field f) 0 finished in
-  let missing = List.filter (fun case ->
-      not (List.exists (fun f -> f.case = case) finished)) ran in
   let counts = sp "%d programs drawn, %d judged, %d stopped the judge, \
                    %d disagreements outside the lists"
       (total (fun f -> f.drawn)) (total (fun f -> f.judged))
       (total (fun f -> f.raised)) (total (fun f -> f.unlisted)) in
-  if missing <> [] then
-    sp "Hole sweep %s is INCOMPLETE: %d of %d families finished (%s). Not finished: %s"
-      spec (List.length ran - List.length missing) (List.length ran) counts
-      (String.concat "; " missing), 1
+  if ran = [] then None
+  else if missing <> [] then
+    Some (sp "Hole sweep %s is INCOMPLETE: %d of %d families finished (%s). Not finished: %s"
+            spec (List.length ran - List.length missing) (List.length ran) counts
+            (String.concat "; " (List.map fst missing)), 1)
   else
-    let explained case = List.exists (fun f -> f.case = case && f.unlisted > 0) finished in
-    sp "Hole sweep %s is complete: all %d families finished (%s)"
-      spec (List.length ran) counts,
-    if failed = [] then 0
-    else if List.for_all explained failed then status_disagreements
-    else 1
+    let failed = List.filter (function
+        | _, OUnitTest.(RSuccess | RSkip _) -> false
+        | _ -> true) results in
+    let explained (case, _) =
+      List.exists (fun f -> f.case = case && f.unlisted > 0) finished in
+    Some (sp "Hole sweep %s is complete: all %d families finished (%s)"
+            spec (List.length ran) counts,
+          if failed = [] then 0
+          else if List.for_all explained failed then status_disagreements
+          else 1)
 
-(** Ends the sweep that {!start_sweep} began, if one of its cases ran. Prints
-    the last line and returns the exit status. *)
-let end_sweep ~ran ~failed = match !sweep_log with
+(** Ends the sweep that {!start_sweep} began. Prints its last line and returns
+    the exit status. *)
+let end_sweep results = match !sweep_log with
   | None -> None
   | Some path ->
     let finished = read_finished path in
     Sys.remove path;
     let cases = List.concat_map (fun sweep ->
         List.map (sweep_case sweep) sweep.swept) sweeps in
-    match List.filter (fun case -> List.mem case cases) ran with
-    | [] -> None
-    | ran ->
-      let line, status =
-        conclude ~spec:(Sys.getenv sweep_variable) ~finished ~ran ~failed in
-      Printf.printf "%s\n%!" line;
-      Some status
+    Option.map (fun (line, status) -> Printf.printf "%s\n%!" line; status)
+      (conclude ~spec:(Sys.getenv sweep_variable) ~cases ~finished results)
 
 let sweep_family sweep family =
   match Sys.getenv_opt sweep_variable with
@@ -1381,8 +1384,8 @@ let sweep_family sweep family =
       | seed, count when count > 0 -> seed, count
       | _ | exception (Scanf.Scan_failure _ | Failure _ | End_of_file) ->
         assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
-    let sources = List.filter sweep.keep (programs ~seed ~count family) in
-    let judged = judge_all (sweep.judge family) sources in
+    let drawn = programs ~seed ~count family in
+    let judged = judge_all (sweep.judge family) (List.filter sweep.keep drawn) in
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
     let count kind = List.length (List.filter (fun (_, verdict) -> kind verdict) judged) in
@@ -1397,7 +1400,7 @@ let sweep_family sweep family =
       (count (function Some (Admits _ | Admits_and_excludes _) -> true | _ -> false))
       (count (function Some (Excludes _ | Admits_and_excludes _) -> true | _ -> false))
       (count ((=) (Some Refuses_needlessly))) raised;
-    log_finished { case = sweep_case sweep family; drawn = List.length sources;
+    log_finished { case = sweep_case sweep family; drawn = List.length drawn;
                    judged = with_verdict; raised; unlisted = List.length found };
     if found <> [] then
       assert_failure (String.concat "\n" (list_entries ~show:show_verdict
@@ -1417,22 +1420,35 @@ let check_raised () =
 
 let check_conclusion () =
   let finished case unlisted = { case; drawn = 9; judged = 7; raised = 1; unlisted } in
-  let ends (what, finished, failed, line, status) =
-    assert_equal ~msg:what ~printer:(fun (line, status) -> sp "%s -- %d" line status)
-      ("Hole sweep 7/9 is " ^ line, status)
-      (conclude ~spec:"7/9" ~finished ~ran:["a"; "b"] ~failed) in
+  let failure = OUnitTest.RFailure ("", None, None) in
+  let ends (what, finished, results, expected) =
+    assert_equal ~msg:what
+      ~printer:(Option.fold ~none:"no sweep" ~some:(fun (line, status) ->
+          sp "%s -- %d" line status))
+      (Option.map (fun (line, status) -> "Hole sweep 7/9 is " ^ line, status) expected)
+      (conclude ~spec:"7/9" ~cases:["a"; "b"] ~finished results) in
   let full unlisted =
     sp "complete: all 2 families finished (18 programs drawn, 14 judged, \
         2 stopped the judge, %d disagreements outside the lists)" unlisted in
   let short =
     "INCOMPLETE: 1 of 2 families finished (9 programs drawn, 7 judged, \
      1 stopped the judge, 3 disagreements outside the lists). Not finished: b" in
-  List.iter ends [
-    "nothing to report", [finished "a" 0; finished "b" 0], [], full 0, 0;
-    "a disagreement", [finished "a" 3; finished "b" 0], ["a"], full 3, status_disagreements;
-    "another case that failed", [finished "a" 3; finished "b" 0], ["a"; "c"], full 3, 1;
-    "a family that stopped", [finished "a" 3], ["a"; "b"], short, 1;
-  ]
+  let open OUnitTest in
+  List.iter ends ([
+      "nothing to report", [finished "a" 0; finished "b" 0],
+      ["a", RSuccess; "b", RSuccess; "c", RSkip ""], Some (full 0, 0);
+      "a disagreement", [finished "a" 3; finished "b" 0],
+      ["a", failure; "b", RSuccess], Some (full 3, status_disagreements);
+      "another case that failed", [finished "a" 3; finished "b" 0],
+      ["a", failure; "b", RSuccess; "c", failure], Some (full 3, 1);
+      "no family of the sweep", [], ["c", failure], None;
+    ] @ List.map (fun (what, logged, result) ->
+      what, finished "a" 3 :: logged, ["a", failure; "b", result], Some (short, 1)) [
+      "a family that raised an exception", [], failure;
+      "a family that OUnit skipped", [], RSkip "";
+      "a family out of time before its list", [finished "b" 2], RTimeout Short;
+      "a worker that died before the list", [finished "b" 2], RError ("", None);
+    ])
 
 let check_named cause (source, report, verdict) =
   match judge ~callers:(cause = callers_choose) source with
