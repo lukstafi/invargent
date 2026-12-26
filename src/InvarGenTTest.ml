@@ -2272,6 +2272,14 @@ let guard_follows_else source good bad =
   guard_types source good;
   guard_refused source bad
 
+(* A branch proposes the edit, which the types inferred without it do not
+   support (#1201). *)
+let guard_proposed source edit =
+  let _, g = single_guard source in
+  assert_equal ~msg:source ~printer:(Option.value ~default:"none") (Some edit) g.Holes.guard_edit;
+  assert_equal ~msg:source (Holes.Guard_abduced, None) (g.guard_outcome, g.guard_reason);
+  InvarGenT.check_annotated (snd (infer_source (apply_guard source)))
+
 let no_guard_reason ~proved msg =
   if proved then Holes.Guard_failed, Some msg else Holes.Guard_undecided, Some (unproved msg)
 
@@ -10384,10 +10392,10 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
         ["if ? then (assert num (g ()) <= 3; ()) else ()";
          "let h = fun k -> k () in let m = fun () -> h g in \
           if ? then (assert num (m ()) <= 3; ()) else ()"];
-      (* The precondition of [h] applies to the type of the result. *)
-      let _, g = single_guard (seq_branch_guard ("let rec h = fun y -> () in " ^ four ^
-          "let m = fun y -> (assert type (g ()) = y; h y) in ()")) in
-      assert_quantifier_refusal g;
+      (* The precondition of [h] applies to the type of the result, so only
+         inference with the edit can settle it (#1201). *)
+      guard_proposed (seq_branch_guard ("let rec h = fun y -> () in " ^ four ^
+          "let m = fun y -> (assert type (g ()) = y; h y) in ()")) "1 <= x";
       (* The guarded branches never see that [k] has the type of the result. *)
       let _, g = single_guard (seq_branch_guard
           "let h = fun k -> let g = fun () -> if ? then need_pos x else () in \
@@ -10398,11 +10406,10 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
           "let rec m : ∀a. a → a = fun y -> \
            let g = fun () -> if ? then need_pos x else () in g () in ()") in
       assert_quantifier_refusal ~proved:true g;
-      (* Without a signature nothing fixes the type of [x], in a branch or not. *)
+      (* Without a signature only the guarded branch gives the type of [x]. *)
       List.iter (fun use ->
-          let _, g = single_guard (seq_guard_header ^
-            "let f b x = let g = fun () -> if ? then need_pos x else () in " ^ use ^ "\n") in
-          assert_quantifier_refusal g)
+          guard_proposed (seq_guard_header ^
+            "let f b x = let g = fun () -> if ? then need_pos x else () in " ^ use ^ "\n") "1 <= x")
         ["(); g ()"; "if b then (g (); ()) else ()"]);
   "#1102 refusal: what a branch's use of a captured closure can still lose" >:: (fun () ->
       let def = "let f : ∀n. Integer n → Bool → () = fun x b -> " in
@@ -10589,14 +10596,9 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_rigid_refuses ~expected_name:"h" ~expected_atom:"a = (Integer 1)"
         (replace_once ~sub:"?" ~by:"1 <= k" source));
   (* The [else] arm gives the calls their result, and the recursive arm
-     returns it under [1 <= k]. The report does not offer that guard. *)
+     returns it under [1 <= k]. *)
   "#1157 guard: a curried loop takes the result of its else branch" >:: (fun () ->
-      let _, g = single_guard curried_recursive_guard in
-      assert_equal None g.Holes.guard_edit;
-      assert_equal ~printer:(fun (_, reason) -> Option.value ~default:"none" reason)
-        (Holes.Guard_undecided,
-         Some "the recursive branch needs a guard to return the result of the else branch")
-        (g.guard_outcome, g.guard_reason));
+      guard_proposed curried_recursive_guard "1 <= k");
   "#1157 guard: a guard that never holds excuses a bound but not a type" >:: (fun () ->
       let old = !Defs.nodeadcode in
       let report dead arm =
@@ -10989,10 +10991,15 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
          let _ = g x in ()" in
       withheld abduction (bound "x - 1 + 1");
       kept (bound "x + 1");
-      (* The other branch alone needs [1 <= i], and its own call breaks it. *)
+      (* The other branch alone needs [1 <= i], and its own call breaks it, so
+         the report offers the opposite (#1201). *)
       let counting base = "let f x = let rec g i = if ? then () else (need_pos " ^ base
                           ^ "; g (i - 1)) in g 0" in
-      withheld abduction (counting "i");
+      let needed = header ^ counting "i" in
+      assert_equal ~printer:(Option.value ~default:"none") (Some "i <= 0")
+        (report needed).Holes.guard_edit;
+      assert_rejects needed Num_abduction (unguarded needed);
+      guard_types needed "i <= 0";
       kept (counting "1");
       let contract = Source "The written type of f is a contract" in
       let caller precondition use =
@@ -11165,25 +11172,33 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let guard = "let f : ∀n. Integer n → () = fun x -> assert num (if ? then 4 else 4) <= " in
       (* The later reports are those of the program without the guard hole,
          apart from the type of [f]. *)
-      let expected =
-        match reports (program (replace_once ~sub:"?" ~by:"unknown" guard ^ "5; ()")) with
+      let without_guard f = match reports (program f) with
         | [], ([_] as rest) -> texts rest
         | _ -> assert_failure "expected one report, on a later item" in
+      let expected = without_guard (replace_once ~sub:"?" ~by:"unknown" guard ^ "5; ()") in
       let edit bound =
         "let f : ∀n. Integer n → () = fun x -> \
          match (if ? then (need_pos x; 4) else 4) with y when y <= " ^ bound ^ " -> () | _ -> ()" in
-      List.iter (fun (f, outcome) ->
-          let source = program f in
-          match reports source with
-          | [{ Holes.guard = Some g; _ }], rest ->
-            assert_equal ~msg:source outcome (g.Holes.guard_outcome, g.guard_reason);
-            assert_equal ~msg:source ~printer:(String.concat "\n") expected (texts rest)
-          | _ -> assert_failure ("expected one guard report on f: " ^ source))
+      let check ~expected (f, outcome) =
+        let source = program f in
+        match reports source with
+        | [{ Holes.guard = Some g; _ }], rest ->
+          assert_equal ~msg:source outcome (g.Holes.guard_outcome, g.guard_reason);
+          assert_equal ~msg:source ~printer:(String.concat "\n") expected (texts rest)
+        | _ -> assert_failure ("expected one guard report on f: " ^ source) in
+      List.iter (check ~expected)
         [guard ^ "5; ()", (Holes.Guard_not_needed, None);
          guard ^ "3; ()",
          (Holes.Guard_undecided, Some (unconfirmed "f" NumLogic.contradictory_arm_msg));
          edit "x", (Holes.Guard_abduced, None);
          edit "3", (Holes.Guard_abduced, Some (refused_edit "f" "Unreachable match arm"))];
+      (* A comparison that a branch proposes, taken and refused (#1201). An
+         inferred definition is compared with itself, filled. *)
+      List.iter (fun ((f, _) as case) ->
+          check ~expected:(without_guard (splice_guard f "1 <= x")) case)
+        ["let f x = if ? then need_pos x else ()", (Holes.Guard_abduced, None);
+         "let f x y = let rec h z = need_pos z in if ? then (need_pos x; h y) else ()",
+         (Holes.Guard_undecided, Some (unproved "Quantifier violation"))];
       (* Each hole is judged with the others open. *)
       let two bound =
         header ^ "let f : ∀n. Integer n → () = fun x -> let a = (if ? then 1 else 1) in \
@@ -11229,12 +11244,11 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         assert_equal ~msg:source None g.guard_edit in
       let inferred = program "let rec h y = assert num 1 <= (g y); () in ()" in
       offered inferred;
-      (* The [else] arm gives the identity too, and that check settles this
-         caller. *)
+      (* The [else] arm gives the identity too, and inference settles this
+         caller with the edit that the other arm proposes. *)
       let written = program
           "let rec h : ∀m[1 ≤ m]. Integer m → () = fun y -> assert num 1 <= (g y); () in ()" in
-      undecided "the recursive branch needs a guard to return the result of the else branch" written;
-      ignore (infer_source (replace_once ~sub:"?" ~by:"1 <= k" written));
+      guard_proposed written "1 <= k";
       (* Inference would narrow the caller, which breaks its later use. *)
       let narrowed guard source =
         undecided "the caller's requirements would narrow the inferred type of f" source;
@@ -11245,12 +11259,12 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       narrowed "1 <= k" (program ~caller:"let f x = " "assert num 1 <= (g x); ()");
       narrowed "1 <= m" (sum "assert num 1 <= (g x 0); ()");
       (* Every index is 2i + 3j, which inference finds and the check does
-         not. *)
+         not. The edit comes from a branch (#1201). *)
       let combined = "external pick : ∀m. () → Integer m = \"fun () -> 0\"\n"
         ^ program ~caller:"let f x = "
           "let i = pick () in let j = pick () in \
            assert num (g x) <= 2*i + 3*j; assert num 2*i + 3*j <= (g x); ()" in
-      undecided "existential integer witness could not be discharged" combined;
+      guard_proposed combined "1 <= k";
       assert_scheme "∀n. Integer n → ()" "f" (replace_once ~sub:"?" ~by:"1 <= k" combined);
       let _, g = single_guard (sum "assert num (x + 1) <= (g (x + 1) 0); ()") in
       assert_equal Holes.Guard_not_needed g.Holes.guard_outcome);
@@ -11315,8 +11329,9 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       untypable ~above:Num_budget ~below:Num_budget ~at:Num_budget
         (loop "if ? then (let _ = g (k - 1) in k) else k + 1");
       untypable (loop "if ? then (k, 1) else (k, 2)");
-      repaired (loop "if x <= k then (if ? then g (k - 1) else k) else x")
-        "x + 1 <= k" ("1 <= k", Num_deadcode);
+      let bounded = loop "if x <= k then (if ? then g (k - 1) else k) else x" in
+      guard_proposed bounded "x + 1 <= k";
+      refused bounded ("1 <= k", Num_deadcode);
       repaired (loop "if ? then k else 0") "0 <= k && k <= 0" ("1 <= k", Num_deadcode);
       (* A bounded argument leaves room for a guard, though the arms differ
          at every value of it. *)
@@ -11451,13 +11466,17 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       let exactly = "external exactly : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j\n" in
       refused_open ~above:(needs_more "0 ≤ n")
         (exactly ^ written ^ "if ? then g (k - 1) + 1 else g (exactly 0)");
-      List.iter (fun source -> open_ source; types source "0 <= k")
-        [less ^ exactly ^ written ^ "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)";
-         less ^ exactly ^ loop "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)"];
-      unconfirmed ~item:"g" ~guards:["k <= 4"]
-        ("external up : ∀n. Integer n → ∃m[n + 1 ≤ m]. Integer m\n\
-          let rec g : ∀n[0 ≤ n]. Integer n → Integer n = fun k ->\n\
-          \  if ? then g (k + 1) - 1 else (let _ = g (k - 5) in k)");
+      let result_of_zero = "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)" in
+      guard_proposed (less ^ exactly ^ written ^ result_of_zero) "0 <= k";
+      (* Here only the inferred type of [g] says what the bound asks of [k]. *)
+      let inferred = less ^ exactly ^ loop result_of_zero in
+      open_ inferred;
+      types inferred "0 <= k";
+      (* Only the call in the [else] branch needs a guard. *)
+      guard_proposed
+        "external up : ∀n. Integer n → ∃m[n + 1 ≤ m]. Integer m\n\
+         let rec g : ∀n[0 ≤ n]. Integer n → Integer n = fun k ->\n\
+         \  if ? then g (k + 1) - 1 else (let _ = g (k - 5) in k)" "k <= 4";
       (* A helper beside the loop cannot pass on the loop's result. *)
       not_needed ~guards:["1 <= j"; "n <= i"]
         ("external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
@@ -11471,8 +11490,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
          let rec g : ∀n, m[m ≤ 0]. Integer n → Integer m = fun k ->\n\
          let rec h : ∀n. Integer n → Integer n = fun j ->\n\
          \  if ? then j else (equal (g j) j; j) in g k" in
-      open_ bounded;
-      types bounded "1 <= j";
+      guard_proposed bounded "1 <= j";
       (* No bound can restrict a result without an index. *)
       not_needed (nonlinear ^ loop "if ? then () else (let i = nonlinear k in g (k - 1))");
       (* The check decides a single linear bound. *)
@@ -11599,8 +11617,9 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       refused_all written;
       (* A requirement of the recursive arm, or of the loop it calls, still
          needs its guard. *)
-      follows (need_pos ^ loop "if ? then (need_pos k; g (k - 1) + 1) else k + 1")
-        "1 <= k" ("k <= 4", Num_abduction);
+      let recursive = need_pos ^ loop "if ? then (need_pos k; g (k - 1) + 1) else k + 1" in
+      guard_proposed recursive "1 <= k";
+      refused recursive ("k <= 4", Num_abduction);
       follows (loop "assert num 0 <= k; if ? then g (k - 1) + 1 else k + 1")
         "1 <= k" ("k <= 4", Num_abduction);
       not_needed ~guards:["1 <= k"; "k <= 4"]
@@ -11649,8 +11668,133 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       not_needed (header ^ "let f x y = let rec g k m = if ? then k else \
                             (let _ = pick (if y <= 0 then y else y) y in m) in ()");
       (* The result of the [else] arm, which the other gives only under a guard. *)
-      guard_follows_else (loop ("if ? then (need_pos k; " ^ same ^ ") else k + 1"))
-        "1 <= k" ("k <= 4", Num_abduction));
+      let guarded = loop ("if ? then (need_pos k; " ^ same ^ ") else k + 1") in
+      guard_proposed guarded "1 <= k";
+      guard_refused guarded ("k <= 4", Num_abduction));
+  "#1201 guard: a branch proposes a comparison that inference confirms" >:: (fun () ->
+      let need_pos = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (k > 0)\"\n" in
+      let run ?(use = "") edit source =
+        let source = need_pos ^ source ^ "\n" in
+        guard_proposed source edit;
+        check_and_run (snd (infer_source (apply_guard source ^ use))) in
+      let h = "let rec h = function | y when y <= 0 && 0 <= y -> 0 | y -> y in " in
+      let positive_one = "let f x = " ^ h ^ "if ? then (need_pos x; need_pos (h 1)) else ()" in
+      run ~use:"let zero = f 0\nlet two = f 2\n" "1 <= x" positive_one;
+      run ~use:"let zero = f 0 0\nlet two = f 2 (0 - 1)\n" "1 <= k"
+        "let f x y = let rec g k m = if ? then (need_pos k; g (k - 1) m + 1) else k + m in g x y";
+      run "x <= 0"
+        "let rec f : ∀n. Integer n → () = fun x -> if ? then () else (need_pos x; f (x - 1))";
+      (* The report has the types that the comparison is about. *)
+      let r, g = single_guard (need_pos ^ positive_one) in
+      assert_integer_locals r ["x"];
+      assert_equal (Some Holes.Else_checks) g.Holes.else_status;
+      assert_equal ["x"] (List.concat_map (fun c -> List.map fst c.Holes.carrier_bindings) g.carriers);
+      (* The other reports stay as they were. Each edit here types the
+         definition alone. The first two ask more of its callers, by an
+         inferred precondition and by an equation of two arguments. *)
+      let undecided ?(reports = guard_reports) reason source =
+        let source = need_pos ^ source in
+        let _, g = single_guard ~reports source in
+        assert_equal ~msg:source ~printer:(fun (_, reason) -> Option.value ~default:"none" reason)
+          (Holes.Guard_undecided, Some reason) (g.Holes.guard_outcome, g.guard_reason);
+        assert_equal ~msg:source None g.guard_edit in
+      let quantifier = unproved "Quantifier violation" in
+      let narrowed scheme use source =
+        undecided quantifier source;
+        let spliced = splice_guard (need_pos ^ source ^ "\n") "1 <= x" in
+        assert_scheme scheme "f" spliced;
+        assert_rejects source Num_abduction (spliced ^ use) in
+      narrowed "∀k, n[1 ≤ n]. Integer k → Integer n → ()" "let later = f 0 0\n"
+        "let f x y = let rec h z = need_pos z in if ? then (need_pos x; h y) else ()";
+      narrowed "∀n. Integer (n + 2) → Integer (n + 1) → Integer n" "let later = f 0 0\n"
+        "let f x y = if ? then (need_pos x; y - 1) else x - 2";
+      (* The same for a definition with a pattern, whatever it binds. *)
+      let differing = "(fun x y -> if ? then (need_pos x; y - 1) else x - 2)" in
+      undecided quantifier ("let (f, _) = (" ^ differing ^ ", 0)");
+      undecided quantifier ("let (f, g) = (" ^ differing ^ ", fun x -> x)");
+      run ~use:"let zero = f 0\nlet two = g 2\n" "1 <= x"
+        "let (f, g) = ((fun x -> if ? then need_pos x else ()), fun x -> x)";
+      (* A guard can give an argument a narrower type, or two arguments one
+         type. The later definitions decide whether [f] can afford that. *)
+      let one = "let f k = if ? then need_pos k else ()\n" in
+      let shared =
+        "external let same : ∀a. a → a → () = \"fun _ _ -> ()\"\n\
+         let f k x y = if ? then need_pos k else same x y\n" in
+      let box = "datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" in
+      List.iter (fun source -> guard_proposed (need_pos ^ source) "1 <= k")
+        [one ^ "let later () = f 0";
+         one ^ box ^ "let boxed () = Box (f 1)\nlet later () = boxed ()";
+         one ^ "let f x = x\nlet later () = f True";
+         shared ^ "let later () = f 0 1 1";
+         shared ^ "let later () = f 0 True False"];
+      List.iter (fun (expected, source) ->
+          undecided quantifier source;
+          assert_rejects source expected (splice_guard (need_pos ^ source) "1 <= k"))
+        [Type_mismatch, one ^ "let later () = f True";
+         Type_mismatch, one ^ "let g x = f x\nlet later () = g True";
+         Type_mismatch, one ^ box ^ "let later () = f (Box 1)";
+         Num_abduction, shared ^ "let later () = f 0 0 1";
+         Type_mismatch, shared ^ "let later () = f 0 0 True"];
+      (* Where a later use fails anyway, the guard could break it again. *)
+      undecided ~reports:refused_guard_reports quantifier (one ^ "let later () = f (need_pos 0)");
+      (* A branch with a function of its own (#1155). Without a guard, the
+         first would leave every caller to prove [1 ≤ x]. *)
+      run ~use:"let zero = f 0\n" "1 <= x"
+        "let f x = if ? then need_pos x else (let rec h j = () in h x)";
+      guard_not_needed ~guards:["unknown"]
+        "external let unknown : Bool = \"true\"\nlet f x = if ? then () else (let rec h j = () in h x)";
+      (* A comparison is not enough, or one arm of [h] would be dead. *)
+      undecided quantifier "let f x y = if ? then (need_pos x; need_pos y) else ()";
+      undecided quantifier
+        "let f x = let rec h j = j in if ? then (need_pos x; need_pos (h (x - 1))) else ()";
+      (* The branches of another guard are out of the proposal's sight. *)
+      assert_equal [None; None] (List.map (fun (_, g) -> g.Holes.guard_edit)
+        (guard_reports (need_pos ^
+           "let f x = let _ = (if ? then need_pos x else ()) in if ? then need_pos x else ()")));
+      (* Inference refuses this proposal only when its searches run out of
+         steps. They get a tenth of the usual number. *)
+      let (), lines = Trace.capture (fun () ->
+          undecided (unproved "no satisfiable comparison guard suffices")
+            "external close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j\n\
+             let f : ∀n. Integer n → () = fun x -> let rec g k = \
+             if ? then (need_pos k; g (k - 1) + 1) \
+             else close (if k <= x then (if 0 <= k then x - 1 else g (k + 1)) \
+             else (if k <= 0 then x else g k)) in let _ = g x in ()") in
+      let limits = List.filter (fun line -> contains line "exhausted=true") lines in
+      assert_bool "the searches run out of steps" (limits <> []);
+      List.iter (fun line -> assert_bool line
+          (contains line (Printf.sprintf "limit=%d " (!GuardBudget.abd_timeout_count / 10)))) limits);
+  "#1201 guard: a proposal leaves assertion goals on" >:: (fun () ->
+      let undecided source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source ~printer:(fun (_, reason, _) -> Option.value ~default:"none" reason)
+          (Holes.Guard_undecided, Some (unproved "Quantifier violation"), None)
+          (g.Holes.guard_outcome, g.guard_reason, g.guard_edit) in
+      (* The first arithmetic in a program turns assertion goals off, and the
+         written bound on [l] needs them. So no proposal brings it, whether
+         [run] uses [f], ignores it or comes before it. *)
+      let sum = "external let need_sum : ∀i, j[3 ≤ 2 i + j]. Integer i → Integer j → () = \"fun _ _ -> ()\"\n" in
+      let f = sum ^ "let f x y = if ? then need_sum x y else ()\n" in
+      let run first =
+        "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n\
+         let rec run : ∀x,n,m[1≤x ∧ x≤n ∧ n≤2]. Integer n → Integer m → Nat →\n\
+        \  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -x,x+1 + -l)≤0]. Integer l =\n\
+        \  fun size y -> efunction\n\
+        \  | Z -> " ^ first ^ "0\n\
+        \  | S d -> let prior = run size y d in\n\
+        \    (match prior with r when 1 <= r && r <= size -> assert false | _ -> 0)\n" in
+      let sum_guard = "3 <= y + 2 * x" in
+      List.iter (fun source ->
+          undecided source;
+          assert_rejects source (needs_more "n = 1") (splice_guard source sum_guard))
+        [f ^ run "let () = f size y in "; f ^ run ""; run "" ^ f];
+      (* This caller would still type. The report gives the guard up all the
+         same, because it does not infer the whole program again to find out. *)
+      let source = f ^ "let later () = f 0 3\n" in
+      undecided source;
+      ignore (infer_source (splice_guard source sum_guard));
+      (* This program has arithmetic of its own, so the guard changes nothing. *)
+      guard_proposed (f ^ "let later () = f 0 (1 + 2)\n") sum_guard);
   "#1201 guard: an inconclusive check says why it gave up" >:: (fun () ->
       let loop arms =
         "external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = \"fun _ x -> x\"\n\
@@ -12277,11 +12421,13 @@ external put : ∀n, k, a[0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Integer k →
           ("external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" ^ body ^ "\n")) in
       List.iter (fun (body, proved) -> assert_quantifier_refusal ~proved (guard body))
         ["let f : ∀a. a → () = fun x -> let rec g k = if ? then need_pos x else () in g x; ()", true;
-         "let f : ∀a[_]. a → () = fun x -> let rec g k = if ? then need_pos k else () in g x; ()", false;
          "let f x = let rec h : ∀a[_]. a → () = fun y -> let rec g k = if ? then need_pos y else () in g y; () in h x; ()", false;
-         "let f k = if ? then need_pos k else ()", false;
-         "let f x = let rec g k = eif ? then need_pos k else () in g x; ()", false;
-         "let f x = let rec g = function | k when ? -> need_pos k | _ -> () in ()", false];
+         "let f x = let rec g k = eif ? then need_pos k else () in g x; ()", false];
+      List.iter (fun body ->
+          guard_proposed ("external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" ^ body ^ "\n") "1 <= k")
+        ["let f k = if ? then need_pos k else ()";
+         "let f : ∀a[_]. a → () = fun x -> let rec g k = if ? then need_pos k else () in g x; ()";
+         "let f x = let rec g = function | k when ? -> need_pos k | _ -> () in ()"];
       let written_result = guard
           "let f x = let rec h : ∀k,m. Integer k → Integer m = fun y -> if ? then y else y in h x" in
       assert_equal Holes.Guard_undecided written_result.guard_outcome;
