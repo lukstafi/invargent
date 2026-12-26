@@ -104,17 +104,35 @@ def candidates(text):
         yield f"{PRELUDE}let f = fun {PARAMETERS} -> {text}"
 
 
-def run(compiler, program, timeout, check=False):
+def solver_path():
+    """A `PATH` that leads a compiler to the z3 found here, whatever its directory.
+
+    A compiler that cannot run z3 reports as with `-no_check`, and does not say
+    so. Two such compilers would seem to agree."""
+    z3 = shutil.which("z3")
+    if not z3:
+        raise ToolError("--check needs z3 on PATH")
+    z3 = os.path.abspath(z3)
+    try:
+        subprocess.run([z3, "--version"], capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ToolError(f"--check cannot run z3: {exc}") from exc
+    return os.path.dirname(z3) + os.pathsep + os.environ.get("PATH", os.defpath)
+
+
+def run(compiler, program, timeout, checker_path=None):
     """The program's hole reports, and the errors beside them. The reports are
     None when the compiler gives none, and the errors are empty when all but
-    the holes type-checks."""
+    the holes type-checks. The checker is on when `checker_path` gives the
+    compiler's `PATH`."""
     with tempfile.TemporaryDirectory(prefix="invargent-holes-") as scratch:
         Path(scratch, "p.gadt").write_bytes((program + "\n").encode(**RAW))
         try:
             proc = subprocess.run(
-                [compiler, *([] if check else ["-no_check"]),
+                [compiler, *([] if checker_path else ["-no_check"]),
                  "-no_sig", "-no_ml", "-holes_json", "p.gadt"],
-                cwd=scratch, capture_output=True, timeout=timeout, **RAW)
+                cwd=scratch, capture_output=True, timeout=timeout,
+                env={**os.environ, "PATH": checker_path} if checker_path else None, **RAW)
         except subprocess.TimeoutExpired:
             return None, f"no answer in {timeout} s"
     holes = json.loads(proc.stdout)["holes"] if proc.stdout.startswith("{") else None
@@ -142,11 +160,11 @@ def is_expression(*reports):
             and not any(r.get("guard") or r.get("split") for r in reports))
 
 
-def compare(base, new, program, timeout, check):
+def compare(base, new, program, timeout, checker_path):
     """None when neither compiler reports a hole. Otherwise the program; for each
     changed hole, both reports and the errors of its fillings; and both errors
     of the program itself when they differ."""
-    results = [run(compiler, program, timeout, check) for compiler in (base, new)]
+    results = [run(compiler, program, timeout, checker_path) for compiler in (base, new)]
     reports = [{h["start"]["offset"]: h for h in holes or ()} for holes, _ in results]
     if not any(reports):
         return None
@@ -164,10 +182,11 @@ def compare(base, new, program, timeout, check):
     return program, changed, errors if errors[0] != errors[1] else None
 
 
-def differences(base, new, text, timeout, check):
+def differences(base, new, text, timeout, checker_path):
     """The result of `compare` for `text`, or None when no reading of it has a
     hole report."""
-    results = [r for r in (compare(base, new, p, timeout, check) for p in candidates(text)) if r]
+    results = [r for r in (compare(base, new, p, timeout, checker_path)
+                           for p in candidates(text)) if r]
     # The first of the readings that differ most.
     return max(results, key=lambda r: (bool(r[1] or r[2]), len(r[1])), default=None)
 
@@ -214,13 +233,12 @@ def main(argv=None):
                         help="also list the strings that gave no program")
     args = parser.parse_args(argv)
     try:
-        # Without z3, a compiler reports as with `-no_check`, and does not say so.
-        if args.check and not shutil.which("z3"):
-            raise ToolError("--check needs z3 on PATH")
+        checker_path = solver_path() if args.check else None
         texts = hole_strings(args.source)
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(
-                lambda text: differences(args.base, args.new, text, args.timeout, args.check), texts))
+                lambda text: differences(args.base, args.new, text, args.timeout, checker_path),
+                texts))
     except (OSError, ToolError) as exc:
         print(f"diff_hole_reports: {exc}", file=sys.stderr)
         return 2

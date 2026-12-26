@@ -55,9 +55,17 @@ class DiffHoleReportsTest(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def z3(self, found):
-        """Whether the tool finds z3. The compilers here do not run it."""
-        return mock.patch.object(dhr.shutil, "which", return_value="z3" if found else None)
+    def solver(self, directory, script="exit 0"):
+        path = self.root / directory / "z3"
+        path.parent.mkdir()
+        path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def search_first(self, *directories):
+        """Put the directories first on `PATH`, as they are spelled."""
+        path = os.pathsep.join([*directories, os.environ["PATH"]])
+        return mock.patch.dict(os.environ, {"PATH": path})
 
     def compare(self, base, new, text, *options):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -130,43 +138,67 @@ let () = check "let \"g\" = \
                 self.assertNotIn("True:", out)
 
     # The definition of `h` hides what the `else` branch gives, so the compiler
-    # claims that the hole needs no guard only when the checker is on.
+    # claims that the hole needs no guard only when it can ask the checker.
     GUARD_PROGRAM = ("let p = {|external need_pos : ∀i[1 ≤ i]. Integer i → ()\n"
                      "let f x = if ? then () else (let rec h j = () in h x)|}")
 
-    def test_a_claim_made_with_the_checker_on_is_compared_under_check(self):
-        base = self.compiler("base", "Bool", guard={"outcome": "undecided"})
-        new = self.root / "new"
-        new.write_text(Path(base).read_text().replace(
-            "'undecided'", "'undecided' if '-no_check' in sys.argv else 'not_needed'"),
+    def compiler_that_asks(self, z3):
+        """Claims that no guard is needed when it can run `z3` from its directory."""
+        path = Path(self.compiler("asks", "Bool", guard={"status": "undecided"}))
+        path.write_text(path.read_text().replace("'undecided'", (
+            "'undecided' if '-no_check' in sys.argv or "
+            f"__import__('shutil').which('z3') != {str(z3)!r} else 'no_guard_needed'")),
             encoding="utf-8")
-        new.chmod(0o755)
-        status, out = self.compare(base, str(new), self.GUARD_PROGRAM)
-        self.assertEqual(status, 0, out)
-        with self.z3(found=True):
-            status, out = self.compare(base, str(new), self.GUARD_PROGRAM, "--check")
+        return str(path)
+
+    def test_a_claim_made_with_the_checker_on_is_compared_under_check(self):
+        base = self.compiler("base", "Bool", guard={"status": "undecided"})
+        asks = self.compiler_that_asks(self.solver("bin"))
+        with self.search_first(str(self.root / "bin")):
+            status, out = self.compare(base, asks, self.GUARD_PROGRAM)
+            self.assertEqual(status, 0, out)
+            for pair, side in (((base, asks), "new: "), ((asks, base), "base:")):
+                with self.subTest(asks=side):
+                    status, out = self.compare(*pair, self.GUARD_PROGRAM, "--check")
+                    self.assertEqual(status, 1, out)
+                    self.assertIn(side + ' {"guard": {"status": "no_guard_needed"}}', out)
+
+    def test_the_compilers_run_the_z3_that_the_tool_finds(self):
+        base = self.compiler("base", "Bool", guard={"status": "undecided"})
+        self.solver("other")
+        # The compilers do not run in the directory that `bin` is relative to.
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        asks = self.compiler_that_asks(os.path.join(os.getcwd(), self.solver("bin").relative_to(
+            self.root)))
+        with self.search_first("bin", str(self.root / "other")):
+            status, out = self.compare(base, asks, self.GUARD_PROGRAM, "--check")
         self.assertEqual(status, 1, out)
-        self.assertIn('new:  {"guard": {"outcome": "not_needed"}}', out)
+        self.assertIn('new:  {"guard": {"status": "no_guard_needed"}}', out)
 
     def test_fillings_are_not_checked(self):
         base, new = self.compiler("base", "Bool"), self.compiler("new", "Int")
         path = Path(new)
         path.write_text(path.read_text().replace(
-            "at = [", "if b'?' not in text and '-no_check' not in sys.argv: sys.exit('checked')\nat = [",
-            1), encoding="utf-8")
-        with self.z3(found=True):
+            "at = [", "if b'?' not in text and '-no_check' not in sys.argv: "
+            "sys.exit('checked')\nat = [", 1), encoding="utf-8")
+        self.solver("bin")
+        with self.search_first(str(self.root / "bin")):
             status, out = self.compare(base, new, 'let p = "let f = ?"', "--check")
         self.assertEqual(status, 1, out)
         self.assertIn("   True: type-checks\n", out)
 
-    def test_check_without_z3_is_an_error(self):
+    def test_check_without_a_working_z3_is_an_error(self):
         base = self.compiler("base", "Bool")
-        with self.z3(found=False), contextlib.redirect_stderr(io.StringIO()) as err:
-            status, out = self.compare(base, base, self.GUARD_PROGRAM, "--check")
-            self.assertEqual(status, 2, out)
-            self.assertIn("--check needs z3 on PATH", err.getvalue())
-            status, out = self.compare(base, base, self.GUARD_PROGRAM)
-            self.assertEqual(status, 0, out)
+        self.solver("broken", "exit 3")
+        for path, message in ((str(self.root), "--check needs z3 on PATH"),
+                              (str(self.root / "broken"), "--check cannot run z3: ")):
+            with self.subTest(message=message), \
+                 mock.patch.dict(os.environ, {"PATH": path}), \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                status, out = self.compare(base, base, self.GUARD_PROGRAM, "--check")
+                self.assertEqual(status, 2, out)
+                self.assertIn(message, err.getvalue())
 
     def test_a_filling_stays_apart_from_its_neighbours(self):
         for program, filled in (("let f = g?", "let f = g True "), ("let f = x-?", "let f = x- 4 "),
