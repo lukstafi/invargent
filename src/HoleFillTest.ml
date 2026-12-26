@@ -27,6 +27,11 @@
     reports. {!judge_arms} fills a split whose arms do state facts, one arm at a
     time, and compares each arm with its own report (#1207).
 
+    A refused split still promises its arms (#1206), which
+    {!check_refused_arms} checks, and its replacement, which
+    {!check_replacement} applies. An arm that the report calls dead must
+    not be one that a filling makes reachable.
+
     A wide sweep draws more programs than the fixed run. {!conclude} says how
     its last line and exit status tell a full sweep from one that stopped.
 
@@ -54,6 +59,7 @@ datatype Pack
 datacons Packed : ∀n. Integer n ⟶ Pack
 datatype Cell : num
 datacons Cell : ∀n. Integer n ⟶ Cell n
+external let signed : ∀n. Integer n → Signed n = "fun x -> x"
 external let content : ∀n. Cell n → Integer n = "fun x -> x"
 datatype Tag : type
 datacons TBool : Tag Bool
@@ -231,7 +237,9 @@ let show_verdict = function
 
 (** One character for each program a family draws. *)
 let mark = function
-  | None -> '-'  (** Inference does not finish the program with its hole. *)
+  | None -> '-'
+  (** Inference does not finish the program with its hole, or the family does
+      not judge its report. *)
   | Some Agrees -> '='
   | Some Unsettled -> '?'
   | Some Refused -> 'r'
@@ -261,6 +269,46 @@ let check_arms source r =
           r.Holes.any_type arm.Holes.any_type) [one; two]
   | _ -> assert_failure ("not a split with two open arms: " ^ source)
 
+let constructor = function
+  | Terms.PCons (Terms.CNam name, _, _), arm -> name, arm
+  | _ -> assert_failure "an arm whose pattern is not a constructor's"
+
+(* The refusal of a split says nothing of its arms or its scope, so the report
+   has both (#1206). The hole of an arm has the refusal of the split and no
+   goal. Returns the open arms. *)
+let check_refused_arms ~names source r =
+  let arms = match r.Holes.split with
+    | Some {Holes.arms; _} -> List.map constructor arms
+    | None -> assert_failure ("a refused split without its arms: " ^ source) in
+  assert_equal ~msg:("the arms of " ^ source) ~printer:(String.concat ", ")
+    names (List.map fst arms);
+  assert_bool ("no earlier definition is in scope in " ^ source)
+    (List.exists (fun b -> not b.Holes.local) r.Holes.bindings);
+  let opened = List.filter_map (function
+      | _, Holes.Open arm -> Some arm | _, Holes.Impossible -> None) arms in
+  List.iter (fun report ->
+      assert_equal ~msg:("an arm of " ^ source) ~printer:Fun.id
+        (show_report r) (show_report report);
+      assert_bool ("a goal in " ^ source)
+        (report.Holes.goal = None && not report.Holes.any_type)) (r :: opened);
+  opened
+
+(* An editor applies the replacement of a refused split, which leaves one hole
+   for each of its [opened] arms. *)
+let check_replacement source r opened =
+  let full = prelude ^ source in
+  match Holes.split_replacement ~source:full r with
+  | None -> assert_failure ("a split without a replacement: " ^ source)
+  | Some rep ->
+    let applied = InvarGenTTest.apply_replacement ~source:full rep in
+    let from = String.length prelude in
+    let applied = String.sub applied from (String.length applied - from) in
+    let left = ref 0 in
+    match infer ~on_holes:(fun rs -> left := !left + List.length rs) applied with
+    | () -> assert_equal ~msg:("the holes of " ^ applied) ~printer:string_of_int
+              (List.length opened) !left
+    | exception exn -> assert_failure (sp "%s\nin %s" (Printexc.to_string exn) applied)
+
 (** The report on a program's hole, or [None] when inference does not finish
     the program with its hole. *)
 let report_of ?(site = Expression) source =
@@ -273,7 +321,12 @@ let report_of ?(site = Expression) source =
   | () ->
     (match !reports with
      | [r] ->
-       if site = Split && r.Holes.status = Holes.Goal then check_arms source r;
+       (match site, r.Holes.status with
+        | Split, Holes.Goal -> check_arms source r
+        | Split, Holes.Unavailable _ ->
+          check_replacement source r
+            (check_refused_arms ~names:["True"; "False"] source r)
+        | _ -> ());
        Some r
      | rs -> assert_failure
                (Printf.sprintf "%d reports for %s" (List.length rs) source))
@@ -341,8 +394,8 @@ let arm_fillings {Holes.name; scheme; _} = match name, scheme with
     does its refusal show a lost requirement. *)
 let judge_arms ?callers source =
   let names = ["Natural"; "Negative"] in
-  let fill arm filling =
-    let body name = if name = arm then filling else "?" in
+  let fill ?(other = "?") arm filling =
+    let body name = if name = arm then filling else other in
     fill ~on_holes:ignore source
       (sp "Natural k -> %s | Negative -> %s" (body "Natural") (body "Negative")) in
   match report_of source with
@@ -350,10 +403,25 @@ let judge_arms ?callers source =
   | Some r ->
     let report = show_report r in
     let verdict = match r.Holes.status, r.Holes.split with
-      | Holes.Unavailable _, _ ->
+      | Holes.Unavailable _, split ->
+        let dead = List.filter_map (fun arm -> match constructor arm with
+            | name, Holes.Impossible -> Some name
+            | _, Holes.Open _ -> None)
+            (Option.fold ~none:[] ~some:(fun s -> s.Holes.arms) split) in
+        let opened = check_refused_arms ~names source r in
         let accepts arm (_, filling, _) = fill arm filling = Accepted in
-        if List.for_all (fun arm -> List.for_all (accepts arm) fillings) names
-        then Refuses_needlessly else Refused
+        (* Inference can accept a filling in an arm that no value reaches. When
+           the other arm must not run, some value reaches this one. *)
+        let excluded = List.concat_map (fun arm ->
+            List.filter_map (fun (name, filling, _) ->
+                if fill ~other:"assert false" arm filling = Accepted
+                then Some (sp "%s:%s" arm name) else None) fillings) dead in
+        if excluded <> [] then Excludes (String.concat " " excluded)
+        else begin
+          check_replacement source r opened;
+          if List.for_all (fun arm -> List.for_all (accepts arm) fillings) names
+          then Refuses_needlessly else Refused
+        end
       | Holes.Goal, Some {Holes.arms = [
           Terms.PCons (Terms.CNam "Natural", _, _), Holes.Open natural;
           Terms.PCons (Terms.CNam "Negative", _, _), Holes.Open negative]; _} ->
@@ -847,6 +915,29 @@ let arm_families = [
     known = [] };
 ]
 
+(* Nothing is written here, so inference finds the index of [s] or a
+   precondition on it, and a filling can make it find another. Only refused
+   splits are judged. *)
+let refused_families = [
+  { name = "arms of an index that inference finds"; numeric_guard = true;
+    open_fillings = []; callers = false;
+    generate = (fun g ->
+      let scrutinee = pick g ["signed u"; "signed u"; "signed u"; "signed (neg u)"; "signed zero"] in
+      let dead () =
+        let bound = sp (pick g [format_of_string "h <= %s"; "%s <= h"])
+            (pick g ["u"; "u"; "u"; "0"]) in
+        sp "let m = (match u with y when %s -> assert false | _ -> %s) in " bound
+          (pick g ["True"; "let _ = positive h in below h 3"; "let _ = below h 3 in below u h"]) in
+      let uses = pick g ["", ""; "", ""; split_uses g, ""; "", split_uses g]
+                 |> fun (before, after) -> before ^ dead () ^ after in
+      let body = pick g [
+          format_of_string "let h = (match s with ?) in %sTrue";
+          "(fun h -> %sTrue) (match s with ?)"] in
+      sp "let f = fun u -> let s = %s in %s" scrutinee (sp body uses));
+    marks = "-r--rr--rrrrr-------rrrrr-r-r-";
+    known = [] };
+]
+
 (* At [-1] some [v] meets either conclusion, and none meets both. *)
 let same_premise =
   {|let f = fun u v -> (fun x -> match u with True when x <= 5 -> positive v | False when x <= 5 -> below v x | _ -> True) ?|}
@@ -1214,6 +1305,9 @@ let judge_all judge sources =
 
 let judge_filled site { open_fillings; callers; _ } = judge ~open_fillings ~callers ~site
 let judge_filled_arms { callers; _ } = judge_arms ~callers
+let judge_refused _ source = match report_of source with
+  | Some {Holes.status = Holes.Unavailable _; _} -> judge_arms source
+  | _ -> None
 
 (* The right side of a [let rec] is a value, and a [match] is not one, also
    under a constructor. Only a function around it makes it one. *)
@@ -1289,6 +1383,8 @@ let sweeps = [
     judge = judge_filled Split; keep = can_split };
   { title = "#1207: wide sweep of arms"; swept = arm_families;
     judge = judge_filled_arms; keep = (fun _ -> true) };
+  { title = "#1206: wide sweep of refused splits"; swept = refused_families;
+    judge = judge_refused; keep = (fun _ -> true) };
 ]
 
 let sweep_case { title; _ } family = String.concat ":" [suite_name; title; family.name]
@@ -1514,6 +1610,197 @@ let check_boundary (source, within, beyond) =
       [within, true, "accepted"; beyond, false, "refused"]
       (List.map try_integer [within; beyond])
 
+(* Refused splits (#1206): each source with the split of its report, as text,
+   and the replacement in JSON. *)
+let refused_splits = [
+  "the issue's program",
+  {|datatype LR
+datacons L : LR
+datacons R : LR
+let f = fun u -> let b = L in let rec g = fun k -> match b with ? in let _ = g 1 0 in g 1 + 1|},
+  {|  split on LR:
+    | L -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      u : a
+      b : LR
+      g : ∀s, t. s → t
+      k : c
+    | R -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      u : a
+      b : LR
+      g : ∀s, t. s → t
+      k : c
+|}, {|"(match b with | L -> ?\n| R -> ?)"|};
+  (* The index of [three] is written, so no filling can make it negative. *)
+  "an arm that contradicts a written index",
+  {|external let three : Signed 3 = "3"
+let f = fun u -> let rec g = fun k -> match three with ? in let _ = g 1 0 in g 1 + 1|},
+  {|  split on Signed 3:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      given: i = 3 ∧ 0 ≤ i
+      u : a
+      g : ∀r, s. r → s
+      k : b
+      integer_1 : Integer i
+    | Negative -> assert false
+|}, {|"(match three with | Natural integer_1 -> ?\n| Negative -> assert false)"|};
+  (* The two patterns give [s] different types. *)
+  "an arm that contradicts a written index, beside patterns that disagree",
+  {|external let three : Signed 3 = "3"
+let f = fun u -> let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in let rec g = fun k -> match three with ? in let _ = g 1 0 in g 1 + 1|},
+  {|  split on Signed 3:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      given: i = 3 ∧ 0 ≤ i
+      u : a
+      m : Tag b → Integer 0
+      g : ∀s, t. s → t
+      k : c
+      integer_1 : Integer i
+    | Negative -> assert false
+|}, {|"(match three with | Natural integer_1 -> ?\n| Negative -> assert false)"|};
+  "an arm that contradicts the pattern around it",
+  {|let f = fun s v -> match (s, v) with (Natural i, True) -> (let rec g = fun k -> match s with ? in let _ = g 1 0 in g 1 + 1) | _ -> 0|},
+  {|  split on Signed n:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      given: m = n ∧ j = n ∧ 0 ≤ j ∧ 0 ≤ m
+      s : Signed n
+      v : Bool
+      i : Integer j
+      g : ∀c, r. c → r
+      k : a
+      integer_1 : Integer m
+    | Negative -> assert false
+|}, {|"(match s with | Natural integer_1 -> ?\n| Negative -> assert false)"|};
+  (* Inference picks 2 for the index of [u]. The filling [0] in the second arm
+     makes it pick a negative one. *)
+  "an arm that contradicts an index that inference picks",
+  {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) (match signed u with ?)|},
+  {|  split on Signed 2:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on an unresolved branch
+      given: n = 2 ∧ 0 ≤ n
+      u : Integer 2
+      integer_1 : Integer n
+    | Negative -> ?
+      goal: unavailable: hole requirement depends on an unresolved branch
+|}, {|"(match signed u with | Natural integer_1 -> ?\n| Negative -> ?)"|};
+  (* Inference finds the precondition [2 ≤ n], and the filling [0] in the
+     first arm gives another. *)
+  "an arm that contradicts an inferred precondition",
+  {|let f = fun u -> let h = (match signed (neg u) with ?) in let m = (match u with y when h <= u -> assert false | _ -> True) in let m = function y when u <= 2 -> below h 3 | _ -> True in True|},
+  {|  split on Signed (-n):
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on an unresolved branch
+      given: i = -n ∧ 0 ≤ i
+      u : Integer n
+      integer_1 : Integer i
+    | Negative -> ?
+      goal: unavailable: hole requirement depends on an unresolved branch
+      given: -n + 1 ≤ 0
+      u : Integer n
+|}, {|"(match signed (neg u) with | Natural integer_1 -> ?\n| Negative -> ?)"|};
+  "an arm that contradicts a local inferred precondition",
+  {|let f = fun w -> let rec g = fun u -> let h = (match signed (neg u) with ?) in let m = (match u with y when h <= u -> assert false | _ -> True) in let m = function y when u <= 2 -> below h 3 | _ -> True in True in True|},
+  {|  split on Signed (-k):
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on an unresolved branch
+      given: i = -k ∧ 0 ≤ i
+      w : a
+      g : ∀j[2 ≤ j]. Integer j → Bool
+      u : Integer k
+      integer_1 : Integer i
+    | Negative -> ?
+      goal: unavailable: hole requirement depends on an unresolved branch
+      given: -k + 1 ≤ 0
+      w : a
+      g : ∀i[2 ≤ i]. Integer i → Bool
+      u : Integer k
+|}, {|"(match signed (neg u) with | Natural integer_1 -> ?\n| Negative -> ?)"|};
+  "an arm that contradicts a written precondition",
+  {|let f : ∀n[0 ≤ n]. Signed n → Integer 0 = fun s -> let rec g = fun k -> match s with ? in let _ = g 1 0 in let _ = g 1 + 1 in 0|},
+  {|  split on Signed n:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      given: i = n ∧ 0 ≤ n ∧ 0 ≤ i
+      s : Signed n
+      g : ∀c, r. c → r
+      k : a
+      integer_1 : Integer i
+    | Negative -> assert false
+|}, {|"(match s with | Natural integer_1 -> ?\n| Negative -> assert false)"|};
+  "an arm that contradicts a local written precondition",
+  {|let f = fun u -> let rec h : ∀n[0 ≤ n]. Signed n → Integer 0 = fun s -> let rec g = fun k -> match s with ? in let _ = g 1 0 in let _ = g 1 + 1 in 0 in 0|},
+  {|  split on Signed n:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      given: i = n ∧ 0 ≤ n ∧ 0 ≤ i
+      u : a
+      h : ∀j[0 ≤ j]. Signed j → Integer 0
+      s : Signed n
+      g : ∀r, t. r → t
+      k : b
+      integer_1 : Integer i
+    | Negative -> assert false
+|}, {|"(match s with | Natural integer_1 -> ?\n| Negative -> assert false)"|};
+  "a scrutinee of any type",
+  {|let f = fun s -> let rec g = fun k -> match s with ? in let _ = g 1 0 in g 1 + 1|},
+  {|  split on a: the scrutinee's type is not determined
+|}, "null";
+]
+
+let check_split_shown (_, source, text, replacement) = match report_of source with
+  | Some ({Holes.status = Holes.Unavailable _; split = Some split; _} as r) ->
+    assert_equal ~msg:source ~printer:Fun.id text
+      (Format.asprintf "%a" (fun ppf -> Holes.pr_split ppf) split);
+    let json = Holes.json_split ~source:(prelude ^ source ^ "\n") r split in
+    let shown = if replacement = "null" then {|"replacement": null}|}
+      else {|"text": |} ^ replacement ^ "}}" in
+    assert_bool json (String.ends_with ~suffix:shown json);
+    List.iter (fun (pat, arm) ->
+        let pat = Holes.one_line Terms.pr_pat pat in
+        assert_bool (pat ^ " in " ^ json) (Aux.contains json (match arm with
+            | Holes.Impossible -> sp {|{"pattern": "%s", "assert_false": true}|} pat
+            | Holes.Open _ ->
+              sp {|{"pattern": "%s", "assert_false": false, "status": "unavailable", |} pat)))
+      split.Holes.arms
+  | _ -> assert_failure ("not a refused split: " ^ source)
+
+(* The whole report, with the variables that earlier definitions bind. *)
+let check_refused_report () =
+  let prelude = {|datatype Signed : int
+datacons Natural : ∀n[0 ≤ n]. Integer n ⟶ Signed n
+datacons Negative : ∀n[n ≤ -1]. Signed n
+external let three : Signed 3 = "3"
+|} in
+  let source = {|let f = fun u -> let rec g = fun k -> match three with ? in let _ = g 1 0 in g 1 + 1|} in
+  let reports = ref [] in
+  infer ~prelude ~on_holes:(fun rs -> reports := rs @ !reports) source;
+  assert_equal ~printer:Fun.id {|File "", line 5, characters 55-56:
+Hole in f : ∀n, a. a → Integer n
+  goal: unavailable: hole requirement depends on a later use of its result
+  u : a
+  g : ∀r, s. r → s
+  k : b
+  split on Signed 3:
+    | Natural integer_1 -> ?
+      goal: unavailable: hole requirement depends on a later use of its result
+      given: i = 3 ∧ 0 ≤ i
+      u : a
+      g : ∀r, s. r → s
+      k : b
+      integer_1 : Integer i
+    | Negative -> assert false
+  in scope:
+    three : Signed 3
+|} (Format.asprintf "%a" (fun ppf -> Holes.pr_text ppf) !reports);
+  assert_equal ~printer:Fun.id
+    {|{"file": "three.gadt", "holes": [{"start": {"line": 5, "col": 55, "offset": 215}, "end": {"line": 5, "col": 56, "offset": 216}, "item": "f", "scheme": "∀n, a. a → Integer n", "status": "unavailable", "goal": "hole requirement depends on a later use of its result", "any_type": false, "given": [], "requires": [], "variables": [{"name": "u", "type": "a", "local": true}, {"name": "g", "type": "∀r, s. r → s", "local": true}, {"name": "k", "type": "b", "local": true}, {"name": "three", "type": "Signed 3", "local": false}], "split": {"scrutinee": "Signed 3", "reason": null, "arms": [{"pattern": "Natural integer_1", "assert_false": false, "status": "unavailable", "goal": "hole requirement depends on a later use of its result", "any_type": false, "given": ["i = 3", "0 ≤ i"], "requires": [], "variables": [{"name": "u", "type": "a", "local": true}, {"name": "g", "type": "∀r, s. r → s", "local": true}, {"name": "k", "type": "b", "local": true}, {"name": "integer_1", "type": "Integer i", "local": true}]}, {"pattern": "Negative", "assert_false": true}], "replacement": {"start": {"line": 5, "col": 38, "offset": 198}, "end": {"line": 5, "col": 56, "offset": 216}, "text": "(match three with | Natural integer_1 -> ?\n| Negative -> assert false)"}}}]}|}
+    (Holes.to_json ~source:(prelude ^ source) ~file:"three.gadt" !reports)
+
 let tests = suite_name >::: [
     "#1101: one value meets every implication" >:: (fun () ->
         List.iter check_joint joint);
@@ -1533,6 +1820,11 @@ let tests = suite_name >::: [
         family.name >:: (fun () -> check_family_splits family)) families;
     "#1207: fixed run of arms" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family judge_filled_arms family)) arm_families;
+    "#1206: a refused split lists its arms" >::: List.map (fun (label, _, _, _ as case) ->
+        label >:: (fun () -> check_split_shown case)) refused_splits;
+    "#1206: a refused split reports its scope" >:: check_refused_report;
+    "#1206: fixed run of refused splits" >::: List.map (fun family ->
+        family.name >:: (fun () -> check_family judge_refused family)) refused_families;
     "#1207: a program that stops the judge does not stop a sweep" >:: check_raised;
     "#1207: the last line tells a full sweep from a short one" >:: check_conclusion;
   ] @ List.map (fun sweep ->
