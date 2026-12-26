@@ -485,13 +485,15 @@ class FaultStudy(unittest.TestCase):
         self.assertFalse(any("-auto" in cmd for cmd in commands))
 
     def host(self, faults, *, subset=False, fail=None, mutation=False):
-        """Run one half with every command recorded and none executed."""
+        """Run one half with every command recorded and none executed.
+
+        A command joins self.steps as its list of words, among the names of the
+        doubles. The commands are also returned on their own."""
         out = Path(tempfile.mkdtemp(dir=self.root)) / "half"
-        commands = []
         self.steps.clear()
 
         def execute(cmd, **kwargs):
-            commands.append([str(word).replace(str(out), "OUT") for word in cmd])
+            self.steps.append([str(word).replace(str(out), "OUT") for word in cmd])
 
         with patch.multiple(regen, commit=lambda ref: "a" * 40,
                             check_checkout=lambda revision: None, check_versions=lambda: None,
@@ -510,21 +512,25 @@ class FaultStudy(unittest.TestCase):
             try:
                 regen.run(out, subset, mutation, faults)
             except ValueError as exc:
-                return out, commands, str(exc)
-        return out, commands, json.loads((out / "run.json").read_text(encoding="utf-8"))
+                receipt = str(exc)
+            else:
+                receipt = json.loads((out / "run.json").read_text(encoding="utf-8"))
+        return out, [step for step in self.steps if isinstance(step, list)], receipt
 
     RELEASE = ["dune", "build", "--profile", "release",
                "--build-dir", regen.ev.MEASURED_BUILD_DIR, "src/Main.exe"]
 
     def test_default_run_is_unchanged(self):
         _, plain, receipt = self.host(False)
-        self.assertEqual(self.steps, ["check_auto_winners"])
+        self.assertEqual(self.steps, [*plain[:2], "check_auto_winners", *plain[2:]])
         self.assertEqual(plain[0], self.RELEASE)
         self.assertIn("--no-build", plain[1])
         self.assertEqual(sum("--round-trip" in cmd for cmd in plain), 1)
         self.assertEqual(set(receipt["sha256"]), set(regen.files_for_comparison(False)))
         _, studied, receipt = self.host(True)
-        self.assertEqual(self.steps, ["check_patches", "check_auto_winners", "study"])
+        self.assertEqual(self.steps, ["check_patches", *studied[:3], "check_auto_winners",
+                                      *studied[3:5], "study", *studied[5:]])
+        self.assertEqual(studied[4][-1], "--recheck")
         # The study's dev binaries never replace the release one the tables time.
         self.assertEqual(studied[:2], [self.RELEASE, [
             "dune", "build", "src/FaultProbe.exe", "src/Main.exe"]])
@@ -534,20 +540,22 @@ class FaultStudy(unittest.TestCase):
 
     def test_mutation_files_enter_the_receipt(self):
         out, commands, receipt = self.host(False, mutation=True)
-        self.assertEqual(self.steps, ["check_auto_winners", "mutation"])
+        self.assertEqual(self.steps, [*commands[:3], "check_auto_winners",
+                                      *commands[3:5], "mutation", *commands[5:]])
         self.assertEqual(commands[:2], [self.RELEASE, ["dune", "build", "src/GuardProbe.exe"]])
         self.assertEqual(set(receipt["sha256"]),
                          {*regen.files_for_comparison(False), "mutation/plan.csv",
                           "mutation/results.csv", "mutation/annotated.csv"})
 
     def test_refused_mutation_study_stops_before_the_long_steps(self):
-        self.host(True, mutation=True)
-        self.assertEqual(self.steps,
-                         ["check_patches", "check_auto_winners", "mutation", "study"])
+        _, commands, _ = self.host(True, mutation=True)
+        self.assertEqual(self.steps, ["check_patches", *commands[:3], "check_auto_winners",
+                                      *commands[3:5], "mutation", "study", *commands[5:]])
         out, commands, error = self.host(True, mutation=True, fail="mutation")
         self.assertEqual(error, "mutation failed")
         self.assertFalse((out / "run.json").exists())
-        self.assertEqual(self.steps, ["check_patches", "check_auto_winners", "mutation"])
+        self.assertEqual(self.steps, ["check_patches", *commands[:3], "check_auto_winners",
+                                      *commands[3:], "mutation"])
         self.assertEqual(commands[-1][-1], "--recheck")
 
     def mutation_study(self, subset, fail=None):
@@ -577,17 +585,18 @@ class FaultStudy(unittest.TestCase):
         out, commands, error = self.host(True, fail="study")
         self.assertEqual(error, "study failed")
         self.assertFalse((out / "run.json").exists())
+        self.assertEqual(self.steps[-2:], [commands[-1], "study"])
         self.assertEqual(commands[-1][-1], "--recheck")
-        out, commands, error = self.host(True, fail="check_patches")
+        out, _, error = self.host(True, fail="check_patches")
         self.assertEqual(error, "check_patches failed")
         self.assertFalse(out.exists())
-        self.assertEqual(commands, [])
+        self.assertEqual(self.steps, ["check_patches"])
 
     def test_changed_auto_winner_stops_before_the_ablation(self):
         out, commands, error = self.host(False, fail="check_auto_winners")
         self.assertEqual(error, "check_auto_winners failed")
         self.assertEqual(self.arguments, (out / "results.csv",))
-        self.assertEqual(len(commands), 2)
+        self.assertEqual(self.steps, [self.RELEASE, commands[1], "check_auto_winners"])
         self.assertNotIn("--ablation", commands[1])
 
     def test_subset_samples_fit_the_manifest(self):

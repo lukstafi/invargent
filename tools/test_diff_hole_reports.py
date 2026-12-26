@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/diff_hole_reports.py and tools/hole_programs.ml.
+
+They need `ocaml`. The compilers are scripts, so no test needs InvarGenT."""
+
+import contextlib
+import io
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import diff_hole_reports as dhr  # noqa: E402
+
+# Reports each hole with the fields REPORT, refuses a program that holds "0" at
+# its hole, and takes a program only when it has a definition.
+COMPILER = f"""#!{sys.executable}
+import json, sys
+text = open(sys.argv[-1], "rb").read()
+if b"=  0 " in text:
+    print('File "p.gadt", line 1, characters 8-9:\\nContradiction in type: Type mismatch')
+    sys.exit(2)
+if b"let " not in text:
+    sys.exit("Syntax error")
+at = [i for i in range(len(text)) if text[i:i + 1] == b"?"]
+if at:
+    print(json.dumps({{"holes": [
+        {{"start": {{"offset": i, "line": 1, "col": i}}, "end": {{"offset": i + 1}},
+          "status": "goal", **REPORT}} for i in at]}}))
+    print("InvarGenT: 1 typed hole; the program is incomplete", file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+class DiffHoleReportsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def source(self, text):
+        path = self.root / "Test.ml"
+        path.write_bytes(text.encode(**dhr.RAW))
+        return path
+
+    def compiler(self, name, goal, **fields):
+        path = self.root / name
+        path.write_text(COMPILER.replace("REPORT", repr({"goal": goal, **fields})),
+                        encoding="utf-8")
+        path.chmod(0o755)
+        return str(path)
+
+    def compare(self, base, new, text):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            status = dhr.main([base, new, "--source", str(self.source(text)), "--verbose"])
+        return status, out.getvalue()
+
+    def test_strings_are_read_as_ocaml_reads_them(self):
+        path = self.source(r'''
+(* "in a comment ?" *)
+let quote = '"' and header = "datatype T\n"
+let named = header ^ {q|let f = "|}" ?|q}
+let () = check "let \"g\" = \
+                ?" [header ^ "let h = ?" ^ unknown ^ "tail ?"; "no hole"]
+''')
+        self.assertEqual(dhr.hole_strings(path), [
+            'let f = "|}" ?', 'let "g" = ?', "let h = ?", "tail ?"])
+
+    def test_a_name_stands_for_its_last_string(self):
+        path = self.source('let a = "x "\nlet b = a ^ "y "\nlet a = "z "\n'
+                           'let p = b ^ a ^ "?"\nlet () = f (p ^ "!")\n')
+        self.assertEqual(dhr.hole_strings(path), ["x y z ?", "x y z ?!"])
+
+    def test_a_string_keeps_its_nul_bytes_and_newlines(self):
+        path = self.source('let p = "let f = (* \\000 *) ?"\nlet q = "12\\n?\\n"\n')
+        self.assertEqual(dhr.hole_strings(path), ["let f = (* \0 *) ?", "12\n?\n"])
+
+    def test_a_malformed_source_is_an_error(self):
+        with self.assertRaises(dhr.ToolError):
+            dhr.hole_strings(self.source('let a = "?'))
+
+    def test_equal_reports_exit_0(self):
+        base = self.compiler("base", "Bool")
+        status, out = self.compare(base, base, 'let p = "let f = ?"')
+        self.assertEqual(status, 0, out)
+        self.assertEqual(out, "0 of 1 programs differ; 0 strings with a `?` gave no program\n")
+
+    def test_a_changed_report_is_filled(self):
+        base, new = self.compiler("base", "Bool"), self.compiler("new", "Integer n")
+        status, out = self.compare(base, new, 'let p = "let é = ?"')
+        self.assertEqual(status, 1, out)
+        self.assertIn('base: {"goal": "Bool"}', out)
+        self.assertIn('new:  {"goal": "Integer n"}', out)
+        self.assertIn("   0: refused: Contradiction in type: Type mismatch\n", out)
+        self.assertIn("   True: type-checks\n", out)
+
+    def test_a_fragment_is_read_as_a_definition(self):
+        base, new = self.compiler("base", "Bool"), self.compiler("new", "Int")
+        status, out = self.compare(base, new, 'let p = "= ?" let q = "%d ?"')
+        self.assertEqual(status, 1, out)
+        self.assertIn("2 of 2 programs differ", out)
+
+    def test_a_guard_that_loses_its_mark_is_not_filled(self):
+        base = self.compiler("base", "Bool", guard={"kind": "if"})
+        new = self.compiler("new", "Bool", status="unavailable")
+        for pair in ((base, new), (new, base)):
+            status, out = self.compare(*pair, 'let p = "let f = ?"')
+            self.assertEqual(status, 1, out)
+            self.assertNotIn("True:", out)
+
+    def test_a_hole_of_unknown_kind_is_not_filled(self):
+        for before, after in ((("caller_dep", "unavailable"), ("later use", "unavailable")),
+                              ((None, "unreached"), (None, "unsolved"))):
+            base = self.compiler("base", before[0], status=before[1])
+            new = self.compiler("new", after[0], status=after[1])
+            with self.subTest(after=after):
+                status, out = self.compare(base, new, 'let p = "let f = match b with ?"')
+                self.assertEqual(status, 1, out)
+                self.assertIn("   not filled\n", out)
+                self.assertNotIn("True:", out)
+
+    def test_a_filling_stays_apart_from_its_neighbours(self):
+        for program, filled in (("let f = g?", "let f = g True "), ("let f = x-?", "let f = x- 4 "),
+                                ("let f = (?)y", "let f = ( 0 )y")):
+            at = program.index("?")
+            hole = {"start": {"offset": at}, "end": {"offset": at + 1}}
+            with self.subTest(program=program):
+                self.assertEqual(dhr.fill(program, hole, filled.split(" ")[-2]), filled)
+
+    def test_a_difference_after_the_prelude_only_is_shown(self):
+        # Alone, the program has the same reports from both compilers.
+        text = 'let p = "let g = ?\\nlet h = positive ?"'
+        base = self.compiler("base", "Bool")
+        for name, goal in (("old", "Bool"), ("new", "Integer n")):
+            path = self.root / name
+            path.write_text(Path(base).read_text().replace("'Bool'", (
+                f"({goal!r} if b'external' in text else None), "
+                "'any_type': b'external' in text")), encoding="utf-8")
+            path.chmod(0o755)
+        status, out = self.compare(str(self.root / "old"), str(self.root / "new"), text)
+        self.assertEqual(status, 1, out)
+        self.assertIn('new:  {"goal": "Integer n"}', out)
+
+    def test_unsolved_reports_are_compared(self):
+        base = self.compiler("base", None, status="unsolved")
+        for new, expected in ((base, 0), (self.compiler("new", "x", status="unsolved"), 1)):
+            status, out = self.compare(base, new, 'let p = "let f = ?"')
+            self.assertEqual(status, expected, out)
+            self.assertIn(f"{expected} of 1 programs differ", out)
+
+    def test_bytes_that_are_not_utf_8_reach_the_compiler(self):
+        text = 'let p = "let f = (* \udce9 *) ?"'
+        self.assertEqual(dhr.hole_strings(self.source(text)), ["let f = (* \udce9 *) ?"])
+        base, new = self.compiler("base", "Bool"), self.root / "new"
+        new.write_text(Path(base).read_text().replace(
+            "at = [", "if b'\\xe9' not in text: sys.exit('changed')\nat = [", 1))
+        new.chmod(0o755)
+        status, out = self.compare(base, str(new), text)
+        self.assertEqual(status, 0, out)
+        status, out = self.compare(base, self.compiler("other", "Int"), text)
+        self.assertEqual(status, 1, out)
+        self.assertIn("let f = (* \\xe9 *) ?", out)
+
+    def test_strings_without_a_program_are_counted(self):
+        broken = self.root / "broken"
+        broken.write_text("#!/bin/sh\necho 'Syntax error' >&2\nexit 2\n", encoding="utf-8")
+        broken.chmod(0o755)
+        status, out = self.compare(str(broken), str(broken), 'let p = "what ?"')
+        self.assertEqual(status, 2, out)
+        self.assertIn("no program: 'what ?'", out)
+        self.assertIn("1 strings with a `?` gave no program", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

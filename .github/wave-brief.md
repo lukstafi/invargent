@@ -92,14 +92,23 @@ verified by running and what you verified by reading.
   The suite is green when both slices exit 0 at the same SHA, so report both run directories. Never
   run more than two slices: each takes one of the slots that all workers share. Slices divide only
   the cases of `src/Tests.exe`; the other tests run in both.
-- **CI also runs three scripts that `dune test` does not.** Run them, slot-wrapped, along
+- **CI also runs four scripts that `dune test` does not.** Run them, slot-wrapped, along
   with the full suite:
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B bench/test_evaluate.py
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B bench/test_regenerate.py
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/test_diff_check_logs.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/test_diff_hole_reports.py
 
   They can run `dune build` in `_build`, so never start one while a suite slice runs there.
+- **Never start two runs of `bench/test_evaluate.py` in one checkout.** Both build and use the
+  compiler in `_build/release`.
+- **Any commit invalidates a green of `jca/agent-collab/replay_instrumented_test.py`.** The test
+  archives all of `HEAD`.
+- For a mutant spec whose tests are OUnit cases, name the red lines of OUnit's report. Without this
+  setting, `run-against-base.sh --mutants` reports every killed mutant as `MISSED`.
+
+      export RUN_AGAINST_BASE_RED='^Error: [A-Za-z]+:[0-9]+:'
 - **A change that adds, moves or removes a module also runs the API index check before each push.**
   It needs odoc, so `dune test` leaves it out, and CI fails when `doc/index.mld` misses a module.
   When it names a stale page, run `dune clean` and repeat it.

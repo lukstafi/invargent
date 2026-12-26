@@ -152,7 +152,7 @@ class InstallAptPackages(unittest.TestCase):
         self.assertEqual(self.steps(calls), [
             "update 60s runner", "update 60s archive", "download 300s archive",
             "install - archive"])
-        self.assertIn("::warning::Runner apt sources failed or timed out.", proc.stdout)
+        self.assertIn("::warning::Runner apt sources could not supply the packages.", proc.stdout)
         sourcelist = calls[1]["sourcelist"]
         self.assertIn("URIs: https://archive.ubuntu.com/ubuntu/\n", sourcelist)
         self.assertIn("Suites: noble noble-updates noble-security\n", sourcelist)

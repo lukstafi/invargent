@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-r"""Regression tests for the paper's numbers and Ubuntu TeX package list sync.
+r"""Regression tests for the paper's numbers, and for the two lists that
+`.github/workflows/paper.yml` repeats: the TeX packages and the paper's inputs.
 
 The limit checks pin literal TeX fragments in the evaluation, appendix and
 generated table. They do not parse TeX or look for limits in other prose.
@@ -21,6 +22,20 @@ and `_parse_workflow_apt_tex_packages`):
 - Deliberately not read: prose outside fenced blocks, `tlmgr install` blocks,
   other workflow steps, YAML anchors/folded blocks, or arbitrary shell syntax.
   Missing, duplicated, unclosed, or malformed blocks fail closed with ValueError.
+
+Boundary for the path filter (`_parse_paper_inputs`, `_parse_workflow_paths` and
+`_path_pattern`):
+- Recognized forms (closed allowlist):
+  - `doc/icfp27/paper-inputs.sexp`: one list whose items are paths and
+    `(glob_files <path>)`, with `;` comments. A path is relative to the file or
+    starts with `%{project_root}/`. It may hold `*`, and none of the other
+    characters that Dune's globs or strings give a meaning.
+  - `.github/workflows/paper.yml`: the only `paths:` list, one single-quoted
+    pattern per line. In a pattern, `**` matches any characters and `*` any but
+    `/`.
+- Deliberately not read: `..` in a path, `!` and the other pattern characters
+  `?`, `+`, `[` and `]`, and every other Dune or YAML form. These fail closed
+  with ValueError.
 """
 import copy
 import csv
@@ -2779,6 +2794,104 @@ class GenNumbersCliTest(unittest.TestCase):
         self.assertTrue(any(m.startswith("Ablation") for m in used), used)
         missing = [m for m in used if m not in macros]
         self.assertEqual(missing, [], f"Undefined macros in sec-eval.tex: {missing}")
+
+
+def _parse_paper_inputs(text):
+    """The project-relative paths and globs that paper-inputs.sexp lists."""
+    text = re.sub(r";[^\n]*", "", text).strip()
+    if not (text.startswith("(") and text.endswith(")")):
+        raise ValueError("paper-inputs.sexp: expected one list")
+    inputs = []
+    item = re.compile(r"\(glob_files\s+([^\s()]+)\s*\)|([^\s()]+)")
+    rest = text[1:-1].strip()
+    while rest:
+        m = item.match(rest)
+        if not m:
+            raise ValueError(f"paper-inputs.sexp: unexpected form at {rest[:40]!r}")
+        path = m.group(1) or m.group(2)
+        root = "%{project_root}/"
+        path = path[len(root):] if path.startswith(root) else f"doc/icfp27/{path}"
+        if not re.fullmatch(r"[A-Za-z0-9_.*/-]+", path) or ".." in path:
+            raise ValueError(f"paper-inputs.sexp: unexpected path {path!r}")
+        inputs.append(path)
+        rest = rest[m.end():].lstrip()
+    if not inputs:
+        raise ValueError("paper-inputs.sexp: no inputs")
+    return inputs
+
+
+def _parse_workflow_paths(text):
+    """The patterns of the workflow's one `paths:` list."""
+    lines = _split_physical_lines(text)
+    starts = [i for i, line in enumerate(lines) if re.match(r" *paths(-ignore)?:", line)]
+    if len(starts) != 1 or not re.fullmatch(r" *paths:", lines[starts[0]]):
+        raise ValueError("paper.yml: expected one `paths:` list")
+    indent = lines[starts[0]].index("p")
+    patterns = []
+    for line in lines[starts[0] + 1:]:
+        if line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
+            break
+        m = re.fullmatch(r" +- '([^']+)'", line)
+        if not m:
+            raise ValueError(f"paper.yml: unexpected line in `paths:`: {line!r}")
+        patterns.append(m.group(1))
+    if not patterns:
+        raise ValueError("paper.yml: no paths")
+    return patterns
+
+
+def _path_pattern(pattern):
+    if not re.fullmatch(r"[A-Za-z0-9_.*/-]+", pattern):
+        raise ValueError(f"paper.yml: unexpected pattern {pattern!r}")
+    return re.compile("".join({"**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
+                              for part in re.split(r"(\*\*|\*)", pattern)))
+
+
+def _uncovered(inputs, patterns):
+    """The inputs that no pattern covers. Only a wildcard matches a `*` of an
+    input, so a pattern that matches the glob also matches every file of it."""
+    compiled = [_path_pattern(p) for p in patterns]
+    return [path for path in inputs if not any(p.fullmatch(path) for p in compiled)]
+
+
+class PaperPathFilterTest(unittest.TestCase):
+    def test_a_change_to_any_input_runs_the_paper_check(self):
+        inputs = _parse_paper_inputs(_read_raw_utf8(DOC_DIR / "paper-inputs.sexp"))
+        patterns = _parse_workflow_paths(
+            _read_raw_utf8(ROOT / ".github" / "workflows" / "paper.yml"))
+        self.assertIn("doc/icfp27/paper.tex", inputs)
+        self.assertEqual(_uncovered(inputs, patterns), [])
+
+    def test_an_uncovered_input_is_named(self):
+        inputs = _parse_paper_inputs(
+            "; the inputs\n(paper.tex %{project_root}/src/Smt.ml\n"
+            " (glob_files %{project_root}/bench/a/*.csv)\n (glob_files sec-*.tex))\n")
+        self.assertEqual(inputs, ["doc/icfp27/paper.tex", "src/Smt.ml", "bench/a/*.csv",
+                                  "doc/icfp27/sec-*.tex"])
+        for patterns, missed in (
+                (["doc/**", "src/Smt.ml", "bench/**"], []),
+                (["doc/**", "src/*.ml", "bench/*/*.csv"], []),
+                (["doc/*", "src/Smt.ml", "bench/a/*"],
+                 ["doc/icfp27/paper.tex", "doc/icfp27/sec-*.tex"]),
+                (["doc/**", "src/Smt_ml", "bench/a/x*.csv"], ["src/Smt.ml", "bench/a/*.csv"]),
+        ):
+            with self.subTest(patterns=patterns):
+                self.assertEqual(_uncovered(inputs, patterns), missed)
+
+    def test_unknown_forms_are_refused(self):
+        for text in ("", "()", "paper.tex", "(paper.tex", "((source_tree doc))", "(a (b))",
+                     "((glob_files_rec *.tex))", "(%{dep:paper.tex})", "(../dune)", "(a?.tex)",
+                     '("paper.tex")', "(a) (b)"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                _parse_paper_inputs(text)
+        for text in ("", "    paths:\n", "    paths: ['a']\n", "    paths:\n      - a\n",
+                     "    paths:\n      - 'a'\n    paths:\n      - 'b'\n",
+                     "    paths-ignore:\n      - 'a'\n"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                _parse_workflow_paths(text)
+        for pattern in ("!doc/**", "doc/?", "doc/[a-z]", "doc/a+"):
+            with self.subTest(pattern=pattern), self.assertRaises(ValueError):
+                _path_pattern(pattern)
 
 
 class TexPackageListSyncTest(unittest.TestCase):

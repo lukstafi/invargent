@@ -2240,13 +2240,6 @@ class ExpectedTypeTest(unittest.TestCase):
 
 
 class EvaluateSmokeTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not os.path.exists(evaluate.EXE):
-            raise AssertionError(
-                f"{evaluate.EXE} is missing; run `dune build` first"
-            )
-
     def test_quantified_query_counts(self):
         for name, total, quantified in (("affine_quarters", 20, 5),
                                         ("folded_cyclic_value", 5, 0)):
@@ -4848,10 +4841,6 @@ class EntryAnyControlsTest(unittest.TestCase):
 
 class ManifestTagsTest(unittest.TestCase):
     def test_live_manifest_tags_and_separate_precondition(self):
-        if not os.path.exists(CHECK_CYCLIC_EXE):
-            raise AssertionError(
-                f"{CHECK_CYCLIC_EXE} is missing; run `dune build` first"
-            )
         rows = evaluate.load_programs()
         by_name = {r[0]: r for r in rows}
         self.assertIn("separate_precondition", by_name)
@@ -4872,10 +4861,6 @@ class ManifestTagsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_planted_untagged_and_spurious_cyclic_rows_fail_closed(self):
-        if not os.path.exists(CHECK_CYCLIC_EXE):
-            raise AssertionError(
-                f"{CHECK_CYCLIC_EXE} is missing; run `dune build` first"
-            )
         with tempfile.TemporaryDirectory(
             prefix="invargent-cyclic-tags-", dir=temp_parent()
         ) as scratch:
@@ -4983,10 +4968,6 @@ class ManifestTagsTest(unittest.TestCase):
                     self.assertIn(expected_err, res.stderr, label)
 
     def test_untagged_written_direct_cycle_reaches_cycle_written_for_no_cycles(self):
-        if not os.path.exists(evaluate.EXE):
-            raise AssertionError(
-                f"{evaluate.EXE} is missing; run `dune build` first"
-            )
         source_bytes, _ = evaluate.read_fixture("fixed_orbit")
         untagged_row = ["planted_written_cycle", "sprint", "-full_annot", "", ""]
         args = types.SimpleNamespace(infer_timeout=180, compiler=None, keep=False)
@@ -5121,10 +5102,6 @@ class ManifestTagsTest(unittest.TestCase):
             self.assertIn(f"Wrote {csv_path}", stderr)
 
     def test_reached_only_cli_matches_infer_alone_and_compares(self):
-        if not os.path.exists(evaluate.EXE):
-            raise AssertionError(
-                f"{evaluate.EXE} is missing; run `dune build` first"
-            )
         selected = ["broader_guard", "fixed_orbit", "separate_precondition"]
         by_name_manifest = {row[0]: row for row in evaluate.load_programs()}
         direct_args = types.SimpleNamespace(infer_timeout=180, compiler=None, keep=False)
@@ -5281,13 +5258,6 @@ class ManifestTagsTest(unittest.TestCase):
 
 
 class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not os.path.exists(evaluate.EXE):
-            raise AssertionError(
-                f"{evaluate.EXE} is missing; run `dune build` first"
-            )
-
     def test_ablation_covers_separate_precondition_and_written_cycles(self):
         selected = [
             "separate_precondition",
@@ -5621,10 +5591,6 @@ class FloorDivisionControlsTest(unittest.TestCase):
         )
 
     def test_check_program_flags_enforces_exact_control_pairing_and_flags(self):
-        if not os.path.exists(CHECK_FLAGS_EXE):
-            raise AssertionError(
-                f"{CHECK_FLAGS_EXE} is missing; run `dune build` first"
-            )
         with tempfile.TemporaryDirectory(
             prefix="invargent-check-flags-", dir=temp_parent()
         ) as scratch:
@@ -6273,8 +6239,10 @@ class BuildProfileTest(unittest.TestCase):
 
     def test_a_dev_build_between_two_steps_leaves_the_measured_compiler(self):
         measured = evaluate.file_sha256(evaluate.EXE)
-        subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
-                       capture_output=True)
+        proc = subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT,
+                              capture_output=True, text=True)
+        # A suite that holds the build lock stops this build, and only dune says so.
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(evaluate.compiler_profile(evaluate.DEV_EXE), "dev")
         self.assertEqual(evaluate.file_sha256(evaluate.EXE), measured)
         evaluate.prepare_compiler(build=False)
@@ -6971,10 +6939,6 @@ class BudgetHintsTest(unittest.TestCase):
             )
 
     def test_ablation_and_recheck_live_budget_hints(self):
-        if not os.path.exists(evaluate.EXE):
-            raise AssertionError(
-                f"{evaluate.EXE} is missing; run `dune build` first"
-            )
         with tempfile.TemporaryDirectory(
             prefix="invargent-live-budget-hints-", dir=temp_parent()
         ) as out:
@@ -7205,10 +7169,6 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(read_text(out), expected)
 
     def test_check_program_flags_list_mode_and_negative_controls(self):
-        if not os.path.exists(CHECK_FLAGS_EXE):
-            raise AssertionError(
-                f"{CHECK_FLAGS_EXE} is missing; run `dune build` first"
-            )
         with tempfile.TemporaryDirectory(
             prefix="invargent-check-flags-list-", dir=temp_parent()
         ) as scratch:
