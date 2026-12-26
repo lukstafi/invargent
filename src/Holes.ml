@@ -129,6 +129,12 @@ and report = {
   (** Present for [if ?], [eif ?], and [when ?]. *)
 }
 
+(** The report without its claim that no guard is needed (#1200). *)
+let withdraw_not_needed reason r =
+  { r with guard = Option.map (fun g ->
+        { g with guard_outcome = Guard_undecided; else_status = None;
+                 guard_reason = Some reason }) r.guard }
+
 (** One source range, one report, in source order. *)
 let compare_reports r1 r2 =
   compare (r1.loc.beg_pos.Lexing.pos_cnum, r1.loc.end_pos.Lexing.pos_cnum)

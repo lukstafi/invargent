@@ -1594,6 +1594,11 @@ let apply_replacement ~source rep =
   String.sub source 0 beg ^ rep.Holes.rep_text ^
   String.sub source end_ (String.length source - end_)
 
+(* Why the report on a guard hole in [item] does not claim that no guard is
+   needed, where only inference refuses the claim (#1200). *)
+let unconfirmed item msg =
+  Printf.sprintf "inference does not type %s with an unknown Boolean for the guard: %s" item msg
+
 let apply_guard source =
   let r, _ = single_guard source in
   match Holes.guard_replacement ~source r with
@@ -10042,7 +10047,9 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
       (match guard_reports siblings with
        | [(_, then_g); (_, else_g)] ->
          assert_equal (Some "1 <= x") then_g.Holes.guard_edit;
-         assert_equal Holes.Guard_not_needed else_g.Holes.guard_outcome
+         assert_equal ~printer:(Option.value ~default:"none")
+           (Some (unconfirmed "f" "numerical abduction failed")) else_g.Holes.guard_reason;
+         assert_equal Holes.Guard_undecided else_g.guard_outcome
        | rs -> assert_failure (Printf.sprintf "expected 2 guards, got %d" (List.length rs)));
       (* The caller's callback runs only in the other branch. The signature
          implies its requirement, so the report cannot show a charge; the
@@ -10555,12 +10562,15 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       not_needed (curried "if ? then g (k + 1) m else m");
       not_needed (loop "if ? then g (k + 1) else 0");
       not_needed (loop "if ? then g (k + 1) else x");
-      (* A constant guard types the loop once an arm may be dead. *)
+      (* A constant guard types the loop once an arm may be dead. Others do
+         not. *)
       let dead = !Defs.nodeadcode in
       Defs.nodeadcode := false;
       Fun.protect ~finally:(fun () -> Defs.nodeadcode := dead) (fun () ->
           let source = loop "if ? then g (k + 1) else k" in
-          assert_equal ~msg:source ~printer (Holes.Guard_not_needed, None) (report source);
+          assert_equal ~msg:source ~printer
+            (Holes.Guard_undecided, Some (unconfirmed "f" "numerical abduction failed"))
+            (report source);
           ignore (infer_source (splice source "0 <= 1")));
       (* The other arm's own loop leaves its result unknown, not different. *)
       let own_loop = loop
@@ -10747,6 +10757,11 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       let not_needed ?(guards = ["1 <= k"; "k <= 4"; "0 <= k && k <= 0"]) source =
         expect Holes.Guard_not_needed None source;
         List.iter (types source) guards in
+      (* The branches agree, and only some guards type the program. *)
+      let unconfirmed ?(item = "f") ?(msg = "numerical abduction failed") ~guards source =
+        expect Holes.Guard_undecided (Some (unconfirmed item msg)) source;
+        assert_rejects source Num_abduction ("external let unknown : Bool = \"true\"\n" ^ splice source "unknown");
+        List.iter (types source) guards in
       let follows source good bad =
         expect Holes.Guard_undecided
           (Some "the recursive branch needs a guard to return the result of the else branch")
@@ -10900,7 +10915,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       List.iter (fun source -> open_ source; types source "0 <= k")
         [less ^ exactly ^ written ^ "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)";
          less ^ exactly ^ loop "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)"];
-      not_needed ~guards:["k <= 4"]
+      unconfirmed ~item:"g" ~guards:["k <= 4"]
         ("external up : ∀n. Integer n → ∃m[n + 1 ≤ m]. Integer m\n\
           let rec g : ∀n[0 ≤ n]. Integer n → Integer n = fun k ->\n\
           \  if ? then g (k + 1) - 1 else (let _ = g (k - 5) in k)");
@@ -11074,13 +11089,13 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       not_needed ~guards:["1 <= i"; "n <= i"]
         "let f n = let rec l j k = eif j <= k then j + k else l (j - k) k in\n\
          let rec g i j = if ? then () else (let u = l j n in g (i + 1) u) in g 1 1";
-      (* A constant guard types the program once an arm may be dead. *)
+      (* A constant guard types the program once an arm may be dead. Others do
+         not. *)
       let dead = !Defs.nodeadcode in
       Defs.nodeadcode := false;
       Fun.protect ~finally:(fun () -> Defs.nodeadcode := dead) (fun () ->
           let source = loop "if ? then k else k + 1" in
-          expect Holes.Guard_not_needed None source;
-          types source "0 <= 1"));
+          unconfirmed ~guards:["0 <= 1"] source));
   "#960 guard: a recursive result that depends on the argument withholds the edit" >:: (fun () ->
       let withheld source =
         let r, g = single_guard source in

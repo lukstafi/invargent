@@ -28,6 +28,8 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let id : ∀a. a → a = "fun x -> x"
 external let close : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j = "fun x -> x"
 external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = "fun _ x -> x"
+external let need_zero : Integer 0 → Bool = "fun _ -> true"
+external let less : ∀i, j[i + 1 ≤ j]. Integer i → Integer j → () = "fun _ _ -> ()"
 external let unknown : Bool = "true"
 |}
 
@@ -249,9 +251,23 @@ let own_definition own other (own_first, use) =
   let own = "(" ^ own ^ ")" in
   if own_first then loop own other use else loop other own use
 
+(* A loop whose definition, or one inside it, holds the choice, below a caller
+   that wants a value of the type [result] (#1200). *)
+let returning result use nested choice =
+  let body = if nested then "(let rec o i = (" ^ choice ^ ") in o k)" else choice in
+  "let f : ∀n. Integer n → " ^ result ^ " = fun x -> let rec g k = " ^ body ^ " in " ^ use
+let choose (first, second) = "if ? then " ^ first ^ " else " ^ second
+
+(* What a branch requires for itself: it can hold for every argument that the
+   loop meets, for no argument, or for none at last. *)
+let requirements = [
+  "(need_pos k; 0)"; "(need_pos k; g (k - 1))"; "(need_pos k; g (k + 1))"; "(need_pos x; k)";
+  "(less x (x - 1 + 1); 1)"; "(less x (x + 1); 1)";
+  "(if 0 <= k then (if 0 <= k then g k else x - 1) else x)";
+]
+
 let inner_index = "#1154: no claim where the inner branches need one index"
 let dead_arm = "the result makes an arm of a later match unreachable"
-let written_type = "the written type fails whatever the guard is"
 
 let families = [
   { name = "a closure's branch"; step = 7;
@@ -279,14 +295,7 @@ let families = [
         ["let _ = g x in ()"; "assert num x <= (g x); ()";
          local_precondition ^ "h 1"; local_precondition ^ "h 0"];
     marks = "==rr==r!=rrrrrr=rrrrrrr!r";
-    known = [
-      written_type, [
-        {|let f : ∀n. Integer n → () = fun x -> let rec g k = if ? then g (k - 1) else (if x <= 0 then x else g (k - 1)) in let rec h y = assert num y <= (g y); () in h 0|},
-        Rejected (No_guard_needed);
-        {|let f : ∀n. Integer n → () = fun x -> let rec g k = if ? then x else g (k - 1) in let rec h y = assert num y <= (g y); () in h 0|},
-        Rejected (No_guard_needed);
-      ];
-    ] };
+    known = [] };
   { name = "a curried loop's branch"; step = 3;
     programs = combine curried
         ["g (k - 1) m + 1"; "g (k - 1) (m + 1)"; "g k (m - 1) + 1"; "g m k";
@@ -317,6 +326,43 @@ let families = [
            ["let _ = g x in ()"; "assert num x <= (g x); ()"; local_precondition ^ "h 0";
             "let rec h y = (let _ = pick (g 1) (g y) in ()) in ()"]);
     marks = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr";
+    known = [] };
+  { name = "a caller that wants another type"; step = 7;
+    programs = combine (fun nested choice (result, use) ->
+        returning result use nested (choose choice))
+        [false; true]
+        (List.concat_map (fun first -> List.map (fun second -> first, second)
+                             ["0"; "k"; "x"; "True"; "()"])
+           ["g (k - 1)"; "g k"; "0"; "k"])
+        ["Bool", "g x"; "()", "g x"; "Integer n", "g x"; "Integer 0", "g x"; "Integer 1", "g x";
+         "Integer n", "g 0"; "()", "let _ = g x in ()"; "()", "assert num x <= (g x); ()";
+         "Bool", "positive (g x)"];
+    marks = "";
+    known = [] };
+  { name = "a loop that returns a function"; step = 7;
+    programs = combine (fun nested choice (result, use) ->
+        returning result use nested (choose choice))
+        [false; true]
+        (List.concat_map (fun first -> List.map (fun second -> first, second)
+                             ["need_zero"; "positive"; "(fun m -> positive m)"; "(fun m -> m)";
+                              "less k"])
+           ["g (k - 1)"; "positive"; "need_zero"])
+        ["Integer 1 → Bool", "g x"; "Integer 0 → Bool", "g x"; "Integer n → Bool", "g x";
+         "Bool → Bool", "g x"; "Bool", "g x 1"; "Bool", "g x 0"; "()", "let _ = g x in ()";
+         "Integer 1", "g x 1"];
+    marks = "";
+    known = [] };
+  { name = "a branch's own requirement"; step = 5;
+    programs = combine (fun first (own_first, second) (header, use) ->
+        let first, second = if own_first then second, first else first, second in
+        header ^ "let rec g k = " ^ choose (first, second) ^ " in " ^ use)
+        ["g (k - 1)"; "g k"; "0"; "k"]
+        (List.concat_map (fun r -> [false, r; true, r]) requirements)
+        ["let f x = ", "g x"; "let f x = ", "g 0"; "let f x = ", "let _ = g 3 in ()";
+         "let f : ∀n. Integer n → () = fun x -> ", "let _ = g x in ()";
+         "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "let _ = g x in ()";
+         "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "assert num 0 <= (g x); ()"];
+    marks = "";
     known = [] };
 ]
 

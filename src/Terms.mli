@@ -192,6 +192,10 @@ type answer = Defs.var_name list * formula
     refers to the same name in the nearest enclosing written scheme. *)
 type uexpr = (written_scheme option, unit) expr
 
+(** Applies the function to each immediate subexpression, the operands of
+    clause guards included. *)
+val map_subexprs : (uexpr -> uexpr) -> uexpr -> uexpr
+
 (** [map_written_schemes f bound e] replaces the written scheme of each local
     [let rec] in [e], outermost first, by [f bound' x loc scheme]. [bound']
     adds to [bound] the variables quantified by the enclosing local

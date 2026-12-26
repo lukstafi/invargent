@@ -1157,27 +1157,31 @@ type iexpr = (local_scheme_ref, (var_name * var_name)) expr
 
 type uexpr = (written_scheme option, unit) expr
 
-let rec map_written_schemes f bound (e : uexpr) : uexpr =
-  let aux = map_written_schemes f bound in
-  let aux_cl (p, guards, body) =
-    p, List.map (fun (a, b) -> aux a, aux b) guards, aux body in
+let map_subexprs f (e : uexpr) : uexpr =
+  let clause (p, guards, body) =
+    p, List.map (fun (a, b) -> f a, f b) guards, f body in
   match e with
   | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> e
-  | NumAdd (a, b, lc) -> NumAdd (aux a, aux b, lc)
-  | NumCoef (k, a, lc) -> NumCoef (k, aux a, lc)
-  | Cons (k, args, lc) -> Cons (k, List.map aux args, lc)
-  | App (a, b, lc) -> App (aux a, aux b, lc)
-  | Lam (ann, cls, lc) -> Lam (ann, List.map aux_cl cls, lc)
-  | ExLam (k, cls, lc) -> ExLam (k, List.map aux_cl cls, lc)
-  | Letrec (docu, None, x, a, b, lc) -> Letrec (docu, None, x, aux a, aux b, lc)
+  | NumAdd (a, b, lc) -> NumAdd (f a, f b, lc)
+  | NumCoef (k, a, lc) -> NumCoef (k, f a, lc)
+  | Cons (k, args, lc) -> Cons (k, List.map f args, lc)
+  | App (a, b, lc) -> App (f a, f b, lc)
+  | Lam (ann, cls, lc) -> Lam (ann, List.map clause cls, lc)
+  | ExLam (k, cls, lc) -> ExLam (k, List.map clause cls, lc)
+  | Letrec (docu, w, x, a, b, lc) -> Letrec (docu, w, x, f a, f b, lc)
+  | Letin (docu, p, a, b, lc) -> Letin (docu, p, f a, f b, lc)
+  | RuntimeFailure (a, lc) -> RuntimeFailure (f a, lc)
+  | AssertLeq (a, b, c, lc) -> AssertLeq (f a, f b, f c, lc)
+  | AssertEqty (a, b, c, lc) -> AssertEqty (f a, f b, f c, lc)
+
+let rec map_written_schemes f bound (e : uexpr) : uexpr =
+  let aux = map_written_schemes f bound in
+  match e with
   | Letrec (docu, Some w, x, a, b, lc) ->
     let (vs, _, _) as scheme = f bound x lc w.scheme in
     let inner = map_written_schemes f (add_vars vs bound) in
     Letrec (docu, Some { w with scheme }, x, inner a, aux b, lc)
-  | Letin (docu, p, a, b, lc) -> Letin (docu, p, aux a, aux b, lc)
-  | RuntimeFailure (a, lc) -> RuntimeFailure (aux a, lc)
-  | AssertLeq (a, b, c, lc) -> AssertLeq (aux a, aux b, aux c, lc)
-  | AssertEqty (a, b, c, lc) -> AssertEqty (aux a, aux b, aux c, lc)
+  | e -> map_subexprs aux e
 
 type answer = var_name list * formula
 (** The annotation, besides providing the type scheme, tells whether
