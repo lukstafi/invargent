@@ -89,7 +89,6 @@ val package_view : Terms.typ_scheme -> Terms.typ list ->
 (** The checks of a hole's report that refuse where they lack information
     (#1153). *)
 val hides_bound : (int * (Defs.var_name list * Terms.formula)) list -> int -> bool
-val fixes_index : Terms.formula -> Terms.subst -> Terms.typ list -> bool
 
 (** Tests can observe each candidate tried by the guarded domain filter. *)
 val solved_index_witnesses :
@@ -185,6 +184,13 @@ val build_alias_candidate :
 (** Where a constraint holds an atom: asserted under the given premises,
     itself a premise, or one of several alternatives. *)
 type position = Asserted of Terms.formula | Premise | Alternative
+
+(** Whether an answer gives the hole's type an index that the constraint
+    does not prove (#1211). [binders] gives the premises of patterns with the
+    variables that each binds. *)
+val picks_index :
+  ?binders:(Terms.atom * Defs.VarSet.t) list -> (position * Terms.atom) list -> Terms.subst ->
+  given:Terms.formula -> locals:Terms.typ list -> Terms.typ -> bool
 
 (** Atoms with a tag and a position, and what the body of each inferred
     definition asserts once more at its calls. The copies hold at most
