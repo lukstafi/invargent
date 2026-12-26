@@ -151,6 +151,11 @@ val fork_for_diagnostics :
     {!Checker.session}. *)
 val checker_accept : Checker.session -> Terms.annot_item list -> verdict
 
+(** Whether the checker accepts [items] in a program with [declarations]. This
+    is for a report on an unfinished program, so nothing is printed or logged,
+    and a missing solver counts as a refusal. *)
+val checker_agrees : declarations:Terms.annot_item list -> Terms.annot_item list -> bool
+
 val gamma : driver -> (string * Terms.typ_scheme) list
 val reusable_cycle_schemes : driver -> Terms.typ_scheme list
 

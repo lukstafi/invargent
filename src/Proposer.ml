@@ -166,6 +166,23 @@ let checker_accept session items =
   | Checker.Rejected { refuted = true; _ } as exn -> Refuted exn
   | Checker.Rejected { refuted = false; _ } as exn -> Undecided exn
 
+let checker_agrees ~declarations items =
+  let verbose = !Checker.verbose and log_file = !Checker.log_file and log = !Smt.log in
+  Fun.protect
+    ~finally:(fun () ->
+        Checker.verbose := verbose;
+        Checker.log_file := log_file;
+        Smt.log := log)
+    (fun () ->
+       Checker.verbose := false;
+       Checker.log_file := "";
+       Smt.log := None;
+       match Checker.with_session ~declarations (fun session ->
+           checker_accept session items) with
+       | Accepted | Accepted_original -> true
+       | Refuted _ | Undecided _ -> false
+       | exception Defs.Report_toplevel _ -> false)
+
 let gamma d = d.gamma
 let reusable_cycle_schemes d = d.reusable_cycle_schemes
 let is_enabled d s = Strategy.consult ~enabled:d.enabled s

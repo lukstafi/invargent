@@ -2262,6 +2262,10 @@ let guard_not_needed ~guards source =
   expect_guard_without_edit Holes.Guard_not_needed None source;
   List.iter (guard_types source) guards
 
+let guard_undecided source =
+  let _, g = single_guard source in
+  assert_bool source (g.Holes.guard_outcome = Holes.Guard_undecided)
+
 let guard_follows_else source good bad =
   expect_guard_without_edit Holes.Guard_undecided
     (Some "the recursive branch needs a guard to return the result of the else branch") source;
@@ -10738,27 +10742,25 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
             (Holes.Guard_undecided, Some (unconfirmed "f" "numerical abduction failed"))
             (report source);
           ignore (infer_source (splice source "0 <= 1")));
-      (* The other arm's own loop leaves its result unknown, not different. *)
+      (* The other arm's own loop leaves its result unknown, not different.
+         With the checker on, inference then answers for it (#1155). *)
       let own_loop = loop
           "if ? then () else (let rec h j = if j <= 0 then g (k + 1) else h (j - 1) in h k)" in
-      let printer (outcome, reason) =
-        (match outcome with
-         | Holes.Guard_undecided -> "undecided: "
-         | Holes.Guard_not_needed -> "not needed: "
-         | _ -> "other: ") ^ Option.value ~default:"none" reason in
-      assert_equal ~msg:own_loop ~printer
-        (Holes.Guard_undecided,
-         Some "branch contains an unresolved local recursive definition") (report own_loop);
-      ignore (infer_source (splice own_loop "1 <= k")));
-  "#1155 guard: a branch's own definitions leave the report undecided" >:: (fun () ->
+      not_needed own_loop;
+      let checked = !Checker.enabled in
+      Checker.enabled := false;
+      Fun.protect ~finally:(fun () -> Checker.enabled := checked) (fun () ->
+          assert_equal ~msg:own_loop ~printer
+            (Holes.Guard_undecided,
+             Some "branch contains an unresolved local recursive definition")
+            (report own_loop)));
+  "#1155 guard: inference answers for a branch's own definitions" >:: (fun () ->
       let header =
-        "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
-         external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n\
-         external only_zero : Integer 0 → Bool\n\
+        "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
+         external let pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j = \"fun _ j -> j\"\n\
+         external let only_zero : Integer 0 → Bool = \"fun _ -> true\"\n\
          external let unknown : Bool = \"true\"\n" in
-      let undecided source =
-        assert_bool source
-          ((snd (single_guard source)).Holes.guard_outcome = Holes.Guard_undecided) in
+      let undecided = guard_undecided in
       let unguarded source = replace_once ~sub:"?" ~by:"unknown" source in
       let unit = "let f : ∀n. Integer n → () = fun x -> " in
       let loop ?(caller = "let f x = ") ?(use = "g x") arms =
@@ -10804,18 +10806,118 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
              "if ? then g (k - 1) else (let rec h j = j in h 0)";
            Num_abduction, loop ~caller:"let f : ∀n. Integer n → Integer 1 → Bool = fun x -> "
              "if ? then g (k - 1) else (let rec h j = only_zero in h k)"]);
-      (* These type without a guard. A check that reads the definition's body
-         could say that no guard is needed. *)
-      List.iter (fun source ->
-          undecided source;
-          ignore (infer_source (unguarded source)))
+      let not_needed source =
+        guard_not_needed ~guards:[] source;
+        check_and_run (snd (infer_source (unguarded source))) in
+      List.iter not_needed
         [loop "if ? then g (k - 1) + 1 else (let rec h j = j in h k)";
+         loop "if ? then (let rec h j = j in h k) else k";
+         loop "if ? then (let rec h j = j in h k) else (let rec h j = j + 0 in h k)";
+         (* The definition captures a value, or calls the enclosing loop. *)
          loop "if ? then g (k - 1) else (let rec h j = if j <= 0 then x else h (j - 1) in h k)";
+         loop "if ? then x else (let rec h j = if j <= 0 then g (k - 1) else h (j - 1) in h k)";
+         (* One definition inside another, and one used at two types. *)
          loop "if ? then k else (let rec h j = (let rec l i = j in l 0) in h k)";
-         loop "if ? then k else (let rec h j = (need_pos j; j) in h k)";
+         loop "if ? then k else (let rec h j = j in let _ = h True in h k)";
          loop (written "[1 ≤ i]");
          known "assert num @ <= 5; ()";
-         known "let rec h y = assert num y <= @; () in h 3"]);
+         known "let rec h y = assert num y <= @; () in h 3";
+         header ^ "let f : ∀n. Integer n → ∃k. Integer k = fun x -> \
+                   eif ? then x else (let rec h j = j in h x)"];
+      guard_not_needed ~guards:["0 <= 0"; "1 <= x"]
+        "let f : ∀n. Integer n → Bool → () = fun x b -> \
+         match b with _ when ? -> (let rec h j = () in h x) | _ -> ()";
+      (* The definition uses an earlier one that has a hole, and one that
+         returns a package. *)
+      let after_others = header ^
+        "let half : ∀n. Integer n → Integer n = fun x -> if ? then x else x\n\
+         let either : ∀n. Integer n → ∃k. Integer k = fun x -> eif unknown then x else 0\n\
+         let f : ∀n. Integer n → ∃k. Integer k = fun x -> \
+         eif ? then half x else (let rec h j = j in either (h x))" in
+      assert_equal ~msg:after_others [Holes.Guard_not_needed; Guard_not_needed]
+        (List.map (fun (_, g) -> g.Holes.guard_outcome) (guard_reports after_others)));
+  "#1155 guard: no claim that the program does not support" >:: (fun () ->
+      let header = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
+                    external let unknown : Bool = \"true\"\n" in
+      let own = "branch contains an unresolved local recursive definition" in
+      let undecided reason source =
+        expect_guard_without_edit Holes.Guard_undecided (Some reason) source in
+      (* The report keeps its own reason when inference refuses. *)
+      undecided own (header ^ "let f x = let rec g k = \
+                               if ? then k else (let rec h j = j + 1 in h k) in g x");
+      (* Without a guard, [f] types at fewer arguments. *)
+      let narrowed reason scheme source =
+        let source = header ^ source in
+        undecided reason source;
+        assert_scheme scheme "f" (splice_guard source "unknown") in
+      let needs = "if ? then k else (let rec h j = (need_pos j; j) in h k)" in
+      let loop body = "let f x = let rec g k = " ^ body ^ " in g x" in
+      narrowed own "∀n[1 ≤ n]. Integer n → Integer n" (loop needs);
+      let unproved = "the branch does not check at the types inferred without it: \
+                      Quantifier violation" in
+      narrowed unproved "∀k, n[1 ≤ k + n]. Integer n → Integer k → ()"
+        "let f x y = if ? then () else (let rec h j = need_pos (j + y) in h x)";
+      narrowed unproved "∀n. Integer n → Integer n → Integer n"
+        "let f x y = if ? then x + 0 else (let rec h j = j + 0 in h y)";
+      let tuple = "let (f, u) = ((fun x y -> if ? then x + 0 else (let rec h j = j + 0 in h y)), ())" in
+      undecided unproved tuple;
+      guard_not_needed ~guards:[] (replace_once ~sub:"h y" ~by:"h x" tuple);
+      (* The rest of [f] asks as much, or a written type fixes what it asks. *)
+      List.iter (fun source ->
+          guard_not_needed ~guards:["unknown"] (header ^ source))
+        [loop ("(assert num 1 <= k; " ^ needs ^ ")");
+         "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun k -> " ^ needs];
+      (* Inference accepts branches that differ here, and the checker refuses
+         them. *)
+      let differ = header ^ "external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n\
+                             let f : ∀n. Integer n → () = fun x -> let rec g k = \
+                             if ? then x else (let rec h j = j + 1 in h k) in \
+                             let rec h y = (let _ = pick (g 1) (g y) in ()) in ()" in
+      undecided own differ;
+      (match Checker.check_program (snd (infer_source (splice_guard differ "unknown"))) with
+       | () -> assert_failure "the checker accepts branches that differ"
+       | exception Checker.Rejected {refuted; _} -> assert_bool differ refuted);
+      (* Every [Cargo] has a nonnegative index, unless a later constructor says
+         otherwise. *)
+      let cargo = "datatype Cargo : int\n\
+                   datacons Load : ∀n[0 ≤ n]. Integer n ⟶ Cargo n\n\
+                   external consume : ∀n[0 ≤ n]. Cargo n → Bool\n\
+                   let f : ∀n. Cargo n → Bool = fun x -> \
+                   if ? then True else (let rec h y = consume x in h x)\n" in
+      guard_not_needed ~guards:[] cargo;
+      undecided own (cargo ^ "datacons Owed : Cargo (-1)\n");
+      let harmless = loop "if ? then g (k - 1) + 1 else (let rec h j = j in h k)" in
+      let enabled = !Checker.enabled in
+      Fun.protect ~finally:(fun () -> Checker.enabled := enabled) (fun () ->
+          Checker.enabled := false;
+          undecided own harmless;
+          Checker.enabled := true;
+          guard_not_needed ~guards:[] harmless);
+      (* The checker's own output stays out of the report. *)
+      let log = Filename.temp_file "invargent_check" ".smt2" in
+      Fun.protect ~finally:(fun () -> Sys.remove log) (fun () ->
+          let report args = fst (assert_guard_cli ~stderr:(incomplete_note 1)
+                                ~args:("-holes_json" :: args) harmless) in
+          assert_equal ~printer:Fun.id (report [])
+            (report ["-check_verbose"; "-check_log"; log]);
+          assert_equal ~printer:Fun.id "" (input_file log));
+      (* The checker takes no program with a hole. *)
+      let two_holes = loop "((if ? then () else ()); \
+                            (if ? then k else (let rec h j = j in h k)))" in
+      assert_equal ~msg:two_holes [None; Some own]
+        (List.sort compare (List.map (fun (_, g) -> g.Holes.guard_reason)
+                              (guard_reports two_holes)));
+      List.iter (fun (source, reason) ->
+          match guard_reports (header ^ source) with
+          | [_, g] ->
+            assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+              (Some reason) g.Holes.guard_reason
+          | _ -> assert_failure source)
+        [loop "if ? then (let rec h j = j in h ?) else k", "then branch contains an unresolved hole"];
+      undecided "unwritten eif has no written existential result type"
+        "let f x = eif ? then x else (let rec h j = j in h x)";
+      (* No branch defines a function here, and the report is as before. *)
+      undecided unproved "let f x y = if ? then x else y");
   "#1200 guard: no claim that inference refuses to confirm" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -11397,9 +11499,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       helper_refused ~above:Type_abduction ~below:Type_abduction ~at:Type_abduction
         "let rec h j = True in h k";
       let harmless = loop "if ? then g (k - 1) + 1 else (let rec h j = j in h k)" in
-      expect Holes.Guard_undecided
-        (Some "branch contains an unresolved local recursive definition") harmless;
-      types harmless "0 <= k && k <= 0";
+      not_needed ~guards:["0 <= k && k <= 0"] harmless;
       (* A result proposed for the calls has to meet the requirements of the
          [else] arm too. *)
       let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
