@@ -10650,6 +10650,135 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
          loop (written "[1 ≤ i]");
          known "assert num @ <= 5; ()";
          known "let rec h y = assert num y <= @; () in h 3"]);
+  "#1200 guard: no claim that inference refuses to confirm" >:: (fun () ->
+      let header =
+        "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
+         external let need_zero : Integer 0 → Bool = \"fun _ -> true\"\n\
+         external let less : ∀i, j[i + 1 ≤ j]. Integer i → Integer j → () = \"fun _ _ -> ()\"\n\
+         external let unknown : Bool = \"true\"\n" in
+      let printer (outcome, reason) =
+        (match outcome with
+         | Holes.Guard_undecided -> "undecided: "
+         | Holes.Guard_not_needed -> "not needed: "
+         | _ -> "other: ") ^ Option.value ~default:"none" reason in
+      let report source =
+        match refused_guard_reports source with
+        | [_, g] -> g
+        | rs -> assert_failure (Printf.sprintf "%d reports for %s" (List.length rs) source) in
+      let unguarded source = replace_once ~sub:"?" ~by:"unknown" source in
+      let kept source =
+        let source = header ^ source in
+        let g = report source in
+        assert_equal ~msg:source ~printer (Holes.Guard_not_needed, None)
+          (g.Holes.guard_outcome, g.guard_reason);
+        check_and_run (snd (infer_source (unguarded source))) in
+      let withheld ?(reason = unconfirmed "f") (expected, msg) source =
+        let source = header ^ source in
+        let g = report source in
+        assert_equal ~msg:source ~printer (Holes.Guard_undecided, Some (reason msg))
+          (g.Holes.guard_outcome, g.guard_reason);
+        assert_equal ~msg:source None g.else_status;
+        assert_equal ~msg:source None g.guard_edit;
+        assert_rejects source expected (unguarded source) in
+      let abduction = Num_abduction, "numerical abduction failed" in
+      let unit = "let f : ∀n. Integer n → () = fun x -> " in
+      let loop result arms = "let f : ∀n. Integer n → " ^ result ^ " = fun x -> let rec g k = "
+                             ^ arms ^ " in g x" in
+      (* Each program that a caller, a branch or a written type refuses stands
+         beside one that types. *)
+      withheld abduction (unit ^ "assert num (if ? then 4 else 4) <= 3; ()");
+      kept (unit ^ "assert num (if ? then 4 else 4) <= 5; ()");
+      let zero = "if ? then g (k - 1) else 0" in
+      withheld (Type_mismatch, "Type mismatch") (loop "Bool" zero);
+      kept (loop "Integer 0" zero);
+      let applied = "if ? then g (k - 1) else need_zero" in
+      withheld abduction (loop "Integer 1 → Bool" applied);
+      kept (loop "Integer 0 → Bool" applied);
+      let nested base use =
+        unit ^ "let rec g k = (let rec o i = (if ? then g (k - 1) else " ^ base ^ ") in o k) in "
+        ^ use in
+      withheld abduction (nested "k" "let _ = g x in ()");
+      kept (nested "0" "let _ = g x in ()");
+      let inner_ifs premise =
+        "let f x = let rec g k = if ? then g k else (if 0 <= k then (if " ^ premise
+        ^ " then g k else x) else x) in let _ = g x in ()" in
+      withheld (Unreachable_arm, "Unreachable match arm") (inner_ifs "0 <= k");
+      kept (inner_ifs "1 <= k");
+      let bound upper =
+        "let f x = let rec g k = if ? then g k else (less x (" ^ upper ^ "); 1) in \
+         let _ = g x in ()" in
+      withheld abduction (bound "x - 1 + 1");
+      kept (bound "x + 1");
+      (* The other branch alone needs [1 <= i], and its own call breaks it. *)
+      let counting base = "let f x = let rec g i = if ? then () else (need_pos " ^ base
+                          ^ "; g (i - 1)) in g 0" in
+      withheld abduction (counting "i");
+      kept (counting "1");
+      let contract = Source "The written type of f is a contract" in
+      let caller precondition use =
+        "let f : ∀n" ^ precondition ^ ". Integer n → () = fun x -> " ^ use in
+      List.iter (fun use ->
+          withheld (contract, "numerical abduction failed") (caller "" use);
+          kept (caller "[0 ≤ n]" use))
+        ["let rec g k = if ? then x else g (k - 1) in let rec h y = assert num y <= (g y); () in h 0";
+         "let rec g k = if ? then g (k - 1) else (if x <= 0 then x else g (k - 1)) in \
+          let rec h y = assert num y <= (g y); () in h 0"];
+      (* The written type fails already with the hole open, so the report needs
+         no second run to withdraw the claim. *)
+      let fails = "the written type of f fails whatever fills the hole" in
+      let beside = "assert num 0 <= x; let _ = (if ? then 4 else 4) in ()" in
+      withheld ~reason:Fun.id (contract, fails) (caller "" beside);
+      kept (caller "[0 ≤ n]" beside);
+      let cli args = let _, out, _, produced = run_hole_cli ~args (header ^ caller "" beside) in
+        assert_equal ~printer:(String.concat ", ") [] produced;
+        out in
+      let has out text = assert_bool out (contains out text) in
+      has (cli []) ("guard (if): undecided (" ^ fails ^ ")");
+      has (cli ["-holes_json"])
+        ("\"status\": \"undecided\", \"condition\": [], \"carriers\": [], \
+          \"else_status\": null, \"else_checks\": null, \"else_reason\": null, \
+          \"reason\": \"" ^ fails ^ "\", \"replacement\": null"));
+  "#1200 guard: the second inference leaves the rest of the run alone" >:: (fun () ->
+      let header = "external let unknown : Bool = \"true\"\n" in
+      let choice = "let f x = let rec g k = if ? then g (k - 1) else " in
+      let after = " in g x\nlet h y = eif y <= 0 then y else y + 1\n\
+                   let i : ∀n[0 ≤ n]. Integer n → Integer n = fun z -> let u = h z in if u <= 0 then ? else z\n" in
+      (* The later reports are those of the program without the guard hole,
+         apart from the type of [f]. *)
+      let texts source =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let reports = ref [] in
+        ignore (infer_program ~check:false ~on_holes:(fun rs -> reports := rs @ !reports)
+                  (InvarGenT.parse (Lexing.from_string source)));
+        List.filter_map (fun r ->
+            if r.Holes.item = "f" then None
+            else Some (Format.asprintf "%a" (Holes.pr_report ?source:None)
+                         { r with loc = Defs.dummy_loc;
+                                  bindings = List.filter (fun b -> b.Holes.name <> "f") r.bindings }))
+          !reports in
+      let program base = header ^ choice ^ base ^ after in
+      let expected = texts (replace_once ~sub:"if ?" ~by:"if unknown" (program "0")) in
+      assert_equal ~printer:string_of_int 1 (List.length expected);
+      (* The second inference types the first and refuses the second. *)
+      List.iter (fun base ->
+          assert_equal ~msg:(program base) ~printer:(String.concat "\n")
+            expected (texts (program base))) ["0"; "k"];
+      (* Each hole is judged with the others open. *)
+      let two bound =
+        header ^ "let f : ∀n. Integer n → () = fun x -> let a = (if ? then 1 else 1) in \
+                  let b = (if ? then 2 else 2) in assert num a <= 1; assert num b <= " ^ bound
+        ^ "; ()" in
+      let outcomes source = List.map (fun (_, g) -> g.Holes.guard_outcome)
+          (refused_guard_reports source) in
+      assert_equal [Holes.Guard_not_needed; Guard_not_needed] (outcomes (two "2"));
+      assert_equal [Holes.Guard_not_needed; Guard_undecided] (outcomes (two "1")));
+  "#1200 guard: eif and when holes" >:: (fun () ->
+      let outcome source = (snd (single_guard source)).Holes.guard_outcome in
+      List.iter (fun source -> assert_equal ~msg:source Holes.Guard_not_needed (outcome source))
+        ["let f : ∀n. Integer n → ∃k[n ≤ k]. Integer k = fun x -> eif ? then x + 1 else x";
+         "let f : ∀n. Integer n → () = fun x -> \
+          assert num (match x with _ when ? -> 4 | _ -> 4) <= 5; ()"]);
   "#1105 guard: a caller's assertion is checked under its own premises" >:: (fun () ->
       let program ?(caller = "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ") use =
         recursive_guard ~caller ~use "g (k - 1) + 1" in
