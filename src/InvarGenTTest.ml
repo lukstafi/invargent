@@ -25709,6 +25709,128 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                     "let h = efunction x -> g x, x\n",
                     "∃m[n ≤ m]. (∃k[LOW ≤ k]. Integer k, Integer m)"]));
 
+           "#1203: chains of aliases of a package infer, verify and run alike" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1203_chain_" (fun dir ->
+                 let source = producers ^
+                   "let written : (∃k[1 ≤ k]. Integer k, Integer 1) → ∃k[1 ≤ k]. Integer k =\n\
+                    \  efunction (a, b) -> let rec q = a in let rec r = q in r\n\
+                    let made = g 3\n\
+                    let chain : ∃k[3 ≤ k ∧ k ≤ 4]. Integer k = let rec q = made in let rec r = q in r\n\
+                    let bound x = let (a, b) = (g x, 1) in let rec q = a in let rec r = q in r\n\
+                    let long x = let (a, b) = (g x, 1) in\n\
+                    \  let rec q = a in let rec r = q in let rec s = r in let rec t = s in t\n\
+                    let inner x = let (a, b) = (g x, 1) in let rec r = (let rec q = a in q) in r\n" in
+                 let ml = Filename.concat dir "p.ml" in
+                 let output () =
+                   printed_by ml
+                     "let shown p : int = Obj.obj (Obj.field (Obj.repr p) 0)\n\
+                      let () = List.iter (fun n -> print_string (string_of_int n ^ \" \"))\n\
+                      [shown (written (Obj.magic made, 1)); shown chain; shown (bound 5); shown (long 6); shown (inner 7)]\n" in
+                 let expected = "3 3 5 6 7 " in
+                 let src_file = Filename.concat dir "p.gadt" in
+                 write_text_file src_file source;
+                 accepted "infer" (run_invargent_cli [src_file]);
+                 assert_equal ~msg:"inferred" ~printer:Fun.id expected (output ());
+                 Sys.remove ml;
+                 accepted "verify"
+                   (verify dir ~flags:[] source (input_file (Filename.concat dir "p.gadti")));
+                 assert_equal ~msg:"verified" ~printer:Fun.id expected (output ())));
+
+           "#1203: a chain of aliases of a package does not strengthen it" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1203_false_" (fun dir ->
+                 let body =
+                   "let h x = let (a, b) = (g x, 1) in let rec q = a in let rec r = q in r\n" in
+                 let check low =
+                   verify dir (producers ^ body)
+                     (Printf.sprintf "val h : ∀n[1 ≤ n]. Integer n → ∃k[%s ≤ k]. Integer k\n" low) in
+                 accepted body (check "n");
+                 refused body abduction (check "n + 1");
+                 let written low =
+                   Printf.sprintf
+                     "let h : (∃k[1 ≤ k]. Integer k, Integer 1) → ∃k[%s ≤ k]. Integer k = efunction (a, b) -> let rec q = a in let rec r = q in r\n" low in
+                 accepted "written" (infer (written "1"));
+                 refused "written" abduction (infer (written "2"))));
+
+           "#1203: a name of a function that returns a package is not opened" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1203_function_" (fun dir ->
+                 let inferred body typ =
+                   let interface = Aux.one_line (generate dir (producers ^ body)) in
+                   assert_bool (body ^ interface) (contains interface ("val h : " ^ typ)) in
+                 let same = "∀n[1 ≤ n]. () → Integer n → ∃k[" in
+                 List.iter (fun body -> inferred ("let h = fun () -> " ^ body ^ "\n") same)
+                   ["let rec j = g in let m = j in m";
+                    "let rec j = g in let rec l = j in let m = l in m";
+                    "let rec f = efunction x -> g x in let rec l = f in let m = l in m"];
+                 (* [apply] returns a package in one use and a number in the other. *)
+                 List.iter (fun body ->
+                     inferred ("let h = fun () -> let rec apply = fun f -> f 3 in " ^ body ^ "\n")
+                       "() → Integer 3")
+                   ["let rec choose = (function True -> g 3 | False -> apply g) in \
+                     let n = apply plain in n";
+                    "let rec again = apply in let r = apply g in let n = again plain in n"];
+                 List.iter (fun body ->
+                     inferred
+                       ("datatype Held\ndatacons Held : (∃k[3 ≤ k]. Integer k) ⟶ Held\n\
+                         let h = fun () -> let rec apply = fun f -> f 3 in " ^ body ^ "\n")
+                       "() → Integer 3")
+                   ["let rec again = apply in \
+                     let rec keep = (function Held p -> Held (apply (fun x -> p))) in \
+                     let n = again plain in n";
+                    "let rec again = apply in \
+                     let rec keep = (function Held p -> Held (again (fun x -> p))) in \
+                     let n = again plain in n";
+                    "let rec keep = (function Held p -> Held (apply (fun x -> p))) in \
+                     let n = apply plain in n"];
+                 (* One opening and one packing, not a package inside a package. *)
+                 let once = "() → ∃n[" in
+                 List.iter (fun body ->
+                     inferred ("let h = efunction () -> " ^ body ^ "\n") once)
+                   ["let rec j = g in let rec l = j in let r = l 3 in r";
+                    "let rec j = fun a b -> g b in let rec l = j in let m = l 1 in let r = m 3 in r";
+                    "let rec j = fun a b -> g b in let rec l = j in let r = l 1 3 in r";
+                    "let rec j = g in let rec l = fun x -> j x in let r = l 3 in r";
+                    "let rec j = g in let rec l = fun y -> j in let m = l 1 in let r = m 3 in r";
+                    "let rec j = efunction a -> let u = a in efunction b -> g b in j 1 3"]));
+
+           "#1203: an efunction can hide how many arguments it takes" >:: (fun () ->
+             (* A name bound to a partial application is taken for a package, so it is
+                refused. A full application, and an alias that waits for the number of
+                arguments, are not. *)
+             let mismatch = "Type mismatch" and diverges = "Answers do not converge" in
+             let unwritten body = "let h = efunction () -> let rec j = " ^ body ^ " in r\n" in
+             let written body =
+               "let h : () → ∃k[3 ≤ k]. Integer k = fun () -> let rec j = " ^ body ^ "\n" in
+             let accept source = accepted source (infer source) in
+             let refuse needle source = refused source needle (infer source) in
+             let curried = "efunction a -> efunction b -> g b" in
+             List.iter (fun (def, arg) ->
+                 refuse mismatch
+                   (unwritten (Printf.sprintf "%s in let m = j %s in let r = m 3" def arg));
+                 accept (written (Printf.sprintf "%s in j %s 3" def arg));
+                 accept
+                   (unwritten
+                      (Printf.sprintf "%s in let rec l = j in let m = l %s in let r = m 3" def arg));
+                 accept (written (Printf.sprintf "%s in let rec l = j in l %s 3" def arg)))
+               [curried, "1";
+                "efunction a -> let u = 1 in efunction b -> g b", "1";
+                "efunction a -> let u = 1 in (efunction x -> efunction y -> efunction b -> g b) 1 2", "1";
+                "efunction a -> (let u = 1 in efunction x -> efunction b -> g b) a", "1";
+                "(efunction True -> let _ = runtime_failure \"boom\" in 0 \
+                 | False -> efunction b -> g b)", "False"];
+             refuse mismatch ("let h = fun () -> let rec j = " ^ curried ^ " in let m = j 1 in m\n");
+             accept ("let h = fun () -> let rec j = " ^ curried ^ " in fun b -> j 1 b\n");
+             (* The type of [u] is open, so its [let] is decided last. *)
+             let late = "efunction a -> let u = a in efunction b -> g b in " in
+             refuse diverges (written (late ^ "let rec l = j in l 1 3"));
+             accept (written (late ^ "j 1 3"));
+             List.iter (fun (def, partial, full) ->
+                 refuse mismatch ("let rec f = " ^ def ^ partial ^ ")\n");
+                 accept ("let rec f = " ^ def ^ full ^ ")\n"))
+               ["efunction a -> efunction b -> (match a with True -> g b | False -> ",
+                "let m = f True in let r = m b in r", "let r = f True b in r";
+                "efunction a -> let u = a in efunction b -> eif u <= 0 then g b else (",
+                "let m = f (u - 1) in let r = m b in r", "let r = f (u - 1) b in r"]);
+
            "update keeps a forwarding contract that checks and replaces one that does not" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_upd_" (fun dir ->
                  let src_file = Filename.concat dir "p.gadt" in
