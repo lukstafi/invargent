@@ -84,7 +84,7 @@ jobs:
           INVARGENT_TEST_SLICE: ${{ matrix.slice }}/2
         run: opam exec -- dune test --no-buffer
 
-      - name: Smoke-test bench/evaluate.py, the regeneration controls and tools/diff_check_logs.py
+      - name: Smoke-test bench/evaluate.py, the regeneration controls and the comparison tools
         if: matrix.slice == 1
         env:
           PYTHONWARNINGS: "error::ResourceWarning"
@@ -92,6 +92,7 @@ jobs:
           opam exec -- python3 -B bench/test_evaluate.py
           opam exec -- python3 -B bench/test_regenerate.py
           opam exec -- python3 -B tools/test_diff_check_logs.py
+          opam exec -- python3 -B tools/test_diff_hole_reports.py
 
       - name: Test the apt package installers offline
         if: matrix.slice == 1
