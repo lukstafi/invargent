@@ -24,9 +24,15 @@
     [match True with ?] in its place (#1171). To fill the split is to put the
     same filling in both of its arms. The constructors [True] and [False] state
     no facts, so the split and each arm must report what the expression hole
-    reports. The test leaves out guard holes, whose reports have no goal to
-    fill. It runs without the checker. A lost requirement that every filling
-    meets goes unseen. *)
+    reports. {!judge_arms} fills a split whose arms do state facts, one arm at a
+    time, and compares each arm with its own report (#1207).
+
+    A wide sweep draws more programs than the fixed run. {!conclude} says how
+    its last line and exit status tell a full sweep from one that stopped.
+
+    The test leaves out guard holes, whose reports have no goal to fill. It runs
+    without the checker. A lost requirement that every filling meets goes
+    unseen. *)
 
 open OUnit
 
@@ -71,6 +77,8 @@ let fillings =
    "fun", "(fun z -> z)", Fun (a, a)]
 
 let integers = ["-1"; "0"; "4"]
+
+let sp = Printf.sprintf
 
 type outcome =
   | Accepted
@@ -133,12 +141,12 @@ let open_site site source = match site with
   | Expression -> source
   | Split -> replace_hole source "(match True with ?)"
 
-let fill ?(declare = "") ?(site = Expression) source filling =
+let fill ?(declare = "") ?(site = Expression) ?on_holes source filling =
   let filled = replace_hole source (match site with
       | Expression -> filling
       | Split -> Printf.sprintf "(match True with True -> %s | False -> %s)"
                    filling filling) in
-  match infer (declare ^ filled) with
+  match infer ?on_holes (declare ^ filled) with
   | () -> Accepted
   | exception exn ->
     try outcome_of_failure exn with exn ->
@@ -207,6 +215,8 @@ type verdict =
   | Excludes of string
   | Admits_and_excludes of string * string
   | Refuses_needlessly
+  | Raised of string
+  (** The judge itself stopped at this program, so there is no verdict. *)
 
 let show_verdict = function
   | Agrees -> "Agrees"
@@ -217,6 +227,7 @@ let show_verdict = function
   | Admits_and_excludes (admitted, excluded) ->
     Printf.sprintf "Admits_and_excludes (%S, %S)" admitted excluded
   | Refuses_needlessly -> "Refuses_needlessly"
+  | Raised msg -> Printf.sprintf "Raised {|%s|}" msg
 
 (** One character for each program a family draws. *)
 let mark = function
@@ -224,7 +235,7 @@ let mark = function
   | Some Agrees -> '='
   | Some Unsettled -> '?'
   | Some Refused -> 'r'
-  | Some (Admits _ | Excludes _ | Admits_and_excludes _ | Refuses_needlessly) -> '!'
+  | Some (Admits _ | Excludes _ | Admits_and_excludes _ | Refuses_needlessly | Raised _) -> '!'
 
 let is_disagreement verdict = mark (Some verdict) = '!'
 
@@ -267,6 +278,14 @@ let report_of ?(site = Expression) source =
      | rs -> assert_failure
                (Printf.sprintf "%d reports for %s" (List.length rs) source))
 
+let compare_names ~accepted ~lost ~excluded =
+  let show = String.concat " " in
+  match lost, excluded with
+  | [], [] -> if accepted = [] then Unsettled else Agrees
+  | _, [] -> Admits (show lost)
+  | [], _ -> Excludes (show excluded)
+  | _ -> Admits_and_excludes (show lost, show excluded)
+
 (** The report and the verdict on it. The [open_fillings] use the variables in
     the scope of the hole. A report of "any type" admits them, and a refusal
     is needless only when inference accepts them too. *)
@@ -298,12 +317,71 @@ let judge ?(open_fillings = []) ?callers ?site source =
           else List.filter (fun filling -> fill source filling = Mismatch) open_fillings in
         let excluded = names (fun (_, admitted, o) ->
             not admitted && o = Accepted) in
-        let show = String.concat " " in
-        (match lost, excluded with
-         | [], [] -> if accepted = [] then Unsettled else Agrees
-         | _, [] -> Admits (show lost)
-         | [], _ -> Excludes (show excluded)
-         | _ -> Admits_and_excludes (show lost, show excluded)) in
+        compare_names ~accepted ~lost ~excluded in
+    Some (report, verdict)
+
+(* What an arm gets in place of its hole: the integers, [u : Integer n] and its
+   negation. The facts of an arm bound [n], so the last two can suit one arm
+   and not the other. Every use below asks for an integer, and the families
+   above cover fillings of another type. *)
+let arm_fillings {Holes.name; scheme; _} = match name, scheme with
+  | "u", ([], _, (Terms.TCons (CNam "Integer", [Terms.Alien (Num_term
+      (NumDefs.Lin (1, 1, n)))]) as ty)) ->
+    List.filter (fun (name, _, _) -> List.mem name integers) fillings
+    @ ["u", "u", ty;
+       "-u", "neg u", Terms.(TCons (CNam "Integer", [num (NumDefs.Lin (-1, 1, n))]))]
+  | _ -> assert_failure ("not the integer u: " ^ name)
+
+(** Judges a program whose hole is [match s with ?] with [s : Signed n]. It
+    fills one arm at a time, leaves a hole in the other, and compares the
+    outcome with the filled arm's report.
+
+    The arms share one type, so inference refuses a filling that the other
+    arm's requirement excludes. Only when neither report excludes a filling
+    does its refusal show a lost requirement. *)
+let judge_arms ?callers source =
+  let names = ["Natural"; "Negative"] in
+  let fill arm filling =
+    let body name = if name = arm then filling else "?" in
+    fill ~on_holes:ignore source
+      (sp "Natural k -> %s | Negative -> %s" (body "Natural") (body "Negative")) in
+  match report_of source with
+  | None -> None
+  | Some r ->
+    let report = show_report r in
+    let verdict = match r.Holes.status, r.Holes.split with
+      | Holes.Unavailable _, _ ->
+        let accepts arm (_, filling, _) = fill arm filling = Accepted in
+        if List.for_all (fun arm -> List.for_all (accepts arm) fillings) names
+        then Refuses_needlessly else Refused
+      | Holes.Goal, Some {Holes.arms = [
+          Terms.PCons (Terms.CNam "Natural", _, _), Holes.Open natural;
+          Terms.PCons (Terms.CNam "Negative", _, _), Holes.Open negative]; _} ->
+        (* Filling the hole resets the state that the reports' types need. *)
+        let admitted arm =
+          (* The arm equates the index of its own variable with that of [u]. *)
+          let u = List.find (fun b -> b.Holes.name = "u") arm.Holes.bindings in
+          List.map (fun (name, filling, ty) ->
+              name, filling, admits ?callers {arm with Holes.bindings = [u]} ty)
+            (arm_fillings u) in
+        let judged = List.combine names [admitted natural; admitted negative] in
+        let suits_both name = List.for_all (fun (_, fillings) ->
+            List.exists (fun (n, _, admitted) -> n = name && admitted) fillings) judged in
+        let results = List.concat_map (fun (arm, fillings) ->
+            let results = List.map (fun (name, filling, admitted) ->
+                name, admitted, fill arm filling) fillings in
+            let some_integer = List.exists (fun (_, _, o) -> o = Accepted) results in
+            List.map (fun (name, admitted, o) ->
+                sp "%s:%s" arm name,
+                suits_both name && (o = Mismatch || o = Out_of_range && some_integer),
+                not admitted && o = Accepted,
+                o = Accepted) results) judged in
+        let names p = List.filter_map (fun ((name, _, _, _) as result) ->
+            if p result then Some name else None) results in
+        compare_names ~accepted:(names (fun (_, _, _, accepted) -> accepted))
+          ~lost:(names (fun (_, lost, _, _) -> lost))
+          ~excluded:(names (fun (_, _, excluded, _) -> excluded))
+      | _ -> assert_failure (sp "%s: %s" source report) in
     Some (report, verdict)
 
 (** {2 Programs} *)
@@ -313,7 +391,6 @@ type gen = {
   numeric_guard : bool;  (** Whether [u] may be compared with a number. *)
 }
 
-let sp = Printf.sprintf
 let pick g choices = List.nth choices (g.int (List.length choices))
 
 (* Each statement ends where the next one starts, so they concatenate. *)
@@ -499,6 +576,23 @@ let refining g x =
       ""; sp "let _ = (fun z -> (z, 0)) %s in " x;
       sp "let _ = (match v with True -> (let _ = %s in 0) | False -> 0) in " x] in
   if g.int 2 = 0 then under ^ beside else beside ^ under
+
+(* Uses of [h], the value of a split on [s : Signed n], beside [u : Integer n].
+   Some hold only where a guard on [u] or a second match on [s] says so, and
+   the facts of an arm can prove, contradict or leave open what they need. *)
+let split_uses g =
+  let ask () = pick g [
+      "positive h"; "positive (neg h)"; "below h 3"; "below h u"; "below u h";
+      "below h (neg u)"; "below 1 h"; "assert num h <= 3; True"; "assert num h <= u; True"] in
+  let use () = match g.int 5 with
+    | 0 -> sp "let _ = %s in " (ask ())
+    | 1 -> sp "let _ = (match s with Natural k -> %s | Negative -> True) in " (ask ())
+    | 2 -> sp "let _ = (match s with Natural k -> True | Negative -> %s) in " (ask ())
+    | _ ->
+      let guard = pick g ["0 <= u"; "u <= -1"; "u <= 2"; "-2 <= u"] in
+      sp "let m = function y when %s -> %s | _ -> True in " guard (ask ()) in
+  let first = use () in
+  if g.int 2 = 0 then first ^ use () else first
 
 (* The causes of the known disagreements. Those that name no issue are wider
    refusals that the header of [HoleObs.ml] states as its boundary. *)
@@ -735,6 +829,22 @@ let families = [
         Admits "-1";
       ];
     ] };
+]
+
+(* The hole of each program is a split on [s : Signed n]. The function has a
+   written signature. Without one, inference can accept a filling by refusing
+   the callers that reach its arm, and the arm's report describes those. *)
+let arm_families = [
+  { name = "arms with facts"; numeric_guard = true; open_fillings = []; callers = true;
+    generate = (fun g ->
+      let facts = pick g [""; ""; "[n ≤ 3]"; "[-3 ≤ n]"] in
+      let body = pick g [
+          format_of_string "let h = (match s with ?) in %sTrue";
+          "(fun h -> %sTrue) (match s with ?)"; "(fun h -> %sTrue) (match s with ?)"] in
+      sp "let f : ∀n%s. Signed n → Integer n → Bool = fun s u -> %s"
+        facts (sp body (split_uses g)));
+    marks = "r===?r?rrr===rrr?-r?-r=-=rr=rr";
+    known = [] };
 ]
 
 (* At [-1] some [v] meets either conclusion, and none meets both. *)
@@ -1070,7 +1180,7 @@ let named = [
 (* A family draws from a state of its own, so that a change to one leaves the
    others' programs alone. A new compiler may change what [Random] draws or
    the order it evaluates arguments in, and then the lists need their new
-   programs. A wide sweep stops when a family runs dry. *)
+   programs. A family that runs dry draws fewer than [count] programs. *)
 let programs ~seed ~count { name; numeric_guard; generate; _ } =
   let state = Random.State.make [| seed; Hashtbl.hash name |] in
   let g = { int = Random.State.int state; numeric_guard } in
@@ -1094,9 +1204,16 @@ let list_entries ~show title = function
       Printf.sprintf "  {|%s|},\n  %s;" source (show verdict) in
     [title ^ ":\n" ^ String.concat "\n" (List.map show_entry entries)]
 
-let judge_all ?site { open_fillings; callers; _ } sources =
+(* A program that stops the judge must not hide the verdicts on the rest. *)
+let judge_all judge sources =
   List.map (fun source ->
-      source, Option.map snd (judge ~open_fillings ~callers ?site source)) sources
+      source, match judge source with
+      | judged -> Option.map snd judged
+      | exception OUnitTest.OUnit_failure msg -> Some (Raised msg)
+      | exception exn -> Some (Raised (Printexc.to_string exn))) sources
+
+let judge_filled site { open_fillings; callers; _ } = judge ~open_fillings ~callers ~site
+let judge_filled_arms { callers; _ } = judge_arms ~callers
 
 (* The right side of a [let rec] is a value, and a [match] is not one, also
    under a constructor. Only a function around it makes it one. *)
@@ -1138,8 +1255,8 @@ let check_fixed_run ~mark ~show ~marks ~known ~found judged =
     @ changed in
   if problems <> [] then assert_failure (String.concat "\n" problems)
 
-let check_family family =
-  let judged = judge_all family (programs ~seed:fixed_seed ~count:fixed_count family) in
+let check_family judge family =
+  let judged = judge_all (judge family) (programs ~seed:fixed_seed ~count:fixed_count family) in
   check_fixed_run ~mark ~show:show_verdict ~marks:family.marks
     ~known:(known_entries family) ~found:(disagreements judged) judged
 
@@ -1156,7 +1273,108 @@ let check_family_splits family =
 
 let sweep_variable = "INVARGENT_HOLE_SWEEP"
 
-let sweep_family site family =
+let suite_name = "HoleFill"
+
+type sweep = {
+  title : string;
+  swept : family list;
+  judge : family -> string -> (string * verdict) option;
+  keep : string -> bool;  (** Whether to judge this program. *)
+}
+
+let sweeps = [
+  { title = "#1100: wide sweep"; swept = families;
+    judge = judge_filled Expression; keep = (fun _ -> true) };
+  { title = "#1171: wide sweep of splits"; swept = families;
+    judge = judge_filled Split; keep = can_split };
+  { title = "#1207: wide sweep of arms"; swept = arm_families;
+    judge = judge_filled_arms; keep = (fun _ -> true) };
+]
+
+let sweep_case { title; _ } family = String.concat ":" [suite_name; title; family.name]
+
+(** What a family leaves in the sweep's log once it has judged every program. *)
+type finished = {
+  case : string;
+  drawn : int;
+  judged : int;
+  raised : int;
+  unlisted : int;  (** Disagreements that no list names, with the [raised]. *)
+}
+
+(* OUnit runs the families in worker processes, which inherit this path. *)
+let sweep_log = ref None
+
+(** Call this before OUnit starts its workers. *)
+let start_sweep () = match Sys.getenv_opt sweep_variable with
+  | None | Some "" -> ()
+  | Some _ -> sweep_log := Some (Filename.temp_file "hole_sweep" ".log")
+
+let log_finished finished = match !sweep_log with
+  | None -> ()
+  | Some path ->
+    let ch = open_out_gen [Open_append; Open_binary] 0o600 path in
+    Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
+        Marshal.to_channel ch (finished : finished) [])
+
+let read_finished path =
+  let ch = open_in_bin path in
+  let rec read all = match (Marshal.from_channel ch : finished) with
+    | finished -> read (finished :: all)
+    | exception End_of_file -> all in
+  Fun.protect ~finally:(fun () -> close_in ch) (fun () -> read [])
+
+(** The exit status of a sweep that finished and found disagreements that no
+    list names. [Tests] exits 1 when a case fails for another reason, and 2
+    when its options are wrong. *)
+let status_disagreements = 3
+
+(** The line that ends a sweep, and the exit status, or [None] when none of the
+    sweep's [cases] is among the [results] of the selected cases. A family
+    outside [finished] stopped early, whatever stopped it. So did one that OUnit
+    stopped before it could list its disagreements. *)
+let conclude ~spec ~cases ~finished results =
+  let ran = List.filter (fun (case, _) -> List.mem case cases) results in
+  let finished = List.filter (fun f -> match List.assoc_opt f.case ran with
+      | Some OUnitTest.(RSuccess | RFailure _) -> true
+      | _ -> false) finished in
+  let is_finished (case, _) = List.exists (fun f -> f.case = case) finished in
+  let missing = List.filter (fun result -> not (is_finished result)) ran in
+  let total field = List.fold_left (fun sum f -> sum + field f) 0 finished in
+  let counts = sp "%d programs drawn, %d judged, %d stopped the judge, \
+                   %d disagreements outside the lists"
+      (total (fun f -> f.drawn)) (total (fun f -> f.judged))
+      (total (fun f -> f.raised)) (total (fun f -> f.unlisted)) in
+  if ran = [] then None
+  else if missing <> [] then
+    Some (sp "Hole sweep %s is INCOMPLETE: %d of %d families finished (%s). Not finished: %s"
+            spec (List.length ran - List.length missing) (List.length ran) counts
+            (String.concat "; " (List.map fst missing)), 1)
+  else
+    let failed = List.filter (function
+        | _, OUnitTest.(RSuccess | RSkip _) -> false
+        | _ -> true) results in
+    let explained (case, _) =
+      List.exists (fun f -> f.case = case && f.unlisted > 0) finished in
+    Some (sp "Hole sweep %s is complete: all %d families finished (%s)"
+            spec (List.length ran) counts,
+          if failed = [] then 0
+          else if List.for_all explained failed then status_disagreements
+          else 1)
+
+(** Ends the sweep that {!start_sweep} began. Prints its last line and returns
+    the exit status. *)
+let end_sweep results = match !sweep_log with
+  | None -> None
+  | Some path ->
+    let finished = read_finished path in
+    Sys.remove path;
+    let cases = List.concat_map (fun sweep ->
+        List.map (sweep_case sweep) sweep.swept) sweeps in
+    Option.map (fun (line, status) -> Printf.printf "%s\n%!" line; status)
+      (conclude ~spec:(Sys.getenv sweep_variable) ~cases ~finished results)
+
+let sweep_family sweep family =
   match Sys.getenv_opt sweep_variable with
   | None | Some "" ->
     skip_if true ("a wide sweep; set " ^ sweep_variable ^ "=SEED/COUNT to run it")
@@ -1166,27 +1384,71 @@ let sweep_family site family =
       | seed, count when count > 0 -> seed, count
       | _ | exception (Scanf.Scan_failure _ | Failure _ | End_of_file) ->
         assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
-    let sources = programs ~seed ~count family in
-    let judged = judge_all ~site family
-        (if site = Split then List.filter can_split sources else sources) in
+    let drawn = programs ~seed ~count family in
+    let judged = judge_all (sweep.judge family) (List.filter sweep.keep drawn) in
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
     let count kind = List.length (List.filter (fun (_, verdict) -> kind verdict) judged) in
-    Printf.printf "%s%s: %d programs judged: %d agree, %d refused, %d unsettled, \
+    let raised = count (function Some (Raised _) -> true | _ -> false) in
+    let with_verdict = count Option.is_some - raised in
+    Printf.printf "%s: %d programs judged: %d agree, %d refused, %d unsettled, \
                    %d with a lost requirement, %d with an excluded filling, \
-                   %d refused needlessly\n%!" family.name
-      (if site = Split then ", split" else "")
-      (count Option.is_some) (count ((=) (Some Agrees))) (count ((=) (Some Refused)))
+                   %d refused needlessly; %d stopped the judge\n%!"
+      (sweep_case sweep family) with_verdict
+      (count ((=) (Some Agrees))) (count ((=) (Some Refused)))
       (count ((=) (Some Unsettled)))
       (count (function Some (Admits _ | Admits_and_excludes _) -> true | _ -> false))
       (count (function Some (Excludes _ | Admits_and_excludes _) -> true | _ -> false))
-      (count ((=) (Some Refuses_needlessly)));
+      (count ((=) (Some Refuses_needlessly))) raised;
+    log_finished { case = sweep_case sweep family; drawn = List.length drawn;
+                   judged = with_verdict; raised; unlisted = List.length found };
     if found <> [] then
       assert_failure (String.concat "\n" (list_entries ~show:show_verdict
         (Printf.sprintf "%d disagreements outside the fixed run's list"
            (List.length found))
         (List.sort (fun (a, _) (b, _) ->
              compare (String.length a, a) (String.length b, b)) found)))
+
+(* The first program has two holes, so there is no one report to judge. *)
+let check_raised () =
+  let sources = [{|let f = fun u -> (?, ?)|}; {|let f = fun u -> let _ = positive ? in 0|}] in
+  match judge_all judge sources with
+  | [_, Some (Raised msg); _, Some Agrees] ->
+    assert_equal ~printer:Fun.id ("2 reports for " ^ List.hd sources) msg
+  | judged -> assert_failure (String.concat "\n" (List.map (fun (source, verdict) ->
+      source ^ ": " ^ Option.fold ~none:"none" ~some:show_verdict verdict) judged))
+
+let check_conclusion () =
+  let finished case unlisted = { case; drawn = 9; judged = 7; raised = 1; unlisted } in
+  let failure = OUnitTest.RFailure ("", None, None) in
+  let ends (what, finished, results, expected) =
+    assert_equal ~msg:what
+      ~printer:(Option.fold ~none:"no sweep" ~some:(fun (line, status) ->
+          sp "%s -- %d" line status))
+      (Option.map (fun (line, status) -> "Hole sweep 7/9 is " ^ line, status) expected)
+      (conclude ~spec:"7/9" ~cases:["a"; "b"] ~finished results) in
+  let full unlisted =
+    sp "complete: all 2 families finished (18 programs drawn, 14 judged, \
+        2 stopped the judge, %d disagreements outside the lists)" unlisted in
+  let short =
+    "INCOMPLETE: 1 of 2 families finished (9 programs drawn, 7 judged, \
+     1 stopped the judge, 3 disagreements outside the lists). Not finished: b" in
+  let open OUnitTest in
+  List.iter ends ([
+      "nothing to report", [finished "a" 0; finished "b" 0],
+      ["a", RSuccess; "b", RSuccess; "c", RSkip ""], Some (full 0, 0);
+      "a disagreement", [finished "a" 3; finished "b" 0],
+      ["a", failure; "b", RSuccess], Some (full 3, 3);
+      "another case that failed", [finished "a" 3; finished "b" 0],
+      ["a", failure; "b", RSuccess; "c", failure], Some (full 3, 1);
+      "no family of the sweep", [], ["c", failure], None;
+    ] @ List.map (fun (what, logged, result) ->
+      what, finished "a" 3 :: logged, ["a", failure; "b", result], Some (short, 1)) [
+      "a family that raised an exception", [], failure;
+      "a family that OUnit skipped", [], RSkip "";
+      "a family out of time before its list", [finished "b" 2], RTimeout Short;
+      "a worker that died before the list", [finished "b" 2], RError ("", None);
+    ])
 
 let check_named cause (source, report, verdict) =
   match judge ~callers:(cause = callers_choose) source with
@@ -1252,7 +1514,7 @@ let check_boundary (source, within, beyond) =
       [within, true, "accepted"; beyond, false, "refused"]
       (List.map try_integer [within; beyond])
 
-let tests = "HoleFill" >::: [
+let tests = suite_name >::: [
     "#1101: one value meets every implication" >:: (fun () ->
         List.iter check_joint joint);
     "#1159: inference refuses what the joint report excludes" >:: (fun () ->
@@ -1266,11 +1528,13 @@ let tests = "HoleFill" >::: [
     "#1151: the integers on both sides of a bound" >:: (fun () ->
         List.iter check_boundary boundaries);
     "#1100: fixed run" >::: List.map (fun family ->
-        family.name >:: (fun () -> check_family family)) families;
-    "#1100: wide sweep" >::: List.map (fun family ->
-        family.name >:: (fun () -> sweep_family Expression family)) families;
+        family.name >:: (fun () -> check_family (judge_filled Expression) family)) families;
     "#1171: a split reports what the hole reports" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family_splits family)) families;
-    "#1171: wide sweep of splits" >::: List.map (fun family ->
-        family.name >:: (fun () -> sweep_family Split family)) families;
-  ]
+    "#1207: fixed run of arms" >::: List.map (fun family ->
+        family.name >:: (fun () -> check_family judge_filled_arms family)) arm_families;
+    "#1207: a program that stops the judge does not stop a sweep" >:: check_raised;
+    "#1207: the last line tells a full sweep from a short one" >:: check_conclusion;
+  ] @ List.map (fun sweep ->
+    sweep.title >::: List.map (fun family ->
+        family.name >:: (fun () -> sweep_family sweep family)) sweep.swept) sweeps
