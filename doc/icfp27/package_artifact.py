@@ -19,7 +19,9 @@ In the replay's leading comment lines, require exactly one literal
 '# results_sha256:' field with one space and the published results digest.
 Ignore the CSV body when checking this link. In cross_host.json, require
 table_sha256 to match the four published CSVs before redaction and rewrite
-those four digests after redaction.
+those four digests after redaction. Require the fault patches, after redaction,
+to be exactly those of the catalogue published with the fault counts, by name
+and SHA-256.
 
 Use a stable, ordinary output directory and private temporary storage. Write
 the zip in a temporary directory inside the output directory, then hard-link it
@@ -52,6 +54,8 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "lean"))
 import check_paper_declarations as lean_citations
+sys.path.insert(0, str(ROOT / "bench"))
+import search_faults
 
 PAPER = "doc/icfp27"
 # Every ICFP source whose Lean citations CI checks. paper.tex only defines the macros.
@@ -210,10 +214,17 @@ def add_compiler(root, files):
     print(f"compiler {revision}, {len(rows)} programs")
 
 
-def check_catalogue(files):
-    """Require the packaged patches to be the ones behind the packaged fault counts."""
+def check_fault_patches(root, files):
+    """Require the patches written to `root` to be exactly those behind the fault counts."""
     if files[SF_CATALOGUE] != files[SF_MEASURED_CATALOGUE]:
         raise ValueError(f"{SF_CATALOGUE} has changed since the search-fault study was published")
+    catalogue = root / SF_CATALOGUE
+    # This compares each patch with its digest, but only the patches the catalogue names.
+    _, entries = search_faults.load_manifest(catalogue, catalogue.parent)
+    named = {entry["patch_path"].relative_to(root).as_posix() for entry in entries}
+    extra = {path for path in files if path.endswith(".patch")} - named
+    if extra:
+        raise ValueError(f"patches missing from {SF_CATALOGUE}: {', '.join(sorted(extra))}")
 
 
 def _rebind_digest(files, target_path, source_path, field, orig_digest):
@@ -284,6 +295,7 @@ def verify(root, files):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    check_fault_patches(root, files)
     count = subprocess.check_output(["ocaml", f"{PAPER}/count_checker.ml", "."], cwd=root)
     if count != files[f"{PAPER}/checker-lines.tex"]:
         raise ValueError("checker-lines.tex differs from the packaged checker size")
@@ -315,7 +327,6 @@ def main():
     publication = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).strip().decode()
     print(f"publication {publication}")
     files = snapshot(publication, PUBLISHED)
-    check_catalogue(files)
     files["README.md"] = files.pop(f"{PAPER}/artifact.md")
     select_proofs(files, cited_modules(snapshot(publication, CITING)))
     with tempfile.TemporaryDirectory() as tmp:

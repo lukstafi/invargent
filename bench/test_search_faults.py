@@ -253,6 +253,13 @@ class CatalogueAndPurity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 sf.load_manifest(m, td)
 
+    def test_recheck_reads_the_given_ablation_table(self):
+        with patch.object(sf, "run_ablation_other_type", return_value="") as run:
+            for words, path in (([], str(sf.ABLATION_CSV)), (["--ablation-csv", "t.csv"], "t.csv")):
+                with patch.object(sys, "argv", ["search_faults.py", "--ablation-other-type", *words]):
+                    sf.main()
+                run.assert_called_with(ablation_path=path)
+
     def test_select_ablation_other_type_preserves_five_cells(self):
         digest, cells = sf.select_ablation_other_type()
         self.assertEqual(len(digest), 64)

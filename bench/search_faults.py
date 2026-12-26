@@ -3,7 +3,8 @@
 
 Read only the trusted manifest (`bench/programs.tsv`), the settings that
 replace `-auto` in it (`bench/auto_settings.tsv`), its `.gadt` fixtures,
-`bench/results/ablation.csv`, `bench/search_faults/manifest.tsv`, the unified
+`bench/results/ablation.csv` or the table given as `--ablation-csv`,
+`bench/search_faults/manifest.tsv`, the unified
 patches it names, and previously written CSVs of this study. Patch purity
 reads only unified-diff `--- ` and `+++ ` headers; every patch must target
 search or inference files under `src/` and must never touch `src/Checker.ml`,
@@ -752,6 +753,8 @@ def main():
     mode.add_argument("--merge", nargs="+", help="batch CSV files to merge into results.csv")
     mode.add_argument("--retry-exports", action="store_true")
     ap.add_argument("--baseline-csv", default=str(RESULTS_DIR / "baseline.csv"))
+    ap.add_argument("--ablation-csv", default=str(ABLATION_CSV),
+                    help="table whose `other type` cells --ablation-other-type rechecks")
     ap.add_argument("--results-csv", default=str(RESULTS_DIR / "results.csv"))
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--out", help="absent output file path (default: stdout)")
@@ -760,7 +763,7 @@ def main():
     if args.baseline:
         text = run_baseline(jobs=args.jobs)
     elif args.ablation_other_type:
-        text = run_ablation_other_type()
+        text = run_ablation_other_type(ablation_path=args.ablation_csv)
     elif args.faults:
         ids = [s.strip() for s in args.faults.split(",") if s.strip()]
         text = run_fault_batch(ids, args.baseline_csv, jobs=args.jobs)

@@ -198,7 +198,7 @@ After any failure, start again with fresh `artifact` and `unpacked`
 directories. `package_artifact.py` refuses an archive whose
 `checker-lines.tex`, `numbers.tex` or `tables.tex` differs from the
 measured compiler and anonymized tables. It also refuses fault patches
-ported since the published study. Unpacking into a fresh directory and running `dune build`
+other than those of the published study. Unpacking into a fresh directory and running `dune build`
 with the three `cmp` checks additionally verifies that the zipped compiler
 builds from the trimmed Dune rules and that the archive's `README.md`
 commands reproduce all three TeX outputs byte for byte. To also check the
@@ -562,6 +562,9 @@ injects the same fault, and update its `patch_sha256` in the catalogue. The
 published counts are unaffected, because `results/search_faults/manifest.tsv`
 keeps the catalogue they were measured with. To replay the published study,
 check out the revision its headers name, which holds its patches and fixtures.
+That revision can predate the ablation table published with the counts. Copy the
+published table to a scratch directory and pass it to the recheck as
+`--ablation-csv`. (`f5916c7c` lacks the option, but already holds the table.)
 
 `bench/search_faults.py` drives the study using `src/FaultProbe.ml`, which
 runs inference without checker-guided `Proposer` backtracking, writes the

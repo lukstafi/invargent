@@ -122,6 +122,9 @@
   appendix.tex
   (glob_files sec-*.tex)
   %{project_root}/lean/check_paper_declarations.py
+  %{project_root}/bench/search_faults.py
+  %{project_root}/bench/mutation_study.py
+  %{project_root}/bench/evaluate.py
   %{project_root}/lean/lean-toolchain
   %{project_root}/lean/DatatypeInvariants.lean
   (glob_files_rec %{project_root}/lean/InvarGenT/*.lean)
