@@ -9271,7 +9271,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
                               Problem ({ p with assertion_goals = Check_assertion_goals (checked, comparisons) }, function
                                   | Ok ans -> Keep ans
                                   | Error { exn = (NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc)); _ } ->
-                                    let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
+                                    let keep = List.filter (fun (_, _, e) -> not (same_loc (expr_loc e) loc)) checked in
                                     if List.length keep > 1 && List.length keep < List.length checked
                                     then retry (keep :: rest) else retry rest
                                   | Error { refuted = true; _ } ->

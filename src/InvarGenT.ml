@@ -836,7 +836,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       Hashtbl.fold (fun (x, item_loc) (entry : Interface.val_entry) acc ->
           match acc with
           | Some _ -> acc
-          | None when item_loc = lc || entry.ve_loc = lc -> Some (x, item_loc)
+          | None when same_loc item_loc lc || same_loc entry.ve_loc lc -> Some (x, item_loc)
           | None -> None) prep.active_imported None
     | _ -> None in
   let run_single_pass ~disabled pass_parsed pass_prep_opt =

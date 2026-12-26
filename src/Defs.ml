@@ -92,10 +92,12 @@ type loc = {
   beg_pos : position;
   end_pos : position;
   call_guards : (span * span option) list;
+  shown : loc option;
 }
 
-let make_loc beg_pos end_pos = {beg_pos; end_pos; call_guards = []}
+let make_loc beg_pos end_pos = {beg_pos; end_pos; call_guards = []; shown = None}
 let dummy_loc = make_loc dummy_pos dummy_pos
+let same_loc loc1 loc2 = {loc1 with shown = None} = {loc2 with shown = None}
 
 let at_guard_use call guard =
   let use = call.beg_pos, call.end_pos in
@@ -122,7 +124,8 @@ let loc_union ?loc loc1 loc2 =
 	{beg_pos = min_pos loc1.beg_pos loc2.beg_pos;
 	 end_pos = max_pos loc1.end_pos loc2.end_pos;
          call_guards = union_merge compare (fun guard _ -> guard)
-             loc1.call_guards loc2.call_guards}
+             loc1.call_guards loc2.call_guards;
+         shown = None}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
     loc2.end_pos.pos_cnum - loc2.beg_pos.pos_cnum &&
@@ -289,13 +292,34 @@ let pr_loc_long ppf loc =
 
 let guard_calls loc = List.sort_uniq compare (List.map fst loc.call_guards)
 
-let pr_error_loc ppf loc =
-  match guard_calls loc with
-  | [beg_pos, end_pos] ->
-    pr_loc_long ppf (make_loc beg_pos end_pos)
-  | _ -> pr_loc_long ppf loc
+let displayed sort loc =
+  if is_numeric_sort sort then Option.value loc.shown ~default:loc else loc
 
-let pr_guard_notes ppf loc =
+let error_span sort loc =
+  let loc = displayed sort loc in
+  match guard_calls loc with
+  | [] -> loc
+  | [beg_pos, end_pos] -> make_loc beg_pos end_pos
+  | _ when not (is_numeric_sort sort) -> loc
+  | calls ->
+    (* The guard of a call is located at the callee's declaration, so an end of
+       [loc] that comes from there says nothing about the calls. The union has
+       then lost where a constraint of the definition's own starts, and the
+       span covers the calls alone on that side. *)
+    let origins = List.filter_map snd loc.call_guards in
+    let own pos place =
+      not (List.exists (fun origin -> place origin = pos) origins) in
+    let {beg_pos; end_pos; _} =
+      List.fold_left (fun where (beg_pos, end_pos) ->
+          loc_union where (make_loc beg_pos end_pos)) dummy_loc calls in
+    make_loc
+      (if own loc.beg_pos fst then min_pos loc.beg_pos beg_pos else beg_pos)
+      (if own loc.end_pos snd then max_pos loc.end_pos end_pos else end_pos)
+
+let pr_error_loc sort ppf loc = pr_loc_long ppf (error_span sort loc)
+
+let pr_guard_notes sort ppf loc =
+  let loc = displayed sort loc in
   let print msg (beg_pos, end_pos) =
     fprintf ppf "%a@\nNote: %s@\n"
       pr_loc_long (make_loc beg_pos end_pos) msg in

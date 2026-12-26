@@ -129,7 +129,8 @@ module Make
           (* An atom of a call is located at the callee's declaration. Point at
              the call. *)
           List.fold_left (fun where (beg_pos, end_pos) ->
-              loc_union where {beg_pos; end_pos; call_guards = loc.call_guards})
+              loc_union where
+                {(make_loc beg_pos end_pos) with call_guards = loc.call_guards})
             (if loc.call_guards = [] then loc_union where loc else where)
             (guard_calls loc)) dummy_loc goals in
     match clash (concat_map (fun (prem, concl) ->
@@ -746,16 +747,7 @@ module Make
           with
           | Contradiction _ as e -> raise e
           | Suspect (cnj, lc) ->
-            let lc =
-              match
-                if NumEnv.hit_abd_budget ctx then
-                  forced_clash (List.map (fun (_, _, prem, concl) -> prem, concl) brs_num)
-                else None with
-              | Some where ->
-                (* No limit is to blame, so none is suggested (#1159). *)
-                NumEnv.clear_abd_flags ctx;
-                if where = dummy_loc then lc else where
-              | None ->
+            let blamed =
               if lc.call_guards = [] then lc else
               let atoms = map_some (function
                   | A (Num_atom atom) -> Some (guard_calls (NumDefs.atom_loc atom), atom)
@@ -782,6 +774,23 @@ module Make
                    | _ -> lc)
                 | _ -> lc
               with Prim.Projection_limit _ | NumLogic.Projection_limit _ -> lc in
+            let lc =
+              match
+                forced_clash (List.map (fun (_, _, prem, concl) -> prem, concl) brs_num)
+              with
+              | None -> blamed
+              | Some where ->
+                let at_limit = NumEnv.hit_abd_budget ctx in
+                (* No answer exists, so neither a larger limit (#1159) nor a
+                   dead arm (#1202) would help. *)
+                NumEnv.clear_abd_flags ctx;
+                ctx.flags.deadcode <- false;
+                if where = dummy_loc then blamed
+                else if at_limit then where
+                (* Without a call, the arm or definition that [blamed] covers
+                   says more than the few atoms that clash. *)
+                else if where.call_guards = [] && blamed.call_guards = [] then blamed
+                else {blamed with shown = Some where} in
             raise (NoAnswer (Num_sort, "numerical abduction failed", None, lc)) in
       let ans_num =
         if call.any_negatives || discard <> [] ||

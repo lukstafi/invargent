@@ -1025,7 +1025,7 @@ module Make
             | None ->
               let loc = match orig_f.exn with
                 | NoAnswer (_, _, _, lc) | Contradiction (_, _, _, lc)
-                  when lc <> dummy_loc -> lc
+                  when not (same_loc lc dummy_loc) -> lc
                 | _ -> formula_loc cuts in
               Abort (Problem.not_converging ~flags:orig_f.flags loc, d)
             | Some retry_phase ->

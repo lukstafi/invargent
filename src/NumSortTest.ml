@@ -2076,6 +2076,28 @@ let forced_clash_tests = [
       | Some where ->
         assert_equal ~msg:"the source is still shown" ~printer:string_of_int 1
           where.beg_pos.Lexing.pos_cnum);
+
+    "#1202: a clash is shown where the search blames no location" >:: (fun () ->
+      let x = iv "x" in
+      let first = at_guard_use (at 1) (at 1001)
+      and second = at_guard_use (at 2) (at 1002) in
+      let saved = !SearchConfig.num_abd_fail_timeout_count in
+      Fun.protect ~finally:(fun () -> SearchConfig.num_abd_fail_timeout_count := saved)
+        (fun () ->
+           SearchConfig.num_abd_fail_timeout_count := 0;
+           match N.abd ~settings:(SearchWiring.settings_of_globals ())
+                   { empty_q with uni_v = (fun _ -> true) } (mk_abd_call ())
+                   ~discard:[] ~negatives:[]
+                   [true, [], [], [Leq (Cst (0, 1), vterm x, first)];
+                    true, [], [], [Leq (vterm x, Cst (-1, 1), second)]] with
+           | Error (Terms.NoAnswer (Num_sort, _, _, loc), _) ->
+             (* [Search] looks for another location when it finds this one. *)
+             assert_bool "the search sees no location" (same_loc loc dummy_loc);
+             assert_equal ~msg:"both calls are shown"
+               (Some (guard_calls first @ guard_calls second))
+               (Option.map guard_calls loc.shown)
+           | Error (e, _) -> assert_failure (Printexc.to_string e)
+           | Ok _ -> assert_failure "the two calls contradict each other"));
   ]
 
 let tests =
