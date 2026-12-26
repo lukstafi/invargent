@@ -1194,7 +1194,8 @@ let c3_abd_tests =
           true, [], parse_num_formula "0 = max(n, m + -1) ∧ m = 0", parse_num_formula "0 <= m";
         ] in
         match run_n ~settings q call ~discard:[] ~negatives:[] brs with
-        | Error (Terms.NoAnswer (Num_sort, "numerical abduction failed", _, _), flags) ->
+        | Error (Terms.NoAnswer (Num_sort, msg, _, _), flags)
+          when msg = NumSort.abduction_failed_msg ->
           assert_bool "the refusal reports a dead branch" flags.deadcode
         | Error (e, _) -> assert_failure (Printexc.to_string e)
         | Ok _ -> assert_failure "n <= -1 kills the premise forcing n = 0" in

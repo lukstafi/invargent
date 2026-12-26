@@ -21,7 +21,7 @@ let is_solver_limit (flags : Defs.solver_flags) = function
     || msg = NumLogic.case_split_limit_msg
     || msg = NumDefs.guard_search_limit_msg
     || msg = NumDefs.guard_projection_limit_msg
-    || (msg = "numerical abduction failed"
+    || (msg = NumSort.abduction_failed_msg
         && (flags.num_timeout || flags.num_candidates || flags.num_fail))
   | Contradiction (Num_sort, msg, _, _) -> msg = hidden_extremum_budget_msg
   | _ -> false

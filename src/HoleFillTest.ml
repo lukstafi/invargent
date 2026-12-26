@@ -120,9 +120,9 @@ let outcome_of_failure = function
         (Defs.save_solver_flags ()) exn -> Gave_up
   | Terms.Contradiction
       (Defs.Type_sort, ("Type mismatch" | "Occurs check fail"), _, _) -> Mismatch
-  | Terms.NoAnswer (Defs.Num_sort,
-                    ("numerical abduction failed" | "assert false is reachable"), _, _) ->
-    Out_of_range
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _)
+    when msg = Invargent_search.NumSort.abduction_failed_msg
+      || msg = Invargent_search.Problem.reachable_assert_msg -> Out_of_range
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = NumLogic.contradictory_arm_msg -> Out_of_range
   (* The program with its hole has no such arm, or it is not judged. *)

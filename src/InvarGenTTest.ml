@@ -993,6 +993,8 @@ let pr_process_status = function
 
 let dead_code_hint = "To allow unreachable branches, try -allow_dead_code."
 
+let abduction_failed_msg = Invargent_search.NumSort.abduction_failed_msg
+
 (** Two functions whose requirements [0 ≤ n] and [m ≤ n] can contradict. *)
 let positive_and_below =
   "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
@@ -1000,7 +1002,7 @@ let positive_and_below =
 
 let assert_numeric_refusal (status, out) =
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-  assert_bool out (contains out "No answer in num: numerical abduction failed");
+  assert_bool out (contains out ("No answer in num: " ^ abduction_failed_msg));
   out
 
 (** Asserts a numeric refusal, given as exit status and output, that lists
@@ -1139,7 +1141,7 @@ let rejection_of = function
     (* The flag selects the hint about unreachable branches. *)
     Some (if !Defs.deadcode_flag then Num_deadcode else Num_abduction)
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
-  | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = abduction_failed_msg ->
     (* The same flags select the command line's hints to raise a limit. *)
     if !Defs.num_abd_timeout_flag || !Defs.num_abd_candidates_flag || !Defs.num_abd_fail_flag
     then Some Num_budget
@@ -10232,7 +10234,7 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
        | [(_, then_g); (_, else_g)] ->
          assert_equal (Some "1 <= x") then_g.Holes.guard_edit;
          assert_equal ~printer:(Option.value ~default:"none")
-           (Some (unconfirmed "f" "numerical abduction failed")) else_g.Holes.guard_reason;
+           (Some (unconfirmed "f" abduction_failed_msg)) else_g.Holes.guard_reason;
          assert_equal Holes.Guard_undecided else_g.guard_outcome
        | rs -> assert_failure (Printf.sprintf "expected 2 guards, got %d" (List.length rs)));
       (* The caller's callback runs only in the other branch. The signature
@@ -10763,7 +10765,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       Fun.protect ~finally:(fun () -> Defs.nodeadcode := dead) (fun () ->
           let source = loop "if ? then g (k + 1) else k" in
           assert_equal ~msg:source ~printer
-            (Holes.Guard_undecided, Some (unconfirmed "f" "numerical abduction failed"))
+            (Holes.Guard_undecided, Some (unconfirmed "f" abduction_failed_msg))
             (report source);
           ignore (infer_source (splice source "0 <= 1")));
       (* The other arm's own loop leaves its result unknown, not different.
@@ -10981,7 +10983,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         assert_equal ~msg:source None g.else_status;
         assert_equal ~msg:source None g.guard_edit;
         assert_rejects source expected (unguarded source) in
-      let abduction = Num_abduction, "numerical abduction failed" in
+      let abduction = Num_abduction, abduction_failed_msg in
       let unit = "let f : ∀n. Integer n → () = fun x -> " in
       let loop result arms = "let f : ∀n. Integer n → " ^ result ^ " = fun x -> let rec g k = "
                              ^ arms ^ " in g x" in
@@ -11027,7 +11029,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let caller precondition use =
         "let f : ∀n" ^ precondition ^ ". Integer n → () = fun x -> " ^ use in
       List.iter (fun (precondition, use) ->
-          withheld (contract, "numerical abduction failed") (caller "" use);
+          withheld (contract, abduction_failed_msg) (caller "" use);
           kept (caller precondition use))
         ["[n ≤ 0]", "let rec g k = if ? then g (k - 1) else 0 in assert num x <= (g x); ()";
          "[0 ≤ n]", "let rec g k = if ? then x else g (k - 1) in \
@@ -11064,8 +11066,8 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           (g.Holes.guard_outcome, g.else_status, List.length g.comparisons) in
       let offered ?edit source = check_guard_offered ?edit ~run (header ^ unit ^ source ^ "\n") in
       (* The hint about unreachable branches tells these two apart. *)
-      let abduction = Num_abduction, "numerical abduction failed"
-      and hinted = Num_deadcode, "numerical abduction failed" in
+      let abduction = Num_abduction, abduction_failed_msg
+      and hinted = Num_deadcode, abduction_failed_msg in
       let dead = Unreachable_arm, "Unreachable match arm" in
       let g = "let rec g k = if ? then (need_pos k; g (k - 1)) else 0 in " in
       (* The caller's own call breaks its precondition. *)
@@ -11098,7 +11100,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         ^ "assert num 1 <= y; let rec j : ∀m. Integer m → () = fun v -> let z = any () in \
            assert num v <= z + (g y); assert num z + (g y) <= v; () in () in ()" in
       let follows = uncalled "g (k - 1) + 1) else k" in
-      withheld (Num_budget, "numerical abduction failed") (follows "y = ");
+      withheld (Num_budget, abduction_failed_msg) (follows "y = ");
       ignore (infer_source (header ^ unit ^ replace_once ~sub:"?" ~by:"1 <= k"
                               (follows ": ∀i[1 ≤ i]. Integer i → () = fun y -> ")));
       offered (uncalled "g (k - 1)) else x" "y = ");
@@ -11140,7 +11142,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         \    (match prior with r when 1 <= r && r <= size -> assert false | _ -> 0)\n" in
       ignore (infer_source (run "1 <= y"));
       check_guard_withheld ~edit:"3 <= 2 * size + y"
-        ~reason:(refused_edit "run" "numerical abduction failed")
+        ~reason:(refused_edit "run" abduction_failed_msg)
         (needs_more "n = 1") (run "?"));
   "#1199 guard: the edit is inferred as an editor would write it" >:: (fun () ->
       let header =
@@ -11340,7 +11342,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       let not_needed ?(guards = ["1 <= k"; "k <= 4"; "0 <= k && k <= 0"]) source =
         guard_not_needed ~guards source in
       (* The branches agree, and only some guards type the program. *)
-      let unconfirmed ?(item = "f") ?(msg = "numerical abduction failed") ~guards source =
+      let unconfirmed ?(item = "f") ?(msg = abduction_failed_msg) ~guards source =
         expect Holes.Guard_undecided (Some (unconfirmed item msg)) source;
         assert_rejects source Num_abduction ("external let unknown : Bool = \"true\"\n" ^ splice_guard source "unknown");
         List.iter (types source) guards in
@@ -13430,7 +13432,7 @@ test (let p = run 3 (S (S Z)) in observe p)
           | _ -> assert_failure ("the invalid call was accepted: " ^ call)
           | exception (Terms.NoAnswer _ as exn) ->
             let shown = Terms.pr_to_str Terms.pr_exception exn in
-            assert_bool shown (contains shown "No answer in num: numerical abduction failed");
+            assert_bool shown (contains shown ("No answer in num: " ^ abduction_failed_msg));
             shown in
         let file = !Defs.current_file_name in
         Defs.current_file_name := "<inline source>";
@@ -15305,7 +15307,7 @@ let choose b j k m n l1 l2 =
           (code ^ "let bad = g 0"));
       "a rejection mismatch reports both classes and the exception" >:: (fun () ->
         let saved = !Defs.num_abd_timeout_flag in
-        let message = "numerical abduction failed" in
+        let message = abduction_failed_msg in
         let mismatch = Fun.protect
             ~finally:(fun () -> Defs.num_abd_timeout_flag := saved) (fun () ->
               Defs.num_abd_timeout_flag := true;
@@ -17881,6 +17883,8 @@ let f : ∀n. Integer n → T n → Level P → Integer 0 = fun x z l ->
       "#590: a nested match cannot discharge its own scrutinee" >:: (fun () ->
         (* Both Boolean patterns repeat the known scrutinee type. Their
            deduplicated premises coincide with the enclosing guard. *)
+        (* The one literal copy of [abduction_failed_msg], so that changing the
+           message changes a test. *)
         assert_cli_rejects_without_hint ~expect:"No answer in num: numerical abduction failed"
           ["-allow_dead_code"; "-no_check"]
           {gadt|external let positive : ∀k[1 ≤ k]. Integer k → Bool = "fun _ -> true"
@@ -20985,7 +20989,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 run_invargent_cli_on_source ["-no_ml"] subopti_bad in
               assert_equal (Unix.WEXITED 2) sb_status;
               assert_bool ("expected numerical abduction failure in:\n" ^ sb_out)
-                (contains sb_out "No answer in num: numerical abduction failed");
+                (contains sb_out ("No answer in num: " ^ abduction_failed_msg));
               assert_bool ("expected -allow_dead_code hint in:\n" ^ sb_out)
                 (contains sb_out "To allow unreachable branches, try -allow_dead_code.");
               assert_bool ("unexpected budget hint in:\n" ^ sb_out)
@@ -25865,7 +25869,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                "datatype Cell : int\n\
                 datacons Any : ∀n. Cell n\n" in
              let source = "source : ∀n, k[n ≤ k ∧ k ≤ 10]. Cell n" in
-             refused "numerical abduction failed"
+             refused abduction_failed_msg
                (cell ^ "let " ^ source ^ " = Any\nlet alias = source\n")
                ("val " ^ source ^ "\nval alias : ∀n, k[n ≤ k ∧ k ≤ 11]. Cell n\n"));
          ] @
@@ -25970,11 +25974,11 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            (let congruence = "outside supported congruence shapes" in
             ["the rational projection", half, "∀n[n ≤ 17 ∧ 0 ≤ n]. Cell n", congruence;
              "a weaker bound", half, "∀n, k[" ^ bounds "8" ^ "]. Cell n",
-             "numerical abduction failed";
+             abduction_failed_msg;
              "a weaker bound on an unlisted index", "∀n[" ^ bounds "7" ^ "]. Cell n",
-             "∀n[" ^ bounds "8" ^ "]. Cell n", "numerical abduction failed";
+             "∀n[" ^ bounds "8" ^ "]. Cell n", abduction_failed_msg;
              "a weaker bound on a function", "∀n, k[" ^ bounds "7" ^ "]. Cell n → Cell n",
-             "∀n, k[" ^ bounds "8" ^ "]. Cell n → Cell n", "numerical abduction failed";
+             "∀n, k[" ^ bounds "8" ^ "]. Cell n → Cell n", abduction_failed_msg;
              "a type that forgets parity", even, "∀n[0 ≤ n]. Cell n",
              "Residual integer divisibility constraint"]));
       "#1042: a returned package takes the identity of the written result" >:::
@@ -26007,7 +26011,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            accepted "generate" (run_invargent_cli ["-no_ml"; src_file]);
            input_file (Filename.concat dir "p.gadti") in
          let infer source = run_invargent_cli_on_source ["-no_ml"] (producers ^ source) in
-         let abduction = "numerical abduction failed" in
+         let abduction = abduction_failed_msg in
          (* The output of the generated [ml] followed by the OCaml code [driver]. *)
          let printed_by ml driver =
            let ch = open_out_gen [Open_append] 0 ml in
