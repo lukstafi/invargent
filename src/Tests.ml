@@ -232,6 +232,15 @@ let () =
     OUnitLogger.infof logger "Runner: %s" runner_name;
     OUnitLogger.infof logger "Chooser: %s" chooser_name;
     init_suite_counts !slice;
+    HoleFillTest.start_sweep ();
     let results = OUnitCore.run_test_tt conf logger runner chooser selected in
-    if not (OUnitResultSummary.was_successful results) then
-      exit 1
+    let names keep = List.filter_map (fun ((path, _, _) as result) ->
+        if keep result then List.assoc_opt (OUnitTest.string_of_path path) all_cases
+        else None) results in
+    let succeeded = OUnitResultSummary.was_successful results in
+    let sweep_status = HoleFillTest.end_sweep
+        ~ran:(names (function _, OUnitTest.RSkip _, _ -> false | _ -> true))
+        ~failed:(names (fun result -> not (OUnitResultSummary.was_successful [result]))) in
+    exit (match sweep_status with
+        | Some status -> status
+        | None -> if succeeded then 0 else 1)
