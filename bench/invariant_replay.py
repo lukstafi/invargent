@@ -23,7 +23,7 @@ import sys
 import tempfile
 
 import evaluate as ev
-from pre_witness import git
+from pre_witness import git, refuse_mismatches
 
 
 REVISION = "3f70a1c6c5550113b561bb15df7126f96a259957"
@@ -57,10 +57,13 @@ def replay_results(parent, results, revision):
     digest = ev.file_sha256(results)
     header, _, rows = ev.read_csv_with_header(results, strict=True)
     meta = ev.parse_header_meta(header)
-    if (meta["invargent"] != revision or meta["ocaml"] != ev.first_line(["ocamlopt", "-version"])
-            or ev.z3_version(meta["z3"]) != ev.z3_version(ev.first_line(["z3", "--version"]))
-            or ev.format_checker_limit(ev.effective_check_timeout(args)) not in meta["limits"]):
-        raise ValueError("expected the recorded compiler, OCaml, Z3 and checker limit")
+    limit = ev.format_checker_limit(ev.effective_check_timeout(args))
+    refuse_mismatches("replay requires the recorded versions and checker limit", [
+        ("compiler", meta["invargent"], revision),
+        ("OCaml", meta["ocaml"], ev.first_line(["ocamlopt", "-version"])),
+        ("Z3", ev.z3_version(meta["z3"]), ev.z3_version(ev.first_line(["z3", "--version"]))),
+        # The header lists the checker limit among others.
+        ("checker limit", limit if limit in meta["limits"] else meta["limits"], limit)])
     scratch = Path(tempfile.mkdtemp(prefix="invariants-", dir=parent.resolve()))
     print(f"Replay in {scratch}", file=sys.stderr)
     source = scratch / "source"
@@ -81,7 +84,7 @@ def replay_results(parent, results, revision):
                              profile=ev.MEASURED_PROFILE):
         print("# " + line)
     print("# results_sha256: " + digest)
-    print("# " + ev.format_checker_limit(ev.effective_check_timeout(args)))
+    print("# " + limit)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["program", "invariant_retries"])
     writer.writerows(counts)

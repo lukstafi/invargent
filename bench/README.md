@@ -559,11 +559,19 @@ elimination and pruning. No patch touches `src/Checker.ml`, `src/Smt.ml` or
 The patches follow the current sources. When a change stops one from applying,
 the test suite names it. Port it with that change: rewrite the patch so that it
 injects the same fault, and update its `patch_sha256` in the catalogue. The
-published counts are unaffected, because `results/search_faults/manifest.tsv`
-keeps the catalogue they were measured with. To replay the published study,
-check out the revision its headers name, which holds its patches and fixtures.
-That revision can predate the ablation table published with the counts. Copy the
-published table to a scratch directory and pass it to the recheck as
+suite checks that each patch applies, not that the patched compiler builds, so
+commit the port and rehearse the study, with an absent destination outside the
+checkout:
+
+```sh
+python3 -B bench/regenerate.py run --subset --search-faults "$scratch/rehearsal"
+```
+
+The published counts are unaffected, because
+`results/search_faults/manifest.tsv` keeps the catalogue they were measured
+with. To replay the published study, check out the revision its headers name,
+which holds its patches and fixtures. That revision can predate the ablation
+table published with the counts. Copy the published table to a scratch directory and pass it to the recheck as
 `--ablation-csv`. (`f5916c7c` lacks the option, but already holds the table.)
 
 `bench/search_faults.py` drives the study using `src/FaultProbe.ml`, which

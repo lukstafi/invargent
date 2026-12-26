@@ -20,7 +20,8 @@ import diff_hole_reports as dhr  # noqa: E402
 # its hole, and takes a program only when it has a definition.
 COMPILER = f"""#!{sys.executable}
 import json, sys
-text = open(sys.argv[-1], "rb").read()
+with open(sys.argv[-1], "rb") as program:
+    text = program.read()
 if b"=  0 " in text:
     print('File "p.gadt", line 1, characters 8-9:\\nContradiction in type: Type mismatch')
     sys.exit(2)
@@ -54,9 +55,10 @@ class DiffHoleReportsTest(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def compare(self, base, new, text):
+    def compare(self, base, new, text, *options):
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            status = dhr.main([base, new, "--source", str(self.source(text)), "--verbose"])
+            status = dhr.main([base, new, "--source", str(self.source(text)), "--verbose",
+                               *options])
         return status, out.getvalue()
 
     def test_strings_are_read_as_ocaml_reads_them(self):
@@ -122,6 +124,58 @@ let () = check "let \"g\" = \
                 self.assertEqual(status, 1, out)
                 self.assertIn("   not filled\n", out)
                 self.assertNotIn("True:", out)
+
+    # The definition of `h` hides what the `else` branch gives, so the compiler
+    # claims that the hole needs no guard only when the checker is on.
+    GUARD_PROGRAM = ("let p = {|external need_pos : ∀i[1 ≤ i]. Integer i → ()\n"
+                     "let f x = if ? then () else (let rec h j = () in h x)|}")
+
+    def change(self, compiler, old, new):
+        path = Path(compiler)
+        text = path.read_text()
+        self.assertEqual(text.count(old), 1, old)
+        path.write_text(text.replace(old, new), encoding="utf-8")
+        return compiler
+
+    def test_a_claim_made_with_the_checker_on_is_compared_under_check(self):
+        base = self.compiler("base", "Bool", guard={"status": "undecided"})
+        claims = self.change(
+            self.compiler("claims", "Bool", guard={"status": "undecided"}), "'undecided'",
+            "'undecided' if '-no_check' in sys.argv else 'no_guard_needed'")
+        status, out = self.compare(base, claims, self.GUARD_PROGRAM)
+        self.assertEqual(status, 0, out)
+        for pair, side in (((base, claims), "new: "), ((claims, base), "base:")):
+            with self.subTest(claims=side):
+                status, out = self.compare(*pair, self.GUARD_PROGRAM, "--check")
+                self.assertEqual(status, 1, out)
+                self.assertIn(side + ' {"guard": {"status": "no_guard_needed"}}', out)
+
+    def test_check_names_a_compiler_whose_checker_does_not_work(self):
+        works = self.compiler("works", "Bool")
+        # Like InvarGenT without z3, it refuses only a program without holes.
+        fails = self.change(
+            self.compiler("fails", "Bool"), "at = [",
+            "if b'?' not in text and '-no_check' not in sys.argv:\n"
+            "    print('\\nChecker: no solver')\n    sys.exit(2)\nat = [")
+        for pair, name in (((fails, works), "BASE"), ((works, fails), "NEW")):
+            with self.subTest(fails=name), \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                status, out = self.compare(*pair, self.GUARD_PROGRAM, "--check")
+                self.assertEqual(status, 2, out)
+                self.assertEqual(err.getvalue(), f"diff_hole_reports: {name} fails the checker's "
+                                                 "probe: Checker: no solver\n")
+                status, out = self.compare(*pair, self.GUARD_PROGRAM)
+                self.assertEqual(status, 0, out)
+
+    def test_fillings_are_not_checked(self):
+        base = self.compiler("base", "Bool")
+        new = self.change(
+            self.compiler("new", "Int"), "at = [",
+            f"if b'?' not in text and text.strip() != {dhr.PROBE.encode()!r} "
+            "and '-no_check' not in sys.argv: sys.exit('checked')\nat = [")
+        status, out = self.compare(base, new, 'let p = "let f = ?"', "--check")
+        self.assertEqual(status, 1, out)
+        self.assertIn("   True: type-checks\n", out)
 
     def test_a_filling_stays_apart_from_its_neighbours(self):
         for program, filled in (("let f = g?", "let f = g True "), ("let f = x-?", "let f = x- 4 "),

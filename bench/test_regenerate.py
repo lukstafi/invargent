@@ -304,18 +304,19 @@ class SameZ3(unittest.TestCase):
     class Passed(Exception):
         """The replay got past its version check."""
 
-    def replay_invariants(self, recorded):
+    def replay_invariants(self, z3, *, compiler="abc", ocaml="5.5.1", timeout=60000):
         with tempfile.TemporaryDirectory() as scratch:
             results = Path(scratch, "results.csv")
-            limit = regen.ev.format_checker_limit(60000)
-            results.write_text(f"# invargent: abc\n# ocaml: 5.5.1\n# z3: {recorded}\n"
-                               f"# limits: {limit}\nprogram,invargent\n", encoding="utf-8")
+            limit = regen.ev.format_checker_limit(timeout)
+            results.write_text(f"# invargent: {compiler}\n# ocaml: {ocaml}\n# z3: {z3}\n"
+                               f"# limits: compiler 180 s, {limit}\nprogram,invargent\n",
+                               encoding="utf-8")
             with patch.object(regen.invariant_replay, "git", side_effect=self.Passed), \
                  redirect_stderr(io.StringIO()):
                 regen.invariant_replay.replay_results(Path(scratch), results, "abc")
 
-    def replay_pre_witness(self, recorded):
-        archived = f"invargent: {pre_witness.REVISION}\nocaml: 5.5.1\nspacer: {recorded}\n"
+    def replay_pre_witness(self, z3, *, compiler=pre_witness.REVISION, ocaml="5.5.1"):
+        archived = f"invargent: {compiler}\nocaml: {ocaml}\nspacer: {z3}\n"
         with tempfile.TemporaryDirectory() as scratch, \
              patch.object(pre_witness, "git", return_value=archived.encode()), \
              patch.object(pre_witness, "build_replay", side_effect=self.Passed), \
@@ -324,8 +325,8 @@ class SameZ3(unittest.TestCase):
             pre_witness.main()
 
     def test_replays_accept_the_recorded_release_only(self):
-        for replay, refusal in ((self.replay_invariants, "expected the recorded .* Z3"),
-                                (self.replay_pre_witness, "requires the archived .* Z3")):
+        for replay, refusal in ((self.replay_invariants, "requires the recorded versions .*; Z3: "),
+                                (self.replay_pre_witness, "requires the archived versions; Z3: ")):
             for recorded in (self.MAC, self.LINUX):
                 for installed in (self.MAC, self.LINUX, *self.OTHERS):
                     def first_line(cmd):
@@ -339,6 +340,36 @@ class SameZ3(unittest.TestCase):
                          patch.object(pre_witness, "first_line", first_line), \
                          self.assertRaisesRegex(*expected):
                         replay(recorded)
+
+    def test_replays_name_each_item_that_differs(self):
+        def first_line(cmd):
+            return self.LINUX if cmd[0] == "z3" else "5.5.1"
+
+        recorded = "replay requires the recorded versions and checker limit; "
+        archived = "replay requires the archived versions; "
+        old_z3 = "Z3 version 5.4.0 - 64 bit"
+        ocaml = "OCaml: recorded 5.5.0, found 5.5.1"
+        z3 = f"Z3: recorded {old_z3}, found {self.MAC}"
+        for replay, versions, message in (
+                (self.replay_invariants, {"compiler": "def"},
+                 recorded + "compiler: recorded def, found abc"),
+                (self.replay_invariants, {"ocaml": "5.5.0"}, recorded + ocaml),
+                (self.replay_invariants, {"z3": old_z3}, recorded + z3),
+                (self.replay_invariants, {"timeout": 10000}, recorded + (
+                    "checker limit: recorded compiler 180 s, checker -check_timeout 10000 (10 s), "
+                    "found checker -check_timeout 60000 (60 s)")),
+                (self.replay_invariants, {"ocaml": "5.5.0", "z3": old_z3},
+                 recorded + ocaml + "; " + z3),
+                (self.replay_pre_witness, {"compiler": "def"},
+                 archived + f"compiler: recorded def, found {pre_witness.REVISION}"),
+                (self.replay_pre_witness, {"ocaml": "5.5.0"}, archived + ocaml),
+                (self.replay_pre_witness, {"z3": old_z3}, archived + z3)):
+            with self.subTest(replay=replay.__name__, **versions), \
+                 patch.object(regen.ev, "first_line", first_line), \
+                 patch.object(pre_witness, "first_line", first_line), \
+                 self.assertRaises(ValueError) as refused:
+                replay(**({"z3": self.MAC} | versions))
+            self.assertEqual(str(refused.exception), message)
 
     def test_paper_toolchain_accepts_its_release_only(self):
         for z3 in (self.MAC, self.LINUX, *self.OTHERS):

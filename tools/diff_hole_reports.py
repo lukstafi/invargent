@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 """Compare the hole reports that two InvarGenT compilers give for the test suite's programs.
 
-    python3 tools/diff_hole_reports.py BASE NEW [--source FILE] [--jobs N]
+    python3 tools/diff_hole_reports.py BASE NEW [--check] [--source FILE] [--jobs N]
 
 BASE and NEW are compiler executables. The programs are the strings of FILE
 (`src/InvarGenTTest.ml` by default) that hold a `?`. For each hole whose report
 changed, the tool prints the fields that differ, puts each of `FILLINGS` in the hole and
-prints which of them NEW type-checks. The checker is off throughout.
+prints which of them NEW type-checks.
+
+The compilers run with `-no_check`. With `--check`, they make the hole reports
+with the checker on, which needs `z3` on `PATH`. Only then can a report say that
+a guard hole needs no guard when a branch defines its own recursive function.
+The fillings are type-checked with the checker off in both cases.
+
+A compiler whose checker does not work reports as with `-no_check`, and does not
+say so. `--check` therefore stops unless each compiler first accepts one small
+program, `PROBE`. That promises nothing about a checker that fails later.
 
 What it reads:
 - Strings, as `tools/hole_programs.ml` finds them with OCaml's own lexer. It
@@ -59,6 +68,9 @@ external let app : ∀n. Integer n → (Integer n → Bool) → Bool = "fun x f 
 """
 
 
+# The checker accepts this program when it works.
+PROBE = "let f x = x + 1"
+
 # Some programs of the suite are not valid UTF-8 on purpose, so their bytes pass
 # through unchanged.
 RAW = {"encoding": "utf-8", "errors": "surrogateescape"}
@@ -98,7 +110,7 @@ def candidates(text):
         yield f"{PRELUDE}let f = fun {PARAMETERS} -> {text}"
 
 
-def run(compiler, program, timeout):
+def run(compiler, program, timeout, check=False):
     """The program's hole reports, and the errors beside them. The reports are
     None when the compiler gives none, and the errors are empty when all but
     the holes type-checks."""
@@ -106,7 +118,8 @@ def run(compiler, program, timeout):
         Path(scratch, "p.gadt").write_bytes((program + "\n").encode(**RAW))
         try:
             proc = subprocess.run(
-                [compiler, "-no_check", "-no_sig", "-no_ml", "-holes_json", "p.gadt"],
+                [compiler, *([] if check else ["-no_check"]),
+                 "-no_sig", "-no_ml", "-holes_json", "p.gadt"],
                 cwd=scratch, capture_output=True, timeout=timeout, **RAW)
         except subprocess.TimeoutExpired:
             return None, f"no answer in {timeout} s"
@@ -119,6 +132,14 @@ def run(compiler, program, timeout):
     if proc.returncode == 0 or (proc.returncode == 1 and holes is not None):
         return holes, ""
     return holes, "\n".join(errors) or f"exit status {proc.returncode}"
+
+
+def require_checker(name, compiler, timeout):
+    """Refuse a compiler whose checker does not work. It reports as with
+    `-no_check` and does not say so, and two such compilers would seem to agree."""
+    _, error = run(compiler, PROBE, timeout, check=True)
+    if error:
+        raise ToolError(f"{name} fails the checker's probe: {printable(error.strip())}")
 
 
 def fill(program, hole, filling):
@@ -135,11 +156,11 @@ def is_expression(*reports):
             and not any(r.get("guard") or r.get("split") for r in reports))
 
 
-def compare(base, new, program, timeout):
+def compare(base, new, program, timeout, check):
     """None when neither compiler reports a hole. Otherwise the program; for each
     changed hole, both reports and the errors of its fillings; and both errors
     of the program itself when they differ."""
-    results = [run(compiler, program, timeout) for compiler in (base, new)]
+    results = [run(compiler, program, timeout, check) for compiler in (base, new)]
     reports = [{h["start"]["offset"]: h for h in holes or ()} for holes, _ in results]
     if not any(reports):
         return None
@@ -157,10 +178,10 @@ def compare(base, new, program, timeout):
     return program, changed, errors if errors[0] != errors[1] else None
 
 
-def differences(base, new, text, timeout):
+def differences(base, new, text, timeout, check):
     """The result of `compare` for `text`, or None when no reading of it has a
     hole report."""
-    results = [r for r in (compare(base, new, p, timeout) for p in candidates(text)) if r]
+    results = [r for r in (compare(base, new, p, timeout, check) for p in candidates(text)) if r]
     # The first of the readings that differ most.
     return max(results, key=lambda r: (bool(r[1] or r[2]), len(r[1])), default=None)
 
@@ -198,6 +219,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("base", type=os.path.abspath)
     parser.add_argument("new", type=os.path.abspath)
+    parser.add_argument("--check", action="store_true",
+                        help="make the hole reports with the checker on")
     parser.add_argument("--source", type=Path, default=ROOT / "src" / "InvarGenTTest.ml")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=20, help="seconds for each run")
@@ -205,10 +228,14 @@ def main(argv=None):
                         help="also list the strings that gave no program")
     args = parser.parse_args(argv)
     try:
+        if args.check:
+            require_checker("BASE", args.base, args.timeout)
+            require_checker("NEW", args.new, args.timeout)
         texts = hole_strings(args.source)
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(
-                lambda text: differences(args.base, args.new, text, args.timeout), texts))
+                lambda text: differences(args.base, args.new, text, args.timeout, args.check),
+                texts))
     except (OSError, ToolError) as exc:
         print(f"diff_hole_reports: {exc}", file=sys.stderr)
         return 2
