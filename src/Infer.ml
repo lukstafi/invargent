@@ -2939,10 +2939,12 @@ let rec erase_index_args extra = function
   | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
 
 (* Whether the scheme [filled], found with a hole filled, asks no more of the
-   arguments than [opened], found with the hole open. A variable of [opened]
-   can stand for a type that only the branches show, and then takes its
-   structure from [filled], but at any indices. A definition can also return
-   functions, or be a tuple of them. *)
+   indices of the arguments than [opened], found with the hole open. A variable
+   of [opened] can stand for a type that only the branches show. It then takes
+   its structure from [filled], but at any indices. So two arguments with types
+   of their own in [opened] can share one in [filled], as the two branches do
+   under any guard. A definition can also return functions, or be a tuple of
+   them. *)
 let keeps_domain ~opened:(_, phi, ty) (vs, phi', ty') =
   preserving_fresh_ids @@ fun () ->
   let rec shapes sb = function
@@ -12479,7 +12481,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        defines returns, and leaves the report undecided. Inference is asked there
        too (#1155). Nothing has compared the branches then, and inference alone
        can accept two that differ. So the claim also needs the checker, which
-       takes no other hole. *)
+       takes no other hole. Without the checker there is nothing to ask. *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
       (* [typed] gets the values in scope of the item, and all items so far. It
          runs before the state is restored. *)
@@ -12532,7 +12534,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | ILetVal (_, _, _, filled, _, _, _, _) as item) :: _ ->
           let earlier = List.rev_map (fun (x, sch) ->
               IPrimVal (None, x, sch, Left "", dummy_loc)) scope in
-          !Checker.enabled && keeps_domain ~opened filled
+          keeps_domain ~opened filled
           && Proposer.checker_agrees ~declarations (committed @ earlier @ [item])
         | _ -> false in
       match r.Holes.guard with
@@ -12541,7 +12543,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | Some { Holes.guard_outcome = Guard_undecided; guard_kind; _ } ->
         (match fill_guard Says_nothing r.loc item, r.item_scheme with
          | Some (item, branches), Some opened
-           when List.exists has_letrec branches && struct_item_holes item = [] ->
+           when !Checker.enabled && List.exists has_letrec branches
+                && struct_item_holes item = [] ->
            (match infer_filled ~typed:(holds_without_guard opened)
                     (unknown guard_kind) Says_nothing item with
             | Ok true -> Holes.claim_not_needed r

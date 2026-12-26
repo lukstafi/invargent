@@ -10859,6 +10859,14 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         "let f x y = if ? then () else (let rec h j = need_pos (j + y) in h x)";
       narrowed unproved "∀n. Integer n → Integer n → Integer n"
         "let f x y = if ? then x + 0 else (let rec h j = j + 0 in h y)";
+      (* Two arguments can come to share a type, though not an index. Only the
+         branches tie them, as they do under any guard. *)
+      let shared = "let f x y = if ? then x else (let rec h j = j in h y)" in
+      guard_not_needed ~guards:[] shared;
+      assert_equal ~printer:Fun.id "∀a, b, c. a → b → c"
+        (Format.asprintf "%a" Terms.pr_typscheme
+           (Option.get (fst (single_guard shared)).Holes.item_scheme));
+      assert_scheme "∀a. a → a → a" "f" (splice_guard (header ^ shared) "unknown");
       let tuple = "let (f, u) = ((fun x y -> if ? then x + 0 else (let rec h j = j + 0 in h y)), ())" in
       undecided unproved tuple;
       guard_not_needed ~guards:[] (replace_once ~sub:"h y" ~by:"h x" tuple);
@@ -10874,7 +10882,8 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
                              if ? then x else (let rec h j = j + 1 in h k) in \
                              let rec h y = (let _ = pick (g 1) (g y) in ()) in ()" in
       undecided own differ;
-      (match Checker.check_program (snd (infer_source (splice_guard differ "unknown"))) with
+      let _, differ_items = infer_source ~check:false (splice_guard differ "unknown") in
+      (match Checker.check_program differ_items with
        | () -> assert_failure "the checker accepts branches that differ"
        | exception Checker.Rejected {refuted; _} -> assert_bool differ refuted);
       (* Every [Cargo] has a nonnegative index, unless a later constructor says
