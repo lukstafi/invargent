@@ -82,8 +82,10 @@ verified by running and what you verified by reading.
   time under load. Run it once before you open the PR and once on the final head before you
   merge. CI runs it on every PR push for OCaml 5.5.1 on Ubuntu, split across two jobs.
 - **You may run the full suite as two slices at once.** Start two batches, each with its own slot
-  wrapper, and give the second its own build directory so that they do not share a lock.
+  wrapper, and give the second its own build directory so that they do not share a lock. Dune does
+  not create the parent of that directory, so make `_build` first in a worktree that was never built.
 
+      mkdir -p @@WT@@/_build
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 INVARGENT_TEST_SLICE=1/2 dune test --force
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 INVARGENT_TEST_SLICE=2/2 DUNE_BUILD_DIR=@@WT@@/_build/slice2 dune test --force
 
