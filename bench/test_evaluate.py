@@ -99,7 +99,9 @@ SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
 
 
 def setUpModule():
-    # `dune build` leaves out the release compiler that the --no-build runs time.
+    # The tests run the dev executables, and the --no-build runs time the release
+    # compiler, which a plain `dune build` leaves out.
+    subprocess.run(["dune", "build"], cwd=ROOT, check=True)
     evaluate.prepare_compiler()
 
 
@@ -6235,6 +6237,26 @@ class BuildProfileTest(unittest.TestCase):
                 older.chmod(0o755)
                 with self.subTest(body=body):
                     self.assertEqual(evaluate.compiler_profile(older), "unknown")
+
+    def test_a_checkout_that_was_never_built_builds_the_measured_compiler(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            root = os.path.realpath(scratch)
+            build_dir = os.path.join(root, "_build", evaluate.MEASURED_PROFILE)
+            exe = os.path.join(build_dir, "default", "src", "Main.exe")
+            Path(root, "src").mkdir()
+            # A workspace file keeps dune from taking a parent directory as the root.
+            for name, text in (
+                    ("dune-workspace", "(lang dune 3.0)\n"),
+                    ("dune-project", "(lang dune 3.0)\n"),
+                    ("src/dune", "(executable (name Main))\n"
+                                 "(rule (with-stdout-to Profile.ml\n"
+                                 " (echo \"let name = \\\"%{profile}\\\"\")))\n"),
+                    ("src/Main.ml", "let () = print_endline Profile.name\n")):
+                Path(root, name).write_text(text, encoding="utf-8")
+            with mock.patch.multiple(evaluate, ROOT=root, MEASURED_BUILD_DIR=build_dir, EXE=exe):
+                evaluate.prepare_compiler()
+                self.assertEqual(evaluate.compiler_profile(evaluate.EXE), "release")
+                evaluate.prepare_compiler()  # _build now exists
 
     def test_a_dev_build_is_refused(self):
         for module, program in ((evaluate, "broader_guard"), (floor_division, "liquid_bcopy")):

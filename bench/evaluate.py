@@ -287,6 +287,7 @@ import math
 import os
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -3090,15 +3091,18 @@ def prepare_compiler(build=True):
 
     The artifact's compiler can be older than -build_profile. One that was just
     built may therefore stay silent, and its tables record "unknown"."""
+    parent = os.path.dirname(MEASURED_BUILD_DIR)
+    command = ["dune", "build", "--profile", MEASURED_PROFILE,
+               "--build-dir", MEASURED_BUILD_DIR, "src/Main.exe"]
     if build:
-        subprocess.run(["dune", "build", "--profile", MEASURED_PROFILE,
-                        "--build-dir", MEASURED_BUILD_DIR, "src/Main.exe"],
-                       cwd=ROOT, check=True)
+        # Dune does not create the parent of a build directory outside its default
+        # one, and a checkout that was never built has no _build.
+        os.makedirs(parent, exist_ok=True)
+        subprocess.run(command, cwd=ROOT, check=True)
     profile = compiler_profile(EXE)
     if profile != MEASURED_PROFILE and not (build and profile == "unknown"):
-        sys.exit("%s: expected a %s build, found profile %r; build it with "
-                 "`dune build --profile %s --build-dir %s src/Main.exe`"
-                 % (EXE, MEASURED_PROFILE, profile, MEASURED_PROFILE, MEASURED_BUILD_DIR))
+        sys.exit("%s: expected a %s build, found profile %r; build it with `mkdir -p %s && %s`"
+                 % (EXE, MEASURED_PROFILE, profile, shlex.quote(parent), shlex.join(command)))
 
 
 def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,

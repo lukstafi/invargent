@@ -17,9 +17,10 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes [`
 The tables measure a compiler built with Dune's `release` profile. The default
 `dev` profile also checks the order of every numeric row, which adds up to 25%
 to the instructions of a run (#1139). The scripts build the release compiler
-themselves, as this command does:
+themselves, as these commands do:
 
 ```bash
+mkdir -p _build   # dune does not create the parent of a --build-dir
 dune build --profile release --build-dir "$PWD/_build/release" src/Main.exe
 ```
 
