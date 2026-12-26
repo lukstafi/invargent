@@ -674,9 +674,6 @@ let other_body = "#1151: a bound that the body of another function asserts"
 (* Each use has its own instance of the hole's type, and the report does not
    say that the two have one index. *)
 let two_uses = "two uses of a generalized hole in one bound"
-(* With the hole open, inference picks one index for an input of the
-   definition. A filling can make it pick another. *)
-let fixed_index = "an index of an input that inference fixes"
 let refined = "a use under a pattern that fixes a type"
 let unread_closure = "a bound that an uncalled closure asks for, beside a direct call"
 
@@ -754,16 +751,11 @@ let families = [
     known = [] };
   { name = "a choice before more code"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u -> (fun x -> %s) ?" (choice_inside g));
-    marks = "==!-r====r--=-==rr===r===r=r=r";
-    known = [
-      fixed_index, [
-        {|let f = fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|},
-        Excludes "0";
-      ];
-    ] };
+    marks = "==r-r====r--=-==rr===r===r=r==";
+    known = [] };
   { name = "a closure that nothing calls"; numeric_guard = true; open_fillings = []; callers = false;
     generate = uncalled;
-    marks = "rrr!rrr=!r=rrr!r!===rrrr=!=rrr";
+    marks = "rrr!rrr=!r==r=!r!===rr=r=!=rrr";
     known = [
       unread_closure, [
         {|let f = fun u -> let rec h = fun z -> assert num z <= 3; 0 in (fun x -> let m = fun y -> h y in let k = fun z -> 0 in let _ = Two (m, k) in let _ = k x in positive x) ?|},
@@ -818,6 +810,21 @@ let families = [
       sp "let f : ∀n%s. Integer n → Bool = fun u -> let%s h = ? in %sTrue"
         facts rec_ (uses_beside g "h" "u"));
     marks = "====r-r-=rr=-=r=-r-=r--=?--=?=";
+    known = [] };
+  { name = "an input beside the hole"; numeric_guard = true; open_fillings = []; callers = false;
+    generate = (fun g ->
+      let use () = match g.int 3 with
+        | 0 -> uses_beside g "x" "u"
+        | 1 ->
+          let guard = pick g ["x <= u"; "u <= x"; "u <= -1"; "0 <= u"; "x <= 1"] in
+          sp "let m = function y when %s -> %s | _ -> True in " guard
+            (pick g ["below x u"; "below u x"; "below x 3"; "positive x"; "positive (neg x)"])
+        | _ -> sp "let _ = (match u with y when %s -> assert false | _ -> 0) in "
+                 (pick g ["x <= u"; "u <= x"; "x <= 0"; "u <= 0"]) in
+      let first = use () in
+      let second = use () in
+      sp "let f = fun u -> (fun x -> %s%sTrue) ?" first second);
+    marks = "=--=rr=r--rr-=rr-r=rr--==-=r-=";
     known = [] };
   { name = "a local signature"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
@@ -936,7 +943,7 @@ let refused_families = [
           format_of_string "let h = (match s with ?) in %sTrue";
           "(fun h -> %sTrue) (match s with ?)"] in
       sp "let f = fun u -> let s = %s in %s" scrutinee (sp body uses));
-    marks = "-r--rr--rrrrr-------rrrrr-r-r-";
+    marks = "-r--rr--rrrrr-------r-rr--r-r-";
     known = [] };
 ]
 
@@ -1184,6 +1191,36 @@ let named = [
     ^ limited ^ {|let rec c = fun k -> below (h k) 3 in 0|},
     "Integer n, n ≤ 3", Agrees;
   ];
+  (* With the hole open, inference picks one index for the hole or for an input
+     of the definition. A filling can make it pick another. *)
+  "#1211: an index that inference picked", [
+    {|let f = fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|},
+    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) ?|},
+    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    {|let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let h = ? in let m = function y when u <= -1 -> below u h | _ -> True in let _ = assert num h <= 3; True in True|},
+    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    {|let f = fun u -> (fun x -> let m = function y when u <= -1 -> positive (neg x) | _ -> True in let m = function y when x <= u -> below u x | _ -> True in True) ?|},
+    "unavailable: hole requirement depends on an index that inference picked", Refused;
+    (* The report gave the hole the index of [u], and [u + 1] fits. *)
+    {|let f = fun u -> (fun x -> assert num u <= x; assert num 2 * x <= 3; True) ?|},
+    "unavailable: hole requirement depends on an index that inference picked", Refused;
+  ];
+  "#1211: an index that the program requires", [
+    {|let f = fun u -> (fun x -> match u with True -> positive (neg x) | False -> positive x) ?|},
+    "Integer 0", Agrees;
+    {|let f = fun u -> (fun x -> let m = (match u with y when 1 <= x -> assert false | _ -> positive x) in m) ?|},
+    "Integer 0", Agrees;
+    (* Inference picks 0 for [u] too, but nothing else fits the hole. *)
+    {|let f = fun u -> (fun x -> let m = function y when x <= u -> below u x | _ -> True in let _ = Two (x, 0) in assert num x <= u; True) ?|},
+    "Integer 0", Agrees;
+    (* The body of [h] fixes the index of [y], which bounds the hole's. *)
+    {|let f = fun u -> let rec h = fun x -> 0 in let y = h 0 in below y ?|},
+    "Integer n, 0 ≤ n", Agrees;
+    (* The other requirements prove the guard. *)
+    {|let f = fun u -> (fun x -> assert num 0 <= x; assert num x <= u; let _ = Two (x, u) in let m = function y when 0 <= u -> positive (neg x) | _ -> True in True) ?|},
+    "Integer 0", Agrees;
+  ];
   "#1153: uses that must keep their refusal", [
     (* The complement of two comparisons is a disjunction. *)
     {|let f = fun u -> (fun x -> match u with y when x <= 0 && u <= 0 -> assert false | _ -> 1) ?|},
@@ -1248,9 +1285,6 @@ let named = [
     {|let f = fun u -> let rec h = fun k -> ? in let _ = (fun x -> (x, 0)) (h 0) in |}
     ^ doubled 5 ^ "0",
     "unavailable: hole requirement depends on an invoked local closure", Refuses_needlessly;
-    (* Inference picks [Integer 2] for [u], so the report would exclude 0. *)
-    {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The equations of the two arms of [m] contradict each other, so they do
        not tell which indices are open. Only [True] fits. *)
     {|let f = fun u v -> let rec m = fun s y -> (match s with TBool -> (let _ = Two (y, True) in 0) | TInt -> 0) in (fun x -> let q = (match True with True -> 0 | False -> 0) in let _ = m TInt x in q) ?|},
@@ -1607,6 +1641,30 @@ let boundaries = [
   {|let f = fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?|}, 1, 0;
 ]
 
+(* Fillings that inference accepts, although each contradicts the index that the
+   hole's report would name (#1211). *)
+let escapes =
+  let issue =
+    {|let f = fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|}
+  and signature =
+    {|let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let h = ? in let m = function y when u <= -1 -> below u h | _ -> True in let _ = assert num h <= 3; True in True|} in [
+  "", issue, "zero";
+  "", signature, "zero";
+  "", signature, "minus";
+  "", {|let f = fun u -> (fun x -> assert num u <= x; assert num 2 * x <= 3; True) ?|}, "(u + 1)";
+  {|external let grow : ∀n. Integer n → ∃k[k = max (n, 2 n)]. Integer k = "fun x -> max x (2 * x)"
+|},
+  {|let f : ∀n[-3 ≤ n]. Signed n → Integer n → Bool = fun s u -> let h = ? in let m = function y when u <= 2 -> below u h | _ -> True in let m = function y when u <= -1 -> below h u | _ -> True in True|},
+  "grow u";
+]
+
+let check_escape (declare, source, filling) =
+  assert_equal ~msg:source ~printer:Fun.id
+    "unavailable: hole requirement depends on an index that inference picked"
+    (Option.fold ~none:"no report" ~some:show_report (report_of source));
+  assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
+    (fill ~declare source filling)
+
 let check_boundary (source, within, beyond) =
   match report_of source with
   | None -> assert_failure ("inference does not finish " ^ source)
@@ -1696,12 +1754,12 @@ let f = fun u -> let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in let r
   {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) (match signed u with ?)|},
   {|  split on Signed 2:
     | Natural integer_1 -> ?
-      goal: unavailable: hole requirement depends on an unresolved branch
+      goal: unavailable: hole requirement depends on an index that inference picked
       given: n = 2 ∧ 0 ≤ n
       u : Integer 2
       integer_1 : Integer n
     | Negative -> ?
-      goal: unavailable: hole requirement depends on an unresolved branch
+      goal: unavailable: hole requirement depends on an index that inference picked
 |}, {|"(match signed u with | Natural integer_1 -> ?\n| Negative -> ?)"|};
   (* Inference finds the precondition [2 ≤ n], and the filling [0] in the
      first arm gives another. *)
@@ -1829,6 +1887,8 @@ let tests = suite_name >::: [
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
     "#1151: the integers on both sides of a bound" >:: (fun () ->
         List.iter check_boundary boundaries);
+    "#1211: fillings that a picked index would exclude" >:: (fun () ->
+        List.iter check_escape escapes);
     "#1100: fixed run" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family (judge_filled Expression) family)) families;
     "#1171: a split reports what the hole reports" >::: List.map (fun family ->

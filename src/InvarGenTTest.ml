@@ -5406,6 +5406,32 @@ let f = fun u v -> (fun x -> |hole} ^ body ^ ") ?\n") in
      "match Wrap x with y when 0 <= 1 -> True | Wrap z -> positive v | Other -> True",
      Some ("k", ["0 ≤ n"]);
    ]);
+  "#1211: a sum in a written type, and one that inference picked" >:: (fun () ->
+      let report src = match run_hole_obs_test src with
+        | [r], _ -> r
+        | rs, _ -> assert_failure (string_of_int (List.length rs) ^ " reports") in
+      (* The arms name their own indices alike in the answer, which equates
+         nothing. *)
+      assert_hole_goal_req "written sum" (Some "Binary j") ["0 ≤ j"; "2 j + 1 = i + k + n"]
+        (report {hole|datatype Binary : int
+datatype Carry : int
+datacons Zero : Binary 0
+datacons PZero : ∀n[0 ≤ n]. Binary n ⟶ Binary (2 n)
+datacons POne : ∀n[0 ≤ n]. Binary n ⟶ Binary (2 n + 1)
+datacons CZero : Carry 0
+datacons COne : Carry 1
+let rec plus : ∀i, k, n. Carry i → Binary k → Binary n → Binary (n + k + i) = function
+  | CZero -> (function PZero a -> (function PZero b -> PZero (plus CZero a b)))
+  | COne -> (function Zero -> (function Zero -> POne ? | PZero b -> POne b))
+|hole});
+      (* With [Pos 0], [foo] has the type ∀i, n[n = min (i + -7, 0)].
+         Integer i → Signed n. *)
+      assert_hole_unavail "index of the other arm" "an index that inference picked"
+        (report {hole|datatype Signed : int
+datacons Pos : ∀n[0 ≤ n]. Integer n ⟶ Signed n
+datacons Neg : ∀n[n ≤ 0]. Integer n ⟶ Signed n
+let foo = function i when 7 <= i -> Pos ? | i when i <= 7 -> Neg (i + -7)
+|hole}));
   ("#1101: a choice between constructors, and globals without a precondition" >:::
    let case (label, item, goal, reqs) =
      label >:: (fun () ->

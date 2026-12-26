@@ -208,8 +208,11 @@ end) = struct
      [Infer.hole_reports] reports any type instead of the refusal (#1153).
      A report that rests on the replay of a choice outside tail position, on a
      tuple's component or on a dead arm's complement is withheld where the
-     item's constraint holds an obligation that nothing has read, and where the
-     answer picks an index that the item's equations leave open (#1153).
+     item's constraint holds an obligation that nothing has read (#1153). Any
+     report on an expression hole or a case split is withheld where the answer
+     picks an index that the item's constraint leaves open, since a filling may
+     go with another choice (#1211). The answer to a guard hole is not checked
+     for that.
      Discovery (#774) tracks a hole returned as a value separately from a hole in
      an unevaluated body. A later use as an operator or argument after a
      [let] or a partial application can fall outside the original attachment.
@@ -384,6 +387,7 @@ end) = struct
   let obs_ambiguous_msg = "hole requirement depends on an unresolved branch"
   let obs_external_cb_msg = "hole requirement depends on a constrained function passed as a callback"
   let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
+  let obs_picked_msg = "hole requirement depends on an index that inference picked"
   let obs_later_use_msg = "hole requirement depends on a later use of its result"
   let obs_callers_msg = "hole requirement may restrict an index or a type that a caller chooses"
   let obs_recursive_use_msg = "hole requirement depends on a use of a recursive call's result"

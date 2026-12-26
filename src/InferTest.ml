@@ -550,17 +550,97 @@ let tests = "Infer" >::: [
     check "a solution with a type equation alone" false (hides_bound solutions 1);
     check "a solution with a bound" true (hides_bound solutions 2);
     check "no solution" true (hides_bound solutions 3);
-    let types = [integer (TVar n)] in
-    check "an index that stays open" false (fixes_index [is bool] VarMap.empty types);
-    check "an index that the answer fixes" true
-      (fixes_index [is bool] (VarMap.singleton n (num (NumDefs.Cst (0, 1)), dummy_loc)) types);
-    check "contradictory equations" true (fixes_index contradictory VarMap.empty types);
     let reached = vars_of_list [a; n] in
     check "a premise on a type" false (may_exclude ~reached [is bool]);
     check "a premise on an index" true (may_exclude ~reached [nonnegative]);
     check "a premise that the hole does not reach" false
       (may_exclude ~reached:VarSet.empty [nonnegative]);
     check "a contradictory premise" true (may_exclude ~reached contradictory));
+
+  "#1211: an index counts as picked unless the constraint proves it" >:: (fun () ->
+    let open Defs in
+    let open Terms in
+    let v sort name = VNam (sort, name) in
+    let n = v Int_sort "n" and k = v Int_sort "k" in
+    let integer t = TCons (integertype, [t]) in
+    let is t = Eqty (TVar (v Type_sort "a"), t, dummy_loc) in
+    let lin c x = NumDefs.Lin (c, 1, x) and cst c = NumDefs.Cst (c, 1) in
+    let leq s t = A (Num_atom (NumDefs.Leq (s, t, dummy_loc))) in
+    let answer = List.fold_left (fun sb (v, t) ->
+        VarMap.add v (num t, dummy_loc) sb) VarMap.empty in
+    let picks_in goal sb msg expected ?(given = []) atoms =
+      assert_equal ~msg
+        ~printer:(Option.fold ~none:"no answer" ~some:string_of_bool) expected
+        (picks_index atoms sb ~given ~locals:[integer (TVar k)] goal) in
+    let picks msg expected ?given atoms sb =
+      picks_in (integer (TVar n)) (answer sb) msg expected ?given atoms in
+    let sure a = Asserted [], a and under p a = Asserted p, a in
+    let zero = [n, cst 0] and low = leq (cst 0) (lin 1 n) and high = leq (lin 1 n) (cst 0) in
+    let open_k = leq (lin 1 k) (cst 3) in
+    picks "an index that stays open" (Some false) [sure low] [];
+    picks "a new name for an index" (Some false) [sure low] [n, lin (-1) (v Int_sort "m")];
+    picks "a number that the bounds allow" (Some true) [sure low] zero;
+    picks "a number that the bounds prove" (Some false) [sure low; sure high] zero;
+    picks "a number that two arms prove" (Some false)
+      [under [open_k] low; under [leq (cst 4) (lin 1 k)] high] zero;
+    picks "a number that one value of the hole would escape" (Some true)
+      [sure low; under [leq (lin 1 n) (cst 5)] high] zero;
+    picks "an index that a premise given at the hole proves" (Some false) ~given:[open_k]
+      [sure (leq (lin 1 k) (lin 1 n)); under [open_k] (leq (lin 1 n) (lin 1 k))] [n, lin 1 k];
+    picks "a number beside an index that has one value" (Some false)
+      [sure low; sure high; sure (leq (lin 1 k) (lin 1 n))] ((k, cst (-2)) :: zero);
+    picks "the index of a variable in scope" (Some true)
+      [sure (leq (lin 1 k) (lin 1 n))] [n, lin 1 k];
+    picks "a number for an index that bounds the hole's" (Some true)
+      [sure (leq (lin 1 k) (lin 1 n))] [k, cst 2];
+    picks "a number for an unrelated index" (Some false) [sure low; sure open_k] [k, cst 2];
+    picks "contradictory equations" None
+      [sure (is (TCons (CNam "Bool", []))); sure (is (integer (TVar n)))] [];
+    picks "a number that one value of a variable in scope would prove" (Some true)
+      [sure low; sure (leq (lin 1 n) (lin 1 k));
+       under [A (Num_atom (NumDefs.Eq (lin 1 k, cst 0, dummy_loc)))] high] zero;
+    picks "a number that only an arm out of reach proves" (Some true)
+      [sure low; sure (leq (lin 1 k) (cst 0)); under [leq (cst 1) (lin 1 k)] high] zero;
+    let m = v Int_sort "m" in
+    let eq s t = A (Num_atom (NumDefs.Eq (s, t, dummy_loc))) in
+    picks "an index of an arm that the arm's premise proves" (Some false)
+      [sure low; under [eq (lin 1 k) (cst 0)] (eq (lin 1 m) (NumDefs.Add [lin 1 n; lin 1 k]))]
+      [m, lin 1 n];
+    picks "an even number, by an arm that contradicts the rest" (Some true)
+      (sure (leq (lin 1 k) (lin 1 n)) :: sure open_k
+       :: List.map (under [leq (cst 4) (lin 1 k)]) [eq (lin 1 m) (cst 0); leq (cst 4) (lin 1 k)])
+      [n, lin 2 m];
+    let m' = v Int_sort "m'" and x = v Int_sort "x" in
+    picks "one name for the indices of two arms" (Some false)
+      [under [open_k] (leq (lin 1 n) (lin 1 m));
+       under [leq (cst 2) (lin 1 k)] (leq (lin 1 m') (lin 1 n))]
+      [m, lin 1 x; m', lin 1 x];
+    picks "the index of one arm as the name in another" (Some false)
+      [under [open_k] (leq (lin 1 n) (lin 1 m));
+       under [leq (cst 2) (lin 1 k)] (leq (lin 1 m') (lin 1 n))]
+      [m', lin 1 m];
+    picks "one name for two indices of an arm" (Some true)
+      [under [open_k] (leq (lin 1 n) (lin 1 m)); under [open_k] (leq (lin 1 m') (lin 1 n))]
+      [m, lin 1 x; m', lin 1 x];
+    picks "the name of an index in scope that nothing connects" (Some true)
+      [sure low] [n, lin 1 x; k, lin 1 x];
+    let a = v Type_sort "a" in
+    let zero_typ = integer (num (cst 0)) in
+    let open_type = picks_in (TVar a) (VarMap.singleton a (zero_typ, dummy_loc)) in
+    open_type "a number in a type that an arm leaves open" (Some true)
+      [under [open_k] (is (integer (TVar (v Int_sort "m"))))];
+    open_type "a number in a type that an arm fixes" (Some false)
+      [under [open_k] (is zero_typ)];
+    let o = v Order_sort "o" in
+    let level = picks_in (TCons (CNam "Level", [TVar o]))
+        (VarMap.singleton o (Alien (Order_term OrderDefs.Bot), dummy_loc)) in
+    let at_most t = A (Order_atom (OrderDefs.Leq (OrderDefs.OVar o, t, dummy_loc))) in
+    level "an order index that nothing fixes" (Some true) [sure (at_most OrderDefs.Top)];
+    level "an order index that a bound proves" (Some false) [sure (at_most OrderDefs.Bot)];
+    let l = v Lattice_sort "l" in
+    picks_in (TCons (CNam "Label", [TVar l]))
+      (VarMap.singleton l (Alien (Lattice_term LatticeDefs.Bot), dummy_loc))
+      "a lattice index that nothing fixes" (Some true) []);
 
   "#1110: an alias that repeats its source's scheme is covered without projection" >:: (fun () ->
     let open Defs in
