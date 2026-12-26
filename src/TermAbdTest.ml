@@ -63,7 +63,7 @@ let run_host_abd ?premise ?(iter_no=0) ?(discard=SearchWiring.Host.no_discard)
   let settings = SearchWiring.settings_of_globals () in
   let call : Sort.abd_call = {
     bvs;
-    rigid_params = VarSet.empty;
+    rigid_params = VarSet.empty; under_contract = false;
     xbvs = List.map (fun (id, vs) -> Problem.Pred.make ~kind:Invariant id, vs) xbvs;
     orig_ren = Hashtbl.create 4;
     b_of_v = Fun.id;

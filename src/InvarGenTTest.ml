@@ -1123,7 +1123,6 @@ let rejection_of = function
     when msg = Infer.unavailable_key_msg -> Some Unavailable_key
   | Terms.Contradiction (_, msg, _, _)
     when msg = Invargent_search.Problem.unreachable_arm_msg -> Some Unreachable_arm
-  | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
   | Terms.Contradiction (Defs.Order_sort, _, _, _) -> Some Order_contradiction
   | Terms.NoAnswer (Defs.Order_sort, "order abduction failed", _, _) -> Some Order_abduction
   | Terms.Contradiction (Defs.Lattice_sort, _, _, _) -> Some Lattice_contradiction
@@ -1135,6 +1134,11 @@ let rejection_of = function
     Some Guard_budget
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumDefs.guard_projection_limit_msg ->
     Some Guard_projection_budget
+  | Terms.Contradiction (Defs.Num_sort, msg, _, _)
+    when msg = NumLogic.contradictory_arm_msg ->
+    (* The flag selects the hint about unreachable branches. *)
+    Some (if !Defs.deadcode_flag then Num_deadcode else Num_abduction)
+  | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     (* The same flags select the command line's hints to raise a limit. *)
     if !Defs.num_abd_timeout_flag || !Defs.num_abd_candidates_flag || !Defs.num_abd_fail_flag
@@ -9426,7 +9430,7 @@ let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
             check_and_run annot;
             assert_rejects "the reachable call must check" failure
               (replace_once ~sub:"if ? then" ~by:"if 1 <= x then" live)) in
-      check_splice ~default:Num_budget Num_abduction dead_clamp_else live_clamp_else;
+      check_splice ~default:Num_deadcode Num_abduction dead_clamp_else live_clamp_else;
       check_splice Order_abduction dead_ord_contra live_ord_contra;
       check_splice Lattice_abduction dead_lat_contra live_lat_contra;
       (* #656: spliced dead_ord_else and dead_lat_else check with MkL / MkC
@@ -10752,7 +10756,8 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
                              ^ arms ^ " in g x" in
       (* Each program that a caller, a branch or a written type refuses stands
          beside one that types. *)
-      withheld abduction (unit ^ "assert num (if ? then 4 else 4) <= 3; ()");
+      withheld (Num_abduction, NumLogic.contradictory_arm_msg)
+        (unit ^ "assert num (if ? then 4 else 4) <= 3; ()");
       kept (unit ^ "assert num (if ? then 4 else 4) <= 5; ()");
       let zero = "if ? then g (k - 1) else 0" in
       withheld (Type_mismatch, "Type mismatch") (loop "Bool" zero);
@@ -10840,7 +10845,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
             assert_equal ~msg:source ~printer:(String.concat "\n") expected (texts rest)
           | _ -> assert_failure ("expected one guard report on f: " ^ source))
         ["5", (Holes.Guard_not_needed, None);
-         "3", (Holes.Guard_undecided, Some (unconfirmed "f" "numerical abduction failed"))];
+         "3", (Holes.Guard_undecided, Some (unconfirmed "f" NumLogic.contradictory_arm_msg))];
       (* Each hole is judged with the others open. *)
       let two bound =
         header ^ "let f : ∀n. Integer n → () = fun x -> let a = (if ? then 1 else 1) in \
@@ -11030,7 +11035,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
           refused source ("0 <= k && k <= 0", Num_abduction))
         [nonlinear ^ returns "nonlinear k";
          nonlinear ^ returns "(let i = nonlinear k in i + 0)"];
-      refused_open ~below:Num_deadcode (bigger ^ returns "(match (bigger k, 1) with (a, b) -> a)");
+      refused_open (bigger ^ returns "(match (bigger k, 1) with (a, b) -> a)");
       refused_open (less ^ loop "if ? then 0 else (let y = g (k - 1) in less y 0; 0)");
       refused_open (less ^ loop "if ? then g (k - 1) + 1 else (let y = g (k - 1) in less k y; k)");
       (* The bound reaches the result through other bounds and equations. *)
@@ -11055,7 +11060,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       List.iter (fun guard -> refused above_call (guard, Num_abduction))
         ["1 <= k"; "0 <= k && k <= 0"];
       refused_open (follows_argument "if ? then pick (g (k + 1)) (g k) else k");
-      refused_open ~above:Num_budget ~below:Num_budget
+      refused_open
         (pick ^ "let rec f : ∀n. Integer n → Integer n = fun k ->\n\
                  if ? then f (k - 1) + 1 else pick (k + 1) (f k)");
       (* So does one that reaches the result only through other bounds and
@@ -11100,14 +11105,13 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
          loop ("let rec h y = g y in let _ = (if ? then () else less 1 (h 0)) in k")];
       refused_open ~above:Type_abduction ~below:Type_abduction ~at:Type_abduction
         (less ^ "let rec g : ∀a. a → a = fun k -> " ^ first_call ^ "k");
-      refused_open ~above:Num_budget ~below:Num_budget (less ^ written ^ last_call);
-      refused_open ~above:Num_budget ~below:Num_budget
-        (less ^ "let f x = " ^ written ^ last_call ^ " in g x");
+      refused_open (less ^ written ^ last_call);
+      refused_open (less ^ "let f x = " ^ written ^ last_call ^ " in g x");
       not_needed (less ^ written ^ "if ? then g (k - 1) + 1 else (less k (g (k + 1)); k)");
       (* A call's type can tie its result to its argument, so a bound on the
          argument stays, but only where the result matters. *)
       let exactly = "external exactly : ∀i, j[i ≤ j ∧ j ≤ i]. Integer i → Integer j\n" in
-      refused_open ~above:(needs_more "0 ≤ n") ~below:Num_deadcode
+      refused_open ~above:(needs_more "0 ≤ n")
         (exactly ^ written ^ "if ? then g (k - 1) + 1 else g (exactly 0)");
       List.iter (fun source -> open_ source; types source "0 <= k")
         [less ^ exactly ^ written ^ "if ? then g (k - 1) + 1 else (less k (g (exactly 0)); k)";
@@ -11764,7 +11768,7 @@ external let positive_pair : ∀i, j[0 ≤ i]. (Integer i, Integer j) → Bool =
       withheld neither Num_abduction ("let y = " ^ four ^ " in assert num y <= 3; ()");
       withheld neither Num_abduction ("assert num " ^ four ^ " <= 3; ()");
       withheld neither Num_abduction ("assert num 5 <= " ^ four ^ "; ()");
-      withheld neither Num_deadcode
+      withheld neither Num_abduction
         ("let y = " ^ four ^ " in let z = y + x in assert num z <= x + 3; ()");
       offered ("let y = " ^ four ^ " in assert num y <= 4; ()");
       offered ("let y = " ^ four ^ " in let z = y + x in assert num z <= x + 4; ()");
@@ -11862,7 +11866,7 @@ let f : ∀k, n. Integer k → Integer n → () = fun x z -> need_max x z (if ? 
 |hole};
       offered ("let _ = positive " ^ choice "1" "1" ^ " in ()");
       offered ("let y = " ^ choice "pick ()" "4" ^ " in assert num y <= 4; ()");
-      withheld differs Num_deadcode
+      withheld differs Num_abduction
         ("let y = " ^ choice "pick ()" "4" ^ " in assert num y <= 3; ()"));
   "#1035 guard: arms that give a shared result different types withhold the edit" >:: (fun () ->
       let arms ?(base = "0") a b =
@@ -15145,7 +15149,8 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           String.sub source start.Lexing.pos_cnum (stop.Lexing.pos_cnum - start.Lexing.pos_cnum) in
         match infer_source source with
         | _ -> assert_failure "the recursive call must prove 1 ≤ 0"
-        | exception (Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, loc) as exn) ->
+        | exception (Terms.Contradiction (Defs.Num_sort, msg, _, loc) as exn)
+          when msg = NumLogic.contradictory_arm_msg ->
           assert_bool (Terms.pr_to_str Terms.pr_exception exn)
             (List.exists (function
                  | call, Some guard -> text call = "f 1" && text guard = "n ≤ 0"
@@ -15649,7 +15654,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           List.iter (fun (label, disabled) ->
               let reached =
                 Strategy.without disabled (fun () ->
-                    assert_rejected label Num_budget
+                    assert_rejected label Num_abduction
                       (fun () -> ignore (infer_source ~check:false ncm_only_src));
                     Strategy.reached ()) in
               assert_bool (label ^ ": branch_packages must stay unreached without existential packages")
@@ -20543,6 +20548,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
           clash_at "lines 5-7, characters 10-7"
             ["line 5, characters 10-16"; "line 6, characters 10-18"; "line 7, characters 2-7"]
             joint;
+          (* A written type refuses the same calls before the search. *)
+          (let status, out = run [] (replace_once ~sub:"let f = fun x y ->"
+               ~by:"let f : ∀n, m. Integer n → Integer m → Bool = fun x y ->" joint) in
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+           assert_bool out (contains out NumLogic.contradictory_arm_msg);
+           List.iter (fun place -> assert_bool (place ^ " in:\n" ^ out) (contains out place))
+             ["lines 5-7, characters 10-7"; "line 5, characters 10-16";
+              "line 6, characters 10-18"; "line 7, characters 2-7"]);
           (* The search still compares the location that it blamed itself. *)
           (match infer_source joint with
            | _ -> assert_failure "the three calls contradict each other"
@@ -25242,6 +25255,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
            assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
              (contains out needle) in
+         let contradictory = NumLogic.contradictory_arm_msg in
          let example name = input_file (example_path name ^ ".gadt") in
          let target name = input_file (example_path name ^ ".gadti.target") in
          [
@@ -25258,9 +25272,66 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            "avl_tree verifies in one solve per definition" >:: (fun () ->
              verifies_in 11 (example "avl_tree") (target "avl_tree"));
            "a postcondition its branch violates is refused" >:: (fun () ->
-             refused "numerical abduction failed"
+             refused contradictory
                (binary ^ "let f = efunction Zero -> (efunction Zero -> Zero)\n")
                (val_f "n + 1"));
+           "a postcondition that an arm contradicts is refused before the search" >:: (fun () ->
+             (* Some arm returns a number that the bound excludes. A rotation
+                could not change that, so none may be tried. *)
+             List.iter (fun bounds ->
+                 let interface = replace_once ~sub:"i ≤ n + k ∧ n ≤ i ∧\n     k ≤ i"
+                     ~by:bounds (target "binary_upper_bound") in
+                 with_export_dir ~prefix:"invargent_1110_" (fun dir ->
+                     let st, out, err = verify_interface ~streams:Split dir
+                         ["-no_ml"; "-trace"; "-num_abduction_candidates"; "0"]
+                         (example "binary_upper_bound") interface in
+                     assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+                     assert_bool out (contains out contradictory);
+                     assert_bool (bounds ^ " reached a limit of the search")
+                       (not (contains err "TRACE num_limit"))))
+               ["i ≤ n + k ∧ n + 1 ≤ i ∧ k + 1 ≤ i"; "n + 1 ≤ i ∧ k + 1 ≤ i";
+                "i + 1 ≤ n + k ∧ n ≤ i ∧ k ≤ i"; "i ≤ n ∧ i ≤ k"]);
+           "a contradictory arm that an inferred precondition can rule out keeps its hint" >:: (fun () ->
+             let local = Printf.sprintf
+                 "external need_le : ∀j, k[j ≤ k]. Integer j → Integer k → Integer 0\n\
+                  let f : ∀n, m[1 ≤ n ∧ n ≤ m]. Integer n → Integer m → Integer 0 =\n\
+                 \  fun x z -> let rec h y = if y + 1 <= %s then need_le %s y else 0 in h z\n" in
+             List.iter (fun source ->
+                 assert_rejects source Num_deadcode source;
+                 with_nodeadcode false (fun () -> ignore (infer_source source)))
+               [local "1" "1"; local "x" "x";
+                (* The arm equates the parameter with [x]. *)
+                "datatype Eq : int * int\n\
+                 datacons Refl : ∀n. Eq (n, n)\n\
+                 external need : ∀k[1 ≤ k]. Integer k → Integer 0\n\
+                 external eq : ∀n, m. Integer n → Integer m → Eq (n, m)\n\
+                 let f : ∀n, m. Integer n → Integer m → Integer 0 =\n\
+                \  fun x z -> let rec h y = (match eq x y with Refl ->\n\
+                \    if x <= 0 then need x else 0) in 0\n"];
+             (* No precondition of [f] can be added to rule this arm out. *)
+             assert_rejects "a written type gains no precondition" Num_abduction
+               "external need_le : ∀j, k[j ≤ k]. Integer j → Integer k → Integer 0\n\
+                let f : ∀n. Integer n → Integer 0 =\n\
+               \  fun x -> if x <= 0 then need_le 1 x else 0\n";
+             (* Only the contract's own [x] is to blame, whatever [y] is. *)
+             assert_rejects "a parameter that takes no part gives no hint" Num_abduction
+               "external need : ∀k, i, j[1 ≤ k ∧ i ≤ j].\n\
+               \  Integer k → Integer i → Integer j → Integer 0\n\
+                let f : ∀n. Integer n → Integer n → Integer 0 =\n\
+               \  fun x z -> let rec h y = if x <= 0 then need x x y else 0 in h z\n");
+           "a contradictory arm blames the one call that suffices" >:: (fun () ->
+             let positive = "external positive : ∀k[1 ≤ k]. Integer k → ()\n" in
+             List.iter (fun (typ, param, places) ->
+                 let status, out = run_invargent_cli_on_source ["-no_ml"]
+                     (positive ^ "let f : " ^ typ ^ " = fun " ^ param ^ " in positive 0\n") in
+                 assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                 assert_bool out
+                   (contains out (places ^ ":\nContradiction in num: " ^ contradictory));
+                 assert_bool out (not (contains out "A guard is required at this call")))
+               ["∀n[1 ≤ n]. Integer n → ()", "x -> let u = positive x",
+                "line 2, characters 73-83";
+                (* A written type is a contract without indices too. *)
+                "Bool → ()", "x -> let u = positive 1", "line 2, characters 53-63"]);
            "a guard weaker than the program needs is refused" >:: (fun () ->
              let guard = "val create :\n   ∀k, n, a[k ≤ n + " in
              let weaker =
@@ -25541,7 +25612,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                ["let w = assert num ", " <= 0; 0\n"; "let w = assert num 0 <= ", "; 0\n";
                 "let w = assert type ", " = 0; 0\n"; "let w = assert type 0 = ", "; 0\n"];
              (* Packing opens nothing here, and the bound still has to be proved. *)
-             refused "plain call" abduction
+             refused "plain call" NumLogic.contradictory_arm_msg
                (infer "let p : ∀n. Integer n → ∃k[k + 1 ≤ n]. Integer k = fun x -> plain x\n"));
 
            "a recursive value cannot be its own package" >:: (fun () ->
@@ -25731,16 +25802,18 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
 
            "#1163: a false interface of a bound or a nested package is refused" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1163_false_" (fun dir ->
-                 List.iter (fun (body, typ) ->
-                     let check low =
-                       verify dir (producers ^ body)
-                         (Printf.sprintf "val h : ∀n[1 ≤ n]. Integer n → %s\n"
-                            (replace_all typ ~sub:"LOW" ~by:low)) in
-                     accepted body (check "n");
-                     refused body abduction (check "n + 1"))
+                 let holds_to_n reason (body, typ) =
+                   let check low =
+                     verify dir (producers ^ body)
+                       (Printf.sprintf "val h : ∀n[1 ≤ n]. Integer n → %s\n"
+                          (replace_all typ ~sub:"LOW" ~by:low)) in
+                   accepted body (check "n");
+                   refused body reason (check "n + 1") in
+                 (* A plain number is packed, as the result of a call is. *)
+                 holds_to_n NumLogic.contradictory_arm_msg
+                   ("let h x = let (a, b) = (x, 1) in a\n", "∃k[LOW ≤ k]. Integer k");
+                 List.iter (holds_to_n abduction)
                    ["let h x = let (a, b) = (g x, 1) in a\n", "∃k[LOW ≤ k]. Integer k";
-                    (* A plain number is packed, as the result of a call is. *)
-                    "let h x = let (a, b) = (x, 1) in a\n", "∃k[LOW ≤ k]. Integer k";
                     (* The pattern hides an opened name of the same spelling. *)
                     "let h x = let a = g x in let (a, b) = (g x, 1) in a\n",
                     "∃k[LOW ≤ k]. Integer k";

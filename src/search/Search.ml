@@ -661,7 +661,7 @@ module Make
           let abd_res =
             Host.abd ~settings ~sort_negatives:facts.sort_negatives
               ~call_inputs:st.call_inputs q.op
-              { bvs; rigid_params = s.rigid_params; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of; nonparam_vars;
+              { bvs; rigid_params = s.rigid_params; under_contract = s.has_rigid; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of; nonparam_vars;
                 allow_fractional; round; trace_site = "main"; recover_caller;
                 dissociate = facts.dissociate; neg_before_abd = settings.neg_before_abd; any_negatives = neg_cns1 <> [] }
               ~discard:st.discard abd_brs neg_cns1 in
@@ -781,7 +781,7 @@ module Make
                           match
                             Host.abd ~settings ~sort_negatives:facts.sort_negatives
                               ~call_inputs:[] q'.op
-                              { bvs = recbvs; rigid_params = s.rigid_params; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of;
+                              { bvs = recbvs; rigid_params = s.rigid_params; under_contract = s.has_rigid; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of;
                                 nonparam_vars; allow_fractional; round; trace_site = "postcond";
                                 recover_caller = false; dissociate = facts.dissociate;
                                 neg_before_abd = settings.neg_before_abd; any_negatives = false } ~discard:st.discard pbrs []

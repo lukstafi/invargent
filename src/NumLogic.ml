@@ -2649,6 +2649,9 @@ let satisfiable ?max_rows ?round_int ?state cnj =
 
 let abd_projection_limit_msg = "numerical abduction exhausted its projection row limit"
 
+let contradictory_arm_msg =
+  "The numeric constraints that hold in an arm contradict each other"
+
 let intersect_integer_bound (lo, hi) (b, d) =
   let tighten op x = function None -> Some x | Some y -> Some (op x y) in
   if b </ !/0 then tighten max_num (ceiling_num (d // b)) lo, hi

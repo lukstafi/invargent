@@ -22,6 +22,8 @@ type 'f negative = {
 type abd_call = {
   bvs : Defs.VarSet.t;
   rigid_params : Defs.VarSet.t;
+  under_contract : bool;
+  (** A written type is rigid. It can be so without [rigid_params]. *)
   xbvs : (Problem.Pred.t * Defs.VarSet.t) list;
   orig_ren : (Defs.var_name, Defs.var_name) Hashtbl.t;
   b_of_v : Defs.var_name -> Defs.var_name;

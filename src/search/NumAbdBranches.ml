@@ -375,10 +375,26 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
             let guards = List.filter (fun (_, _, _, _, premise, _) ->
                 premise = ([], [])) guards in
             if fits guards then guards else [] in
+  (* Without a contract the search keeps its own failures: their budget flags
+     and probes decide what the later retries and hole reports do. *)
+  let tests_arms = ctx.nodeadcode && ctx.under_contract in
+  let has_case ~charge (eqs, ineqs, optis, suboptis) =
+    (optis = [] && suboptis = []) ||
+    exists_linear_case ~charge ~cmp_v ~cmp_w q.uni_v (fun _ _ -> true)
+      eqs ineqs (choice_arms ~cmp_v ~intro_cho_ineq:false optis suboptis) in
+  (* [None] when the rows run out before the answer is known. *)
+  let within_limit test =
+    try Some (test ()) with Projection_limit _ | Coefficient_overflow _ -> None in
+  let new_charge () = NumEnv.traced_row_charge env "abd_branches.answerable" in
+  let consistent ~charge ?eqs ?ineqs (eqn, ineqn) = within_limit (fun () ->
+      match solve ~charge ?eqs ?ineqs ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v with
+      | _ -> true
+      | exception Terms.Contradiction _ -> false) in
   let discarded = ref [] in
   let brs = concat_map
       (fun obrs ->
-         let contr_exc = ref None in
+         let contr_exc = ref None and answerable = ref false in
+         let gathered = ref [] in
          let res = map_some
              (fun ((chi_pos, prem_suboptis,
                     d_eqs, d_ineqs, (d_eqn, d_ineqn),
@@ -396,20 +412,29 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                          c2_optis @ g_optis, c2_suboptis @ g_suboptis
                        else g_acc)
                      ([], [], [], []) guard_brs in
-                 let eqs =
-                   if reuse_prem_state && g_eqn = [] && g_ineqn = [] then d_eqs
-                   else if reuse_prem_state then
-                     let eqs, _, _, _ =
-                       solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
-                         ~eqs:d_eqs ~ineqs:d_ineqs ~eqn:g_eqn ~ineqn:g_ineqn
-                         ~cmp_v ~cmp_w q.uni_v in
-                     eqs
+                 let eqs, ineqs =
+                   if reuse_prem_state && g_eqn = [] && g_ineqn = [] then d_eqs, d_ineqs
                    else
-                     let eqs, _, _, _ =
-                       solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
-                         ~eqn:(g_eqn @ d_eqn) ~ineqn:(g_ineqn @ d_ineqn)
-                         ~cmp_v ~cmp_w q.uni_v in
-                     eqs in
+                     let eqs, ineqs, _, _ =
+                       if reuse_prem_state then
+                         solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
+                           ~eqs:d_eqs ~ineqs:d_ineqs ~eqn:g_eqn ~ineqn:g_ineqn
+                           ~cmp_v ~cmp_w q.uni_v
+                       else
+                         solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
+                           ~eqn:(g_eqn @ d_eqn) ~ineqn:(g_ineqn @ d_ineqn)
+                           ~cmp_v ~cmp_w q.uni_v in
+                     eqs, ineqs in
+                 (* Every answer implies the conclusions gathered here wherever
+                    this case holds. If they contradict the branch's own
+                    conclusion, every answer makes the case unreachable. The
+                    solve spends no guard budget, so the search that follows
+                    has the same work left. *)
+                 if tests_arms && not !answerable then (
+                   gathered := (eqs, ineqs, g_optis, g_suboptis) :: !gathered;
+                   answerable :=
+                     consistent ~charge:(new_charge ()) ~eqs ~ineqs (c_eqn, c_ineqn)
+                     <> Some false);
                  let sample = match env.fits.affine with
                    | Ordinary | Observe _ -> None
                    | Recover ->
@@ -431,6 +456,45 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
              obrs in
          if res = [] && ctx.nodeadcode && knobs.force_nodeadcode && !contr_exc <> None
          then (ctx.flags.deadcode <- true; raise (unsome !contr_exc))
+         else if res <> [] && tests_arms && not !answerable then (
+           (* Validation refuses an answer that leaves a branch no reachable
+              case, so no rotation can help (#1110). *)
+           let _, _, _, (eqn, ineqn, _, _) = fst3 (List.hd res) in
+           (* What follows only words the refusal. It shares one allowance of
+              rows, and says less when that runs out. *)
+           let charge = new_charge () in
+           let only keep = List.filter keep eqn, List.filter keep ineqn in
+           let in_case part (eqs, ineqs, _, _) = consistent ~charge ~eqs ~ineqs part in
+           let clash part =
+             List.for_all (fun case -> in_case part case = Some false) !gathered in
+           (* Suggest -allow_dead_code where the arm is dead already: its
+              [max] and [min] cases, which the solves above leave out, can
+              all contradict what holds in it. Suggest it also where an answer
+              can make the arm dead, by a restriction on a parameter. *)
+           let dead_already =
+             List.for_all (fun case ->
+                 within_limit (fun () -> has_case ~charge case) = Some false) !gathered
+           and assumable =
+             (* Of the conclusion, leave out what mentions the parameters in
+                [bvs], or what equations tie to them here. *)
+             let eqs, _, _, _ = List.hd !gathered in
+             let vs = close_vs_with_components (eq_components eqs) bvs in
+             let rest = only (fun w -> VarSet.disjoint vs (fvs_w w)) in
+             consistent ~charge (eqn, ineqn) = Some true &&
+             List.exists (fun case -> in_case rest case = Some true) !gathered in
+           if dead_already || assumable then ctx.flags.deadcode <- true;
+           (* Blame one call where it suffices for the contradiction. *)
+           let calls_of (_, _, loc) = guard_calls loc in
+           let own w = calls_of w = [] in
+           let part =
+             if clash (only own) then only own else
+               match List.filter (fun call ->
+                   clash (only (fun w -> own w || calls_of w = [call])))
+                   (guard_calls (eqineq_loc_union (eqn, ineqn))) with
+               | [call] -> only (fun w -> calls_of w = [call])
+               | _ -> eqn, ineqn in
+           raise (Terms.Contradiction
+                    (Num_sort, contradictory_arm_msg, None, eqineq_loc_union part)))
          else
            let brs_n = List.length res in
            let brs_r = ref brs_n in
@@ -450,10 +514,6 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       brs in
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
-  let has_case ~charge (eqs, ineqs, optis, suboptis) =
-    (optis = [] && suboptis = []) ||
-    exists_linear_case ~charge ~cmp_v ~cmp_w q.uni_v (fun _ _ -> true)
-      eqs ineqs (choice_arms ~cmp_v ~intro_cho_ineq:false optis suboptis) in
   let require_case ~charge eqn ineqn state =
     if not (has_case ~charge state) then
       raise (Terms.Contradiction
@@ -1071,7 +1131,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
   and entry_candidates = ctx.flags.num_candidates in
   let unsolvable_from ~seeded_check acc b =
     let scratch_ctx =
-      NumEnv.new_ctx ~nodeadcode:ctx.nodeadcode { env with guard = None } in
+      NumEnv.new_ctx ~under_contract:ctx.under_contract ~nodeadcode:ctx.nodeadcode { env with guard = None } in
     env.quietly.quietly (fun () ->
         let probe_validate =
           make_validate ~ctx:scratch_ctx ~check_alternatives:seeded_check in

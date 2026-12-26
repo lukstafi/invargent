@@ -236,6 +236,7 @@ type flags = {
 type ctx = {
   env : t;
   nodeadcode : bool;
+  under_contract : bool;
   flags : flags;
   mutable retry : retry_pool option;
 }
@@ -247,9 +248,10 @@ type saved_flags = {
   num_fail : bool;
 }
 
-let new_ctx ~nodeadcode env = {
+let new_ctx ?(under_contract = false) ~nodeadcode env = {
   env;
   nodeadcode;
+  under_contract;
   flags = {
     deadcode = false;
     num_timeout = false;

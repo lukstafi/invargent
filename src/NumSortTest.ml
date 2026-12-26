@@ -287,7 +287,7 @@ let r3_min_int_tests =
         parse_num_formula
           ("z = 2 x - 2 y ∧ 1/" ^ max_s ^ " = " ^ min_s ^ " z ∧ 0 ≤ x ∧ x ≤ -1") in
       let call = {
-        Sort.bvs; rigid_params = VarSet.empty; xbvs = [];
+        Sort.bvs; rigid_params = VarSet.empty; under_contract = false; xbvs = [];
         orig_ren = Hashtbl.create 4; b_of_v = (fun v -> v);
         upward_of = (fun _ _ -> false);
         nonparam_vars = VarSet.empty; allow_fractional = (fun _ -> false);
@@ -410,7 +410,7 @@ let wrapper_and_routing_tests =
       let sat_before_abd = !sat_calls and impl_before_abd = !impl_calls in
       let call : Sort.abd_call = {
         bvs = vars_of_list [i];
-        rigid_params = VarSet.empty;
+        rigid_params = VarSet.empty; under_contract = false;
         xbvs = [];
         orig_ren = Hashtbl.create 0;
         b_of_v = Fun.id;
@@ -898,6 +898,7 @@ let mk_abd_call ?(bvs = VarSet.empty) ?(rigid_params = VarSet.empty) ?(xbvs = []
   {
     bvs;
     rigid_params;
+    under_contract = not (VarSet.is_empty rigid_params);
     xbvs;
     orig_ren = Hashtbl.create 0;
     b_of_v = Fun.id;
@@ -1222,6 +1223,27 @@ let c3_abd_tests =
          search without them needs to avoid the discarded answer. *)
       check ~limit:4 ~discard:[parse_num_formula "k = i"]
         "0 = max(n, m) ∧ 1 = max(j, m) ∧ m <= -1" "n = 0 ∧ j = 1 ∧ k = i" "i + 1 = j + k + n");
+
+    "#1110: a check that runs out of rows suggests no dead code" >:: (fun () ->
+      let saved_rows = !GuardBudget.search_max_rows in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
+      let q = make_bvs_q ~bvs:VarSet.empty ~unis:[n] in
+      let call = mk_abd_call ~rigid_params:(VarSet.singleton n) () in
+      let brs = [true, [], parse_num_formula "n <= 0",
+                 parse_num_formula "1 <= n ∧ n <= 2"] in
+      (* One row proves the contradiction, and another one shows the conclusion
+         to hold by itself. None is left to look for a parameter to blame. *)
+      List.iter (fun rows ->
+          Fun.protect ~finally:(fun () -> GuardBudget.search_max_rows := saved_rows) (fun () ->
+              GuardBudget.search_max_rows := rows;
+              match run_n ~settings q call ~discard:[] ~negatives:[] brs with
+              | Error (Terms.Contradiction (Num_sort, msg, _, _), flags) ->
+                assert_equal ~printer:Fun.id NumLogic.contradictory_arm_msg msg;
+                assert_bool (Printf.sprintf "dead code suggested with %d rows" rows)
+                  (not flags.deadcode)
+              | Error (e, _) -> assert_failure (Printexc.to_string e)
+              | Ok _ -> assert_failure "no answer meets the conclusion"))
+        [1; 2; 3; saved_rows]);
 
     "#1106: the rigid-precondition probe re-sorts its candidates" >::: (
       let i = iv "i" and j = iv "j" and k = iv "k" and m = iv "m" in
@@ -2076,6 +2098,33 @@ let forced_clash_tests = [
       | Some where ->
         assert_equal ~msg:"the source is still shown" ~printer:string_of_int 1
           where.beg_pos.Lexing.pos_cnum);
+
+    "#1110: the checks that word a refusal share one allowance of rows" >:: (fun () ->
+      let n = iv "n" in
+      let call k = at_guard_use (at k) (at (1000 + k)) in
+      let harmless = List.init 5 (fun i -> Leq (vterm n, Cst (i + 1, 1), call (i + 2))) in
+      let brs = [true, [], [Leq (vterm n, Cst (0, 1), loc)],
+                 Leq (Cst (1, 1), vterm n, call 1) :: harmless] in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
+      let saved_rows = !GuardBudget.search_max_rows in
+      let outcome rows =
+        Fun.protect ~finally:(fun () -> GuardBudget.search_max_rows := saved_rows) (fun () ->
+            GuardBudget.search_max_rows := rows;
+            match N.abd ~settings { empty_q with uni_v = (fun _ -> true) }
+                    (mk_abd_call ~rigid_params:(VarSet.singleton n) ())
+                    ~discard:[] ~negatives:[] brs with
+            | Error (Terms.Contradiction (_, msg, _, where), _)
+              when msg = NumLogic.contradictory_arm_msg ->
+              if guard_calls where = guard_calls (call 1) then `First_call
+              else (assert_equal ~printer:string_of_int 6 (List.length (guard_calls where));
+                    `Whole_arm)
+            | _ -> `Not_tested) in
+      let outcomes = List.init 100 outcome in
+      (* The rows that prove the contradiction do not suffice to try each call. *)
+      assert_equal ~msg:"each outcome in turn" [`Not_tested; `Whole_arm; `First_call]
+        (List.fold_right (fun o os -> match os with
+             | o' :: _ when o = o' -> os
+             | _ -> o :: os) outcomes []));
 
     "#1202: a clash is shown where the search blames no location" >:: (fun () ->
       let x = iv "x" in

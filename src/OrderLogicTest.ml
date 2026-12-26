@@ -44,7 +44,7 @@ let run_abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs =
   let settings = Option.value settings ~default:(SearchWiring.settings_of_globals ()) in
   let call : Sort.abd_call = {
     bvs;
-    rigid_params = VarSet.empty;
+    rigid_params = VarSet.empty; under_contract = false;
     xbvs = List.map (fun (id, vs) -> Problem.Pred.make ~kind:Invariant id, vs) xbvs;
     orig_ren = Hashtbl.create 4;
     b_of_v = Fun.id;
