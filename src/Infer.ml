@@ -3615,9 +3615,10 @@ type unguarded_result =
   | Result_follows_else
   (** The recursive arm checks with the result the [else] arm gives, but only
       under a guard. *)
-  | Result_guarded of result_users
+  | Result_guarded of result_users * string option
   (** It differs between the two arms, or between calls, unless a guard fixes
-      it. *)
+      it. With a reason, the check only gave up, and nothing shows that it
+      differs. *)
   | Result_differs of result_users
   (** It differs under every comparison of the indices in scope, unless it is
       existential. *)
@@ -3627,9 +3628,10 @@ let unshared_result_reason = function
   | Result_unknown msg -> Some msg
   | Result_follows_else ->
     Some "the recursive branch needs a guard to return the result of the else branch"
-  | Result_guarded Branches ->
+  | Result_guarded (_, (Some _ as gave_up)) -> gave_up
+  | Result_guarded (Branches, None) ->
     Some "the result differs between the branches unless a guard or a parameter's type fixes it"
-  | Result_guarded Calls -> Some (recursive_result_msg ^ " unless a guard fixes it")
+  | Result_guarded (Calls, None) -> Some (recursive_result_msg ^ " unless a guard fixes it")
   | Result_differs Branches ->
     Some "no comparison of the indices in scope lets inference type the definition: \
           the result differs between the branches"
@@ -6271,9 +6273,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              lazy (match loop with None -> Guard_checks | Some l -> callers l) in
            let compare (cn, unres) =
              check_shared_result ~use_checks:[] (cn, unres) in
-           let checks (cn, unres) =
-             gs.gs_check_branch (wrap_body ~use_checks:[] (cn, unres))
-             = Guard_checks in
+           let check arms = gs.gs_check_branch (wrap_body ~use_checks:[] arms) in
            (* Inference may specialize an inferred parameter's index, but no
               values of the indices make such a constraint hold. *)
            let never_holds (cn, unres) =
@@ -6363,25 +6363,30 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                | Guard_checks -> Result_shared
                | _ when agree_on_shapes () -> Result_shared
                | _ ->
-                 let needs_guard =
-                   Result_guarded (if between_calls then Calls else Branches) in
-                 let unknown = match verdict with
-                   | Guard_check_undecided msg -> Result_unknown msg
-                   | _ -> needs_guard in
+                 let gave_up = function
+                   | Guard_check_undecided msg -> Some msg
+                   | Guard_checks | Guard_fails _ -> None in
+                 let needs_guard reason =
+                   Result_guarded ((if between_calls then Calls else Branches), reason) in
+                 let unknown = match gave_up verdict with
+                   | Some msg -> Result_unknown msg
+                   | None -> needs_guard None in
                  match VarSet.elements open_result with
                  | [r] ->
                    let from_else = forced_result r else_cn in
                    let forced = match from_else with
                      | Some _ -> from_else
                      | None -> forced_result r then_cn in
-                   (match Option.map (fun t -> follow r t else_arm) forced with
+                   (match Option.map (fun t ->
+                       let then_arm, joint, callers = follow r t else_arm in
+                       then_arm, joint, check joint, callers) forced with
                     | None -> unknown
-                    | Some (_, joint, callers) when checks joint ->
+                    | Some (_, _, Guard_checks, callers) ->
                       (match Lazy.force callers with
                        | Guard_checks -> Result_shared
                        | Guard_fails _ -> Result_unknown (could_not_verify forced_msg)
                        | Guard_check_undecided msg -> Result_unknown msg)
-                    | Some (then_arm, joint, _) ->
+                    | Some (then_arm, joint, refusal, _) ->
                       match from_else with
                       (* Calls differ only in their arguments. A guard can
                          still pick those at which they agree, as [k = m] does
@@ -6394,7 +6399,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                         Result_differs Calls
                       | Some _ when not between_calls && differ_everywhere joint else_cn ->
                         Result_differs Branches
-                      | _ -> needs_guard)
+                      | _ ->
+                        needs_guard (match gave_up refusal with
+                            | None -> gave_up verdict
+                            | reason -> reason))
                  (* The [else] arm fails to give a result fixed elsewhere. *)
                  | _ ->
                    if not between_calls && differ_everywhere (both, unres) else_cn
@@ -6407,7 +6415,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                Option.bind (forced_result r else_cn) (fun t ->
                    let _, joint, callers =
                      follow ~relax:(relax_arm ~droppable:(fun _ -> true)) r t else_arm in
-                   if checks joint && Lazy.force callers = Guard_checks then
+                   if check joint = Guard_checks && Lazy.force callers = Guard_checks then
                      let then_arm, _, _ = follow ~relax:Fun.id r t else_arm in
                      match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
                              (wrap_body ~use_checks:[] then_arm) with
@@ -7254,11 +7262,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | _ -> first)
        (* The identity types the [then] arm but not the [else] arm. Another
           result may type both, unless the arms provably differ. *)
-       | Some g, Some (Result_guarded Branches | Result_differs Branches),
+       | Some g, Some (Result_guarded (Branches, _) | Result_differs Branches as differs),
          (None | Some (Result_shared | Result_unknown _ | Result_guarded _)) ->
+         let gave_up = match differs with
+           | Result_guarded (_, reason) -> reason
+           | _ -> None in
          {second with guard = Some {g with
               guard_outcome = Guard_undecided;
-              guard_reason = unshared_result_reason (Result_guarded Branches)}}
+              guard_reason = unshared_result_reason (Result_guarded (Branches, gave_up))}}
        (* A guard may type what the retry leaves undecided. *)
        | Some {guard_outcome = Guard_undecided; _}, Some (Result_unknown _), None -> second
        | _ -> first)
