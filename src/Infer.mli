@@ -90,7 +90,6 @@ val package_view : Terms.typ_scheme -> Terms.typ list ->
     (#1153). *)
 val hides_bound : (int * (Defs.var_name list * Terms.formula)) list -> int -> bool
 val fixes_index : Terms.formula -> Terms.subst -> Terms.typ list -> bool
-val may_exclude : reached:Defs.VarSet.t -> Terms.formula -> bool
 
 (** Tests can observe each candidate tried by the guarded domain filter. *)
 val solved_index_witnesses :
@@ -189,9 +188,10 @@ type position = Asserted of Terms.formula | Premise | Alternative
 
 (** Atoms with a tag and a position, and what the body of each inferred
     definition asserts once more at its calls. The copies hold at most
-    [budget] atoms. For tests: guard-hole reports use it. *)
+    [budget] atoms, and [on_limit] receives the predicate and the type of each
+    call that they leave out for that. For tests: hole reports use it. *)
 val follow_calls :
-  ?budget:int ->
+  ?budget:int -> ?on_limit:(int -> Terms.typ -> unit) ->
   known:int list ->
   bound:(int -> Defs.VarSet.t) ->
   local:(Defs.var_name -> bool) ->

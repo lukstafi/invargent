@@ -250,8 +250,9 @@ end) = struct
      case split (#1171) that the graph does not refuse, [Infer.hole_reports]
      reads what such uses require from the item's constraint. The arms of a
      split take over what it requires. The hole is refused where those
-     requirements could restrict an index or a type that a caller chooses
-     (#1151). A guard hole takes only the check of its edit from such a reading
+     requirements could restrict an index or a type that a caller chooses, and
+     where the hole's value decides whether an arm is reachable (#1151). A guard
+     hole takes only the check of its edit from such a reading
      (#1156), so two more uses can leave its goal too general: one of a recursive call's result behind a [let rec]
      alias (#1099), and one of a local [let rec]'s result after its
      definition, as in [g 1 + 1] (#1100).
@@ -385,6 +386,7 @@ end) = struct
   let obs_external_cb_msg = "hole requirement depends on a constrained function passed as a callback"
   let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
   let obs_later_use_msg = "hole requirement depends on a later use of its result"
+  let obs_reachable_msg = "a match arm could become unreachable, depending on the hole's value"
   let obs_callers_msg = "hole requirement may restrict an index or a type that a caller chooses"
   let obs_recursive_use_msg = "hole requirement depends on a use of a recursive call's result"
   let obs_detached_guard_msg =
