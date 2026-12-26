@@ -1122,7 +1122,7 @@ let rejection_of = function
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Infer.unavailable_key_msg -> Some Unavailable_key
   | Terms.Contradiction (_, msg, _, _)
-    when msg = Invargent_search.Problem.unreachable_arm_msg -> Some Unreachable_arm
+    when msg = Terms.unreachable_arm_msg -> Some Unreachable_arm
   | Terms.Contradiction (Defs.Order_sort, _, _, _) -> Some Order_contradiction
   | Terms.NoAnswer (Defs.Order_sort, "order abduction failed", _, _) -> Some Order_abduction
   | Terms.Contradiction (Defs.Lattice_sort, _, _, _) -> Some Lattice_contradiction
@@ -2128,7 +2128,7 @@ let assert_hole_decides_arm label program filling check =
   assert_hole_unavail label decides_arm_msg (report ());
   (match infer_source (program filling) with
    | exception Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _)) ->
-     assert_equal ~msg:(label ^ " filled") ~printer:Fun.id Infer.unreachable_arm_msg msg
+     assert_equal ~msg:(label ^ " filled") ~printer:Fun.id Terms.unreachable_arm_msg msg
    | _ -> assert_failure (label ^ ": inference accepts " ^ filling));
   with_nodeadcode false (fun () -> check (report ()))
 
@@ -17905,7 +17905,7 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
               match infer_source ?check source with
               | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
               | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-                assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
+                assert_equal ~printer:(fun s -> s) Terms.unreachable_arm_msg msg;
                 assert_bool (label ^ ": deadcode_flag should be set") !Defs.deadcode_flag;
                 assert_equal ~printer:string_of_int 3 loc.Defs.beg_pos.Lexing.pos_lnum;
                 assert_equal ~printer:string_of_int 17
@@ -18043,7 +18043,7 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
               match infer_source ?check dead with
               | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
               | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-                assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
+                assert_equal ~printer:(fun s -> s) Terms.unreachable_arm_msg msg;
                 assert_bool (label ^ ": deadcode_flag should be set") !Defs.deadcode_flag;
                 assert_equal ~printer:string_of_int 5 loc.Defs.beg_pos.Lexing.pos_lnum;
                 assert_equal ~printer:string_of_int 6
@@ -18149,7 +18149,7 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
               match infer_source ?check dead with
               | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
               | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-                assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
+                assert_equal ~printer:(fun s -> s) Terms.unreachable_arm_msg msg;
                 let flags = Defs.save_solver_flags () in
                 assert_equal ~msg:(label ^ ": only deadcode_flag should be set")
                   { Defs.empty_solver_flags with deadcode = true } flags;
@@ -18240,7 +18240,7 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
         (match infer_source order_dead with
          | _ -> assert_failure "order toplevel let: expected unreachable arm rejection"
          | exception Terms.Contradiction (Defs.Order_sort, msg, None, _) ->
-           assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg
+           assert_equal ~printer:(fun s -> s) Terms.unreachable_arm_msg msg
          | exception exn ->
            assert_failure ("order toplevel let: unexpected " ^ Terms.pr_to_str Terms.pr_exception exn));
         ignore (check_lifted order_dead);
@@ -19910,7 +19910,7 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
             match infer_source orig_annotated with
             | _ -> assert_failure "original tested_annotated: expected unreachable arm rejection"
             | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-              assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
+              assert_equal ~printer:(fun s -> s) Terms.unreachable_arm_msg msg;
               assert_bool "deadcode_flag should be set" !Defs.deadcode_flag;
               assert_equal ~printer:string_of_int 39 loc.Defs.beg_pos.Lexing.pos_lnum
             | exception exn ->
@@ -19950,7 +19950,7 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
             match infer_source orig_tested with
             | _ -> assert_failure "original tested: expected unreachable arm rejection"
             | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-              assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
+              assert_equal ~printer:(fun s -> s) Terms.unreachable_arm_msg msg;
               assert_bool "deadcode_flag should be set" !Defs.deadcode_flag;
               assert_equal ~printer:string_of_int 38 loc.Defs.beg_pos.Lexing.pos_lnum
             | exception exn ->

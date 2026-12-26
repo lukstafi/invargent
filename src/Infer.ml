@@ -2761,8 +2761,6 @@ let interval_call_key arrow body bands =
 let hidden_extremum_msg =
   "A min/max requirement constrains an index beyond its precondition or branch premise"
 
-let unreachable_arm_msg = "Unreachable match arm"
-
 let is_unreachable_arm = function
   | Contradiction (_, msg, _, _) -> msg = unreachable_arm_msg
   | _ -> false

@@ -659,6 +659,7 @@ type subst = (typ * loc) VarMap.t
 type hvsubst = var_name VarMap.t
 
 exception Contradiction of sort * string * (typ * typ) option * loc
+let unreachable_arm_msg = "Unreachable match arm"
 
 (* Every [Alien (Num_term _)] has numeric sort ([Int_sort] or [Num_sort]) and
    [TVar v] has sort [var_sort v], so matching here decides numeric sort

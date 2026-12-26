@@ -526,6 +526,8 @@ val connected :
 exception Contradiction of Defs.sort * string * (typ * typ) option * lc
 exception NoAnswer of Defs.sort * string * (typ * typ) option * lc
 exception Suspect of formula * lc
+(** The message of the [Contradiction] for a match arm that no value reaches. *)
+val unreachable_arm_msg : string
 (** Change [Contradiction] to [NoAnswer] and vice-versa, identity on
     other exceptions. *)
 val convert : exn -> exn

@@ -127,7 +127,7 @@ let outcome_of_failure = function
     when msg = NumLogic.contradictory_arm_msg -> Out_of_range
   (* The program with its hole has no such arm, or it is not judged. *)
   | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
-    when msg = Infer.unreachable_arm_msg -> Mismatch
+    when msg = Terms.unreachable_arm_msg -> Mismatch
   (* The program with its hole keeps the written type, or it is not judged. *)
   | Defs.Report_toplevel (msg, _) when breaks_contract msg <> None ->
     Option.get (breaks_contract msg)
@@ -1864,7 +1864,7 @@ let check_deciding (source, keeps, kills) =
   assert_bool (sp "%s filled with %s" source keeps) (fill source keeps = Accepted);
   match infer (replace_hole source kills) with
   | exception Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _)) ->
-    assert_equal ~msg:source ~printer:Fun.id Infer.unreachable_arm_msg msg
+    assert_equal ~msg:source ~printer:Fun.id Terms.unreachable_arm_msg msg
   | () -> assert_failure (sp "inference accepts %s in %s" kills source)
 
 (* Fillings that inference accepts, although each contradicts the index that the
