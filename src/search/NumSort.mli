@@ -14,9 +14,9 @@
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
-(** The message of the [NoAnswer] for branches that no answer satisfies, and
-    for a search that gives up. {!SearchChecks.is_solver_limit} tells the two
-    apart by the solver flags. *)
+(** The message of the [NoAnswer] for a failed numeric abduction.
+    {!SearchChecks.is_solver_limit} recognizes the failures that recorded an
+    explicit budget stop. *)
 val abduction_failed_msg : string
 
 module type ENV = sig

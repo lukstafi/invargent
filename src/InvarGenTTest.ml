@@ -17883,9 +17883,10 @@ let f : ∀n. Integer n → T n → Level P → Integer 0 = fun x z l ->
       "#590: a nested match cannot discharge its own scrutinee" >:: (fun () ->
         (* Both Boolean patterns repeat the known scrutinee type. Their
            deduplicated premises coincide with the enclosing guard. *)
-        (* The one literal copy of [abduction_failed_msg], so that changing the
-           message changes a test. *)
-        assert_cli_rejects_without_hint ~expect:"No answer in num: numerical abduction failed"
+        (* The one literal copy of [abduction_failed_msg], as a whole line, so
+           that changing the message changes a test. *)
+        assert_cli_rejects_without_hint
+          ~expect:"\nNo answer in num: numerical abduction failed\n"
           ["-allow_dead_code"; "-no_check"]
           {gadt|external let positive : ∀k[1 ≤ k]. Integer k → Bool = "fun _ -> true"
 let f = fun x -> if 0 <= 0 then (match positive 0 with True -> 0 | False -> 0) else 0

@@ -4405,10 +4405,10 @@ let chooses_index atoms sb ty facts =
     | Contract.Unimplied chosen -> chosen <> []
     | Contract.Unsat_premise | Contract.Limit _ -> true
 
-(* How many type constructors and variables [admits_scope] walks for one hole
-   as it tries its fillings. No hole of the examples, the test suite or the
-   generated programs needs more than 32,000, apart from the test of this
-   limit. *)
+(* How many type constructors and variables [admits_scope] visits through its
+   [children] for one hole, as it tries its fillings. No hole of the examples,
+   the test suite or the generated programs needs more than 32,000, apart from
+   the test of this limit. *)
 let scope_types_limit = 1_000_000
 
 (* The equations between a filling and its uses have no solution. *)
@@ -8321,13 +8321,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      A filling's type can grow exponentially in the program, as it can in
      inference. A definition that calls another one on its own result squares
      what it holds. The answer is [Some false] past [scope_types_limit], which
-     counts the work on the fillings. The program's own types are as large as
-     inference made them, and the check copies them without counting. *)
+     counts the visits of [children]. Two kinds of copies are not counted. The
+     program's own types are as large as inference made them. A call renames
+     the equations of a definition after [vars_in] has visited them. *)
   let admits_scope h =
     let new_type = TCons (CNam "a new type", []) in
     let walked = ref 0 in
-    (* The types that a filling gives are taken apart only here, so the check
-       stops before it walks or copies more of them than the limit. *)
+    (* The equations of a filling are solved through this function, so their
+       solution cannot grow past the limit. *)
     let children t =
       incr walked;
       if !walked > scope_types_limit then raise Exit;
