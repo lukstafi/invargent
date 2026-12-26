@@ -35,6 +35,14 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
 
 
+def refuse_mismatches(refusal, items):
+    """Raise an error that names each item whose recorded value is not the one found."""
+    differ = [f"{item}: recorded {recorded}, found {found}"
+              for item, recorded, found in items if recorded != found]
+    if differ:
+        raise ValueError(f"{refusal}; " + "; ".join(differ))
+
+
 def archived_verdict(outcome, detail):
     """Return None when a recorded checker rejection needs a replay."""
     if outcome == "accepts":
@@ -110,12 +118,11 @@ def main():
     recorded = git("show", f"{ARCHIVE}:bench/results/results.csv")
     archive_toolchain = git("show", f"{ARCHIVE}:bench/results/toolchain.txt")
     archived = dict(line.split(": ", 1) for line in archive_toolchain.decode().splitlines())
-    if archived["invargent"] != REVISION:
-        raise ValueError("archive and replay compiler revisions differ")
     ocaml_version = first_line(["ocamlopt", "-version"])
-    if (ocaml_version != archived["ocaml"]
-            or z3_version(first_line(["z3", "--version"])) != z3_version(archived["spacer"])):
-        raise ValueError("replay requires the archived OCaml and Z3 versions")
+    refuse_mismatches("replay requires the archived versions", [
+        ("compiler", archived["invargent"], REVISION),
+        ("OCaml", archived["ocaml"], ocaml_version),
+        ("Z3", z3_version(archived["spacer"]), z3_version(first_line(["z3", "--version"])))])
     compiler = build_replay(scratch)
     header = toolchain(compiler=compiler, revision=REVISION, ocaml_version=ocaml_version,
                        profile=MEASURED_PROFILE) + [
