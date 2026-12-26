@@ -679,7 +679,7 @@ let close_strict { closed; strict } =
     | _ -> assert false in
   closed @ List.map close strict
 
-(* Samples, each an input and a payload, for a single successor inequality. *)
+(* Samples, each an input and a payload, for a single way to violate the successor. *)
 let package_input_samples = 8
 
 let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~required ~successor loc =
@@ -703,21 +703,27 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
        List.exists is_nonlinear_atom (premise @ successor)
     then None else
     let input_vars = List.fold_left (fun vs t -> VarSet.union vs (fvs_term t)) VarSet.empty inputs in
-    (* The complement of an inequality on a rational key is strict. Project
-       the key out: what remains relates the inputs and the payload. *)
-    let regions = List.filter_map (fun bound -> match int_complement bound,bound with
-        | Some bad,_ -> Some (bound,[bad :: premise])
-        | None,Leq (a,b,lc) ->
-          let vars = VarSet.filter (fun v ->
-              var_sort v <> Int_sort && not (VarSet.mem v input_vars))
-              (fvs_formula (bound :: premise)) in
-          project (fun ~charge -> region_project_exists_charged ~charge ~vars
-                      [{ closed = premise; strict = [b,a,lc] }])
-          |> Option.map (fun cells -> bound,cells)
-        | _ -> None) successor in
+    (* Each way to violate an atom is a region of its own, so [l=1] gets the
+       samples of [1<=l] and [l<=1]. A strict row between integers has a
+       closed form. One on a rational key stays strict: project the key out,
+       and what remains relates the inputs and the payload. *)
+    let violated bound (_,strict) =
+      let integral,strict = List.partition_map (fun (a,b,lc as row) ->
+          match int_complement (Leq (b,a,lc)) with
+          | Some closed -> Left closed
+          | None -> Right row) strict in
+      let cell = { closed = integral @ premise; strict } in
+      if strict = [] then Some (bound,[cell.closed]) else
+      let vars = VarSet.filter (fun v ->
+          var_sort v <> Int_sort && not (VarSet.mem v input_vars)) (fvs_cell cell) in
+      project (fun ~charge -> region_project_exists_charged ~charge ~vars [cell])
+      |> Option.map (fun cells -> bound,cells) in
+    let regions = concat_map (fun bound ->
+        List.filter_map (violated bound) (cell_violations { closed = [bound]; strict = [] }))
+        successor in
     (* A region is a list of cells, and stands for their union. After a
        failed sample, cut the region into disjoint parts that leave the
-       sample out, so no inequality meets a sample twice. The other payloads
+       sample out, so no region meets a sample twice. The other payloads
        at its inputs come last, always without the tried one. When a key
        [excluded] it, limit them to the payloads that every key allows. No
        proof can exclude one of those, so a region meets this projection at
@@ -745,11 +751,11 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
     let meet region part =
       charge (List.length region * List.length part);
       concat_map (fun cell -> List.map (fun limits -> limits @ cell) part) region in
-    (* Breadth first, so every inequality has its first sample before any
+    (* Breadth first, so every violation has its first sample before any
        has a second, and other inputs are queued before other payloads. Only
        a sample counts against [left]. The search is a shortcut bounded by
        that budget, and it is not complete. A proof without an answer still
-       spends its sample. An inequality whose projection has no answer, or a
+       spends its sample. A violation whose projection has no answer, or a
        cell whose witness search has none, is dropped and not retried. The
        call ends when the allowance for cells does. A step that needs more
        goes to inference, which is accepted. *)

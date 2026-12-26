@@ -16754,7 +16754,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "review 43 guarded non-inductive packages fail before search (#698, #788, #879, #1040, #1108, #1161)" >::: (
+      "review 43 guarded non-inductive packages fail before search (#698, #788, #879, #1040, #1108, #1161, #1205)" >::: (
         (* The programs are lazy: a stale fixture fails the cases that use
            it and not the whole suite. *)
         let (!!) = Lazy.force in
@@ -16806,6 +16806,35 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         let key_bound_kept = lazy (!!key_bound
           |> replace_all ~sub:"Integer (j + -2)" ~by:"Integer (2 j + -1)"
           |> replace_all ~sub:"r-2" ~by:"2*r-1") in
+        (* The recursive payload is 1, and the step leaves it at [next]. The
+           bounds differ only in their spelling (#1205). *)
+        let bounded bound next step = lazy (!!key_bound
+          |> replace_all ~sub:"x≤l ∧ l≤1]" ~by:(bound ^ "]")
+          |> replace_all ~sub:"Integer (j + -2)" ~by:("Integer (" ^ next ^ ")")
+          |> replace_all ~sub:"r-2" ~by:step) in
+        let equation = bounded "x≤l ∧ l=1" and no_key = bounded "1≤l ∧ l≤1"
+        and no_key_equation = bounded "l=1"
+        (* Every key allows 1 and everything up to -2. *)
+        and minimum = bounded "l≤1 ∧ min(x + -1 l,l + 2)≤0"
+        and no_key_minimum = bounded "l≤1 ∧ min(1 + -1 l,l + 2)≤0" in
+        (* No argument is an integer, so a refutation names no input. *)
+        let no_input scheme next step = lazy (Printf.sprintf {|datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+
+external let observe : ∀i. Integer i → Bool = "fun n -> print_int n; print_newline (); true"
+
+external let next : ∀j. Integer j → Integer (%s) =
+  "fun r -> if r < min_int/2+1 || r > max_int/2 then failwith \"range\" else %s"
+
+let rec run : %s =
+  efunction
+  | Z -> 1
+  | S d -> let prior = run d in
+           (match prior with r when 2 <= r -> assert false | r -> next r)
+|} next step scheme) in
+        let keyless = "Nat → ∃l[l=1]. Integer l"
+        and keyed = "∀x[0≤x ∧ x≤1]. Nat → ∃l[x≤l ∧ l≤1]. Integer l" in
         (* The payloads 0 and -1 both break the bound [-1≤l], and key 1
            excludes both. *)
         let two_excluded = lazy (!!choice
@@ -16863,6 +16892,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           assert_bool name (not (List.exists (fun line ->
               contains line "diagnostic_retry" || starts_with "TRACE pass" line) lines)) in
         let zero = "0 ≤ -i for recursive result 0" and minus_one = "-1 ≤ -2 + -i for recursive result -1" in
+        let at_payload_one = " for recursive result 1 at i = 1 ∧ i + 1 = 2" in
         let cases = [
           "notest_B",lazy (lower !!no_test),zero ^ " at i = 1 ∧ i + 1 = 2";
           "B_ge0",lazy !!full.b,zero; "B_ge_neg1",lazy !!full.neg1,minus_one;
@@ -16879,6 +16909,12 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "payload_twenty",payload_twenty,
           "40 + 2 ≤ 20 for recursive result 20 at i = 1 ∧ i + 20 = 21";
           "key_bound",key_bound,"x ≤ 1 + -2 for recursive result 1 at i = 1 ∧ i + 1 = 2";
+          "equation",equation "j + 1" "r+1","1 + 1 = 1" ^ at_payload_one;
+          "minimum",minimum "j + -2" "r-2","≤ 0" ^ at_payload_one;
+          "no key",no_key "j + 1" "r+1","1 + 1 ≤ 1" ^ at_payload_one;
+          "no key from below",no_key "j + -2" "r-2","1 ≤ 1 + -2" ^ at_payload_one;
+          "no key, equation",no_key_equation "j + -2" "r-2","1 + -2 = 1" ^ at_payload_one;
+          "no key, minimum",no_key_minimum "j + -2" "r-2","≤ 0" ^ at_payload_one;
           "min_full_B",lazy (lower !!min_full_c),zero;
           "min_tri_B",min_tri_b,zero; "min_single_B",lazy !!full.min_single_b,zero;
           "missed arm",lazy (lower !!missed),zero ^ " at i = 1 ∧ i + 1 = 2";
@@ -16938,6 +16974,23 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             "an opening at key 1 for two inputs runs", runs wide_choice;
             "an opening at key 1 excluding two payloads runs", runs two_excluded;
             "a bound on the key kept at key 1 runs", runs key_bound_kept;
+            "an equation kept runs", runs (equation "2 j + -1" "2*r-1");
+            "a minimum kept runs", runs (minimum "j + -3" "r-3");
+            "a bound without a key kept runs", runs (no_key "2 j + -1" "2*r-1");
+            "an equation without a key kept runs", runs (no_key_equation "2 j + -1" "2*r-1");
+            "no integer input kept runs", runs (no_input keyless "2 j + -1" "2*r-1");
+            "no integer input, reached by a test", (fun () ->
+                refutes ~line:14
+                  ("reached by a test",lazy (!!(no_input keyless "j + 1" "r+1") ^
+                                             "test (let p = run (S Z) in observe p)\n"),
+                   "1 + 1 = 1 for recursive result 1"));
+            "no integer input", (fun () ->
+                refutes ~line:14 ("no integer input",no_input keyless "j + 1" "r+1",
+                                  "1 + 1 = 1 for recursive result 1"));
+            "no integer input under a key", (fun () ->
+                refutes ~line:14 ("under a key",no_input keyed "j + 1" "r+1",
+                                  "1 + 1 ≤ 1 for recursive result 1"));
+            "a minimum without a key kept runs", runs (no_key_minimum "j + -3" "r-3");
             "a bound on the key kept in the recursive arm runs", (fun () ->
                 let _, annot = infer_source (!!key_bound_kept ^ one_test) in
                 check_and_run ~expect_output:"1\n" annot);

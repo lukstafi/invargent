@@ -2207,6 +2207,167 @@ let tests = "NumLogic" >::: [
         (String.concat " ∧ " (List.init n (fun _ -> "x<= -1"))) in
     check "one inequality" (Some (Cst (11,1))) (repeated 1);
     check "too many inequalities for the cells" None (repeated 40));
+  "a rigid successor can break an equation or a minimum (#1205)" >:: (fun () ->
+    let vi n = VNam (Int_sort,n) in
+    let i = Lin (1,1,vi "i") in
+    let refuted ?(max_rows=8192) ?(domain="i=0 ∧ 0<=x ∧ x<=1") ?(post="l<=1") ?(band="2<=l") successor =
+      refuted_package_bound ~max_rows ~inputs:[i] ~result:(vi "l")
+        ~admission:(numeric_formula domain) ~post:(numeric_formula post)
+        ~bands:[numeric_formula band] ~required:[] ~successor dummy_loc in
+    let check msg ?max_rows ?domain ?post ?band expected successor =
+      assert_equal ~msg ~printer:(function
+          | None -> "none"
+          | Some (i,l) -> Printf.sprintf "%d at i=%d" l i) expected
+        (match refuted ?max_rows ?domain ?post ?band (numeric_formula successor) with
+         | Some ([Eq (_,Cst (i,1),_)],Cst (l,1),_) -> Some (i,l)
+         | None -> None
+         | Some _ -> assert_failure (msg ^ ": not a sample")) in
+    check "above an equation" (Some (0,1)) ~post:"l=1" "l + 1=1";
+    check "below an equation" (Some (0,1)) ~post:"l=1" "l + -1=1";
+    check "an equation kept" None ~post:"l=1" "2 l + -1=1";
+    check "only the upper side can fail" (Some (0,1)) ~post:"0<=l ∧ l<=1" "l=0";
+    check "only the lower side can fail" (Some (0,0)) ~post:"0<=l ∧ l<=1" "l=1";
+    check "an equation with the key" (Some (0,1)) "l=x";
+    check "an equation with the key kept" None ~domain:"i=0 ∧ x=1" ~post:"x<=l ∧ l<=1" "l=x";
+    check "a minimum" (Some (0,1)) "min(l,1 + -1 l)<=0 ∧ min(l,2 + -1 l)<=0";
+    check "a minimum kept" None "min(l,l + -1)<=0";
+    (* Both arms are positive only at a key strictly between 0 and 1. *)
+    check "a minimum with the key" (Some (0,0)) "min(x + -1 l,l + 1 + -1 x)<=0";
+    check "a minimum with the key kept" None ~domain:"i=0 ∧ 0<=x ∧ x<=1"
+      ~post:"0<=l ∧ l<=0" "min(x + -1 l,l + -1 x)<=0";
+    let maximum a b = [Opti (a,b,dummy_loc)] and l = Lin (1,1,vi "l") in
+    let maximum_at msg expected ~post (a,b) =
+      assert_equal ~msg expected
+        (Option.map (fun (_,p,_) -> p) (refuted ~post (maximum a b))) in
+    let n k = Cst (k,1) in
+    let less k = Add [l;n k] in
+    maximum_at "the first arm of a maximum" (Some (n 1)) ~post:"1<=l ∧ l<=1" (l,less (-2));
+    maximum_at "the second arm of a maximum" (Some (n 1)) ~post:"1<=l ∧ l<=1" (less (-2),l);
+    maximum_at "both arms of a maximum" (Some (n 1)) ~post:"1<=l ∧ l<=1" (less (-2),less (-3));
+    maximum_at "a maximum kept" None ~post:"1<=l ∧ l<=1" (less (-1),less (-2));
+    (* The diagnostic shows the written atom, not the side that failed. *)
+    (match refuted ~post:"l=1" (numeric_formula "l + 1=1") with
+     | Some (_,_,Eq _) -> ()
+     | _ -> assert_failure "the refuted bound is not the equation");
+    (* Key 0 excludes the payload 1 up to [i=j]. An equation counts as two
+       inequalities and a minimum as one. *)
+    let late n = Printf.sprintf "0<=l ∧ l<=x ∧ %d + -1 i<=9 x" n in
+    check "the last sample of an equation" (Some (8,0)) ~domain:"0<=i ∧ 0<=x ∧ x<=1"
+      ~post:(late 8) "l=5 + l + l";
+    check "no sample past the last one" None ~domain:"0<=i ∧ 0<=x ∧ x<=1"
+      ~post:(late 9) "l=5 + l + l");
+  "random successors are refuted only by real violations, also out of rows (#1205)" >:: (fun () ->
+    (* A step has one rational key [x], one payload [l] and one input [i].
+       A linear form is the coefficients of the three and a constant. *)
+    let rng = Random.State.make [| 1205 |] in
+    let int lo hi = lo + Random.State.int rng (hi - lo + 1) in
+    let one_in n = Random.State.int rng n = 0 in
+    let nonzero k = if one_in 2 then int 1 k else - (int 1 k) in
+    let vi n = VNam (Int_sort,n) in
+    let x = VNam (Num_sort,"x") and l = vi "l" and i = vi "i" in
+    let term (p,q,r,c) =
+      sum_terms (List.filter_map (fun (k,v) ->
+          if k=0 then None else Some (Lin (k,1,v))) [p,x;q,l;r,i] @ [Cst (c,1)]) in
+    let zero = Cst (0,1) in
+    let atom = function
+      | `Leq f -> Leq (term f,zero,dummy_loc)
+      | `Eq f -> Eq (term f,zero,dummy_loc)
+      | `Min (f,g) -> Subopti (term f,term g,dummy_loc)
+      | `Max (f,g) -> Opti (term f,term g,dummy_loc) in
+    let forms = function `Leq f | `Eq f -> [f] | `Min (f,g) | `Max (f,g) -> [f;g] in
+    let value (p,q,r,c) (xv,lv,iv) =
+      Num.(num_of_int p */ xv +/ num_of_int (q*lv + r*iv + c)) in
+    let holds at a =
+      let sign f = Num.sign_num (value f at) in
+      match a with
+      | `Leq f -> sign f <= 0
+      | `Eq f -> sign f = 0
+      | `Min (f,g) -> min (sign f) (sign g) <= 0
+      | `Max (f,g) -> max (sign f) (sign g) = 0 in
+    let all atoms at = List.for_all (holds at) atoms in
+    (* No atom changes its truth value strictly between two neighbouring
+       roots, and the admission bounds the key by two of them. *)
+    let keys atoms lv iv =
+      let roots = List.concat_map forms atoms |> List.filter_map (fun (p,q,r,c) ->
+          if p=0 then None
+          else Some Num.(num_of_int (- (q*lv + r*iv + c)) // num_of_int p))
+        |> List.sort_uniq Num.compare_num in
+      let rec between = function
+        | a::(b::_ as rest) -> a :: Num.((a +/ b) // num_of_int 2) :: between rest
+        | rest -> rest in
+      between roots in
+    (* [bad] is a broken atom of the successor. *)
+    let real ~admission ~post ~live ~bad (iv,lv) =
+      let ats = List.map (fun xv -> xv,lv,iv)
+          (keys (bad :: live :: admission @ post) lv iv) in
+      let admitted = List.filter (all admission) ats in
+      List.for_all (all post) admitted &&
+      List.exists (fun at -> all (live::post) at && not (holds at bad)) admitted in
+    let wrap f = match int 0 5 with
+      | 0 -> `Eq f
+      | 1 -> `Min (f,(nonzero 2,nonzero 2,0,int (-6) 6))
+      | 2 -> `Max (f,(0,nonzero 2,0,int (-6) 6))
+      | _ -> `Leq f in
+    let step ~inputs =
+      let d = int 1 3 and low = int (-6) 6 in
+      let high = low + int 0 20 in
+      let admission =
+        `Leq (-d,0,0,low) :: `Leq (d,0,0,-high) :: `Leq (0,0,-1,0) :: `Leq (0,0,1,-inputs) ::
+        (if one_in 3 then [`Leq (int (-2) 2,0,int (-2) 2,int (-3) 3)] else []) in
+      let post = `Leq (0,1,0,-25) :: `Leq (0,-1,0,-25) :: List.init (int 1 3) (fun _ ->
+          wrap ((if one_in 2 then 0 else nonzero 3),nonzero 3,int (-1) 1,int (-12) 12)) in
+      let top = int 0 25 in
+      let m = int (-3) 3 and s = int (-1) 1 and k = int (-6) 6 in
+      let next (p,q,r,c) = p,q*m,r+q*s,c+q*k in
+      let successor = List.map (function
+          | `Leq f -> `Leq (next f) | `Eq f -> `Eq (next f)
+          | `Min (f,g) -> `Min (next f,next g) | `Max (f,g) -> `Max (next f,next g)) post in
+      admission,post,top,successor in
+    let sampled ~max_rows (admission,post,top,successor) =
+      let atoms = List.map atom in
+      match refuted_package_bound ~max_rows ~inputs:[Lin (1,1,i)] ~result:l
+              ~admission:(atoms admission) ~post:(atoms post)
+              ~bands:[[Leq (Cst (top+1,1),Lin (1,1,l),dummy_loc)]] ~required:[]
+              ~successor:(atoms successor) dummy_loc with
+      | None -> None
+      | Some ([Eq (_,Cst (iv,1),_)],(Cst (lv,1) as payload),bound) ->
+        let sb = VarMap.singleton l (payload,dummy_loc) in
+        let bad = List.filter (fun a ->
+            eq_atom bound (NumDefs.subst_atom (fun _ _ t -> t) sb (atom a))) successor in
+        Some ((iv,lv),bad)
+      | Some _ -> assert_failure "not a sample" in
+    let real_at (admission,post,top,_) at bad =
+      real ~admission ~post ~live:(`Leq (0,1,0,-top)) ~bad at in
+    let show (admission,post,top,successor) =
+      let pr = Format.asprintf "%a" pr_formula in
+      Printf.sprintf "%s, bound %s, l<=%d, successor %s" (pr (List.map atom admission))
+        (pr (List.map atom post)) top (pr (List.map atom successor)) in
+    let check_real case found =
+      Option.iter (fun ((iv,lv as at),bad) ->
+          if not (List.exists (real_at case at) bad) then
+            assert_failure (Printf.sprintf "l=%d at i=%d refutes nothing: %s" lv iv (show case)))
+        found in
+    (* A query out of rows can lose a refutation, but must not make one. *)
+    let refuted = ref 0 in
+    for _ = 1 to 1500 do
+      let case = step ~inputs:(if one_in 2 then 0 else int 1 4) in
+      let found = sampled ~max_rows:(int 15 120) case in
+      check_real case found;
+      if found <> None then incr refuted
+    done;
+    assert_bool "most limits leave no refutation to check" (!refuted >= 400);
+    (* At a single input and with enough rows, no violation is missed. *)
+    let refutable = ref 0 in
+    for _ = 1 to 300 do
+      let (_,_,_,successor as case) = step ~inputs:0 in
+      let found = sampled ~max_rows:8192 case in
+      check_real case found;
+      let expected = List.exists (fun j ->
+          List.exists (real_at case (0,j-25)) successor) (List.init 51 Fun.id) in
+      if expected then incr refutable;
+      if expected && found=None then assert_failure ("missed: " ^ show case)
+    done;
+    assert_bool "too few violations to miss" (!refutable >= 90));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in
