@@ -38,34 +38,40 @@ class CatalogueAndPurity(unittest.TestCase):
         digest, entries = sf.load_manifest()
         self.assertEqual(len(digest), 64)
         self.assertEqual(len(entries), 12)
-        # The counts describe the compiler at the measured revision, so the
-        # patches must apply there; later edits to the working tree may move
-        # the lines a patch touches without invalidating the study.
+        self.assert_applicable(entries, sf.ROOT)
+
+    def assert_applicable(self, entries, tree):
+        for entry in entries:
+            with self.subTest(fault=entry["fault"]):
+                status, out = sf.dry_run_patch(entry["patch_path"].read_bytes(), tree)
+                self.assertEqual(status, 0, f"port {entry['patch_path'].name} to the current "
+                                 f"source and update its patch_sha256 in manifest.tsv:\n{out}")
+
+    def test_published_study_replays_at_its_revision(self):
+        # The catalogue follows the current sources, and may have left the
+        # patches behind the published counts to that study's own revision.
         rev = measured_revision_or_skip(self)
         with tempfile.TemporaryDirectory() as td:
-            sf.extract_revision(rev, td, [e["file"] for e in entries])
-            for entry in entries:
-                with self.subTest(fault=entry["fault"]):
-                    status, out = sf.dry_run_patch(entry["patch_path"].read_bytes(), td)
-                    self.assertEqual(status, 0, out)
+            sf.extract_revision(rev, td, ["src", "bench/search_faults"])
+            measured = Path(td) / "bench/search_faults"
+            digest, entries = sf.load_manifest(measured / "manifest.tsv", measured)
+            self.assertEqual(digest, sf.bytes_digest((sf.RESULTS_DIR / "manifest.tsv").read_bytes()))
+            self.assert_applicable(entries, td)
 
-    def test_patch_check_fails_on_a_patch_the_measured_revision_rejects(self):
+    def test_patch_check_fails_on_a_patch_the_sources_reject(self):
         _, entries = sf.load_manifest()
         entry = next(e for e in entries if e["fault"] == "03_dropped_branch")
         lines = entry["patch_path"].read_text(encoding="utf-8").splitlines(keepends=True)
         # A removed line, unlike an edge context line, gets no fuzz.
         first_removed = next(i for i, l in enumerate(lines)
                              if l.startswith("-") and not l.startswith("---"))
-        lines[first_removed] = "-  (* absent from the measured revision *)\n"
-        with tempfile.TemporaryDirectory() as td:
-            sf.extract_revision(measured_revision_or_skip(self), td, [entry["file"]])
-            status, out = sf.dry_run_patch("".join(lines).encode("utf-8"), td)
+        lines[first_removed] = "-  (* absent from the sources *)\n"
+        status, out = sf.dry_run_patch("".join(lines).encode("utf-8"), sf.ROOT)
         self.assertNotEqual(status, 0, out)
         self.assertIn("failed", out.lower())
 
     def test_check_patches_names_the_patch_that_does_not_apply(self):
         rev = measured_revision_or_skip(self)
-        sf.check_patches(rev)
         with patch.object(sf, "dry_run_patch", side_effect=[(0, ""), (1, "")] + [(0, "")] * 10):
             with self.assertRaisesRegex(ValueError, f"do not apply at {rev}: 02_dropped_residue$"):
                 sf.check_patches(rev)
@@ -246,6 +252,13 @@ class CatalogueAndPurity(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 sf.load_manifest(m, td)
+
+    def test_recheck_reads_the_given_ablation_table(self):
+        with patch.object(sf, "run_ablation_other_type", return_value="") as run:
+            for words, path in (([], str(sf.ABLATION_CSV)), (["--ablation-csv", "t.csv"], "t.csv")):
+                with patch.object(sys, "argv", ["search_faults.py", "--ablation-other-type", *words]):
+                    sf.main()
+                run.assert_called_with(ablation_path=path)
 
     def test_select_ablation_other_type_preserves_five_cells(self):
         digest, cells = sf.select_ablation_other_type()

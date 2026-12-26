@@ -18,7 +18,6 @@ on:
       - 'examples/*_exact.gadt'
       - 'bench/floor/*.gadt'
       - 'bench/results/**'
-      - 'bench/search_faults/manifest.tsv'
       - 'bench/dsolve.tsv'
       - 'bench/liquidhaskell.tsv'
       - '.github/workflows/paper.yml'

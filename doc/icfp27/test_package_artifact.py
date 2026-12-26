@@ -178,6 +178,37 @@ class Artifact(unittest.TestCase):
         self.assertIn(f"recorded {recorded}", str(error.exception))
         self.assertIn(f"actual {actual}", str(error.exception))
 
+    def test_patches_ported_after_the_study_are_refused(self):
+        self.verify_refuses({package.SF_CATALOGUE: b"fault\n"}, "changed since the search-fault study")
+
+    PATCH = "bench/search_faults/01_fake.patch"
+
+    def fault_files(self):
+        body = b"--- a/src/NumQuery.ml\n+++ b/src/NumQuery.ml\n"
+        catalogue = ("fault\tcategory\tfile\tpatch_sha256\tsummary\n"
+                     f"01_fake\treview41\tsrc/NumQuery.ml\t{digest(body)}\tdesc\n").encode()
+        return {self.PATCH: body, package.SF_CATALOGUE: catalogue,
+                package.SF_MEASURED_CATALOGUE: catalogue}
+
+    def verify_refuses(self, changes, message):
+        """Verify an archive with the changed files, where None drops a file."""
+        files = {**self.fault_files(), "doc/icfp27/checker-lines.tex": b"old", **changes}
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(package.subprocess, "check_output", return_value=b"new"):
+            with self.assertRaisesRegex(ValueError, message):
+                package.verify(Path(root), {p: data for p, data in files.items()
+                                            if data is not None})
+
+    def test_patches_that_differ_from_their_catalogue_are_refused(self):
+        edited = self.fault_files()[self.PATCH] + b"@@ edited\n"
+        for change, message in (({self.PATCH: edited}, "SHA-256 mismatch for 01_fake"),
+                                ({self.PATCH: None}, "missing patch file"),
+                                ({"bench/search_faults/03_old.patch": edited}, "missing from .*03_old"),
+                                ({"bench/search_faults/old/01_fake.patch": edited},
+                                 "missing from .*old/01_fake")):
+            with self.subTest(message=message):
+                self.verify_refuses(change, message)
+
     def test_search_faults_redaction_and_digest_rebind(self):
         ab_src = self.files[package.ABLATION]
         sf_base = b"# box: LukaszsacStudio.fritz.box\nprogram\np\n"
@@ -270,7 +301,7 @@ class Artifact(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, \
                 patch.object(package.subprocess, "check_output", return_value=b"new"), \
                 self.assertRaisesRegex(ValueError, "checker-lines.tex differs"):
-            package.verify(Path(root), {"doc/icfp27/checker-lines.tex": b"old"})
+            package.verify(Path(root), {**self.fault_files(), "doc/icfp27/checker-lines.tex": b"old"})
 
     def test_upstream_check_packaged(self):
         self.assertIn("bench/liquid", package.PUBLISHED)

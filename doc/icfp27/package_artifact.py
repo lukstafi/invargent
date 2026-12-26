@@ -19,7 +19,9 @@ In the replay's leading comment lines, require exactly one literal
 '# results_sha256:' field with one space and the published results digest.
 Ignore the CSV body when checking this link. In cross_host.json, require
 table_sha256 to match the four published CSVs before redaction and rewrite
-those four digests after redaction.
+those four digests after redaction. Require the fault patches, after redaction,
+to be exactly those of the catalogue published with the fault counts, by name
+and SHA-256.
 
 Use a stable, ordinary output directory and private temporary storage. Write
 the zip in a temporary directory inside the output directory, then hard-link it
@@ -52,6 +54,8 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "lean"))
 import check_paper_declarations as lean_citations
+sys.path.insert(0, str(ROOT / "bench"))
+import search_faults
 
 PAPER = "doc/icfp27"
 # Every ICFP source whose Lean citations CI checks. paper.tex only defines the macros.
@@ -64,6 +68,8 @@ SF_BASELINE = "bench/results/search_faults/baseline.csv"
 SF_ABLATION = "bench/results/search_faults/ablation_other_type.csv"
 SF_RESULTS = "bench/results/search_faults/results.csv"
 SF_ANNOTATED = "bench/results/search_faults/annotated.csv"
+SF_MEASURED_CATALOGUE = "bench/results/search_faults/manifest.tsv"
+SF_CATALOGUE = "bench/search_faults/manifest.tsv"
 CROSS_HOST = "bench/results/cross_host.json"
 CROSS_HOST_TABLES = ("results.csv", "entry_any.csv", "floor_division.csv", "ablation.csv")
 MEASURED = (
@@ -75,13 +81,13 @@ PUBLISHED = (
     "bench/dsolve.tsv", "bench/liquidhaskell.tsv", "bench/liquid",
     "bench/setup.sh", "bench/evaluate.py", "bench/checker_solvers.py",
     "tools/diff_check_logs.py", "bench/floor_division.py", "bench/mutation_study.py",
-    "bench/search_faults.py", "bench/search_faults/manifest.tsv", "bench/search_faults/*.patch",
+    "bench/search_faults.py", SF_CATALOGUE, "bench/search_faults/*.patch",
     "bench/pre_witness.py", "bench/invariant_replay.py",
     RESULTS, RETRIES, "bench/results/toolchain.txt",
     "bench/results/entry_any.csv", "bench/results/ablation.csv",
     "bench/results/checker_solvers.csv", "bench/results/floor_division.csv",
     "bench/results/pre_witness.csv", "bench/results/round_trip.csv", CROSS_HOST, "bench/results/mutation/*.csv",
-    "bench/results/search_faults/*.csv",
+    "bench/results/search_faults/*.csv", SF_MEASURED_CATALOGUE,
     f"{PAPER}/gen_numbers.py", f"{PAPER}/numbers.tex", f"{PAPER}/tables.tex",
     f"{PAPER}/count_checker.ml", f"{PAPER}/checker-lines.tex", f"{PAPER}/artifact.md",
     f"{PAPER}/artifact-lakefile.toml", "lean/lean-toolchain",
@@ -208,6 +214,19 @@ def add_compiler(root, files):
     print(f"compiler {revision}, {len(rows)} programs")
 
 
+def check_fault_patches(root, files):
+    """Require the patches written to `root` to be exactly those behind the fault counts."""
+    if files[SF_CATALOGUE] != files[SF_MEASURED_CATALOGUE]:
+        raise ValueError(f"{SF_CATALOGUE} has changed since the search-fault study was published")
+    catalogue = root / SF_CATALOGUE
+    # This compares each patch with its digest, but only the patches the catalogue names.
+    _, entries = search_faults.load_manifest(catalogue, catalogue.parent)
+    named = {entry["patch_path"].relative_to(root).as_posix() for entry in entries}
+    extra = {path for path in files if path.endswith(".patch")} - named
+    if extra:
+        raise ValueError(f"patches missing from {SF_CATALOGUE}: {', '.join(sorted(extra))}")
+
+
 def _rebind_digest(files, target_path, source_path, field, orig_digest):
     """Preserve a `# <field>: <sha256>` link across redaction when it already matched."""
     if target_path not in files or source_path not in files:
@@ -276,6 +295,7 @@ def verify(root, files):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    check_fault_patches(root, files)
     count = subprocess.check_output(["ocaml", f"{PAPER}/count_checker.ml", "."], cwd=root)
     if count != files[f"{PAPER}/checker-lines.tex"]:
         raise ValueError("checker-lines.tex differs from the packaged checker size")

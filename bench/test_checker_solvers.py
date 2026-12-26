@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from checker_solvers import check, compare, main, transcript
-from evaluate import one_search
+from evaluate import one_search, select_programs
 
 
 def query(steps):
@@ -112,6 +112,7 @@ class CheckerSolvers(unittest.TestCase):
               mock.patch("checker_solvers.check", side_effect=run)):
             ev.load_programs.return_value = [(name, "", "", "", "") for name in ("ok", "later")]
             ev.one_search = one_search
+            ev.select_programs = select_programs
             ev.read_fixture.return_value = b"", "digest"
             ev.toolchain.return_value = []
             with self.assertRaises(SystemExit) as exit_status:
@@ -132,10 +133,40 @@ class CheckerSolvers(unittest.TestCase):
                          return_value=("accepted", transcript(SAT))) as run):
             ev.load_programs.return_value = [["capped_pair", "sprint", "-auto", "", ""]]
             ev.one_search = one_search
+            ev.select_programs = select_programs
             ev.read_fixture.return_value = b"", "digest"
             ev.toolchain.return_value = []
             main()
         self.assertEqual({call.args[2] for call in run.call_args_list}, {"-iterations_timeout 24"})
+
+    def test_a_selection_is_not_a_full_table(self):
+        def table(*names):
+            with (tempfile.TemporaryDirectory() as scratch,
+                  mock.patch("sys.argv", ["checker_solvers.py", scratch, *names]),
+                  mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+                  mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+                  mock.patch("checker_solvers.ev") as ev,
+                  mock.patch("checker_solvers.check",
+                             return_value=("accepted", transcript(SAT)))):
+                ev.load_programs.return_value = [(name, "", "", "", "") for name in ("p", "q")]
+                ev.one_search = one_search
+                ev.select_programs = select_programs
+                ev.read_fixture.return_value = b"", "digest"
+                ev.toolchain.return_value = []
+                try:
+                    main()
+                except SystemExit:
+                    return err.getvalue()
+                return out.getvalue()
+
+        both, one = table(), table("q")
+        self.assertIn("# programs: 2\n", both)
+        self.assertIn("\np,", both)
+        # gen_numbers.solver_agreement requires the bare number of rows.
+        self.assertIn("# programs: 1 of 2\n", one)
+        self.assertNotIn("\np,", one)
+        self.assertIn("\nq,", one)
+        self.assertIn("unknown program(s): 'r'", table("r"))
 
     def test_interrupted(self):
         for log in (SAT.replace("; -> sat", ""), SAT.replace("(pop 1)", ""),

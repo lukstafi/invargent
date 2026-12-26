@@ -950,7 +950,7 @@ class GenNumbersCliTest(unittest.TestCase):
 
     def test_search_fault_counts(self):
         root = ROOT / "bench/results/search_faults"
-        with (ROOT / "bench/search_faults/manifest.tsv").open(encoding="utf-8") as f:
+        with (root / "manifest.tsv").open(encoding="utf-8") as f:
             faults = list(csv.DictReader(f, delimiter="\t"))
         _, _, ab_rows = _read_csv_with_header(root / "ablation_other_type.csv")
         _, _, ab_src = _read_csv_with_header(ROOT / "bench/results/ablation.csv")
@@ -1189,8 +1189,6 @@ class GenNumbersCliTest(unittest.TestCase):
             results_dir.mkdir()
             for name in ("dsolve.tsv", "liquidhaskell.tsv"):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)
-            (root / "bench/search_faults").mkdir(parents=True)
-            shutil.copy(ROOT / "bench/search_faults/manifest.tsv", root / "bench/search_faults/manifest.tsv")
             shutil.copytree(ROOT / "bench/results/mutation", results_dir / "mutation")
             shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults")
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",

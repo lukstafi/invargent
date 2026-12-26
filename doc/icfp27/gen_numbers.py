@@ -15,13 +15,12 @@ integer seconds. The Horn answer and model check budget is unused.
 Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
 toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, round_trip.csv,
 cross_host.json,
-the three CSVs in mutation/, and the four CSVs in search_faults/. The invargent line of
-toolchain.txt must be a clean 40-digit commit, since the paper prints its first digits.
+the three CSVs in mutation/, and the four CSVs and manifest.tsv in search_faults/. The
+invargent line of toolchain.txt must be a clean 40-digit commit, since the paper prints its first digits.
 results.csv must have the verdict, time and model columns of each required solver. --results-dir relocates these
 files. For a fresh evaluation without pre_witness.csv, checker_solvers.csv, round_trip.csv,
 cross_host.json, mutation/, or search_faults/, the corresponding historical data still come from
-<root>/bench/results. The manifests stay in bench/{dsolve,liquidhaskell}.tsv and
-bench/search_faults/manifest.tsv.
+<root>/bench/results. The manifests stay in bench/{dsolve,liquidhaskell}.tsv.
 
 The floor-division rerun reads the invargent revision, program, variant and
 outcome from floor_division.csv. For this corpus, examples/*_exact.gadt names
@@ -90,9 +89,10 @@ coordinates. The generator ignores detail elsewhere and rejects mutant
 signals and runtime timeouts. The coordinates locate the match in each
 export. The call argument still needs a source check.
 
-Search-fault counts (``bench/search_faults/manifest.tsv`` and
-``bench/results/search_faults/{baseline,ablation_other_type,results,annotated}.csv``):
-reads leading provenance headers (``invargent``, ``compiler_sha256``, ``main_sha256``,
+Search-fault counts (``bench/results/search_faults/``, the four CSVs
+``{baseline,ablation_other_type,results,annotated}.csv`` and ``manifest.tsv``, the
+fault catalogue they were measured with, which ``bench/search_faults/`` may have
+outgrown): reads leading provenance headers (``invargent``, ``compiler_sha256``, ``main_sha256``,
 ``baseline_sha256``, ``manifest_sha256``, ``ablation_sha256``, ``results_sha256``,
 ``fault_<id>``) and structured columns only; free-text ``detail`` cells are
 deliberately not scanned. Closed allowlists require ``off_verdict`` in
@@ -1197,9 +1197,9 @@ def _expected_search_diff(base_row, row):
     return "both_failed", "no"
 
 
-def search_fault_counts(directory, manifest_path, ablation_path):
-    """Validate and summarize bench/results/search_faults/ and manifest.tsv."""
-    manifest_raw = Path(manifest_path).read_bytes()
+def search_fault_counts(directory, ablation_path):
+    """Validate and summarize bench/results/search_faults/."""
+    manifest_raw = Path(directory, "manifest.tsv").read_bytes()
     manifest_digest = hashlib.sha256(manifest_raw).hexdigest()
     mreader = csv.DictReader(
         manifest_raw.decode("utf-8").splitlines(), delimiter="\t"
@@ -1827,7 +1827,7 @@ def main():
             faults_dir = path("bench", "results", "search_faults")
             sf_ablation = path("bench", "results", "ablation.csv")
         ablation_other, search_faults, search_fault_rows = search_fault_counts(
-            faults_dir, path("bench", "search_faults", "manifest.tsv"), sf_ablation
+            faults_dir, sf_ablation
         )
     except (OSError, ValueError) as e:
         sys.exit("gen_numbers.py: %s" % e)

@@ -103,17 +103,15 @@ of the ablation table it rechecks, so `gen_numbers.py` refuses a new
 `ablation.csv` beside the CSVs of an earlier study. The step takes about
 70 minutes on `mac-studio`. It runs the baseline, the ablation recheck, the
 twelve faults and the export retry, and writes four CSVs to
-`search_faults/`. It follows the serial ablation recheck, or the mutation
-study when you ask for both. The run fails if a step fails, if the intact
-compiler crashes on a program, or if `gen_numbers.py` would refuse the CSVs.
-With `--subset` it takes one program through all twelve
-faults, and measures a small ablation of its own to recheck.
+`search_faults/`, beside a copy of the fault catalogue. It follows the serial
+ablation recheck, or the mutation study when you ask for both. The run fails
+if a step fails, if the intact compiler crashes on a program, or if
+`gen_numbers.py` would refuse the CSVs. With `--subset` it takes one program
+through all twelve faults, and measures a small ablation of its own to recheck.
 
 Before measuring anything, the run checks that every fault patch applies at
-HEAD. If one does not, port the patch and update its `patch_sha256` in
-[the catalogue](search_faults/manifest.tsv) on the branch you will measure.
-The paper's checks then fail on that branch until you publish the new CSVs,
-because the committed ones name the old catalogue.
+HEAD. `dune test` makes the same check on `master`, so a patch is
+[ported](#faults-in-the-search) with the change that displaces it.
 
 Only a successful run writes `run.json` with the measured SHA and file
 digests. After a failure, keep the partial directory for diagnosis and
@@ -151,8 +149,8 @@ null statistics. The paired total covers the four tables alone.
 The command leaves publication to the author. After reviewing the full
 comparison, publish the Mac CSV and Markdown files for the four tables,
 `toolchain.txt`, `invariant_retries.csv` and `round_trip.csv` together under `bench/results/`.
-Publish the four CSVs of `search_faults/` and the three of `mutation/` with
-them when the run made them.
+Publish the four CSVs and `manifest.tsv` of `search_faults/`, and the three
+CSVs of `mutation/`, with them when the run made them.
 Rerun the comparison with `--published REV` to verify all these files
 byte for byte and fill in `publication_revision` (initially null), and
 publish the resulting summary as [`results/cross_host.json`](results/cross_host.json)
@@ -161,6 +159,9 @@ from it and refuses a stale summary. (The initial `results/cross_host.json`
 for `3f70a1c6` was reconstructed from the two-decimal ratios and repeat times
 recorded in #870 and verified against the archived runs in #940; later runs
 overwrite it with the unrounded JSON emitted by `bench/regenerate.py compare`.)
+`regenerate.py` does not make `checker_solvers.csv`: measure
+[the solver comparison](#comparing-the-checkers-smt-solvers) at the same
+commit on minix-amd-linux, the only host with cvc5, and publish it too.
 Keep the full run records beside the archive. The optional mutation study has its own
 [publication procedure](#mutation-study-with-the-checker-on).
 
@@ -196,7 +197,8 @@ Choose absent `artifact` and `unpacked` directories under `$scratch`.
 After any failure, start again with fresh `artifact` and `unpacked`
 directories. `package_artifact.py` refuses an archive whose
 `checker-lines.tex`, `numbers.tex` or `tables.tex` differs from the
-measured compiler and anonymized tables. Unpacking into a fresh directory and running `dune build`
+measured compiler and anonymized tables. It also refuses fault patches
+other than those of the published study. Unpacking into a fresh directory and running `dune build`
 with the three `cmp` checks additionally verifies that the zipped compiler
 builds from the trimmed Dune rules and that the archive's `README.md`
 commands reproduce all three TeX outputs byte for byte. To also check the
@@ -363,6 +365,15 @@ python3 -B bench/checker_solvers.py "$scratch" > "$scratch/checker_solvers.csv"
 
 At a revision with [`-build_profile`](#the-measured-build), leave out the first
 command: the script builds the release compiler itself.
+
+To try the script on a few programs, name them after the scratch directory:
+
+```sh
+python3 -B bench/checker_solvers.py "$scratch" liquid_bsearch capped_pair
+```
+
+The header of such a table counts its programs as `2 of 251`, and
+`gen_numbers.py` refuses to read it as the full comparison.
 
 Two workers each run one program at a time, first with `z3 -in` and then
 with `cvc5 --incremental`. Both runs use the manifest flags, with `-auto`
@@ -545,6 +556,16 @@ checker-found repairs, and seven deletions in numeric abduction, disjunction
 elimination and pruning. No patch touches `src/Checker.ml`, `src/Smt.ml` or
 `src/SmtDecls.ml`.
 
+The patches follow the current sources. When a change stops one from applying,
+the test suite names it. Port it with that change: rewrite the patch so that it
+injects the same fault, and update its `patch_sha256` in the catalogue. The
+published counts are unaffected, because `results/search_faults/manifest.tsv`
+keeps the catalogue they were measured with. To replay the published study,
+check out the revision its headers name, which holds its patches and fixtures.
+That revision can predate the ablation table published with the counts. Copy the
+published table to a scratch directory and pass it to the recheck as
+`--ablation-csv`. (`f5916c7c` lacks the option, but already holds the table.)
+
 `bench/search_faults.py` drives the study using `src/FaultProbe.ml`, which
 runs inference without checker-guided `Proposer` backtracking, writes the
 unchecked interface and OCaml export (setting `OCaml.drop_assert_false := false`
@@ -566,7 +587,8 @@ For the paper's tables, [`bench/regenerate.py run --search-faults`](#regeneratin
 runs these steps against the ablation table of the same run.
 
 `doc/icfp27/gen_numbers.py` counts the committed CSVs of
-`bench/results/search_faults/`, whose headers name the study commit. It writes
+`bench/results/search_faults/`, whose headers name the study commit and the
+SHA-256 of the catalogue. It writes
 the results as `\SearchFaultsTable` in [`tables.tex`](../doc/icfp27/tables.tex):
 for the ablation's `other type` cells and for each fault over the whole
 manifest, the table gives the changed proposals, how many of them the checker

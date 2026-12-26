@@ -1,32 +1,11 @@
 --- a/src/search/NumAbdBranches.ml
 +++ b/src/search/NumAbdBranches.ml
-@@ -1125,27 +1125,5 @@
+@@ -1147,7 +1147,7 @@
           candidate
         | None -> ans)
      | _ -> ans in
 -  match check_discarded ans with
--  | () -> [], ans_to_num_formula ans
--  | exception (Terms.Contradiction _ as e)
--    when discard_dead && NumEnv.strategy_on env Keep_discarded_retry ->
--    let saved = NumEnv.save_flags ctx in
--    let restore () = NumEnv.restore_abd_flags ctx saved in
--    match
--      NumEnv.with_retry_pool ctx ~kind:"keep-dead" ~limit:knobs.abd_timeout_count (fun () ->
--          let inner_split = ref want_split in
--          let ans = abd_branches ctx ~on_joint_stop ~discard_dead:false ~round_int
--              ~kept_dead ~kept_dead_budget ~split:inner_split fixed_for
--              q ~bvs ~rigid_params ~rigid_implied ~xbvs ~orig_ren ~upward_of ~nonparam_vars
--              ~discard:discard0 ?caller_checks brs0 in
--          split := !inner_split;
--          kept_dead := true;
--          kept_dead_budget := NumEnv.retry_pool_usage ctx;
--          ans)
--    with
--    | Some ans -> ans
--    | None -> restore (); raise e
--    | exception NumEnv.Retry_exhausted -> restore (); raise NumEnv.Retry_exhausted
--    | exception (Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
--                 | Projection_limit _) ->
--      restore (); raise e
-+  ignore (check_discarded, want_split, kept_dead, kept_dead_budget, brs0, discard0);
-+  [], ans_to_num_formula ans
++  match ignore check_discarded with
+   | () ->
+     let ans_eqs, _, _, _ = ans in
+     [], ans_to_num_formula ~recover:(recover_with ans_eqs) ans

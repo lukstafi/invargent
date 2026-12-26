@@ -102,7 +102,7 @@
   %{project_root}/bench/results/cross_host.json
   (glob_files %{project_root}/bench/results/mutation/*.csv)
   (glob_files %{project_root}/bench/results/search_faults/*.csv)
-  %{project_root}/bench/search_faults/manifest.tsv
+  %{project_root}/bench/results/search_faults/manifest.tsv
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
   %{project_root}/bench/liquidhaskell.tsv)
@@ -122,6 +122,9 @@
   appendix.tex
   (glob_files sec-*.tex)
   %{project_root}/lean/check_paper_declarations.py
+  %{project_root}/bench/search_faults.py
+  %{project_root}/bench/mutation_study.py
+  %{project_root}/bench/evaluate.py
   %{project_root}/lean/lean-toolchain
   %{project_root}/lean/DatatypeInvariants.lean
   (glob_files_rec %{project_root}/lean/InvarGenT/*.lean)
