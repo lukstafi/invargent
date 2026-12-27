@@ -78,6 +78,7 @@ val infer_prog_mockup :
 val uses_pos_assertions : bool ref
 val recursive_answer :
   ?written:Terms.formula -> ?drop_implied_written:bool ->
+  ?unconditional:Defs.VarSet.t ->
   Defs.var_name list -> Defs.loc -> int -> solution ->
   Terms.hvsubst * Terms.subst * Terms.subst * Terms.typ_scheme
 val numeric_guard : Terms.formula -> NumDefs.formula

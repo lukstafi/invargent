@@ -64,7 +64,6 @@ let expected_rejections : (string * string) list = [
   "liquid_bsearch2_harder2_exact", "#147";
   "liquid_bsearch2_harder3_exact", "#147";
   "liquid_bsearch2_harder4_exact", "#147";
-  "liquid_heapsort_exact", "#147";
   "liquid_fft_simpler_exact", "#147";
   "liquid_fft_exact", "#147";
   "liquid_fft_tests_exact", "#147";

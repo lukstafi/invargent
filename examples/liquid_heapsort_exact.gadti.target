@@ -38,11 +38,11 @@ val heapify :
    ∀i, k, n, a[i ≤ k ∧ 0 ≤ n].
    Integer i → Array (a, k) → Integer n → ()
 
-val buildheap : ∀k, n, a[k ≤ n]. Integer k → Array (a, n) → ()
+val buildheap : ∀i, n, a[2 i ≤ n]. Integer (2 i) → Array (a, n) → ()
 
 val heapsort :
-   ∀i, k, n, a[i ≤ k ∧ k ≤ n].
-   Integer i → Integer k → Array (a, n) → ()
+   ∀i, j, n, a[i ≤ 2 j ∧ 2 j ≤ n].
+   Integer i → Integer (2 j) → Array (a, n) → ()
 
 val print_array :
    ∀i, k, n[0 ≤ n ∧ k ≤ i].

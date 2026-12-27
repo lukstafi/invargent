@@ -491,7 +491,7 @@ class GenNumbersCliTest(unittest.TestCase):
 
     def test_floor_division_counts(self):
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
-        expected = {"Runs": 61, "Plain": 8, "Callers": 15, "Existential": 10,
+        expected = {"Runs": 61, "Plain": 8, "Callers": 15, "Refuted": 15, "Existential": 10,
                     "Universal": 9, "Fft": 5, "FftHeads": 4}
         prose = (DOC_DIR / "sec-eval.tex").read_text()
         for suffix, count in expected.items():
@@ -517,6 +517,8 @@ class GenNumbersCliTest(unittest.TestCase):
                 (rows + rows[:1], "duplicate run"),
                 ([dict(rows[0], outcome="unknown"), *rows[1:]], "invalid outcome"),
                 ([dict(rows[0], outcome="rejects"), *rows[1:]], "control"),
+                ([dict(r, outcome="accepts") if r["variant"] == "original" else r
+                  for r in rows], "expected checker rejects for"),
                 ([dict(r, outcome="checker rejects") if r["variant"] == "universal"
                   else r for r in rows], "checker refuted"),
             ]:
@@ -528,12 +530,14 @@ class GenNumbersCliTest(unittest.TestCase):
                     self.assertIn(message, proc.stderr)
                     self.assertFalse((Path(tmp) / "numbers.tex").exists())
 
-            # Both runs now succeed. Only the generated universal variant
+            # These runs now succeed. Only the generated universal variant
             # should raise its contract's count.
             for row in rows:
                 if row["variant"] == "liquid_fft.existential.hoisted.gadt":
                     row["outcome"] = "accepts"
                 if row["program"] == "liquid_bsearch2" and row["variant"] == "universal":
+                    row["outcome"] = "accepts"
+                if row["program"] == "liquid_heapsort" and row["variant"] == "original":
                     row["outcome"] = "accepts"
             path.write_bytes(_serialize_csv(header, cols, rows[::-1]))
             proc = _run_gen_numbers(args)
@@ -541,6 +545,7 @@ class GenNumbersCliTest(unittest.TestCase):
             updated = _parse_tex_macros((Path(tmp) / "numbers.tex").read_text())
             self.assertEqual(updated["FloorExistential"], "10")
             self.assertEqual(updated["FloorUniversal"], "10")
+            self.assertEqual(updated["FloorRefuted"], "14")
 
     def test_solver_agreement(self):
         root = ROOT / "bench/results"

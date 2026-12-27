@@ -815,6 +815,11 @@ def existential_heads(r):
     return r["existential"] not in ("", "0")
 
 
+# The type inferred for this exact-division control asks for an even length, so
+# the checker accepts it. Compilers before #1246 left that out of the type.
+EVEN_CONTROL = "liquid_heapsort"
+
+
 def floor_counts(root, results_dir, revision, manifest):
     label = "floor_division.csv"
     header, _, rows = read_csv_table(os.path.join(results_dir, label), label)
@@ -853,7 +858,7 @@ def floor_counts(root, results_dir, revision, manifest):
     for (program, variant), outcome in outcomes.items():
         if variant == "original":
             baseline = "checker rejects" if program in callers else "accepts"
-            if outcome != baseline:
+            if outcome != baseline and (program, outcome) != (EVEN_CONTROL, "accepts"):
                 raise ValueError(f"{label}: expected {baseline} for {program} control")
         elif outcome == "checker rejects":
             raise ValueError(f"{label}: checker refuted {program} {variant}, revisit Q3")
@@ -863,6 +868,7 @@ def floor_counts(root, results_dir, revision, manifest):
         "Runs": len(rows),
         "Plain": len(plain),
         "Callers": len(callers),
+        "Refuted": sum(outcomes[p, "original"] == "checker rejects" for p in callers),
         "Existential": sum(outcomes[p, "existential"] == "accepts" for p in callers),
         "Universal": sum(outcomes[p, "universal"] == "accepts" for p in callers),
         "Fft": len(fft),

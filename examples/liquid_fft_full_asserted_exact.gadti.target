@@ -73,9 +73,11 @@ external val asgn : ∀a. Ref a → a → ()
 external val deref : ∀a. Ref a → a
 
 val fft :
-   ∀n[1 ≤ n]. Array (Float, n + 1) → Array (Float, n + 1) → Integer n
+   ∀k[(1/4) ≤ k].
+   Array (Float, 4 k + 1) → Array (Float, 4 k + 1) → Integer (4 k)
 
-val ffttest : ∀n[2 ≤ n]. Integer n → Float
+val ffttest :
+   ∀j1, m1[m1 = (1/2) j1 + (1/2) ∧ 0 ≤ j1]. Integer (2 j1 + 2) → Float
 
 val loop_np : ∀k, n[2 ≤ n]. Integer k → Integer n → ()
 

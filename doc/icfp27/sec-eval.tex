@@ -95,8 +95,8 @@ The median check takes \NCheckerMedianTime\,s and the median run \NAllMedianTime
 The two longest checks, \NCheckerSlowestList, take \NCheckerSlowestTime\,s between them.
 
 The search returns a type for each of the \NFloorCallers{} exact-division controls that call a division primitive~(\S\ref{sec:eval-liquid}).
-The checker refutes them all.
-An unchecked tool would have printed those types without being able to justify them.
+The checker refutes \NFloorRefuted{} of them.
+An unchecked tool would have printed the refuted types without being able to justify them.
 
 \subsection{Q3: Liquid types}
 \label{sec:eval-liquid}
@@ -144,7 +144,7 @@ In the manifest, the \NFloorFft{} \texttt{fft} programs that call a division pri
 The search reasons with a rational quotient while the checker certifies the integer floor.
 
 Our original DSolve corpus declared halving as exact division, which applies only to even arguments.
-With integer indices, the checker refutes all \NFloorCallers{} exact-division controls that call a division primitive, including the whole programs \texttt{bsearch}, \texttt{heapsort}, and \texttt{fft}~(\S\ref{sec:threats}).
+With integer indices, the checker refutes \NFloorRefuted{} of the \NFloorCallers{} exact-division controls that call a division primitive, including the whole programs \texttt{bsearch} and \texttt{fft}~(\S\ref{sec:threats}).
 Both the LiquidHaskell ports and the current manifest instead state floor division with bounds $2k \le n \le 2k + 1$ (and $4k \le n \le 4k + 3$ for \texttt{div4}).
 The floor-division rerun compares two contracts for these bounds: an existential contract, $\forall n.\,\Integer(n) \to \exists k[2k \le n \le 2k + 1].\,\Integer(k)$, and a universal contract, $\forall n, k[2k \le n \le 2k + 1].\,\Integer(n) \to \Integer(k)$.
 The \NFloorPlain{} whole programs without a division primitive check unchanged without annotations.
