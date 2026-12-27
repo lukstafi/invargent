@@ -1318,9 +1318,12 @@ let enter_written_scope ~alpha_env ~spelling ~own_binders (w_vs, w_phi, w_ty) =
 
 (* Render missing atoms back in the user's written variable spellings, renaming
    any outer variable whose spelling collides with the inner scheme's own
-   binders away from those spellings, and keeping exposed witness binders
-   disjoint from written spellings. *)
-let render_for_user ~own_binders ~own_alpha ~witnesses ~spelling atoms =
+   binders away from those spellings and from the inferred type's, and keeping
+   exposed witness binders disjoint from written spellings. *)
+let render_for_user ~own_binders ~own_alpha ~witnesses ~spelling
+    ~published:(p_vs, p_phi, p_ty) atoms =
+  let shown = add_vars (p_vs @ varmap_codom spelling)
+      (VarSet.union (fvs_formula p_phi) (fvs_typ p_ty)) in
   let used_spellings = ref (vars_of_list own_binders) in
   let witness_set = vars_of_list witnesses in
   let fvs = VarSet.union witness_set (fvs_formula atoms) in
@@ -1345,7 +1348,7 @@ let render_for_user ~own_binders ~own_alpha ~witnesses ~spelling atoms =
           used_spellings := VarSet.add v !used_spellings;
           acc
         | Some _ | None ->
-          let fresh_name = next_var !used_spellings (var_sort v) in
+          let fresh_name = next_var (VarSet.union shown !used_spellings) (var_sort v) in
           used_spellings := VarSet.add fresh_name !used_spellings;
           VarMap.add v fresh_name acc)
       fvs VarMap.empty in
@@ -1415,7 +1418,8 @@ let check_item ?(solved = empty_item_solved) source items =
           | Undetermined reason -> Undetermined reason
           | Strengthened (witnesses, atoms) ->
             let witnesses', atoms' =
-              render_for_user ~own_binders ~own_alpha ~witnesses ~spelling:spelling' atoms in
+              render_for_user ~own_binders ~own_alpha ~witnesses ~spelling:spelling'
+                ~published atoms in
             Strengthened (witnesses', atoms') in
         let verdict = {
           name; loc; local;

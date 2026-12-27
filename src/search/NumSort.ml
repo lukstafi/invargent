@@ -433,11 +433,6 @@ module Make
     let ctx = NumEnv.new_ctx ~under_contract:call.under_contract
         ~nodeadcode:settings.nodeadcode env in
     let bvs = call.bvs in
-    let unis = VarSet.filter q.uni_v
-        (List.fold_left (fun vars (_, _, prem, concl) ->
-             VarSet.union vars (NumDefs.fvs_formula (prem @ concl)))
-            (NumDefs.fvs_formula (concat_map (fun neg ->
-                 neg.Sort.cell @ neg.premise) negatives)) brs) in
     let xbvs = List.map (fun (p, vs) -> Problem.Pred.id p, vs) call.xbvs in
     let verif_brs_num =
       List.map (fun (is_nonrec, chi_pos, prem, concl) ->
@@ -903,10 +898,16 @@ module Make
               | Error (first, _) -> raise first in
             (* The last retry: a precondition may mention an outer witness. *)
             let search_with_witnesses first =
+              let branch_vars brs = vars_of_map (fun (_, _, prem, concl) ->
+                  NumDefs.fvs_formula (prem @ concl)) brs in
+              let vars = branch_vars brs_num in
+              (* A branch without a goal and a negative cell can also mention
+                 a universal that the witness depends on. *)
+              let unis = VarSet.filter q.uni_v
+                  (VarSet.union (branch_vars verif_brs_num)
+                     (vars_of_map (fun neg ->
+                          NumDefs.fvs_formula (neg.Sort.cell @ neg.premise)) negatives)) in
               let witness = outer_witness q call unis in
-              let vars = List.fold_left (fun vars (_, _, prem, concl) ->
-                  VarSet.union vars (NumDefs.fvs_formula (prem @ concl)))
-                  VarSet.empty brs_num in
               if not (VarSet.exists (fun u ->
                   VarSet.exists (fun v -> not (call.upward_of u v) && witness u v) vars) vars)
               then raise first;

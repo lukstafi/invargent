@@ -978,6 +978,8 @@ let c3_abd_tests =
           (abd ~encloses_k:false ~others:[true, [], around, []] []);
         (* The search first tries to exclude the cell by [6 ≤ k]. *)
         let excluded = Sort.{ cell = parse_num_formula "k ≤ 5"; premise = []; loc = dummy_loc } in
+        fails "a universal of a negative cell"
+          (abd ~encloses_k:false ~negatives:[{ excluded with premise = around }] []);
         finds "a cell that no answer excludes"
           (abd ~negatives:[excluded] (parse_num_formula "m ≤ 3"));
         fails "a witness of the same block" (abd ~k_block:1 []);

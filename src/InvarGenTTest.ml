@@ -11248,7 +11248,8 @@ let f : ∀n. Integer n → %s = fun x ->
       assert_equal ~printer:Fun.id inferred missing;
       assert_bool missing (missing <> "n");
       (* The program can also use the generated name. *)
-      assert_bool inferred (fst (shown inferred) <> inferred);
+      let renamed, _ = shown inferred in
+      assert_bool renamed (not (List.mem renamed [inferred; "n"; "k"]));
       (* The index of [r] would have to be at least every index that [p] can
          hold. The one that the arm picks for its [z] is out of scope at [h]. *)
       rejects Num_abduction
