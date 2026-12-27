@@ -21339,6 +21339,22 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
             (contains out "Perhaps increase the -num_abduction_timeout parameter.");
           assert_scheme ~check:true "∀k, n[n ≤ 1 ∧ 0 ≤ n]. Gate k → Integer n → Bool" "f"
             (gates "1"));
+        "#1250: a refusal at the round limit blames the calls when the last failure blames none" >:: (fun () ->
+          let status, out = run_invargent_cli_on_source
+              ["-no_ml"; "-no_check"; "-num_abduction_fail"; "0"; "-iterations_timeout"; "3"]
+              (nat ^ "datatype StepResult : int * int * int\n\
+                datacons B : ∀j, m, n, k[j ≤ k ∧ k ≤ n + 1 ∧ k ≤ m + 18]. Integer k ⟶ StepResult (j, m, n)\n\
+                datacons Floor : ∀j, m, n. StepResult (j, m, n)\n\
+                external let step : ∀j, m, n[j ≤ n ∧ n ≤ max (m + 20, j)]. Integer j → Integer m → Integer n → StepResult (j, m, n) = \"step\"\n\
+                let rec climb d j m = efunction\n\
+               \  | Z -> j\n\
+               \  | S t -> let r = climb d (j + 1) (m + d) t in\n\
+               \    (ematch step j m r with B u -> u | Floor -> j)\n") in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool out (contains out
+              "line 11, characters 12-22:\nNo answer in type: Answers do not converge");
+          (* Only the failure without a location sets this limit's flag. *)
+          assert_bool out (contains out "Perhaps increase the -num_abduction_fail parameter."));
         "#1202: -allow_dead_code is suggested only when it helps" >:: (fun () ->
           let run flags source = run_invargent_cli_on_source ("-no_ml" :: flags) source in
           let hinted msg expected out =

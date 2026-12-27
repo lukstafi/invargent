@@ -240,13 +240,14 @@ let () =
     let rec is_chosen path =
       Aux.Strings.mem (OUnitTest.string_of_path path) chosen
       || match path with [] -> false | _ :: outer -> is_chosen outer in
-    let by_case_name = List.filter_map (fun (path, result, _) ->
+    let by_case_name = lazy (List.filter_map (fun (path, result, _) ->
         if filter_paths = [] || is_chosen path then
           Option.map (fun name -> name, result)
             (List.assoc_opt (OUnitTest.string_of_path path) all_cases)
-        else None) results in
+        else None) results) in
     (* Each sweep answers for its own families and for the other cases. *)
-    let without cases = List.filter (fun (case, _) -> not (List.mem case cases)) by_case_name in
+    let without cases = lazy (List.filter (fun (case, _) -> not (List.mem case cases))
+                                (Lazy.force by_case_name)) in
     let sweeps = HoleFillTest.[
         end_sweep hole_sweep ~cases:hole_cases (without GuardFillTest.guard_cases);
         end_sweep GuardFillTest.guard_sweep ~cases:GuardFillTest.guard_cases (without hole_cases)] in

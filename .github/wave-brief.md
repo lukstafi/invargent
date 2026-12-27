@@ -95,12 +95,13 @@ verified by running and what you verified by reading.
 - **CI also runs four scripts that `dune test` does not.** Run them, slot-wrapped, along
   with the full suite:
 
-      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B bench/test_evaluate.py
-      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B bench/test_regenerate.py
-      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/test_diff_check_logs.py
-      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/test_diff_hole_reports.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B bench/test_evaluate.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B bench/test_regenerate.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_diff_check_logs.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_diff_hole_reports.py
 
-  They can run `dune build` in `_build`, so never start one while a suite slice runs there.
+  CI sets the same `PYTHONWARNINGS`, which turns a file or process left open into an error.
+  The scripts can run `dune build` in `_build`, so never start one while a suite slice runs there.
 - **Never start two runs of `bench/test_evaluate.py` in one checkout.** Both build and use the
   compiler in `_build/release`.
 - **Any commit invalidates a green of `jca/agent-collab/replay_instrumented_test.py`.** The test

@@ -3,10 +3,11 @@
 
     python3 tools/diff_hole_reports.py BASE NEW [--check] [--source FILE] [--jobs N]
 
-BASE and NEW are compiler executables. The programs are the strings of FILE
-(`src/InvarGenTTest.ml` by default) that hold a `?`. For each hole whose report
-changed, the tool prints the fields that differ, puts each of `FILLINGS` in the hole and
-prints which of them NEW type-checks.
+BASE and NEW are compiler executables. The programs are the strings of FILE that
+hold a `?`. Without `--source`, they are those of `src/InvarGenTTest.ml` and
+`src/HoleFillTest.ml`. The option can be repeated. For each hole whose report
+changed, the tool prints the fields that differ, puts each of `FILLINGS` in the
+hole and prints which of them NEW type-checks.
 
 The compilers run with `-no_check`. With `--check`, they make the hole reports
 with the checker on, which needs `z3` on `PATH`. Only then can a report say that
@@ -55,6 +56,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+SOURCES = [ROOT / "src" / "InvarGenTTest.ml", ROOT / "src" / "HoleFillTest.ml"]
 EXTRACT = ROOT / "tools" / "hole_programs.ml"
 FILLINGS = ("True", "0", "4", "(-1)", "(1, True)", "(fun z -> z)", "()")
 # Names that the suite's fragments use and bind elsewhere.
@@ -85,10 +87,10 @@ def printable(text):
     return text.encode(**RAW).decode("utf-8", errors="backslashreplace")
 
 
-def hole_strings(source):
+def hole_strings(*sources):
     ocaml = os.environ.get("INVARGENT_OCAML", "ocaml")
     try:
-        proc = subprocess.run([ocaml, str(EXTRACT), str(source)], capture_output=True)
+        proc = subprocess.run([ocaml, str(EXTRACT), *map(str, sources)], capture_output=True)
     except OSError as exc:
         raise ToolError(f"cannot run {ocaml}: {exc}") from exc
     if proc.returncode != 0:
@@ -222,7 +224,8 @@ def main(argv=None):
     parser.add_argument("new", type=os.path.abspath)
     parser.add_argument("--check", action="store_true",
                         help="make the hole reports with the checker on")
-    parser.add_argument("--source", type=Path, default=ROOT / "src" / "InvarGenTTest.ml")
+    parser.add_argument("--source", type=Path, action="append",
+                        help="read this file instead of the default ones (repeatable)")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=20, help="seconds for each run")
     parser.add_argument("--verbose", action="store_true",
@@ -232,7 +235,7 @@ def main(argv=None):
         if args.check:
             require_checker("BASE", args.base, args.timeout)
             require_checker("NEW", args.new, args.timeout)
-        texts = hole_strings(args.source)
+        texts = hole_strings(*(args.source or SOURCES))
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(
                 lambda text: differences(args.base, args.new, text, args.timeout, args.check),

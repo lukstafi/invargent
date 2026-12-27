@@ -442,7 +442,7 @@ let families = [
         ["()"; "h 0"; "h x"; "h w"];
     marks = "rrrrrrrr=rrrrrrrrrrrrr";
     known = [] };
-  { name = "a definition that nothing calls"; step = 11;
+  { name = "a definition that nothing calls"; step = 7;
     programs = combine uncalled guarded_loops
         [""; "assert num 1 <= y; "; "assert num y <= 0; "]
         (["assert num 1 <= (g y); ()"; "assert num (g y) <= 0; ()"; "assert num y <= (g y); ()";
@@ -452,7 +452,7 @@ let families = [
              "let rec j : ∀m. Integer m → () = fun v -> let z = any () in " ^ body ^ " in ()")
            ["assert num v <= z + (g y); assert num z + (g y) <= v; ()";
             "assert num v <= z + (g y); ()"; "assert num z <= (g y); assert num (g y) <= z; ()"]);
-    marks = "r==rrr===rr===rrrrrr==rrrrr=rrrr=";
+    marks = "r=r==rrrr=r==rrrrr=rrrrrrrrrrr=rr==rrrr=r==rrrrr==r=";
     known = [] };
 ]
 
