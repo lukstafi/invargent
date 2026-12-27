@@ -1338,6 +1338,12 @@ let render_for_user ~own_binders ~own_alpha ~witnesses ~spelling atoms =
         | Some orig when not (VarSet.mem orig !used_spellings) ->
           used_spellings := VarSet.add orig !used_spellings;
           VarMap.add v orig acc
+        | None when not (List.exists (fun w -> var_str w = var_str v)
+                           (VarSet.elements !used_spellings @ varmap_codom spelling)) ->
+          (* The program has no name for [v]. The inferred type, printed in the
+             same report, shows it under its own. *)
+          used_spellings := VarSet.add v !used_spellings;
+          acc
         | Some _ | None ->
           let fresh_name = next_var !used_spellings (var_sort v) in
           used_spellings := VarSet.add fresh_name !used_spellings;

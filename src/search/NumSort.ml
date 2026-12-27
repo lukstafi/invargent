@@ -416,11 +416,28 @@ module Make
           dummy_loc brs in
       raise (NoAnswer (Num_sort, NumLogic.abd_projection_limit_msg, None, loc))
 
+  (* Whether a precondition with the parameter [v] may mention [u], an
+     existential quantified outside the scopes that enclose [v]. In
+     [let w = pick () in let rec h y = ...], the index of [w] is quantified
+     within the constraint of [pick ()] (#1241). The prefix chooses [u] first,
+     and [u] depends on none of the universals [unis] that is out of scope at
+     [v], such as the index of a package that the definition of [w] opened. *)
+  let outer_witness q (call : Sort.abd_call) unis u v =
+    not (q.uni_v u) && not (VarSet.mem u call.bvs) && q.cmp_v u v = Left_of
+    && List.exists (fun (p, params) ->
+        VarSet.mem v params && not (Problem.Pred.is_postcond p)) call.xbvs
+    && VarSet.for_all (fun x -> not (call.upward_of x u) || call.upward_of x v) unis
+
   let abd ~(settings : Settings.t) q (call : Sort.abd_call) ~discard ~negatives brs =
     let env = E.env () in
     let ctx = NumEnv.new_ctx ~under_contract:call.under_contract
         ~nodeadcode:settings.nodeadcode env in
     let bvs = call.bvs in
+    let unis = VarSet.filter q.uni_v
+        (List.fold_left (fun vars (_, _, prem, concl) ->
+             VarSet.union vars (NumDefs.fvs_formula (prem @ concl)))
+            (NumDefs.fvs_formula (concat_map (fun neg ->
+                 neg.Sort.cell @ neg.premise) negatives)) brs) in
     let xbvs = List.map (fun (p, vs) -> Problem.Pred.id p, vs) call.xbvs in
     let verif_brs_num =
       List.map (fun (is_nonrec, chi_pos, prem, concl) ->
@@ -804,15 +821,15 @@ module Make
               if call.recover_caller && not call.any_negatives then
                 Some (List.map (fun (_, _, prem, concl) -> prem, concl) proved_verif_brs_num)
               else None in
-            let run_abd ?(required = true) ~round_int neg_atoms =
+            let run_abd ?(required = true) ?(upward_of = call.upward_of) ~round_int neg_atoms =
               run_abd_core ctx ~on_joint_stop:settings.on_joint_stop q
-                ~bvs ~rigid_params:call.rigid_params ~rigid_implied ~xbvs ~orig_ren:call.orig_ren ~upward_of:call.upward_of
+                ~bvs ~rigid_params:call.rigid_params ~rigid_implied ~xbvs ~orig_ren:call.orig_ren ~upward_of
                 ~nonparam_vars:call.nonparam_vars ?caller_checks ~required
                 ~discard ~iter_no:call.round ~site:call.trace_site ~round_int
                 ((true, [], [], neg_atoms) :: brs_num) in
             let saved_deadcode = ctx.flags.deadcode in
-            let choose ?required proposal round_int =
-              let nvs, ans_num = run_abd ?required ~round_int proposal in
+            let choose ?required ?upward_of proposal round_int =
+              let nvs, ans_num = run_abd ?required ?upward_of ~round_int proposal in
               nvs, ans_num, proposal in
             let integer_goal = function
               | A (Num_atom atom) ->
@@ -853,34 +870,58 @@ module Make
                    Error (first, budget_stopped))
               | (Contradiction _ | Suspect _) as exn ->
                 Error (exn, NumEnv.hit_abd_budget ctx) in
-            NumEnv.clear_abd_flags ctx;
-            match solve_with live_proposal (choose live_proposal) with
-            | Ok res -> res
-            | Error (first, budget_stopped)
-              when live_proposal <> [] && discard = [] && not budget_stopped ->
+            let search ?required ?upward_of () =
+              NumEnv.clear_abd_flags ctx;
+              match solve_with live_proposal
+                      (choose ?required ?upward_of live_proposal) with
+              | Ok res -> res
+              | Error (first, budget_stopped)
+                when live_proposal <> [] && discard = [] && not budget_stopped ->
+                let failed_flags = NumEnv.save_flags ctx in
+                let retry proposal =
+                  NumEnv.clear_abd_flags ctx;
+                  ctx.flags.deadcode <- saved_deadcode;
+                  try solve_with proposal
+                        (choose ~required:false ?upward_of proposal)
+                  with NoAnswer _ -> Error (first, true) in
+                (* A guard for a cell that needs none can contradict the answer,
+                   and then hides the guard that another cell needs (#1243). *)
+                let needed, _, _, _ =
+                  neg_num ~skip_refuted:true ~stage:"retry" [] in
+                let guarded =
+                  if needed = [] || NumDefs.subformula live_proposal needed
+                  then Error (first, false)
+                  else retry needed in
+                let answer = match guarded with
+                  | Ok _ -> guarded
+                  | Error _ -> retry [] in
+                (match answer with
+                 | Ok res -> res
+                 | Error _ ->
+                   NumEnv.restore_flags ctx failed_flags;
+                   raise first)
+              | Error (first, _) -> raise first in
+            (* The last retry: a precondition may mention an outer witness. *)
+            let search_with_witnesses first =
+              let witness = outer_witness q call unis in
+              let vars = List.fold_left (fun vars (_, _, prem, concl) ->
+                  VarSet.union vars (NumDefs.fvs_formula (prem @ concl)))
+                  VarSet.empty brs_num in
+              if not (VarSet.exists (fun u ->
+                  VarSet.exists (fun v -> not (call.upward_of u v) && witness u v) vars) vars)
+              then raise first;
               let failed_flags = NumEnv.save_flags ctx in
-              let retry proposal =
-                NumEnv.clear_abd_flags ctx;
-                ctx.flags.deadcode <- saved_deadcode;
-                try solve_with proposal (choose ~required:false proposal)
-                with NoAnswer _ -> Error (first, true) in
-              (* A guard for a cell that needs none can contradict the answer,
-                 and then hides the guard that another cell needs (#1243). *)
-              let needed, _, _, _ =
-                neg_num ~skip_refuted:true ~stage:"retry" [] in
-              let guarded =
-                if needed = [] || NumDefs.subformula live_proposal needed
-                then Error (first, false)
-                else retry needed in
-              let answer = match guarded with
-                | Ok _ -> guarded
-                | Error _ -> retry [] in
-              (match answer with
-               | Ok res -> res
-               | Error _ ->
-                 NumEnv.restore_flags ctx failed_flags;
-                 raise first)
-            | Error (first, _) -> raise first
+              ctx.flags.deadcode <- saved_deadcode;
+              let upward_of u v = call.upward_of u v || witness u v in
+              match
+                NumEnv.with_retry_budget ctx ~check:"abd.outer_witness"
+                  (search ~required:false ~upward_of)
+              with
+              | Some res -> res
+              | None | exception (NoAnswer _ | Suspect _ | Contradiction _) ->
+                NumEnv.restore_flags ctx failed_flags;
+                raise first in
+            try search () with Suspect _ as first -> search_with_witnesses first
           with
           | Contradiction (sort, msg, tys, lc) when msg = NumLogic.contradictory_arm_msg ->
             raise (Contradiction (sort, msg, tys, at_clash lc))

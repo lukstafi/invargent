@@ -947,6 +947,42 @@ let c3_abd_tests =
   let run_n ~settings q call ~discard ~negatives brs =
     Terms.preserving_fresh_ids (fun () ->
         N.abd ~settings q call ~discard ~negatives brs) in
+  (* The parameter [k] of a precondition is to be at most [m], which does not
+     enclose it. [j] is universal, and it encloses [m]. *)
+  let outer_witness_tests =
+    let settings = SearchWiring.settings_of_globals () in
+    let bvs = vars_of_list [k] in
+    let abd ?(kind = Problem.Pred.Invariant) ?(k_block = 2) ?(encloses_k = true) ?(others = [])
+        ?(negatives = []) prem =
+      let q = q_of_order ~unis:[j; k] [j, 0; m, 1; k, k_block] in
+      let upward_of u v = u = j && (v = m || v = k && encloses_k) in
+      run_n ~settings q (mk_abd_call ~bvs ~xbvs:[Problem.Pred.make ~kind 1, bvs] ~upward_of ())
+        ~discard:[] ~negatives ((true, [], prem, parse_num_formula "k ≤ m") :: others) in
+    let around = parse_num_formula "0 ≤ j" in
+    let finds msg = function
+      | Ok ((_, ans), _) ->
+        assert_equal ~msg ~cmp:NumDefs.subformula (parse_num_formula "k ≤ m") ans
+      | Error (exn, _) -> assert_failure (msg ^ ": " ^ Printexc.to_string exn)
+    and fails msg = function
+      | Error (Terms.NoAnswer (Num_sort, why, _, _), _) ->
+        assert_equal ~msg ~printer:Fun.id NumSort.abduction_failed_msg why
+      | Error (exn, _) -> assert_failure (msg ^ ": " ^ Printexc.to_string exn)
+      | Ok ((_, ans), _) ->
+        assert_failure (msg ^ ": " ^ formula_str ans) in
+    [
+      "#1241: a precondition mentions an outer witness only in its scope" >:: (fun () ->
+        finds "no universal" (abd []);
+        finds "a universal around both" (abd around);
+        fails "a universal around the witness alone" (abd ~encloses_k:false around);
+        fails "a universal of a branch without a goal"
+          (abd ~encloses_k:false ~others:[true, [], around, []] []);
+        (* The search first tries to exclude the cell by [6 ≤ k]. *)
+        let excluded = Sort.{ cell = parse_num_formula "k ≤ 5"; premise = []; loc = dummy_loc } in
+        finds "a cell that no answer excludes"
+          (abd ~negatives:[excluded] (parse_num_formula "m ≤ 3"));
+        fails "a witness of the same block" (abd ~k_block:1 []);
+        fails "a parameter of a postcondition" (abd ~kind:Postcondition []));
+    ] in
   let c3_605_tests =
     let bvs = vars_of_list [m; n; i] in
     let q = make_bvs_q ~bvs ~unis:[] in
@@ -984,7 +1020,7 @@ let c3_abd_tests =
                     (not (Aux.is_right (NumLogic.satisfiable (ans @ g.cell))))) negatives
             | Error (exn, _) -> raise exn) ["2 n≤1"; "4 n≤3"; "3 n≤2"; "5 n≤4"]);
     ] in
-  c3_605_tests @ [
+  outer_witness_tests @ c3_605_tests @ [
     "c3: a tautological premise cannot supply a negative guard (#605)" >:: (fun () ->
       let bvs = VarSet.singleton n in
       let q = make_bvs_q ~bvs ~unis:[] in
