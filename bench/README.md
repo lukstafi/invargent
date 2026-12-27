@@ -856,6 +856,22 @@ python3 -B bench/parity_tally.py --compare-base "$(git merge-base HEAD origin/ma
 
 `--compare-base REV` extracts `REV` with `git archive` into a temporary directory, builds its `src/Main.exe` and `src/CheckProgramFlags.exe` there without touching the worktree's `_build/`, runs the selected scope on both `REV` and the worktree, writes `base.csv` and `head.csv` into `--out` (or a temporary directory when `--out` is omitted), and runs `bench/compare.py --fail-on-diff`. It exits non-zero, naming each changed or unpaired row, when any verdict, normalized or exact interface, unchecked interface, recorded input, row set, or compared metadata differs, or when either side hits a tool error. When a run times out on one side of a pair only, the tally runs both sides of that pair once more with four times `--infer-timeout` and compares the new rows. If a run times out again, the tally reports the pair as undecided. It exits 3 when undecided pairs are its only finding, and 1 when anything differs. The `# timeout_reruns:` and `# undecided:` lines of both CSVs name these pairs. For revisions before the registry extraction, the archived exporter reads `src/InvarGenTTest.ml` and the base header records that path. To compare a prebuilt baseline binary against the worktree compiler on the worktree's corpus without extracting a git revision, pass `--base-compiler /path/to/invargent` in place of `--compare-base`.
 
+To divide a tally between workers, give each one `--slice K/N`. It runs every N-th fixture of the scope from the K-th, in the order of their names. This slice is unrelated to the test suite's `INVARGENT_TEST_SLICE`. The first worker runs:
+
+```bash
+python3 -B bench/parity_tally.py --compare-base "$(git merge-base HEAD origin/master)" \
+  --scope examples --slice 1/2 --out /path/to/scratch/slice-1
+```
+
+The second passes `--slice 2/2` with a directory of its own. A comparison divides the names of both revisions together, so both halves of a pair run in one slice. The `# tally_slice:` line of each CSV records the slice, with the number and SHA-256 of the fixture names that all the slices hold together. `check-slices` checks from the CSVs alone that nothing is missing. Check each side separately:
+
+```bash
+python3 -B bench/parity_tally.py check-slices /path/to/scratch/slice-{1,2}/base.csv &&
+  python3 -B bench/parity_tally.py check-slices /path/to/scratch/slice-{1,2}/head.csv
+```
+
+It exits 1 and names each missing or repeated slice, a lost or repeated row, and any difference in the revision, listing, scope, flags or limits. The slices may come from different boxes. A different `compiler_sha256`, `ocaml` or `z3` line is then only noted, unless the revision is unknown or had uncommitted changes, when the compiler digests must agree. The check does not read the outcomes, so each slice's comparison must also have exited 0.
+
 To try one compiler option across the corpus, run the tally with and without it and compare the two CSVs:
 
 ```bash

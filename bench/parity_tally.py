@@ -157,6 +157,23 @@ running any fixture:
 - overrides with suite pass counts, which come from runs without them.
 Fixture flags are read in the same form, and any other form is refused when an
 override is given.
+
+`--slice K/N` (a slice of the tally, unrelated to the suite's own slices above)
+runs every N-th fixture of the scope from the K-th, in the order of their names.
+A comparison divides the names of both sides together, so that a pair never
+splits. It takes no fixture names. The `tally_slice` header line records K/N and
+the number and SHA-256 of the names that the N slices of that CSV's side hold
+together. Flag overrides are checked against the whole scope, so that a slice is
+refused only when the whole run would be.
+
+The separate `check-slices` command reads such CSVs, all of one side, and runs no
+compiler. It exits 0 only when they are the N slices of one run: each K of N
+once, and rows whose names are, without repetition, the names that every header
+counts. Their columns must agree, and so must every header line outside
+`SLICE_OWN_HEADERS` and `SLICE_BOX_HEADERS`. A line of the second kind may differ
+between boxes and is then reported, but without a clean revision the compiler's
+digest must agree too. It reads no cell but the name, so the outcomes, and the
+exit status of each slice's comparison, remain the reader's to check.
 """
 import argparse
 import collections
@@ -239,6 +256,11 @@ RESERVED_FLAGS = {
 PASS_COLUMNS = ("new_max_pass_count", "new_pass_count_source")
 REDUCER_COLUMNS = ("new_reducer_regions", "new_reducer_infeasible_stops",
                    "new_reducer_work", "new_reducer_out_of_fuel")
+SLICE_HEADER = re.compile(
+    r"([1-9][0-9]*)/([1-9][0-9]*) of ([0-9]+) fixtures, names_sha256 ([0-9a-f]{64})")
+SLICE_OWN_HEADERS = frozenset(
+    {"date", "box", "machine", "tally_slice", "timeout_reruns", "undecided"})
+SLICE_BOX_HEADERS = frozenset({"compiler_sha256", "ocaml", "z3"})
 OUNIT_COORDINATOR = re.compile(r"\d{4}-\d{2}-\d{2}T\S+ \S+#00 ([IEW]): (.*)")
 OUNIT_RESULTS = (
     ("pass", "I", re.compile(r"Test (InvarGenT:.+) is successful\.")),
@@ -481,6 +503,120 @@ def classify_suite(argv):
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"Wrote {len(failures)} classifications to {args.out}", file=sys.stderr)
+    return 0
+
+
+def names_digest(names):
+    return hashlib.sha256("".join(name + "\n" for name in sorted(names)).encode()).hexdigest()
+
+
+def slice_fixtures(part, *selections):
+    """Return each selection's share of slice `part`, with its header lines.
+
+    The slice is taken from the names of all selections together. Without a
+    `part`, each selection is returned whole.
+    """
+    if part is None:
+        return [(selection, []) for selection in selections]
+    k, n = part
+    names = sorted({f["program"] for selection in selections for f in selection})
+    share = set(names[k - 1::n])
+    if not share:
+        raise ValueError(f"--slice {k}/{n} selects none of the {len(names)} fixtures")
+    return [
+        ([f for f in selection if f["program"] in share],
+         [f"tally_slice: {k}/{n} of {len(selection)} fixtures, "
+          f"names_sha256 {names_digest(f['program'] for f in selection)}"])
+        for selection in selections
+    ]
+
+
+def read_slice(path):
+    """Read one CSV of a `--slice` run: its slice, the whole it is of, header, columns, names."""
+    header, fields, rows = ev.read_csv_with_header(path, strict=True)
+    meta = {}
+    for line in header:
+        key, _, value = line.partition(":")
+        if key in meta:
+            raise ValueError(f"duplicate header line {key!r}")
+        meta[key] = value.strip()
+    if "tally_slice" not in meta:
+        raise ValueError("no tally_slice header line: not a slice of a parity run")
+    match = SLICE_HEADER.fullmatch(meta["tally_slice"])
+    if match is None or int(match[1]) > int(match[2]):
+        raise ValueError(f"malformed tally_slice header line: {meta['tally_slice']!r}")
+    if "program" not in fields or any(None in row or None in row.values() for row in rows):
+        raise ValueError("malformed CSV row, or no program column")
+    whole = int(match[2]), int(match[3]), match[4]
+    return SimpleNamespace(path=path, k=int(match[1]), whole=whole, meta=meta, fields=fields,
+                           names=[row["program"] for row in rows])
+
+
+def slice_problems(runs):
+    """Say why `runs` are not the slices of one run, and what differs between their boxes."""
+    problems, notes = [], []
+
+    def values(key):
+        return " and ".join(sorted({repr(run.meta.get(key)) for run in runs}))
+
+    keys = {key for run in runs for key in run.meta} - SLICE_OWN_HEADERS
+    differing = {key for key in keys if len({run.meta.get(key) for run in runs}) > 1}
+    revision = runs[0].meta.get("invargent", "")
+    clean = re.fullmatch(r"[0-9a-f]{40}", revision) is not None
+    for key in sorted(differing):
+        if key in SLICE_BOX_HEADERS and (clean or key != "compiler_sha256"):
+            notes.append(f"{key} differs: {values(key)}")
+        else:
+            problems.append(f"{key} differs: {values(key)}")
+    if any(run.fields != runs[0].fields for run in runs):
+        problems.append("the columns differ")
+    if any(run.whole != runs[0].whole for run in runs):
+        return problems + [f"slices of different wholes: {values('tally_slice')}"], notes
+
+    n, count, digest = runs[0].whole
+    given = collections.Counter(run.k for run in runs)
+    missing = [f"{k}/{n}" for k in range(1, n + 1) if k not in given]
+    doubled = [f"{k}/{n}" for k in sorted(given) if given[k] > 1]
+    if missing:
+        problems.append("missing: slice " + ", ".join(missing))
+    if doubled:
+        problems.append("given more than once: slice " + ", ".join(doubled))
+    if missing or doubled:
+        return problems, notes
+    names = collections.Counter(name for run in runs for name in run.names)
+    repeated = sorted(name for name, times in names.items() if times > 1)
+    if repeated:
+        problems.append("more than one row for " + ", ".join(repeated))
+    if names_digest(names) != digest:
+        problems.append(f"the rows name {len(names)} fixtures, "
+                        f"which are not the {count} that the headers count")
+    return problems, notes
+
+
+def check_slices(argv):
+    parser = argparse.ArgumentParser(prog="parity_tally.py check-slices", description=(
+        "Check that CSVs of --slice runs are together one whole run. Give the CSVs of one "
+        "side: check base.csv files and head.csv files separately."
+    ))
+    parser.add_argument("csvs", nargs="+", metavar="CSV")
+    args = parser.parse_args(argv)
+    runs, problems, notes = [], [], []
+    for path in args.csvs:
+        try:
+            runs.append(read_slice(path))
+        except (OSError, ValueError, csv.Error) as e:
+            problems.append(f"{path}: {e}")
+    if not problems:
+        problems, notes = slice_problems(runs)
+    for note in notes:
+        print(f"note: {note}")
+    for problem in problems:
+        print(f"error: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    n, count, _ = runs[0].whole
+    print(f"Complete: {n} slices with the {count} fixtures of scope "
+          f"{runs[0].meta.get('scope')} at {runs[0].meta.get('invargent')}")
     return 0
 
 
@@ -1449,6 +1585,8 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header, ove
         try:
             base_selected, head_selected = apply_flag_overrides(
                 overrides, base_selected, head_selected)
+            (base_selected, base_slice), (head_selected, head_slice) = slice_fixtures(
+                args.slice, base_selected, head_selected)
             base_counts = load_suite_pass_counts(
                 args.base_suite_pass_counts, base_compiler, args.check_timeout, revision=base_sha,
             )
@@ -1467,12 +1605,12 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header, ove
         ]
         base_tc = ev.toolchain(None, compiler=base_compiler, revision=base_revision,
                                exclude_paths=exclude_paths)
-        base_header = base_tc + base_listing_header + run_header
+        base_header = base_tc + base_listing_header + base_slice + run_header
 
         head_revision = "unknown (external --compiler)" if args.compiler else None
         head_tc = ev.toolchain(None, compiler=head_compiler, revision=head_revision,
                                exclude_paths=exclude_paths)
-        head_header = head_tc + head_listing_header + run_header
+        head_header = head_tc + head_listing_header + head_slice + run_header
 
         try:
             run_base = functools.partial(
@@ -1554,6 +1692,8 @@ def main(argv=None):
         return 0
     if argv[:1] == ["classify-suite"]:
         return classify_suite(argv[1:])
+    if argv[:1] == ["check-slices"]:
+        return check_slices(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "programs",
@@ -1567,6 +1707,11 @@ def main(argv=None):
         help="fixture set to run: all (suite union manifest, default), "
              "suite (active InvarGenTTest fixtures), manifest (programs.tsv), "
              "or examples (every examples/*.gadt, keeping CheckProgramFlags flags)",
+    )
+    ap.add_argument(
+        "--slice", type=ev.parse_slice, metavar="K/N",
+        help="run the K-th of N slices that together cover the scope; "
+             "`check-slices` checks that their CSVs are complete",
     )
     ap.add_argument(
         "--out",
@@ -1656,6 +1801,8 @@ def main(argv=None):
                  "which come from runs without the overrides; use --cli-pass-counts alone")
     if args.reducer_counts:
         overrides.add["-reducer_counts"] = None
+    if args.slice and args.programs:
+        ap.error("--slice divides the whole scope and takes no fixture names")
     if args.jobs < 1:
         ap.error("--jobs must be at least 1")
     if args.infer_timeout < 1:
@@ -1733,6 +1880,7 @@ def main(argv=None):
         check_added_flags(compiler, overrides)
         if not compare_mode:
             selected, = apply_flag_overrides(overrides, selected)
+            (selected, slice_header), = slice_fixtures(args.slice, selected)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1761,7 +1909,7 @@ def main(argv=None):
     exclude_paths = (args.out,) if args.out else ()
     tc = ev.toolchain(None, compiler=compiler, revision=revision,
                       exclude_paths=exclude_paths)
-    header_lines = tc + listing_header + [
+    header_lines = tc + listing_header + slice_header + [
         f"scope: {args.scope}",
         *flag_overrides_header(overrides),
         "search: new",

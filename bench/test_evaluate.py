@@ -8507,6 +8507,131 @@ class ParityTallyTest(unittest.TestCase):
         self.assertIn("active=1, todo=0, manifest_only=1, unlisted=1", summary)
         self.assertIn("unlisted (1): accepts=1", summary)
 
+    def test_slices_cover_every_scope_without_overlap(self):
+        listed = parity_tally.load_fixtures()
+        for scope in ("all", "manifest", "examples"):
+            whole = parity_tally.select_fixtures(listed, scope=scope)
+            for n in (1, 2, 3, 7, len(whole)):
+                with self.subTest(scope=scope, n=n):
+                    parts = [parity_tally.slice_fixtures((k, n), whole)[0][0]
+                             for k in range(1, n + 1)]
+                    self.assertEqual(
+                        sorted(row["program"] for part in parts for row in part),
+                        sorted(row["program"] for row in whole))
+        with self.assertRaisesRegex(ValueError, "selects none of the 2 fixtures"):
+            parity_tally.slice_fixtures((3, 3), whole[:2])
+
+    def test_check_slices_accepts_exactly_one_whole_run(self):
+        flags = {"broader_guard": "", "eval": "-prefer_guess", "filter": "", "zip": "", "zip2": ""}
+        fixtures = [{"program": name, "in_suite": "active", "in_manifest": "1", "flags": text,
+                     "expected_rejection": "", "must_decide": "0"} for name, text in flags.items()]
+
+        def fake_tally(selected, **_):
+            return [dict(f, outcome="accepts", new_outcome="accepts", new_target_match="yes")
+                    for f in selected]
+
+        def write_rows(path, rows, header, **_):
+            real_write(path, [{key: row[key] for key in row if key in parity_tally.CSV_COLUMNS}
+                              for row in rows], header)
+
+        def main(*argv):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    status = parity_tally.main(list(argv))
+                except SystemExit as e:
+                    status = e.code
+            return status, out.getvalue(), err.getvalue()
+
+        real_write = parity_tally.write_csv
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = os.path.join(scratch, "invargent")
+            Path(compiler).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(compiler, 0o755)
+
+            def tally(part, name, *extra):
+                path = os.path.join(scratch, name)
+                with mock.patch.object(parity_tally, "read_fixture_listing",
+                                       return_value=(fixtures, "0" * 64)), \
+                     mock.patch.object(parity_tally, "_check_missing_examples"), \
+                     mock.patch.object(parity_tally, "run_tally", fake_tally), \
+                     mock.patch.object(parity_tally, "write_csv", write_rows):
+                    status, _, err = main("--no-build", "--compiler", compiler,
+                                          *(["--slice", part] if part else []),
+                                          "--out", path, *extra)
+                self.assertEqual(status, 0, err)
+                return path
+
+            def edit(source, name, old, new):
+                text = read_text(source)
+                self.assertEqual(text.count(old), 1, (source, old))
+                path = os.path.join(scratch, name)
+                Path(path).write_text(text.replace(old, new), encoding="utf-8")
+                return path
+
+            one, two = tally("1/2", "one.csv"), tally("2/2", "two.csv")
+            self.assertEqual([row["program"] for row in read_csv_rows(one)],
+                             ["broader_guard", "filter", "zip2"])
+            self.assertEqual([row["program"] for row in read_csv_rows(two)], ["eval", "zip"])
+            for paths in ([one, two], [two, one], [tally("1/1", "whole.csv")]):
+                status, out, err = main("check-slices", *paths)
+                self.assertEqual(status, 0, err)
+                self.assertIn(f"Complete: {len(paths)} slices with the 5 fixtures", out)
+
+            digest = "compiler_sha256: " + evaluate.file_sha256(compiler)
+            z3_line, = (line for line in read_text(two).splitlines() if line.startswith("# z3: "))
+            last_row = read_text(two).splitlines()[-1]
+            for label, paths, message in (
+                ("missing", [one], "missing: slice 2/2"),
+                ("doubled", [one, two, one], "given more than once: slice 1/2"),
+                ("doubled for missing", [one, one], "missing: slice 2/2"),
+                ("other N", [one, tally("2/3", "third.csv")], "slices of different wholes"),
+                ("whole run", [one, tally(None, "unsliced.csv")], "no tally_slice header line"),
+                ("other limit", [one, tally("2/2", "limit.csv", "--infer-timeout", "9")],
+                 "limits differs"),
+                ("other flags", [one, tally("2/2", "flags.csv", "--add-flag", "-richer_answers")],
+                 "add_flags differs"),
+                ("lost row", [one, edit(two, "lost.csv", last_row + "\n", "")],
+                 "the rows name 4 fixtures, which are not the 5"),
+                ("renamed row", [one, edit(two, "renamed.csv", "\nzip,", "\nzap,")],
+                 "the rows name 5 fixtures, which are not the 5"),
+                ("repeated row", [one, edit(two, "repeated.csv", last_row, last_row + "\n" + last_row)],
+                 "more than one row for zip"),
+                ("other column", [one, edit(two, "column.csv", ",flags,", ",options,")],
+                 "the columns differ"),
+                ("other compiler without a revision",
+                 [one, edit(two, "compiler.csv", digest, "compiler_sha256: " + "1" * 64)],
+                 "compiler_sha256 differs"),
+            ):
+                with self.subTest(label):
+                    status, out, err = main("check-slices", *paths)
+                    self.assertEqual(status, 1, out)
+                    self.assertIn(message, err)
+                    self.assertNotIn("Complete", out)
+
+            # A clean revision identifies the compiler, which another box builds
+            # into another binary.
+            unknown = "invargent: unknown (external --compiler)"
+            clean = [edit(path, "clean-" + os.path.basename(path), unknown, "invargent: " + "a" * 40)
+                     for path in (one, two)]
+            clean[1] = edit(clean[1], "box-compiler.csv", digest, "compiler_sha256: " + "1" * 64)
+            clean[1] = edit(clean[1], "box.csv", z3_line, "# z3: another build")
+            status, out, err = main("check-slices", *clean)
+            self.assertEqual(status, 0, err)
+            self.assertIn("note: compiler_sha256 differs", out)
+            self.assertIn("note: z3 differs", out)
+
+            # Only slice 2 holds the fixture with the option.
+            self.assertEqual(
+                [row["flags"] for row in read_csv_rows(
+                    tally("1/2", "drop.csv", "--drop-flag", "-prefer_guess"))], ["", "", ""])
+            for bad, message in ((["--slice", "0/2"], "bad slice '0/2'"),
+                                 (["--slice", "3/2"], "bad slice '3/2'"),
+                                 (["--slice", "1/2", "eval"], "takes no fixture names")):
+                status, _, err = main("--no-build", *bad)
+                self.assertEqual(status, 2, err)
+                self.assertIn(message, err)
+
     def _exact_parity_fakes(self, scratch):
         """Write stand-in base and head compilers whose mode files select their output.
 
@@ -8908,6 +9033,29 @@ class ParityTallyTest(unittest.TestCase):
             ])
             self.assertEqual(rc_ghost, 1)
             self.assertIn("unknown fixture(s) for scope 'examples': not_on_either_side", err_ghost)
+
+            # The two sides hold different fixtures, yet no pair splits, and the
+            # slices of each side are complete, also where one of them has no rows.
+            names = {}
+            for k in (1, 2):
+                out_dir = os.path.join(aux_tmp, f"slice-{k}")
+                rc, out, err = run_in_repo([
+                    "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                    "--slice", f"{k}/2", "--out", out_dir,
+                ])
+                self.assertEqual(rc, 1, out + err)
+                for side in ("base", "head"):
+                    names[side, k] = [
+                        row["program"] for row in read_csv_rows(os.path.join(out_dir, side + ".csv"))]
+            self.assertEqual(names, {
+                ("base", 1): ["alpha", "extra_unlisted"], ("head", 1): ["alpha"],
+                ("base", 2): [], ("head", 2): ["brand_new"],
+            })
+            for side in ("base", "head"):
+                rc, out, err = run_in_repo(["check-slices"] + [
+                    os.path.join(aux_tmp, f"slice-{k}", side + ".csv") for k in (1, 2)])
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn("Complete: 2 slices with the 2 fixtures of scope examples", out)
 
             # Invalid base revision fails closed.
             rc_bad, _, err_bad = run_in_repo([
