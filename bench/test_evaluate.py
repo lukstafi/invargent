@@ -163,6 +163,11 @@ def temp_parent():
     return parent if parent and os.path.isdir(parent) else None
 
 
+def unbuilt_revision():
+    """What --no-build records in this checkout, or in an unpacked artifact."""
+    return evaluate.parse_header_meta(evaluate.toolchain(built=False))["invargent"]
+
+
 def _locale_env(locale):
     env = {key: value for key, value in os.environ.items()
            if key != "LANG" and not key.startswith("LC_")}
@@ -2286,8 +2291,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             meta = evaluate.parse_header_meta(header)
             for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limits"):
                 self.assertTrue(meta.get(key), f"missing {key} in results.csv header")
-            self.assertEqual(meta["invargent"],
-                             evaluate.invargent_rev() + evaluate.UNVERIFIED_REV)
+            self.assertEqual(meta["invargent"], unbuilt_revision())
             self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(evaluate.EXE))
             expected_limits = (
                 "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), "
@@ -6250,6 +6254,27 @@ class BuildProfileTest(unittest.TestCase):
                     module.main()
                 self.assertFalse(out.exists())
 
+    def test_every_table_says_whether_its_compiler_was_built(self):
+        for module, options, program in (
+                (evaluate, [], "broader_guard"), (evaluate, ["--entry", "any"], "broader_guard"),
+                (evaluate, ["--export-only"], "broader_guard"),
+                (evaluate, ["--round-trip"], "broader_guard"),
+                (evaluate, ["--reached-only"], "broader_guard"),
+                (evaluate, ["--ablation"], "broader_guard"),
+                (evaluate, ["--ablation-single-pass"], "broader_guard"),
+                (floor_division, [], "liquid_bcopy")):
+            for skip, built in (([], True), (["--no-build"], False)):
+                with self.subTest(module=module.__name__, options=options, built=built), \
+                     tempfile.TemporaryDirectory(dir=temp_parent()) as out, \
+                     mock.patch.object(sys, "argv", [module.__name__, *skip, *options,
+                                                     "--out", out, program]), \
+                     mock.patch.object(evaluate, "prepare_compiler") as prepare, \
+                     mock.patch.object(evaluate, "toolchain", side_effect=KeyboardInterrupt) as lines:
+                    with self.assertRaises(KeyboardInterrupt):
+                        module.main()
+                    prepare.assert_called_once_with(build=built)
+                    self.assertEqual(lines.call_args.kwargs["built"], built)
+
     def test_a_dev_build_between_two_steps_leaves_the_measured_compiler(self):
         measured = evaluate.file_sha256(evaluate.EXE)
         proc = evaluate.dune_build("src/Main.exe", capture_output=True, text=True)
@@ -7977,6 +8002,8 @@ class ParityTallyTest(unittest.TestCase):
                 self.assertEqual([heap[c] for c in parity_tally.REDUCER_COLUMNS],
                                  ["42", "1", "12828", "0"])
                 self.assertEqual([plus[c] for c in parity_tally.REDUCER_COLUMNS], ["0"] * 4)
+            header, _, _ = evaluate.read_csv_with_header(os.path.join(out, "head.csv"))
+            self.assertEqual(evaluate.parse_header_meta(header)["invargent"], unbuilt_revision())
 
     @staticmethod
     def suite_header(compiler, timeout=60000, revision=None):
@@ -10368,6 +10395,7 @@ class InvargentRevScopeTest(unittest.TestCase):
             prefix="invargent-no-git-", dir=temp_parent()
         ) as plain:
             self.assertEqual(recorded(), head)
+            self.assertEqual(unbuilt_revision(), head + evaluate.UNVERIFIED_REV)
 
             with self.subTest(case="no repository"), \
                  mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": os.path.dirname(plain)}), \
@@ -10502,6 +10530,19 @@ class InvargentRevScopeTest(unittest.TestCase):
                 by_name = {"demo": ("demo", "sprint", "", "", "")}
                 evaluate.verify_ablation_inputs(csv_path, by_name)
                 evaluate.verify_ablation_inputs(csv_via_link, by_name)
+
+                # The digest ties a recheck to the binary that --no-build ran, but the
+                # rest of the checkout must still be at the recorded commit.
+                clean = read_text(csv_path)
+                for revision, refused in ((head, False), ("0" * 40, True)):
+                    Path(csv_path).write_text(clean.replace(
+                        f"invargent: {head}\n", f"invargent: {revision}{evaluate.UNVERIFIED_REV}\n"),
+                        encoding="utf-8")
+                    with self.subTest(unverified=revision), (
+                            self.assertRaisesRegex(SystemExit, "compiler revision mismatch")
+                            if refused else contextlib.nullcontext()):
+                        evaluate.verify_ablation_inputs(csv_path, by_name)
+                Path(csv_path).write_text(clean, encoding="utf-8")
 
                 # An unrelated file in the same custom directory must still fail.
                 unrelated = write_file("bench/run-a/unrelated.py", "x = 1\n")
