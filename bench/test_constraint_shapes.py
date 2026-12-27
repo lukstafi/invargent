@@ -839,14 +839,25 @@ class CompilerParitySpotTests(unittest.TestCase):
             },
         )
 
-    def test_regeneration_builds_only_default_inputs(self) -> None:
+    def test_a_replay_builds_the_executables_the_run_built(self) -> None:
         parser = cs.build_parser()
-        cmd = cs.regeneration_command(parser.parse_args(["--main-bin", "unused"]))
-        self.assertNotIn("--main-bin", shlex.split(cmd))
-        self.assertTrue(cmd.startswith("dune build src/ShapeProbe.exe && "))
-        self.assertNotIn("--parity", shlex.split(cmd))
-        cmd = cs.regeneration_command(parser.parse_args(["--parity", "--probe-bin", str(PROBE_BIN)]))
-        self.assertTrue(cmd.startswith("dune build src/Main.exe && "))
+        for words, targets in (
+            ([], ["src/ShapeProbe.exe"]),
+            (["--main-bin", "unused"], ["src/ShapeProbe.exe"]),
+            (["--parity"], ["src/ShapeProbe.exe", "src/Main.exe"]),
+            (["--parity", "--probe-bin", str(PROBE_BIN)], ["src/Main.exe"]),
+            (["--parity", "--main-bin", str(MAIN_BIN)], ["src/ShapeProbe.exe"]),
+            (["--parity", "--probe-bin", str(PROBE_BIN), "--main-bin", str(MAIN_BIN)], []),
+        ):
+            with self.subTest(words=words):
+                args = parser.parse_args(words)
+                cmd = shlex.split(cs.regeneration_command(args))
+                self.assertEqual(cmd[:2], ["python3", "bench/constraint_shapes.py"])
+                for run in args, parser.parse_args(cmd[2:]):
+                    with mock.patch.object(evaluate, "dune_build") as build:
+                        cs.build_default_binaries(run)
+                    self.assertEqual([call.args for call in build.call_args_list],
+                                     [tuple(targets)] if targets else [])
 
     def test_parity_on_diverse_fixtures(self) -> None:
         manifest = {r["program"]: r for r in cs.load_validated_manifest()}

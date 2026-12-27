@@ -524,6 +524,7 @@ def main():
         except (ValueError, OSError, csv.Error, UnicodeDecodeError) as exc:
             sys.exit(f"mutation_study.py: {exc}")
         return
+    ev.dune_build("src/GuardProbe.exe", check=True)
     plan = make_plan()
     if args.plan:
         sys.stdout.write(plan)

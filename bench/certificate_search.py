@@ -592,8 +592,13 @@ def probe_and_verify_stubs(
 # ---------------------------------------------------------------------------
 
 
-def translate_export(e1: dict, verify_stubs: bool, probe_bin: Path) -> tuple[list, dict, str]:
-    """Search and disk replay use the same evidence for each qualified anchor."""
+def translate_export(
+    e1: dict, verify_stubs: bool, probe_bin: Path | None
+) -> tuple[list, dict, str]:
+    """Search and disk replay use the same evidence for each qualified anchor.
+
+    Without a `probe_bin`, a check that runs ShapeProbe builds it first.
+    """
     records = e1["records"]
     translated = [classify_and_translate(rec) for rec in records]
     if not e1["legacy"]:
@@ -602,6 +607,9 @@ def translate_export(e1: dict, verify_stubs: bool, probe_bin: Path) -> tuple[lis
         return translated, checks, "omitted_stubs"
     if not verify_stubs:
         return translated, {}, "unchecked"
+    if probe_bin is None:
+        evaluate.dune_build("src/ShapeProbe.exe", check=True)
+        probe_bin = cs.DEFAULT_PROBE_BIN.resolve()
     anchored = [
         rec for rec, tr in zip(records, translated)
         if tr["qualified"] and tr["anchor_pred_u_id"] is not None
@@ -2630,7 +2638,7 @@ def replay_saved_results(
     verify_pin: bool = False,
     expected_jsonl_sha256: str | tuple[str, ...] | None = PINNED_E1_EXPORTS,
     verify_stubs: bool = False,
-    probe_bin: Path = cs.DEFAULT_PROBE_BIN,
+    probe_bin: Path | None = None,
 ) -> dict[str, Any]:
     """Read saved results.jsonl back from disk, verify 1-to-1 E1 reconciliation,
     enforce the strict four-way verdict partition, validate every saved witness and
@@ -2918,14 +2926,12 @@ def render_readme(
 # ---------------------------------------------------------------------------
 
 
-def resolve_probe_bin(args: argparse.Namespace) -> Path:
-    """The probe a run executes: the built one only when `--probe-bin` is absent, as in E1.
+def resolve_probe_bin(args: argparse.Namespace) -> Path | None:
+    """The supplied probe, or None for the one a run builds, as in E1.
 
     An explicit empty value is kept, so the probe's `is_file` check refuses it.
     """
-    if args.probe_bin is None:
-        return cs.DEFAULT_PROBE_BIN.resolve()
-    return Path(args.probe_bin).resolve()
+    return None if args.probe_bin is None else Path(args.probe_bin).resolve()
 
 
 def _limit_words(flag: str, value: float) -> list[str]:
@@ -2940,15 +2946,13 @@ def _build_regen_command(args: argparse.Namespace, stub_source: str) -> str:
     read it; the Lean directory is read only under `--lean-replay`. An explicit
     `--examples-dir` is always recorded, since its absence selects the pinned fixtures.
     An explicit `--probe-bin` is recorded, even at the default path as in E1, when the
-    legacy stub check ran it, and is then never rebuilt. `lake build` runs in the Lean
-    directory the replay reads.
+    legacy stub check ran it. The script builds the probe only when none is recorded.
+    `lake build` runs in the Lean directory the replay reads.
     """
     probe_override = stub_source == "ShapeProbe.exe" and args.probe_bin is not None
     lean_dir = Path(args.lean_dir).resolve()
     lean_override = args.lean_replay and lean_dir != DEFAULT_LEAN_DIR.resolve()
     parts: list[str] = []
-    if stub_source == "ShapeProbe.exe" and not probe_override:
-        parts.append("dune build src/ShapeProbe.exe")
     if args.lean_replay:
         lean_cd = shlex.quote(str(lean_dir)) if lean_override else "lean"
         parts.append(f"(cd {lean_cd} && lake build)")

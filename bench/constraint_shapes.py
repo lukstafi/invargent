@@ -2465,15 +2465,10 @@ def binary_input(path: Path) -> dict:
 
 
 def regeneration_command(args: argparse.Namespace) -> str:
-    """Replay from the extractor root. Never rebuild a supplied executable."""
+    """Replay from the extractor root. The script builds each executable not named here."""
     cmd = ["python3", "bench/constraint_shapes.py"]
-    build = []
-    if args.probe_bin is None:
-        build.append("src/ShapeProbe.exe")
     if args.parity:
         cmd.append("--parity")
-        if args.main_bin is None:
-            build.append("src/Main.exe")
     for flag, value in (
         ("--probe-bin", args.probe_bin),
         ("--main-bin", args.main_bin if args.parity else None),
@@ -2490,11 +2485,23 @@ def regeneration_command(args: argparse.Namespace) -> str:
         cmd.append("--no-verify-pin")
     if args.only:
         cmd.extend(["--only", *args.only])
-    prefix = shlex.join(["dune", "build", *build]) + " && " if build else ""
-    return prefix + shlex.join(cmd)
+    return shlex.join(cmd)
+
+
+def build_default_binaries(args: argparse.Namespace) -> None:
+    """Build the executables the run reads from _build. Never rebuild a supplied one."""
+    targets = []
+    if args.probe_bin is None:
+        targets.append("src/ShapeProbe.exe")
+    if args.parity and args.main_bin is None:
+        targets.append("src/Main.exe")
+    if targets:
+        evaluate.dune_build(*targets, check=True)
 
 
 def run_corpus(args: argparse.Namespace) -> dict:
+    # Before the paths are resolved, since a build can replace a link.
+    build_default_binaries(args)
     manifest_path = Path(args.manifest).resolve()
     examples_dir = resolve_examples_dir(args)
     probe_bin = Path(args.probe_bin).resolve() if args.probe_bin is not None else DEFAULT_PROBE_BIN.resolve()
