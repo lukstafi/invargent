@@ -1250,19 +1250,25 @@ let c3_abd_tests =
       let sigs2, stop2 = run_matrix ~probe_unsolvable:(fun _ -> false) in
       assert_equal JointAbd.Inconclusive stop2.probe;
       assert_bool "Failed signaled" (List.mem JointAbd.Failed sigs2);
-      (* 3. Non-fatal exception in probe_unsolvable is caught -> Inconclusive. *)
-      let _, stop3 = run_matrix ~probe_unsolvable:(fun _ -> failwith "boom") in
-      assert_equal JointAbd.Inconclusive stop3.probe;
-      (* 4. Fatal Out_of_memory escapes probe_unsolvable, and so does the end of
-         a confirmation's budget (#1249). *)
-      List.iter (fun fatal ->
+      (* 3. A limit of the numeric solver in probe_unsolvable -> Inconclusive. *)
+      List.iter (fun limit ->
+          let sigs3, stop3 = run_matrix ~probe_unsolvable:(fun _ -> raise limit) in
+          assert_equal ~msg:(Printexc.to_string limit) JointAbd.Inconclusive stop3.probe;
+          assert_bool "Failed signaled" (List.mem JointAbd.Failed sigs3))
+        [NumDefs.Projection_limit NumDefs.Rows; NumDefs.Projection_limit NumDefs.Expansion;
+         NumDefs.Coefficient_overflow Defs.dummy_loc];
+      (* 4. Every other exception escapes probe_unsolvable: the end of a budget
+         or of the time (#1249), and a bug (#1293). *)
+      List.iter (fun other ->
           let escaped =
             try
-              ignore (run_matrix ~probe_unsolvable:(fun _ -> raise fatal));
+              ignore (run_matrix ~probe_unsolvable:(fun _ -> raise other));
               false
-            with exn when exn = fatal -> true in
-          assert_bool (Printexc.to_string fatal ^ " escapes probe_unsolvable") escaped)
-        [Out_of_memory; NumDefs.Confirmation_limit]);
+            with exn when exn = other -> true in
+          assert_bool (Printexc.to_string other ^ " escapes probe_unsolvable") escaped)
+        [Out_of_memory; NumDefs.Confirmation_limit; Defs.Attempt_timeout;
+         Fun.Finally_raised Defs.Attempt_timeout; NumDefs.Guard_search_limit "limit";
+         Not_found; Failure "boom"]);
 
     "#607: reusing the premise preserves liveness under a forced equality" >:: (fun () ->
       let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
@@ -1802,10 +1808,12 @@ let c4_validate_memo_tests =
            assert_equal ~msg:"the seeded probe decides after an overflow"
              (2, [JointAbd.Resolved], false)
              (run (Some (NumDefs.Coefficient_overflow Defs.dummy_loc)));
-           assert_bool "a timeout escapes the probe"
-             (match run (Some Defs.Attempt_timeout) with
-              | exception Defs.Attempt_timeout -> true
-              | _ -> false)));
+           List.iter (fun fault ->
+               assert_bool (Printexc.to_string fault ^ " escapes the probe")
+                 (match run (Some fault) with
+                  | exception exn -> exn = fault
+                  | _ -> false))
+             [Defs.Attempt_timeout; Not_found]));
 
     "#1110: validation under a contract starts from the larger state" >:: (fun () ->
       let rigid_params = fvs_formula (parse_num_formula "0 <= n") in

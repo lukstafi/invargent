@@ -1150,7 +1150,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           ctx.flags.deadcode <- ctx.flags.deadcode || scratch_ctx.flags.deadcode;
           true
         | JointAbd.Unsolved | JointAbd.Out_of_budget | JointAbd.Solved _ -> false
-        | exception exn when not (JointAbd.must_escape exn) -> false) in
+        | exception exn when JointAbd.leaves_undecided exn -> false) in
   let probe_unsolvable b =
     let b' = probe_br b in
     unsolvable_from ~seeded_check:false init_acc b ||

@@ -21023,20 +21023,21 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
           let open Invargent_search in
           let fail_timeout = ref 1 in
           (* Each branch specifies its answers on init_acc and on non-empty acc,
-             plus whether attempt simulates a step timeout. *)
+             plus whether attempt simulates a step timeout, and the exception
+             that ends its probe, if any. *)
           let mk ?(timeout_on_empty=false) ?(timeout_on_nonempty=false)
-              ?(raise_on_probe=false) id on_empty on_nonempty =
+              ?probe_exn id on_empty on_nonempty =
             (id, on_empty, on_nonempty, timeout_on_empty, timeout_on_nonempty,
-             raise_on_probe, ref false) in
+             probe_exn, ref false) in
           let run brs =
             let fail_flag = ref false and timeout_flag = ref false in
             let attempt ~discard ~validation acc
                 (_id, on_empty, on_nonempty, timeout_on_empty, timeout_on_nonempty,
-                 raise_on_probe, seen_nonempty) =
+                 probe_exn, seen_nonempty) =
               if acc <> [] then seen_nonempty := true;
-              if acc = [] && discard = [] && raise_on_probe && !seen_nonempty then
-                failwith "probe failure"
-              else if acc = [] && timeout_on_empty then
+              if acc = [] && discard = [] && !seen_nonempty then
+                Option.iter raise probe_exn;
+              if acc = [] && timeout_on_empty then
                 JointAbd.Out_of_budget
               else if acc <> [] && timeout_on_nonempty then
                 JointAbd.Out_of_budget
@@ -21094,12 +21095,16 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
             run [mk 1 [1; 2; 3; 4] []; mk ~timeout_on_empty:true 2 [] []] in
           assert_bool "timed-out probe keeps Failed set" f_to;
           assert_bool "timed-out probe preserves outer Timeout state" t_to;
-          (* An exception raised during the probe stays inconclusive:
+          (* A probe that runs into a limit of the solver stays inconclusive:
              Failed stays set and refuse still raises Suspect. *)
-          let f_exn, _ =
-            run [mk 1 [1; 2; 3; 4] []; mk ~raise_on_probe:true 2 [] []] in
-          assert_bool "exception inside default probe stays inconclusive and raises Suspect"
-            f_exn);
+          let run_probe_exn exn =
+            run [mk 1 [1; 2; 3; 4] []; mk ~probe_exn:exn 2 [] []] in
+          let f_exn, _ = run_probe_exn (NumDefs.Projection_limit NumDefs.Rows) in
+          assert_bool "limit inside default probe stays inconclusive and raises Suspect"
+            f_exn;
+          (* An exception that is no answer escapes the probe (#1293). *)
+          assert_raises (Failure "probe failure") (fun () ->
+              run_probe_exn (Failure "probe failure")));
         "non-split individually unsolvable numeric branch keeps num_fail clear" >:: (fun () ->
           let source =
             "datatype Hidden\n\
