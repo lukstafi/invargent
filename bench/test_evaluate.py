@@ -87,11 +87,14 @@ sys.path.insert(0, os.path.dirname(GEN_NUMBERS_PY))
 
 from gen_numbers_test_support import run_gen_numbers_on_raw, run_gen_numbers_on_results  # noqa: E402
 
+import certificate_search  # noqa: E402
+import constraint_shapes  # noqa: E402
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
 import gen_numbers  # noqa: E402
 import guard_holes  # noqa: E402
 import invariant_replay  # noqa: E402
+import mutation_study  # noqa: E402
 import parity_tally  # noqa: E402
 import pre_witness  # noqa: E402
 import regenerate  # noqa: E402
@@ -6354,7 +6357,7 @@ class RedirectedBuildTest(unittest.TestCase):
     """Each script that builds an executable and runs it, on a small real project whose
     default executables are stale and whose plain `dune build` puts its output elsewhere."""
 
-    PROGRAMS = ("Main", "GuardProbe", "FaultProbe", "CheckProgramFlags")
+    PROGRAMS = ("Main", "GuardProbe", "ShapeProbe", "FaultProbe", "CheckProgramFlags")
     REDIRECTIONS = ("DUNE_BUILD_DIR", "workspace")
 
     def executable(self, root, name):
@@ -6418,6 +6421,37 @@ class RedirectedBuildTest(unittest.TestCase):
                                            return_value=[["p", "sprint", "", "", ""]]):
                         guard_holes.main([])
                 self.assertRunsFresh(script, root, "GuardProbe")
+
+    def test_mutation_study(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                def script(hook):
+                    with mock.patch.object(mutation_study, "make_plan", hook), \
+                         mock.patch.object(sys, "argv", ["mutation_study.py", "--plan"]):
+                        mutation_study.main()
+                self.assertRunsFresh(script, root, "GuardProbe")
+
+    def test_constraint_shapes(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                def script(hook):
+                    with mock.patch.multiple(
+                            constraint_shapes, binary_input=hook,
+                            DEFAULT_PROBE_BIN=self.executable(root, "ShapeProbe"),
+                            DEFAULT_MAIN_BIN=self.executable(root, "Main")):
+                        constraint_shapes.main(["--parity"])
+                self.assertRunsFresh(script, root, "ShapeProbe", "Main")
+
+    def test_certificate_search(self):
+        # Both the search and the replay of saved results probe the legacy export's stubs.
+        for mode in ([], ["--replay-only"]):
+            for how in self.REDIRECTIONS:
+                with self.redirected(how) as root:
+                    def script(hook):
+                        with mock.patch.object(certificate_search, "probe_and_verify_stubs", hook):
+                            certificate_search.main(["--verify-stubs", *mode])
+                    with self.subTest(mode=mode):
+                        self.assertRunsFresh(script, root, "ShapeProbe")
 
     def test_parity_tally(self):
         for how in self.REDIRECTIONS:

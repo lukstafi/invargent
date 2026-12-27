@@ -824,7 +824,7 @@ class RegenerationCommandTests(unittest.TestCase):
             root = Path(td).resolve()
             args = self._override_args(root, "--lean-replay")
             steps = _regen_segments(e2._build_regen_command(args, "ShapeProbe.exe"))
-            # A supplied probe is not rebuilt; Lean builds where the replay reads it.
+            # Lean builds where the replay reads it.
             self.assertEqual(steps[:-1], [["(", "cd", str(root / "lean project"),
                                            "&&", "lake", "build", ")"]])
             self.assertEqual(steps[-1][:2], ["python3", "bench/certificate_search.py"])
@@ -874,7 +874,7 @@ class RegenerationCommandTests(unittest.TestCase):
                         stderr.getvalue(),
                     )
 
-    def test_explicit_default_probe_is_not_rebuilt(self) -> None:
+    def test_explicit_default_probe_is_recorded(self) -> None:
         probe = str(cs.DEFAULT_PROBE_BIN.resolve())
         args = e2.build_arg_parser().parse_args(["--verify-stubs", "--probe-bin", probe])
         steps = _regen_segments(e2._build_regen_command(args, "ShapeProbe.exe"))
@@ -884,12 +884,12 @@ class RegenerationCommandTests(unittest.TestCase):
     def test_recorded_probe_is_the_probe_run(self) -> None:
         parser = e2.build_arg_parser()
         omitted = parser.parse_args(["--verify-stubs"])
-        self.assertEqual(e2.resolve_probe_bin(omitted), cs.DEFAULT_PROBE_BIN.resolve())
+        self.assertIsNone(e2.resolve_probe_bin(omitted))
         self.assertNotIn("--probe-bin", e2._build_regen_command(omitted, "ShapeProbe.exe"))
         # An unset shell variable gives an empty value: never the built probe.
         empty = parser.parse_args(["--verify-stubs", "--probe-bin", ""])
         run_probe = e2.resolve_probe_bin(empty)
-        self.assertNotEqual(run_probe, cs.DEFAULT_PROBE_BIN.resolve())
+        self.assertIsNotNone(run_probe)
         self.assertFalse(run_probe.is_file())
         with self.assertRaises(FileNotFoundError):
             e2.probe_and_verify_stubs(
@@ -919,9 +919,10 @@ class RegenerationCommandTests(unittest.TestCase):
         prov = json.loads(
             (e2.DEFAULT_OUT_DIR / "provenance.json").read_text(encoding="utf-8")
         )
-        # The committed run probed the legacy E1 pin's stubs with the default probe.
+        # The committed run probed the legacy E1 pin's stubs with the default probe,
+        # which the script of that revision left to the reader to build.
         self.assertEqual(
-            e2._build_regen_command(args, "ShapeProbe.exe"),
+            "dune build src/ShapeProbe.exe && " + e2._build_regen_command(args, "ShapeProbe.exe"),
             prov["regeneration_command"],
         )
 
