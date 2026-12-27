@@ -161,7 +161,7 @@ override is given.
 `--slice K/N` (a slice of the tally, unrelated to the suite's own slices above)
 runs every N-th fixture of the scope from the K-th, in the order of their names.
 A comparison divides the names of both sides together, so that a pair never
-splits. It takes no fixture names. The `tally_slice` header line records K/N and
+splits. It takes no fixture names, and N may not exceed the number of fixtures. The `tally_slice` header line records K/N and
 the number and SHA-256 of the names that the N slices of that CSV's side hold
 together. Flag overrides are checked against the whole scope, so that a slice is
 refused only when the whole run would be.
@@ -520,9 +520,10 @@ def slice_fixtures(part, *selections):
         return [(selection, []) for selection in selections]
     k, n = part
     names = sorted({f["program"] for selection in selections for f in selection})
+    # Refuse in every slice: with fewer names, only the last slices would be empty.
+    if n > len(names):
+        raise ValueError(f"--slice {k}/{n}: {len(names)} fixtures are too few for {n} slices")
     share = set(names[k - 1::n])
-    if not share:
-        raise ValueError(f"--slice {k}/{n} selects none of the {len(names)} fixtures")
     return [
         ([f for f in selection if f["program"] in share],
          [f"tally_slice: {k}/{n} of {len(selection)} fixtures, "
@@ -587,7 +588,7 @@ def slice_problems(runs):
     repeated = sorted(name for name, times in names.items() if times > 1)
     if repeated:
         problems.append("more than one row for " + ", ".join(repeated))
-    if names_digest(names) != digest:
+    if len(names) != count or names_digest(names) != digest:
         problems.append(f"the rows name {len(names)} fixtures, "
                         f"which are not the {count} that the headers count")
     return problems, notes

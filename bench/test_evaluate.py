@@ -8518,8 +8518,9 @@ class ParityTallyTest(unittest.TestCase):
                     self.assertEqual(
                         sorted(row["program"] for part in parts for row in part),
                         sorted(row["program"] for row in whole))
-        with self.assertRaisesRegex(ValueError, "selects none of the 2 fixtures"):
-            parity_tally.slice_fixtures((3, 3), whole[:2])
+        for k in (1, 3):
+            with self.assertRaisesRegex(ValueError, "2 fixtures are too few for 3 slices"):
+                parity_tally.slice_fixtures((k, 3), whole[:2])
 
     def test_check_slices_accepts_exactly_one_whole_run(self):
         flags = {"broader_guard": "", "eval": "-prefer_guess", "filter": "", "zip": "", "zip2": ""}
@@ -8573,7 +8574,8 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual([row["program"] for row in read_csv_rows(one)],
                              ["broader_guard", "filter", "zip2"])
             self.assertEqual([row["program"] for row in read_csv_rows(two)], ["eval", "zip"])
-            for paths in ([one, two], [two, one], [tally("1/1", "whole.csv")]):
+            whole = tally("1/1", "whole.csv")
+            for paths in ([one, two], [two, one], [whole]):
                 status, out, err = main("check-slices", *paths)
                 self.assertEqual(status, 0, err)
                 self.assertIn(f"Complete: {len(paths)} slices with the 5 fixtures", out)
@@ -8595,6 +8597,8 @@ class ParityTallyTest(unittest.TestCase):
                  "the rows name 4 fixtures, which are not the 5"),
                 ("renamed row", [one, edit(two, "renamed.csv", "\nzip,", "\nzap,")],
                  "the rows name 5 fixtures, which are not the 5"),
+                ("other count", [edit(whole, "count.csv", " of 5 fixtures", " of 6 fixtures")],
+                 "the rows name 5 fixtures, which are not the 6"),
                 ("repeated row", [one, edit(two, "repeated.csv", last_row, last_row + "\n" + last_row)],
                  "more than one row for zip"),
                 ("other column", [one, edit(two, "column.csv", ",flags,", ",options,")],
