@@ -21292,6 +21292,32 @@ let check_half : ∀x. Num x → Bool = fun x ->
           hinted "in a program with a hole" true
             (assert_numeric_refusal (run [] (positive_and_below ^
                "let g = fun x -> positive ?\n" ^ dead))));
+        "#1202: the retry leaves the checker's counts alone" >:: (fun () ->
+          let source = positive_and_below ^
+            "let g = fun x -> positive x\n\
+             let f = fun u v -> match u with y when 1 <= v -> below v 0 | _ -> True\n" in
+          let counts () =
+            let s = Checker.stats in
+            [s.obligations; s.queries; s.quantified; !Checker.fresh_id] in
+          let file_name = !Defs.current_file_name and flags = Defs.save_solver_flags () in
+          Fun.protect ~finally:(fun () ->
+              Defs.current_file_name := file_name;
+              Defs.restore_solver_flags flags) @@ fun () ->
+          with_export_dir (fun dir ->
+              let file = Filename.concat dir "source.gadt" in
+              write_text_file file source;
+              Terms.reset_state ();
+              Infer.reset_state ();
+              let _, cli = InvarGenT.cli_options () in
+              let start = Checker.stats.obligations in
+              (match cli.run file with
+               | _ -> assert_failure "expected a refusal"
+               | exception Terms.NoAnswer (Num_sort, _, _, _) -> ());
+              assert_bool "the checker has checked [g]" (Checker.stats.obligations > start);
+              let before = counts () in
+              assert_bool "the retry succeeds" (cli.dead_code_helps file);
+              assert_equal ~printer:(fun l -> String.concat " " (List.map string_of_int l))
+                before (counts ())));
         "#1202: an error of another sort keeps its span" >:: (fun () ->
           List.iter (fun (sort, v) ->
               let status, out = run_invargent_cli_on_source ["-no_ml"]

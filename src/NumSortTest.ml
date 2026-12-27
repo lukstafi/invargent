@@ -2182,6 +2182,44 @@ let forced_clash_tests = [
       assert_bool "contradictions were shown" (!shown > 0);
       assert_bool "answers were found" (!answered > 0));
 
+    "#1202: a refusal that blames no limit is one at a larger limit too" >:: (fun () ->
+      let n = vterm (iv "n") and v = vterm (iv "v") and num k = Cst (k, 1) in
+      let bounds t = [Leq (num 0, t, loc); Leq (num 1, t, loc); Leq (t, num 0, loc);
+                      Leq (t, num (-1), loc)] in
+      let bvs = VarSet.of_list [iv "n"; iv "v"] in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
+      let saved = !GuardBudget.abd_timeout_count in
+      let outcome steps cell brs =
+        Fun.protect ~finally:(fun () -> GuardBudget.abd_timeout_count := saved) (fun () ->
+            GuardBudget.abd_timeout_count := steps;
+            N.abd ~settings empty_q (mk_abd_call ~bvs ()) ~discard:[]
+              ~negatives:[Sort.{cell; premise = cell; loc}]
+              (List.map (fun (prem, concl) -> true, [], prem, concl) brs)) in
+      let refused = ref 0 and limited = ref 0 in
+      let check cell brs =
+        match outcome 1 cell brs with
+        | Ok _ -> ()
+        | Error (_, flags) when flags.num_timeout || flags.num_candidates || flags.num_fail ->
+          incr limited
+        | Error _ ->
+          incr refused;
+          assert_bool ("an answer exists where " ^ formula_str cell ^ " is excluded:\n" ^
+                       String.concat "\n" (List.map (fun (prem, concl) ->
+                           formula_str prem ^ " => " ^ formula_str concl) brs))
+            (match outcome saved cell brs with
+             | Error _ -> true
+             (* As a last resort the search leaves the cell reachable. *)
+             | Ok ((_, ans), _) -> Aux.is_right (NumLogic.satisfiable (ans @ cell))) in
+      List.iter (fun cell ->
+          List.iter (fun prem ->
+              List.iter (fun concl ->
+                  check [cell] [[prem], [concl]];
+                  List.iter (fun other -> check [cell] [[prem], [concl]; [], [other]]) (bounds v))
+                (bounds n @ bounds v))
+            (bounds n)) (bounds n);
+      assert_bool "refusals that blame no limit" (!refused > 0);
+      assert_bool "refusals that blame a limit" (!limited > 0));
+
     "#1110: the checks that word a refusal share one allowance of rows" >:: (fun () ->
       let n = iv "n" in
       let call k = at_guard_use (at k) (at (1000 + k)) in

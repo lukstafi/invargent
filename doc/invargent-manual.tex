@@ -905,7 +905,8 @@ corresponding limit has actually been exceeded. The numeric ones are left out
 when the calls of a program plainly contradict each other, because then no
 limit helps. The suggestion to try \tmverbatim{-allow\_dead\_code} is printed
 only when InvarGenT has retried with that option and typed more definitions.
-The retry may use ten seconds of processor time. Remember however that the
+The retry may use ten seconds of InvarGenT's own processor time. The time spent
+in an external SMT solver is not counted. Remember however that the
 limits will often be exceeded for erroneus programs which should not
 type-check. Moreover, as illustrated above, other settings might be the
 culprit.

@@ -202,8 +202,9 @@ type cli_run = {
   (** Whether inference under [-allow_dead_code] types more definitions of the
       file than the [run] that has just refused it, or all of them. The retry
       keeps the other options, except that it does not repeat the attempts of
-      [-auto]. It writes no file. It stops after ten seconds of processor
-      time, and the answer is then [false]. *)
+      [-auto]. It writes no file. It stops after ten seconds of this process's
+      processor time, and the answer is then [false]. The time that the checker
+      spends in an external solver is not counted. *)
 }
 
 val cli_options :

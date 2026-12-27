@@ -1222,8 +1222,8 @@ let count_typed () =
       most := max !most !pass
     | Infer.Item_done _ | Infer.Item_enter _ -> ()
 
-(* The processor time, in seconds, that a refused run may spend on finding out
-   whether [-allow_dead_code] helps. *)
+(* The processor time, in seconds, that a refused run may itself spend on finding
+   out whether [-allow_dead_code] helps. An external solver's time is not counted. *)
 let dead_code_retry_seconds = 10
 
 let cli_options ?on_item_event ?on_normalized ?check () =
@@ -1562,8 +1562,10 @@ let cli_options ?on_item_event ?on_normalized ?check () =
       with_attempt_timeout dead_code_retry_seconds @@ fun () ->
       process_file fname ~full_annot:!full_annot ~interface_mode:(interface_mode ())
         ~on_item_event ?check:(Option.map (fun _ -> ignore) check) ~read in
-    let flags = Defs.save_solver_flags () in
-    Fun.protect ~finally:(fun () -> Defs.restore_solver_flags flags) @@ fun () ->
+    let flags = Defs.save_solver_flags () and checker = save_checker_state () in
+    Fun.protect ~finally:(fun () ->
+        Defs.restore_solver_flags flags;
+        restore_checker_state checker) @@ fun () ->
     holding Defs.nodeadcode false @@ fun () ->
     holding Checker.verbose false @@ fun () ->
     holding Checker.log_file "" @@ fun () ->

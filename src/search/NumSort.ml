@@ -760,7 +760,9 @@ module Make
             (* No answer exists, so a dead arm would not help (#1202). *)
             ctx.flags.deadcode <- false;
             clash
-          | None when arms_live && ctx.nodeadcode ->
+          (* The search assumes [live_proposal] in every arm, so it can also
+             set aside an arm that the proposal contradicts. *)
+          | None when arms_live && ctx.nodeadcode && live_proposal = [] ->
             forced_clash ~arms_live ~q ~params brs
           | None -> None in
         match clash with
