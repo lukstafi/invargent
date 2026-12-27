@@ -395,9 +395,16 @@ let tests = "Infer" >::: [
        always [v n <= v k; v k <= v m];
        "a caller's index at a bound", false, [], [k], [], [], always [v k <= int 3; v n <= int 3];
        "an even index", false, [], [k], [], [], always [times 2 k = v n];
-       (* There is a value for [k], but no step here is exact. *)
-       "a half that two bounds round", false, [], [k], [], [],
+       "a half that two bounds round", true, [], [k], [], [],
        always [v n <= times 2 k; times 2 k <= add (v n) (int 1)];
+       "a third in a gap that can miss it", false, [], [k], [], [],
+       always [v n <= times 3 k; times 3 k <= add (v n) (int 1)];
+       "a third in a gap that cannot", true, [], [k], [], [],
+       always [v n <= times 3 k; times 3 k <= add (v n) (int 2)];
+       "a half and a third at every index up to 15", true, [v n <= int 15], [k], [], [],
+       always [v n <= add (times 2 k) (int 1); times 3 k <= add (v n) (int 7)];
+       "a half and a third, but not at 16", false, [v n <= int 17], [k], [], [],
+       always [v n <= add (times 2 k) (int 1); times 3 k <= add (v n) (int 7)];
        "a half with one side", true, [], [k], [], [], always [times 2 k <= v n];
        "a maximum", true, [], [k], [], [], always [max_is (v k) (v n) (int 0)];
        "a maximum under a bound", false, [], [k], [], [],
@@ -425,6 +432,72 @@ let tests = "Infer" >::: [
        always [v n <= v j; v j <= v k];
        "a value defined by a later index", false, [], [k], [], [n], always [v k = v n];
      ]);
+
+  "#1246: Contract.has_witnesses proves only integers that exist" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let open Defs in
+      let open NumDefs in
+      let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n") in
+      let atom a = Terms.A (Num_atom a) in
+      let leq a b = atom (Leq (a, b, dummy_loc)) in
+      let times c x = Lin (c, 1, x) and int c = Cst (c, 1) in
+      let proved = ref 0 in
+      let range lo hi = List.init (hi - lo + 1) (fun i -> lo + i) in
+      (* [c n <= a k] and [b k <= n + e], for [n] from 0 to 12. *)
+      List.iter (fun a -> List.iter (fun b -> List.iter (fun c -> List.iter (fun e ->
+          let clauses = [leq (times c n) (times a k); leq (times b k) (add (times 1 n) (int e))] in
+          if Contract.has_witnesses ~facts:[leq (int 0) (times 1 n); leq (times 1 n) (int 12)]
+              ~chosen:VarSet.empty ~inner:(VarSet.singleton k) ~later:VarSet.empty
+              (List.map (fun a -> [], a) clauses)
+          then begin
+            incr proved;
+            List.iter (fun n ->
+                assert_bool (Printf.sprintf "%d n <= %d k, %d k <= n + %d at n = %d" c a b e n)
+                  (List.exists (fun k -> c * n <= a * k && b * k <= n + e) (range 0 40)))
+              (range 0 12)
+          end) (range 0 8)) (range 1 2)) (range 2 4)) (range 2 4);
+      assert_bool "some of them are proved" (!proved > 20);
+      (* [a i + b j = n + e] and [a i + b j + c l = n + e], for any [n]. *)
+      let i = VNam (Int_sort, "i") and l = VNam (Int_sort, "l") in
+      let rec gcd a b = if b = 0 then abs a else gcd b (a mod b) in
+      List.iter (fun a -> List.iter (fun b -> List.iter (fun c ->
+          let sum = Add [times a i; times b k; times c l] in
+          assert_equal ~msg:(Printf.sprintf "%d i + %d k + %d l" a b c) ~printer:string_of_bool
+            (gcd (gcd a b) c = 1)
+            (Contract.has_witnesses ~facts:[] ~chosen:VarSet.empty
+               ~inner:(vars_of_list [i; k; l]) ~later:VarSet.empty
+               [[], atom (Eq (sum, add (times 1 n) (int 5), dummy_loc))]))
+          [0; 15; 14]) [-10; -3; 3; 9]) [2; 6; -7]);
+
+  "#1246: recursive_answer publishes a private integer it cannot eliminate" >::: List.map
+    (fun (name, expected, unconditional, atoms) ->
+       name >:: (fun () ->
+           Terms.reset_state ();
+           Infer.reset_state ();
+           let open Defs in
+           let n = VNam (Int_sort, "n") in
+           let shape = Terms.(Eqty (TVar delta, TCons (CNam "Cell", [TVar n]), dummy_loc)) in
+           let _, _, _, (vs, phi, ty) =
+             recursive_answer ~unconditional:(vars_of_list unconditional) [] dummy_loc 0
+               (empty_q, atoms, [0, ([n], [shape])]) in
+           assert_equal ~printer:Fun.id expected
+             (Terms.(pr_to_str pr_typscheme) (vs, phi, ty))))
+    (let open Defs in
+     let open NumDefs in
+     let var s = VId (Int_sort, s) in
+     let n = VNam (Int_sort, "n") and j = var 101 and k = var 102 in
+     let x = VId (Num_sort, 103) in
+     let v x = Lin (1, 1, x) and times c x = Lin (c, 1, x) and int c = Cst (c, 1) in
+     let (<=) a b = Terms.A (Num_atom (Leq (a, b, dummy_loc))) in
+     let half k = [times 2 k <= v n; v n <= times 2 k] in
+     ["a private half", "∀k. Cell (2 k)", [k], half k;
+      "one under a premise", "∀n. Cell n", [], half k;
+      "a rational half", "∀n. Cell n", [x], half x;
+      "one with a value", "∀n. Cell n", [k], [v n <= v k];
+      "one that no published index bounds", "∀n. Cell n", [k],
+      [times 2 k <= int 1; int 1 <= times 2 k];
+      "an indirect bound", "∀i, k[1 ≤ k ∧ k ≤ i]. Cell (2 i)", [j; k], [int 1 <= v j; v j <= v k] @ half k]);
 
   "#183: Contract.covers_written_domain uses max_rows instead of a fixed extremum count cap" >::
     (fun () ->
