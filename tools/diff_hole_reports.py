@@ -196,7 +196,9 @@ def verdict(compiler, program, timeout, *options):
     lines = [line for line in message.splitlines() if line and not line.startswith("File ")]
     line = lines[0] if lines else f"exit status {proc.returncode}"
     refusal = REFUSAL.match(line)
-    limit = LIMIT.search(line) or (refusal and refusal[1] == "No answer" and INCREASE in message)
+    # The name of a definition in the message on its contract can be `limit`.
+    limit = refusal and refusal[1] and (
+        LIMIT.search(line) or (refusal[1] == "No answer" and INCREASE in message))
     return (False if proc.returncode == 2 and refusal and not limit else None), line
 
 

@@ -245,6 +245,21 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.compare(base, new, **reuse)
         self.assertEqual(self.swept(), [])
 
+    def test_the_sweeps_run_the_solver_of_their_record(self):
+        tests = TESTS.replace("assert sys.argv", "import subprocess\n"
+                              "subprocess.run(['z3', 'ran'], check=True)\nassert sys.argv")
+        self.script(self.repo / "Tests", tests)
+        self.script(self.repo / "bin" / "z3", "#!/bin/sh\nexit 1\n")
+        commit = self.commit(GOOD)
+        ran = self.root / "ran"
+        self.script(self.root / "bin" / "z3", f"#!/bin/sh\n[ -z \"$1\" ] || echo \"$0\" > '{ran}'\n")
+        path = f"bin{os.pathsep}{os.environ['PATH']}"
+        with contextlib.chdir(self.root), mock.patch.dict(os.environ, {"PATH": path}):
+            status, out = self.compare(commit, commit)
+        self.assertEqual(status, 0, out)
+        self.assertEqual(os.path.realpath(ran.read_text(encoding="utf-8").strip()),
+                         os.path.realpath(self.root / "bin" / "z3"))
+
     def test_a_damaged_or_unfinished_sweep_is_not_reused(self):
         base, new = self.commit(GOOD, {**GOOD, "program": "p ?"}), self.commit(GOOD, wrong("p ?", "admits 4"))
         name = f"base-{base[:12]}.sweep-7-80"
@@ -255,6 +270,7 @@ class CompareHoleSweepsTest(unittest.TestCase):
                        lambda old: (old / name / "a_family.jsonl").unlink(),
                        lambda old: (old / name / "b_family.jsonl").touch(),
                        lambda old: (old / f"{name}.json").write_text("{", encoding="utf-8"),
+                       lambda old: (old / f"{name}.json").write_text("[]", encoding="utf-8"),
                        # What an interrupted run or one still going has.
                        lambda old: (old / f"{name}.json").rename(old / f"{name}.part")):
             old = self.root / f"old{self.runs}"

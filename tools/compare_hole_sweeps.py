@@ -111,7 +111,9 @@ def resolve(commit):
 def environment(**more):
     kept = {name: value for name, value in os.environ.items()
             if not name.startswith(("INVARGENT_", "OUNIT_", "DUNE_"))}
-    return {**kept, **more}
+    # A sweep runs in another directory, and has to find the z3 that `solver` finds.
+    path = os.pathsep.join(map(os.path.abspath, os.get_exec_path()))
+    return {**kept, "PATH": path, **more}
 
 
 def logged(command, log, **options):
@@ -174,7 +176,7 @@ def digest(path):
 
 
 def solver():
-    path = shutil.which("z3")
+    path = shutil.which("z3", path=environment()["PATH"])
     if path is None:
         raise ToolError("z3 is not on PATH")
     version = subprocess.run([path, "--version"], capture_output=True, text=True, check=True).stdout
@@ -212,10 +214,11 @@ def finished_sweep(old, wanted):
     for path in sorted(old.glob("*.sweep-*.json")):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            files = contents(path.with_suffix(""))
-            if record == {"inputs": wanted, "rows": digests(files)}:
-                return path.with_suffix(""), files
-        except (OSError, ValueError):
+            if record["inputs"] == wanted:
+                files = contents(path.with_suffix(""))
+                if record["rows"] == digests(files):
+                    return path.with_suffix(""), files
+        except (OSError, ValueError, KeyError, TypeError):
             pass  # A damaged sweep is as good as none.
     return None
 
