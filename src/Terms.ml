@@ -660,6 +660,8 @@ type hvsubst = var_name VarMap.t
 
 exception Contradiction of sort * string * (typ * typ) option * loc
 let unreachable_arm_msg = "Unreachable match arm"
+let recursive_package_msg =
+  "Occurs check fail, the existential type inferred here contains itself"
 
 (* Every [Alien (Num_term _)] has numeric sort ([Int_sort] or [Num_sort]) and
    [TVar v] has sort [var_sort v], so matching here decides numeric sort
@@ -3047,6 +3049,40 @@ let package_instances ty =
     | TVar _ | Alien _ -> acc in
   collect [] ty
 
+let mentioned_packages (_, phi, ty) =
+  let of_typ = typ_fold { (typ_make_fold (@) []) with
+                          fold_exty = fun i args -> i :: List.concat args } in
+  of_typ ty @ concat_map (function
+      | Eqty (t1, t2, _) | RetType (t1, t2, _) | PredVarB (_, t1, t2, _) ->
+        of_typ t1 @ of_typ t2
+      | PredVarU (_, t, _) | NotEx (t, _) -> of_typ t
+      | CFalse _ | A _ -> []) phi
+
+let packages_in_content i =
+  match Hashtbl.find_opt sigma (Extype i) with
+  | Some (vs, phi, tys, _, _) -> mentioned_packages (vs, phi, TCons (tuple, tys))
+  | None -> []
+
+let contains_itself i =
+  let rec reach seen j =
+    if Ints.mem j seen then seen
+    else List.fold_left reach (Ints.add j seen) (packages_in_content j) in
+  Ints.mem i (List.fold_left reach Ints.empty (packages_in_content i))
+
+let recursive_package sch =
+  let exception Cycle of int in
+  (* A package shared by two others is completed, not active, at its second
+     mention. *)
+  let rec visit active completed i =
+    if Ints.mem i active then raise (Cycle i)
+    else if Ints.mem i completed then completed
+    else
+      Ints.add i (List.fold_left (visit (Ints.add i active)) completed
+                    (packages_in_content i)) in
+  match List.fold_left (visit Ints.empty) Ints.empty (mentioned_packages sch) with
+  | _ -> None
+  | exception Cycle i -> Some i
+
 (* A published instance uses canonical names fresh for the entire scheme.
    Plain printing keeps the constructor's names unless they capture an argument. *)
 let open_package ?avoid args (vs, phi, ty, pvs) =
@@ -3091,6 +3127,14 @@ let package_body (vs, pre, ty) args (ws, guard, fields, _, params) =
 
 let () = pr_exty :=
   fun (print, views) ppf (i, args) ->
+  if contains_itself i then
+    (* Only diagnostics show such a package. Its content has no end, so they
+       name it. *)
+    fprintf ppf "%s%a" (cns_str (Extype i))
+      (fun ppf -> function
+         | [] | [TCons (CNam "Tuple", [])] -> ()
+         | args -> fprintf ppf " (%a)" (pr_sep_list "," (pr_ty_with (print, []))) args) args
+  else
     let evs, phi, ty =
       match List.assoc_opt (TCons (Extype i, args)) views with
       | Some body -> body

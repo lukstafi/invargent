@@ -10450,6 +10450,16 @@ let refuse_generalization loc (x, (_, _, ty)) =
   if vs <> [] then
     raise (Report_toplevel (non_value_generalized_msg x vs, Some loc))
 
+(* The interface writes a package as its content, so no published type can
+   mention a package that contains itself. A local definition, or a part that
+   a pattern drops, can have such a package: the checker and the generated
+   OCaml refer to it by name (#1289). *)
+let refuse_recursive_package sch =
+  Option.iter (fun i ->
+      raise (Contradiction (Type_sort, recursive_package_msg, None,
+                            List.assoc i !all_ex_types)))
+    (recursive_package sch)
+
 (* The proposer forces a solved answer after its leaf has returned. Give
    both stages the same range diagnostic before the proposer handles a
    failed candidate. *)
@@ -12689,6 +12699,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                  unresolved result variable; plain holes and completed code
                  keep #261 unchanged. *)
               if not generalizes && not reports_split then refuse_generalization loc (x, typ_sch);
+              refuse_recursive_package typ_sch;
               let top_names, top_elim = Lazy.force top_naming in
               let paired_packages = conditional_package_witness ~gamma:p.ctx.gamma ~name:x
                   ~scheme:typ_sch ~body:e ~opened:elim_extypes !paired_openings in
@@ -13113,6 +13124,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               if not generalizes && not reports_split then
                 List.iter (refuse_generalization loc)
                   ((item_name_of_pat p_pat, top_sch) :: typ_schs);
+              List.iter (fun (_, sch) -> refuse_recursive_package sch) typ_schs;
               let pkg_ws =
                 if packed_vars = [] then package_witnesses !package_openings q sb_raw scopes elim_extypes
                 else [] in
