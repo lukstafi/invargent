@@ -256,12 +256,12 @@ end) = struct
      requirements could restrict an index or a type that a caller chooses, and
      where the hole's type decides whether an arm is reachable (#1151). Where
      only its index does, the report has a note (#1242). It is also refused
-     where a recursive call changes the type of a parameter, so that a filling
-     may have another type at the call than at the hole (#1267). A guard
-     hole takes only the check of its edit from such a reading
-     (#1156), so two more uses can leave its goal too general: one of a recursive call's result behind a [let rec]
-     alias (#1099), and one of a local [let rec]'s result after its
-     definition, as in [g 1 + 1] (#1100).
+     where a call of a function that holds the hole changes the type of a
+     parameter, so that a filling may have another type at the call than at the
+     hole (#1267, #1317). A guard hole takes only the check of its edit from
+     such a reading (#1156), so two more uses can leave its goal too general:
+     one of a recursive call's result behind a [let rec] alias (#1099), and one
+     of a local [let rec]'s result after its definition, as in [g 1 + 1] (#1100).
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner

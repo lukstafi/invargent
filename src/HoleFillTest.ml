@@ -657,6 +657,8 @@ let refused_arm =
 let other_result =
   "unavailable: hole requirement depends on a use of a recursive call's result"
 
+let local_result =
+  "unavailable: hole requirement depends on an invoked local closure"
 let decides_arm =
   "a filling can meet everything listed here and still make a match arm unreachable"
 
@@ -1266,6 +1268,7 @@ let package_beside = "#1210: a package that the definition infers"
 let packed_match = "#1254: a match in a package, which inference can also pack branch by branch"
 let package_choice = "#1210: a package whose other content inference takes for the hole's"
 let other_call = "#1267: a recursive call whose result has another index"
+let local_call = "#1317: a call of a local function at another type"
 
 (* What a recursive call can ask of a function inside its result (#1267). *)
 let demands = {|external let same_zero : ((Integer 0 → Integer 0), Bool) → Bool = "fun _ -> true"
@@ -1300,9 +1303,114 @@ let other_instances = [
   demands ^ {|let rec g = fun u -> let _ = zero_box (g True) in Box (fun k -> ?)|}, "k";
   demands ^ {|let rec g = fun u -> let _ = zero_box (g True) in let rec h = fun k -> ? in Box h|},
   "k";
+  (* The inner call changes the argument, and the outer one needs an integer. *)
+  {|let rec f = fun u -> let rec g = fun k -> let a = f True in let _ = a + 1 in ? in g 0|}, "k";
+  {|let rec g = fun k -> let rec a = fun x -> g 0 in let _ = a True + 1 in ?|}, "k";
   (* The match makes [k] a Boolean in the arm, but not at the call. *)
   demands ^ {|let rec g = fun u -> let _ = refined (g True) in ((fun k -> fun t -> let _ = same_tag (k, t) in match t with TBool -> ?), True)|},
   "k";
+]
+
+(* The same for a call from outside the body of a local function (#1317). *)
+let other_local_instances = [
+  {|let f = fun u -> let rec g = fun k -> ? in let _ = g 0 + 1 in 0|}, "k";
+  (* With [k] in the hole, the second call gives a Boolean. *)
+  {|let f = fun u -> let rec g = fun k -> ? in let _ = g 0 + 1 in let _ = g True in 0|}, "k";
+  {|let f = fun u -> let rec g = fun k -> ? in (g 0 + 1, g True)|}, "k";
+  {|let f = fun u -> let rec g = fun k -> ? in let _ = g u + 1 in let _ = g True in 0|}, "k";
+  {|let f = fun u -> let rec g = fun k -> fun j -> ? in let _ = g True 0 + 1 in let _ = g 0 True in 0|},
+  "j";
+  {|let f = fun u -> let rec g = fun k -> ? in let _ = g (fun z -> z) + 1 in 0|}, "(k 2)";
+  {|let f = fun u -> let rec g = fun k -> ? in g 1 + 1|}, "k";
+  {|let f = fun u -> let rec g = fun a -> let rec h = fun b -> ? in h in g 1 2 + 1|}, "b";
+  {|let f = fun u -> let rec g = fun a -> fun b -> b ? in let _ = g 0 (fun x -> positive x) in 0|}, "a";
+  {|let f = fun u -> let rec h = fun z -> ? in let rec a = h in let m = function y when a 0 <= 3 -> True | _ -> False in 0|},
+  "z";
+  {|let f = fun u -> let rec g = fun z -> ? in let a = function y when g y <= y -> True | _ -> False in 0|},
+  "z";
+  (* [h 5] does not have to be below 3. *)
+  {|let f = fun u -> let rec h = fun k -> (fun x -> let _ = neg x in let m = (match u with True -> 0 | False -> 0) in x) ? in let rec c = fun k -> below (h k) 3 in let _ = h 5 in 0|},
+  "k";
+  {|let f = fun u -> let rec g = fun k -> let rec h = fun z -> ? in h True in let _ = g 0 + 1 in 0|},
+  "k";
+  {|let f = fun u -> let rec g = fun k -> ? in let rec h = fun x -> positive x in let m = fun y -> h (g 0) in 0|},
+  "k";
+  (* The hole can give [b] itself, a value of the type that [b] takes, or what
+     [b] passes to its argument. *)
+  {|let f = fun u -> let rec g = fun b -> ? in let m = fun y -> (g (fun x -> x + 1)) 0 + 1 in 0|},
+  "b";
+  "external let any : ∀a. () → a = \"fun () -> assert false\"\n"
+  ^ {|let f = fun u -> let rec g = fun b -> let x = any () in let _ = b x in ? in let _ = g (fun y -> y + 1) + 1 in 0|},
+  "x";
+  {|let f = fun u -> let rec g = fun k -> fun b -> b (fun z -> ?) in let _ = g True (fun h -> h 1 + 1) in 0|},
+  "z";
+  (* An alias passes on its own argument, or changes it before its own call. *)
+  {|let f = fun u -> let rec g = fun k -> ? in let rec a = g in let _ = a 0 + 1 in 0|}, "k";
+  {|let f = fun u -> let rec g = fun k -> ? in let a = g in let _ = a 0 + 1 in 0|}, "k";
+  {|let f = fun u -> let rec g = fun k -> ? in let rec a = fun x -> g 0 in let _ = a True + 1 in 0|},
+  "k";
+  {|let f = fun u -> let rec g = fun k -> ? in let rec a = fun x -> g (x, 0) in let _ = a True + 1 in 0|},
+  "(match k with (_, y) -> y)";
+  demands ^ {|let f = fun u -> let rec g = fun v -> ((fun k -> ?), True) in let m = fun y -> same_zero (g True) in 0|},
+  "k";
+]
+
+(* Programs that need one type at two chains of calls (#1317). The first filling
+   has the goal's type, but it has another type at each chain. The second fits. *)
+let shared_types =
+  let wrap = "datatype Wrap : type\ndatacons Wrap : ∀a. Two a ⟶ Wrap a\n"
+  and same = "external let same : ∀m, n[m = n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n" in
+  [
+    {|let f = fun u -> let rec g = fun k -> Any ? in let m = fun s -> Two (g 0, g 1) in 0|},
+    local_result, "k", "0";
+    wrap ^ {|let f = fun u -> let rec g = fun k -> Wrap ? in let m = fun s -> Two (g 0, g True) in 0|},
+    local_result, "(Two (k, k))", "(Two (0, 0))";
+    wrap ^ {|let f = fun u -> let rec g = fun k -> Wrap ? in let m = fun s -> Two (g 0, g 1) in 0|},
+    local_result, "(Two (k, k))", "(Two (0, 0))";
+    {|let f = fun u -> let rec g = fun k -> Any ? in let m = fun s -> (match s with True -> g 0 | False -> g 1) in 0|},
+    local_result, "k", "0";
+    (* The calls of [a] and [b] have the same argument. *)
+    {|let f = fun u -> let rec g = fun k -> Any ? in let rec a = fun x -> g 0 in let rec b = fun x -> g 1 in let m = fun s -> Two (a 0, b 0) in 0|},
+    local_result, "k", "0";
+    (* The wrappers pass on different parameters. *)
+    {|let f = fun u -> let rec g = fun k -> Any ? in let rec a = fun x y -> g x in let rec b = fun x y -> g y in let m = fun s -> Two (a 0 1, b 0 1) in 0|},
+    local_result, "k", "0";
+    wrap ^ {|let f = fun u -> let rec g = fun k j -> Wrap ? in let rec a = fun x y -> g x y in let rec b = fun x y -> g y x in let m = fun s -> Two (a 0 True, b 0 True) in 0|},
+    local_result, "(Two (k, k))", "(Two (0, 0))";
+    (* The chains share the type of an argument. *)
+    {|let f = fun u -> let rec g = fun k -> fun s -> let _ = Two (Any ?, s) in 0 in let m = fun s -> let _ = g 0 s in g 1 s in 0|},
+    local_result, "k", "0";
+    wrap ^ {|let f = fun u -> let rec g = fun k -> fun s -> let _ = Two (Wrap ?, s) in 0 in let m = fun s -> let _ = g 0 s in g True s in 0|},
+    local_result, "(Two (k, k))", "(Two (0, 0))";
+    (* Two chains go through one call of [a]. *)
+    {|let f = fun u -> let rec g = fun k -> Any ? in let rec a = fun x -> (g 0, g 1) in let m = fun s -> (match a 0 with (p, q) -> Two (p, q)) in 0|},
+    local_result, "k", "0";
+    wrap ^ {|let f = fun u -> let rec g = fun k -> fun s -> let _ = Two (Wrap ?, s) in 0 in let rec a = fun s t -> let _ = g 0 s in g True t in let m = fun s -> a s s in 0|},
+    local_result, "(Two (k, k))", "(Two (0, 0))";
+    {|let f = fun u -> let rec g = fun k -> fun s -> let _ = Two (Any ?, s) in 0 in let rec a = fun s t -> let _ = g 0 s in g 1 t in let m = fun s -> a s s in 0|},
+    local_result, "k", "0";
+    (* A bound or an equation relates the two results. *)
+    same ^ {|let f = fun u -> let rec g = fun k -> ? + 1 in let m = fun s -> same (g 0) (g 1) in 0|},
+    local_result, "k", "0";
+    same ^ {|let f = fun u -> let rec g = fun k -> ? + 1 in let m = fun s -> same (g 0 + g 1) 2 in 0|},
+    local_result, "k", "0";
+    {|let f = fun u -> let rec g = fun k -> ? + 1 in let m = fun s -> below (g 0) (g 1) in 0|},
+    local_result, "(neg k)", "0";
+    same ^ {|let f = fun u -> let rec g = fun k -> ? + 1 in let m = fun s -> same (g 0) (g 1 + 1) in 0|},
+    local_result, "k", "(neg k)";
+    {|let rec g = fun k -> let _ = Two (g 0, g 1) in Any ?|}, other_result, "k", "0";
+    {|let rec g = fun k -> fun s -> let _ = Two (Any ?, s) in let _ = g 0 s in let _ = g 1 s in 0|},
+    other_result, "k", "0";
+    wrap ^ {|let rec g = fun k -> let _ = Two (g 0, g True) in Wrap ?|},
+    other_result, "(Two (k, k))", "(Two (0, 0))";
+  ]
+
+(* The two chains pass the same argument to [g], so [k] fits. The rule compares
+   the chains and not their arguments, so it withholds these right reports. *)
+let withheld_right = [
+  {|let f = fun u -> let rec g = fun k -> Any ? in let rec a = g in let m = fun s -> Two (a 0, g 0) in 0|};
+  {|let f = fun u -> let rec g = fun k -> Any ? in let rec a = fun x -> g x in let rec b = fun x -> g x in let m = fun s -> Two (a 0, b 0) in 0|};
+  {|let f = fun u -> let rec g = fun k -> Any ? in let rec loop = fun x -> match u with True -> loop x | False -> g x in 0|};
 ]
 
 type family = {
@@ -1390,6 +1498,24 @@ let families = [
       sp "let rec g = fun u -> let (m, _) = %s in %s%s"
         (pick g ["g True"; "g True"; "g u"; "g 0"]) use result);
     marks = "===r==r=rrrr=rr=rrrr=r==rrr==r";
+    known = [] };
+  { name = "a local function called with another argument"; numeric_guard = false;
+    open_fillings = []; callers = false;
+    generate = (fun g ->
+      let result = pick g [
+          "?"; "?"; "?"; "? + 1"; "let j = k in ?"; "(match u with True -> ? | False -> 0)"] in
+      let argument = pick g ["0"; "0"; "u"; "True"; "True"; "(u, 0)"; "(fun z -> z)"] in
+      let alias, call = pick g [
+          "", "g"; "", "g"; "", "g"; "let rec a = g in ", "a"; "let a = g in ", "a";
+          "let rec a = fun x -> g 0 in ", "a"; "let rec a = fun x -> g (x, 0) in ", "a"] in
+      let use = sp (pick g [
+          format_of_string "let _ = %s + 1 in "; "let _ = %s + 1 in ";
+          "let _ = (fun z -> z + 1) %s in "; "let a = id %s in let _ = a + 1 in ";
+          "let rec h = fun x -> positive x in let m = fun y -> h %s in ";
+          "let m = fun y -> %s + 1 in "; "let _ = %s in "]) (sp "(%s %s)" call argument) in
+      let other = pick g [""; ""; "let _ = g True in "; "let _ = g 0 in "] in
+      sp "let f = fun u -> let rec g = fun k -> %s in %s%s%s0" result alias use other);
+    marks = "rr==r=rr==r=========rrr==rr==r";
     known = [] };
   { name = "a callback's argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1564,7 +1690,7 @@ let families = [
       | 1 -> sp "let f = fun u -> %slet rec p = ? in %s0" helper (call "p")
       | 2 -> sp "let rec g = fun u -> %s%s?" helper (call "(g True)")
       | _ -> sp "let f = fun u -> %slet rec g = fun k -> ? in %s0" helper (call "(g 0)"));
-    marks = "=r========r=========r===rr=r=r";
+    marks = "=r========r===rr====r===rr=r=r";
     known = [] };
 ]
 
@@ -1715,8 +1841,8 @@ let f : Eq (Integer 0, Bool) → Bool = fun k -> let h = (function Refl -> ?) in
    paths from its calls. *)
 let limited =
   {|let rec h = fun k -> (fun x -> let _ = neg x in let m = (match u with True -> 0 | False -> 0) in x) ? in |}
-let doubled n =
-  {|let rec a0 = fun k -> h k in let rec b0 = fun k -> h k in |}
+let doubled ?(argument = "k") n =
+  sp "let rec a0 = fun k -> h %s in let rec b0 = fun k -> h %s in " argument argument
   ^ String.concat "" (List.init n (fun i ->
       let both = sp "fun k -> Two (a%d k, b%d k)" i i in
       sp "let rec a%d = %s in let rec b%d = %s in " (i + 1) both (i + 1) both))
@@ -1746,7 +1872,7 @@ let named = [
     "any type", Agrees;
   ];
   item_use, [
-    {|let f = fun u -> let rec g = fun k -> ? in g 1 + 1|},
+    {|let f = fun u -> let rec g = fun k -> ? in g True + 1|},
     "Integer (n + -1)", Agrees;
     {|let f = fun u -> let rec h = ? in h + 1|},
     "Integer (n + -1)", Agrees;
@@ -1754,7 +1880,7 @@ let named = [
        would not notice a report of "any type". *)
     {|let f = fun u -> let rec h = ? in let g = fun b -> b h in g (fun x -> x + 1)|},
     "Integer (n + -1)", Agrees;
-    {|let f = fun u -> let rec g = fun a -> fun b -> b ? in let _ = g 0 (fun x -> positive x) in 0|},
+    {|let f = fun u -> let g = fun a -> fun b -> b ? in let _ = g 0 (fun x -> positive x) in 0|},
     "Integer n, 0 ≤ n", Agrees;
     (* No type meets both uses, so every filling is a mismatch. *)
     {|let rec g = fun u -> let _ = (g True) 0 in let _ = (g True) + 1 in ?|},
@@ -1819,13 +1945,66 @@ let named = [
     {|let f = fun u -> let rec g = fun k -> let rec h = fun x -> k in (fun k -> ?) in Two (g 1, g True)|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
   ];
+  local_call, List.map (fun (source, _) -> source, local_result, Refused) other_local_instances
+  @ List.map (fun (source, reason, _, _) -> source, reason, Refused) shared_types
+  @ List.map (fun source -> source, local_result, Refused) withheld_right @ [
+    (* The chains are the same, and [k] fits. *)
+    {|let f = fun u -> let rec g = fun k -> Any ? in let m = fun s -> Two (g 0, g 0) in 0|},
+    "Integer n", Agrees;
+    {|let f = fun u -> let rec g = fun k -> Any ? in let m = fun s -> let p = g 0 in let q = g 0 in Two (p, q) in 0|},
+    "Integer n", Agrees;
+    (* The two chains share only the type of [u], which no call chooses. *)
+    {|let f = fun u -> let rec g = fun k s -> let _ = Two (?, (s, u)) in 0 in let m = fun s -> g 0 s in let m = fun s -> g True s in 0|},
+    "(c, a)", Agrees;
+    (* The hole's type has a variable of each function, and [g] is reached both
+       before and after [h]. *)
+    {|let f = fun u -> let rec h = fun t -> let rec g = fun s -> let _ = Two (?, (Any s, Any t)) in 0 in let m = fun x -> g x in 0 in let m = fun x -> h x in 0|},
+    "(Plain k, Plain n)", Agrees;
+    (* A result alone is free, also where another value has to share its index. *)
+    {|let f = fun u -> let rec g = fun k -> Any ? in let m = fun s -> let _ = g 1 in Two (g 0, s) in 0|},
+    "Integer n", Agrees;
+    (* No integer comes from a Boolean. *)
+    {|let f = fun u -> let rec g = fun k -> ? in let _ = g True + 1 in 0|},
+    "Integer n", Agrees;
+    {|let f = fun u -> let rec g = fun k -> ? in let rec a = g in let _ = a True + 1 in 0|},
+    "Integer n", Agrees;
+    (* The alias drops its argument. *)
+    {|let f = fun u -> let rec g = fun k -> ? in let rec a = fun x -> g True in let _ = a 0 + 1 in 0|},
+    "Integer n", Agrees;
+    (* The calls leave the type or the index of the result free. *)
+    {|let f = fun u -> let rec g = fun k -> ? in g True|}, "any type", Agrees;
+    {|let f = fun u -> let rec g = fun k -> ? in (g 0, g True)|}, "any type", Agrees;
+    {|let f = fun u -> let rec g = fun k -> ? + 1 in let _ = g 0 + 1 in 0|},
+    "Integer (n + -1)", Agrees;
+    {|let rec g = fun k -> let _ = g 0 + 1 in ? + 1|}, "Integer (n + -1)", Agrees;
+    {|let f = fun u -> let rec g = fun k -> ? + 1 in let rec h = fun x -> x + 1 in let m = fun y -> h (g 0) in 0|},
+    "Integer (n + -1)", Agrees;
+    (* A plain function has one type for all its calls. *)
+    {|let f = fun u -> let g = fun k -> ? in let _ = g 0 + 1 in 0|}, "Integer n", Agrees;
+    (* [k] does not fit, since the two results differ. *)
+    {|let rec g = fun k -> let _ = Two (g 0, g 1) in ? + 1|}, other_result, Refused;
+    (* [a] and [b] are one result, not two. *)
+    {|let rec g = fun v u -> let _ = u + 1 in let b = g True (u + 1) in let rec a = b in let m = function y when a <= 3 -> True | _ -> False in ?|},
+    "Integer i, " ^ decides_arm, Incomplete;
+    {|let f = fun u -> let rec g = fun k -> ? + 1 in let m = fun s -> Two (g 0, g 1) in 0|},
+    local_result, Refused;
+    (* The last call's argument has a type of 2^40 parts, which the report must
+       not write out. *)
+    sp "let f = fun u -> let rec g0 = fun x -> ? in %slet _ = g40 0 + 1 in 0"
+      (String.concat "" (List.init 40 (fun i ->
+           sp "let rec g%d = fun x -> g%d (x, x) in " (i + 1) i))),
+    local_result, Refused;
+    (* The call passes the same argument, so the hole has its type. *)
+    {|let rec g = fun u -> let _ = positive u in let a = g u in let _ = Two (a, 0) in ?|},
+    "Integer 0", Agrees;
+  ];
   other_call, List.map (fun (source, _) -> source, other_result, Refused) other_instances @ [
     (* The report shows [a : Integer n], and [a + 1] fits too. *)
     {|let rec g = fun u -> let a = g True in let _ = a + 1 in ?|},
     "Integer k", Agrees;
     {|let rec g = fun u -> let a = g True in let _ = positive a in ?|},
     "Integer k, 0 ≤ k", Agrees;
-    {|let rec f = fun u -> let rec g = fun k -> let a = f True in let _ = a + 1 in ? in g 0|},
+    {|let rec f = fun u -> let rec g = fun k -> let a = f True in let _ = a + 1 in ? in g True|},
     "Integer i", Agrees;
     (* The precondition on [v] leads from the recursive call to the outer one. *)
     {|let rec g = fun u v -> let _ = positive v in let a = g True v in let _ = a + 1 in ?|},
@@ -1982,7 +2161,7 @@ let named = [
     (* The two results can differ, as those of [k] do, so no bound on one
        index states this. *)
     {|let f = fun u -> let rec g = fun k -> ? in assert num (g 0) <= g 1; 0|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    local_result, Refused;
   ];
   refined, [
     (* The goal alone would be "any type", but only [True] keeps the arm. *)
@@ -2006,7 +2185,7 @@ let named = [
        gives the type of the first. *)
     {|let f = fun u -> let rec h = ? in let rec a = h in let m = function y when a <= 3 -> True | _ -> False in 0|},
     "Integer n, " ^ decides_arm, Incomplete;
-    {|let f = fun u -> let rec h = fun z -> ? in let rec a = h in let m = function y when a 0 <= 3 -> True | _ -> False in 0|},
+    {|let f = fun u -> let rec h = fun z -> ? in let rec a = h in let m = function y when a True <= 3 -> True | _ -> False in 0|},
     "Integer n, " ^ decides_arm, Incomplete;
     {|let f = fun u -> let rec h = ? in let rec a = h in let m = function y when a <= y -> True | _ -> False in 0|},
     "Integer n", Agrees;
@@ -2039,7 +2218,7 @@ let named = [
     "Integer n, n ≤ 1 ⟹ 0 ≤ -n, " ^ decides_arm, Incomplete;
     (* The arm needs a note, but no report states the assertion. *)
     {|let f = fun u -> let rec g = fun k -> ? in let _ = (assert num (g 0) <= g 1; 0) in let m = function y when g 0 <= 3 -> True | _ -> False in 0|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    local_result, Refused;
     (* Each value of the hole leaves some [y] for each arm, and the value cannot
        depend on [y]. *)
     {|let f = fun u -> let p = ? in let m = function y when p <= y -> True | _ -> False in 0|},
@@ -2112,7 +2291,7 @@ let named = [
     {|let f = fun u -> let rec h = fun z -> z in (fun x -> let _ = h x in match (x, 1) with (a, b) -> positive a) ?|},
     "Integer n, 0 ≤ n", Agrees;
     {|let f = fun u -> |}
-    ^ limited ^ {|let rec c = fun k -> below (h k) 3 in 0|},
+    ^ limited ^ {|let rec c = fun k -> below (h True) 3 in 0|},
     "Integer n, n ≤ 3", Agrees;
   ];
   (* With the hole open, inference picks one index for the hole or for an input
@@ -2188,7 +2367,7 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     (* The search for calls stops at its limit before it reads the bound that
        the same program shows above with fewer definitions. *)
     {|let f = fun u -> |}
-    ^ limited ^ doubled 5 ^ {|let rec c = fun k -> below (h k) 3 in 0|},
+    ^ limited ^ doubled ~argument:"True" 5 ^ {|let rec c = fun k -> below (h True) 3 in 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The graph refuses the tuple, and the search stops here too. *)
     {|let f = fun u -> let rec h = fun k -> ? in let _ = (fun x -> (x, 0)) (h 0) in |}
@@ -2816,10 +2995,10 @@ let deciding = [
   "zero", "(u + 1)";
   {|let f : ∀n. Integer n → Bool = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
   "zero", "(u + 1)";
-  {|let f = fun u -> let rec g = fun z -> ? in let a = function y when g y <= y -> True | _ -> False in 0|},
-  "zero", "(z + 1)";
-  {|let f = fun u -> let rec g = fun z -> ? in let rec k = g in let a = function y when k y <= y -> True | _ -> False in 0|},
-  "zero", "(z + 1)";
+  {|let f = fun u -> let rec g = fun z -> ? in let a = function y when g True <= u -> True | _ -> False in 0|},
+  "zero", "(u + 1)";
+  {|let f = fun u -> let rec g = fun z -> ? in let rec k = g in let a = function y when k True <= u -> True | _ -> False in 0|},
+  "zero", "(u + 1)";
   (* [u] is at least 11 on the way to the inner guard, where nothing bounds the
      hole. *)
   {|let f = fun u v -> (fun x -> match u with y when u <= 10 -> (assert num x <= 3; 0) | y when 11 <= u -> (let m = function y when x <= 3 -> True | _ -> False in 0) | _ -> 0) ?|},
@@ -3314,6 +3493,24 @@ let tests = suite_name >::: [
         List.iter (fun (source, filling) ->
             assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
               (fill source filling)) other_instances);
+    "#1317: a filling whose type a call of a local function changes" >:: (fun () ->
+        List.iter (fun (source, filling) ->
+            assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
+              (fill source filling)) other_local_instances);
+    "#1317: a filling with different types at two chains of calls" >:: (fun () ->
+        List.iter (fun (source, _, differs, fits) ->
+            assert_equal ~msg:(fits ^ " in " ^ source) ~printer:show_outcome Accepted
+              (fill source fits);
+            (* [Gave_up] would not show that inference refuses the filling. *)
+            match fill source differs with
+            | Mismatch | Out_of_range -> ()
+            | Accepted | Gave_up as outcome ->
+              assert_failure (sp "%s in %s: %s" differs source (show_outcome outcome)))
+          shared_types);
+    "#1317: right reports that the rule withholds" >:: (fun () ->
+        List.iter (fun source ->
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
+          withheld_right);
     "#1211: fillings that a picked index would exclude" >:: (fun () ->
         List.iter check_escape escapes);
     "#1211: a let that could open a package" >:: (fun () ->

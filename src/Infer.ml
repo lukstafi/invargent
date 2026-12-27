@@ -7399,8 +7399,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      while [`Read] with two empty lists says that nothing was found. The answer
      is [`Unseen] when the hole's own type has a variable that a caller chooses
      outside the hole's scope.
-     The answer is [`Varies] when a recursive call says something of its result
-     that need not hold for the hole (#1267).
+     The answer is [`Varies], with the reason to give, when a call of a
+     definition that holds the hole says something of its result that need not
+     hold for the hole (#1267, #1317).
      A report may not narrow a variable that the callers choose: one of a
      written scheme, or one that a constructor pattern opens, since a caller
      packed it. In an item with such a variable, [`Read] also has a function
@@ -7411,7 +7412,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      type alone, each with its premises (#1156). They include the bounds that
      the calls of an inferred definition put on it. *)
   let item_requires ?max_rows ?(result = []) h given_sep =
-    let exception Varies in
+    let exception Varies of string in
     let atoms, lets = Lazy.force solved_item in
     let solve t = subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb t)) in
     let in_scope = fvs_typs (List.filter_map (function
@@ -7830,48 +7831,95 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       | Fun (a, b), Fun (a', b') -> changed (changed acc (a, a')) (b, b')
       | t, t' -> (t, t') :: acc in
     let mentions vs (t, _) = not (VarSet.disjoint vs (fvs_typ t)) in
-    (* Whether a filling can have another type at a recursive call than at the
-       hole, in what the call says of the hole (#1267). Then no goal states what
+    (* What the types are built of. Unlike the types, this stays small when each
+       call on the way doubles them, as [fun x -> g (x, x)] does. *)
+    let built_of types =
+      let rec parts acc = function
+        | TCons (c, args) -> List.fold_left parts (`Built c :: acc) args
+        | Fun (a, b) -> parts (parts (`Function :: acc) a) b
+        | TVar v when var_sort v = Type_sort -> `Open v :: acc
+        | TVar _ | Alien _ -> `Index :: acc in
+      unique_sorted (List.fold_left parts [] types) in
+    (* The parts of a definition's type that a filling can have, each with what
+       the call has there. A filling gets such a type only from the variables in
+       its scope. So these are the parameters of a definition that [holds] the
+       hole, and the parts whose variables are in [scoped], since a type in
+       scope mentions them. The result can have such parts too: with [k] in the
+       hole, [((fun k -> ?), True)] has the type [((b -> b), Bool)]. So can a
+       definition that calls the one around the hole, as [a] does in
+       [let rec a = g in a 0 + 1]. *)
+    let passed_on ~holds scoped (def, call) =
+      let rec parameters acc = function
+        | Fun (a, b), Fun (a', b') when holds -> parameters (changed acc (a, a')) (b, b')
+        | rest -> List.filter (mentions scoped) (changed [] rest) @ acc in
+      parameters [] (def, call) in
+    (* The variables that a type in scope at the hole mentions. A match around
+       the hole can equate one with a type, which [solve] puts in its place. *)
+    let mentioned = List.fold_left (fun vs -> function
+        | _, ([], _, ty) -> VarSet.union vs (fvs_typ (subst_typ sb ty))
+        | _ -> vs) in_scope h.hole_gamma in
+    (* Whether a filling can have another type at a call than at the hole, in
+       what the call says of the hole (#1267, #1317). Then no goal states what
        the call requires: with [k] in the hole of
        [let rec g = fun k -> let _ = positive (g 0) in ?], only [0] has to be
-       positive. A filling gets such a type only from the variables in its scope,
-       so the parts that the call [given] to the parameters has in place of the
-       definition's decide. The definition's result can show a parameter's type
-       too: with [k] in the hole, [((fun k -> ?), True)] has the type
-       [((b -> b), Bool)]. There the parts count whose variables are in
-       [scoped], since a type in scope mentions them. A type that the call
-       [said] has to be built like one of those parts, or one of them has to be
-       open. An index can also come from any index in them. *)
-    let varies scoped own ty bounds (def, call) =
-      let rec arguments acc = function
-        | Fun (a, b), Fun (a', b') -> arguments (changed acc (a, a')) (b, b')
-        | result -> List.filter (mentions scoped) (changed [] result) @ acc in
-      let given = List.map snd (arguments [] (def, call))
-      and said = List.map snd (changed [] (goal, ty)) in
+       positive. [given] says what the types are built of that the calls on the
+       way have in place of the parts that [passed_on] finds. A type that the
+       call [said] has to be built like one of those, or one of them has to be
+       open. An index can also come from any index in them, unless the call
+       leaves its own indices free. *)
+    let varies given own ty bounds =
       let rec parts acc = function
         | TCons (_, args) as t -> List.fold_left parts (t :: acc) args
         | Fun (a, b) as t -> parts (parts (t :: acc) a) b
         | t -> t :: acc in
-      let given = List.fold_left parts [] given and said = List.fold_left parts [] said in
-      let open_type = function TVar v -> var_sort v = Type_sort | _ -> false in
+      let said = List.fold_left parts [] (List.map snd (changed [] (goal, ty))) in
       let is_index t = typ_sort t <> Type_sort in
-      (* The call says nothing of a type that it leaves free. *)
+      (* The call says nothing of a type that it leaves free. Inference can
+         still choose one that nobody at the hole or outside the item has
+         chosen, such as the type of the item's own result. *)
+      let free v = VarSet.mem v own
+                   || not (VarSet.mem v mentioned || VarSet.mem v rigid || opened v) in
+      let indices = List.filter is_index said in
       let said = List.filter (function
-          | TVar v as t when open_type t && VarSet.mem v own ->
+          | TVar v as t when not (is_index t) && free v ->
             List.compare_length_with (List.filter ((=) t) (parts [] ty)) 1 > 0
           | _ -> true) said in
-      let alike t t' = match t, t' with
-        | TCons (c, _), TCons (c', _) -> c = c'
-        | Fun _, Fun _ -> true
-        | _ -> (open_type t || open_type t') && not (is_index t || is_index t') in
-      List.exists (fun t -> List.exists (alike t) given) said
-      || List.exists (fun t -> open_type t || is_index t) given
-         && not (bounds = [] && frees_indices own ty bounds) in
+      (* Whether variables of the call can give its indices any values, as [n]
+         does in [n - 1]. *)
+      let frees_indices () =
+        let atoms = unimplied ?max_rows [] (List.map snd bounds) in
+        let numeric, others = List.partition (fun t -> is_numeric_sort (typ_sort t)) indices in
+        let values = List.map (fun t ->
+            Option.map freshen_var (VarSet.choose_opt (fvs_typ t)), t) numeric in
+        let gives v = free v && not (
+            List.mem_assoc (Some v) values || VarSet.mem v nice_names
+            || VarSet.mem v (fvs_typ goal)) in
+        let equations = List.concat_map (function
+            | None, _ -> [CFalse h.hole_loc]
+            | Some value, t -> index_equations_of (Eqty (TVar value, t, h.hole_loc)))
+            values in
+        List.for_all (fun (under, _) -> under = []) bounds
+        && List.compare_lengths others (unique_sorted others) = 0
+        && List.for_all (fun t -> match var_of_typ t with
+            | Some v -> gives v && not (VarSet.mem v (fvs_formula atoms))
+            | None -> false) others
+        && snd (define_away gives (equations @ atoms)) = [] in
+      let alike t = List.exists (fun part -> match t, part with
+          | TCons (c, _), `Built c' -> c = c'
+          | Fun _, `Function -> true
+          | TVar _, (`Built _ | `Function) | _, `Open _ -> true
+          | _ -> false) given in
+      List.exists (fun t -> not (is_index t) && alike t) said
+      || List.exists (function `Open _ | `Index -> true | _ -> false) given
+         && not (frees_indices ()) in
     (* The type a call fixes under a premise is not known to hold elsewhere. *)
     let guarded_call = ref false in
     (* The recursive calls of the definitions that hold the hole, and whether
        each is a call of the item's own definition. *)
     let holding = Option.to_list own_chi @ around in
+    let is_one_of chis def = List.exists (function
+        | (), Premise, PredVarU (i, t, _) -> List.mem i chis && t = def
+        | _ -> false) raw in
     let calls_around = List.filter_map (function
         | (), Asserted under, PredVarU (i, call, _)
           when List.mem i holding && List.exists (function
@@ -7885,26 +7933,51 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let chosen_here v =
       VarSet.mem v in_scope && not (VarSet.mem v rigid || opened v)
       && not (List.exists (fun i -> VarSet.mem v (generalized_by i)) holding) in
+    (* What each call on the way to the hole gives the hole's type: its
+       variables, each with the chain of calls that it comes through, and what
+       the types are built of that the chain has in place of parameters. Two
+       calls with a variable in common need one type at the hole, as
+       [Two (g 0, g 1)] does. If the variable comes through two chains, a filling
+       can have another type at each (#1317). A goal that is any type is left to
+       [admits_scope]. A chain ends where [at_calls] does. It stops at a type of a
+       shape that it has met, so recursion adds no chains without end. At the
+       limit on visits nothing is compared, and the answer is [`Skipped]. *)
+    let chains = ref [] in
+    let same_chain = List.equal (fun call call' -> changed [] (call, call') = []) in
+    let disagrees vs given =
+      let found = List.exists (fun (vs', given') ->
+          let given = given @ given' in
+          let types, indices =
+            VarMap.merge (fun _ chain chain' -> match chain, chain' with
+                | Some chain, Some chain' when not (same_chain chain chain') -> Some ()
+                | _ -> None) vs vs'
+            |> VarMap.partition (fun v () -> var_sort v = Type_sort) in
+          given <> [] && var_of_typ goal = None && not (VarMap.is_empty types)
+          || List.exists (function `Open _ | `Index -> true | _ -> false) given
+             && not (VarMap.is_empty indices)) !chains in
+      chains := (vs, given) :: !chains;
+      found in
     let renamed = ref [] in
     let visited = ref [] in
-    (* The variables that a type in scope at the hole mentions. A match around
-       the hole can equate one with a type, which [solve] puts in its place. *)
-    let mentioned = List.fold_left (fun vs -> function
-        | _, ([], _, ty) -> VarSet.union vs (fvs_typ (subst_typ sb ty))
-        | _ -> vs) in_scope h.hole_gamma in
-    let rec at_calls ~inner ~scoped path fresh_vars passed conditions equations acc ty =
+    (* [reason] is why a call that varies leaves the hole without a report. A
+       call from outside the body of a local definition is an invoked closure. *)
+    let rec at_calls ~inner ~reason ~scoped ~given ~through path fresh_vars passed
+        conditions equations acc ty =
       let defs = generalizing (VarSet.union (fvs_typ ty) (fvs_formula conditions)) in
       (* A recursive call can shift an index at every step, so a path stops at
          a type it has met with any indices. *)
       let key = shape ty, List.map (fun (_, _, def, _) -> def) defs in
       let atoms = conditions @ equations in
-      let visit = fresh_vars, ty, atoms in
+      let opened, given_there = List.partition_map (function
+          | `Open v -> Either.Left (TVar v)
+          | part -> Either.Right part) given in
+      let visit = fresh_vars, TCons (tuple, ty :: opened), atoms in
       if defs = [] || List.mem key path
-         || List.exists (fun (path', passed', visit') ->
-             path' = path && VarSet.equal passed' passed
+         || List.exists (fun (path', passed', given', visit') ->
+             path' = path && VarSet.equal passed' passed && given' = given_there
              && same_up_to_private visit' visit) !visited then acc
       else begin
-        visited := (path, passed, visit) :: !visited;
+        visited := (path, passed, given_there, visit) :: !visited;
         if List.compare_length_with !visited 64 > 0 then raise Exit;
         let path = key :: path in
         List.fold_left (fun acc (bound, phi, def, calls) ->
@@ -7913,9 +7986,40 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               subst_typ (unify ~use_quants:false empty_q phi).cnj_typ def in
             List.fold_left (fun acc (call_under, call) ->
                 let recursive = List.assoc_opt call calls_around in
+                (* Outside its body, the item's own definition has no call, but
+                   only the instance that inference makes of it. *)
+                let is_call = recursive <> None
+                              || not (is_one_of (Option.to_list own_chi) def) in
+                let holds = is_call && is_one_of holding def in
+                let given =
+                  let at_call = List.filter_map (fun (t, t') ->
+                      Option.map (fun v -> v, built_of [t']) (var_of_typ t))
+                      (changed [] (solved_def, call)) in
+                  unique_sorted (List.concat_map (function
+                      | `Open v as part -> Option.value (List.assoc_opt v at_call) ~default:[part]
+                      | part -> [part]) given
+                      @ built_of (List.map snd (passed_on ~holds scoped (solved_def, call)))) in
                 let inner = inner || recursive = Some true in
+                let reason = if recursive = None then reason else obs_recursive_use_msg in
+                let ty_vs = fvs_typ ty in
                 let created, ty, conditions, equations =
                   at_call passed ty conditions equations (bound, phi, def, call) in
+                (* What the call puts in place of the variables of the hole's
+                   type. An equation can stand between them and [ty]. *)
+                let given_by_call = List.fold_left
+                    (fun vs (_, t) -> VarSet.union (fvs_typ t) vs)
+                    (VarSet.diff (fvs_typ ty) (VarSet.diff ty_vs bound))
+                    (List.filter (mentions ty_vs) (changed [] (solved_def, call))) in
+                let chain = call :: VarSet.fold (fun v chain ->
+                    List.fold_left (fun chain call ->
+                        if List.memq call chain then chain else call :: chain) chain
+                      (Option.value (VarMap.find_opt v through) ~default:[]))
+                    (VarSet.inter ty_vs bound) [] in
+                let given_by_call = VarSet.fold (fun v -> VarMap.add v chain)
+                    given_by_call VarMap.empty in
+                if is_call && disagrees given_by_call given then raise (Varies reason);
+                let through = VarMap.union (fun _ chain _ -> Some chain)
+                    given_by_call through in
                 (* The facts at the hole can hold a bound on a variable that
                    the report does not name. Sharing the variable would hide
                    the bound as a requirement. *)
@@ -7925,12 +8029,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 (* The body around a local definition can choose an index too, and
                    all calls of the definition share that one. *)
                 if recursive = Some false && VarSet.exists chosen_here (fvs_typ ty)
-                then raise Varies;
+                then raise (Varies reason);
                 (* The [own] names below would lose what relates two results. *)
                 if inner then begin
                   let vs = VarSet.filter chosen_here (fvs_typ ty) in
                   if List.exists (fun (vs', ty') ->
-                      not (VarSet.disjoint vs vs') && ty <> ty') !renamed then raise Varies;
+                      not (VarSet.disjoint vs vs') && ty <> ty') !renamed
+                  then raise (Varies reason);
                   renamed := (vs, ty) :: !renamed
                 end;
                 let _, fresh = freshening (VarSet.elements own) in
@@ -7941,7 +8046,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    index that the body chooses. *)
                 if inner && List.exists (fun (under, a) ->
                     VarSet.exists (fun v -> chosen_here v && not (VarSet.mem v own))
-                      (fvs_formula (a :: under))) raw_bounds then raise Varies;
+                      (fvs_formula (a :: under))) raw_bounds then raise (Varies reason);
                 let bounds = List.map (fun (under, a) ->
                     (* The premise is about the caller's arguments, which are
                        not those of the hole's instance. It is read as the
@@ -7958,15 +8063,16 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     raw_bounds in
                 let hidden = VarSet.of_list (List.map snd (varmap_to_assoc fresh)) in
                 let shown, bounds = define_hidden hidden (hvsubst_typ ren ty) bounds in
-                if recursive <> None && varies scoped hidden shown bounds (solved_def, call)
-                then raise Varies;
+                if is_call && varies given hidden shown bounds
+                then raise (Varies reason);
                 (* The call's names for them. *)
                 let scoped = List.fold_left (fun vs (_, t) -> VarSet.union vs (fvs_typ t))
                     scoped (List.filter (mentions scoped) (changed [] (solved_def, call))) in
                 if callers_choose && guards_type hidden shown bounds call_under
                 then guarded_call := true;
-                at_calls ~inner ~scoped path (VarSet.union created fresh_vars) passed
-                  conditions equations ((hidden, shown, bounds) :: acc) ty)
+                at_calls ~inner ~reason ~scoped ~given ~through path
+                  (VarSet.union created fresh_vars) passed conditions equations
+                  ((hidden, shown, bounds) :: acc) ty)
                 acc calls)
           acc defs
       end in
@@ -8294,7 +8400,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let calls = List.fold_left (fun calls (_, ty, bounds as call) ->
           if ty = goal && bounds = [] || List.exists (same call) calls then calls
           else call :: calls) []
-          (List.rev (at_calls ~inner:false ~scoped:mentioned [] VarSet.empty VarSet.empty
+          (List.rev (at_calls ~inner:false ~reason:obs_indirect_target_msg
+                       ~scoped:mentioned ~given:[] ~through:VarMap.empty [] VarSet.empty VarSet.empty
                        facts [] [] goal)) in
       let types = List.map (fun (_, ty, _) -> ty) calls in
       let plain, conditional =
@@ -8358,7 +8465,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     not !guarded_call && spares_callers requires conditional)
                 else None)
     with
-    | Varies -> `Varies
+    | Varies reason -> `Varies reason
     | Contradiction _ -> `Conflict
     | Exit | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
     | NumDefs.Coefficient_overflow _ -> `Skipped in
@@ -8393,13 +8500,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let result_bounds result =
       match fst (item_requires ?max_rows ~result h base_given_sep) with
       | `Bounds bounds -> bounds
-      | `Conflict | `Varies | `Unseen | `Unread | `Skipped | `Read _ -> [] in
+      | `Conflict | `Varies _ | `Unseen | `Unread | `Skipped | `Read _ -> [] in
     let reading, leaves_out =
       if h.hole_guard = None then item_requires ?max_rows h base_given_sep
       else `Read ([], [], None), fun _ _ -> None in
     match reading with
     | `Conflict -> refuse obs_later_use_msg
-    | `Varies -> refuse obs_recursive_use_msg
+    | `Varies reason -> refuse reason
     | `Unseen -> refuse obs_callers_msg
     | `Unread -> refuse obs_ambiguous_msg
     (* [report] then gives the reason for its refusal. *)
