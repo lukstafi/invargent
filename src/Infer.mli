@@ -187,11 +187,16 @@ type position = Asserted of Terms.formula | Premise | Alternative
 (** Whether an answer gives the hole's type an index that the constraint
     does not prove (#1211). [binders] gives the premises of patterns with the
     variables that each binds, and [packages] says that the definition
-    infers a package, which can hide the types of its contents. *)
+    infers a package, which can hide the types of its contents. [branches] gives
+    the types of a match's arms, where inference could also pack each arm by
+    itself (#1254). What is inside the packages of the type does not count with
+    [contents = false]. *)
 val picks_index :
   ?binders:(Terms.atom * Defs.VarSet.t) list -> ?packages:bool ->
+  ?branches:Terms.typ list ->
   (position * Terms.atom) list -> Terms.subst ->
-  given:Terms.formula -> locals:Terms.typ list -> Terms.typ -> bool
+  given:Terms.formula -> locals:Terms.typ list ->
+  ?contents:bool -> Terms.typ -> bool
 
 (** Atoms with a tag and a position, and what the body of each inferred
     definition asserts once more at its calls. The copies hold at most
