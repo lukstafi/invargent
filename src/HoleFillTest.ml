@@ -1146,6 +1146,17 @@ let packed_match = "#1254: a match in a package, which inference can also pack b
 let package_choice = "#1210: a package whose other content inference takes for the hole's"
 let other_call = "#1267: a recursive call whose result has another index"
 
+(* What a recursive call can ask of a function inside its result (#1267). *)
+let demands = {|external let same_zero : ((Integer 0 → Integer 0), Bool) → Bool = "fun _ -> true"
+external let with_four : ((Integer 0 → Bool), Integer 4) → Bool = "fun _ -> true"
+external let from_bool : ((Bool → Integer 4), Bool) → Bool = "fun _ -> true"
+external let refined : ((Integer 0 → Tag (Integer 0) → Integer 0), Bool) → Bool = "fun _ -> true"
+external let same_tag : ∀a. (a, Tag a) → Bool = "fun _ -> true"
+datatype Box : type
+datacons Box : ∀a. (a → a) ⟶ Box a
+external let zero_box : Box (Integer 0) → Bool = "fun _ -> true"
+|}
+
 type family = {
   name : string;
   numeric_guard : bool;
@@ -1674,6 +1685,28 @@ let named = [
     (* [(1, u)] fits, and so does [u 2] in the second program. *)
     {|let rec g = fun u -> let _ = Two (g True, (1, True)) in ?|}, other_result, Refused;
     {|let rec g = fun u -> assert num (g (fun z -> z)) <= 3; ?|}, other_result, Refused;
+    (* The call can also change the parameter of a function inside the result.
+       [k] fits in each hole, with [h 0] for it where [k] is shadowed. *)
+    demands ^ {|let rec g = fun u -> let _ = same_zero (g True) in ((fun k -> ?), True)|},
+    other_result, Refused;
+    demands ^ {|let rec g = fun u -> let _ = same_zero (g True) in ((fun k -> let rec h = fun z -> k in let k = 0 in ?), True)|},
+    other_result, Refused;
+    demands ^ {|let rec g = fun u -> let _ = same_zero (g True) in let rec h = fun k -> ? in (h, True)|},
+    other_result, Refused;
+    (* The type [Box a] shows no function. *)
+    demands ^ {|let rec g = fun u -> let _ = zero_box (g True) in Box (fun k -> ?)|},
+    other_result, Refused;
+    demands ^ {|let rec g = fun u -> let _ = zero_box (g True) in let rec h = fun k -> ? in Box h|},
+    other_result, Refused;
+    (* The match makes [k] a Boolean in the arm, but not at the call. *)
+    demands ^ {|let rec g = fun u -> let _ = refined (g True) in ((fun k -> fun t -> let _ = same_tag (k, t) in match t with TBool -> ?), True)|},
+    other_result, Refused;
+    (* No type in scope at the hole mentions that parameter, or it is a Boolean
+       at the call. *)
+    demands ^ {|let rec g = fun u -> let _ = with_four (g True) in ((fun k -> True), ?)|},
+    "Integer 4", Agrees;
+    demands ^ {|let rec g = fun u -> let _ = from_bool (g True) in ((fun k -> ?), True)|},
+    "Integer 4", Agrees;
     (* A goal cannot say how the results of two calls are related. *)
     {|let rec g = fun u -> let a = g True in let b = g False in let _ = below a b in ?|},
     other_result, Refused;

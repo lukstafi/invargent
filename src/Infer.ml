@@ -7821,30 +7821,33 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       not (holds_at_hole under)
       && not (frees_indices own ty bounds
               && (renames_goal own ty || not (equates_types under))) in
-    (* The parts of the second type that differ from the first. *)
+    (* The parts in which the types differ, each with what the second has there. *)
     let rec changed acc = function
       | t, t' when t = t' || var_of_typ t <> None && var_of_typ t = var_of_typ t' -> acc
       | TCons (c, args), TCons (c', args')
         when c = c' && List.compare_lengths args args' = 0 ->
         List.fold_left changed acc (List.combine args args')
       | Fun (a, b), Fun (a', b') -> changed (changed acc (a, a')) (b, b')
-      | _, t' -> t' :: acc in
+      | t, t' -> (t, t') :: acc in
+    let mentions vs (t, _) = not (VarSet.disjoint vs (fvs_typ t)) in
     (* Whether a filling can have another type at a recursive call than at the
        hole, in what the call says of the hole (#1267). Then no goal states what
        the call requires: with [k] in the hole of
        [let rec g = fun k -> let _ = positive (g 0) in ?], only [0] has to be
-       positive. A filling gets such a type only from the parameters, so the
-       parts that the call [given] to them has in place of the definition's
-       decide. A type that the call [said] has to be built like one of those
-       parts, or one of them has to be open. An index can also come from any
-       index in them. *)
-    let varies own ty bounds (phi, def, call) =
-      let {cnj_typ; _} = unify ~use_quants:false empty_q phi in
+       positive. A filling gets such a type only from the variables in its scope,
+       so the parts that the call [given] to the parameters has in place of the
+       definition's decide. The definition's result can show a parameter's type
+       too: with [k] in the hole, [((fun k -> ?), True)] has the type
+       [((b -> b), Bool)]. There the parts count whose variables are in
+       [scoped], since a type in scope mentions them. A type that the call
+       [said] has to be built like one of those parts, or one of them has to be
+       open. An index can also come from any index in them. *)
+    let varies scoped own ty bounds (def, call) =
       let rec arguments acc = function
         | Fun (a, b), Fun (a', b') -> arguments (changed acc (a, a')) (b, b')
-        | _ -> acc in
-      let given = arguments [] (subst_typ cnj_typ def, call)
-      and said = changed [] (goal, ty) in
+        | result -> List.filter (mentions scoped) (changed [] result) @ acc in
+      let given = List.map snd (arguments [] (def, call))
+      and said = List.map snd (changed [] (goal, ty)) in
       let rec parts acc = function
         | TCons (_, args) as t -> List.fold_left parts (t :: acc) args
         | Fun (a, b) as t -> parts (parts (t :: acc) a) b
@@ -7884,7 +7887,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       && not (List.exists (fun i -> VarSet.mem v (generalized_by i)) holding) in
     let renamed = ref [] in
     let visited = ref [] in
-    let rec at_calls ~inner path fresh_vars passed conditions equations acc ty =
+    (* The variables that a type in scope at the hole mentions. A match around
+       the hole can equate one with a type, which [solve] puts in its place. *)
+    let mentioned = List.fold_left (fun vs -> function
+        | _, ([], _, ty) -> VarSet.union vs (fvs_typ (subst_typ sb ty))
+        | _ -> vs) in_scope h.hole_gamma in
+    let rec at_calls ~inner ~scoped path fresh_vars passed conditions equations acc ty =
       let defs = generalizing (VarSet.union (fvs_typ ty) (fvs_formula conditions)) in
       (* A recursive call can shift an index at every step, so a path stops at
          a type it has met with any indices. *)
@@ -7901,6 +7909,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let path = key :: path in
         List.fold_left (fun acc (bound, phi, def, calls) ->
             let passed = VarSet.union bound passed in
+            let solved_def =
+              subst_typ (unify ~use_quants:false empty_q phi).cnj_typ def in
             List.fold_left (fun acc (call_under, call) ->
                 let recursive = List.assoc_opt call calls_around in
                 let inner = inner || recursive = Some true in
@@ -7948,12 +7958,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     raw_bounds in
                 let hidden = VarSet.of_list (List.map snd (varmap_to_assoc fresh)) in
                 let shown, bounds = define_hidden hidden (hvsubst_typ ren ty) bounds in
-                if recursive <> None && varies hidden shown bounds (phi, def, call)
+                if recursive <> None && varies scoped hidden shown bounds (solved_def, call)
                 then raise Varies;
+                (* The call's names for them. *)
+                let scoped = List.fold_left (fun vs (_, t) -> VarSet.union vs (fvs_typ t))
+                    scoped (List.filter (mentions scoped) (changed [] (solved_def, call))) in
                 if callers_choose && guards_type hidden shown bounds call_under
                 then guarded_call := true;
-                at_calls ~inner path (VarSet.union created fresh_vars) passed conditions equations
-                  ((hidden, shown, bounds) :: acc) ty)
+                at_calls ~inner ~scoped path (VarSet.union created fresh_vars) passed
+                  conditions equations ((hidden, shown, bounds) :: acc) ty)
                 acc calls)
           acc defs
       end in
@@ -8281,7 +8294,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let calls = List.fold_left (fun calls (_, ty, bounds as call) ->
           if ty = goal && bounds = [] || List.exists (same call) calls then calls
           else call :: calls) []
-          (List.rev (at_calls ~inner:false [] VarSet.empty VarSet.empty facts [] [] goal)) in
+          (List.rev (at_calls ~inner:false ~scoped:mentioned [] VarSet.empty VarSet.empty
+                       facts [] [] goal)) in
       let types = List.map (fun (_, ty, _) -> ty) calls in
       let plain, conditional =
         List.partition (fun (under, _) -> under = [])

@@ -206,6 +206,8 @@ A recursive call runs the body again, so its result can have another index than 
 
 A recursive call with another argument can say nothing of the hole that a goal could state. In `let rec g = fun k -> let _ = positive (g 0) in ?`, only the result of `g 0` cannot be negative. The filling `k` makes that result `0`, although `k` itself can be negative. Such a hole is reported as unavailable. The report stays where the changed argument cannot change what the call requires, as in `let rec g = fun u -> let _ = positive (g True) in ?`: no integer comes from a Boolean.
 
+The call can also change the parameter of a function inside the result. In `let rec g = fun u -> let _ = demand (g True) in ((fun k -> ?), True)`, where `demand` takes a pair of an `Integer 0 → Integer 0` and a Boolean, the filling `k` fits, so this hole is unavailable too.
+
 #### Arms that a filling makes unreachable
 
 Every arm other than an `assert false` must be reachable for some input. In `let p = ? in let m = function y when p <= 3 -> True | _ -> False in 0`, a hole filled with `4` makes the first arm unreachable, and inference then rejects the program. The goal `Integer n` and the variables in scope are right, but the report does not say which values keep an arm reachable. It therefore has this line after the requirements:
