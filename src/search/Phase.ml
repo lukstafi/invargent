@@ -220,7 +220,8 @@ let observe (settings : Settings.t) st events =
   let m = (observe_input st events.input_atoms).measure in
   match st.stage, m.least_atoms with
   | Widening _, Some least when events.output_atoms < least ->
-    (* Both CLI settings accept signed integers. Clamp before subtracting. *)
+    (* The CLI refuses a negative value for either setting, but a caller of the
+       search can still pass one. Clamp before subtracting. *)
     let allowance = max 0 (max 0 settings.budget - max 0 settings.widen_after) in
     { least_atoms = Some events.output_atoms; rounds_left = allowance }, allowance > 0
   | _ -> m, false
