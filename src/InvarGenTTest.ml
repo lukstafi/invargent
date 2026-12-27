@@ -27405,6 +27405,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
                     ["let g = efunction z -> (z, 1)\nlet f = efunction y -> (g y, 2)",
                      "∀a. a → ∃.(∃.(a, Integer 1), Integer 2)",
                      "let () = match f 7 with Ex2 (Ex1 (a, b), c) -> print_int (a + b + c)\n", "10";
+                     "let g = efunction z -> (z, 1)\nlet f = efunction y -> (g y, g y)",
+                     "∀a. a → ∃.(∃.(a, Integer 1), ∃.(a, Integer 1))",
+                     "let () = match f 7 with Ex2 (Ex1 (a, b), Ex1 (c, d)) -> print_int (a + b + c + d)\n", "16";
                      "let f = efunction y -> (let rec k = efunction z -> (z, 1) in (k, 1))",
                      "∀a. a → ∃a.((a → ∃.(a, Integer 1)), Integer 1)",
                      "let () = match f () with Ex2 (_, b) -> print_int b\n", "1";

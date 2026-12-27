@@ -3058,26 +3058,30 @@ let mentioned_packages (_, phi, ty) =
       | PredVarU (_, t, _) | NotEx (t, _) -> of_typ t
       | CFalse _ | A _ -> []) phi
 
-(* The packages that a scheme mentions, directly or in their contents, the
-   last one found first. *)
-let reachable_packages sch =
-  let rec visit seen i =
-    if List.mem i seen then seen
-    else match Hashtbl.find_opt sigma (Extype i) with
-      | Some (vs, phi, tys, _, _) ->
-        List.fold_left visit (i :: seen)
-          (mentioned_packages (vs, phi, TCons (tuple, tys)))
-      | None -> i :: seen in
-  List.fold_left visit [] (mentioned_packages sch)
+let packages_in_content i =
+  match Hashtbl.find_opt sigma (Extype i) with
+  | Some (vs, phi, tys, _, _) -> mentioned_packages (vs, phi, TCons (tuple, tys))
+  | None -> []
 
 let contains_itself i =
-  match Hashtbl.find_opt sigma (Extype i) with
-  | Some (vs, phi, tys, _, _) ->
-    List.mem i (reachable_packages (vs, phi, TCons (tuple, tys)))
-  | None -> false
+  let rec reach seen j =
+    if Ints.mem j seen then seen
+    else List.fold_left reach (Ints.add j seen) (packages_in_content j) in
+  Ints.mem i (List.fold_left reach Ints.empty (packages_in_content i))
 
 let recursive_package sch =
-  List.find_opt contains_itself (List.rev (reachable_packages sch))
+  let exception Cycle of int in
+  (* A package shared by two others is completed, not active, at its second
+     mention. *)
+  let rec visit active completed i =
+    if Ints.mem i active then raise (Cycle i)
+    else if Ints.mem i completed then completed
+    else
+      Ints.add i (List.fold_left (visit (Ints.add i active)) completed
+                    (packages_in_content i)) in
+  match List.fold_left (visit Ints.empty) Ints.empty (mentioned_packages sch) with
+  | _ -> None
+  | exception Cycle i -> Some i
 
 (* A published instance uses canonical names fresh for the entire scheme.
    Plain printing keeps the constructor's names unless they capture an argument. *)

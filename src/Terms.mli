@@ -700,8 +700,8 @@ val pr_binding : package_views -> string -> Format.formatter -> typ_scheme -> un
 (** Outermost package occurrences in a type. *)
 val package_instances : typ -> typ list
 
-(** The first package that the scheme mentions, directly or in the content of
-    another package, and that contains itself in the same way. The [∃]
+(** A package that the scheme mentions, directly or in the content of another
+    package, and that contains itself in the same way. The [∃]
     notation writes a package as its content, so it cannot write such a
     scheme. *)
 val recursive_package : typ_scheme -> int option
