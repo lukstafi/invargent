@@ -1823,7 +1823,8 @@ let tests = "NumLogic" >::: [
     | None -> assert_failure "expected a ten-fold quadratic domain"
     | Some domain ->
       let hidden = VarSet.elements (fvs_formula domain) in
-      let written = List.map (fun v -> v, VNam (var_sort v, "written_" ^ var_str v)) hidden in
+      (* Fresh variables keep the order of the pivots, whatever ran before. *)
+      let written = List.map (fun v -> v, Terms.freshen_var v) hidden in
       let i = List.hd params in
       let lone, others = List.partition (fun a ->
           VarSet.equal (fvs_formula [a]) (VarSet.singleton i)) domain in
@@ -5584,7 +5585,7 @@ let tests = "NumLogic" >::: [
     let row coeffs c = norm_w ~cmp_v:state_cmp_v
         (List.map (fun (i, k) -> Coord.of_var x.(i), Num.num_of_int k) coeffs, Num.num_of_int c, dummy_loc) in
     (* The definition: a row goes when one other row implies it. Of equal
-       rows, the new one goes, or the later of two new ones. *)
+       rows, the new one stays, or the earlier of two new ones. *)
     let implies (b, d, _) (a, c, _) = compare_comb a b = 0 && Num.le_num c d in
     let plain l1 l2 =
       let l2 = List.filter (fun e -> not (List.exists (fun r -> implies r e) l1)) l2 in
@@ -5602,9 +5603,8 @@ let tests = "NumLogic" >::: [
       let merged = merge_one_nonredund ~cmp_w l1 l2 in
       if List.length merged < List.length l1 + List.length l2 then incr shared;
       assert_equal ~printer:string_of_int (List.length (plain l1 l2)) (List.length merged);
-      List.iter2 (fun (a, c, _) (b, d, _) ->
-          assert_bool "another row" (compare_comb a b = 0 && Num.eq_num c d))
-        (plain l1 l2) merged
+      (* The very same rows, so equal ones are told apart too. *)
+      List.iter2 (fun a b -> assert_bool "another row" (a == b)) (plain l1 l2) merged
     done;
     assert_bool "some rows were dropped" (!shared > 100);
     let n = 4096 in
