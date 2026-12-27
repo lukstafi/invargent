@@ -4171,13 +4171,17 @@ let rec name_indices conditional plain =
   if VarMap.is_empty shapes || solved_types named = None then solution
   else name_indices conditional named
 
-(* Whether [p] holds of [t] or of a type inside it. *)
-let rec part_of p t = p t || match t with
-  | TCons (_, ts) -> List.exists (part_of p) ts
-  | Fun (a, b) -> part_of p a || part_of p b
-  | TVar _ | Alien _ -> false
-
-let is_package = function TCons (Extype _, _) -> true | _ -> false
+(* The two types of one value without what is inside its packages. The second
+   type says where the packages are. *)
+let rec outside_packages = function
+  | _, TCons (Extype _, _) -> TCons (CNam "Tuple", []), TCons (CNam "Tuple", [])
+  | Fun (a1, b1), Fun (a2, b2) ->
+    let a1, a2 = outside_packages (a1, a2) and b1, b2 = outside_packages (b1, b2) in
+    Fun (a1, b1), Fun (a2, b2)
+  | TCons (c1, ts1), TCons (c2, ts2) when c1 = c2 && List.compare_lengths ts1 ts2 = 0 ->
+    let ts1, ts2 = List.split (List.map outside_packages (List.combine ts1 ts2)) in
+    TCons (c1, ts1), TCons (c2, ts2)
+  | types -> types
 
 (* How often [picks_index] splits on the premise of an arm for one proof. *)
 let picks_case_splits = 3
@@ -4211,6 +4215,9 @@ let picks_case_splits = 3
    - The hole's type can have one type variable twice, where the constraint has
      two.
 
+   With [contents = false], what is inside the packages of [goal] does not
+   count.
+
    Whatever this cannot explain counts as picked: a part of the answer with an
    index where the constraint, as [read_types] reads it, shows no type, and what
    lies past a limit of the solvers. *)
@@ -4226,15 +4233,19 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
   let cnj_typ = name_indices (List.filter_map (function
       | Some (_ :: _), Eqty (t1, t2, _) -> Some (t1, t2)
       | _ -> None) stated) plain in
-  let has_index = part_of (function
-      | Alien _ -> true | TVar v -> is_index v | TCons _ | Fun _ -> false) in
+  let rec has_index = function
+    | Alien _ -> true
+    | TVar v -> is_index v
+    | TCons (_, ts) -> List.exists has_index ts
+    | Fun (a, b) -> has_index a || has_index b in
   (* The types of one hole and of its scope share the reading above. *)
-  fun goal ->
-  let shown = subst_typ cnj_typ goal and answer = subst_typ sb goal in
+  fun ?(contents = true) goal ->
+  let types t = subst_typ cnj_typ t, subst_typ sb t in
+  let shown, answer =
+    if contents then types goal else outside_packages (types goal) in
   let connects v w = branches <> None && List.exists (fun t ->
-      let answer = subst_typ sb t in
-      VarSet.mem w (fvs_typ answer) && not (part_of is_package answer)
-      && not (VarSet.mem v (fvs_typ (subst_typ cnj_typ t)))) locals in
+      let shown, answer = outside_packages (types t) in
+      VarSet.mem w (fvs_typ answer) && not (VarSet.mem v (fvs_typ shown))) locals in
   let picked = function
     | TVar v, TVar w -> connects v w
     | t1, t2 -> packages || has_index t1 || has_index t2 in
@@ -4250,7 +4261,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
     (open_types (shown, subst_typ sb shown) @ open_types (shown, answer))
   || List.exists (fun t ->
       List.exists (fun (_, answer) -> shares_index answer)
-        (open_types (subst_typ cnj_typ t, subst_typ sb t))) results then true
+        (open_types (types t))) results then true
   else if not (has_index shown) then false else
   try
     let solve = subst_typ cnj_typ in
@@ -4268,7 +4279,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
               | _ -> None) (index_equations loc [] (solve t1, solve t2))
         | Terms.A _ as a -> subst_formula cnj_typ [a]
         | _ -> []) in
-    let visible = indices (goal :: locals) in
+    let visible = indices (shown :: locals) in
     (* An index that an arm gives to an open type has a new name in [cnj_typ].
        Its value is at the same place in the answer's type. *)
     let rec place sb (shown, t) = match var_of_typ shown, shown, t with
@@ -4279,9 +4290,9 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
         when c1 = c2 && List.compare_lengths ts1 ts2 = 0 ->
         List.fold_left place sb (List.combine ts1 ts2)
       | _ -> sb in
-    let answer t = subst_typ sb t in
+    let goal_answer = answer and answer t = subst_typ sb t in
     let sb = List.fold_left (fun placed t ->
-        place placed (solve t, answer t)) sb (goal :: results @ locals) in
+        place placed (solve t, answer t)) (place sb (shown, goal_answer)) (results @ locals) in
     (* The index of a result can be a sum, whose variables have no such place. *)
     let unplaced t =
       shares_index (answer t)
@@ -4290,7 +4301,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
         | Some under, a -> Some (under, index_atoms (List.map snd under), a, index_atoms [a])
         | _ -> None) stated in
     let clauses = connected_by (fun (_, premise, _, conclusion) ->
-        fvs_formula (premise @ conclusion)) (indices [goal]) clauses in
+        fvs_formula (premise @ conclusion)) (indices [shown]) clauses in
     (* The premises [under], outermost first, without the indices that their own
        patterns bind and define, and what these stand for. Such an index has
        every value, as a type variable has in rule 3 of [read_types]. Any other
@@ -4327,7 +4338,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
     let clauses = List.filter_map clause clauses in
     let reached ?(fixed = VarSet.empty) parts =
       let parts clause = VarSet.diff (fvs_formula (parts clause)) fixed in
-      let start = VarSet.diff (indices [goal]) fixed in
+      let start = VarSet.diff (indices [shown]) fixed in
       List.fold_left VarSet.union start
         (connected_by Fun.id start (List.map parts clauses)) in
     (* The facts with what the clauses add whose premises they prove, and the
@@ -4366,7 +4377,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
     let fixed = VarSet.filter (fun v -> match VarMap.find_opt v sb with
         | Some (t, loc) when VarSet.is_empty (fvs_typ t) ->
           follows_from known (index_atoms [Eqty (TVar v, t, loc)])
-        | _ -> false) (indices [goal]) in
+        | _ -> false) (indices [shown]) in
     let related = reached ~fixed (fun (_, premise, conclusion) -> premise @ conclusion) in
     (* What the answer states beyond names: an index of its own, which nothing
        here mentions, only renames, and an index that is not in scope is
@@ -4389,7 +4400,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
     let names ts = VarSet.diff (VarSet.filter is_index (fvs_typs ts)) visible in
     let shared = names (List.map value (VarSet.elements related)) in
     let in_branches =
-      let own = fvs_typs (List.map value (VarSet.elements (indices [goal]))) in
+      let own = fvs_typs (List.map value (VarSet.elements (indices [shown]))) in
       VarSet.filter (fun v -> not (VarSet.disjoint (fvs_typ (value v)) own)) (indices results) in
     let in_scope = VarSet.filter (fun v ->
         not (VarSet.disjoint (names [value v]) shared)) visible in
@@ -8637,8 +8648,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let atoms = follow_calls ~known:around ~bound:generalized_by
             ~renamed:(fun _ _ -> ())
             ~local:(fun v -> not (VarSet.mem v in_scope)) atoms in
-        picks_index ~binders:(Lazy.force binders) ~packages:(solved_packages <> [])
-          ?branches (List.map (fun ((), pos, a) -> pos, a) atoms) sb ~given ~locals in
+        let picks = picks_index ~binders:(Lazy.force binders) ~packages:(solved_packages <> [])
+            ?branches (List.map (fun ((), pos, a) -> pos, a) atoms) sb ~given ~locals in
+        fun ~contents ty -> picks ~contents ty in
       let one_type = lazy (picks (Lazy.force atoms) sb given) in
       let apart = lazy (Option.map (fun packed ->
           let results = ref [] and own_sb = ref sb in
@@ -8648,35 +8660,24 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let separate = separate_arms packed ~copied in
           let atoms = List.map (fun ((), pos, a) -> (), pos, separate a) (Lazy.force atoms)
           and given = List.map separate given in
-          let read results = lazy (picks atoms !own_sb given ~branches:results) in
-          read !results, read []) packed_matches) in
-      fun ~bounded ty ->
-        Lazy.force one_type ty
+          picks atoms !own_sb given ~branches:!results) packed_matches) in
+      fun ~contents ty ->
+        Lazy.force one_type ~contents ty
         || match Lazy.force apart with
         | None -> false
-        | Some (with_results, without) ->
-          Lazy.force (if bounded then with_results else without) ty in
+        | Some picks -> picks ~contents ty in
   (* Whether a match in a package decides the type that a split takes apart,
      and with it the arms that seem dead. *)
   let picks_scrutinee h picks = match h.hole_cases with
-    | Some (scrutinee, _) -> packs_match && picks ~bounded:false scrutinee
+    | Some (scrutinee, _) -> packs_match && picks ~contents:true scrutinee
     | None -> false in
-  (* Whether the goal of a report has an index that cannot be just any index. *)
-  let bounded r = Option.fold ~none:false r.Holes.goal ~some:(fun goal ->
-      part_of (function Alien _ as t -> var_of_typ t = None | _ -> false) goal
-      || not (VarSet.disjoint (fvs_typ goal) (fvs_formula (r.Holes.requires
-             @ List.concat_map (fun c -> c.Holes.premise @ c.conclusion) r.conditional)))) in
-  (* Whether a match in a package decides the type of a variable in scope. Where
-     the goal is [bounded], or has a variable of that type, the report then
-     excludes fillings that use the variable at another type. The type of a
-     package is always the answer's, and no filling can compute with it. *)
-  let picks_local h picks ~bounded =
-    let goal = fvs_typ (subst_typ sb h.hole_goal) in
-    List.exists (function
-        | _, ([], _, ty) ->
-          let answer = subst_typ sb ty in
-          (bounded || not (VarSet.disjoint goal (fvs_typ answer)))
-          && not (part_of is_package answer) && picks ~bounded:false ty
+  (* Whether a match in a package decides the type of a variable in scope. The
+     report then excludes the fillings that use the variable at another type,
+     whatever the goal is. What a package contains is always the answer's, and
+     no filling can compute with it. *)
+  let picks_local h picks =
+    packs_match && List.exists (function
+        | _, ([], _, ty) -> picks ~contents:false ty
         | _ -> false) h.hole_gamma in
   (* The patterns of the item can contradict each other's types. What an arm
      asks of the hole's type then shows in no solution. *)
@@ -8709,9 +8710,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            && (Lazy.force unread_obligation || open_type () || Lazy.force types_disagree)
       then refused h.hole_loc obs_ambiguous_msg
       else
-        let picks = picks_index h and bounded = bounded r in
-        if picks ~bounded h.hole_goal || picks_scrutinee h picks
-           || packs_match && picks_local h picks ~bounded
+        let picks = picks_index h in
+        if picks ~contents:true h.hole_goal || picks_scrutinee h picks || picks_local h picks
         then refused h.hole_loc obs_picked_msg else r
     | Some msg ->
       let refusal = refused h.hole_loc msg in

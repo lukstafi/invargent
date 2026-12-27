@@ -1057,7 +1057,7 @@ let packed_branches g =
   let ask v = pick g [
       sp "positive %s" v; sp "positive (neg %s)" v; sp "below %s 3" v; "True"] in
   let known = pick g [""; ""; "let _ = Two (x, u) in "; "let _ = Two (x, 0) in ";
-                      "let _ = x + 1 in "] in
+                      "let _ = x + 1 in "; "let _ = Two (x, True) in "] in
   let opened = if g.int 4 = 0 then sp "let r = k True in let _ = %s in " (ask "r") else "" in
   let k = sp "let k = efunction y -> %s in " result in
   let uses = sp "let _ = %s in %s" (ask (pick g ["x"; "u"; "z"])) (ask (pick g ["x"; "z"])) in
@@ -1220,8 +1220,14 @@ let families = [
       let written = pick g [""; ""; " : ∀n, k. Integer n → Integer k → Bool";
                             " : ∀a, b. a → b → Bool"] in
       sp "let f%s = fun u z -> %s" written (packed_branches g));
-    marks = "-r--r---=rr-=--=-=------=r-=r=";
-    known = [] };
+    marks = "-r--r---=-r-=--=-=----=--r-=r!";
+    known = [
+      packed_match, [
+        (* Any type fits the hole, but the branches make [z] 0. *)
+        {|let f = fun u z -> let k = efunction y -> (match y with True -> neg z | False -> z) in (fun x -> let _ = positive z in below z 3) ?|},
+        Refuses_needlessly;
+      ];
+    ] };
   { name = "a type-refining pattern"; numeric_guard = false; open_fillings = []; callers = false;
     generate = (fun g -> match g.int 4 with
       | 0 -> sp "let f = fun u v -> let h = ? in %s0" (refining g "h")
@@ -1697,6 +1703,19 @@ let f = fun u -> let _ = half ? in True|},
     (* The goal is right, but the branches make [u] 0. The report would exclude
        [u + 1], which fits where [u] is -1. *)
     {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = below x 3 in positive (neg x)) ?|},
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
+    (* The branches make [u] 0. The filling [u] is a Boolean, and
+       [positive (u + -1)] fits where [u] is an integer. *)
+    {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, True) in True) ?|},
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
+    {|let f = fun u -> let _ = u + 1 in (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, True) in True) ?|},
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
+    {|let f = fun u -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = ? in True|},
+    "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
+    (* The type of [p] has a package beside the number that the branches make
+       0. *)
+    {|external let upz : ∀n. Integer n → ∃k[k = max (n, 0)]. Integer k = "fun x -> max x 0"
+let f = fun p -> (fun x -> let (u, h) = p in let _ = Two (h, upz) in let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, 1) in True) ?|},
     "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
     (* [x] has the index of [u], and only [z] has to be positive. *)
     {|let f = fun u z -> (fun x -> let _ = Two (x, u) in let k = efunction y -> (match y with True -> u | False -> z) in let _ = positive z in True) ?|},
