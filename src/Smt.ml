@@ -619,9 +619,9 @@ let send ?(record=true) s cmd =
 
 (* Read one answer. Like [send], copy it to the log unless [record] is false;
    the reply to an unrecorded command stays out with it. An error can answer
-   an earlier command that printed nothing, so it is logged as a diagnostic
-   rather than as the answer to the last command. [input_line] returns one
-   line, so either stays one comment. *)
+   an earlier command that printed nothing, so it is logged in either case, as
+   a diagnostic rather than as the answer to the last command. [input_line]
+   returns one line, so either stays one comment. *)
 let rec read_line ?(input=input_line) ?(record=true) s =
   match input s.ic with
   | exception End_of_file ->
@@ -632,7 +632,7 @@ let rec read_line ?(input=input_line) ?(record=true) s =
     else
       let is_error = String.starts_with ~prefix:"(error" line in
       (match !log with
-       | Some ch when record ->
+       | Some ch when record || is_error ->
          output_string ch (if is_error then "; diagnostic: " else "; -> ");
          output_string ch line; output_char ch '\n'
        | Some _ | None -> ());
@@ -968,7 +968,8 @@ let check ?(quantified=false) ?(default_first=false) ?deadline ?(now=Unix.gettim
       | `Unknown reason -> Unknown (Single reason)
 
 (** Raise [Solver_failure] when the solver has stopped. A session that asked
-    nothing would not notice otherwise. The exchange stays out of the log. *)
+    nothing would not notice otherwise. The exchange stays out of the log, but
+    an error that an earlier command left does not. *)
 let confirm_running s =
   if s.state = Running then handshake ~record:false s
 
