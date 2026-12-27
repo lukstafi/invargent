@@ -18,9 +18,10 @@
     others (#1252). So a report is wrong to exclude a filling only if they
     disagree at an input that satisfies the report's [given] line and that the
     inferred type of the filled definition allows, and only if the checker
-    accepts that type. A report is wrong to admit a filling only if it does so at
-    every input, or if inference also refuses the filling at single inputs that
-    the report admits. The test does not know which inputs inference allows a
+    accepts that type. If the two share no input, the report shows a wrong type
+    for a parameter, and it counts as wrong when the filling fits it nowhere. A
+    report is wrong to admit a filling only if it does so at every input, or if
+    inference also refuses the filling at single inputs that the report admits. The test does not know which inputs inference allows a
     function inside the definition, so there it misses some wrong reports.
 
     {!named} and {!families} list the known disagreements by cause. A case
@@ -331,7 +332,9 @@ let scoped_fillings source r =
          | _ -> [itself])
       | _ -> []) r.Holes.bindings
 
-(* A caller can choose any type for [v], so nothing may depend on which. *)
+(* A caller can choose any type for [v], so nothing may depend on which. The
+   equations of a signature, such as [a = Tag b], do not restrict the choice:
+   inference puts [Tag b] for [a] in the type that it shows. *)
 let chosen_type v =
   Terms.(Eqty (TVar v, TCons (CNam ("any " ^ Defs.var_str v), []), Defs.dummy_loc))
 
@@ -464,9 +467,10 @@ let refused_at_admitted_inputs ~site ~parameters source r text ty =
       (List.sort_uniq compare [0; count / 2; count - 1]))
 
 (* Inference accepts some programs that the checker refutes, and those say
-   nothing of a report. *)
-let checker_accepts program = match infer_types ~check:true program with
-  | _ -> true
+   nothing of a report. It can also give other types when the checker refutes its
+   first ones, so [holds] gets the types that the checker accepted. *)
+let checked program holds = match infer_types ~check:true program with
+  | types -> holds types
   | exception Checker.Rejected _ -> false
 
 type verdict =
@@ -636,10 +640,10 @@ let judge ?(open_fillings = []) ?callers ?(site = Expression) ?(claim = Fun.id) 
           @ List.map (fun f -> f, program f, lazy (admits_at_all_inputs r f)) scoped in
         let results = List.map (fun (f, program, admitted) ->
             let outcome, types = infer_filled program in
+            let excluded types =
+              excluded_by ?callers ~parameters r f (List.assoc r.Holes.item types) in
             f.label, admitted, outcome,
-            outcome = Accepted
-            && excluded_by ?callers ~parameters r f (List.assoc r.Holes.item types)
-            && checker_accepts program) judged in
+            outcome = Accepted && excluded types && checked program excluded) judged in
         let names p = List.filter_map (fun ((name, _, _, _) as result) ->
             if p result then Some name else None) results in
         let accepted = names (fun (_, _, o, _) -> o = Accepted) in
