@@ -58,12 +58,12 @@ let test_simple lhs_m rhs_m ?(validation=[]) skip res =
 
 let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi
 
-let run_host_abd ?premise ?(iter_no=0) ?(discard=SearchWiring.Host.no_discard)
+let run_host_abd ?premise ?(rigid_params=VarSet.empty) ?(iter_no=0) ?(discard=SearchWiring.Host.no_discard)
     q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs =
   let settings = SearchWiring.settings_of_globals () in
   let call : Sort.abd_call = {
     bvs;
-    rigid_params = VarSet.empty; under_contract = false;
+    rigid_params; under_contract = false;
     xbvs = List.map (fun (id, vs) -> Problem.Pred.make ~kind:Invariant id, vs) xbvs;
     orig_ren = Hashtbl.create 4;
     b_of_v = Fun.id;
@@ -90,8 +90,8 @@ let run_host_abd ?premise ?(iter_no=0) ?(discard=SearchWiring.Host.no_discard)
     ~settings
     ~sort_negatives:true ~call_inputs:[] q call ~discard inputs negs
 
-let host_abd_exn ?premise ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs =
-  match run_host_abd ?premise ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs with
+let host_abd_exn ?premise ?rigid_params ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs =
+  match run_host_abd ?premise ?rigid_params ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs with
   | Ok (res, flags) -> res, flags
   | Error (exn, _) -> raise exn
 
@@ -431,10 +431,15 @@ let tests = "TermAbd" >::: [
          (* Positive branch forces n = 1 while the negative branch also carries n = 1,
             so neg_num proposes n <= 0. Falling back to the positive branch keeps n = 1
             and leaves solver budget flags clear. *)
-         let (_, _, (_, answer)), flags =
-           host_abd_exn q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
-             [true, [], [], p_formula "n = 1"]
-             [p_formula "n = 1", dummy_loc] in
+         let ((_, _, (_, answer)), flags), lines =
+           Trace.capture (fun () ->
+               host_abd_exn q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+                 [true, [], [], p_formula "n = 1"]
+                 [p_formula "n = 1", dummy_loc]) in
+         assert_bool ("the search must propose a guard; trace was:\n" ^ String.concat "\n" lines)
+           (List.exists (fun l -> contains l "stage=search ") lines);
+         assert_bool "no guard is synthesized again when no clause is refuted"
+           (not (List.exists (fun l -> contains l "stage=retry ") lines));
          let ans_num = num_of answer in
          assert_bool ("expected n = 1; got " ^ pr_to_str pr_formula answer)
            (NumLogic.implies_cnj (NumLogic.satisfiable_exn ans_num) (num_of (p_formula "n = 1")));
@@ -495,6 +500,28 @@ let tests = "TermAbd" >::: [
                 | _ -> false in
               assert_bool "budget-stopped rounded retry must block positive-only fallback"
                 retry_blocked)));
+
+  "#1243: revalidation weakens the answer over the proposal that gave it" >:: (fun () ->
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let var x = VNam (Int_sort, x) in
+    let m_var = var "m" and n_var = var "n" in
+    (* The branch refutes [k ≤ i]. The guards of the two clauses with it, one
+       over the rigid [m], are in the first proposal only. *)
+    let ((_, _, (_, answer)), _), lines =
+      Trace.capture (fun () ->
+          host_abd_exn q ~rigid_params:(VarSet.singleton m_var)
+            ~bvs:(VarSet.of_list [var "i"; var "j"; n_var])
+            ~xbvs:[1, VarSet.singleton n_var]
+            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+            [true, [], [], p_formula "i ≤ n ∧ i ≤ -3 ∧ 0 ≤ k"]
+            [p_formula "1 ≤ n ∧ m ≤ j ∧ k ≤ i", dummy_loc;
+             p_formula "n ≤ 0", dummy_loc;
+             p_formula "k ≤ i ∧ 0 ≤ j", dummy_loc]) in
+    assert_bool ("the retry must run; trace was:\n" ^ String.concat "\n" lines)
+      (List.exists (fun l -> contains l "stage=retry ") lines);
+    assert_bool ("answer must keep 1 ≤ n; got " ^ pr_to_str pr_formula answer)
+      (NumLogic.implies_cnj (NumLogic.satisfiable_exn (num_of answer)) (num_of (p_formula "1 ≤ n"))));
 
   "integer-impossible dead guard skips negation_elim without conflicting hints (#245)" >:: (fun () ->
     Terms.reset_state ();

@@ -522,10 +522,15 @@ module Make
                 if NumDefs.subformula prem g.premise then concl else [])
                 live_brs in
             around <> [] && not (sorted_live (ans_num @ around @ g.cell)) in
-          let negatives =
+          let needed =
             if skip_refuted
             then List.filter (fun g -> not (refuted_around g)) negatives
             else negatives in
+          (* Guard synthesis spends the shared separator budget, so the retry
+             does not repeat a proposal that leaves nothing out. *)
+          if skip_refuted && List.compare_lengths needed negatives = 0
+          then [], [], 0, 0
+          else
           let neg_keep_vs = VarSet.union bvs call.rigid_params in
           (* Resolve lowered comparisons using premise and enclosing
              equations in this cell. A sibling equation such as [m = n] must not identify
@@ -561,7 +566,7 @@ module Make
                        simplify VarSet.empty in
                    Some ({g with premise}, guard)
                  with Contradiction _ -> None)
-              negatives in
+              needed in
           let live_neg, dead_neg =
             let rec partition live dead = function
               | [] -> List.rev live, List.rev dead
@@ -1077,7 +1082,7 @@ module Make
                                | Reval_budget -> nvs_cur, ans_cur)
                   with Prim.Projection_limit _ | NumLogic.Projection_limit _ | Reval_budget ->
                     nvs_cur, ans_cur in
-              let live_input, live_local = List.partition all_input live_proposal in
+              let live_input, live_local = List.partition all_input used_search_neg in
               let nvs, trimmed = try_reabduce (nvs, trimmed) live_local live_input in
               trace_answer trimmed;
               nvs, trimmed
