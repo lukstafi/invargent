@@ -1251,8 +1251,9 @@ numbers (or other sorts to come in the future).
   five minutes beyond the time limit. With \tmverbatim{-check\_timeout 0}, it
   allows one second for every thousand units of the scaled resource limit
   instead, so with the default limit the error can take from three hours to
-  more than a day. With both limits at zero, it waits for an answer as long as
-  the solver runs.
+  more than a day. A query that has no limit gets a week: one with both limits
+  at zero, or one without a time limit in a solver other than \tmverbatim{z3}
+  and \tmverbatim{cvc5}, which is told no resource limit.
 \end{description}
 Some programs in the \tmverbatim{examples} directory converge with
 \tmverbatim{-prefer\_guess}.

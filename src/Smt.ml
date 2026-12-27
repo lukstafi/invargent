@@ -562,13 +562,20 @@ type answer = Sat | Unsat | Unknown of unknown_reason
 
 type solver_state = Running | Timed_out | Closed
 
+(** How many seconds to wait for a solver. *)
+type waits = {
+  (* Beyond its own limit, or for what no limit covers. *)
+  grace : float;
+  (* For the answer to a query that the solver was given no limit for. *)
+  unlimited : float;
+}
+
 type solver = {
   command : string;
   name : string;
   rlimit : int;
   timeout_ms : int;
-  (* Seconds that the solver may take beyond its own limit. *)
-  grace : float;
+  waits : waits;
   mutable ic : in_channel;
   mutable oc : out_channel;
   (* Commands that [flush_commands] has yet to write. *)
@@ -581,10 +588,10 @@ type solver = {
 
 exception Solver_failure of string
 
-(* The default [grace] of a solver, in seconds. It has to cover what the
-   solver's time limit does not: reading the declarations, being slow to notice
-   the limit, and waiting for a processor. *)
-let default_grace = 300.
+(* The five minutes of grace have to cover what the solver's time limit does
+   not: reading the declarations, being slow to notice the limit, and waiting
+   for a processor. A query without a limit gets a week. *)
+let default_waits = { grace = 300.; unlimited = 7. *. 24. *. 3600. }
 
 (* The fewest resource units per second that we expect of a live solver. Z3
    mostly counts more than a million, but a nonlinear quantified goal went down
@@ -642,32 +649,42 @@ let unanswered s seconds =
   terminate s;
   Solver_failure (Printf.sprintf "%s has not answered for %.0f s" s.name seconds)
 
+(* [allowance seconds] is a function that returns how much of [seconds] is left.
+   A step from one call to the next counts for at most a second, which is as
+   long as [wait] takes, so the time for which the machine sleeps or the job is
+   stopped does not use up the allowance. *)
+let allowance seconds =
+  let left = ref seconds and last = ref (Unix.gettimeofday ()) in
+  fun () ->
+    let now = Unix.gettimeofday () in
+    left := !left -. Float.max 0. (Float.min 1. (now -. !last));
+    last := now;
+    !left
+
 (* Wait until a descriptor may be ready, for at most [seconds] and at most one
-   second. Return whether it may be ready, and the time spent. Callers add up these short waits rather
-   than compare clock readings: the time for which the machine sleeps or the
-   job is stopped then counts for no more than a second. *)
+   second. Return whether it may be. *)
 let wait read write seconds =
-  let step = Float.min seconds 1. in
-  let start = Unix.gettimeofday () in
-  match Unix.select read write [] step with
-  | [], [], _ -> false, step
-  | _ | exception Unix.Unix_error (Unix.EINTR, _, _) ->
-    true, Float.max 0. (Float.min step (Unix.gettimeofday () -. start))
+  match Unix.select read write [] (Float.min seconds 1.) with
+  | [], [], _ -> false
+  | _ | exception Unix.Unix_error (Unix.EINTR, _, _) -> true
 
 (** Pass on the commands that [send] has buffered. A solver that reads none of
     them for its grace period has failed. *)
 let flush_commands s =
   let text = Buffer.to_bytes s.pending in
   Buffer.clear s.pending;
-  let rec from ?(left = s.grace) start =
-    if left <= 0. then raise (unanswered s s.grace);
+  let grace = s.waits.grace in
+  let rec from ?(remaining = allowance grace) start =
     if start < Bytes.length text then
       let fd = Unix.descr_of_out_channel s.oc in
       match Unix.single_write fd text start (Bytes.length text - start) with
       | written -> from (start + written)
       | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) ->
-        from ~left:(left -. snd (wait [] [fd] left)) start
-      | exception Unix.Unix_error (Unix.EINTR, _, _) -> from ~left start in
+        let seconds = remaining () in
+        if seconds <= 0. then raise (unanswered s grace);
+        ignore (wait [] [fd] seconds);
+        from ~remaining start
+      | exception Unix.Unix_error (Unix.EINTR, _, _) -> from ~remaining start in
   try writing (fun () -> from 0)
   with Unix.Unix_error _ | Sys_error _ -> raise (stopped_responding s)
 
@@ -679,27 +696,31 @@ let send ?(record=true) s cmd =
   | Some _ -> ()
   | None -> ()
 
+(* No answer comes near this many bytes. *)
+let longest_line = 1 lsl 20
+
 (* Read one line. [remaining ()] is how many more seconds the reply may take,
-   [spend] hears of each wait, and [expired ()] raises once no time is left. *)
-let input_within ~remaining ?(spend=ignore) ~expired ic =
+   and [expired ()] raises once none are left. *)
+let input_within s ~remaining ~expired ic =
   let buf = Buffer.create 64 in
   let rec loop () =
     let seconds = remaining () in
     if seconds <= 0. then expired ()
     else match input_char ic with
     | '\n' -> Buffer.contents buf
+    | _ when Buffer.length buf >= longest_line ->
+      terminate s;
+      raise (Solver_failure (s.name ^ " wrote a line that does not end"))
     | c -> Buffer.add_char buf c; loop ()
     | exception Sys_blocked_io ->
-      spend (snd (wait [Unix.descr_of_in_channel ic] [] seconds));
+      ignore (wait [Unix.descr_of_in_channel ic] [] seconds);
       loop () in
   loop ()
 
-(* A reader for one reply, which fails the solver after waiting [patience]
-   seconds in all. Blank lines and partial ones do not extend the time. *)
+(* A reader for one reply, which fails the solver after [patience] seconds in
+   all. Whatever the solver writes instead of a reply does not extend them. *)
 let input_reply s patience =
-  let left = ref patience in
-  input_within ~remaining:(fun () -> !left)
-    ~spend:(fun seconds -> left := !left -. seconds)
+  input_within s ~remaining:(allowance patience)
     ~expired:(fun () -> raise (unanswered s patience))
 
 (* Read one answer. Like [send], copy it to the log unless [record] is false;
@@ -710,7 +731,7 @@ let input_reply s patience =
 let rec read_line ?input ?(record=true) s =
   let input = match input with
     | Some input -> input
-    | None -> input_reply s s.grace in
+    | None -> input_reply s s.waits.grace in
   match input s.ic with
   | exception End_of_file ->
     raise (stopped_responding s)
@@ -761,10 +782,11 @@ let stop s =
   try
     writing (fun () -> close_out_noerr s.oc);
     let fd = Unix.descr_of_in_channel s.ic in
-    let rec await_exit left =
-      let ready, spent = wait [fd] [] left in
-      if not ready && spent < left then await_exit (left -. spent) in
-    await_exit s.grace;
+    let remaining = allowance s.waits.grace in
+    let rec await_exit () =
+      let seconds = remaining () in
+      if seconds > 0. && not (wait [fd] [] seconds) then await_exit () in
+    await_exit ();
     terminate s
   with Sys_error _ -> ()  (* It has been terminated. *)
 
@@ -772,16 +794,16 @@ let stop s =
     for example ["z3 -in"] or ["cvc5 --incremental"]. Each query is bounded
     by the solver's resource limit [rlimit], which does not depend on the
     load of the machine, and by [timeout_ms] as a safety net. A solver that
-    keeps to neither is killed, and fails, after [grace] more seconds. Raises
-    [Not_found] when the program is not in [PATH]. *)
-let start ?(grace=default_grace) command ~rlimit ~timeout_ms =
+    keeps to neither is killed, and fails, after the time that [waits] allows.
+    Raises [Not_found] when the program is not in [PATH]. *)
+let start ?(waits=default_waits) command ~rlimit ~timeout_ms =
   let argv = List.filter ((<>) "")
       (String.split_on_char ' ' command) in
   let prog = match argv with p :: _ -> p | [] -> raise Not_found in
   if not (in_path prog) then raise Not_found;
   let ic, oc = Unix.open_process_args prog (Array.of_list argv) in
   let name = Filename.basename prog in
-  let s = {command; name; rlimit; timeout_ms; grace; ic; oc; state = Running;
+  let s = {command; name; rlimit; timeout_ms; waits; ic; oc; state = Running;
            pending = Buffer.create 4096; context = []; saved = []} in
   Unix.set_nonblock (Unix.descr_of_in_channel ic);
   Unix.set_nonblock (Unix.descr_of_out_channel oc);
@@ -804,7 +826,7 @@ let add_to_context s cmd =
 
 let resume s =
   if s.state = Timed_out then (
-    let fresh = start ~grace:s.grace s.command ~rlimit:s.rlimit ~timeout_ms:s.timeout_ms in
+    let fresh = start ~waits:s.waits s.command ~rlimit:s.rlimit ~timeout_ms:s.timeout_ms in
     s.ic <- fresh.ic;
     s.oc <- fresh.oc;
     s.state <- Running;
@@ -978,7 +1000,7 @@ let read_answer ?input s =
    no late reply may reach the next query. *)
 let cvc5_answer s deadline now =
   let exception Expired in
-  let input = input_within ~remaining:(fun () -> deadline -. now ())
+  let input = input_within s ~remaining:(fun () -> deadline -. now ())
       ~expired:(fun () -> raise Expired) in
   try read_answer ~input s
   with Expired ->
@@ -987,16 +1009,22 @@ let cvc5_answer s deadline now =
     Option.iter (fun ch -> output_string ch "; diagnosis deadline expired\n") !log;
     `Unknown "timeout"
 
-(* How many seconds to wait for the answer to a query with these limits. The
-   solver's own limit comes first, so its answer does not depend on this wait.
-   Without a time limit, the time allowed grows with the resource limit;
-   without either, the query may take as long as it needs. *)
-let patience s ~rlimit ~ms =
+(* How many seconds to wait for the answer to a query. [scale] and [ms] are the
+   limits that z3 gets with the query; another solver keeps those of
+   [configure]. The solver's own limit comes first, so its answer does not
+   depend on this wait. Without a time limit, the time allowed grows with the
+   resource limit. *)
+let patience s ~scale ~ms =
+  let ms = if is_z3 s then ms else s.timeout_ms
+  and rlimit =
+    if is_z3 s then scale * s.rlimit
+    else if configures_limits s then s.rlimit
+    else 0 in
   let limit =
     if ms > 0 then float_of_int ms /. 1000.
     else if rlimit > 0 then float_of_int rlimit /. slowest_rate
-    else infinity in
-  limit +. s.grace
+    else s.waits.unlimited in
+  limit +. s.waits.grace
 
 (* [deadline] is a Unix timestamp in seconds. Each z3 portfolio step
    gets the remaining allowance. Other backends besides z3 and cvc5
@@ -1011,15 +1039,14 @@ let check ?(quantified=false) ?(default_first=false) ?deadline ?(now=Unix.gettim
         let ms = max 1 (int_of_float (Float.ceil rem)) in
         Some (if s.timeout_ms > 0 then min s.timeout_ms ms else ms) in
   let run_step ~scale ~ms make_cmd =
-    let rlimit = if is_z3 s then scale * s.rlimit else s.rlimit in
     if is_z3 s then (
       send s ("(set-option :timeout " ^ string_of_int ms ^ ")");
-      send s ("(set-option :rlimit " ^ string_of_int rlimit ^ ")"));
+      send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")"));
     send s (make_cmd ms);
     flush_commands s;
     match deadline with
     | Some d when is_cvc5 s -> cvc5_answer s d now
-    | _ -> read_answer ~input:(input_reply s (patience s ~rlimit ~ms)) s in
+    | _ -> read_answer ~input:(input_reply s (patience s ~scale ~ms)) s in
   let tactic t ms =
     let t = if ms = 0 then t else "(try-for " ^ t ^ " " ^ string_of_int ms ^ ")" in
     "(check-sat-using " ^ t ^ ")" in
