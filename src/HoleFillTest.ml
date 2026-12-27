@@ -1249,7 +1249,7 @@ let families = [
       let known = pick g [""; ""; "let _ = u + 1 in "; "let _ = positive u in "] in
       let result = pick g ["?"; "?"; "?"; "(?, 0)"; "(fun z -> ?)"] in
       sp "let rec g = fun %s -> %s%s%s" parameters known (uses g call) result);
-    marks = "--=---==-==----r---=---r-rr-rr";
+    marks = "-r=---==-==----r---=---rrrr-rr";
     known = [] };
   { name = "a callback's argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -2987,7 +2987,22 @@ let check_unfillable (source, opened, integer) =
       check name (if List.mem name integers then integer else Mismatch) (fill source text))
     fillings
 
+(* The base of #1285 did not finish these programs. The report must leave the
+   recursive call an index of its own, so that [b + 1] or [b - 1] fits (#1267). *)
+let check_aliased_call (used, report) =
+  let source = sp "let rec g = fun u -> let b = (g True) in let rec a = b in let _ = %s in ?" used in
+  List.iter (fun site ->
+      match judge ~site source with
+      | None -> assert_failure ("inference does not finish " ^ source)
+      | Some found ->
+        assert_equal ~msg:source
+          ~printer:(fun (report, verdict) -> report ^ " -- " ^ show_verdict verdict)
+          (report, Agrees) found)
+    [Expression; Split]
+
 let tests = suite_name >::: [
+    "#1285: a recursive call whose result has a local recursive alias" >:: (fun () ->
+        List.iter check_aliased_call ["a + 1", "Integer k"; "positive a", "Integer k, 0 ≤ k"]);
     "#1285: inference refuses a hole that nothing can fill" >:: (fun () ->
         List.iter check_unfillable unfillable);
     "#1285: a hole above every packed index, where the search gives up" >:: (fun () ->
