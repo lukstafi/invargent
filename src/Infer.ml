@@ -645,12 +645,13 @@ let fill_guard filling loc item =
     | item -> item in
   Option.map (fun branches -> item, branches) !branches
 
-let rec has_letrec = function
-  | Letrec _ -> true
-  | e ->
-    let found = ref false in
-    ignore (map_subexprs (fun e -> if has_letrec e then found := true; e) e);
-    !found
+let rec exists_subexpr p e =
+  p e ||
+  let found = ref false in
+  ignore (map_subexprs (fun e -> if exists_subexpr p e then found := true; e) e);
+  !found
+
+let has_letrec = exists_subexpr (function Letrec _ -> true | _ -> false)
 
 let normalize_program prog =
   OrderDefs.with_order (order_of_struct_items prog) (fun () ->
@@ -3033,6 +3034,15 @@ let can_use_assertion_goals prog =
     | _, LetRecVal (_,_,body,_,tests,_) -> exact body && List.for_all exact tests
     | _, LetVal (_,_,body,_,_) -> exact body
     | _ -> true) prog
+
+(* Every assertion goal comes from an arm that is [assert false], so whether
+   goals are on makes no difference to a program without one. *)
+let has_assert_false =
+  let asserts = exists_subexpr (function AssertFalse _ -> true | _ -> false) in
+  List.exists (function
+    | _, LetRecVal (_,_,body,_,tests,_) -> List.exists asserts (body :: tests)
+    | _, LetVal (_,_,body,_,_) -> asserts body
+    | _ -> false)
 
 let family_constructor_counts (prog : program) =
   let tbl = Hashtbl.create 32 in
@@ -12121,7 +12131,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | LetVal (_, _, e, w_opt, _) ->
         w_opt <> None || has_written_local e
       | _ -> false in
-    let infer_one ?(check_guards = check_guards) ~ordinal ~driver ~rigid_without_chi ~run
+    let infer_one ~ordinal ~driver ~rigid_without_chi ~run
         ~on_written_schemes ~on_holes source remaining =
       let diagnostic_retry = run <> Trace.Item_itself in
       let def_meta = match snd source with
@@ -13033,8 +13043,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Proposer.restore saved)
         f in
     (* Why inference refuses an item when it tests a claim, if it does. *)
-    let confirming ?check_guards ~driver ordinal source rest =
-      match infer_one ?check_guards ~ordinal ~driver ~rigid_without_chi:true
+    let confirming ~driver ordinal source rest =
+      match infer_one ~ordinal ~driver ~rigid_without_chi:true
               ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse
               ~on_holes:(Some ignore) source rest with
       | () -> None
@@ -13053,6 +13063,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | source :: rest ->
         confirming ~driver ordinal source rest = None
         && all_confirmed ~driver (ordinal + 1) rest in
+    let has_goals = lazy (check_guards && has_assert_false prog
+                          && Proposer.peek_enabled driver Strategy.guard_erasure) in
     (* The comparison of the branches reads some requirements of the callers and
        of the branches, and not others. So a report that no guard is needed
        stands only when inference types the item with a guard that says nothing
@@ -13076,26 +13088,26 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       (* [typed] gets the values in scope of the item, and the driver that has
          inferred it. It runs before the state is restored. *)
       let infer_filled ?(proposed = false) ~typed guard filling item =
+        (* The filling can bring arithmetic into a program without any, and that
+           turns assertion goals off. Any definition can need them, before or
+           after this one, and nothing here infers them all again (#1238). *)
+        if not (can_use_assertion_goals [packages, item]) && Lazy.force has_goals then
+          Error (guard ^ " brings the first arithmetic into the program, and that turns off \
+                          the assertion goals that its assert false arms may need")
+        else
         let bindings = match filling with
           | Says_nothing -> [unknown_guard, ([], [], TCons (booltype, []))]
           | Comparison _ -> [] in
-        (* The filling can bring arithmetic into a program without any. *)
-        let goals_off = check_guards && not (can_use_assertion_goals [packages, item]) in
-        let check_guards = check_guards && not goals_off in
         let answer = match item_non_value item with
           (* The edit can call a function in a definition that must be a value. *)
           | Some (msg, _) -> Error msg
-          (* Without assertion goals, any other definition can fail, before or
-             after this one, and only the later users are inferred below. *)
-          | None when proposed && goals_off ->
-            Error "the comparison turns assertion goals off"
           | None -> preserving_fresh_ids @@ fun () ->
           diagnose ~bindings driver (fun driver ->
               Proposer.restore (Lazy.force before);
               let scope = Proposer.gamma driver in
               (* The item's other holes stay open, and their reports are not
                  needed. *)
-              let infer () = confirming ~check_guards ~driver ordinal (packages, item) rest in
+              let infer () = confirming ~driver ordinal (packages, item) rest in
               match if proposed then with_fewer_steps infer else infer () with
               | None -> Ok (typed scope driver)
               | Some msg -> Error msg) in

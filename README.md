@@ -273,8 +273,9 @@ The report suggests replacing `?` with a comparison, in both text output and `-h
 - No written type of the definition already fails with the hole open.
 - Each index operand is either directly bound as an `Integer` variable in scope (preferred) or exposed by a unique, precondition-justified call to a pure exhaustive projection in scope, such as `height l`. Ambiguous, uncertified or unjustified calls withhold the edit but keep the report of what carries each index.
 - Inference has typed the definition again with the comparison in place of `?`.
+- The comparison takes no assertion goals away. Inference uses these goals to prove that a guarded `assert false` arm cannot run, and arithmetic anywhere in a program turns them off in every definition. So in a program that contains an `assert false`, the comparison must not bring the first arithmetic, unless `-disable guard_erasure` or `-force_no_dead_code` has already turned the goals off.
 
-If that second inference refuses, the report still shows the comparison, but withholds the edit and quotes the reason. In `match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () | _ -> ()`, for instance, where `x` is an integer, `1 <= x` makes the branch check, but the first arm can never run.
+If the second inference refuses, or assertion goals would be lost, the report still shows the comparison, but withholds the edit and gives the reason. In `match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () | _ -> ()`, for instance, where `x` is an integer, `1 <= x` makes the branch check, but the first arm can never run.
 
 #### A comparison that a branch proposes
 
@@ -282,14 +283,13 @@ Inference first types the program without its guarded branches, and the search k
 
 A branch proposes the comparison that it asks for by itself, whatever the enclosing inferred definitions ask of it: the guarded branch proposes what it needs, and the `else` branch the opposite of what it needs. In `let rec g k m = if ? then (need_pos k; g (k - 1) m + 1) else k + m`, for instance, the guarded branch asks for `1 <= k`.
 
-The report suggests such a comparison under four conditions:
+The report suggests such a comparison under three conditions, besides the one on assertion goals above:
 
 1. Inference types the definition with it, in a tenth of the steps that `-num_abduction_timeout` allows.
 2. An inferred definition places no new bound or equation on the indices of its arguments. In `let f x y = let rec h z = need_pos z in if ? then (need_pos x; h y) else ()`, the guard `1 <= x` would leave every caller of `f` to prove `1 ≤ y`, so the report stays undecided.
 3. Inference also types the later toplevel definitions that use this one, because the guard may still give an argument a narrower type. In `let f k = if ? then need_pos k else ()`, it makes `k` an integer. After a later `let g () = f True`, the report on `f` stays undecided.
-4. The comparison does not bring the first arithmetic into the program. That would turn off assertion goals in every definition. Inference proves with them that a guarded `assert false` arm cannot run, so a definition that needs them could fail. No other setting of the whole program depends on a comparison.
 
-So an offered comparison promises three things: the definition types, the later definitions that use it type, and the program keeps its assertion goals.
+So an offered comparison promises three things: the definition types, the later definitions that use it type, and no definition loses an assertion goal. No other setting of the whole program depends on a comparison.
 
 A branch proposes nothing if it asks for several comparisons, if a branch contains a hole, or if the definition has another guard hole.
 
@@ -332,7 +332,7 @@ The report is undecided too when the check cannot decide what the `else` branch 
 - "Any type" leaves out variables of the hole's own type. In `let rec g = fun k -> let r = g k in ?`, the pair `(r, r)` does not fit.
 - "Any type" rests on a test of fillings from the scope and not on a proof.
 - When inference refuses a comparison, that does not show that the comparison is wrong, because inference can fail to find types that exist.
-- The second inference that confirms a comparison covers this definition alone, with its other holes still open. It does not cover the other definitions, which arithmetic in the comparison can affect. Only for a comparison that [a branch proposes](#a-comparison-that-a-branch-proposes) does it cover the later definitions that use this one.
+- The second inference that confirms a comparison covers this definition alone, with its other holes still open. It does not cover the other definitions. Only for a comparison that [a branch proposes](#a-comparison-that-a-branch-proposes) does it cover the later definitions that use this one.
 - The checker does not run on a suggested edit.
 - An offered comparison does not account for callers outside the program.
 
