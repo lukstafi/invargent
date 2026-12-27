@@ -188,12 +188,21 @@ let () = check "let \"g\" = \
 
     def test_the_edit_of_each_guard_report_is_applied(self):
         program = 'let p = "let é x = if ? then need_pos x else ()"'
-        base, new = self.guarded("base", "1 <= x"), self.guarded("new", "é <= x")
-        withheld = self.guarded("withheld", None)
-        for pair, lines in (((base, new), ["base edit `1 <= x`: type-checks",
-                                           "new edit `é <= x`: type-checks"]),
-                            ((base, withheld), ["base edit `1 <= x`: type-checks"]),
-                            ((withheld, new), ["new edit `é <= x`: type-checks"])):
+        # NEW takes one of the two spliced programs, refuses the other, and stops
+        # on any other text. BASE stops on both.
+        answers = """if text.endswith("let é x = if é <= x then need_pos x else ()\\n".encode()):
+        print("Contradiction in type: Type mismatch"); sys.exit(2)
+    if not text.endswith("let é x = if 1 <= x then need_pos x else ()\\n".encode()):
+        sys.exit("another program")"""
+        base = self.guarded("base", "1 <= x", stop="sys.exit('inferred by BASE')")
+        base_withheld = self.guarded("base_withheld", None, stop="sys.exit('inferred by BASE')")
+        new = self.guarded("new", "é <= x", stop=answers)
+        new_withheld = self.guarded("new_withheld", None, stop=answers)
+        accepted = "base edit `1 <= x`: type-checks"
+        refused = "new edit `é <= x`: refused: Contradiction in type: Type mismatch"
+        for pair, lines in (((base, new), [accepted, refused]),
+                            ((base, new_withheld), [accepted]),
+                            ((base_withheld, new), [refused])):
             with self.subTest(lines=lines):
                 status, out = self.compare(*pair, program)
                 self.assertEqual(status, 1, out)
@@ -232,6 +241,12 @@ let () = check "let \"g\" = \
                  "no verdict: The written type of f is a contract, and the check could not decide"),
                 (says(at, "No answer in number: numerical abduction failed", hint),
                  "no verdict: No answer in number: numerical abduction failed"),
+                (says(at, "No answer in num: Could not witness satisfiability of numeric precondition"),
+                 "no verdict: No answer in num: Could not witness satisfiability of numeric precondition"),
+                (says(at, "Contradiction in num: Unsatisfiable integer precondition"),
+                 "refused: Contradiction in num: Unsatisfiable integer precondition"),
+                (says(at, "Contradiction in type: term abduction failed"),
+                 "no verdict: Contradiction in type: term abduction failed"),
                 (says(at, "No answer in type: Answers do not converge"),
                  "no verdict: No answer in type: Answers do not converge"),
                 (says("", "numerical solving exceeded its enumeration limit"),
@@ -252,6 +267,11 @@ let () = check "let \"g\" = \
                                    'let p = "let f x = if ? then need_pos x else ()"')
         self.assertEqual(status, 1, out)
         self.assertIn("   new edit `1 <= x`: no verdict: exit status -6\n", out)
+
+    def test_the_messages_that_refuse_are_the_compilers(self):
+        sources = "".join(path.read_text(encoding="utf-8") for folder in ("src", "src/search")
+                          for path in (dhr.ROOT / folder).glob("*.ml") if not path.stem.endswith("Test"))
+        self.assertEqual([m for m in (*dhr.ERRORS, dhr.ABDUCTION) if f'"{m}' not in sources], [])
 
     def test_a_hole_of_unknown_kind_is_not_filled(self):
         for before, after in ((("caller_dep", "unavailable"), ("later use", "unavailable")),

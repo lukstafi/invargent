@@ -247,18 +247,24 @@ class CompareHoleSweepsTest(unittest.TestCase):
 
     def test_the_sweeps_run_the_solver_of_their_record(self):
         tests = TESTS.replace("assert sys.argv", "import subprocess\n"
-                              "subprocess.run(['z3', 'ran'], check=True)\nassert sys.argv")
+                              "subprocess.run(['z3', 'swept'], check=True)\nassert sys.argv")
         self.script(self.repo / "Tests", tests)
-        self.script(self.repo / "bin" / "z3", "#!/bin/sh\nexit 1\n")
+        self.script(self.repo / "Main", "#!/bin/sh\nz3 probed\n")
+        # From the tree, `bin` leads to one wrong z3. From any other directory, the
+        # next entry of the path leads to another.
+        for decoy in (self.repo / "bin", self.root / "decoy"):
+            self.script(decoy / "z3", "#!/bin/sh\nexit 1\n")
         commit = self.commit(GOOD)
         ran = self.root / "ran"
-        self.script(self.root / "bin" / "z3", f"#!/bin/sh\n[ -z \"$1\" ] || echo \"$0\" > '{ran}'\n")
-        path = f"bin{os.pathsep}{os.environ['PATH']}"
+        self.script(self.root / "bin" / "z3", f"#!/bin/sh\necho \"$1 $0\" >> '{ran}'\n")
+        path = os.pathsep.join(["bin", str(self.root / "decoy"), os.environ["PATH"]])
         with contextlib.chdir(self.root), mock.patch.dict(os.environ, {"PATH": path}):
             status, out = self.compare(commit, commit)
         self.assertEqual(status, 0, out)
-        self.assertEqual(os.path.realpath(ran.read_text(encoding="utf-8").strip()),
-                         os.path.realpath(self.root / "bin" / "z3"))
+        calls = [line.split(" ", 1) for line in ran.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual({(use, os.path.realpath(path)) for use, path in calls},
+                         {(use, os.path.realpath(self.root / "bin" / "z3"))
+                          for use in ("--version", "probed", "swept")})
 
     def test_a_damaged_or_unfinished_sweep_is_not_reused(self):
         base, new = self.commit(GOOD, {**GOOD, "program": "p ?"}), self.commit(GOOD, wrong("p ?", "admits 4"))

@@ -17,8 +17,9 @@ then type-checks. Any other refusal has to show in the report's goal or
 requirements.
 
 A line `refused` gives NEW's type error. A line `no verdict` says that NEW
-stopped for another reason: the time limit, a search limit or a crash. A
-filling or an edit that gets no verdict may be right.
+stopped for another reason: the time limit, a search that found no answer, a
+crash, or a message that `ERRORS` lacks. A filling or an edit that gets no
+verdict may be right.
 
 The compilers run with `-no_check`. With `--check`, they make the hole reports
 with the checker on, which needs `z3` on `PATH`. Only then can a report say that
@@ -94,14 +95,21 @@ PROBE = "let f x = x + 1"
 # The line that ends the hole reports, before any error.
 NOTE = re.compile(r"^InvarGenT: \d+ typed holes?;.*\n?", re.MULTILINE)
 UNDEFINED = re.compile(r"^Undefined (?:variable|constructor) .*", re.MULTILINE)
-# How the compiler starts the messages with which it refuses a program. A new
-# kind of message gets no verdict until it is added here.
-REFUSAL = re.compile(r"(Contradiction|No answer) in \w+: |"
-                     r"The written type of .* is a contract, and the inferred type needs more:")
-# Its messages about a search limit, as `is_solver_limit` in
-# `src/search/SearchChecks.ml` knows them. After any other `No answer`, it says
-# which limit to increase.
-LIMIT = re.compile(r"\blimits?\b|\bexceeded\b|Answers do not converge|Too many min/max requirements")
+# The compiler's messages that show an error of the program, by how they start.
+# Only these refuse an edit or a filling, so a new message gets no verdict until
+# it is added here. `Contradiction` and `No answer` do not tell them apart:
+# `Terms.convert` exchanges the two, and after either one the compiler can say
+# that it could not decide, as `term abduction failed` does.
+ERRORS = (
+    "Type mismatch", "Type sort mismatch", "Type arity mismatch", "Sort mismatch", "sort mismatch",
+    "Should not be existential", "Occurs check fail", "Unreachable match arm",
+    "assert false is reachable", "The numeric constraints that hold in an arm contradict each other",
+    "The written precondition is false", "Unsatisfiable integer precondition",
+    "Unsatisfiable residual numeric constraint", "Lattice contradiction")
+MESSAGE = re.compile(r"(?:Contradiction|No answer) in \w+: (.*)")
+CONTRACT = re.compile(r"The written type of .* is a contract, and the inferred type needs more:")
+# This one shows an error unless the compiler also names a limit to increase.
+ABDUCTION = "numerical abduction failed"
 INCREASE = "Perhaps increase the -"
 
 # Some programs of the suite are not valid UTF-8 on purpose, so their bytes pass
@@ -154,22 +162,24 @@ def candidates(text, prelude):
         yield f"{prelude}let f = fun {PARAMETERS} -> {text}"
 
 
-def launch(compiler, program, timeout, *options):
+def launch(compiler, program, timeout, *options, env=None):
     """The compiler's process on `program`, or None at the time limit."""
     with tempfile.TemporaryDirectory(prefix="invargent-holes-") as scratch:
         Path(scratch, "p.gadt").write_bytes((program + "\n").encode(**RAW))
         try:
             return subprocess.run([compiler, *options, "-no_sig", "-no_ml", "p.gadt"],
-                                  cwd=scratch, capture_output=True, timeout=timeout, **RAW)
+                                  cwd=scratch, env=env, capture_output=True, timeout=timeout,
+                                  **RAW)
         except subprocess.TimeoutExpired:
             return None
 
 
-def run(compiler, program, timeout, check=False):
+def run(compiler, program, timeout, check=False, env=None):
     """The program's hole reports, and the errors beside them. The reports are
     None when the compiler gives none, and the errors are empty when all but
     the holes type-checks."""
-    proc = launch(compiler, program, timeout, *([] if check else ["-no_check"]), "-holes_json")
+    proc = launch(compiler, program, timeout, *([] if check else ["-no_check"]), "-holes_json",
+                  env=env)
     if proc is None:
         return None, f"no answer in {timeout} s"
     holes = json.loads(proc.stdout)["holes"] if proc.stdout.startswith("{") else None
@@ -195,17 +205,18 @@ def verdict(compiler, program, timeout, *options):
     # The message follows its location.
     lines = [line for line in message.splitlines() if line and not line.startswith("File ")]
     line = lines[0] if lines else f"exit status {proc.returncode}"
-    refusal = REFUSAL.match(line)
-    # The name of a definition in the message on its contract can be `limit`.
-    limit = refusal and refusal[1] and (
-        LIMIT.search(line) or (refusal[1] == "No answer" and INCREASE in message))
-    return (False if proc.returncode == 2 and refusal and not limit else None), line
+    reason = MESSAGE.match(line)
+    refused = proc.returncode == 2 and (
+        CONTRACT.match(line)
+        or reason and (reason[1].startswith(ERRORS)
+                       or reason[1] == ABDUCTION and INCREASE not in message))
+    return (False if refused else None), line
 
 
-def require_checker(name, compiler, timeout):
+def require_checker(name, compiler, timeout, env=None):
     """Refuse a compiler whose checker does not work. Two such compilers would
     seem to agree."""
-    _, error = run(compiler, PROBE, timeout, check=True)
+    _, error = run(compiler, PROBE, timeout, check=True, env=env)
     if error:
         raise ToolError(f"{name} fails the checker's probe: {printable(error.strip())}")
 

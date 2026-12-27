@@ -111,7 +111,8 @@ def resolve(commit):
 def environment(**more):
     kept = {name: value for name, value in os.environ.items()
             if not name.startswith(("INVARGENT_", "OUNIT_", "DUNE_"))}
-    # A sweep runs in another directory, and has to find the z3 that `solver` finds.
+    # The probe and the sweep run in other directories, and have to find the z3
+    # that `solver` finds.
     path = os.pathsep.join(map(os.path.abspath, os.get_exec_path()))
     return {**kept, "PATH": path, **more}
 
@@ -143,7 +144,7 @@ def build(commit, judge, tree):
             f" with the judge of {judge}. If the judge names something that this commit lacks, "
             "try another --judge")
         raise ToolError(f"{commit} does not build{hint}; see {log}")
-    diff_hole_reports.require_checker(commit, executable(tree, "Main"), 60)
+    diff_hole_reports.require_checker(commit, executable(tree, "Main"), 60, environment())
 
 
 def executable(tree, name):
@@ -179,7 +180,8 @@ def solver():
     path = shutil.which("z3", path=environment()["PATH"])
     if path is None:
         raise ToolError("z3 is not on PATH")
-    version = subprocess.run([path, "--version"], capture_output=True, text=True, check=True).stdout
+    version = subprocess.run([path, "--version"], env=environment(), capture_output=True, text=True,
+                             check=True).stdout
     return [os.path.realpath(path), digest(path), version]
 
 
