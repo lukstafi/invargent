@@ -2100,6 +2100,126 @@ let forced_clash_tests = [
         assert_equal ~msg:"the source is still shown" ~printer:string_of_int 1
           where.beg_pos.Lexing.pos_cnum);
 
+    "#1202: a contradiction can use the premise of an arm that has to be live" >:: (fun () ->
+      let call k = at_guard_use (at k) (at (1000 + k)) in
+      let calls ks = List.concat_map (fun k -> guard_calls (call k)) ks in
+      let num n = Cst (n, 1) and var x = vterm (iv x) in
+      let index = var "i" and n = var "n" and m = var "m" in
+      let printer = function
+        | None -> "none"
+        | Some calls -> string_of_int (List.length calls) ^ " calls" in
+      let clash ?arms_live ?params ?(uni = ["n"; "m"]) ?(after = ["n"; "m"]) brs =
+        let is_in names v = List.exists (fun x -> iv x = v) names in
+        let q = { empty_q with
+                  uni_v = is_in uni;
+                  cmp_v = (fun v w -> match is_in after v, is_in after w with
+                      | false, true -> Left_of
+                      | true, false -> Right_of
+                      | _ -> Same_quant) } in
+        Option.map guard_calls (N.forced_clash ?arms_live ?params ~q brs) in
+      let need_nat = Leq (num 0, var "v", call 1) and need_neg = Leq (var "v", num (-1), call 2) in
+      (* [Zero] at [i = n = 0], and [Twice] at [i = m] with [2 m = 0]. *)
+      let zero = [Eq (index, n, loc); Eq (num 0, n, loc)]
+      and twice = [Eq (index, m, loc); Eq (Lin (2, 1, iv "m"), num 0, loc)] in
+      let gates = [zero, [need_nat]; twice, [need_neg]] in
+      let check msg expected found = assert_equal ~msg ~printer expected found in
+      check "an answer can exclude the index 0" None (clash gates);
+      check "both calls" (Some (calls [1; 2])) (clash ~arms_live:true gates);
+      check "an answer can restrict a parameter" None
+        (clash ~arms_live:true ~params:(VarSet.of_list [iv "n"; iv "m"]) gates);
+      check "an existential index" None (clash ~arms_live:true ~uni:[] gates);
+      check "an index that the value's index can depend on" None
+        (clash ~arms_live:true ~after:[] ~uni:["n"; "m"] gates);
+      check "different indices" None (clash ~arms_live:true [zero, [need_nat];
+        [Eq (index, m, loc); Eq (m, num 1, loc)], [need_neg]]);
+      (* [i] can depend on [n], so [n] cannot be the [m] that is [i]. *)
+      let q = q_of_order ~unis:[iv "n"; iv "m"] [iv "n", 0; iv "i", 1; iv "m", 2] in
+      let next = Eq (index, Add [n; num 1], loc) in
+      check "an index chosen after one that depends on it" None
+        (Option.map guard_calls (N.forced_clash ~q
+           [[], [next]; [Eq (m, index, loc); Eq (n, m, loc)], [Eq (index, n, call 1)]]));
+      (* An index that is bound already keeps its value. *)
+      check "one index in two arms" None
+        (clash [[], [Eq (index, num 0, loc); Eq (var "j", num 1, loc)];
+                [Eq (index, n, loc)], [need_nat];
+                [Eq (var "j", n, loc)], [need_neg]]);
+      check "the index of each arm" (Some (calls [1; 2]))
+        (clash [[], [Eq (index, num 0, loc); Eq (var "j", num 1, loc)];
+                [Eq (index, n, loc)], [need_nat];
+                [Eq (var "j", m, loc)], [need_neg]]);
+      (* The first two arms contradict the third one's premise, so it can be dead. *)
+      let zero_or_less = Leq (index, num 0, loc) in
+      check "an arm set aside" None
+        (clash ~arms_live:true [[], [Leq (num 1, index, loc)];
+                                [zero_or_less], [need_nat]; [zero_or_less], [need_neg]]));
+
+    "#1202: no answer keeps every arm live where a live arm's contradiction is shown" >:: (fun () ->
+      let x = vterm (iv "x") and v = vterm (iv "v") and num n = Cst (n, 1) in
+      let premises = [[Leq (x, num 0, loc)]; [Leq (num 0, x, loc)]; [Eq (x, num 0, loc)];
+                      [Leq (num 1, x, loc)]]
+      and conclusions = [Leq (num 0, v, loc); Leq (v, num (-1), loc); Leq (v, x, loc);
+                         Leq (num 1, x, loc)] in
+      let arms = List.concat_map (fun prem ->
+          List.map (fun concl -> prem, [concl]) conclusions) premises in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
+      let bvs = VarSet.of_list [iv "x"; iv "v"] in
+      let shown = ref 0 and answered = ref 0 in
+      let check brs =
+        let clash = N.forced_clash ~arms_live:true brs <> None in
+        if clash then incr shown;
+        match N.abd ~settings empty_q (mk_abd_call ~bvs ()) ~discard:[] ~negatives:[]
+                (List.map (fun (prem, concl) -> true, [], prem, concl) brs) with
+        | Ok _ ->
+          incr answered;
+          assert_bool ("an answer exists:\n" ^ String.concat "\n" (List.map (fun (prem, concl) ->
+              formula_str prem ^ " => " ^ formula_str concl) brs))
+            (not clash)
+        | Error _ -> () in
+      List.iteri (fun i a -> List.iteri (fun j b ->
+          if i < j then
+            List.iter (fun known -> check (([], known) :: [a; b]))
+              (List.map (fun concl -> [concl]) (Leq (x, num 0, loc) :: conclusions))) arms) arms;
+      assert_bool "contradictions were shown" (!shown > 0);
+      assert_bool "answers were found" (!answered > 0));
+
+    "#1202: a refusal that blames no limit is one at a larger limit too" >:: (fun () ->
+      let n = vterm (iv "n") and v = vterm (iv "v") and num k = Cst (k, 1) in
+      let bounds t = [Leq (num 0, t, loc); Leq (num 1, t, loc); Leq (t, num 0, loc);
+                      Leq (t, num (-1), loc)] in
+      let bvs = VarSet.of_list [iv "n"; iv "v"] in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
+      let saved = !GuardBudget.abd_timeout_count in
+      let outcome steps cell brs =
+        Fun.protect ~finally:(fun () -> GuardBudget.abd_timeout_count := saved) (fun () ->
+            GuardBudget.abd_timeout_count := steps;
+            N.abd ~settings empty_q (mk_abd_call ~bvs ()) ~discard:[]
+              ~negatives:[Sort.{cell; premise = cell; loc}]
+              (List.map (fun (prem, concl) -> true, [], prem, concl) brs)) in
+      let refused = ref 0 and limited = ref 0 in
+      let check cell brs =
+        match outcome 1 cell brs with
+        | Ok _ -> ()
+        | Error (_, flags) when flags.num_timeout || flags.num_candidates || flags.num_fail ->
+          incr limited
+        | Error _ ->
+          incr refused;
+          assert_bool ("an answer exists where " ^ formula_str cell ^ " is excluded:\n" ^
+                       String.concat "\n" (List.map (fun (prem, concl) ->
+                           formula_str prem ^ " => " ^ formula_str concl) brs))
+            (match outcome saved cell brs with
+             | Error _ -> true
+             (* As a last resort the search leaves the cell reachable. *)
+             | Ok ((_, ans), _) -> Aux.is_right (NumLogic.satisfiable (ans @ cell))) in
+      List.iter (fun cell ->
+          List.iter (fun prem ->
+              List.iter (fun concl ->
+                  check [cell] [[prem], [concl]];
+                  List.iter (fun other -> check [cell] [[prem], [concl]; [], [other]]) (bounds v))
+                (bounds n @ bounds v))
+            (bounds n)) (bounds n);
+      assert_bool "refusals that blame no limit" (!refused > 0);
+      assert_bool "refusals that blame a limit" (!limited > 0));
+
     "#1110: the checks that word a refusal share one allowance of rows" >:: (fun () ->
       let n = iv "n" in
       let call k = at_guard_use (at k) (at (1000 + k)) in

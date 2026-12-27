@@ -140,7 +140,7 @@ type interface_mode =
   | Update
 
 let report_holes ~json ~source ?on_commit ?(on_written_schemes = fun vs -> Contract.refuse vs)
-    fname parsed =
+    ?on_item_event fname parsed =
   (* Normalization preserves the item's location, even when names repeat. *)
   let holed = List.filter_map (fun item ->
       let name = match item with
@@ -168,7 +168,7 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = fun vs -> Contr
     Fun.protect ~finally:(fun () ->
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
-          ignore (infer ~check:false ?on_commit:deferred_commit
+          ignore (infer ~check:false ?on_commit:deferred_commit ?on_item_event
                     ~on_holes:(fun rs -> reports := rs @ !reports)
                     ~on_hole_commit:(fun loc -> Hashtbl.replace committed loc ())
                     ~on_written_schemes:deferred_written
@@ -723,7 +723,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     ?(interface_mode=Infer_default)
     ?(auto=false) ?(auto_timeout = !auto_timeout) ?on_auto_result
     ?on_item_event ?on_normalized
-    ?on_written_schemes ?check fname =
+    ?on_written_schemes ?check ?(read = read_text_file) fname =
   if interface_mode = Update && !Terms.show_extypes then
     raise (Report_toplevel
              ("Options -update and -show_extypes cannot be used together", None));
@@ -751,10 +751,10 @@ let process_file ?(do_sig=false) ?(do_ml=false)
        "Horn clauses", true, !Horn.output_file];
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
-  let source = read_text_file ~what:None fname in
+  let source = read ~what:None fname in
   let sig_source = match interface_mode with
     | Infer_default -> None
-    | Verify | Update -> Some (read_text_file ~what:(Some "Cannot read interface") sig_fname) in
+    | Verify | Update -> Some (read ~what:(Some "Cannot read interface") sig_fname) in
   let parse_pass disabled =
     current_file_name := fname;
     let parsed = parse (Lexing.from_string source) in
@@ -813,7 +813,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     let source_refused = ref false in
     let hole_written = make_written_handler ~mode:interface_mode prep_opt source_refused in
     report_holes ~json:holes_json ~source ?on_commit:(make_commit_handler prep_opt)
-      ~on_written_schemes:hole_written fname parsed);
+      ~on_written_schemes:hole_written ?on_item_event fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in
@@ -1206,6 +1206,26 @@ let format_help_float x =
 let set_lin_thres_scaling v =
   SearchConfig.complexity_scale := `LinThres (2.0, v)
 
+type cli_run = {
+  run : string -> int option;
+  dead_code_helps : string -> bool;
+}
+
+(* Counts the definitions that inference has typed, and keeps the most that one
+   pass over the program reached. *)
+let count_typed () =
+  let pass = ref 0 and most = ref 0 in
+  most, function
+    | Infer.Item_declarations _ -> pass := 0
+    | Infer.Item_done {committed = true; diagnostic_retry = false; _} ->
+      incr pass;
+      most := max !most !pass
+    | Infer.Item_done _ | Infer.Item_enter _ -> ()
+
+(* The processor time, in seconds, that a refused run may itself spend on finding
+   out whether [-allow_dead_code] helps. An external solver's time is not counted. *)
+let dead_code_retry_seconds = 10
+
 let cli_options ?on_item_event ?on_normalized ?check () =
   let do_ml = ref true
   and overwrite_ml = ref false
@@ -1493,6 +1513,20 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     "-trace_answers", Arg.Unit Trace.answers_to_stderr,
     " Print each search pass's proposed predicate answers, to stderr";
   ] in
+  let interface_mode () =
+    if !verify_mode then Verify
+    else if !update_mode then Update
+    else Infer_default in
+  let typed, note_typed = count_typed () in
+  (* A pipe can be read only once. *)
+  let texts = Hashtbl.create 2 in
+  let read ~what path =
+    match Hashtbl.find_opt texts path with
+    | Some text -> text
+    | None ->
+      let text = read_text_file ~what path in
+      Hashtbl.add texts path text;
+      text in
   let run fname =
     if !verify_mode && !update_mode then
       raise (Report_toplevel ("Options -verify and -update cannot be used together", None));
@@ -1500,18 +1534,57 @@ let cli_options ?on_item_event ?on_normalized ?check () =
       raise (Report_toplevel ("Options -update and -no_sig cannot be used together", None));
     if !update_mode && !Terms.show_extypes then
       raise (Report_toplevel ("Options -update and -show_extypes cannot be used together", None));
-    let interface_mode =
-      if !verify_mode then Verify
-      else if !update_mode then Update
-      else Infer_default in
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
+    let on_item_event ev =
+      note_typed ev;
+      Option.iter (fun f -> f ev) on_item_event in
     process_file fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
-      ~full_annot:!full_annot ~holes_json:!holes_json ~interface_mode ~auto:!auto
-      ?on_item_event ?on_normalized ?check in
-  cli, run
+      ~full_annot:!full_annot ~holes_json:!holes_json ~interface_mode:(interface_mode ())
+      ~auto:!auto ~on_item_event ?on_normalized ?check ~read in
+  let dead_code_helps fname =
+    let exception Got_further in
+    let now_typed, note_typed = count_typed () in
+    let on_item_event ev =
+      note_typed ev;
+      if !now_typed > !typed then raise Got_further in
+    (* The retry writes no file and prints nothing, also at exit. *)
+    let holding r v f =
+      let saved = !r in
+      r := v;
+      Fun.protect ~finally:(fun () -> r := saved) f in
+    let infer_again () =
+      Terms.reset_state ();
+      Infer.reset_state ();
+      Infer.uses_pos_assertions := false;
+      Defs.clear_solver_flags ();
+      GuardBudget.without_guard_search_budget @@ fun () ->
+      with_attempt_timeout dead_code_retry_seconds @@ fun () ->
+      process_file fname ~full_annot:!full_annot ~interface_mode:(interface_mode ())
+        ~on_item_event ?check:(Option.map (fun _ -> ignore) check) ~read in
+    let flags = Defs.save_solver_flags () and checker = save_checker_state () in
+    Fun.protect ~finally:(fun () ->
+        Defs.restore_solver_flags flags;
+        restore_checker_state checker) @@ fun () ->
+    holding Defs.nodeadcode false @@ fun () ->
+    holding Checker.verbose false @@ fun () ->
+    holding Checker.log_file "" @@ fun () ->
+    holding Smt.log None @@ fun () ->
+    holding Horn.output_file "" @@ fun () ->
+    holding Horn.model_file "" @@ fun () ->
+    holding Horn.answer_check false @@ fun () ->
+    holding SearchConfig.reducer_stats None @@ fun () ->
+    match
+      with_buffered_stdout (fun () ->
+          Trace.capture ~search:false (fun () ->
+              Strategy.preserving_reached infer_again))
+    with
+    | _ | exception (Got_further | Incomplete_program _) -> true
+    (* Whatever else ends the retry, it has not shown that the flag helps. *)
+    | exception _ -> false in
+  cli, {run; dead_code_helps}
 
-let run_cli (cli, run) =
+let run_cli (cli, {run; dead_code_helps}) =
   let fname = ref "" in
   let anon_fun f = fname := f in
   let msg = "InvarGenT version "^version^
@@ -1540,7 +1613,7 @@ let run_cli (cli, run) =
   | (Report_toplevel _ | NumDefs.Projection_limit _
     | Contradiction _ | NoAnswer _) as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
-    if !Defs.deadcode_flag && !Defs.nodeadcode then Format.printf
+    if !Defs.deadcode_flag && !Defs.nodeadcode && dead_code_helps !fname then Format.printf
         "To allow unreachable branches, try -allow_dead_code.@\n%!";
     if !Defs.term_abd_timeout_flag then Format.printf
         "Perhaps increase the -term_abduction_timeout parameter.@\n%!";

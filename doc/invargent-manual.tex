@@ -893,7 +893,6 @@ $ invargent -inform -term_abduction_timeout 3000 examples/flatten_septs.gadt
 File "examples/flatten_septs.gadt", lines 3-9, characters 26-58:
 No answer in num: numerical abduction failed
 
-To allow unreachable branches, try -allow_dead_code.
 $ invargent -inform -term_abduction_timeout 3000 -num_abduction_rotations 4 \
   examples/flatten_septs.gadt
 val flatten_septs : ∀n, a. List ((a, a, a, a, a, a, a), n) → List (a, 7 n)
@@ -904,7 +903,10 @@ InvarGenT: Command "ocamlc -w -25 -c 'examples/flatten_septs.ml'" exited with co
 The \tmverbatim{Perhaps increase} suggestions are generated only when the
 corresponding limit has actually been exceeded. The numeric ones are left out
 when the calls of a program plainly contradict each other, because then no
-limit helps. Remember however that the
+limit helps. The suggestion to try \tmverbatim{-allow\_dead\_code} is printed
+only when InvarGenT has retried with that option and typed more definitions.
+The retry may use ten seconds of InvarGenT's own processor time. The time spent
+in an external SMT solver is not counted. Remember however that the
 limits will often be exceeded for erroneus programs which should not
 type-check. Moreover, as illustrated above, other settings might be the
 culprit.
