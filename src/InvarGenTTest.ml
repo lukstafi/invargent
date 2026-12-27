@@ -2677,15 +2677,25 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
 |hole} in
       assert_hole_report (hole_avl_create ()) expected);
   "#432: an existential goal and the indices of pattern variables" >:: (fun () ->
-      (* Inference can open the package of the result or make a new one. Only
-         these alternatives give the hole its type, so the index counts as
-         picked. The goal [∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)] waits for a
-         follow-up: a proof by cases, which covers each alternative. *)
+      (* The definition infers the package that the hole returns, and a filling
+         can change it. The goal [∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)] would
+         exclude the fillings below (#1251). *)
+      List.iter (fun filling ->
+          InvarGenT.check_annotated (snd (infer_source (replace_once
+              ~sub:"create l' lrx r'" ~by:filling (avl_before "let rotl")))))
+        ["Empty"; "singleton lrx"; "0"];
       assert_hole_report (hole_avl_rotr ()) {hole|File "<src>", line 41, characters 10-11:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
   goal: unavailable: hole requirement depends on an index or a type that inference picked
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#1251: a hole in a package that the definition infers" >:: (fun () ->
+      (* The goal [(Integer n, Integer (n + n))] would exclude the example's own
+         expression. *)
+      match run_hole_obs_test (replace_once ~sub:"(p+1, p+p+1)" ~by:"?"
+          (input_file (example_path "affine_tag" ^ ".gadt"))) with
+      | [r], _ -> assert_hole_unavail "affine_tag" "may restrict an index or a type" r
+      | rs, _ -> assert_failure (string_of_int (List.length rs) ^ " reports"));
   "#432: a hole after an opened package sees its postcondition" >:: (fun () ->
       assert_hole_report {hole|datatype T : int
 datacons A : ∀k[k = 0]. Integer k ⟶ T k
@@ -6233,9 +6243,13 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           create l' lrx r'|hole}
           ~by:"        ematch lr with ?"
           (avl_before "let rotl") in
-      (* Only alternatives give this goal its type, as in "#432: an existential
-         goal and the indices of pattern variables". The arms do not depend on
-         the goal. *)
+      (* A filling can change this goal, as in "#432: an existential goal and
+         the indices of pattern variables". The arms do not depend on it. *)
+      List.iter (fun result ->
+          InvarGenT.check_annotated (snd (infer_source (replace_once ~sub:"ematch lr with ?"
+              ~by:("ematch lr with Empty -> assert false | Node (_, _, _, _) -> " ^ result)
+              source))))
+        ["Empty"; "0"];
       assert_hole_report source {hole|File "<src>", line 36, characters 23-24:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
   goal: unavailable: hole requirement depends on an index or a type that inference picked
