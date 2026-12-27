@@ -1797,7 +1797,10 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
             assert_bool ("solver was invoked:\n" ^ logged)
               (not (contains logged "check-sat"))));
     "#139: cvc5 stops at the diagnosis deadline and checks the next obligation" >:: (fun () ->
-        skip_if (not (Smt.in_path "cvc5")) "cvc5 is not on PATH";
+        if not (Smt.in_path "cvc5") then (
+          skip_if (Sys.getenv_opt "INVARGENT_REQUIRE_CVC5" <> Some "1")
+            "cvc5 is not on PATH";
+          assert_failure "INVARGENT_REQUIRE_CVC5=1, but cvc5 is not on PATH");
         let solver = Smt.start "cvc5 --incremental" ~rlimit:0 ~timeout_ms:3000 in
         Fun.protect ~finally:(fun () -> Smt.close solver) @@ fun () ->
         Smt.assert_ solver "false";
