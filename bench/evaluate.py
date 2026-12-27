@@ -159,7 +159,8 @@ reads only the leading `#` header lines and CSV rows of ablation.csv (never
 trusting ablation.md for verification), rejects duplicate or malformed CSV
 columns and rows, verifies `compiler_sha256` before executing the binary,
 and fails closed if any required provenance field is missing, duplicated,
-or differs from the live checkout: `invargent`, `compiler_sha256`, `profile`, `box`
+or differs from the live checkout: `invargent` (less the mark that `--no-build`
+leaves on it, since the digest names the binary), `compiler_sha256`, `profile`, `box`
 (comparing names with any trailing `.local` stripped), `strategies`,
 `ablation_flags`, `ablation_mode`, `limit`, and every recorded program's
 normalized `flags` and `tags` in bench/programs.tsv (with `-auto` replaced
@@ -2433,7 +2434,9 @@ def verify_ablation_inputs(path, by_name):
             os.path.dirname(path), ("ablation.csv", "ablation.md"),
         ),
     )
-    if meta.get("invargent") and meta["invargent"] != cur_rev:
+    # The compiler_sha256 check below holds a recheck to the binary of the first run,
+    # whether or not that binary came from this commit.
+    if meta.get("invargent") and meta["invargent"].removesuffix(UNVERIFIED_REV) != cur_rev:
         errors.append("compiler revision mismatch: recorded %r, current %r"
                       % (meta["invargent"], cur_rev))
     elif cur_rev == UNKNOWN_REV:
@@ -2855,6 +2858,10 @@ def _repo_relpath(path):
 
 
 UNKNOWN_REV = "unknown"
+# Ends a recorded revision whose compiler the script ran without building it. The
+# commit still names the fixtures and the scripts. A reader that needs a compiler's
+# commit compares the whole line, and so refuses this one.
+UNVERIFIED_REV = " (compiler not verified: --no-build)"
 
 
 def invargent_rev(exclude_paths=()):
@@ -3098,31 +3105,54 @@ def compiler_profile(compiler):
     return name if proc.returncode == 0 and re.fullmatch(r"[\w-]+", name) else "unknown"
 
 
+def dune_build_command(*targets, root=None, build_dir=None, profile=None):
+    root = ROOT if root is None else root
+    return ["dune", "build", *([] if profile is None else ["--profile", profile]),
+            "--root", str(root), "--build-dir",
+            os.path.join(root, "_build") if build_dir is None else str(build_dir), *targets]
+
+
+def dune_build(*targets, root=None, build_dir=None, profile=None, **options):
+    """Build `targets` of the tree `root` into `build_dir`, by default its _build.
+
+    A script that runs an executable it built must build it with this. DUNE_BUILD_DIR
+    and a Dune workspace in a parent directory each send the output of a plain `dune build`
+    elsewhere, and the script would then run a stale executable."""
+    root = ROOT if root is None else root
+    return subprocess.run(
+        dune_build_command(*targets, root=root, build_dir=build_dir, profile=profile),
+        cwd=root, **options)
+
+
 def prepare_compiler(build=True):
     """Build EXE unless told not to, and exit unless it is a release build.
 
     The artifact's compiler can be older than -build_profile. One that was just
     built may therefore stay silent, and its tables record "unknown"."""
     parent = os.path.dirname(MEASURED_BUILD_DIR)
-    command = ["dune", "build", "--profile", MEASURED_PROFILE,
-               "--build-dir", MEASURED_BUILD_DIR, "src/Main.exe"]
+    measured = dict(build_dir=MEASURED_BUILD_DIR, profile=MEASURED_PROFILE)
     if build:
         # Dune does not create the parent of a build directory outside its default
         # one, and a checkout that was never built has no _build.
         os.makedirs(parent, exist_ok=True)
-        subprocess.run(command, cwd=ROOT, check=True)
+        dune_build("src/Main.exe", **measured, check=True)
     profile = compiler_profile(EXE)
     if profile != MEASURED_PROFILE and not (build and profile == "unknown"):
         sys.exit("%s: expected a %s build, found profile %r; build it with `mkdir -p %s && %s`"
-                 % (EXE, MEASURED_PROFILE, profile, shlex.quote(parent), shlex.join(command)))
+                 % (EXE, MEASURED_PROFILE, profile, shlex.quote(parent),
+                    shlex.join(dune_build_command("src/Main.exe", **measured))))
 
 
 def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
-              profile=None, exclude_paths=()):
+              profile=None, exclude_paths=(), built=True):
     """The provenance lines of a table. Pass `profile` for a compiler that was just
-    built from a revision without -build_profile."""
+    built from a revision without -build_profile. Without a `revision`, the compiler
+    is credited to the checkout's, so say when it was not `built` from it."""
     compiler = EXE if compiler is None else compiler
-    revision = invargent_rev(exclude_paths=exclude_paths) if revision is None else revision
+    if revision is None:
+        revision = invargent_rev(exclude_paths=exclude_paths)
+        if not built and revision != UNKNOWN_REV:
+            revision += UNVERIFIED_REV
     if ocaml_version is None:
         ocaml_version = first_line(["ocamlfind", "ocamlopt", "-version"])
     cpu = "?"
@@ -3767,7 +3797,9 @@ def main():
                     "-horn_entry any, runs the solvers on it, and writes "
                     "entry_any.csv and entry_any.md instead of the results files")
     ap.add_argument("--out", default=os.path.join(ROOT, "bench", "results"))
-    ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--no-build", action="store_true",
+                    help="run the release compiler already built, and record its "
+                    "revision as not verified")
     ap.add_argument("--keep", action="store_true",
                     help="keep the work directory of each run and print its path")
     ap.add_argument("--export-only", action="store_true",
@@ -3910,7 +3942,8 @@ def main():
             out_files = ("ablation_single_pass.csv",)
         else:
             out_files = ("ablation.csv", "ablation.md")
-        tc = toolchain(exclude_paths=output_artifact_paths(args.out, out_files))
+        tc = toolchain(exclude_paths=output_artifact_paths(args.out, out_files),
+                       built=not args.no_build)
     else:
         if args.export_only:
             out_files = ("export_only.csv",)
@@ -3923,6 +3956,7 @@ def main():
         tc = toolchain(
             None if args.export_only or args.round_trip else solvers,
             exclude_paths=output_artifact_paths(args.out, out_files),
+            built=not args.no_build,
         )
     print("\n".join(tc), file=sys.stderr)
     try:

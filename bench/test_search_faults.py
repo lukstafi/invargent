@@ -136,6 +136,48 @@ class CatalogueAndPurity(unittest.TestCase):
             sf.retry_exports(results, base, revision=rev)
             self.assertEqual(run.call_args.args[2], [*settings, "-full_annot"])
 
+    def test_patched_runs_record_the_patched_profile(self):
+        rev, digest = "a" * 40, "1" * 64
+        probe = {"off_verdict": "accepted", "off_sig_sha256": "2" * 64, "off_ml_sha256": "3" * 64,
+                 "on_verdict": "accepted", "compile": "", "link": "", "runtime": "", "detail": ""}
+        manifest_digest, entries = sf.load_manifest()
+        fault = entries[0]["fault"]
+
+        def profiles(text):
+            return [line for line in text.splitlines() if line.startswith("# profile:")]
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            for name in ("dev", "release"):
+                (td / name).write_text(f"#!/bin/sh\necho {name}\n", encoding="utf-8")
+                (td / name).chmod(0o755)
+            base, results = td / "baseline.csv", td / "results.csv"
+            with (
+                patch.object(sf.ev, "load_programs", return_value=[["p", "sprint", "", "", ""]]),
+                patch.object(sf.ev, "read_fixture", return_value=(b"", digest)),
+                patch.object(sf, "run_probe_on_source", return_value=probe),
+                patch.object(sf, "build_patched_binaries",
+                             return_value=(td / "dev", td / "dev", "0", "0")),
+            ):
+                base.write_text(sf.run_baseline(td / "dev", td / "dev", revision=rev), encoding="utf-8")
+                # The checkout's own probe is of another profile, or not built at all.
+                for checkout in ("release", "absent"):
+                    with self.subTest(checkout=checkout), \
+                         patch.object(sf, "PROBE_EXE", td / checkout), \
+                         patch.object(sf.ev, "EXE", str(td / checkout)):
+                        self.assertEqual(profiles(sf.run_fault_batch([fault], base, revision=rev)),
+                                         ["# profile: dev"])
+                        for status, recorded in (("failed", ["# profile: dev"]), ("ok", [])):
+                            results.write_text(
+                                f"# invargent: {rev}\n"
+                                f"# baseline_sha256: {sf.bytes_digest(base.read_bytes())}\n"
+                                f"# manifest_sha256: {manifest_digest}\n"
+                                + ",".join(sf.RESULT_FIELDS) + "\n"
+                                f"{fault},p,accepted,{'2' * 64},{'5' * 64},ml_changed,yes,accepted,"
+                                f"accepted_same,{status},,,\n", encoding="utf-8")
+                            self.assertEqual(
+                                profiles(sf.retry_exports(results, base, revision=rev)), recorded)
+
     def test_missing_measured_revision_skips_locally_and_fails_in_ci(self):
         # A SkipTest escaping here would report this test as skipped, not
         # failed, so each outcome is caught and compared.

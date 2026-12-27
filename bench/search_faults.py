@@ -374,15 +374,22 @@ def build_patched_binaries(rev, patch_path, build_root):
         )
         if ap.returncode != 0:
             raise ValueError(f"patch failed for {patch_path}: {ap.stderr.decode('utf-8', 'replace')}")
-    bp = subprocess.run(
-        ["dune", "build", "src/FaultProbe.exe", "src/Main.exe"],
-        cwd=build_root, capture_output=True, text=True,
-    )
+    bp = ev.dune_build("src/FaultProbe.exe", "src/Main.exe", root=build_root,
+                       capture_output=True, text=True)
     if bp.returncode != 0:
         raise ValueError(f"dune build failed in {build_root}:\n{bp.stdout}\n{bp.stderr}")
     probe = build_root / "_build/default/src/FaultProbe.exe"
     main = build_root / "_build/default/src/Main.exe"
     return probe, main, ev.file_sha256(str(probe)), ev.file_sha256(str(main))
+
+
+def patched_provenance(rev, profiles):
+    """Header lines for runs of patched compilers of `rev`, whose digests stand elsewhere
+    in the table. `profiles` holds what each said of its build. The checkout's own compiler
+    ran nothing here, so without a patched one there is no profile to record."""
+    lines = ev.toolchain(revision=rev, profile=", ".join(sorted(profiles)))
+    left_out = ("compiler_sha256:",) if profiles else ("compiler_sha256:", "profile:")
+    return [line for line in lines if not line.startswith(left_out)]
 
 
 def clean_head_revision():
@@ -532,6 +539,7 @@ def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None, selectio
             raise ValueError(f"baseline.csv disagrees with manifest on {name}")
 
     fault_meta_lines = []
+    profiles = set()
     all_rows = []
     for entry in selected:
         fid = entry["fault"]
@@ -539,6 +547,7 @@ def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None, selectio
             probe_exe, main_exe, probe_sha, main_sha = build_patched_binaries(
                 rev, entry["patch_path"], build_tmp
             )
+            profiles.add(ev.compiler_profile(probe_exe))
             fault_meta_lines.append(
                 f"fault_{fid}: patch_sha256={entry['patch_sha256']}, "
                 f"probe_sha256={probe_sha}, main_sha256={main_sha}"
@@ -581,9 +590,7 @@ def run_fault_batch(fault_ids, baseline_path, *, jobs=2, revision=None, selectio
             print(f"Completed fault {fid} ({len(programs)} programs)", file=sys.stderr)
 
     buf = io.StringIO()
-    for line in ev.toolchain(compiler=str(PROBE_EXE), revision=rev):
-        if line.startswith("compiler_sha256:"):
-            continue
+    for line in patched_provenance(rev, profiles):
         buf.write(f"# {line}\n")
     buf.write(f"# baseline_sha256: {baseline_digest}\n")
     buf.write(f"# manifest_sha256: {manifest_digest}\n")
@@ -695,6 +702,7 @@ def retry_exports(results_path, baseline_path=RESULTS_DIR / "baseline.csv", *,
     failed = [r for r in rows if r["compile"] == "failed"]
 
     out_rows = []
+    profiles = set()
     by_fault = {}
     for r in failed:
         by_fault.setdefault(r["fault"], []).append(r)
@@ -703,6 +711,7 @@ def retry_exports(results_path, baseline_path=RESULTS_DIR / "baseline.csv", *,
         entry = by_id[fid]
         with tempfile.TemporaryDirectory(prefix=f"invargent-retry-{fid}-") as build_tmp:
             probe_exe, _, _, _ = build_patched_binaries(rev, entry["patch_path"], build_tmp)
+            profiles.add(ev.compiler_profile(probe_exe))
 
             def one(r):
                 name = r["program"]
@@ -731,9 +740,7 @@ def retry_exports(results_path, baseline_path=RESULTS_DIR / "baseline.csv", *,
 
     buf = io.StringIO()
     buf.write("# retry: -full_annot on compile failures\n")
-    for line in ev.toolchain(compiler=str(PROBE_EXE), revision=rev):
-        if line.startswith("compiler_sha256:"):
-            continue
+    for line in patched_provenance(rev, profiles):
         buf.write(f"# {line}\n")
     buf.write(f"# results_sha256: {results_digest}\n")
     buf.write(f"# manifest_sha256: {manifest_digest}\n")
@@ -760,6 +767,9 @@ def main():
     ap.add_argument("--out", help="absent output file path (default: stdout)")
     args = ap.parse_args()
 
+    if args.baseline or args.ablation_other_type:
+        # These two modes credit the checkout's own binaries to its revision.
+        ev.dune_build("src/FaultProbe.exe", "src/Main.exe", check=True)
     if args.baseline:
         text = run_baseline(jobs=args.jobs)
     elif args.ablation_other_type:

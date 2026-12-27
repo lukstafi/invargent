@@ -32,7 +32,9 @@ reads, `invargent_rev` dirty-tree scope and `unknown` revision, `parity_tally.lo
 `parity_tally.py`, `liquid/check.py`, and `doc/icfp27/gen_numbers.py`), and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, `floor_division.py`, and
 `setup.sh` (one-solver modes, unsupported-platform exit rules, and argument
-refusal, run against stub tools on PATH).
+refusal, run against stub tools on PATH). It also covers the scripts that build an
+executable and run it, where the environment or a parent workspace redirects a plain
+`dune build`, and the revision that `--no-build` records.
 With CI's warning setting, the smoke wrappers read only lines beginning
 with `ResourceWarning: unclosed file ` in `evaluate.py`, `floor_division.py`,
 and `gen_numbers.py`'s stderr.
@@ -88,9 +90,12 @@ from gen_numbers_test_support import run_gen_numbers_on_raw, run_gen_numbers_on_
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
 import gen_numbers  # noqa: E402
+import guard_holes  # noqa: E402
 import invariant_replay  # noqa: E402
 import parity_tally  # noqa: E402
 import pre_witness  # noqa: E402
+import regenerate  # noqa: E402
+import search_faults  # noqa: E402
 
 CHECK_FLAGS_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckProgramFlags.exe")
 CHECK_CYCLIC_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckCyclicTags.exe")
@@ -101,7 +106,7 @@ SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
 def setUpModule():
     # The tests run the dev executables, and the --no-build runs time the release
     # compiler, which a plain `dune build` leaves out.
-    subprocess.run(["dune", "build"], cwd=ROOT, check=True)
+    evaluate.dune_build(check=True)
     evaluate.prepare_compiler()
 
 
@@ -156,6 +161,11 @@ ANNOTATION_FLAGS = frozenset(
 def temp_parent():
     parent = os.environ.get("RUNNER_TEMP")
     return parent if parent and os.path.isdir(parent) else None
+
+
+def unbuilt_revision():
+    """What --no-build records in this checkout, or in an unpacked artifact."""
+    return evaluate.parse_header_meta(evaluate.toolchain(built=False))["invargent"]
 
 
 def _locale_env(locale):
@@ -448,6 +458,13 @@ class CompareTest(unittest.TestCase):
                       proc.stdout)
         self.assertIn("Only timings changed.", proc.stdout)
         self.assertNotIn("Build profile", self.compare(new, new).stdout)
+
+    def test_an_unverified_revision_is_reported_and_is_not_a_difference(self):
+        table = "# invargent: abc{}\nprogram,fixture_sha256,flags,verdict\np,a,,accepts\n"
+        proc = self.compare(table.format(""), table.format(evaluate.UNVERIFIED_REV),
+                            "--fail-on-diff")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("abc" + evaluate.UNVERIFIED_REV, proc.stdout)
 
     def test_schema_difference_compares_shared_fields_by_variant(self):
         baseline = (
@@ -2274,7 +2291,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             meta = evaluate.parse_header_meta(header)
             for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limits"):
                 self.assertTrue(meta.get(key), f"missing {key} in results.csv header")
-            self.assertEqual(meta["invargent"], evaluate.invargent_rev())
+            self.assertEqual(meta["invargent"], unbuilt_revision())
             self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(evaluate.EXE))
             expected_limits = (
                 "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), "
@@ -6237,10 +6254,30 @@ class BuildProfileTest(unittest.TestCase):
                     module.main()
                 self.assertFalse(out.exists())
 
+    def test_every_table_says_whether_its_compiler_was_built(self):
+        for module, options, program in (
+                (evaluate, [], "broader_guard"), (evaluate, ["--entry", "any"], "broader_guard"),
+                (evaluate, ["--export-only"], "broader_guard"),
+                (evaluate, ["--round-trip"], "broader_guard"),
+                (evaluate, ["--reached-only"], "broader_guard"),
+                (evaluate, ["--ablation"], "broader_guard"),
+                (evaluate, ["--ablation-single-pass"], "broader_guard"),
+                (floor_division, [], "liquid_bcopy")):
+            for skip, built in (([], True), (["--no-build"], False)):
+                with self.subTest(module=module.__name__, options=options, built=built), \
+                     tempfile.TemporaryDirectory(dir=temp_parent()) as out, \
+                     mock.patch.object(sys, "argv", [module.__name__, *skip, *options,
+                                                     "--out", out, program]), \
+                     mock.patch.object(evaluate, "prepare_compiler") as prepare, \
+                     mock.patch.object(evaluate, "toolchain", side_effect=KeyboardInterrupt) as lines:
+                    with self.assertRaises(KeyboardInterrupt):
+                        module.main()
+                    prepare.assert_called_once_with(build=built)
+                    self.assertEqual(lines.call_args.kwargs["built"], built)
+
     def test_a_dev_build_between_two_steps_leaves_the_measured_compiler(self):
         measured = evaluate.file_sha256(evaluate.EXE)
-        proc = subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT,
-                              capture_output=True, text=True)
+        proc = evaluate.dune_build("src/Main.exe", capture_output=True, text=True)
         # A suite that holds the build lock stops this build, and only dune says so.
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(evaluate.compiler_profile(evaluate.DEV_EXE), "dev")
@@ -6311,6 +6348,158 @@ class BuildProfileTest(unittest.TestCase):
         self.assertIn("# profile: release\n", stdout.getvalue())
         self.assertEqual([cmd[:4] for cmd in builds],
                          [["dune", "build", "--profile", "release"]] * 2)
+
+
+class RedirectedBuildTest(unittest.TestCase):
+    """Each script that builds an executable and runs it, on a small real project whose
+    default executables are stale and whose plain `dune build` puts its output elsewhere."""
+
+    PROGRAMS = ("Main", "GuardProbe", "FaultProbe", "CheckProgramFlags")
+    REDIRECTIONS = ("DUNE_BUILD_DIR", "workspace")
+
+    def executable(self, root, name):
+        return root / "_build/default/src" / (name + ".exe")
+
+    def version(self, path):
+        return subprocess.run([path], capture_output=True, text=True, check=True).stdout.strip()
+
+    @contextlib.contextmanager
+    def redirected(self, how):
+        """The root of the project, while `how` redirects a plain `dune build` there."""
+        env = {name: value for name, value in os.environ.items()
+               if name not in ("DUNE_BUILD_DIR", "DUNE_ROOT")}
+        with self.subTest(redirected_by=how), \
+             tempfile.TemporaryDirectory(dir=temp_parent()) as outer:
+            outer = Path(outer).resolve()
+            root = outer / "project"
+            (root / "src").mkdir(parents=True)
+            (root / "dune-project").write_text("(lang dune 3.0)\n", encoding="utf-8")
+            (root / "src/dune").write_text(
+                f"(executables (names {' '.join(self.PROGRAMS)}))\n", encoding="utf-8")
+            for program in self.PROGRAMS:
+                (root / "src" / (program + ".ml")).write_text(
+                    "let () = print_endline Version.name\n", encoding="utf-8")
+            version = root / "src/Version.ml"
+            version.write_text('let name = "stale"\n', encoding="utf-8")
+            subprocess.run(["dune", "build", "--root", root, "--build-dir", root / "_build",
+                            *(f"src/{program}.exe" for program in self.PROGRAMS)],
+                           cwd=root, env=env, check=True, capture_output=True)
+            self.assertEqual(self.version(self.executable(root, "Main")), "stale")
+            version.write_text('let name = "fresh"\n', encoding="utf-8")
+            if how == "workspace":
+                (outer / "dune-workspace").write_text("(lang dune 3.0)\n", encoding="utf-8")
+            else:
+                env[how] = str(outer / "elsewhere")
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(evaluate, "ROOT", str(root)):
+                yield root
+
+    def assertRunsFresh(self, script, root, *programs):
+        """Whether `script`, called with a hook, has built `programs` when it calls the hook."""
+        found = []
+
+        def hook(*_args, **_kwargs):
+            found.extend(self.version(self.executable(root, name)) for name in programs)
+            raise ValueError("the executables were read")
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                script(hook)
+            except (ValueError, SystemExit, subprocess.CalledProcessError):
+                pass
+        self.assertEqual(found, ["fresh"] * len(programs))
+
+    def test_guard_holes(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                def script(hook):
+                    with mock.patch.object(guard_holes, "run", hook), \
+                         mock.patch.object(evaluate, "load_programs",
+                                           return_value=[["p", "sprint", "", "", ""]]):
+                        guard_holes.main([])
+                self.assertRunsFresh(script, root, "GuardProbe")
+
+    def test_parity_tally(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                def script(hook):
+                    with mock.patch.object(parity_tally, "read_fixture_listing", hook), \
+                         mock.patch.object(evaluate, "DEV_EXE", str(self.executable(root, "Main"))):
+                        parity_tally.main([])
+                self.assertRunsFresh(script, root, "CheckProgramFlags", "Main")
+
+    def test_parity_tally_base_tree(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                self.assertEqual([self.version(path) for path in parity_tally.build_base_tree(str(root))],
+                                 ["fresh"] * 2)
+
+    def test_search_faults(self):
+        for mode, entry in (("--baseline", "run_baseline"),
+                            ("--ablation-other-type", "run_ablation_other_type")):
+            for how in self.REDIRECTIONS:
+                with self.redirected(how) as root:
+                    def script(hook):
+                        with mock.patch.object(search_faults, entry, hook), \
+                             mock.patch.object(sys, "argv", ["search_faults.py", mode]):
+                            search_faults.main()
+                    with self.subTest(mode=mode):
+                        self.assertRunsFresh(script, root, "FaultProbe", "Main")
+
+    def test_search_faults_patched_tree(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                with mock.patch.object(search_faults, "extract_revision"):
+                    built = search_faults.build_patched_binaries("a" * 40, None, root)
+                self.assertEqual([self.version(path) for path in built[:2]], ["fresh"] * 2)
+
+    def test_regenerate(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                def script(hook):
+                    with mock.patch.multiple(
+                            regenerate, ROOT=root, commit=mock.DEFAULT, check_checkout=mock.DEFAULT,
+                            check_versions=mock.DEFAULT, create_output=mock.DEFAULT), \
+                         mock.patch.object(search_faults, "check_patches"), \
+                         mock.patch.object(evaluate, "prepare_compiler"), \
+                         mock.patch.object(regenerate, "subprocess", mock.Mock(
+                             run=lambda cmd, **options: subprocess.run(cmd, **options)
+                             if cmd[0] == "dune" else hook())):
+                        regenerate.run(root.parent / "out", False, True, True)
+                self.assertRunsFresh(script, root, "GuardProbe", "FaultProbe", "Main")
+
+    def test_older_revisions(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                scratch = root.parent / "scratch"
+                scratch.mkdir()
+                execute = subprocess.run
+
+                def run(cmd, **options):
+                    # In place of the archive of an older revision.
+                    if cmd[0] == "tar":
+                        shutil.copytree(root, cmd[-1], dirs_exist_ok=True)
+                        Path(cmd[-1], "src/InvarGenT.ml").write_bytes(
+                            b"  | Checker.Rejected {msg; loc; _} ->\n")
+                        Path(cmd[-1], "src/dune").write_text("(executable (name Main) (modules Main Version))\n")
+                        return None
+                    return execute(cmd, **options)
+
+                with mock.patch.object(pre_witness, "git"), mock.patch.object(subprocess, "run", run):
+                    compiler = pre_witness.build_replay(scratch)
+                self.assertEqual(self.version(compiler), "fresh")
+
+    def test_the_measured_compiler(self):
+        for how in self.REDIRECTIONS:
+            with self.redirected(how) as root:
+                build_dir = root / "_build" / evaluate.MEASURED_PROFILE
+                exe = build_dir / "default/src/Main.exe"
+                exe.parent.mkdir(parents=True)
+                shutil.copy(self.executable(root, "Main"), exe)
+                with mock.patch.multiple(evaluate, MEASURED_BUILD_DIR=str(build_dir), EXE=str(exe)), \
+                     mock.patch.object(evaluate, "compiler_profile", return_value="release"):
+                    evaluate.prepare_compiler()
+                self.assertEqual(self.version(exe), "fresh")
 
 
 class CheckerTimeoutTest(unittest.TestCase):
@@ -7813,6 +8002,8 @@ class ParityTallyTest(unittest.TestCase):
                 self.assertEqual([heap[c] for c in parity_tally.REDUCER_COLUMNS],
                                  ["42", "1", "12828", "0"])
                 self.assertEqual([plus[c] for c in parity_tally.REDUCER_COLUMNS], ["0"] * 4)
+            header, _, _ = evaluate.read_csv_with_header(os.path.join(out, "head.csv"))
+            self.assertEqual(evaluate.parse_header_meta(header)["invargent"], unbuilt_revision())
 
     @staticmethod
     def suite_header(compiler, timeout=60000, revision=None):
@@ -10204,6 +10395,7 @@ class InvargentRevScopeTest(unittest.TestCase):
             prefix="invargent-no-git-", dir=temp_parent()
         ) as plain:
             self.assertEqual(recorded(), head)
+            self.assertEqual(unbuilt_revision(), head + evaluate.UNVERIFIED_REV)
 
             with self.subTest(case="no repository"), \
                  mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": os.path.dirname(plain)}), \
@@ -10339,6 +10531,19 @@ class InvargentRevScopeTest(unittest.TestCase):
                 evaluate.verify_ablation_inputs(csv_path, by_name)
                 evaluate.verify_ablation_inputs(csv_via_link, by_name)
 
+                # The digest ties a recheck to the binary that --no-build ran, but the
+                # rest of the checkout must still be at the recorded commit.
+                clean = read_text(csv_path)
+                for revision, refused in ((head, False), ("0" * 40, True)):
+                    Path(csv_path).write_text(clean.replace(
+                        f"invargent: {head}\n", f"invargent: {revision}{evaluate.UNVERIFIED_REV}\n"),
+                        encoding="utf-8")
+                    with self.subTest(unverified=revision), (
+                            self.assertRaisesRegex(SystemExit, "compiler revision mismatch")
+                            if refused else contextlib.nullcontext()):
+                        evaluate.verify_ablation_inputs(csv_path, by_name)
+                Path(csv_path).write_text(clean, encoding="utf-8")
+
                 # An unrelated file in the same custom directory must still fail.
                 unrelated = write_file("bench/run-a/unrelated.py", "x = 1\n")
                 try:
@@ -10414,17 +10619,17 @@ class InvargentRevScopeTest(unittest.TestCase):
                         self.assertTrue(os.path.exists(emitted_ex))
                         self.assertTrue(os.path.exists(emitted_univ))
                         header1, _, _ = evaluate.read_csv_with_header(floor_csv)
-                        self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head)
+                        self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head + evaluate.UNVERIFIED_REV)
 
                         floor_division.main()
                         header2, _, _ = evaluate.read_csv_with_header(floor_csv)
-                        self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
+                        self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head + evaluate.UNVERIFIED_REV)
 
                         unrelated = write_file("bench/run-floor/unrelated.py", "x = 1\n")
                         try:
                             floor_division.main()
                             header3, _, _ = evaluate.read_csv_with_header(floor_csv)
-                            self.assertEqual(evaluate.parse_header_meta(header3)["invargent"], dirty)
+                            self.assertEqual(evaluate.parse_header_meta(header3)["invargent"], dirty + evaluate.UNVERIFIED_REV)
                         finally:
                             os.remove(unrelated)
                 finally:
@@ -10488,19 +10693,19 @@ class InvargentRevScopeTest(unittest.TestCase):
                         rc1 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
                         self.assertEqual(rc1, 0)
                         header1, _, _ = evaluate.read_csv_with_header(parity_out)
-                        self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head)
+                        self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head + evaluate.UNVERIFIED_REV)
 
                         rc2 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
                         self.assertEqual(rc2, 0)
                         header2, _, _ = evaluate.read_csv_with_header(parity_out)
-                        self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
+                        self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head + evaluate.UNVERIFIED_REV)
 
                         unrelated = write_file("bench/run-parity/unrelated.py", "x = 1\n")
                         try:
                             rc3 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
                             self.assertEqual(rc3, 0)
                             header3, _, _ = evaluate.read_csv_with_header(parity_out)
-                            self.assertEqual(evaluate.parse_header_meta(header3)["invargent"], dirty)
+                            self.assertEqual(evaluate.parse_header_meta(header3)["invargent"], dirty + evaluate.UNVERIFIED_REV)
                         finally:
                             os.remove(unrelated)
                 finally:
@@ -10746,14 +10951,14 @@ class InvargentRevScopeTest(unittest.TestCase):
                 self.assertTrue(os.path.isfile(real_main))
                 self.assertFalse(os.path.exists(os.path.join(outside, "run-b")))
                 header, _, _ = evaluate.read_csv_with_header(real_main)
-                self.assertEqual(evaluate.parse_header_meta(header)["invargent"], head)
+                self.assertEqual(evaluate.parse_header_meta(header)["invargent"], head + evaluate.UNVERIFIED_REV)
 
                 # Run a second time while bench/run-b/parity.csv already exists so
                 # invargent_rev() exercises _repo_relpath() exclusion through the symlink.
                 rc2 = parity_tally.main(["--no-build", "--out", main_out, "demo"])
                 self.assertEqual(rc2, 0)
                 header2, _, _ = evaluate.read_csv_with_header(real_main)
-                self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
+                self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head + evaluate.UNVERIFIED_REV)
 
 
 class TestSetupSh(unittest.TestCase):
