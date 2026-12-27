@@ -2388,7 +2388,12 @@ let start_solver ?(timeout = !timeout_ms) ?hint () =
 let with_solver ?(timeout = !timeout_ms) ?hint k =
   let solver = start_solver ~timeout ?hint () in
   Fun.protect ~finally:(fun () -> Smt.close solver)
-    (fun () -> try k solver with Smt.Solver_failure msg -> solver_error ?hint msg)
+    (fun () ->
+       try
+         let result = k solver in
+         Smt.confirm_running solver;
+         result
+       with Smt.Solver_failure msg -> solver_error ?hint msg)
 
 (** Derive bounds from the original constructors, together with whether
     every derivation query received a definite verdict. *)
@@ -2679,9 +2684,12 @@ let commit_items session items =
   let next_state, _, _ = extend_state session.state items in
   session.state <- next_state
 
-(** Diagnose a missing solver even when a program had no obligations. *)
+(** Diagnose a missing solver, or one that has stopped, even when a program
+    had no obligations. *)
 let finish_session session =
-  if not session.checked_any then ignore (ensure_solver session)
+  if not session.checked_any then ignore (ensure_solver session);
+  try Option.iter Smt.confirm_running session.solver
+  with Smt.Solver_failure msg -> solver_error ?hint:session.solver_hint msg
 
 let with_session ?declarations ?solver_hint k =
   let session = open_session ?declarations ?solver_hint () in

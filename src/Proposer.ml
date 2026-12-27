@@ -178,9 +178,10 @@ let checker_agrees ~declarations items =
        Checker.log_file := "";
        Smt.log := None;
        match Checker.with_session ~declarations (fun session ->
-           checker_accept session items) with
-       | Accepted | Accepted_original -> Ok true
-       | Refuted _ | Undecided _ -> Ok false
+           match checker_accept session items with
+           | Accepted | Accepted_original -> Checker.finish_session session; true
+           | Refuted _ | Undecided _ -> false) with
+       | agrees -> Ok agrees
        | exception Defs.Report_toplevel (msg, _) -> Error msg)
 
 let gamma d = d.gamma
