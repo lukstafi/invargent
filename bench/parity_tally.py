@@ -167,15 +167,13 @@ together. Flag overrides are checked against the whole scope, so that a slice is
 refused only when the whole run would be.
 
 The separate `check-slices` command reads such CSVs, all of one side, and runs no
-compiler. It exits 0 only when they are the N slices of one run: each K of N
-once, and rows whose names are, without repetition, the names that every header
-counts. Their columns must agree, and so must every header line outside
-`SLICE_OWN_HEADERS` and `SLICE_BOX_HEADERS`. A line of the second kind may differ
-between boxes and is then reported. The compiler's digest may differ only when
-each header has a clean revision and says `compiler_source: built`, since
-`--no-build` can run a compiler of an older revision. It reads no cell but the
-name, so the outcomes, and the exit status of each slice's comparison, remain
-the reader's to check.
+compiler. It exits 0 only when they are the N slices of one run by one compiler:
+each K of N once, and rows whose names are, without repetition, the names that
+every header counts. Their columns must agree, and so must every header line
+outside `SLICE_OWN_HEADERS`, the digest of the compiler among them. It does not
+prove that this compiler was built from the revision in the headers, which is
+the checkout's. It reads no cell but the name, so the outcomes, and the exit
+status of each slice's comparison, remain the reader's to check.
 """
 import argparse
 import collections
@@ -261,8 +259,7 @@ REDUCER_COLUMNS = ("new_reducer_regions", "new_reducer_infeasible_stops",
 SLICE_HEADER = re.compile(
     r"([1-9][0-9]*)/([1-9][0-9]*) of ([0-9]+) fixtures, names_sha256 ([0-9a-f]{64})")
 SLICE_OWN_HEADERS = frozenset(
-    {"date", "box", "machine", "tally_slice", "compiler_source", "timeout_reruns", "undecided"})
-SLICE_BOX_HEADERS = frozenset({"compiler_sha256", "ocaml", "z3"})
+    {"date", "box", "machine", "tally_slice", "timeout_reruns", "undecided"})
 OUNIT_COORDINATOR = re.compile(r"\d{4}-\d{2}-\d{2}T\S+ \S+#00 ([IEW]): (.*)")
 OUNIT_RESULTS = (
     ("pass", "I", re.compile(r"Test (InvarGenT:.+) is successful\.")),
@@ -548,6 +545,8 @@ def read_slice(path):
     match = SLICE_HEADER.fullmatch(meta["tally_slice"])
     if match is None or int(match[1]) > int(match[2]):
         raise ValueError(f"malformed tally_slice header line: {meta['tally_slice']!r}")
+    if re.fullmatch(r"[0-9a-f]{64}", meta.get("compiler_sha256", "")) is None:
+        raise ValueError("no compiler_sha256 header line with a digest")
     if "program" not in fields or any(None in row or None in row.values() for row in rows):
         raise ValueError("malformed CSV row, or no program column")
     whole = int(match[2]), int(match[3]), match[4]
@@ -556,26 +555,20 @@ def read_slice(path):
 
 
 def slice_problems(runs):
-    """Say why `runs` are not the slices of one run, and what differs between their boxes."""
-    problems, notes = [], []
+    """Say why `runs` are not the slices of one run by one compiler."""
+    problems = []
 
     def values(key):
         return " and ".join(sorted({repr(run.meta.get(key)) for run in runs}))
 
     keys = {key for run in runs for key in run.meta} - SLICE_OWN_HEADERS
     differing = {key for key in keys if len({run.meta.get(key) for run in runs}) > 1}
-    # Without a build of a clean revision, only the digest identifies the compiler.
-    built = all(re.fullmatch(r"[0-9a-f]{40}", run.meta.get("invargent", ""))
-                and run.meta.get("compiler_source") == "built" for run in runs)
     for key in sorted(differing):
-        if key in SLICE_BOX_HEADERS and (built or key != "compiler_sha256"):
-            notes.append(f"{key} differs: {values(key)}")
-        else:
-            problems.append(f"{key} differs: {values(key)}")
+        problems.append(f"{key} differs: {values(key)}")
     if any(run.fields != runs[0].fields for run in runs):
         problems.append("the columns differ")
     if any(run.whole != runs[0].whole for run in runs):
-        return problems + [f"slices of different wholes: {values('tally_slice')}"], notes
+        return problems + [f"slices of different wholes: {values('tally_slice')}"]
 
     n, count, digest = runs[0].whole
     given = collections.Counter(run.k for run in runs)
@@ -586,7 +579,7 @@ def slice_problems(runs):
     if doubled:
         problems.append("given more than once: slice " + ", ".join(doubled))
     if missing or doubled:
-        return problems, notes
+        return problems
     names = collections.Counter(name for run in runs for name in run.names)
     repeated = sorted(name for name, times in names.items() if times > 1)
     if repeated:
@@ -594,7 +587,7 @@ def slice_problems(runs):
     if len(names) != count or names_digest(names) != digest:
         problems.append(f"the rows name {len(names)} fixtures, "
                         f"which are not the {count} that the headers count")
-    return problems, notes
+    return problems
 
 
 def check_slices(argv):
@@ -604,23 +597,22 @@ def check_slices(argv):
     ))
     parser.add_argument("csvs", nargs="+", metavar="CSV")
     args = parser.parse_args(argv)
-    runs, problems, notes = [], [], []
+    runs, problems = [], []
     for path in args.csvs:
         try:
             runs.append(read_slice(path))
         except (OSError, ValueError, csv.Error) as e:
             problems.append(f"{path}: {e}")
     if not problems:
-        problems, notes = slice_problems(runs)
-    for note in notes:
-        print(f"note: {note}")
+        problems = slice_problems(runs)
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if problems:
         return 1
     n, count, _ = runs[0].whole
     print(f"Complete: {n} slices with the {count} fixtures of scope "
-          f"{runs[0].meta.get('scope')} at {runs[0].meta.get('invargent')}")
+          f"{runs[0].meta.get('scope')}, run by one compiler "
+          f"(compiler_sha256 {runs[0].meta.get('compiler_sha256')})")
     return 0
 
 
@@ -1236,11 +1228,6 @@ def write_csv(path, rows, header_lines, *, cli_pass_counts=False, reducer_counts
             w.writerow(row)
 
 
-def compiler_source_header(built):
-    """Say whether this tally built the compiler, or was given one whose source it cannot know."""
-    return "compiler_source: " + ("built" if built else "unverified")
-
-
 def limits_header(infer_timeout, check_timeout):
     return (
         f"limits: InvarGenT {infer_timeout} s per run, "
@@ -1614,14 +1601,12 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header, ove
         ]
         base_tc = ev.toolchain(None, compiler=base_compiler, revision=base_revision,
                                exclude_paths=exclude_paths)
-        base_header = base_tc + [compiler_source_header(base_sha is not None)]
-        base_header += base_listing_header + base_slice + run_header
+        base_header = base_tc + base_listing_header + base_slice + run_header
 
         head_revision = "unknown (external --compiler)" if args.compiler else None
         head_tc = ev.toolchain(None, compiler=head_compiler, revision=head_revision,
                                exclude_paths=exclude_paths)
-        head_header = head_tc + [compiler_source_header(not (args.no_build or args.compiler))]
-        head_header += head_listing_header + head_slice + run_header
+        head_header = head_tc + head_listing_header + head_slice + run_header
 
         try:
             run_base = functools.partial(
@@ -1921,7 +1906,6 @@ def main(argv=None):
     tc = ev.toolchain(None, compiler=compiler, revision=revision,
                       exclude_paths=exclude_paths)
     header_lines = tc + listing_header + slice_header + [
-        compiler_source_header(not (args.no_build or args.compiler)),
         f"scope: {args.scope}",
         *flag_overrides_header(overrides),
         "search: new",

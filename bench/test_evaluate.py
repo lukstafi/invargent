@@ -8580,8 +8580,6 @@ class ParityTallyTest(unittest.TestCase):
                 self.assertEqual(status, 0, err)
                 self.assertIn(f"Complete: {len(paths)} slices with the 5 fixtures", out)
 
-            digest = "compiler_sha256: " + evaluate.file_sha256(compiler)
-            z3_line, = (line for line in read_text(two).splitlines() if line.startswith("# z3: "))
             last_row = read_text(two).splitlines()[-1]
             for label, paths, message in (
                 ("missing", [one], "missing: slice 2/2"),
@@ -8599,13 +8597,13 @@ class ParityTallyTest(unittest.TestCase):
                  "the rows name 5 fixtures, which are not the 5"),
                 ("other count", [edit(whole, "count.csv", " of 5 fixtures", " of 6 fixtures")],
                  "the rows name 5 fixtures, which are not the 6"),
+                ("no compiler digest",
+                 [edit(whole, "digest.csv", "# compiler_sha256: ", "# compiler: ")],
+                 "no compiler_sha256 header line"),
                 ("repeated row", [one, edit(two, "repeated.csv", last_row, last_row + "\n" + last_row)],
                  "more than one row for zip"),
                 ("other column", [one, edit(two, "column.csv", ",flags,", ",options,")],
                  "the columns differ"),
-                ("other compiler without a revision",
-                 [one, edit(two, "compiler.csv", digest, "compiler_sha256: " + "1" * 64)],
-                 "compiler_sha256 differs"),
             ):
                 with self.subTest(label):
                     status, out, err = main("check-slices", *paths)
@@ -8613,45 +8611,21 @@ class ParityTallyTest(unittest.TestCase):
                     self.assertIn(message, err)
                     self.assertNotIn("Complete", out)
 
-            # A build of a clean revision identifies the compiler, which another
-            # box builds into another binary. With `--no-build`, the binary may be
-            # left from an older revision.
-            fake_bin = os.path.join(scratch, "bin")
-            os.makedirs(fake_bin)
-            Path(fake_bin, "dune").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            os.chmod(os.path.join(fake_bin, "dune"), 0o755)
-
-            def checkout_tally(part, name, box, *extra):
-                exe = os.path.join(scratch, box)
-                Path(exe).write_text(f"#!/bin/sh\n# {box}\nexit 0\n", encoding="utf-8")
-                os.chmod(exe, 0o755)
-                path = os.path.join(scratch, name)
-                with mock.patch.dict(os.environ, PATH=fake_bin + os.pathsep + os.environ["PATH"]), \
-                     mock.patch.object(evaluate, "DEV_EXE", exe), \
-                     mock.patch.object(evaluate, "invargent_rev", return_value="a" * 40), \
-                     mock.patch.object(parity_tally, "read_fixture_listing",
-                                       return_value=(fixtures, "0" * 64)), \
-                     mock.patch.object(parity_tally, "_check_missing_examples"), \
-                     mock.patch.object(parity_tally, "run_tally", fake_tally), \
-                     mock.patch.object(parity_tally, "write_csv", write_rows):
-                    status, _, err = main("--slice", part, "--out", path, *extra)
-                self.assertEqual(status, 0, err)
-                return path
-
-            here = checkout_tally("1/2", "here.csv", "box-1")
-            there = checkout_tally("2/2", "there.csv", "box-2")
-            there = edit(there, "there-z3.csv", z3_line, "# z3: another build")
-            status, out, err = main("check-slices", here, there)
-            self.assertEqual(status, 0, err)
-            self.assertIn("note: compiler_sha256 differs", out)
-            self.assertIn("note: z3 differs", out)
-            stale = checkout_tally("1/2", "stale.csv", "box-0", "--no-build")
-            for paths in ([stale, there], [there, stale]):
-                status, out, err = main("check-slices", *paths)
-                self.assertEqual(status, 1, out)
-                self.assertIn("error: compiler_sha256 differs", err)
-            same = checkout_tally("2/2", "same.csv", "box-0", "--no-build")
-            self.assertEqual(main("check-slices", stale, same)[0], 0)
+            # One clean revision does not vouch for the binary that ran.
+            unknown = "invargent: unknown (external --compiler)"
+            here, there = (
+                edit(path, "clean-" + os.path.basename(path), unknown, "invargent: " + "a" * 40)
+                for path in (one, two))
+            self.assertEqual(main("check-slices", here, there)[0], 0)
+            for key in ("compiler_sha256", "ocaml", "z3"):
+                line, = (line for line in read_text(there).splitlines()
+                         if line.startswith(f"# {key}: "))
+                other = edit(there, key + ".csv", line, f"# {key}: " + "1" * 64)
+                for paths in ([here, other], [other, here]):
+                    with self.subTest(key):
+                        status, out, err = main("check-slices", *paths)
+                        self.assertEqual((status, out), (1, ""))
+                        self.assertIn(f"error: {key} differs", err)
 
             # Only slice 2 holds the fixture with the option.
             self.assertEqual(
@@ -9079,7 +9053,6 @@ class ParityTallyTest(unittest.TestCase):
                 for side in ("base", "head"):
                     path = os.path.join(out_dir, side + ".csv")
                     names[side, k] = [row["program"] for row in read_csv_rows(path)]
-                    self.assertIn("# compiler_source: built", read_text(path).splitlines())
             self.assertEqual(names, {
                 ("base", 1): ["alpha", "extra_unlisted"], ("head", 1): ["alpha"],
                 ("base", 2): [], ("head", 2): ["brand_new"],
@@ -9089,13 +9062,6 @@ class ParityTallyTest(unittest.TestCase):
                     os.path.join(aux_tmp, f"slice-{k}", side + ".csv") for k in (1, 2)])
                 self.assertEqual(rc, 0, out + err)
                 self.assertIn("Complete: 2 slices with the 2 fixtures of scope examples", out)
-
-            # `--no-build` leaves only the archived side's compiler verified.
-            run_in_repo(["--no-build", "--compare-base", base_rev, "--scope", "examples",
-                         "--jobs", "1", "--out", cmp_out])
-            for side, source in (("base", "built"), ("head", "unverified")):
-                self.assertIn(f"# compiler_source: {source}",
-                              read_text(os.path.join(cmp_out, side + ".csv")).splitlines())
 
             # Invalid base revision fails closed.
             rc_bad, _, err_bad = run_in_repo([
