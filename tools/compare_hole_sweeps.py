@@ -3,6 +3,7 @@
 
     python3 -B tools/compare_hole_sweeps.py BASE NEW DIR SEED/COUNT... [--jobs N]
                                             [--judge new|base|each] [--reuse OLD]
+                                            [--again]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and runs the wide sweeps of
@@ -25,6 +26,12 @@ excludes, a hole refused needlessly, or an exception that stopped the judge. The
 rows are compared without the lists of known disagreements, so adding an entry
 to a list hides nothing. When NEW draws a program that BASE does not, all its
 disagreements are new.
+
+With `--again`, a second pass tries more fillings on each report that the first
+one does not contradict. A report that they contradict is then a disagreement,
+and no longer counts as a right one that NEW withholds. The tool prints how many
+reports the second pass judged on each side. It takes several times as long as
+the first pass. The judge must know `INVARGENT_HOLE_SWEEP_AGAIN`.
 
 A sweep counts only when every family finished, when it wrote one file of rows
 for each, and when the two sides share a program. A file can be empty, because a
@@ -50,9 +57,11 @@ be deleted and DIR can be the next OLD. A DIR from before `--reuse` has no
 records.
 
 What it reads: the rows that `sweep_row` in `src/HoleFillTest.ml` writes. Each
-line is a JSON object with exactly the fields `program`, `mark`, `verdict` and
-`wrong`. Any other field, type or mark is an error, and so is a program that
-occurs twice in a file.
+line is a JSON object with exactly the fields `program`, `mark`, `verdict`,
+`again` and `wrong`. Any other field, type or mark is an error, and so is a
+program that occurs twice in a file. `again` says whether the second pass judged
+the report. A judge from before that pass writes no such field, so its rows count
+as not judged again, and `--again` refuses them.
 
 What it writes: DIR, which must not exist. Anything already at that path, a link
 included, is an error. DIR keeps both source trees with their builds, the logs,
@@ -151,21 +160,27 @@ def executable(tree, name):
     return str(tree / "_build" / "default" / "src" / f"{name}.exe")
 
 
-def read_rows(path):
-    """The rows of one family, by program."""
+def read_rows(path, again=False):
+    """The rows of one family, by program. With `again`, each must say whether
+    the second pass judged it."""
     text = path.read_text(encoding="utf-8")
     if text and not text.endswith("\n"):
         raise ToolError(f"{path}: the last line is cut short")
     rows = {}
     for number, line in enumerate(text.split("\n")[:-1], 1):
         row = json.loads(line)
-        if not (isinstance(row, dict) and row.keys() == {"program", "mark", "verdict", "wrong"}
+        if isinstance(row, dict) and not again:
+            row.setdefault("again", False)
+        if not (isinstance(row, dict)
+                and row.keys() == {"program", "mark", "verdict", "again", "wrong"}
                 and isinstance(row["program"], str) and row["mark"] in list(MARKS)
                 and isinstance(row["verdict"], str if row["mark"] != "-" else type(None))
+                and isinstance(row["again"], bool)
                 and isinstance(row["wrong"], list)
                 and all(isinstance(item, str) for item in row["wrong"])
                 and bool(row["wrong"]) == (row["mark"] == "!")):
-            raise ToolError(f"{path}:{number}: not a row of a hole sweep")
+            raise ToolError(f"{path}:{number}: not a row of a hole sweep, "
+                            "or one of a judge without the second pass")
         if row["program"] in rows:
             raise ToolError(f"{path}:{number}: a second row for one program")
         rows[row["program"]] = row
@@ -185,7 +200,7 @@ def solver():
     return [os.path.realpath(path), digest(path), version]
 
 
-def inputs(commit, judge, tree, seed, jobs):
+def inputs(commit, judge, tree, seed, jobs, again):
     """Everything that decides the verdicts of a sweep, as JSON holds it."""
     return {
         "commit": commit,
@@ -194,6 +209,7 @@ def inputs(commit, judge, tree, seed, jobs):
         "executables": [digest(executable(tree, name)) for name in ("Main", "Tests")],
         "sweeps": list(SWEEPS),
         "settings": {"INVARGENT_HOLE_SWEEP": seed, "INVARGENT_CHECK_TIMEOUT_MS": "60000",
+                     "INVARGENT_HOLE_SWEEP_AGAIN": "1" if again else "",
                      "OUNIT_SHARDS": str(jobs)},
         "runtime": {name: value for name, value in sorted(os.environ.items())
                     if name.startswith(RUNTIME)},
@@ -241,11 +257,11 @@ def run_sweep(commit, tree, directory, settings):
     return int(done[1])
 
 
-def sweep(commit, judge, tree, seed, jobs, old):
+def sweep(commit, judge, tree, seed, jobs, again, old):
     """The rows of all families, by family and program."""
     directory = tree.with_name(f"{tree.name}.sweep-{seed.replace('/', '-')}")
     directory.mkdir()
-    wanted = inputs(commit, judge, tree, seed, jobs)
+    wanted = inputs(commit, judge, tree, seed, jobs, again)
     found = finished_sweep(old, wanted) if old else None
     if found:
         print(f"The sweep {seed} of {commit} is reused from {found[0]}")
@@ -264,7 +280,7 @@ def sweep(commit, judge, tree, seed, jobs, old):
     if not found and len(files) != families:
         raise ToolError(f"{len(files)} files of rows for {families} families in {directory}")
     rows = {(path.stem, program): row
-            for path in files for program, row in read_rows(path).items()}
+            for path in files for program, row in read_rows(path, again).items()}
     # The renaming keeps a half-written record from ever having its final name.
     record = directory.with_name(directory.name + ".json")
     part = record.with_suffix(".part")
@@ -294,7 +310,8 @@ def compare(base, new):
           f"{len(new) - len(both)} only in the new commit")
     for name, rows in (("base", base), ("new", new)):
         counts = Counter(row["mark"] for row in rows.values())
-        print(f"  {name}: " + ", ".join(f"{counts[mark]} {MARKS[mark]}" for mark in MARKS))
+        print(f"  {name}: " + ", ".join(f"{counts[mark]} {MARKS[mark]}" for mark in MARKS)
+              + f"; {sum(row['again'] for row in rows.values())} judged again")
     changed = []
     for key in sorted(base.keys() | new.keys()):
         before, after = base.get(key), new.get(key)
@@ -339,7 +356,7 @@ def run(args):
     new_wrong = new_withheld = 0
     for seed in dict.fromkeys(args.seeds):
         print(f"== sweep {seed}")
-        rows = [sweep(commit, judge, tree, seed, args.jobs, args.reuse)
+        rows = [sweep(commit, judge, tree, seed, args.jobs, args.again, args.reuse)
                 for commit, judge, tree in zip(commits, judges, trees)]
         wrong, lost = compare(*rows)
         new_wrong, new_withheld = new_wrong + wrong, new_withheld + lost
@@ -366,6 +383,8 @@ def main(argv=None):
     parser.add_argument("dir", type=lambda path: Path(os.path.abspath(path)))
     parser.add_argument("seeds", nargs="+", type=seed_and_count, metavar="SEED/COUNT")
     parser.add_argument("--jobs", type=int, default=2, help="workers of each sweep")
+    parser.add_argument("--again", action="store_true",
+                        help="add the second pass, with more fillings")
     parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
                         help="the DIR of an earlier run, whose sweeps are used where nothing changed")
     parser.add_argument("--judge", choices=("new", "base", "each"), default="new",

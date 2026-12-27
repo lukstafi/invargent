@@ -46,7 +46,9 @@
     not be one that a filling makes reachable.
 
     A wide sweep draws more programs than the fixed run. {!conclude} says how
-    its last line and exit status tell a full sweep from one that stopped.
+    its last line and exit status tell a full sweep from one that stopped. With
+    {!second_pass_variable}, it tries {!further_fillings} on each report that
+    {!judge} finds no fault with, and {!judge_again} refutes some of those.
 
     The test leaves out guard holes, whose reports have no goal to fill. It asks
     the checker only about a filling that a report excludes. A lost requirement
@@ -205,6 +207,9 @@ let window = List.init 16 (fun i -> i - 4)
    that {!scoped_fillings} take in that window. *)
 let wide_window = List.init 25 (fun i -> i - 12)
 
+(* The same for the sums of {!further_fillings}, up to [u + v + 4]. *)
+let sums_window = List.init 53 (fun i -> i - 26)
+
 let equals v value = Terms.A (Terms.Num_atom (NumDefs.Eq
     (NumDefs.Lin (1, 1, v), NumDefs.Cst (value, 1), Defs.dummy_loc)))
 
@@ -346,6 +351,76 @@ let scoped_fillings source r =
          | _ -> [itself])
       | _ -> []) r.Holes.bindings
 
+(** Fillings for the second pass of a wide sweep, which are too many for the
+    first: sums over two variables, those that use a variable as a Boolean or
+    under a bound and return something else (#1254), and those that apply a
+    variable or take it apart (#1267). Each states only some inputs that suit
+    it, so it can show that a report excludes too much, and not that one admits
+    too much. *)
+let further_fillings source r =
+  let open Terms in
+  let integer t = TCons (CNam "Integer", [num t]) and bool = TCons (CNam "Bool", []) in
+  let constant c = NumDefs.Cst (c, 1) in
+  let defined = Option.map snd (rec_binding source) in
+  let variables = List.filter_map (function
+      | {Holes.name; scheme = [], _, ty; local = true} when Some name <> defined -> Some (name, ty)
+      | _ -> None) r.Holes.bindings in
+  let equal ty ty' = Eqty (ty, ty', Defs.dummy_loc) in
+  let filling label text facts ty =
+    {label = String.concat "" (String.split_on_char ' ' label); text = "(" ^ text ^ ")";
+     alternatives = [facts, ty]} in
+  (* A report can show an integer as a Boolean, and the other way round. *)
+  let numbers = List.filter_map (fun (v, ty) -> match ty with
+      | TVar _ | TCons (CNam ("Integer" | "Bool"), _) ->
+        let x = Defs.VNam (Defs.Int_sort, "value of " ^ v) in
+        Some (v, x, equal ty (integer (NumDefs.Lin (1, 1, x))))
+      | _ -> None) variables in
+  let signed (v, x, fact) sign =
+    (if sign = 1 then v else "neg " ^ v), [fact], [NumDefs.Lin (sign, 1, x)] in
+  let both (v, facts, x) (w, facts', y) = v ^ " + " ^ w, facts @ facts', x @ y in
+  let rec pairs = function
+    | [] -> []
+    | v :: rest -> List.map (fun w -> v, w) rest @ pairs rest in
+  let signs = [1; -1] in
+  let sums = List.concat_map (fun v -> List.map (signed v) signs) numbers
+             @ List.concat_map (fun (v, w) -> List.concat_map (fun s ->
+                 List.map (fun t -> both (signed v s) (signed w t)) signs) signs) (pairs numbers) in
+  (* Each one asks something of a variable. The filling returns another value. *)
+  let conditions =
+    List.map (fun (text, facts, sum) -> sp "positive (%s + -1)" text,
+      facts @ [A (Num_atom (NumDefs.Leq (constant 1, NumDefs.Add sum, Defs.dummy_loc)))]) sums
+    @ List.map (fun (v, _, _) ->
+        sp "(match %s with True -> 0 | False -> 0)" v, [equal (List.assoc v variables) bool])
+      numbers in
+  (* The first pass has tried most of these alone. So here a few that fit the
+     report are enough, and what it excludes comes from the condition. *)
+  let values = List.filteri (fun i _ -> i < 3)
+      (List.filter (fun (_, ty) -> fits ~values:wide_window r ty [])
+         (("True", bool)
+          :: List.map (fun c -> string_of_int c, integer (constant c)) [0; 1; -1; 4; -4]
+          @ List.map (fun (v, _, _) -> v, List.assoc v variables) numbers)) in
+  let parts (v, ty) =
+    let part what = TVar (Defs.VNam (Defs.Type_sort, sp "%s of %s" what v)) in
+    let apply argument given =
+      filling (sp "%s(%s)" v argument) (sp "%s %s" v argument)
+        [equal ty (Fun (given, part "result"))] (part "result") in
+    let applied = [apply "0" (integer (constant 0)); apply "True" bool] in
+    let taken_apart = List.map (fun (label, x) ->
+        filling (sp "%s(%s)" label v) (sp "match %s with (x, y) -> %s" v x)
+          [equal ty (TCons (tuple, [part "x"; part "y"]))] (part x)) ["first", "x"; "second", "y"] in
+    match ty with
+    | TVar _ -> applied @ taken_apart
+    | Fun _ -> applied
+    | TCons (c, [_; _]) when c = tuple -> taken_apart
+    | _ -> [] in
+  List.concat_map parts variables
+  @ List.concat_map (fun (text, facts, sum) -> List.map (fun c ->
+      filling (sp "%s+%d" text c) (sp "%s + %d" text c) facts
+        (integer NumDefs.(Add (constant c :: sum)))) [-4; -1; 1; 4]) sums
+  @ List.concat_map (fun (condition, facts) -> List.map (fun (value, ty) ->
+      let text = sp "let _ = %s in %s" condition value in filling text text facts ty)
+      values) conditions
+
 (* A caller can choose any type for [v], so nothing may depend on which. The
    equations of a signature, such as [a = Tag b], do not restrict the choice:
    inference puts [Tag b] for [a] in the type that it shows. *)
@@ -438,7 +513,7 @@ let same_parameters r taken =
    The report can also show a parameter with an index that the filled definition
    does not take. Then the two share no input, and the report is at fault when
    the filling fits it for no input at all. *)
-let excluded_by ?(callers = false) ~body r {alternatives; _} (vs, precondition, ty) =
+let excluded_by ?(callers = false) ?(values = wide_window) ~body r {alternatives; _} (vs, precondition, ty) =
   let rename = List.fold_left (fun sb v -> Defs.VarMap.add v
                                   (Defs.VNam (Defs.var_sort v, "filled " ^ Defs.var_str v)) sb)
       Defs.VarMap.empty vs in
@@ -449,7 +524,7 @@ let excluded_by ?(callers = false) ~body r {alternatives; _} (vs, precondition, 
   let facts = types @ same_parameters r taken @ Terms.hvsubst_formula rename precondition
               @ r.Holes.given in
   let fits_under phi = List.exists (fun (more, ty) ->
-      fits ~values:wide_window r ty (more @ phi)) alternatives in
+      fits ~values r ty (more @ phi)) alternatives in
   let some_input = ref false in
   not (at_all_inputs ~facts (inputs @ inner) (fun phi ->
       not (List.exists (fun (more, _) -> satisfiable (more @ phi)) alternatives)
@@ -510,8 +585,8 @@ let checked program holds = match infer_types ~check:true program with
 
 (* Whether the report wrongly excludes the filling, with which inference accepts
    the [program] and gives its definitions the [types]. *)
-let refutes ?callers ~body r filling program types =
-  let excluded types = excluded_by ?callers ~body r filling (List.assoc r.Holes.item types) in
+let refutes ?callers ?values ~body r filling program types =
+  let excluded types = excluded_by ?callers ?values ~body r filling (List.assoc r.Holes.item types) in
   excluded types && checked program excluded
 
 type verdict =
@@ -786,6 +861,20 @@ let judge ?(open_fillings = []) ?callers ?(site = Expression) ?(claim = Fun.id) 
         let excluded = names (fun (_, _, _, excluded) -> excluded) in
         compare_names r ~accepted ~lost ~excluded in
     Some (report, verdict)
+
+(** The labels of the {!further_fillings} that show that the report on the hole
+    of [source] excludes too much. It judges a report that {!judge} finds no
+    fault with. *)
+let judge_again ?callers ?(claim = Fun.id) source =
+  let body, _ = last_definition source in
+  match Option.map claim (report_of source) with
+  | Some ({Holes.status = Holes.Goal; _} as r) ->
+    List.filter_map (fun f ->
+        let program = filled_in_scope source f.text in
+        let outcome, types = infer_filled program in
+        if outcome = Accepted && refutes ?callers ~values:sums_window ~body r f program types
+        then Some f.label else None) (further_fillings source r)
+  | _ -> assert_failure ("no report to judge again: " ^ source)
 
 (* What an arm gets in place of its hole: the integers, [u : Integer n] and its
    negation. The facts of an arm bound [n], so the last two can suit one arm
@@ -2216,6 +2305,10 @@ let check_family_splits family =
 let sweep_variable = "INVARGENT_HOLE_SWEEP"
 let rows_variable = "INVARGENT_HOLE_SWEEP_DIR"
 
+(* Turns on the second pass of the sweeps that have one. *)
+let second_pass_variable = "INVARGENT_HOLE_SWEEP_AGAIN"
+let second_pass () = not (List.mem (Sys.getenv_opt second_pass_variable) [None; Some ""])
+
 let suite_name = "HoleFill"
 
 type sweep = {
@@ -2224,17 +2317,21 @@ type sweep = {
   judge : family -> string -> (string * verdict) option;
   keep : string -> bool;  (** Whether to judge this program. *)
   site : site;  (** What the judge puts at the hole of a drawn program. *)
+  again : (family -> string -> string list) option;
+  (** The second pass. A split reports what its hole reports, and the arms have
+      fillings of their own, so only the first sweep has one. *)
 }
 
 let sweeps = [
   { title = "#1100: wide sweep"; swept = families;
-    judge = judge_filled Expression; keep = (fun _ -> true); site = Expression };
+    judge = judge_filled Expression; keep = (fun _ -> true); site = Expression;
+    again = Some (fun { callers; _ } source -> judge_again ~callers source) };
   { title = "#1171: wide sweep of splits"; swept = families;
-    judge = judge_filled Split; keep = can_split; site = Split };
+    judge = judge_filled Split; keep = can_split; site = Split; again = None };
   { title = "#1207: wide sweep of arms"; swept = arm_families;
-    judge = judge_filled_arms; keep = (fun _ -> true); site = Expression };
+    judge = judge_filled_arms; keep = (fun _ -> true); site = Expression; again = None };
   { title = "#1206: wide sweep of refused splits"; swept = refused_families;
-    judge = judge_refused; keep = (fun _ -> true); site = Expression };
+    judge = judge_refused; keep = (fun _ -> true); site = Expression; again = None };
 ]
 
 let sweep_case { title; _ } family = String.concat ":" [suite_name; title; family.name]
@@ -2244,6 +2341,7 @@ type finished = {
   case : string;
   drawn : int;
   judged : int;
+  again : int;  (** The reports that the second pass judged too. *)
   raised : int;
   unlisted : int;  (** Disagreements that no list names, with the [raised]. *)
 }
@@ -2294,9 +2392,9 @@ let conclude ~sweep ~cases ~finished results =
   let is_finished (case, _) = List.exists (fun f -> f.case = case) finished in
   let missing = List.filter (fun result -> not (is_finished result)) ran in
   let total field = List.fold_left (fun sum f -> sum + field f) 0 finished in
-  let counts = sp "%d programs drawn, %d judged, %d stopped the judge, \
+  let counts = sp "%d programs drawn, %d judged, %d judged again, %d stopped the judge, \
                    %d disagreements outside the lists"
-      (total (fun f -> f.drawn)) (total (fun f -> f.judged))
+      (total (fun f -> f.drawn)) (total (fun f -> f.judged)) (total (fun f -> f.again))
       (total (fun f -> f.raised)) (total (fun f -> f.unlisted)) in
   if ran = [] then None
   else if missing <> [] then
@@ -2349,13 +2447,26 @@ let write_rows ~variable ~case ~row judged = match Sys.getenv_opt variable with
 
 (** [tools/compare_hole_sweeps.py] reads these fields and refuses others. The
     program is the one that the judge infers, with its [site] opened. *)
-let sweep_row site (source, verdict) = [
+let sweep_row site ((source, verdict), again) = [
   "program", Holes.json_string (open_site site source);
   "mark", Holes.json_string (String.make 1 (mark verdict));
   "verdict", Option.fold ~none:"null" ~some:(fun v -> Holes.json_string (show_verdict v)) verdict;
+  "again", string_of_bool again;
   "wrong", Holes.json_list (List.map Holes.json_string
                                (Option.fold ~none:[] ~some:wrong_items verdict));
 ]
+
+(* The verdict after the second pass, if there is one, and whether that pass
+   judged the report. It leaves out the reports that the first pass refutes. *)
+let judge_twice again family (source, verdict as first) = match again, verdict with
+  | Some again, Some (Agrees | Incomplete | Unsettled) ->
+    (match judge_each ~raised:(fun msg -> Raised msg) (fun source ->
+         match again family source with
+         | [] -> verdict
+         | labels -> Some (Excludes (String.concat " " labels))) [source] with
+     | [_, Some (Raised _) as stopped] -> stopped, false
+     | judged -> List.hd judged, true)
+  | _ -> first, false
 
 let sweep_family sweep family =
   match Sys.getenv_opt sweep_variable with
@@ -2368,18 +2479,20 @@ let sweep_family sweep family =
       | _ | exception (Scanf.Scan_failure _ | Failure _ | End_of_file) ->
         assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
     let drawn = programs ~seed ~count family in
-    let judged = judge_all (sweep.judge family) (List.filter sweep.keep drawn) in
+    let first = judge_all (sweep.judge family) (List.filter sweep.keep drawn) in
+    let rows = List.map (judge_twice (if second_pass () then sweep.again else None) family) first in
     write_rows ~variable:rows_variable ~case:(sweep_case sweep family)
-      ~row:(sweep_row sweep.site) judged;
+      ~row:(sweep_row sweep.site) rows;
+    let judged = List.map fst rows and again = List.length (List.filter snd rows) in
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
     let count kind = List.length (List.filter (fun (_, verdict) -> kind verdict) judged) in
     let raised = count (function Some (Raised _) -> true | _ -> false) in
     let with_verdict = count Option.is_some - raised in
-    Printf.printf "%s: %d programs judged: %d agree, %d incomplete, %d refused, %d unsettled, \
+    Printf.printf "%s: %d programs judged, %d of them again: %d agree, %d incomplete, %d refused, %d unsettled, \
                    %d with a lost requirement, %d with an excluded filling, \
                    %d refused needlessly; %d stopped the judge\n%!"
-      (sweep_case sweep family) with_verdict
+      (sweep_case sweep family) with_verdict again
       (count ((=) (Some Agrees))) (count ((=) (Some Incomplete)))
       (count ((=) (Some Refused)))
       (count ((=) (Some Unsettled)))
@@ -2388,7 +2501,7 @@ let sweep_family sweep family =
       (count ((=) (Some Refuses_needlessly))) raised;
     log_finished hole_sweep
       { case = sweep_case sweep family; drawn = List.length drawn;
-        judged = with_verdict; raised; unlisted = List.length found };
+        judged = with_verdict; again; raised; unlisted = List.length found };
     if found <> [] then
       assert_failure (String.concat "\n" (list_entries ~show:show_verdict
         (Printf.sprintf "%d disagreements outside the fixed run's list"
@@ -2409,9 +2522,9 @@ let check_rows () =
   let source = {|let f = fun u -> "\?"|} in
   List.iter (fun (verdict, mark, shown, wrong) ->
       assert_equal ~printer:Fun.id
-        (sp {|{"program": "let f = fun u -> \"\\?\"", "mark": "%s", "verdict": %s, "wrong": [%s]}|}
+        (sp {|{"program": "let f = fun u -> \"\\?\"", "mark": "%s", "verdict": %s, "again": false, "wrong": [%s]}|}
            mark shown wrong)
-        (Holes.json_object (sweep_row Expression (source, verdict)))) [
+        (Holes.json_object (sweep_row Expression ((source, verdict), false)))) [
     None, "-", "null", "";
     Some Agrees, "=", {|"Agrees"|}, "";
     Some Incomplete, "i", {|"Incomplete"|}, "";
@@ -2430,11 +2543,11 @@ let check_rows () =
     [{|"let f = fun u -> positive ?"|}; {|"let f = fun u -> positive (match True with ?)"|};
      {|"let f = fun u -> positive ?"|}; {|"let f = fun u -> positive ?"|}]
     (List.map (fun { site; _ } ->
-         List.assoc "program" (sweep_row site ({|let f = fun u -> positive ?|}, Some Agrees)))
+         List.assoc "program" (sweep_row site (({|let f = fun u -> positive ?|}, Some Agrees), true)))
         sweeps)
 
 let check_conclusion () =
-  let finished case unlisted = { case; drawn = 9; judged = 7; raised = 1; unlisted } in
+  let finished case unlisted = { case; drawn = 9; judged = 7; again = 4; raised = 1; unlisted } in
   let failure = OUnitTest.RFailure ("", None, None) in
   let ends (what, finished, results, expected) =
     assert_equal ~msg:what
@@ -2443,10 +2556,10 @@ let check_conclusion () =
       (Option.map (fun (line, status) -> "Hole sweep 7/9 is " ^ line, status) expected)
       (conclude ~sweep:"Hole sweep 7/9" ~cases:["a"; "b"] ~finished results) in
   let full unlisted =
-    sp "complete: all 2 families finished (18 programs drawn, 14 judged, \
+    sp "complete: all 2 families finished (18 programs drawn, 14 judged, 8 judged again, \
         2 stopped the judge, %d disagreements outside the lists)" unlisted in
   let short =
-    "INCOMPLETE: 1 of 2 families finished (9 programs drawn, 7 judged, \
+    "INCOMPLETE: 1 of 2 families finished (9 programs drawn, 7 judged, 4 judged again, \
      1 stopped the judge, 3 disagreements outside the lists). Not finished: b" in
   let open OUnitTest in
   List.iter ends ([
@@ -2500,6 +2613,27 @@ let refuted_claims =
     n, k, [], Admits "u+1";
   ]
 
+(* Wrong reports that only the second pass refutes, each with one filling that
+   does. The first three claim too narrow a type for a parameter, as the reports
+   before #1254 did. The last two are the reports before #1267. *)
+let claims_refuted_again =
+  let integer t = Terms.(TCons (CNam "Integer", [num t])) in
+  let index name = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, name)) in
+  let const c = NumDefs.Cst (c, 1) and any = Terms.TVar (Defs.VNam (Defs.Type_sort, "a")) in
+  let at_most a b = Terms.A (Num_atom (NumDefs.Leq (a, b, Defs.dummy_loc))) in [
+    {|let f = fun u v -> (fun x -> let _ = below u 3 in let _ = v + 1 in below x 3) ?|},
+    ["u", integer (index "n"); "v", integer (index "n")], integer (index "k"),
+    [at_most (index "k") (const 3)], "u+negv+4";
+    {|let f = fun u -> (fun x -> True) ?|},
+    ["u", integer (const 0)], any, [], "let_=positive(u+-1)inTrue";
+    {|let f = fun u -> (fun x -> True) ?|},
+    ["u", integer (index "n")], any, [], "let_=(matchuwithTrue->0|False->0)inTrue";
+    {|let rec g = fun u -> let _ = Two (g (fun z -> z), 0) in ?|},
+    ["u", any], integer (const 0), [], "u(0)";
+    {|let rec g = fun u -> let _ = positive (g (u, 0)) in ?|},
+    ["u", any], integer (index "n"), [at_most (const 0) (index "n")], "second(u)";
+  ]
+
 (* Reports before #1267 on a hole in a function inside the result. The type of
    the filled definition says there that the callers choose the type of [k]. *)
 let claims_inside_a_result =
@@ -2510,8 +2644,8 @@ let claims_inside_a_result =
     ["((fun k -> ?), True)"; "let rec h = fun k -> ? in (h, True)";
      "let rec h = fun k -> ? in let n = h in (n, True)"]
 
-let claimed parameters goal r =
-  {r with Holes.status = Holes.Goal; goal = Some goal; requires = [];
+let claimed ?(requires = []) parameters goal r =
+  {r with Holes.status = Holes.Goal; goal = Some goal; requires;
           bindings = List.map (fun (name, ty) ->
               {Holes.name; scheme = [], [], ty; local = true}) parameters}
 
@@ -2520,6 +2654,24 @@ let check_claim_inside_a_result (source, parameters, goal) =
   | Some (_, Excludes names) when List.mem "k" (split_names names) -> ()
   | found -> assert_failure (sp "k does not refute the report on %s: %s" source
                                (Option.fold ~none:"no report" ~some:(fun (_, v) -> show_verdict v) found))
+
+let check_refuted_again (source, parameters, goal, requires, label) =
+  let claim = claimed ~requires parameters goal in
+  let printer = Option.fold ~none:"no report" ~some:show_verdict in
+  assert_equal ~msg:source ~printer (Some Agrees) (Option.map snd (judge ~claim source));
+  let refuting = judge_again ~claim source in
+  assert_bool (sp "%s does not refute the report on %s, but these do: %s"
+                 label source (String.concat " " refuting)) (List.mem label refuting)
+
+(* A report that inference really gives, which no filling refutes. *)
+let check_kept_again () =
+  List.iter (fun source ->
+      assert_equal ~msg:source ~printer:(String.concat " ") [] (judge_again source)) [
+    {|let f = fun u v -> (fun x -> let _ = below u 3 in let _ = v + 1 in below x 3) ?|};
+    {|let f = fun u -> (fun x -> True) ?|};
+    {|let rec g = fun u -> let _ = positive (g True) in ?|};
+    (* The sum [u + 4] is 14 at an input that the condition covers. *)
+    {|let f = fun u -> (fun x -> let _ = (match u with y when u <= 10 -> positive x | _ -> True) in 0) ?|}]
 
 let check_refuted_claim ?incomplete (source, u, index, requires, verdict) =
   let integer t = Terms.(TCons (CNam "Integer", [num t])) in
@@ -3121,6 +3273,9 @@ let tests = suite_name >::: [
     "#1313: a failure without an answer refuses nothing" >:: check_failures;
     "#1267: a filling refutes a report inside the result" >:: (fun () ->
         List.iter check_claim_inside_a_result claims_inside_a_result);
+    "#1254: fillings of the second pass that refute a wrong report" >:: (fun () ->
+        List.iter check_refuted_again claims_refuted_again;
+        check_kept_again ());
     "#1242: a note does not hide a lost requirement" >:: (fun () ->
         List.iter (fun (incomplete, claim) -> check_refuted_claim ?incomplete claim)
           lost_beside_a_note;

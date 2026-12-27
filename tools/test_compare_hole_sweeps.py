@@ -41,17 +41,19 @@ for name, text in sweep["files"].items():
               encoding="utf-8") as out:
         if open("src/HoleFillTest.ml", encoding="utf-8").read() == "lenient":
             text = text.replace('"Agrees"', '"Agrees at least"')
+        if os.environ["INVARGENT_HOLE_SWEEP_AGAIN"]:
+            text = "".join(line + "\\n" for line in sweep["again"])
         out.write(text)
 print(f"Hole sweep {{os.environ['INVARGENT_HOLE_SWEEP']}} is {{sweep['end']}}")
 sys.exit(sweep["status"])
 """
 
-GOOD = {"program": "let f = ? → \u2028", "mark": "=", "verdict": "Agrees", "wrong": []}
+GOOD = {"program": "let f = ? → \u2028", "mark": "=", "verdict": "Agrees", "again": False, "wrong": []}
 
 
 def wrong(program, *items):
     return {"program": program, "mark": "!", "verdict": "wrong: " + ", ".join(items),
-            "wrong": list(items)}
+            "again": False, "wrong": list(items)}
 
 
 def text(*rows):
@@ -91,9 +93,10 @@ class CompareHoleSweepsTest(unittest.TestCase):
              "-c", "commit.gpgsign=false", *args],
             check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(self, *rows, status=3, end="complete: all 1 families finished (…)", files=None):
+    def commit(self, *rows, status=3, end="complete: all 1 families finished (…)", files=None,
+               again=()):
         sweep = {"files": {"a_family": text(*rows)} if files is None else files,
-                 "status": status, "end": end}
+                 "status": status, "end": end, "again": text(*again).split("\n")[:-1]}
         (self.repo / "sweep.json").write_text(json.dumps(sweep), encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", "a commit")
@@ -286,6 +289,34 @@ class CompareHoleSweepsTest(unittest.TestCase):
             # With the changed rows, the disagreement of `new` would be known.
             self.assertEqual((status, self.swept()), (1, ["base"]), out)
 
+    def test_the_second_pass_is_compared_and_kept_apart(self):
+        # The second pass contradicts the report of `one`, which `two` withholds.
+        refused = {**GOOD, "mark": "r", "verdict": "Refused"}
+        one = self.commit(GOOD, again=[{**wrong(GOOD["program"], "excludes u+v+1"), "again": True}])
+        two = self.commit(refused, again=[refused])
+        status, out = self.compare(one, two)
+        self.assertEqual(status, 0, out)
+        self.assertIn("0 disagree; 0 judged again\n", out)
+        self.assertIn("; 1 right reports of the base withheld", out)
+        first = self.root / "out1"
+        status, out = self.compare(one, two, options=["--again", "--reuse", first])
+        self.assertEqual((status, self.swept()), (0, ["base", "new"]), out)
+        self.assertIn("1 disagree; 1 judged again\n", out)
+        self.assertIn("; 0 right reports of the base withheld", out)
+        status, out = self.compare(two, one, options=["--again", "--reuse", self.root / "out2"])
+        self.assertEqual((status, self.swept()), (1, []), out)
+        self.assertIn("NEW DISAGREEMENT: excludes u+v+1\n", out)
+
+    def test_a_judge_without_the_second_pass(self):
+        row = {key: value for key, value in GOOD.items() if key != "again"}
+        old = self.commit(row, again=[row])
+        status, out = self.compare(old, old)
+        self.assertEqual(status, 0, out)
+        self.assertIn("; 0 judged again\n", out)
+        status, out = self.compare(old, old, options=["--again"])
+        self.assertEqual(status, 2, out)
+        self.assertIn("a judge without the second pass", out)
+
     def test_a_run_that_fails_leaves_its_finished_sweeps(self):
         base = self.commit(GOOD)
         unfinished = self.commit(GOOD, status=1)
@@ -379,7 +410,7 @@ class CompareHoleSweepsTest(unittest.TestCase):
         path = self.root / "rows.jsonl"
         # A row as `check_rows` of src/HoleFillTest.ml pins it.
         path.write_text(r'{"program": "let f = fun u -> \"\\?\"", "mark": "!", '
-                        r'"verdict": "Admits \"4 u+1\"", "wrong": ["admits 4", "admits u+1"]}' + "\n",
+                        r'"verdict": "Admits \"4 u+1\"", "again": false, "wrong": ["admits 4", "admits u+1"]}' + "\n",
                         encoding="utf-8")
         [(program, row)] = chs.read_rows(path).items()
         self.assertEqual((program, row["wrong"]), ('let f = fun u -> "\\?"', ["admits 4", "admits u+1"]))
@@ -389,7 +420,7 @@ class CompareHoleSweepsTest(unittest.TestCase):
                         text({**GOOD, "claim": None}), text({"program": "p"}),
                         *(text({**GOOD, **change}) for change in (
                             {"mark": "x"}, {"mark": "!"}, {"mark": "-"}, {"mark": ["="]},
-                            {"verdict": None}, {"wrong": ["admits 4"]}, {"wrong": ""},
+                            {"verdict": None}, {"again": 0}, {"wrong": ["admits 4"]}, {"wrong": ""},
                             {"mark": "!", "wrong": [4]}, {"program": 1}))):
             with self.subTest(content=content):
                 path.write_text(content, encoding="utf-8")
