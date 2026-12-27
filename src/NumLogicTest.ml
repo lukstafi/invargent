@@ -5597,12 +5597,14 @@ let tests = "NumLogic" >::: [
     let shared = ref 0 in
     for _ = 1 to 500 do
       let rows n = List.sort cmp_w (List.init (int 1 n) (fun _ ->
-          row [0, int 1 2; 1, int 1 2] (int (-3) 3))) in
+          row (List.filter (fun (_, k) -> k <> 0) [0, int 0 2; 1, int 1 2]) (int (-3) 3))) in
       let l1 = rows 4 and l2 = rows 12 in
       let merged = merge_one_nonredund ~cmp_w l1 l2 in
       if List.length merged < List.length l1 + List.length l2 then incr shared;
       assert_equal ~printer:string_of_int (List.length (plain l1 l2)) (List.length merged);
-      List.iter2 (fun a b -> assert_equal 0 (cmp_w a b)) (plain l1 l2) merged
+      List.iter2 (fun (a, c, _) (b, d, _) ->
+          assert_bool "another row" (compare_comb a b = 0 && Num.eq_num c d))
+        (plain l1 l2) merged
     done;
     assert_bool "some rows were dropped" (!shared > 100);
     let n = 4096 in
