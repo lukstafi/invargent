@@ -239,6 +239,12 @@ type guard_work_kind =
   | Guard_other_rows
 
 exception Guard_search_limit of string
+
+(** The inference that tests whether a guard is needed has spent its budget
+    ([GuardBudget.counting_charges]). It ends that inference: no strategy,
+    retry or probe may read it as a failure of its own (#1249). *)
+exception Confirmation_limit
+
 val guard_search_limit_msg : string
 val guard_projection_limit_msg : string
 val hidden_extremum_msg : string

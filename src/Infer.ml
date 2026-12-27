@@ -13279,13 +13279,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Proposer.restore saved)
         f in
     (* Why inference refuses an item when it tests a claim, if it does. *)
-    let confirming ?row_limit ~driver ordinal source rest =
-      match GuardBudget.counting_rows ?limit:row_limit (fun () ->
+    let confirming ?limit ~driver ordinal source rest =
+      match GuardBudget.counting_charges ?limit (fun () ->
           infer_one ~ordinal ~driver ~rigid_without_chi:true
             ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse
             ~on_holes:(Some ignore) source rest) with
       | Some () -> None
-      | None -> Some (`Out_of_rows, "the search stopped at this test's limit on numeric rows")
+      | None -> Some (`Out_of_budget, "the search stopped at this test's limit on numeric work")
       | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
                   | Report_toplevel (msg, _)) -> Some (`Refused, msg)
       | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
@@ -13346,13 +13346,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let scope = Proposer.gamma driver in
               (* The item's other holes stay open, and their reports are not
                  needed. *)
-              (* Only the question whether a guard is needed has a row limit.
+              (* Only the question whether a guard is needed has a limit.
                  Refusing an edit would lose a guard that may be right, and a
                  proposal has fewer steps already. *)
-              let row_limit = match filling with
-                | Says_nothing -> Some !GuardBudget.confirmation_rows
+              let limit = match filling with
+                | Says_nothing -> Some !GuardBudget.confirmation_limit
                 | Comparison _ -> None in
-              let infer () = confirming ?row_limit ~driver ordinal (packages, item) rest in
+              let infer () = confirming ?limit ~driver ordinal (packages, item) rest in
               match if proposed then with_fewer_steps infer else infer () with
               | None -> Ok (typed scope driver)
               | Some refusal -> Error refusal) in
@@ -13444,7 +13444,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                  still object. A proposal would hide that nobody asked it. *)
               | Ok (Error msg) ->
                 Holes.withdraw_not_needed (first_line msg) {r with proposals = lazy []}
-              | Error (`Out_of_rows, reason) -> Holes.withdraw_not_needed reason r
+              | Error (`Out_of_budget, reason) -> Holes.withdraw_not_needed reason r
               | Ok (Ok false) | Error (`Refused, _) -> r)
            | _ -> r)
         | Some { Holes.guard_edit = Some edit; _ } ->

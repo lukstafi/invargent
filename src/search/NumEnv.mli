@@ -140,8 +140,8 @@ type t = {
   strategy_mark : strategy -> unit;
   traced : unit -> bool;
   on_event : event -> unit;
-  spend_rows : int -> unit;
-    (** Told of the rows that {!counted_row_charge} accepts. *)
+  count_charge : int -> unit;
+    (** Told of each charge that {!counted_row_charge} accepts. *)
   on_validate : (validate_solve -> unit) option;
   on_region : (region_solve -> unit) option;
   reducer_stats : NumLinear.lp_reduce_stats option;
@@ -163,8 +163,8 @@ val use_affine_fit : t -> bool
 val use_joint_fit : t -> bool
 val use_guard_fit : t -> bool
 
-(** Row charge bounded by the given limit, which also tells [env.spend_rows]
-    of each row. *)
+(** Row charge bounded by the given limit, which also tells [env.count_charge]
+    of each charge. *)
 val counted_row_charge : ?on_limit:(int -> unit) -> t -> int -> int -> unit
 
 (** Row charge bounded by [env.knobs.search_max_rows] emitting {!Limit} on

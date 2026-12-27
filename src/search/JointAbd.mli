@@ -35,8 +35,9 @@ type signal =
   | Failed  (** The fail limit was exhausted and the probe was inconclusive. *)
 
 (** Exceptions that no probe may read as an inconclusive answer:
-    [Out_of_memory], [Stack_overflow], [Sys.Break], [NumLogic.Unsorted_row] and
-    [Defs.Attempt_timeout] (bare or wrapped in [Fun.Finally_raised]). *)
+    [Out_of_memory], [Stack_overflow], [Sys.Break], [NumLogic.Unsorted_row],
+    [NumDefs.Confirmation_limit] and [Defs.Attempt_timeout] (bare or wrapped in
+    [Fun.Finally_raised]). *)
 val must_escape : exn -> bool
 
 (** [run ?probe_unsolvable ~sort ~limit ~observe ~note ~taut ~cut ~attempt

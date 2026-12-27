@@ -9,30 +9,32 @@ open NumDefs
 let guard_abduction_work = ref 8_000_000
 let search_max_rows = ref 8_192
 let abd_timeout_count = ref 1000
-let confirmation_rows = ref 1_000_000
+let confirmation_limit = ref 1_000_000
 
-type row_count = { limit : int option; mutable rows : int }
-exception Rows_spent
+type charge_count = { limit : int option; mutable charged : int; mutable spent : bool }
 
-let active_rows : row_count option ref = ref None
+let active_count : charge_count option ref = ref None
 
-let spend_rows n =
-  match !active_rows with
+let count_charge n =
+  match !active_count with
   | None -> ()
   | Some count ->
-    count.rows <- count.rows + n;
-    if Option.fold ~none:false ~some:(fun limit -> count.rows > limit) count.limit
-    then raise Rows_spent
+    (* The caller has not done the work of a refused charge. A smaller charge
+       could still fit, so the count stays spent. *)
+    if count.spent
+    || Option.fold ~none:false ~some:(fun limit -> n > limit - count.charged) count.limit
+    then (count.spent <- true; raise Confirmation_limit);
+    count.charged <- count.charged + n
 
-let counting_rows ?limit f =
-  let count = { limit; rows = 0 } in
-  let previous = !active_rows in
-  active_rows := Some count;
+let counting_charges ?limit f =
+  let count = { limit; charged = 0; spent = false } in
+  let previous = !active_count in
+  active_count := Some count;
   Fun.protect
     ~finally:(fun () ->
-        active_rows := previous;
-        Trace.confirmation_rows count.rows limit)
-    (fun () -> try Some (f ()) with Rows_spent -> None)
+        active_count := previous;
+        Trace.confirmation_charges count.charged limit)
+    (fun () -> try Some (f ()) with Confirmation_limit -> None)
 
 type guard_hooks = {
   spend_work : guard_work_kind -> int -> unit;
@@ -173,7 +175,7 @@ let traced_row_charge check =
   let limit = !search_max_rows in
   let charge =
     NumLogic.row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit) in
-  fun n -> charge n; spend_rows n
+  fun n -> charge n; count_charge n
 
 let search_row_charge check =
   charge_guard_rows (traced_row_charge check)

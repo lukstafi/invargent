@@ -493,11 +493,7 @@ module Make
             with Terms.Contradiction _ | NumLogic.Projection_limit _ -> [] in
           if states = [] then (fun _ -> false)
           else
-            let local_charge () =
-              let rows = ref 0 in
-              fun n ->
-                rows := !rows + n;
-                if !rows > 256 then raise (NumLogic.Projection_limit Rows) in
+            let local_charge () = NumEnv.counted_row_charge env 256 in
             let holds_leq (eqs, ineqs) w =
               let w' = NumLogic.subst_w ~cmp_v eqs w in
               NumLogic.taut_w false w'

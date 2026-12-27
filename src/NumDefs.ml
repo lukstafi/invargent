@@ -854,6 +854,7 @@ type guard_work_kind =
   | Guard_other_rows
 
 exception Guard_search_limit of string
+exception Confirmation_limit
 let guard_search_limit_msg = "guarded numeric abduction exhausted its work limit"
 let guard_projection_limit_msg =
   "guarded numeric abduction reached repeated projection row limits"
