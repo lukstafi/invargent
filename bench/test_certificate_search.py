@@ -919,11 +919,14 @@ class RegenerationCommandTests(unittest.TestCase):
         prov = json.loads(
             (e2.DEFAULT_OUT_DIR / "provenance.json").read_text(encoding="utf-8")
         )
-        # The committed run probed the legacy E1 pin's stubs with the default probe,
-        # which the script of that revision left to the reader to build.
+        # The committed run probed the legacy E1 pin's stubs with the default probe.
+        command = e2._build_regen_command(args, "ShapeProbe.exe")
+        self.assertNotIn("dune", command)
+        # The archived run came from a script that left the build to the reader. A run
+        # of the present script records no such step, and its results must pass too.
         self.assertEqual(
-            "dune build src/ShapeProbe.exe && " + e2._build_regen_command(args, "ShapeProbe.exe"),
-            prov["regeneration_command"],
+            prov["regeneration_command"].removeprefix("dune build src/ShapeProbe.exe && "),
+            command,
         )
 
 
