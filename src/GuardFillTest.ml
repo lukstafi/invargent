@@ -301,6 +301,38 @@ let captured choice definition call =
 let uncalled choice first rest =
   returning "()" ("let rec h y = " ^ first ^ rest ^ " in ()") false (choose choice)
 
+(* A guard that can need arithmetic, in a program that has none, and a second
+   definition before [f] or after it (#1238). *)
+let beside_definition (a, b, c) choice (written, (before, after)) =
+  Printf.sprintf "external let need : ∀i, j[%d ≤ %d i + %d j]. Integer i → Integer j → () = \
+                  \"fun _ _ -> ()\"\n" c a b
+  ^ before ^ "let f" ^ (if written then " : ∀i, j. Integer i → Integer j → () = fun x y -> "
+                        else " x y = ") ^ choice ^ after
+
+let needing_choices = [
+  "if ? then need x y else ()"; "match x with _ when ? -> need x y | _ -> ()";
+  "let u = (if ? then (need x y; 4) else 4) in ()";
+  "let rec k z = if ? then (need z y; k z) else () in k x";
+]
+
+let either_way seconds = List.concat_map (fun written ->
+    List.map (fun second -> written, second) seconds) [true; false]
+let on_both_sides definition = [definition ^ "\n", ""; "", "\n" ^ definition]
+
+let caller = "", "\nlet later () = f 0 3"
+let plain_definition = "let h : ∀n. Integer n → () = fun x -> if x <= 0 then () else ()"
+(* This [assert false] needs no assertion goal. *)
+let checked_definition =
+  "let h : ∀n[1 ≤ n]. Integer n → () = fun x -> match x with y when y <= 0 -> assert false | _ -> ()"
+(* This one needs a goal, and the first arithmetic in a program turns goals off.
+   Inference takes two seconds for the definition. *)
+let goal_definition = {|datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+let rec run : ∀x, n[1 ≤ x ∧ x ≤ n ∧ n ≤ 2]. Integer n → Nat → ∃l[0 ≤ l ∧ l ≤ n ∧ min (l + 1 + -x, x + 1 + -l) ≤ 0]. Integer l =
+  fun size -> efunction Z -> 0 | S d -> let prior = run size d in
+    (match prior with r when 1 <= r && r <= size -> assert false | _ -> 0)|}
+
 let inner_index = "#1154: no claim where the inner branches need one index"
 let no_answer =
   "#1313: a type error that no guard repairs, where inference gives up on some guards"
@@ -468,6 +500,19 @@ let families = [
            ["assert num v <= z + (g y); assert num z + (g y) <= v; ()";
             "assert num v <= z + (g y); ()"; "assert num z <= (g y); assert num (g y) <= z; ()"]);
     marks = "r=r==rrrr=r==rrrrr=rrrrrrrrrrr=rr==rrrr=r==rrrrr==r=";
+    known = [] };
+  { name = "a guard that brings the first arithmetic"; step = 5;
+    programs = combine beside_definition
+        [1, -1, 1; 2, -1, 0; 1, 1, 3; -1, -1, 2; 1, 2, 1; 1, -1, 0; 1, 0, 1]
+        needing_choices
+        (either_way (("", "") :: caller :: on_both_sides plain_definition
+                     @ on_both_sides checked_definition));
+    marks = "=rr====rr====rr====rr====rr====rr====rr====rr=======================";
+    known = [] };
+  { name = "a guard that turns off an assertion goal"; step = 11;
+    programs = combine beside_definition [1, -1, 1; 1, -1, 0] needing_choices
+        (either_way (on_both_sides goal_definition));
+    marks = "rr=";
     known = [] };
 ]
 
