@@ -44,11 +44,21 @@ module Make
       implies every conclusion that has no premise. It then implies each
       conclusion whose premise follows from those, and so on.
 
+      With [arms_live], the contradiction is shown only for an answer that keeps
+      reachable each branch that the search does not set aside. It can then use
+      the premise of one such branch.
+
+      A premise also holds when choosing the variables that only its branch
+      binds makes it hold. These are universal variables of [q], other than the
+      [params] that an answer can restrict. By default there are none.
+
       The location names exactly the calls that one contradiction needs. After
       [checks] satisfiability and implication checks the work stops. A
       contradiction found by then is still reported, but the location names no
       call unless each one was shown to be needed. *)
-  val forced_clash : ?checks:int -> (formula * formula) list -> Defs.loc option
+  val forced_clash :
+    ?checks:int -> ?arms_live:bool -> ?q:Defs.quant_ops -> ?params:Defs.VarSet.t ->
+    (formula * formula) list -> Defs.loc option
 
   (** Core branch-abduction engine (split, unsplit fallback, constant retry,
       kept-dead retry) returning the raw answer or [Terms.Suspect] alongside

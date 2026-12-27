@@ -11482,7 +11482,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       let curried arms = "let f x y = let rec g k m = " ^ arms ^ " in g x y" in
       (* The arms disagree within one call. *)
       untypable ~above:Num_budget ~below:Num_budget (loop "if ? then k else k + 1");
-      untypable ~above:Num_budget ~below:Num_budget ~at:Num_budget
+      untypable ~above:Num_budget ~below:Num_budget
         (loop "if ? then (let _ = g (k - 1) in k) else k + 1");
       untypable (loop "if ? then (k, 1) else (k, 2)");
       let bounded = loop "if x <= k then (if ? then g (k - 1) else k) else x" in
@@ -11509,7 +11509,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
         refused_all ?above ?below ?at source in
       refused_by_bounds ~above:Num_budget ~below:Num_deadcode
         (succ ^ loop "if ? then k else succ k");
-      refused_by_bounds ~above:Num_budget ~below:Num_budget ~at:Num_budget
+      refused_by_bounds ~above:Num_budget ~below:Num_budget
         (succ ^ loop "if ? then succ k else k");
       refused_by_bounds (zero ^ loop "if ? then g (k - 1) + 1 else zero k");
       not_needed (succ ^ loop "if ? then succ k else k + 1");
@@ -11521,7 +11521,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
         (bigger ^ loop "if ? then k else bigger k");
       refused_by_bounds ~above:Num_budget ~below:Num_budget
         (bigger ^ operand "if ? then k else bigger k");
-      refused_by_bounds ~above:Num_budget ~below:Num_budget ~at:Num_budget
+      refused_by_bounds ~above:Num_budget ~below:Num_budget
         (pos ^ loop "if ? then 0 - 1 else pos k");
       undecided (bigger ^ "let f : ∀n. Integer n → Integer n = fun k -> if ? then k else bigger k");
       (* Nor does an unrelated index with one bound hide a difference, or
@@ -11686,7 +11686,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       (* A result proposed for the calls has to meet the requirements of the
          [else] arm too. *)
       let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
-      refused_open ~above:Num_budget ~below:Num_budget
+      refused_open
         (need_pos ^ loop "if ? then g (k - 1) + 1 else (need_pos 0; k + 1)");
       (* Inference gives the argument of a call one index, also where the
          branches of an inner [if] give it several (#1154). *)
@@ -12533,7 +12533,7 @@ let f : ∀k, n. Integer k → Integer n → () = fun x z -> need_max x z (if ? 
       kept "(let y = 0 in y)" "(let z = 0 in z)";
       (* The index is bound inside the arm. *)
       let base = "(let w = k in w + 1)" in
-      withheld ~base Num_budget "(let y = k in y + 1)" "(let u = k in u + 2)";
+      withheld ~base Num_abduction "(let y = k in y + 1)" "(let u = k in u + 2)";
       kept ~base "(let y = k in y + 1)" "(let u = k in u + 1)");
   "#773 guard: incompatible calls and results withhold the edit" >:: (fun () ->
       let guard body =
@@ -20696,15 +20696,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
           let header =
             "datatype Packet : int\n\
              datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n\
-             external let need_neg : ∀n[n ≤ -1]. Integer n → Bool = \"fun _ -> true\"\n" in
-          let num_timeout_vs_deadcode =
-            header ^
-            "let rec loop : ∀n[_]. Packet n → Integer n → Bool =\n\
-               fun p x -> if x <= 0 then need_neg x else loop p (x - 1)\n" in
-          let unpacked_retry =
-            header ^
-            "let rec loop : ∀n[_]. Packet n → Integer n → Bool =\n\
-               fun p x -> match p with Pack _ -> if x <= 0 then need_neg x else loop p (x - 1)\n" in
+             " ^ positive_and_below ^
+            "let rec loop : ∀n, k, m[_]. Packet n → Integer n → Integer k → Integer m → Bool =\n\
+               fun p x w v -> " in
+          (* No bound on [m] suits both signs of [w], and no contradiction is shown.
+             [Pack] makes the arm of a negative [x] dead. *)
+          let signs = "if w <= 0 then below v (-1) else if x <= (-1) then positive v else positive v\n" in
+          let num_timeout_vs_deadcode = header ^ signs in
+          let unpacked_retry = header ^ "match p with Pack _ -> " ^ signs in
           let saved_flags = Defs.save_solver_flags () in
           Fun.protect
             ~finally:(fun () -> Defs.restore_solver_flags saved_flags)
@@ -21229,6 +21228,70 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_bool ("missing suggestion:\n" ^ out) (contains out dead_code_hint);
           let status, out = run ["-allow_dead_code"] dead_arm in
           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
+        "#1202: a contradiction in one arm names its calls" >:: (fun () ->
+          let run flags source = run_invargent_cli_on_source ("-no_ml" :: flags) source in
+          (* The indices of [Zero] and [Twice] are equal, in different words. *)
+          let gates x = positive_and_below ^
+            "datatype Gate : int\n\
+             datacons Zero : Gate 0\n\
+             datacons Twice : ∀n[2 n = 0]. Gate n\n\
+             let f = fun u v -> (fun x -> match u with\n\
+            \  | Zero when x <= 5 -> positive v\n\
+            \  | Twice when x <= 5 -> below v x\n\
+            \  | _ -> True) (" ^ x ^ ")\n" in
+          let both = ["line 7, characters 24-34"; "line 8, characters 25-34"] in
+          assert_clash ~span:"lines 7-8, characters 14-34" ~calls:both (run [] (gates "-1"));
+          (* An answer that makes both arms dead exists, so the limit is to blame. *)
+          let out = assert_numeric_refusal
+              (run ["-allow_dead_code"; "-num_abduction_timeout"; "1"] (gates "-1")) in
+          assert_bool ("missing limit hint:\n" ^ out)
+            (contains out "Perhaps increase the -num_abduction_timeout parameter.");
+          assert_scheme ~check:true "∀k, n[n ≤ 1 ∧ 0 ≤ n]. Gate k → Integer n → Bool" "f"
+            (gates "1"));
+        "#1202: -allow_dead_code is suggested only when it helps" >:: (fun () ->
+          let run flags source = run_invargent_cli_on_source ("-no_ml" :: flags) source in
+          let hinted msg expected out =
+            assert_equal ~msg:(msg ^ ":\n" ^ out) ~printer:string_of_bool expected
+              (contains out dead_code_hint) in
+          let sign known = positive_and_below ^
+            "let f = fun u v w -> " ^ known ^ " (fun x -> match u with\n\
+            \  | y when w <= 0 -> below v x | y when 1 <= w -> positive v | _ -> True) (-1)\n" in
+          (* The search does not find the answer that excludes an arm. *)
+          let steps = ["-num_abduction_timeout"; "30000"] in
+          hinted "a retry fails" false (assert_numeric_refusal (run steps (sign "")));
+          ignore (assert_numeric_refusal (run ("-allow_dead_code" :: steps) (sign "")));
+          (* The retry cannot read a pipe again. *)
+          let piped = with_export_dir (fun dir ->
+              let file = Filename.concat dir "source.gadt" in
+              write_text_file file (sign "");
+              let ic = Unix.open_process_in
+                  (Filename.quote_command "cat" [file] ^ " | " ^
+                   Filename.quote_command (sibling_exe MainExePath.path)
+                     ("-no_ml" :: "-no_sig" :: steps @ ["/dev/stdin"])) in
+              let out = In_channel.input_all ic in
+              Unix.close_process_in ic, out) in
+          hinted "a retry on a pipe fails" false (assert_numeric_refusal piped);
+          let known = sign "let _ = below w 0 in" in
+          let status, out = run [] known in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          hinted "a retry succeeds" true out;
+          let status, out = run ["-allow_dead_code"] known in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+          let before = "let g = fun x -> positive x\n"
+          and dead = "let f = fun u v -> match u with y when 1 <= v -> below v 0 | _ -> True\n" in
+          let out = assert_numeric_refusal (run ["-inform"] (positive_and_below ^ before ^ dead)) in
+          hinted "after another definition" true out;
+          let printed = List.filter (String.starts_with ~prefix:"val g")
+              (String.split_on_char '\n' out) in
+          assert_equal ~msg:("the retry prints nothing:\n" ^ out) ~printer:string_of_int
+            1 (List.length printed);
+          (* The flag gets past [f], and the error after it needs another fix. *)
+          hinted "before an ill-typed definition" true
+            (assert_numeric_refusal (run [] (positive_and_below ^ dead ^
+               "let h = fun x -> match x with True -> 1 | False -> True\n")));
+          hinted "in a program with a hole" true
+            (assert_numeric_refusal (run [] (positive_and_below ^
+               "let g = fun x -> positive ?\n" ^ dead))));
         "#1202: an error of another sort keeps its span" >:: (fun () ->
           List.iter (fun (sort, v) ->
               let status, out = run_invargent_cli_on_source ["-no_ml"]

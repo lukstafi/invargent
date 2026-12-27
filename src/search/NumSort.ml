@@ -89,7 +89,14 @@ module Make
 
   let implies_cnj state f = Prim.implies_cnj state f
 
-  let forced_clash ?(checks = clash_checks) brs =
+  type facts = {
+    state : state;
+    known : VarSet.t;  (* the variables of [state] *)
+    assumed : VarSet.t;  (* those of the premises and choices behind it *)
+  }
+
+  let forced_clash ?(checks = clash_checks) ?(arms_live = false)
+      ?(q = Defs.empty_q) ?(params = VarSet.empty) brs =
     let left = ref checks in
     let check run =
       decr left;
@@ -100,31 +107,74 @@ module Make
       | Prim.Nonlinear_elimination | NumLogic.Nonlinear_elimination
       | NumDefs.Coefficient_overflow _ -> true
       | _ -> false in
+    let satisfiable ?state f =
+      check (fun ~max_rows -> Prim.satisfiable ~max_rows ?state f) in
+    let independent u v =
+      match q.cmp_v u v with
+      | Left_of -> true
+      | Same_quant | Right_of -> u <> v && q.uni_v u
+      | Same_params -> false in
+    (* A pattern binds an index of its own, [v], and its premise equates [v]
+       with the index [t] of the value matched. What an arm concludes holds for
+       every [v], so also for the one that is [t], unless [t] depends on [v].
+       What is [assumed], an earlier choice included, has to stay true for that
+       [v]. *)
+    let binds {known; assumed; _} = function
+      | NumDefs.Lin (1, 1, v), t ->
+        not (VarSet.mem v known || VarSet.mem v params) && q.uni_v v &&
+        VarSet.for_all (fun u -> independent u v) assumed &&
+        (match t with
+         | NumDefs.Cst (_, 1) -> true
+         | NumDefs.Lin (1, 1, u) -> var_sort u = var_sort v && independent u v
+         | _ -> false)
+      | _ -> false in
+    let implied state prem =
+      prem = [] || check (fun ~max_rows -> Prim.implies_cnj ~max_rows state prem) in
+    (* What is known where the premise holds, or [None] when it need not hold. *)
+    let assume facts prem =
+      if implied facts.state prem then Some facts else
+        let rec choose facts bound rest = function
+          | (NumDefs.Eq (t1, t2, _) as atom) :: prem
+            when binds facts (t1, t2) || binds facts (t2, t1) ->
+            let vs = NumDefs.fvs_atom atom in
+            choose {facts with known = VarSet.union vs facts.known;
+                               assumed = VarSet.union vs facts.assumed}
+              (atom :: bound) rest prem
+          | atom :: prem -> choose facts bound (atom :: rest) prem
+          | [] -> facts, bound, rest in
+        let facts, bound, rest = choose facts [] [] prem in
+        if bound = [] then None else
+          match satisfiable ~state:facts.state bound with
+          | Right state when implied state rest -> Some {facts with state}
+          | Right _ | Left (Contradiction _) -> None
+          | Left exn -> raise exn in
+    let same_premise prem prem' =
+      prem == prem' ||
+      NumDefs.subformula prem prem' && NumDefs.subformula prem' prem in
     (* The conclusions reached when they contradict each other, or [] when no
        contradiction follows. Raises an exception of [ran_out] otherwise. *)
-    let rec clash state used waiting =
+    let rec clash facts used waiting =
       (* The calls of one arm have the same premise. *)
       let decided = ref [] in
-      let same prem (prem', _) =
-        prem == prem' ||
-        NumDefs.subformula prem prem' && NumDefs.subformula prem' prem in
-      let holds prem =
-        prem = [] ||
-        match List.find_opt (same prem) !decided with
-        | Some (_, holds) -> holds
-        | None ->
-          let holds = check (fun ~max_rows -> Prim.implies_cnj ~max_rows state prem) in
-          decided := (prem, holds) :: !decided;
-          holds in
-      let forced, waiting = List.partition (fun (prem, _) -> holds prem) waiting in
+      let facts, split = List.fold_left_map (fun facts (prem, _ as goal) ->
+          let facts, holds = match List.find_opt (fun (prem', _) -> same_premise prem prem') !decided with
+            | Some (_, holds) -> facts, holds
+            | None ->
+              let extended = assume facts prem in
+              let holds = extended <> None in
+              decided := (prem, holds) :: !decided;
+              Option.value ~default:facts extended, holds in
+          facts, if holds then Left goal else Right goal) facts waiting in
+      let forced, waiting = partition_choice split in
       if forced = [] then [] else
-        let used = forced @ used in
-        match check (fun ~max_rows ->
-            Prim.satisfiable ~max_rows ~state (List.map snd forced)) with
-        | Right state -> clash state used waiting
+        let used = forced @ used and atoms = List.map snd forced in
+        match satisfiable ~state:facts.state atoms with
+        | Right state ->
+          let known = VarSet.union facts.known (NumDefs.fvs_formula atoms) in
+          clash {facts with state; known} used waiting
         | Left (Contradiction _) -> used
         | Left exn -> raise exn in
-    let clash = clash Prim.empty_state [] in
+    let clash ~start goals = clash start [] goals in
     let where goals =
       List.fold_left (fun where (_, atom) ->
           let loc = NumDefs.atom_loc atom in
@@ -135,15 +185,45 @@ module Make
                 {(make_loc beg_pos end_pos) with call_guards = loc.call_guards})
             (if loc.call_guards = [] then loc_union where loc else where)
             (guard_calls loc)) dummy_loc goals in
-    match clash (concat_map (fun (prem, concl) ->
-        List.map (fun atom -> prem, atom) concl) brs) with
-    | exception exn when ran_out exn -> None
-    | [] -> None
-    | used ->
-      match trim_atoms (fun _ others -> clash others <> []) [] used with
+    let goals = concat_map (fun (prem, concl) ->
+        List.map (fun atom -> prem, atom) concl) in
+    let explain ~start used =
+      match trim_atoms (fun _ others -> clash ~start others <> []) [] used with
       | needed -> Some (where needed)
       | exception exn when ran_out exn ->
-        Some {(where used) with call_guards = []}
+        Some {(where used) with call_guards = []} in
+    (* The search sets an arm aside, and lets it be dead, where the conclusions
+       of the others contradict its premise. Every other arm has to be live
+       (#1202). An arm whose premise has extrema is several cases there, which
+       can be set aside one by one, so nothing is claimed about it. *)
+    let consistent = ref [[]] in
+    let clash_in_arm (prem, _ as br) =
+      let linear = List.for_all (function
+          | NumDefs.Eq _ | NumDefs.Leq _ -> true
+          | NumDefs.Opti _ | NumDefs.Subopti _ -> false) prem in
+      if not linear || List.exists (same_premise prem) !consistent then None else
+        match satisfiable prem with
+        | Left (Contradiction _) -> None
+        | Left exn -> raise exn
+        | Right state ->
+          let vs = NumDefs.fvs_formula prem in
+          let start = {state; known = vs; assumed = vs} in
+          match clash ~start (goals brs) with
+          | [] -> consistent := prem :: !consistent; None
+          | used ->
+            let set_aside = clash ~start (goals (List.filter ((!=) br) brs)) <> [] in
+            if set_aside then None else Some (start, used) in
+    match
+      if arms_live then find_map clash_in_arm brs
+      else
+        let start = {state = Prim.empty_state; known = VarSet.empty; assumed = VarSet.empty} in
+        match clash ~start (goals brs) with
+        | [] -> None
+        | used -> Some (start, used)
+    with
+    | exception exn when ran_out exn -> None
+    | None -> None
+    | Some (start, used) -> explain ~start used
 
   let holds ?cmp_v q avs (state : state) cnj : state =
     let cmp_v = match cmp_v with Some c -> c | None -> NumLogic.make_cmp q in
@@ -671,18 +751,25 @@ module Make
         if call.neg_before_abd then neg_num ~stage:"search" []
         else [], [], 0, 0 in
       (* Where a refusal is reported when the conclusions that hold in every
-         case clash. *)
-      let at_clash blamed =
-        match
-          forced_clash (List.map (fun (_, _, prem, concl) -> prem, concl) brs_num)
-        with
+         case clash, or with [arms_live] those that hold in one arm. *)
+      let at_clash ?(arms_live = false) blamed =
+        let brs = List.map (fun (_, _, prem, concl) -> prem, concl) brs_num in
+        let params = VarSet.union bvs call.rigid_params in
+        let clash = match forced_clash ~q ~params brs with
+          | Some _ as clash ->
+            (* No answer exists, so a dead arm would not help (#1202). *)
+            ctx.flags.deadcode <- false;
+            clash
+          | None when arms_live && ctx.nodeadcode ->
+            forced_clash ~arms_live ~q ~params brs
+          | None -> None in
+        match clash with
         | None -> blamed
         | Some where ->
           let at_limit = NumEnv.hit_abd_budget ctx in
-          (* No answer exists, so neither a larger limit (#1159) nor a
-             dead arm (#1202) would help. *)
+          (* No answer keeps every arm live, so a larger limit would not help
+             (#1159). *)
           NumEnv.clear_abd_flags ctx;
-          ctx.flags.deadcode <- false;
           if where = dummy_loc then blamed
           else if at_limit then where
           (* Without a call, the arm or definition that [blamed] covers
@@ -799,7 +886,7 @@ module Make
                 | _ -> lc
               with Prim.Projection_limit _ | NumLogic.Projection_limit _ -> lc in
             raise (NoAnswer (Num_sort, abduction_failed_msg, None,
-                             at_clash blamed)) in
+                             at_clash ~arms_live:true blamed)) in
       let ans_num =
         if call.any_negatives || discard <> [] ||
            not (List.exists (function NumDefs.Subopti _ -> true | _ -> false) ans_num)

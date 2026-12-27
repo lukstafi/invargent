@@ -154,6 +154,7 @@ val report_holes :
   source:string ->
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
+  ?on_item_event:(Infer.item_event -> unit) ->
   string ->
   Terms.struct_item list ->
   unit
@@ -168,7 +169,9 @@ val report_holes :
     sessions. A relative log path resolves at that point, against the
     working directory then, so an [on_auto_result] callback that changes
     directory moves where the log lands. [auto] refuses an [interface_mode]
-    other than [Infer_default]. *)
+    other than [Infer_default].
+
+    [read] gives the text of the source and of the interface file. *)
 val process_file :
   ?do_sig:bool ->
   ?do_ml:bool ->
@@ -185,21 +188,33 @@ val process_file :
   ?on_normalized:(normalized_constraint -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?check:(Terms.annot_item list -> unit) ->
+  ?read:(what:string option -> string -> string) ->
   string ->
   int option
 
 val set_pow_scaling : float -> unit
 val set_lin_thres_scaling : float -> unit
 
+type cli_run = {
+  run : string -> int option;
+  (** Processes the named file as the parsed options say. *)
+  dead_code_helps : string -> bool;
+  (** Whether inference under [-allow_dead_code] types more definitions of the
+      file than the [run] that has just refused it, or all of them. The retry
+      keeps the other options, except that it does not repeat the attempts of
+      [-auto]. It writes no file. It stops after ten seconds of processor
+      time, and the answer is then [false]. *)
+}
+
 val cli_options :
   ?on_item_event:(Infer.item_event -> unit) ->
   ?on_normalized:(normalized_constraint -> unit) ->
   ?check:(Terms.annot_item list -> unit) ->
   unit ->
-  ((Arg.key * Arg.spec * Arg.doc) * int ref option) list * (string -> int option)
+  ((Arg.key * Arg.spec * Arg.doc) * int ref option) list * cli_run
 
 val run_cli :
-  ((Arg.key * Arg.spec * Arg.doc) * int ref option) list * (string -> int option) ->
+  ((Arg.key * Arg.spec * Arg.doc) * int ref option) list * cli_run ->
   unit
 
 val main : unit -> unit

@@ -477,7 +477,7 @@ let () =
           Unix.kill (Unix.getpid ()) s)))
     [Sys.sigint; Sys.sigterm];
 
-  let cli, run = InvarGenT.cli_options ~on_item_event ~on_normalized () in
+  let cli, cli_run = InvarGenT.cli_options ~on_item_event ~on_normalized () in
   let extra_cli = [
     ("-shape_out", Arg.Set_string shape_out,
      "<file> Write JSON constraint-shape observations to this file (or `-` for stdout)"),
@@ -509,7 +509,7 @@ let () =
   let wrapped_run fname =
     target_file := fname;
     try
-      let res = run fname in
+      let res = cli_run.InvarGenT.run fname in
       (match res with
        | Some s when s <> 0 ->
          outcome_status := "ocamlc_failed";
@@ -521,4 +521,4 @@ let () =
     with exn ->
       record_exception exn;
       raise exn in
-  InvarGenT.run_cli (extra_cli @ cli, wrapped_run)
+  InvarGenT.run_cli (extra_cli @ cli, {cli_run with run = wrapped_run})
