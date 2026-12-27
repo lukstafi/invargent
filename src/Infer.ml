@@ -14846,6 +14846,13 @@ let vs_hist_atom increase = function
 let vs_hist_sb increase sb =
   List.iter (fun (v,(t,_)) -> increase v; vs_hist_typ increase t) sb
 
+(* Solved premises without their locations, each sort's atoms sorted. *)
+module SolvedMap = Map.Make (struct
+    type t = (var_name * typ) list * NumDefs.formula * OrderDefs.formula
+             * LatticeDefs.formula * formula
+    let compare = Stdlib.compare
+  end)
+
 let simplify preserve q brs =
   (* Prune "implies true" branches. *)
   let brs = List.filter
@@ -14897,53 +14904,53 @@ let simplify preserve q brs =
      do not merge branches when
      one is non-recursive and the other is recursive. *)
   (* Roughly like [map_reduce (@) [] brs] *)
-  let equiv cnj1 cnj2 =
-    try
-      let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_ord=c1_ord; cnj_lat=c1_lat; cnj_so=c1_so} =
-        unify ~use_quants:false q cnj1 in
-      let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_lat=c2_lat; cnj_so=c2_so} =
-        unify ~use_quants:false q cnj2 in
+  (* Premises are equivalent when they have the same number. A contradictory
+     premise has none, and is equivalent to no premise. A premise is solved
+     only when there is another to compare it with. *)
+  let solved = ref SolvedMap.empty and next = ref 0 in
+  let number prem =
+    match unify ~use_quants:false q prem with
+    | exception Contradiction _ -> None
+    | {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} ->
+      let sorted cnj = List.sort compare cnj in
       (* TODO: use entailment to compare branch premises? *)
-      let c1_ty = List.map
-          (fun (v,(t,_)) -> v,t) (varmap_to_assoc c1_ty)
-      and c2_ty = List.map
-          (fun (v,(t,_)) -> v,t) (varmap_to_assoc c2_ty)
-      and c1_num = NumDefs.replace_loc dummy_loc c1_num
-      and c2_num = NumDefs.replace_loc dummy_loc c2_num
-      and c1_ord = OrderDefs.replace_loc dummy_loc c1_ord
-      and c2_ord = OrderDefs.replace_loc dummy_loc c2_ord
-      and c1_lat = LatticeDefs.replace_loc dummy_loc c1_lat
-      and c2_lat = LatticeDefs.replace_loc dummy_loc c2_lat
-      and c1_so = replace_loc dummy_loc c1_so
-      and c2_so = replace_loc dummy_loc c2_so in
-      let res =
-        List.sort compare c1_ty = List.sort compare c2_ty &&
-        (* NumS.equivalent q c1_num c2_num && *)
-        List.sort compare c1_num = List.sort compare c2_num &&
-        List.sort compare c1_ord = List.sort compare c2_ord &&
-        List.sort compare c1_lat = List.sort compare c2_lat &&
-        List.sort compare c1_so = List.sort compare c2_so in
-      (*[* Format.printf
-        "simplify: equiv? res=%b ty=%b num=%b so=%b@\nc1=%a@\nc2=%a@\n%!"
-        res (List.sort compare c1_ty = List.sort compare c2_ty)
-        (* (NumS.equivalent q c1_num c2_num)  *)
-        (List.sort compare c1_num = List.sort compare c2_num)
-        (List.sort compare c1_so = List.sort compare c2_so)
-        pr_formula cnj1 pr_formula cnj2; *]*)
-      res
-    with Contradiction _ -> false in
-  let rec meet nonrecursive_branch prem concl = function
+      let key =
+        sorted (List.map (fun (v,(t,_)) -> v,t) (varmap_to_assoc cnj_typ)),
+        sorted (NumDefs.replace_loc dummy_loc cnj_num),
+        sorted (OrderDefs.replace_loc dummy_loc cnj_ord),
+        sorted (LatticeDefs.replace_loc dummy_loc cnj_lat),
+        sorted (replace_loc dummy_loc cnj_so) in
+      (*[* Format.printf "simplify: premise %d=%a@\n%!"
+        (match SolvedMap.find_opt key !solved with
+         | Some n -> n | None -> !next)
+        pr_formula prem; *]*)
+      match SolvedMap.find_opt key !solved with
+      | Some _ as n -> n
+      | None ->
+        let n = !next in
+        incr next;
+        solved := SolvedMap.add key n !solved;
+        Some n in
+  let equiv n1 n2 =
+    match Lazy.force n1 with
+    | None -> false
+    | n1 -> n1 = Lazy.force n2 in
+  let rec meet (nonrec1, n1, prem, concl as br1) = function
     | [] -> raise Not_found
-    | (prem2, concl2 as br) :: brs ->
-      let nonrec2 = is_nonrec prem2 concl2 in
-      if (nonrecursive_branch=nonrec2 || !merge_rec_nonrec) && equiv prem prem2
-      then (prem, concl @ concl2) :: brs
-      else br :: meet nonrecursive_branch prem concl brs in
+    | (nonrec2, n2, _, concl2 as br2) :: brs ->
+      if (nonrec1=nonrec2 || !merge_rec_nonrec) && equiv n1 n2
+      then
+        let concl = concl @ concl2 in
+        (is_nonrec prem concl, n1, prem, concl) :: brs
+      else br2 :: meet br1 brs in
   let rec merge acc = function
     | [] -> List.rev acc
-    | (prem, concl as br) :: brs ->
-      try merge acc (meet (is_nonrec prem concl) prem concl brs)
-      with Not_found -> merge (br::acc) brs in
+    | (_, _, prem, concl as br) :: brs ->
+      match meet br brs with
+      | brs -> merge acc brs
+      | exception Not_found -> merge ((prem, concl)::acc) brs in
+  let brs = List.map (fun (prem, concl) ->
+      is_nonrec prem concl, lazy (number prem), prem, concl) brs in
   let brs = merge [] brs in
   (*[* Format.printf
     "simplify: ended phase 1; start solving RetType. brs=@\n%a@\n%!"

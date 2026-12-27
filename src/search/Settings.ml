@@ -13,6 +13,7 @@ type t = {
   on_joint_stop : JointAbd.stop -> unit;
   on_solve_begin : unit -> unit;
   on_pass : pass_count:int -> restart:bool -> retry:bool -> supplier:bool -> int -> unit;
+  on_premise_visit : unit -> unit;
   answers_traced : unit -> bool;
   on_answer : round:int -> kind:answer_kind -> int -> string -> unit;
   on_solve_end : string -> int -> unit;
@@ -45,6 +46,7 @@ let default = {
   on_joint_stop = (fun _ -> ());
   on_solve_begin = (fun () -> ());
   on_pass = (fun ~pass_count:_ ~restart:_ ~retry:_ ~supplier:_ _ -> ());
+  on_premise_visit = (fun () -> ());
   answers_traced = (fun () -> false);
   on_answer = (fun ~round:_ ~kind:_ _ _ -> ());
   on_solve_end = (fun _ _ -> ());

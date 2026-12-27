@@ -485,6 +485,14 @@ val subst_fo_formula : subst -> formula -> formula
 val fvs_sb : subst -> Defs.VarSet.t
 val eq_atom : atom -> atom -> bool
 val subformula : formula -> formula -> bool
+(** [subformulas_among rows phi] lists the second components of the [rows]
+    whose formula is a {!subformula} of [phi], in the order of [rows]. Apply it
+    to [rows] once and to many formulas. It numbers the distinct atoms as [rows]
+    introduce them, and rows whose lowest-numbered atoms agree share the test of
+    those atoms. [on_visit] is called for each atom looked up, compared or
+    tested. *)
+val subformulas_among :
+  ?on_visit:(unit -> unit) -> (formula * 'a) list -> formula -> 'a list
 val formula_inter : formula -> formula -> formula
 val formula_diff : formula -> formula -> formula
 

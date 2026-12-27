@@ -897,6 +897,81 @@ let eq_atom a1 a2 =
 (* TODO: optimize *)
 let subformula phi1 phi2 =
   List.for_all (fun a1 -> List.exists (eq_atom a1) phi2) phi1
+
+(* Atoms equal by [eq_atom] have equal keys. The converse fails for [NotEx]
+   and [RetType], which [eq_atom] equates only when they are the same block. *)
+let atom_key a =
+  match replace_loc_atom dummy_loc a with
+  | Eqty (t1, t2, lc) when compare t1 t2 > 0 -> Eqty (t2, t1, lc)
+  | A (Num_atom a) -> A (Num_atom NumDefs.(match a with
+      | Eq (t1, t2, lc) when compare t1 t2 > 0 -> Eq (t2, t1, lc)
+      | Opti (t1, t2, lc) when compare t1 t2 > 0 -> Opti (t2, t1, lc)
+      | Subopti (t1, t2, lc) when compare t1 t2 > 0 -> Subopti (t2, t1, lc)
+      | a -> a))
+  | A (Order_atom (OrderDefs.Eq (t1, t2, lc))) when compare t1 t2 > 0 ->
+    A (Order_atom (OrderDefs.Eq (t2, t1, lc)))
+  | A (Lattice_atom (LatticeDefs.Eq (t1, t2, lc))) when compare t1 t2 > 0 ->
+    A (Lattice_atom (LatticeDefs.Eq (t2, t1, lc)))
+  | a -> a
+
+module AtomMap =
+  Map.Make (struct type t = atom let compare = Stdlib.compare end)
+
+(* A node stands for the set of atom numbers on the path to it. *)
+type formula_trie = {
+  mutable rows : int list;
+  mutable children : (int * formula_trie) list;
+}
+
+let subformulas_among ?(on_visit=ignore) rows =
+  let numbers = ref AtomMap.empty and next = ref 0 in
+  let same_key key =
+    on_visit ();
+    Option.value ~default:[] (AtomMap.find_opt key !numbers) in
+  let find a bucket =
+    Option.map snd (List.find_opt (fun (b, _) -> on_visit (); eq_atom a b) bucket) in
+  let number a =
+    let key = atom_key a in
+    let bucket = same_key key in
+    match find a bucket with
+    | Some n -> n
+    | None ->
+      let n = !next in
+      incr next;
+      numbers := AtomMap.add key ((a, n) :: bucket) !numbers;
+      n in
+  let root = {rows = []; children = []} in
+  let rec insert row node = function
+    | [] -> node.rows <- row :: node.rows
+    | n :: path ->
+      let child =
+        match List.assoc_opt n node.children with
+        | Some child -> child
+        | None ->
+          let child = {rows = []; children = []} in
+          node.children <- (n, child) :: node.children;
+          child in
+      insert row child path in
+  List.iteri (fun i (phi, _) ->
+      insert i root (List.sort_uniq compare (List.map number phi))) rows;
+  let results = List.map snd rows in
+  (* The last query that has each atom, and the last one that finds each row,
+     so that a query need not clear the marks of the earlier ones. *)
+  let present = Array.make !next 0 and found = Array.make (List.length rows) 0 in
+  let query = ref 0 in
+  fun phi ->
+    incr query;
+    List.iter (fun a ->
+        Option.iter (fun n -> present.(n) <- !query)
+          (find a (same_key (atom_key a)))) phi;
+    let rec mark node =
+      List.iter (fun i -> found.(i) <- !query) node.rows;
+      List.iter (fun (n, child) ->
+          on_visit ();
+          if present.(n) = !query then mark child) node.children in
+    mark root;
+    List.filteri (fun i _ -> found.(i) = !query) results
+
 let formula_inter cnj1 cnj2 =
     List.filter (fun a -> List.exists (eq_atom a) cnj2) cnj1
 let formula_diff cnj1 cnj2 =

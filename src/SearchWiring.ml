@@ -176,6 +176,7 @@ let settings_of_globals () : Settings.t = {
   on_joint_stop = trace_joint_stop;
   on_solve_begin = Trace.solve_begin;
   on_pass = Trace.pass;
+  on_premise_visit = (fun () -> ());
   answers_traced = Trace.answers_enabled;
   on_answer = (fun ~round ~kind pred_id text ->
       let kind = match kind with
