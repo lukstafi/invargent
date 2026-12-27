@@ -374,7 +374,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       ~taut:(fun (_, (_, ans)) -> VarMap.is_empty ans) ~cut:snd
       ~attempt ~refuse ~discard ~validation init branches
 
-  let abd_typ settings q ~bvs ~dissociate ~validation ~neg_validate ~discard ~flags brs =
+  let abd_typ ?(settle_types = Fun.id) settings q ~bvs ~dissociate ~validation ~neg_validate ~discard ~flags brs =
     let alien_vs = ref [] in
     let alien_eqs = ref VarMap.empty in
     let rec purge = function
@@ -403,6 +403,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       if dissociate
       then VarMap.map (fun (t,lc) -> purge t, lc) ans
       else ans in
+    let ans = settle_types ans in
     let vs = !alien_vs @ vs in
     let more_in_brs = List.map
       (fun (prem, concl) ->

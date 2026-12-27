@@ -80,6 +80,7 @@ module Make
     seen_finite_states : Sorts.finite_history;
     call_inputs : Terms.sep_formula list;
     keep_indices : bool;
+    places : Quantifier.places;
   }
 
   type session = {
@@ -136,6 +137,7 @@ module Make
     residual : formula;
     solution : solution;
     flags : solver_flags;
+    places : Quantifier.places;
   }
 
   let converged_solution (c : converged) = c.solution
@@ -170,6 +172,7 @@ module Make
     solution : solution;
     phase : Phase.t;
     flags : solver_flags;
+    places : Quantifier.places;
   }
 
   let resume_seed ?flags (conv : converged) =
@@ -179,6 +182,7 @@ module Make
           solution = conv.solution;
           phase;
           flags = Option.value ~default:conv.flags flags;
+          places = conv.places;
         }) (Phase.resume s.settings conv.phase)
 
   let seed_phase (seed : seed) = seed.phase
@@ -377,6 +381,7 @@ module Make
     let step (st : state) : step_outcome =
       let round = st.phase.elapsed in
       s.last_round <- round;
+      q.places := st.places;
       let facts = Phase.facts st.phase in
       settings.on_pass ~pass_count:st.phase.entries ~restart:facts.is_restart
         ~retry:(st.retry_proposal <> None) ~supplier:facts.recover_caps round;
@@ -677,7 +682,7 @@ module Make
               ~call_inputs:st.call_inputs q.op
               { bvs; rigid_params = s.rigid_params; under_contract = s.has_rigid; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of; nonparam_vars;
                 allow_fractional; round; trace_site = "main"; recover_caller;
-                dissociate = facts.dissociate; neg_before_abd = settings.neg_before_abd; any_negatives = neg_cns1 <> [] }
+                dissociate = facts.dissociate; neg_before_abd = settings.neg_before_abd; settle_types = q.settle_types ~bvs; any_negatives = neg_cns1 <> [] }
               ~discard:st.discard abd_brs neg_cns1 in
           match abd_res with
           | Error err ->
@@ -791,6 +796,7 @@ module Make
                                 var_subset (fvs_atom c) br_vs) dans in
                             { is_nonrec = false; chi_pos = []; prem = br; concl = b_ans })
                             g_brs in
+                        let places = !(q.places) in
                         if facts.forcing then
                           match
                             Host.abd ~settings ~sort_negatives:facts.sort_negatives
@@ -798,7 +804,7 @@ module Make
                               { bvs = recbvs; rigid_params = s.rigid_params; under_contract = s.has_rigid; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of;
                                 nonparam_vars; allow_fractional; round; trace_site = "postcond";
                                 recover_caller = false; dissociate = facts.dissociate;
-                                neg_before_abd = settings.neg_before_abd; any_negatives = false } ~discard:st.discard pbrs []
+                                neg_before_abd = settings.neg_before_abd; settle_types = q.settle_types ~bvs; any_negatives = false } ~discard:st.discard pbrs []
                           with
                           | Ok ((_, p_alien_eqs, (p_vs, dans_ans)), p_flags) ->
                             assert (VarMap.is_empty p_alien_eqs);
@@ -808,6 +814,7 @@ module Make
                             postcond_forcing := dans_ans @ !postcond_forcing
                           | Error _ ->
                             (* A restart discards the failed attempt's flags. *)
+                            q.places := places;
                             postcond_restarted := true);
                       let pvs = fvs_typ tpar in
                       let localvs = VarSet.diff (vars_of_list dvs) pvs in
@@ -899,6 +906,7 @@ module Make
                     residual = ans_res;
                     solution = { sol = sol2; rol = rol2 };
                     flags;
+                    places = !(q.places);
                   }
                 else
                   let input_atoms = post_atoms rol1 and output_atoms = post_atoms rol2 in
@@ -928,6 +936,7 @@ module Make
                       seen_finite_states = st.seen_finite_states;
                       call_inputs = [];
                       keep_indices;
+                      places = !(q.places);
                     }
                   | None ->
                     if facts.check_recursive_guards && not finished1 &&
@@ -999,6 +1008,7 @@ module Make
                           seen_finite_states = next_history;
                           call_inputs = [];
                           keep_indices;
+                          places = !(q.places);
                         };
                         retry_phase;
                         cuts = more_discard;
@@ -1105,7 +1115,11 @@ module Make
                 | other -> other
               else
                 run_loop retry_st in
-    run_loop initial_state
+    match run_loop initial_state with
+    | Run_ok _ as res -> res
+    | (Backtrack _ | Abort _) as res ->
+      q.places := initial_state.places;
+      res
 
   let select_branches (s : session) = function
     | None -> s.branches
@@ -1130,6 +1144,7 @@ module Make
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
       keep_indices = false;
+      places = VarMap.empty;
     } in
     run_with s ~branches initial_state
 
@@ -1149,6 +1164,7 @@ module Make
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
       keep_indices = false;
+      places = seed.places;
     } in
     run_with s ~branches initial_state
 
@@ -1166,6 +1182,7 @@ module Make
 
   let check ?allow_export ~can_export (conv : converged) : (checked, refusal) result =
     let s = conv.session in
+    s.q.places := conv.places;
     let { residual = ans_res; solution = { sol; rol }; _ } = conv in
     (* Refusals after convergence must not inherit budget or dead-code
        flags left behind by earlier passes (#363). *)
@@ -1283,6 +1300,7 @@ module Make
   let finish ({ converged; residual_state } : checked) :
       (solve_result, failure) result =
     let s = converged.session in
+    s.q.places := converged.places;
     let { final_round; residual = ans_res; solution = { sol; rol }; _ } = converged in
     try
       (match s.on_unreachable_arm with

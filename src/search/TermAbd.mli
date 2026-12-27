@@ -7,6 +7,7 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
     (Defs.VarSet.t * Sort.solver_state) list
 
   val abd_typ :
+    ?settle_types:(Terms.subst -> Terms.subst) ->
     Settings.t -> Defs.quant_ops -> bvs:Defs.VarSet.t -> dissociate:bool ->
     validation:(Defs.VarSet.t * Sort.solver_state) list ->
     neg_validate:(Defs.var_name list * Terms.subst -> int) ->

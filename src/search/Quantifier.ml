@@ -8,10 +8,14 @@ open Terms
 open Aux
 open Problem
 
+type places = var_name VarMap.t
+
 type t = {
   op : quant_ops;
   cmp_v : var_name -> var_name -> var_scope;
   uni_v : var_name -> bool;
+  settle_types : bvs:VarSet.t -> subst -> subst;
+  places : places ref;
   positive_b : var_name -> bool;
   is_chiK : int -> bool;
   add_b_vs_of : var_name -> hvsubst -> unit;
@@ -31,7 +35,70 @@ type t = {
   recover_escaping : (int, subst) Hashtbl.t;
 }
 
+(* Prenexing puts an index that a match arm picks in a later block than the
+   parameter of a local function outside the match. The type of the match's
+   result comes before that parameter, and it determines the index. So the
+   index takes the place of the type's variable: [∃a ∀u ∃v. a = t[v] ∧ φ]
+   equals [∃a ∃v ∀u. a = t[v] ∧ φ] when [t] determines [v] (#1285).
+
+   The places outlast the pass, since the predicate answers of later passes
+   mention the moved indices. Type variables stay where they are: a type
+   guessed from a specialised arm can equate an outer variable to one of the
+   arm's own. *)
+let settle_types (q_ops : quant_ops) =
+  let places = ref VarMap.empty and names = Hashtbl.create 8 in
+  let place v = try VarMap.find v !places with Not_found -> v in
+  let cmp_v v1 v2 =
+    let p1 = place v1 and p2 = place v2 in
+    if v1 = v2 || p1 == v1 && p2 == v2 then q_ops.cmp_v v1 v2
+    else match q_ops.cmp_v p1 p2 with
+      | Same_params -> Same_quant
+      | c -> c in
+  let upward_of v1 v2 = q_ops.upward_of (place v1) (place v2) in
+  (* The coefficient of the only variable. In [m - m] it is zero. *)
+  let rec coefficient = function
+    | NumDefs.Cst _ -> Some (Num.num_of_int 0)
+    | NumDefs.Lin (i, j, _) -> Some Num.(num_of_int i // num_of_int j)
+    | NumDefs.Add ts ->
+      List.fold_left (fun sum t ->
+          match sum, coefficient t with
+          | Some a, Some b -> Some (Num.add_num a b)
+          | _ -> None) (Some (Num.num_of_int 0)) ts
+    | NumDefs.Mul _ -> None in
+  let injective t = match coefficient t with
+    | Some c -> Num.sign_num c <> 0
+    | None -> false in
+  let determined t =
+    match t, VarSet.elements (fvs_typ t) with
+    | (TVar _ | Alien (Order_term _ | Lattice_term (LatticeDefs.LVar _))), [v] -> Some v
+    | Alien (Num_term n), [v] when injective n -> Some v
+    | _ -> None in
+  let settle ~bvs ans =
+    let free v = not (q_ops.uni_v v || VarSet.mem v bvs) in
+    let later a v = cmp_v a v = Left_of in
+    let rec index a t =
+      if typ_is_type t then
+        match t with
+        | TCons (n, ts) -> TCons (n, List.map (index a) ts)
+        | Fun (t1, t2) -> Fun (index a t1, index a t2)
+        | TVar _ | Alien _ -> t
+      else if not (VarSet.exists (later a) (fvs_typ t)) then t
+      else match determined t with
+        | Some v -> if free v then places := VarMap.add v a !places; t
+        | None ->
+          (* The type determines the value of the term, and not its variables. *)
+          let v =
+            try Hashtbl.find names t
+            with Not_found ->
+              let v = fresh_var (typ_sort t) in
+              Hashtbl.add names t v; v in
+          if later a v then places := VarMap.add v a !places;
+          TVar v in
+    VarMap.mapi (fun a (t, lc) -> (if free a then index a t else t), lc) ans in
+  { q_ops with cmp_v; upward_of }, places, settle
+
 let create q_ops =
+  let q_ops, places, settle_types = settle_types q_ops in
   let posi_b = Hashtbl.create 8 in
   let chiK_i = Hashtbl.create 8 in
   let chiK_anchor = Hashtbl.create 8 in
@@ -97,6 +164,8 @@ let create q_ops =
     op = q_ops;
     cmp_v = q_ops.cmp_v;
     uni_v = q_ops.uni_v;
+    settle_types;
+    places;
     add_b_vs_of;
     allchi = Ints.empty;
     chiK_anchor;

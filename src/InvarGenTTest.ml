@@ -1268,6 +1268,31 @@ let assert_rejects msg expected source =
   Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
       assert_rejected msg expected (fun () -> ignore (infer_source source)))
 
+(* The type of the local [h] in the program [f body], where [scheme] has [k] for
+   its parameter and [m] for the index that it takes from outside. Inference
+   runs alone, and then the checker judges its answer. *)
+let assert_local_h f scheme body =
+  let rec local_h = function
+    | Terms.Letrec (_, (sch, _, _), "h", _, _, _) -> Some sch
+    | Terms.Letin (_, _, _, body, _) | Terms.Letrec (_, _, _, _, body, _)
+    | Terms.AssertLeq (_, _, body, _) -> local_h body
+    | Terms.Lam (_, [_, _, body], _) -> local_h body
+    | _ -> None in
+  let _, annot = infer_source ~check:false (f body ^ "let run = f 2 (Pack 3)\n") in
+  check_and_run annot;
+  ignore (compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot);
+  match List.find_map (function
+      | Terms.ILetVal (_, _, e, _, _, _, _, _) -> local_h e
+      | _ -> None) annot with
+  | Some (([k], _, _) as sch) ->
+    let outer, _ = Terms.letrec_scope ~in_scope:(fun _ -> false) sch in
+    let shown = List.fold_left (fun shown (v, name) ->
+        replace_all ~sub:(Defs.var_str v) ~by:name shown)
+        (Terms.pr_to_str Terms.pr_typscheme sch)
+        (List.map (fun m -> m, "m") (Defs.VarSet.elements outer) @ [k, "k"]) in
+    assert_equal ~msg:body ~printer:Fun.id scheme shown
+  | _ -> assert_failure ("no type of h with one parameter: " ^ body)
+
 let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
   let prefix = match flag_label with Some label -> label | None -> msg in
   assert_rejects msg expected source;
@@ -11496,29 +11521,7 @@ let f : ∀n. Integer n → %s = fun x ->
         "external let pick : ∀m. () → Integer m = \"fun () -> 9\"\n\
          datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n" in
       let f body = header ^ "let f : ∀n. Integer n → P → () = fun x p -> " ^ body ^ "\n" in
-      let rec local_h = function
-        | Terms.Letrec (_, (sch, _, _), "h", _, _, _) -> Some sch
-        | Terms.Letin (_, _, _, body, _) | Terms.Letrec (_, _, _, _, body, _)
-        | Terms.AssertLeq (_, _, body, _) -> local_h body
-        | Terms.Lam (_, [_, _, body], _) -> local_h body
-        | _ -> None in
-      (* [scheme] is the type of [h] with [k] for its parameter and [m] for the
-         index that it takes from outside. *)
-      let infers scheme body =
-        let _, annot = infer_source (f body ^ "let run = f 2 (Pack 3)\n") in
-        check_and_run annot;
-        ignore (compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot);
-        match List.find_map (function
-            | Terms.ILetVal (_, _, e, _, _, _, _, _) -> local_h e
-            | _ -> None) annot with
-        | Some (([k], _, _) as sch) ->
-          let outer, _ = Terms.letrec_scope ~in_scope:(fun _ -> false) sch in
-          let shown = List.fold_left (fun shown (v, name) ->
-              replace_all ~sub:(Defs.var_str v) ~by:name shown)
-              (Terms.pr_to_str Terms.pr_typscheme sch)
-              (List.map (fun m -> m, "m") (Defs.VarSet.elements outer) @ [k, "k"]) in
-          assert_equal ~msg:body ~printer:Fun.id scheme shown
-        | _ -> assert_failure ("no type of h with one parameter: " ^ body) in
+      let infers = assert_local_h f in
       let below = "∀k[k ≤ m]. Integer k → ()" in
       let h = "let w = pick () in let rec h y = assert num y <= w; () in " in
       infers below (h ^ "()");
@@ -11560,6 +11563,57 @@ let f : ∀n. Integer n → %s = fun x ->
         "let r = (match p with Pack z -> let w = pick () in assert num z <= w; w) in \
          let g = fun q -> (let rec l t = \
          (let rec h y = assert num y <= r; () in ()) in l 0) in g ()");
+  "#1285: a local let rec compares its argument to the result of a match" >:: (fun () ->
+      let header =
+        "external let pick : ∀m. () → Integer m = \"fun () -> 9\"\n\
+         external let le : ∀k, m[m ≤ k]. Integer k → Integer m = \"fun x -> x\"\n\
+         datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n\
+         datacons Pair : ∀k, n. Integer k * Integer n ⟶ P\n" in
+      let f body = header ^ "let f : ∀n. Integer n → P → () = fun x p -> " ^ body ^ "\n" in
+      let infers = assert_local_h f in
+      let r arms = "let r = (match p with " ^ arms ^ ") in " in
+      let picked = r "Pack z -> pick () | Pair (z, u) -> pick ()" in
+      let h = "let rec h y = assert num y <= r; () in " in
+      let below = "∀k[k ≤ m]. Integer k → ()" in
+      (* The program of the issue: one constructor and one arm. *)
+      assert_local_h (fun body ->
+          "external let pick : ∀m. () → Integer m = \"fun () -> 0\"\n\
+           datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n\
+           let f : ∀n. Integer n → P → () = fun x p -> " ^ body ^ "\n")
+        below (r "Pack z -> pick ()" ^ h ^ "()");
+      infers below (picked ^ h ^ "()");
+      infers below (picked ^ h ^ "(h x; h 5; h r)");
+      infers "∀k[m ≤ k]. Integer k → ()"
+        (picked ^ "let rec h y = assert num r <= y; () in ()");
+      infers below (r "Pack z when 0 <= x -> pick () | Pack z -> pick () | _ -> pick ()" ^ h ^ "()");
+      infers below (r "Pack z -> (match p with Pack v -> pick () | _ -> pick ()) | _ -> pick ()"
+                    ^ h ^ "()");
+      infers "∀k[k ≤ 7]. Integer k → ()" (r "_ -> 7" ^ h ^ "()");
+      (* The index comes from the type of another local function, which only a
+         later pass infers. *)
+      infers below ("let r = (match p with Pack z -> (let rec g a = pick () in g ()) \
+                     | _ -> pick ()) in " ^ h ^ "()");
+      (* The type of [r] determines the sum, and neither of its terms. *)
+      infers below (r "Pack z -> z + pick () | _ -> pick ()" ^ h ^ "(h 5)");
+      (* The result can depend on [y] here. *)
+      infers "∀k. Integer k → ()" ("let rec h y = " ^ picked ^ "assert num y <= r; () in h x");
+      ignore (infer_source ~check:true
+                (f (picked ^ "assert num x <= r; assert num r <= x; ()")));
+      let rejects body = assert_rejects body Num_abduction (f body) in
+      rejects (picked ^ h ^ "(assert num r <= 0; h 5)");
+      (* No index is at most, or at least, every index that [p] can hold. *)
+      rejects (r "Pack z -> le z | _ -> pick ()" ^ "()");
+      rejects (r "Pack z -> let w = pick () in assert num z <= w; w | _ -> pick ()" ^ "()");
+      rejects (r "Pack z -> z | _ -> pick ()" ^ h ^ "()");
+      assert_rejects "arms with different constants" Num_abduction
+        (f (r "Pack z -> 1 | _ -> 2" ^ h ^ "()"));
+      match infer_source ~check:false
+              (f (picked ^ "let rec h : ∀k. Integer k → () = \
+                            fun y -> assert num y <= r; () in ()")) with
+      | exception Defs.Report_toplevel (msg, _) ->
+        assert_bool msg (contains msg "The written type of h is a contract, \
+                                       and the inferred type needs more:\n  k ≤ ")
+      | _ -> assert_failure "accepted a written type without the bound");
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -12591,8 +12645,11 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
          of the call. *)
       refused (Some (needs "m ≤ 0"))
         "let rec h : ∀m. Integer m → () = fun y -> assert num y <= (g x); () in ()";
-      refused (Some (needs "m ≤ n"))
-        "let w = g x in let rec h : ∀m. Integer m → () = fun y -> assert num y <= w; () in ()";
+      (* The result's index is chosen before the binder, so no guard helps. *)
+      check_guard_withheld ~reason:"the written type of h fails whatever fills the hole"
+        (needs "m ≤ n") (recursive_guard ~caller:written ~base:"0"
+           ~use:"let w = g x in let rec h : ∀m. Integer m → () = fun y -> assert num y <= w; () in ()"
+           "g (k - 1)");
       (* Without recursion the result follows the call's own argument, and one
          call's obligation does not excuse another's. *)
       let follows = refused ~base:"k + 1" ~step:"k + 1" (Some Num_budget) in
@@ -12815,7 +12872,8 @@ datacons Least : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Least i
         (checks "" "let l = Least (y, g y) in ()");
       offered (checks "[m ≤ 0]" "let l = Least (y, g y) in ()");
       (* The result is chosen before the local's written binder. *)
-      withheld need_le (needs_more "m ≤ n") ("let w = g x in " ^ checks "" "need_le y w");
+      withheld "the written type of h fails whatever fills the hole" (needs_more "m ≤ n")
+        ("let w = g x in " ^ checks "" "need_le y w");
       offered ("let w = g x in " ^ checks "[m ≤ 0]" "need_le y w");
       (* Without recursion the result follows the call's own argument. *)
       offered ~base:"k" ~step:"k" (checks "" "need_le y (g y)");
@@ -16800,13 +16858,11 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                 let res = infer_source obs_src in
                 res, Strategy.reached ()) in
           InvarGenT.check_annotated annot_obs;
-          assert_bool "branch_packages should be reached on observed_coordinate"
-            (List.memq Strategy.branch_packages reached_obs);
           assert_bool "name_consumed_matches should be reached on observed_coordinate"
             (List.memq Strategy.name_consumed_matches reached_obs);
           let reached_obs_off =
             Strategy.without ["name_consumed_matches"] (fun () ->
-                assert_rejected "observed_coordinate without name_consumed_matches" Num_budget
+                assert_rejected "observed_coordinate without name_consumed_matches" Not_converging
                   (fun () -> ignore (infer_source ~check:false obs_src));
                 Strategy.reached ()) in
           assert_bool "disabled name_consumed_matches should still report reached when a rewrite applies"

@@ -153,7 +153,8 @@ module Make
       let excluded = term_exclusions q call.bvs states prior in
       let terms = List.map (fun br -> br.premise, br.conclusion.cnj_typ) branches in
       let cand, aliens, tvs, ans, residuals =
-        Term.abd_typ settings q ~bvs:call.bvs ~dissociate:call.dissociate
+        Term.abd_typ settings q ~bvs:call.bvs ~settle_types:call.settle_types
+          ~dissociate:call.dissociate
           ~validation:states ~neg_validate ~discard:discard.terms ~flags
           ((sep_formulas [], excluded) :: terms) in
       let guards = if sort_negatives then

@@ -29,6 +29,7 @@ type abd_call = {
   dissociate : bool;
   any_negatives : bool;
   neg_before_abd : bool;
+  settle_types : Terms.subst -> Terms.subst;
 }
 
 module type S = sig

@@ -65,7 +65,7 @@ let run_abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs =
     recover_caller = false;
     dissociate = false;
     any_negatives = false;
-    neg_before_abd = false;
+    neg_before_abd = false; settle_types = Fun.id;
   } in
   let brs = List.map (fun (is_nonrec, chi_pos, prem, concl) ->
       is_nonrec, List.map (fun (id, ren) -> Problem.Pred.make ~kind:Invariant id, ren) chi_pos,
