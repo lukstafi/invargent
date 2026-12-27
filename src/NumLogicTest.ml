@@ -2542,14 +2542,21 @@ let tests = "NumLogic" >::: [
     assert_raises ~msg:"no fuel to describe the cells" NumNeg.Out_of_fuel (fun () ->
         separate 0 Option.some);
     assert_equal ~msg:"no fuel left for an attempt" None (separate 2 Option.some);
-    let product = [numeric_formula "i≤0 ∧ j≤0 ∧ i * k≤3", dummy_loc] in
+    let product = numeric_formula "6≤i ∧ i * k≤3", dummy_loc in
     assert_equal ~msg:"a product in a forbidden cell" None
-      (separate ~forbidden:product 100 Option.some);
+      (separate ~forbidden:[product] 100 Option.some);
+    (* The first choice of negations is [1≤i ∧ i≤0]. The separator search gives
+       up at the product, and the guard for one live state replaces it. *)
     let live = List.map (fun s -> satisfiable_exn (numeric_formula s))
         ["i=1 ∧ j=0"; "i=0 ∧ j=1"] in
-    assert_bool "a product leaves the first choice of negations"
-      (negation_elim q ~bvs:VarSet.empty ~verif_cns:live
-         ((numeric_formula "1≤i ∧ 1≤j", dummy_loc) :: product) <> []));
+    let forbidden = [numeric_formula "i≤0 ∧ j≤0", dummy_loc;
+                     numeric_formula "1≤i ∧ 1≤j", dummy_loc; product] in
+    let guard = negation_elim q ~bvs:VarSet.empty ~verif_cns:live forbidden in
+    assert_bool "the guard keeps a live state"
+      (List.exists (fun state -> Aux.is_right (satisfiable ~state guard)) live);
+    List.iter (fun (cell, _) ->
+        assert_bool "the guard excludes each forbidden cell"
+          (not (Aux.is_right (satisfiable (guard @ cell))))) forbidden);
   "negation_elim orders rows by the refined pivot order (#322)" >:: (fun () ->
     let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n") in
     let q = make_q ~unis:[i; n] [i; n] in
