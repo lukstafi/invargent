@@ -1835,6 +1835,46 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
                  Smt.check ~deadline:(Unix.gettimeofday () +. 0.2) solver) in
              assert_bool "missing reason request" (List.mem "(get-info :reason-unknown)" lines);
              assert_equal (Smt.Unknown (Smt.Single "timeout")) answer));
+    "#1311: a solver that is slow within its limits still answers" >:: (fun () ->
+        InvarGenTTest.with_export_dir ~prefix:"invargent_slow_" (fun dir ->
+            (* The solver takes longer than the grace period, but not longer
+               than the limits it was given allow. *)
+            let answers_late ?time_left name (rlimit, timeout_ms) =
+              let script = Filename.concat dir name in
+              InvarGenTTest.write_text_file script
+                "#!/bin/sh\n\
+                 while read -r line; do\n\
+                   case \"$line\" in\n\
+                     *ready*) echo ready ;;\n\
+                     *check-sat*) sleep 1; echo unsat ;;\n\
+                     *exit*) exit 0 ;;\n\
+                   esac\n\
+                 done\n";
+              Unix.chmod script 0o700;
+              let waits = { Smt.default_waits with grace = 0.5 } in
+              let solver = Smt.start ~waits script ~rlimit ~timeout_ms in
+              Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                  Smt.assert_ solver "false";
+                  let deadline =
+                    Option.map (fun s -> Unix.gettimeofday () +. s) time_left in
+                  assert_equal ~msg:name Smt.Unsat (Smt.check ?deadline solver)) in
+            List.iter (answers_late "z3") [1000, 10_000; 1_000_000, 0; 0, 0];
+            (* Only z3 and cvc5 are given the resource limit. *)
+            answers_late "solver.sh" (1, 0);
+            (* Only z3 is told that a diagnosis query has less time. *)
+            answers_late "solver.sh" ~time_left:0.1 (1000, 10_000)));
+    "#1311: z3 takes the largest limits, and nothing larger" >:: (fun () ->
+        let takes option value =
+          let solver = Smt.start "z3 -in" ~rlimit:1000 ~timeout_ms:1000 in
+          Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+              Smt.send solver (Printf.sprintf "(set-option :%s %d)" option value);
+              match Smt.confirm_running solver with
+              | () -> true
+              | exception Smt.Solver_failure _ -> false) in
+        List.iter (fun (option, scale, most) ->
+            assert_bool (option ^ " at its largest") (takes option (scale * most));
+            assert_bool (option ^ " past its largest") (not (takes option (scale * (most + 1)))))
+          ["timeout", 1, Smt.max_timeout_ms; "rlimit", Smt.qe_scale, Smt.max_rlimit]);
     "#784: checker composition keeps unaffected bindings" >:: (fun () ->
         let x = VId (Type_sort, 1) and y = VId (Type_sort, 2)
         and z = VId (Type_sort, 3) in

@@ -1133,7 +1133,7 @@ numbers (or other sorts to come in the future).
   can drop an inequality whose violation cannot exceed one.
 
   \item[\tmverbatim{-postcond\_rotations}] Disjunction elimination: check
-  coefficients from $1 / N$ (default 3). Numerical disjunction elimination is
+  coefficients from $1 / N$ (default 3, at most 1000). Numerical disjunction elimination is
   performed by approximately finding the convex hull of the polytopes
   corresponding to disjuncts. A step in an exact algorithm involves rotating a
   side along a ridge -- an intersection with another side -- until the side
@@ -1221,7 +1221,8 @@ numbers (or other sorts to come in the future).
   verdict across machines for a given solver version. Under \tmverbatim{z3},
   the checker scales this base limit per tactic step (ten times for plain
   queries, \tmverbatim{default}, and \tmverbatim{qsat}; one hundred times for
-  \tmverbatim{qe}).
+  \tmverbatim{qe}). The largest limit is 42949672, since \tmverbatim{z3} takes
+  no scaled limit past 32 bits. Zero removes the limit.
 
   \item[\tmverbatim{-check\_timeout}] Wall-clock time limit in milliseconds
   for each solver query of the independent SMT checker, and a shared
@@ -1242,7 +1243,17 @@ numbers (or other sorts to come in the future).
   and restores the declarations and assertions still in scope. With
   \tmverbatim{-check\_timeout 0}, no solver step has a wall-clock limit and
   diagnosis has no wall-clock budget. The solver's resource limit
-  (\tmverbatim{-check\_rlimit}) alone bounds each query.
+  (\tmverbatim{-check\_rlimit}) alone bounds each query. The largest time limit
+  is 4294967295.
+
+  A solver can also stop answering and ignore its own limits. The compiler then
+  kills it and ends the run with an error that names the solver. It first waits
+  five minutes beyond the time limit. With \tmverbatim{-check\_timeout 0}, it
+  allows one second for every thousand units of the scaled resource limit
+  instead, so with the default limit the error can take from three hours to
+  more than a day. A query that has no limit gets a week: one with both limits
+  at zero, or one without a time limit in a solver other than \tmverbatim{z3}
+  and \tmverbatim{cvc5}, which is told no resource limit.
 \end{description}
 Some programs in the \tmverbatim{examples} directory converge with
 \tmverbatim{-prefer\_guess}.

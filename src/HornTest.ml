@@ -1198,6 +1198,20 @@ let () =
             | exception Defs.Report_toplevel (msg, _) ->
               assert_bool msg (contains msg "Horn clauses need a solver to derive datatype bounds")));
 
+    "#1311: the export ends when its solver goes silent" >:: (fun () ->
+        let annot = infer "datatype Packet : int\n\
+                           datacons Pack : ∀n[0≤n]. Integer n ⟶ Packet n\n" in
+        InvarGenTTest.with_export_dir ~prefix:"invargent_silent_" (fun dir ->
+            let solver = InvarGenTTest.write_silent_solver ~name:"z3" dir ~answers:1 in
+            (* The export sets no time limit, whatever the user's is. *)
+            List.iter (fun rlimit ->
+                InvarGenTTest.with_checker_settings ~rlimit ~timeout_ms:1000 solver (fun () ->
+                    match Horn.export ~source:"test" annot with
+                    | () -> assert_failure "a silent solver derived bounds"
+                    | exception Defs.Report_toplevel (msg, _) ->
+                      assert_bool msg (contains msg "Checker: z3 has not answered for ")))
+              [10; 0]));
+
     "a local package takes the indices of the enclosing definition" >:: (fun () ->
         (* heapify opens packages for largest1 and largest2 with let ... in;
            their parameters are heapify's indices and largest1's index. *)

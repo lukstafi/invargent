@@ -993,6 +993,49 @@ let write_stopping_solver dir ~last =
   Unix.chmod script 0o700;
   script
 
+(* Write a solver to [dir] that gives [answers] answers and then runs [instead],
+   which by default neither reads nor writes. It ends after 30 s, so that a
+   compiler that waits for it fails a test rather than hanging it. With
+   [exits_late], the solver runs [instead] only once it is asked to exit. *)
+let write_silent_solver ?(name = "silent.sh") ?(instead = "exec sleep 30")
+    ?(exits_late = false) dir ~answers =
+  let script = Filename.concat dir name in
+  write_text_file script
+    (Printf.sprintf
+       "#!/bin/sh\n\
+        n=%d\n\
+        while [ $n -gt 0 ] && read -r line; do\n\
+          case \"$line\" in\n\
+            *ready*) echo ready ;;\n\
+            *check-sat*) echo unsat ;;\n\
+            *exit*) %s ;;\n\
+            *) continue ;;\n\
+          esac\n\
+          n=$((n - 1))\n\
+        done\n\
+        %s\n" answers (if exits_late then "n=0" else "exit 0") instead);
+  Unix.chmod script 0o700;
+  script
+
+let short_waits = { Smt.grace = 0.5; unlimited = 0.5 }
+
+(* Run [k] in process with a solver of the test and [waits], and restore
+   the checker's settings afterwards. *)
+let with_checker_settings ?(waits = short_waits) ?(rlimit = !Checker.rlimit) ?(timeout_ms = !Checker.timeout_ms)
+    solver k =
+  let saved = !Checker.solver_command, !Checker.solver_waits, !Checker.rlimit,
+              !Checker.timeout_ms in
+  Checker.solver_command := solver;
+  Checker.solver_waits := waits;
+  Checker.rlimit := rlimit;
+  Checker.timeout_ms := timeout_ms;
+  Fun.protect k ~finally:(fun () ->
+      let command, waits, rlimit, timeout_ms = saved in
+      Checker.solver_command := command;
+      Checker.solver_waits := waits;
+      Checker.rlimit := rlimit;
+      Checker.timeout_ms := timeout_ms)
+
 let run_cli_on_source ?(prefix = "invargent_cli_src_") ~streams extra_args source =
   with_export_dir ~prefix (fun dir ->
       let src_file = Filename.concat dir "source.gadt" in
@@ -1583,7 +1626,7 @@ let cli_help_tracks_runtime_refs =
    where it switches something off, lifts a limit, or is an empty budget whose
    failure names the option to raise. Every option that reads an integer has to
    stand in one of the two lists; an option that parses a number out of a string
-   is outside this test, and so is a value too large to use. *)
+   is outside this test. *)
 let cli_unusable_counts_refused =
   "#1244, #1288: an unusable count is a usage error that names its option" >:: (fun () ->
       let signed = ["-affine_penalty"; "-reward_constrn"] in
@@ -1643,6 +1686,29 @@ let cli_unusable_counts_refused =
             assert_bool (flag ^ " 0 must report the exhausted budget:\n" ^ out)
               (contains out ("Perhaps increase the " ^ flag ^ " parameter")))
         counts)
+
+(* A larger value would crash the compiler, or fail in the solver under the
+   name of the solver's own parameter. *)
+let cli_too_large_values_refused =
+  "#1311: a value too large to use is a usage error that names its option" >:: (fun () ->
+      let run flag value =
+        run_cli_on_source ~streams:Split [flag; string_of_int value; "-no_ml"]
+          "let f x = x\n" in
+      List.iter (fun (flag, limit, most) ->
+          let status, out, err = run flag most in
+          assert_equal ~msg:(flag ^ " at its largest:\n" ^ out ^ err)
+            ~printer:pr_process_status (Unix.WEXITED 0) status;
+          let refusal = Printf.sprintf "%s: expected a %s of at most %d." flag limit most in
+          List.iter (fun value ->
+              let status, out, err = run flag value in
+              assert_equal ~msg:flag ~printer:pr_process_status (Unix.WEXITED 2) status;
+              assert_equal ~msg:(flag ^ " must not run the program") ~printer:Fun.id "" out;
+              assert_bool ("expected " ^ refusal ^ " in:\n" ^ err) (contains err refusal))
+            [most + 1; max_int])
+        ["-postcond_rotations", "coefficient bound", 1000;
+         "-auto_timeout", "auto timeout in seconds", 100_000_000;
+         "-check_rlimit", "solver resource limit", 42_949_672;
+         "-check_timeout", "time limit in milliseconds", 4_294_967_295])
 
 let find_nested_letrec ~outer ~inner annot =
   List.find_map (function
@@ -11132,6 +11198,67 @@ let f : ∀n. Integer n → %s = fun x ->
              it is written before anything flushes it. *)
           stops ~last:"*ready*"
             (Printf.sprintf "order A%s ≤ B\nlet f x = x + 1" (String.make 70_000 'a'))));
+  "#1311: a solver that goes silent ends the run with a message" >:: (fun () ->
+      with_export_dir ~prefix:"invargent_solver_silent_" (fun dir ->
+          let file = Filename.concat dir "p.gadt" in
+          let check ?waits ?rlimit ?timeout_ms solver source =
+            write_text_file file source;
+            let saved_fname = !Defs.current_file_name in
+            Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_fname)
+            @@ fun () ->
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let start = Unix.gettimeofday () in
+            let outcome =
+              with_checker_settings ?waits ?rlimit ?timeout_ms solver (fun () ->
+                  match InvarGenT.process_file ~do_sig:false ~do_ml:false
+                          ~verif_ml:false file with
+                  | _ -> None
+                  | exception Defs.Report_toplevel (msg, _) -> Some msg) in
+            assert_bool "the compiler must not wait for the solver to exit"
+              (Unix.gettimeofday () -. start < 25.);
+            outcome in
+          let silent ?waits ?rlimit ?timeout_ms ?(name = "silent.sh") ?instead
+              ?(failure = "has not answered for ") ~answers source =
+            match check ?waits ?rlimit ?timeout_ms
+                    (write_silent_solver ~name ?instead dir ~answers) source with
+            | None -> assert_failure "a silent solver must not accept the program"
+            | Some msg ->
+              assert_bool msg
+                (String.starts_with ~prefix:("Checker: " ^ name ^ " " ^ failure) msg) in
+          let no_query = "let f x = x + 1" in
+          let queries =
+            "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> (assert num 1 <= x; x)\n\
+             let g : ∀n[2 ≤ n]. Integer n → Integer n = fun x -> f x" in
+          silent ~answers:0 no_query;
+          (* Only the exchange that ends the session waits for an answer. *)
+          silent ~answers:1 no_query;
+          silent ~timeout_ms:200 ~answers:1 queries;
+          silent ~timeout_ms:200 ~answers:2 queries;
+          (* The resource limit alone also bounds the wait, and so does having
+             no limit. *)
+          silent ~name:"z3" ~timeout_ms:0 ~rlimit:10 ~answers:1 queries;
+          silent ~name:"z3" ~timeout_ms:0 ~rlimit:0 ~answers:1 queries;
+          silent ~timeout_ms:0 ~answers:1 queries;
+          (* The declaration of a long name fills the pipe. *)
+          silent ~answers:1
+            (Printf.sprintf "order A%s ≤ B\nlet f x = x + 1" (String.make 300_000 'a'));
+          (* Blank lines are no answer, whether or not the compiler ever has to
+             wait for the next one. Nor is a line that does not end. *)
+          silent ~answers:1 no_query
+            ~instead:"n=150; while [ $n -gt 0 ]; do echo; sleep 0.2; n=$((n - 1)); done";
+          let flood command = "exec perl -e 'alarm 30; exec @ARGV' " ^ command in
+          silent ~answers:1 ~instead:(flood "yes ''") no_query;
+          silent ~waits:{ short_waits with grace = 20. } ~answers:1
+            ~instead:(flood "cat /dev/zero") no_query
+            ~failure:"wrote a line that does not end";
+          (* A solver that never stops writing fails at its first line. *)
+          assert_equal ~printer:(Option.value ~default:"accepted")
+            (Some "Checker: yes answered y\nUse -no_check to skip the program check.")
+            (check "yes" no_query);
+          (* A solver that has given every answer may be slow to exit. *)
+          assert_equal ~printer:(Option.value ~default:"accepted") None
+            (check (write_silent_solver ~exits_late:true dir ~answers:1000) no_query)));
   "#1287: a closed standard output still ends the run with SIGPIPE" >:: (fun () ->
       with_export_dir ~prefix:"invargent_closed_output_" (fun dir ->
           let file = Filename.concat dir "p.gadt" in
@@ -13331,6 +13458,7 @@ let tests =
       cli_help_defaults;
       cli_help_tracks_runtime_refs;
       cli_unusable_counts_refused;
+      cli_too_large_values_refused;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
         Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->

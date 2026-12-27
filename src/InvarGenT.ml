@@ -1226,6 +1226,13 @@ let count_typed () =
    out whether [-allow_dead_code] helps. An external solver's time is not counted. *)
 let dead_code_retry_seconds = 10
 
+(* Disjunction elimination builds about N² candidates for each pair of sides it
+   combines, all at once. On a small program 1000 already takes gigabytes. *)
+let max_postcond_rotations = 1000
+
+(* [Unix.setitimer] takes no longer time on macOS. *)
+let max_auto_timeout = 100_000_000
+
 let cli_options ?on_item_event ?on_normalized ?check () =
   let do_ml = ref true
   and overwrite_ml = ref false
@@ -1241,15 +1248,17 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     option, (match spec with Arg.Set_int target -> Some target | _ -> None) in
   (* A value the search or the solver cannot use must not reach it: the failure
      would read as a verdict on the program (#1244, #1288). *)
-  let checked_int ~least name set limit help =
+  let checked_int ~least ?(most=max_int) name set limit help =
     let kind = if least > 0 then "positive" else "nonnegative" in
     let set n =
       if n < least then
         raise (Arg.Bad (Printf.sprintf "%s: expected a %s %s" name kind limit));
+      if n > most then
+        raise (Arg.Bad (Printf.sprintf "%s: expected a %s of at most %d" name limit most));
       set n in
     name, Arg.Int set, help in
-  let nonnegative_int name target limit help =
-    checked_int ~least:0 name ((:=) target) limit help, Some target in
+  let nonnegative_int ?most name target limit help =
+    checked_int ~least:0 ?most name ((:=) target) limit help, Some target in
   let positive_int name target limit help =
     checked_int ~least:1 name ((:=) target) limit help, Some target in
   let cli = List.map with_integer_ref [
@@ -1340,7 +1349,7 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     (Printf.sprintf
        "<rows> Limit on rows per abduction projection, extremum split, disjunction arm projection or cyclic replay implication (default %d)"
        !GuardBudget.search_max_rows);
-    nonnegative_int "-auto_timeout" auto_timeout
+    nonnegative_int ~most:max_auto_timeout "-auto_timeout" auto_timeout
     "auto timeout in seconds"
     (Printf.sprintf
        "<seconds> Per-attempt OCaml CPU time limit in seconds under -auto \
@@ -1411,7 +1420,8 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     "-no_num_abduction", Arg.Set SearchConfig.no_num_abduction,
     " Turn off numerical abduction; will not ensure correctness";
   ] @ [
-    nonnegative_int "-postcond_rotations" SearchConfig.disjelim_rotations
+    nonnegative_int ~most:max_postcond_rotations "-postcond_rotations"
+    SearchConfig.disjelim_rotations
     "coefficient bound"
     (Printf.sprintf
        "<N> In postconditions, check coefficients from 1/N to N (default %d)"
@@ -1468,14 +1478,14 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     "-check_verbose", Arg.Set Checker.verbose,
     " Print the checker's constraints and obligations";
   ] @ [
-    nonnegative_int "-check_rlimit" Checker.rlimit
+    nonnegative_int ~most:Smt.max_rlimit "-check_rlimit" Checker.rlimit
     "solver resource limit"
     (Printf.sprintf
        "<limit> Base SMT resource limit per query (default %d). Z3 uses 10× for \
         plain queries, default, and qsat, and 100× for qe. With -check_timeout 0 \
         and the same solver version, verdicts are reproducible across machines."
        !Checker.rlimit);
-    nonnegative_int "-check_timeout" Checker.timeout_ms
+    nonnegative_int ~most:Smt.max_timeout_ms "-check_timeout" Checker.timeout_ms
     "time limit in milliseconds"
     (Printf.sprintf
        "<ms> Time limit per solver query (each tactic of a quantified z3 portfolio) \
