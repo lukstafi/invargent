@@ -2969,38 +2969,8 @@ let rec min_binding = function
   "avl_tree--rotr-simple" >::
     (fun () ->
        skip_if !debug "debug";
-       let source =
-"datatype Avl : type * int
-datacons Empty : ∀a. Avl (a, 0)
-datacons Node :
-  ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
-
-external height : ∀a,n. Avl (a, n) → Integer n
-external create :
-  ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
-      Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
-       0 ≤ i].Avl (a, i)
-external singleton : ∀a. a → Avl (a, 1)
-
-let rotr = efunction (* hl = hr + 3 *)
-    | Empty, x, r -> assert false
-    | Node (ll, lx, lr, hl), x, r ->
-      (ematch height ll, height lr, height r with
-      | _, _, hr when hr+1 <= 0 -> assert false
-      | _, _, hr when hl <= hr+2 -> assert false
-      | _, _, hr when hr+4 <= hl -> assert false
-      | m, n, _ when n <= m ->
-        let r' = create lr x r in
-        create ll lx r'
-      | m, n, _ when m+1 <= n ->
-        (ematch lr with
-        | Empty -> assert false
-        | Node (lrl, lrx, lrr, _) ->
-          let l' = create ll lx lrl in
-          let r' = create lrr x r in
-          create l' lrx r'))
-" in
+       let source = InvarGenTTest.input_file
+           (TestFixtures.example_path "avl_tree--rotr-simple" ^ ".gadt") in
        test_case "avl_tree--rotr-simple" source
         (* Converges at pass 3 once unchanged [tpar] preserves [Extype]
            instantiation (#652), instead of stalling until pass-8 widening;
@@ -3145,38 +3115,8 @@ let rotr = fun l x r -> (* hl = hr + 3 *)
   "avl_tree--rotl-simple" >::
     (fun () ->
        skip_if !debug "debug";
-       let source =
-"datatype Avl : type * int
-datacons Empty : ∀a. Avl (a, 0)
-datacons Node :
-  ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
-
-external height : ∀a,n. Avl (a, n) → Integer n
-external create :
-  ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
-      Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
-       0 ≤ i].Avl (a, i)
-external singleton : ∀a. a → Avl (a, 1)
-
-let rotl = efunction (* hl + 3 = hr *)
-    | l, x, Empty -> assert false
-    | l, x, Node (rl, rx, rr, hr) ->
-      (ematch height rr, height rl, height l with
-      | _, _, hl when hl+1 <= 0 -> assert false
-      | _, _, hl when hr <= hl+2 -> assert false
-      | _, _, hl when hl+4 <= hr -> assert false
-      | m, n, _ when n <= m ->
-        let l' = create l x rl in
-        create l' rx rr
-      | m, n, _ when m+1 <= n ->
-        (ematch rl with
-        | Empty -> assert false
-        | Node (rll, rlx, rlr, _) ->
-          let l' = create l x rll in
-          let r' = create rlr rx rr in
-          create l' rlx r'))
-" in
+       let source = InvarGenTTest.input_file
+           (TestFixtures.example_path "avl_tree--rotl-simple" ^ ".gadt") in
        test_case "avl_tree--rotl-simple" source
         (* Converges at pass 3 (#652); equivalent to [n + 3 ≤ k ∧ k ≤ n + 4]
            under [0 ≤ n]. *)

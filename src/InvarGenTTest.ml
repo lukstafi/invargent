@@ -21924,6 +21924,8 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
       test_case ~around:skip_debug_fixture (take_fixture "non_pointwise_run_state2");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree_merge3_annotated");
+      test_case ~around:skip_debug_fixture (take_fixture "avl_tree--rotr-simple");
+      test_case ~around:skip_debug_fixture (take_fixture "avl_tree--rotl-simple");
       test_case ~around:skip_debug_fixture (take_fixture "binomial_heap");
       "binomial_heap progress prints each insert conjunct once" >:: (fun () ->
         let file = example_path "binomial_heap" in

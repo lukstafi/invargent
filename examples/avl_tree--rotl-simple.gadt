@@ -1,0 +1,30 @@
+datatype Avl : type * int
+datacons Empty : ∀a. Avl (a, 0)
+datacons Node :
+  ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
+
+external height : ∀a,n. Avl (a, n) → Integer n
+external create :
+  ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
+      Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
+       0 ≤ i].Avl (a, i)
+external singleton : ∀a. a → Avl (a, 1)
+
+let rotl = efunction (* hl + 3 = hr *)
+    | l, x, Empty -> assert false
+    | l, x, Node (rl, rx, rr, hr) ->
+      (ematch height rr, height rl, height l with
+      | _, _, hl when hl+1 <= 0 -> assert false
+      | _, _, hl when hr <= hl+2 -> assert false
+      | _, _, hl when hl+4 <= hr -> assert false
+      | m, n, _ when n <= m ->
+        let l' = create l x rl in
+        create l' rx rr
+      | m, n, _ when m+1 <= n ->
+        (ematch rl with
+        | Empty -> assert false
+        | Node (rll, rlx, rlr, _) ->
+          let l' = create l x rll in
+          let r' = create rlr rx rr in
+          create l' rlx r'))
