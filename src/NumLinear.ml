@@ -336,7 +336,7 @@ let expand_opening_defs defs =
 
 (* Fourier-Motzkin projection, choosing the pivot with the fewest output
    rows and merging parallel half-spaces at every stage. *)
-let project_cycle_rows ?limit ?(reduce=false) vars initial loc =
+let project_cycle_rows ?pivot ?limit ?(reduce=false) vars initial loc =
   let open CycleLinear in
   let cmp_v = state_cmp_v in
   let limit = Option.value limit ~default:(List.length initial * List.length initial) in
@@ -353,7 +353,7 @@ let project_cycle_rows ?limit ?(reduce=false) vars initial loc =
     let rec take kept = function
       | [] -> List.rev kept
       | r::rest ->
-        if cycle_entails (List.rev_append kept rest) loc r then take kept rest
+        if cycle_entails ?pivot (List.rev_append kept rest) loc r then take kept rest
         else take (r::kept) rest in
     take [] rows in
   let rec eliminate rows = function
@@ -378,8 +378,9 @@ let project_cycle_rows ?limit ?(reduce=false) vars initial loc =
       eliminate (constraints (List.rev_append next keep)) (List.filter ((<>) v) vars) in
   eliminate (constraints initial) vars
 
-let project_cycle_domain ?(preserve_int=false) ?(premise_eqs=VarMap.empty) hidden domain loc =
+let project_cycle_domain ?pivot ?(preserve_int=false) ?(premise_eqs=VarMap.empty) hidden domain loc =
   let open CycleLinear in
+  let project_cycle_rows = project_cycle_rows ?pivot in
   let cmp_v = state_cmp_v in
   let eq,leq,opt,subopt = split_flatten ~cmp_v domain in
   if opt<>[] || subopt<>[] then raise Not_found;
@@ -573,21 +574,43 @@ let instance_opening ?lp_count ~premise ~hidden opening loc =
   with Not_found | Terms.Contradiction _ -> None
      | Coefficient_overflow _ -> None
 
+(* The rows of an opening that no choice of its hidden indices affects, once
+   its equations have eliminated the hidden indices they determine. A premise
+   that admits a hidden choice everywhere entails each of them. *)
+let visible_rows hidden eq leq =
+  let open CycleLinear in
+  let rec solve public leq = function
+    | [] ->
+      public @ List.map (mult !/(-1)) public @
+      List.filter (fun row -> VarSet.disjoint hidden (fvs_w row)) leq
+    | ((vs,_,_) as row)::rest ->
+      match List.find_opt (fun (v,_) -> VarSet.mem v hidden) vs with
+      | None -> solve (row::public) leq rest
+      | Some (v,_) ->
+        let replace = subst_w ~cmp_v:state_cmp_v
+            (VarMap.singleton v (snd (cycle_bound v row))) in
+        solve public (List.map replace leq) (List.map replace rest) in
+  solve [] leq eq
+
 (* At a plain value alias the caller's public arguments are already known.
    Substitute those arguments before discarding the source scheme's private
-   coordinates. Equality pivots can remove most of the local variables. *)
-let cycle_alias ~budget ~premise ~hidden opening loc =
+   coordinates. Equality pivots can remove most of the local variables.
+   The visible rows come first: projecting ten hidden indices can take minutes,
+   and a premise that misses a visible row is refused without it. *)
+let cycle_alias ?pivot ~budget ~premise ~hidden opening loc =
   let open CycleLinear in
   try
     let parent = cycle_rows premise in
-    cycle_point parent<>None &&
+    let entails = cycle_entails ?pivot parent loc in
+    cycle_point ?pivot parent<>None &&
     let eq,leq,opt,subopt = split_flatten ~cmp_v:state_cmp_v opening in
+    List.for_all entails (visible_rows hidden eq leq) &&
     (opt=[] && subopt=[] &&
      (cycle_fibres ~budget parent hidden eq leq loc ||
       Option.is_some (instance_opening ~premise ~hidden opening loc)) ||
      let premise_eqs = premise_eq_subst hidden parent in
-     List.for_all (cycle_entails parent loc)
-       (project_cycle_domain ~preserve_int:true ~premise_eqs hidden opening loc))
+     List.for_all entails
+       (project_cycle_domain ?pivot ~preserve_int:true ~premise_eqs hidden opening loc))
   with Not_found | Terms.Contradiction _ -> false
      | Coefficient_overflow _ -> false
 

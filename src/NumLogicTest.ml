@@ -1816,6 +1816,35 @@ let tests = "NumLogic" >::: [
         assert_equal ~printer:string_of_int 4 (List.length defs);
         assert_bool (Printf.sprintf "settled ray used %d LPs (expected <= 6)" !chain_lps)
           (!chain_lps <= 6));
+  "#1110: an alias contract that misses a visible row is refused before the projection" >:: (fun () ->
+    let params, guard, fields = quadratic_cycle () in
+    match Cycles.folded_caller_guard ~params ~guard ~fields
+            ~demands:[numeric_formula "i=1024 ∧ j=1048576"] dummy_loc with
+    | None -> assert_failure "expected a ten-fold quadratic domain"
+    | Some domain ->
+      let hidden = VarSet.elements (fvs_formula domain) in
+      let written = List.map (fun v -> v, VNam (var_sort v, "written_" ^ var_str v)) hidden in
+      let i = List.hd params in
+      let lone, others = List.partition (fun a ->
+          VarSet.equal (fvs_formula [a]) (VarSet.singleton i)) domain in
+      assert_equal ~msg:"rows on i alone" ~printer:string_of_int 1 (List.length lone);
+      let opening = List.map (fun v ->
+          Eq (Lin (1, 1, v), Lin (1, 1, List.assoc v written), dummy_loc)) params @ domain in
+      (* The projection of the ten private indices takes minutes, so a run past
+         the bound is stopped. *)
+      let covers ~bound row =
+        let work = ref 0 in
+        let pivot n =
+          work := !work + n;
+          if !work > bound then
+            assert_failure (Printf.sprintf "%s took more than %d pivot rows" row bound) in
+        let premise = List.map (hvsubst_atom (varmap_of_assoc written))
+            (numeric_formula row @ others) in
+        NumLinear.cycle_alias ~pivot ~budget:!GuardBudget.abd_timeout_count
+          ~premise ~hidden:(vars_of_list hidden) opening dummy_loc in
+      List.iter (fun row ->
+          assert_bool (row ^ " admits an index above 1024") (not (covers ~bound:50_000 row)))
+        ["i≤1025"; "-1025≤i"]);
   "the quadratic cycle's guard 0≤j seeds no caller cone (#435)" >:: (fun () ->
     (* Every cone seed needs a guard row bounding one coordinate by another.
        The lone row -j≤0 bounds j by no coordinate, so [cycle_caller] must

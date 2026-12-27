@@ -26132,6 +26132,16 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                        (not (contains err "TRACE num_limit"))))
                ["i ≤ n + k ∧ n + 1 ≤ i ∧ k + 1 ≤ i"; "n + 1 ≤ i ∧ k + 1 ≤ i";
                 "i + 1 ≤ n + k ∧ n ≤ i ∧ k ≤ i"; "i ≤ n ∧ i ≤ k"]);
+           "a false bound on an alias with ten private indices is refused" >:: (fun () ->
+             (* The bound reads [x ≤ 1024] in the source. The search runs once
+                for the item and once for its diagnosis. *)
+             let binders = "val alias :\n   ∀x, y, z, w, x1, y1, z1, w1, x2, y2, z2, w2[" in
+             let interface = replace_once ~sub:(binders ^ "x + -1024 ≤ 0")
+                 ~by:(binders ^ "x + -1025 ≤ 0") (target "folded_quadratic_cycle") in
+             let st, out, err = verify (example "folded_quadratic_cycle") interface in
+             assert_bool err (List.length (List.filter (starts_with "TRACE solve ")
+                                             (String.split_on_char '\n' err)) <= 2);
+             ignore (assert_numeric_refusal (st, out)));
            "a contradictory arm that an inferred precondition can rule out keeps its hint" >:: (fun () ->
              let local = Printf.sprintf
                  "external need_le : ∀j, k[j ≤ k]. Integer j → Integer k → Integer 0\n\
