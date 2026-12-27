@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from checker_solvers import check, compare, main, transcript
-from evaluate import one_search, select_programs
+from evaluate import one_search, read_csv_with_header, select_programs
 
 
 def query(steps):
@@ -127,10 +127,12 @@ class CheckerSolvers(unittest.TestCase):
             self.assertEqual(out.getvalue(), "")
             incomplete, = Path(scratch).glob("*.csv")
             self.assertRegex(incomplete.name, "^INCOMPLETE-")
-            lines = incomplete.read_text().splitlines()
-            self.assertIn("# programs: 2 of 5", lines)
-            self.assertEqual([line.split(",")[0] for line in lines if line[0] != "#"],
-                             ["program", "ok", "last"])
+            header, _, rows = read_csv_with_header(incomplete)
+            self.assertIn("programs: 2 of 5", header)
+            finished = dict(z3="accepted", cvc5="accepted", sat="1", unsat="0", disagree="0",
+                            z3_only="0", cvc5_only="0", neither="0", exceptions="", flags="",
+                            fixture_sha256="digest")
+            self.assertEqual(rows, [{"program": name, **finished} for name in ("ok", "last")])
             self.assertEqual(err.getvalue().splitlines(), [
                 "early: different SMT contexts or query sequences",
                 "no matched query",

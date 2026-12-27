@@ -385,12 +385,13 @@ portfolio contributes its final answer.
 A program fails if a compiler run exceeds 600 s, a solver fails, a session
 is interrupted or the two streams of SMT commands differ. The comparison of
 streams ignores solver options for time and resources and counts each
-portfolio as one check. After a failure the script still runs the remaining
-programs. It reports every failed program on stderr, exits with status 1
-and prints no table, so the redirected `checker_solvers.csv` is empty. The
-finished rows are in `$scratch/INCOMPLETE-checker_solvers-*.csv`, whose
-header counts them as, say, `249 of 251`. `gen_numbers.py` refuses that
-file too.
+portfolio as one check. At `9bd893fe`, the first failure stops the script,
+and the finished rows are lost. In the current checkout, the script still
+runs the remaining programs. It reports every failed program on stderr,
+exits with status 1 and prints no table, so the redirected
+`checker_solvers.csv` is empty. The finished rows are in
+`$scratch/INCOMPLETE-checker_solvers-*.csv`, whose header counts them as,
+say, `249 of 251`. `gen_numbers.py` refuses that file too.
 
 The `z3` and `cvc5` columns give the compiler outcome. Both accepted 238
 programs and rejected 13 before a final answer. Four accepted programs
