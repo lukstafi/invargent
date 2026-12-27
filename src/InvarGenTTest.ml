@@ -10877,8 +10877,16 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
             let shown = String.concat " " args ^ ":\n" ^ out ^ err in
             assert_equal ~msg:shown ~printer:pr_process_status (Unix.WEXITED 1) status;
             assert_bool shown (contains out guard);
-            (* The other hole keeps its report. *)
-            assert_bool shown (contains out "Hole in g" || contains out {|"item": "g"|}) in
+            (* The other hole keeps its own report. A hole that inference did
+               not reach would be listed too, without a goal. *)
+            if List.mem "-holes_json" args then
+              match jfield "holes" (decode_strict_utf8_json out) with
+              | `Arr [_; g] ->
+                assert_equal ~msg:shown (`Str "g", `Str "goal", `Bool true)
+                  (jfield "item" g, jfield "status" g, jfield "any_type" g)
+              | _ -> assert_failure ("expected two holes in JSON:\n" ^ out)
+            else
+              assert_bool shown (contains out "Hole in g : ∀a, b. a → b\n  goal: any type\n") in
           let missing = "Checker: the SMT solver `z3 -in` is not installed or not in PATH." in
           let unasked = "undecided (the branch does not check at the types inferred without it" in
           reports "true (no guard needed)" [];
