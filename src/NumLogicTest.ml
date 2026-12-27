@@ -5578,6 +5578,43 @@ let tests = "NumLogic" >::: [
     assert_bool "untouched equations were rebuilt" (kept == eqs);
     assert_equal [] popped);
 
+  "#1110: merging a few rows into a long worklist indexes only the rows they meet" >:: (fun () ->
+    let x = Array.init 16 (fun i -> VId (Num_sort, i)) in
+    let cmp_w = order_rows state_cmp_v in
+    let row coeffs c = norm_w ~cmp_v:state_cmp_v
+        (List.map (fun (i, k) -> Coord.of_var x.(i), Num.num_of_int k) coeffs, Num.num_of_int c, dummy_loc) in
+    (* The definition: a row goes when one other row implies it. Of equal
+       rows, the new one goes, or the later of two new ones. *)
+    let implies (b, d, _) (a, c, _) = compare_comb a b = 0 && Num.le_num c d in
+    let plain l1 l2 =
+      let l2 = List.filter (fun e -> not (List.exists (fun r -> implies r e) l1)) l2 in
+      let l1 = List.filter (fun e -> not (List.exists (fun r -> implies r e) l2)) l1 in
+      let l1 = List.rev (List.fold_left (fun kept e ->
+          if List.exists (fun r -> implies r e) kept then kept else e :: kept) [] l1) in
+      List.merge cmp_w l1 l2 in
+    let rng = Random.State.make [| 1110; 2 |] in
+    let int lo hi = lo + Random.State.int rng (hi - lo + 1) in
+    let shared = ref 0 in
+    for _ = 1 to 500 do
+      let rows n = List.sort cmp_w (List.init (int 1 n) (fun _ ->
+          row [0, int 1 2; 1, int 1 2] (int (-3) 3))) in
+      let l1 = rows 4 and l2 = rows 12 in
+      let merged = merge_one_nonredund ~cmp_w l1 l2 in
+      if List.length merged < List.length l1 + List.length l2 then incr shared;
+      assert_equal ~printer:string_of_int (List.length (plain l1 l2)) (List.length merged);
+      List.iter2 (fun a b -> assert_equal 0 (cmp_w a b)) (plain l1 l2) merged
+    done;
+    assert_bool "some rows were dropped" (!shared > 100);
+    let n = 4096 in
+    let digits i = List.init 12 (fun b -> b, 1 + (i lsr b) land 1) in
+    let worklist = List.sort cmp_w (List.init n (fun i -> row (digits i) 0)) in
+    let fresh = [row [12, 1; 13, 1] 0] in
+    let before = Gc.minor_words () in
+    let merged = merge_one_nonredund ~cmp_w fresh worklist in
+    let words = (Gc.minor_words () -. before) /. float n in
+    assert_equal ~printer:string_of_int (n + 1) (List.length merged);
+    assert_bool (Printf.sprintf "%.0f words allocated for a row of the worklist" words)
+      (words < 120.));
   "#603: colliding variable bits leave unrelated rows alone" >:: (fun () ->
     let v i = VId (Num_sort, i) in
     let key i = Coord.of_var (v i) in
