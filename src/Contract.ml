@@ -627,11 +627,13 @@ let integer_row (vars, cst) =
    its premise. A value of an [inner] variable may depend on all the others,
    and that of a [chosen] one on all but [later].
 
-   Each variable is eliminated only by a step that is exact over the integers,
-   so that nothing is left out: an equation defines it, or each of its lower
-   bounds is paired with each of its upper bounds, and one of the two has
-   coefficient 1. The clauses left must follow from [facts]. The answer is
-   [false] whenever such a step is missing or a solver stops at a limit. *)
+   Each variable is eliminated only by a step that leaves it a value: an
+   equation defines it, or each of its lower bounds is paired with each of its
+   upper bounds. An integer has to fit between them. For [x <= a v] and
+   [b v <= y] over the integers, one does where [(a-1) (b-1) <= a y - b x]
+   (the dark shadow of the Omega test), and with [a] or [b] equal to 1 only
+   there. The clauses left must follow from [facts]. The answer is [false]
+   whenever such a step is missing or a solver stops at a limit. *)
 let has_witnesses ~facts ~chosen ~inner ~later clauses =
   let open Num in
   let zero = num_of_int 0 and one = num_of_int 1 in
@@ -648,6 +650,39 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
         if proved clause || List.exists (repeats clause) acc then acc
         else clause :: acc) [] clauses) in
   let mentions vs a = not (VarSet.disjoint vs (fvs_atom a)) in
+  let difference t1 t2 = NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2] in
+  (* An equation between integers gets integer coefficients that have no common
+     factor, which shows the ones that are 1. *)
+  let norm a = match norm_num_atom a with
+    | Terms.A (Num_atom (NumDefs.Eq (t1, t2, loc))) as a ->
+      (match linear_of_term (difference t1 t2) with
+       | Some (vars, _ as row) when List.for_all (fun (v, _) -> var_sort v = Int_sort) vars ->
+         let vars, cst, exact = integer_row row in
+         if exact then
+           Terms.A (Num_atom (NumDefs.Eq (term_of_linear (vars, cst), NumDefs.Cst (0, 1), loc)))
+         else a
+       | _ -> a)
+    | a -> a in
+  (* A step of Euclid's algorithm on an equation between integers: [a v + b w]
+     takes the values of [a v + (b - q a) w], where [v] stands for [v + q w].
+     The steps reach a coefficient 1 where the [inner] ones have no common
+     factor. Any other equation is left alone: its steps could undo these. *)
+  let reduction inner = function
+    | [], Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
+      Option.bind (linear_of_term (difference t1 t2)) (fun row ->
+          let vars, _, exact = integer_row row in
+          let mine = List.filter (fun (v, _) -> VarSet.mem v inner) vars in
+          let coprime = match mine, NumLogic.norm_by_gcd (mine, zero, ()) with
+            | (_, c) :: _, ((_, c') :: _, _, ()) -> c =/ c'
+            | _ -> false in
+          let by_size (_, a) (_, b) = compare_num (abs_num a) (abs_num b) in
+          match List.sort by_size mine with
+          | (v, a) :: (w, b) :: _
+            when exact && coprime && List.for_all (fun (v, _) -> var_sort v = Int_sort) vars ->
+            let t = term_of_linear ([v, one; w, minus_num (floor_num (b // a))], zero) in
+            Some (VarMap.singleton v (Alien (Num_term t), dummy_loc))
+          | _ -> None)
+    | _ -> None in
   let rec define chosen inner clauses =
     let definition = List.find_map (function
         | [], a ->
@@ -660,9 +695,15 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
            | found -> found)
         | _ -> None) clauses in
     match definition with
-    | None -> chosen, inner, clauses
+    | None ->
+      (match List.find_map (reduction inner) clauses with
+       | None -> chosen, inner, clauses
+       | Some sb ->
+         define chosen inner (unproved (List.map (fun (prem, a) ->
+             List.map norm_num_atom (subst_formula sb prem),
+             norm (subst_atom sb a)) clauses)))
     | Some (v, t) ->
-      let subst phi = List.map norm_num_atom
+      let subst norm phi = List.map norm
           (subst_formula (VarMap.singleton v (t, dummy_loc)) phi) in
       (* A chosen variable depends on what its definition mentions. *)
       let inherited = if VarSet.mem v chosen then VarSet.inter inner (fvs_typ t)
@@ -670,11 +711,10 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
       define (VarSet.remove v (VarSet.union chosen inherited))
         (VarSet.remove v (VarSet.diff inner inherited))
         (unproved (List.concat_map (fun (prem, a) ->
-             List.map (fun a -> subst prem, a) (subst [a])) clauses)) in
+             List.map (fun a -> subst norm_num_atom prem, a) (subst norm [a])) clauses)) in
   let row t = match linear_of_term t with
     | None -> raise Undecided
     | Some row -> integer_row row in
-  let minus a b = NumDefs.Add [a; NumDefs.scale_term (-1) 1 b] in
   let nonpositive t =
     norm_num_atom (Terms.A (Num_atom (NumDefs.Leq (t, NumDefs.Cst (0, 1), dummy_loc)))) in
   let eliminate clauses v =
@@ -688,9 +728,9 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
           | prem, Terms.A (Num_atom (NumDefs.Opti (a, b, _))) ->
             Either.Left [prem, row a; prem, row b]
           | prem, Terms.A (Num_atom (NumDefs.Leq (a, b, _))) ->
-            Either.Right [prem, row (minus a b)]
+            Either.Right [prem, row (difference a b)]
           | prem, Terms.A (Num_atom (NumDefs.Eq (a, b, _))) ->
-            Either.Right [prem, row (minus a b); prem, row (minus b a)]
+            Either.Right [prem, row (difference a b); prem, row (difference b a)]
           | _ -> raise Undecided) on_v in
       let coefficient (_, (vars, _, _)) =
         Option.value ~default:zero (List.assoc_opt v vars) in
@@ -714,12 +754,13 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
        | _ -> raise Undecided);
       let pair (prem1, (vars1, cst1, _) as l) (prem2, (vars2, cst2, _) as u) =
         let a = abs_num (coefficient l) and b = coefficient u in
-        if var_sort v = Int_sort
-           && not (integral l && integral u && (a =/ one || b =/ one))
-        then raise Undecided;
+        let margin =
+          if var_sort v <> Int_sort then zero
+          else if integral l && integral u then (a -/ one) */ (b -/ one)
+          else raise Undecided in
         let scale c = List.map (fun (w, d) -> w, c */ d) in
         let sum = term_of_linear
-            (scale b vars1 @ scale a vars2, b */ cst1 +/ a */ cst2) in
+            (scale b vars1 @ scale a vars2, b */ cst1 +/ a */ cst2 +/ margin) in
         dedup_atoms (prem1 @ prem2), nonpositive sum in
       if List.compare_length_with lower 32 > 0 || List.compare_length_with upper 32 > 0
       then raise Undecided;
@@ -729,13 +770,37 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
   try
     let chosen, inner, clauses = define chosen inner
         (unproved (List.map (fun (prem, a) ->
-             List.map norm_num_atom prem, norm_num_atom a) clauses)) in
+             List.map norm_num_atom prem, norm a) clauses)) in
     let clauses = List.fold_left eliminate clauses (VarSet.elements inner) in
     if List.exists (fun (prem, a) ->
         mentions chosen a && not (VarSet.disjoint later (fvs_formula (a :: prem)))) clauses
     then raise Undecided;
     List.fold_left eliminate clauses (VarSet.elements chosen) = []
   with Undecided | Not_found | NumDefs.Coefficient_overflow _ -> false
+
+(* Whether integers for the [inner] variables exist wherever rational ones do,
+   at integer values of the other variables. Each side of an atom has to be a
+   sum of integers where [inner] enters as [v], [-v] or [v - w]. Such bounds on
+   [inner] form a network, whose vertices are integral. An extremum picks one
+   of its sides, so that every choice of sides leaves such a network. *)
+let integral_bounds ~inner atoms =
+  let open Num in
+  let row t = match linear_of_term t with
+    | None -> false
+    | Some row ->
+      let vars, _, exact = integer_row row in
+      exact && List.for_all (fun (v, _) -> var_sort v = Int_sort) vars
+      && (match List.filter (fun (v, _) -> VarSet.mem v inner) vars with
+          | [] -> true
+          | [_, c] -> abs_num c =/ num_of_int 1
+          | [_, c; _, d] -> abs_num c =/ num_of_int 1 && c +/ d =/ num_of_int 0
+          | _ -> false) in
+  List.for_all (function
+      | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _) | NumDefs.Leq (t1, t2, _))) ->
+        row (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2])
+      | Terms.A (Num_atom (NumDefs.Opti (t1, t2, _) | NumDefs.Subopti (t1, t2, _))) ->
+        row t1 && row t2
+      | _ -> false) atoms
 
 let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
     ~written:(w_vs, w_phi, w_ty) ~published:(s_vs, s_phi, s_ty) () =

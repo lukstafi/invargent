@@ -4072,6 +4072,12 @@ let types_disagree atoms =
 
 let is_index v = var_sort v <> Type_sort
 
+let rec has_index = function
+  | Alien _ -> true
+  | TVar v -> is_index v
+  | TCons (_, ts) -> List.exists has_index ts
+  | Fun (a, b) -> has_index a || has_index b
+
 (* The equations between types, and not indices, that are left of [t1 = t2]. *)
 let open_types (t1, t2) =
   List.filter_map (function
@@ -4233,11 +4239,6 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
   let cnj_typ = name_indices (List.filter_map (function
       | Some (_ :: _), Eqty (t1, t2, _) -> Some (t1, t2)
       | _ -> None) stated) plain in
-  let rec has_index = function
-    | Alien _ -> true
-    | TVar v -> is_index v
-    | TCons (_, ts) -> List.exists has_index ts
-    | Fun (a, b) -> has_index a || has_index b in
   (* The types of one hole and of its scope share the reading above. *)
   fun ?(contents = true) goal ->
   let types t = subst_typ cnj_typ t, subst_typ sb t in
@@ -8869,8 +8870,69 @@ let prepare_scheme ?(indirect=false) phi res =
   let vs = fvs_formula phi in
   VarSet.union vs rvs, phi
 
-let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigid_params=VarSet.empty) ?(rigid_preconds=[]) bvs loc chi_id (q,residual,predicates) =
-  let answer = List.assoc chi_id predicates in
+(* The indices that a definition's constraint asks for whatever its arguments
+   are. An arm whose premise mentions an index asks for its own only where that
+   holds. The written guard and type, [entry], are a premise of the whole body. *)
+let unconditional_indices ~entry:(sig_cn, t) cn =
+  let mentions_index = function
+    | a when List.mem a sig_cn -> false
+    | Eqty (_, t', _) when t' = t -> false
+    | Eqty (t1, t2, _) -> has_index t1 || has_index t2
+    | PredVarU _ -> false
+    | _ -> true in
+  let rec collect acc = function
+    | A _ | ArmCheck _ | RigidInhab _ -> acc
+    | And cns -> List.fold_left collect acc cns
+    | Ex (vs, cn) -> collect (VarSet.union (VarSet.filter is_index vs) acc) cn
+    | All (_, cn) | Or (_, _, cn) -> collect acc cn
+    | Impl (prem, cn) -> if List.exists mentions_index prem then acc else collect acc cn in
+  collect VarSet.empty cn
+
+(* An answer states what its private integers ask of the published indices after
+   eliminating them over the rationals: [n <= 17] for [∃k. 2 k <= n, n <= 2 k + 1,
+   3 k <= n + 7], which has no integer [k] at 16 (#1246). The [residual] still
+   relates them. The answer leaves rational values for them, and integer ones
+   where the atoms have [integral_bounds] or [has_witnesses] finds them. Where
+   neither shows it, the scheme quantifies the integers too, with all their atoms.
+   Only [unconditional] indices qualify. Atoms of another index can rest on the
+   premise of an arm. *)
+let restore_private_integers ~unconditional ~written bvs residual (vs, phi as answer) =
+  if VarSet.is_empty unconditional then answer else
+  preserving_fresh_ids @@ fun () ->
+  let published = add_vars bvs (add_vars vs (fvs_formula phi)) in
+  let hidden a = VarSet.diff (fvs_atom a) published in
+  let is_numeric = function Terms.A (Num_atom _) -> true | _ -> false in
+  let rec groups = function
+    | [] -> []
+    | a :: rest when VarSet.is_empty (hidden a) -> groups rest
+    | a :: _ as atoms ->
+      let group = connected_by hidden (hidden a) atoms in
+      group :: groups (List.filter (fun a -> not (List.memq a group)) atoms) in
+  let facts = List.filter is_numeric (phi @ written) in
+  let rounded group =
+    let vs = fvs_formula group in
+    let inner = VarSet.diff vs published in
+    VarSet.exists (fun v -> var_sort v = Int_sort) inner
+    && VarSet.subset inner unconditional
+    && not (VarSet.disjoint vs published)
+    && not (Contract.integral_bounds ~inner group)
+    && not (Contract.has_witnesses ~facts ~chosen:VarSet.empty ~inner ~later:VarSet.empty
+              (List.map (fun a -> [], a) group)) in
+  match List.concat (List.filter rounded (groups (List.filter is_numeric residual))) with
+  | [] -> answer
+  | restored ->
+    let bounds, rest = List.partition is_numeric phi in
+    let bounds = match Contract.unimplied_checked ~max_rows:4096 ~round_int:false restored bounds with
+      | Contract.Unimplied remaining -> remaining
+      | Contract.Unsat_premise | Contract.Limit _ -> bounds in
+    (* The published indices are named first. *)
+    vs @ VarSet.elements (VarSet.diff (fvs_formula restored) published),
+    rest @ bounds @ restored
+
+let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigid_params=VarSet.empty) ?(rigid_preconds=[])
+    ?(unconditional=VarSet.empty) bvs loc chi_id (q,residual,predicates) =
+  let answer = restore_private_integers ~unconditional ~written bvs residual
+      (List.assoc chi_id predicates) in
   let nice_sb,(vs,phi) = nice_ans answer in
   let bound = vars_of_list (vs @ bvs) in
   let sb_res, residual_eqs, residual =
@@ -8977,9 +9039,9 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
       ("Escaping local variables "^String.concat ", " (List.map var_str escaping),Some loc));
   nice_sb,sb_res,more_sb,sb,(gvs,phi,res)
 
-and recursive_answer ?written ?drop_implied_written bvs loc chi_id solution =
+and recursive_answer ?written ?drop_implied_written ?unconditional bvs loc chi_id solution =
   let nice_sb, sb_res, _, sb, sch =
-    recursive_answer_full ?written ?drop_implied_written bvs loc chi_id solution in
+    recursive_answer_full ?written ?drop_implied_written ?unconditional bvs loc chi_id solution in
   nice_sb, sb_res, sb, sch
 
 (* Prove that every obligation surviving in [residual] after solving a rigid
@@ -12608,8 +12670,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               else
                 let rp = match rigid_params with Some r -> !r | None -> VarSet.empty in
                 let rpre = match rigid_preconds with Some r -> !r | None -> [] in
+                (* The flexible retry only explains why a written type failed.
+                   A restored index would hide that reason behind another one. *)
+                let unconditional =
+                  if defsig_sch <> None && not rigid_without_chi then VarSet.empty
+                  else unconditional_indices ~entry:(sig_cn, t) cn in
                 recursive_answer_full ~written ~drop_implied_written:(pat_loc = None)
-                  ~rigid_params:rp ~rigid_preconds:rpre bvs loc chi_id solution) in
+                  ~rigid_params:rp ~rigid_preconds:rpre
+                  ~unconditional bvs loc chi_id solution) in
             let scheme = lazy (let _, _, _, _, typ_sch = Lazy.force answer_tuple in typ_sch) in
             let top_naming = lazy (
               let _, _, more_sb, _, (vs, phi, ty) = Lazy.force answer_tuple in

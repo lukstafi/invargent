@@ -11564,8 +11564,7 @@ let f : ∀n. Integer n → %s = fun x ->
       let sum use = "let f x = let rec g k m = if ? then g (k + 1) (m - 1) else k + m in " ^ use ^ "\n" in
       narrowed "1 <= k" (program ~caller:"let f x = " "assert num 1 <= (g x); ()");
       narrowed "1 <= m" (sum "assert num 1 <= (g x 0); ()");
-      (* Every index is 2i + 3j, which inference finds and the check does
-         not. The edit comes from a branch (#1201). *)
+      (* Every index is 2i + 3j. *)
       let combined = "external pick : ∀m. () → Integer m = \"fun () -> 0\"\n"
         ^ program ~caller:"let f x = "
           "let i = pick () in let j = pick () in \
@@ -17654,18 +17653,23 @@ external let div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer 
   "fun n -> let q = n / 2 in if n mod 2 < 0 then q - 1 else q"
 external let same : ∀k. Integer k → Integer k → Bool = "fun a b -> a = b"
 |} in
-        (* Doubling the half gives back the argument only when it is even.
+        (* Doubling the half gives back the argument only when it is even. The
+           type asks for that where the call is unconditional (#1246), and
+           under a test of the argument the checker finds it missing.
            The refutation must be definite, so the checker runs under the
            solver's resource limit alone, as for a [must_decide] fixture. *)
         let timeout = !Checker.timeout_ms in
         Checker.timeout_ms := 0;
         Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) (fun () ->
-            match infer_source (div2 ^ "let exact x = let m = div2 x in same x (m + m)\n") with
+            match infer_source (div2 ^ "let exact x = \
+                                        if 0 <= x then let m = div2 x in same x (m + m) else True\n") with
             | _ -> assert_failure "expected the checker to refute an exact quotient"
             | exception Checker.Rejected { refuted = true; msg; _ } ->
               assert_bool msg (contains msg "the definition of exact")
             | exception Checker.Rejected { refuted = false; msg; _ } ->
               assert_failure ("expected a definite refutation, got:\n" ^ msg));
+        assert_scheme "∀i. Integer (2 i) → Bool" "exact"
+          (div2 ^ "let exact x = let m = div2 x in same x (m + m)\n");
         (* The half of an odd number rounds down. *)
         let sigs, annot = infer_source (div2 ^ {|
 let rec odd : ∀j. Integer j → Bool =
@@ -22226,7 +22230,7 @@ let test_wrap n =
           TestFixtures.reached_during (fun () ->
               Trace.capture (fun () ->
                   assert_fixture_refuted "liquid_fft_exact"
-                    "does not follow (type), in the definition of fft")) in
+                    "does not follow (type), in the arm at line 54, column 27 of the definition of fft")) in
         assert_equal ~printer:string_of_int 1
           (List.length (List.filter (starts_with "TRACE solve converged ") lines));
         assert_bool "the failed divisibility check reached affine_retry"
@@ -26434,6 +26438,96 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              "∀n, k[" ^ bounds "8" ^ "]. Cell n → Cell n", abduction_failed_msg;
              "a type that forgets parity", even, "∀n[0 ≤ n]. Cell n",
              "Residual integer divisibility constraint"]));
+      "#1246: an inferred type keeps a private integer index it cannot eliminate" >:::
+        (let cell = "external type Cell : int = \"int\"\n" in
+         let bounds = "2 k ≤ n ∧ n ≤ 2 k + 1 ∧ 0 ≤ k ∧ 3 k ≤ n + 7" in
+         let external_ x scheme = "external let " ^ x ^ " : " ^ scheme ^ "\n" in
+         let source = external_ "source" ("∀n, k[" ^ bounds ^ "]. Cell n = \"17\"") in
+         let even = external_ "even" "∀n, k[n = 2 k]. Cell n → Bool = \"fun n -> n mod 2 = 0\"" in
+         let plus by = external_ "plus"
+             ("∀n. Cell n → Cell (n + " ^ by ^ ") = \"fun n -> n + " ^ by ^ "\"") in
+         let run = run_cli_on_source ~streams:Merged ["-no_ml"] in
+         let refused needle (st, out, _) =
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+           assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
+             (contains out needle) in
+         List.map (fun (label, x, program, expected) ->
+             label >:: (fun () ->
+               (* The checker refuses a wrong type, so the search alone must
+                  also give the right one. *)
+               List.iter (fun check ->
+                   let sigs, _ = infer_source ~check (cell ^ program) in
+                   assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id expected
+                     (Terms.pr_to_str Terms.pr_typscheme (List.assoc x sigs)))
+                 [false; true]))
+           (let half = "∀k, n[n ≤ 2 k + 1 ∧ 2 k ≤ n ∧ 3 k ≤ n + 7 ∧ 0 ≤ k]. " in
+            ["a function that returns the value", "f",
+             source ^ "let f = fun () -> source\n", half ^ "() → Cell n";
+             "a recursive alias", "alias",
+             source ^ "let rec alias = source\n", half ^ "Cell n";
+             "a local alias", "f",
+             source ^ "let f = fun () -> let a = source in a\n", half ^ "() → Cell n";
+             "a source with an unlisted index", "f",
+             external_ "source" ("∀n[" ^ bounds ^ "]. Cell n = \"17\"")
+             ^ "let f = fun () -> source\n", half ^ "() → Cell n";
+             "the result of a call", "f",
+             external_ "source" ("∀n, k[" ^ bounds ^ "]. Bool → Cell n = \"fun _ -> 17\"")
+             ^ "let f = fun x -> source x\n", half ^ "Bool → Cell n";
+             "a sum", "f",
+             source ^ plus "1" ^ "let f = fun () -> plus source\n",
+             "∀k, n[n ≤ 2 k + 2 ∧ 2 k + 1 ≤ n ∧ 3 k ≤ n + 6 ∧ 0 ≤ k]. () → Cell n";
+             "a private half", "f",
+             external_ "source" "∀n, k[n = 2 k ∧ 0 ≤ k]. Cell n = \"4\""
+             ^ "let f = fun () -> source\n", "∀k[0 ≤ k]. () → Cell (2 k)";
+             "a public multiple", "f",
+             external_ "source" "∀n[0 ≤ n]. Cell (2 n) = \"4\""
+             ^ "let f = fun () -> source\n", "∀k[0 ≤ k]. () → Cell (2 k)";
+             "a recursion that keeps the index even", "f",
+             even ^ plus "2"
+             ^ "let rec f = fun x -> if even x then f (plus x) else True\n",
+             "∀k. Cell (2 k) → Bool";
+             (* The minimum is [2 k] or [4 k], and the maximum [2 k] or 0. *)
+             "a minimum of even numbers", "f",
+             external_ "source" "∀n, k[n = min (2 k, 4 k)]. Cell n = \"4\""
+             ^ "let f = fun () -> source\n",
+             "∀k, n[n ≤ 2 k ∧ n ≤ 4 k ∧ n=min (2 k, 4 k)]. () → Cell n";
+             "a maximum of even numbers", "f",
+             external_ "source" "∀n, k[2 k ≤ n ∧ n ≤ max (2 k, 0)]. Cell n = \"4\""
+             ^ "let f = fun () -> source\n",
+             "∀k, n[2 k ≤ n ∧ n≤max (2 k, 0)]. () → Cell n";
+             "a guard that is written in part", "f",
+             source ^ "let f : ∀n[0 ≤ n ∧ _]. () → Cell n = fun () -> source\n",
+             "∀k, n[n ≤ 2 k + 1 ∧ 2 k ≤ n ∧ 3 k ≤ n + 7 ∧ 0 ≤ k ∧ 0 ≤ n]. () → Cell n";
+             (* Every [n] has such a [k]. *)
+             "a floor is eliminated", "f",
+             external_ "source" "∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Cell n = \"17\""
+             ^ "let f = fun () -> source\n", "∀n. () → Cell n"])
+         @ [
+           (* The type does not ask the other arm for an even index. *)
+           "an index that one arm asks for is eliminated" >:: (fun () ->
+             let program = cell ^ even
+                           ^ external_ "convert" "∀n. Integer n → Cell n = \"fun n -> n\""
+                           ^ "let f = fun x -> if x <= 0 then even (convert x) else True\n" in
+             let sigs, _ = infer_source ~check:false program in
+             assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id "∀n. Integer n → Bool"
+               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" sigs));
+             refused "Checker: [refuted]" (run program));
+           "the exported function runs" >:: (fun () ->
+             let _, annot = infer_source ~check:true
+                 (cell ^ source ^ "let f = fun () -> let a = source in a\n") in
+             ignore (compile_exported_ml ~run_suffix:"let () = assert (f () = 17)" annot));
+           "a caller may use only the source's instances" >:: (fun () ->
+             let caller n = cell ^ source ^ "let f = fun () -> source\n"
+                            ^ external_ "take" ("Cell " ^ n ^ " → Bool = \"fun _ -> true\"")
+                            ^ "let use = fun () -> take (f ())\n" in
+             List.iter (fun n -> ignore (infer_source ~check:true (caller n))) ["15"; "17"];
+             refused "Checker: [refuted]" (run (caller "16"));
+             refused abduction_failed_msg (run (caller "18")));
+           "a recursion that steps to an odd index is refused" >:: (fun () ->
+             refused "Checker: [refuted]"
+               (run (cell ^ even ^ plus "1"
+                     ^ "let rec f = fun x -> if even x then f (plus x) else True\n")));
+         ]);
       "#1245: an external binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"
