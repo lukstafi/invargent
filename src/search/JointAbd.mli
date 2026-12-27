@@ -34,11 +34,13 @@ type signal =
   | Timeout_cleared  (** A clean probe showed the budget did not cause the refusal. *)
   | Failed  (** The fail limit was exhausted and the probe was inconclusive. *)
 
-(** Exceptions that no probe may read as an inconclusive answer:
-    [Out_of_memory], [Stack_overflow], [Sys.Break], [NumLogic.Unsorted_row],
-    [NumDefs.Confirmation_limit] and [Defs.Attempt_timeout] (bare or wrapped in
-    [Fun.Finally_raised]). *)
-val must_escape : exn -> bool
+(** Exceptions that a probe reads as an inconclusive answer:
+    [NumDefs.Projection_limit] and [NumDefs.Coefficient_overflow], the limits of
+    the numeric solver. They are the only ones an attempt raises when it cannot
+    decide a branch. Any other exception ends the whole search, as the end of a
+    budget or a timeout does, or reveals a bug, so it escapes the probe
+    (#1293). *)
+val leaves_undecided : exn -> bool
 
 (** [run ?probe_unsolvable ~sort ~limit ~observe ~note ~taut ~cut ~attempt
     ~refuse ~discard ~validation init branches] solves [branches] jointly from
@@ -55,8 +57,8 @@ val must_escape : exn -> bool
     running [attempt] from [init] with the original discards and validation.
     Then it calls [observe] and raises [refuse culprit].
 
-    The probe does not report its own budget stops, and only the exceptions of
-    {!must_escape} escape it. *)
+    The probe does not report its own budget stops, and every exception escapes
+    it except those of {!leaves_undecided}. *)
 val run :
   ?probe_unsolvable:('br -> bool) ->
   sort:Defs.sort ->

@@ -20,10 +20,8 @@ type stop = {
 
 type signal = Timeout | Timeout_cleared | Failed
 
-let must_escape = function
-  | Out_of_memory | Stack_overflow | Sys.Break | NumLogic.Unsorted_row _
-  | NumDefs.Confirmation_limit
-  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
+let leaves_undecided = function
+  | NumDefs.Projection_limit _ | NumDefs.Coefficient_overflow _ -> true
   | _ -> false
 
 let run ?probe_unsolvable ~sort ~limit ~observe ~note ~taut ~cut ~attempt ~refuse
@@ -41,12 +39,12 @@ let run ?probe_unsolvable ~sort ~limit ~observe ~note ~taut ~cut ~attempt ~refus
         let unsolvable br =
           match probe_unsolvable with
           | Some check ->
-            (try check br with exn when not (must_escape exn) -> false)
+            (try check br with exn when leaves_undecided exn -> false)
           | None ->
             (match attempt ~discard ~validation init br with
              | Unsolved -> true
              | Out_of_budget | Solved _ -> false
-             | exception exn when not (must_escape exn) -> false) in
+             | exception exn when leaves_undecided exn -> false) in
         if unsolvable br
         || Option.fold ~none:false ~some:(fun c -> c != br && unsolvable c) !culprit
         then Resolved else Inconclusive in
