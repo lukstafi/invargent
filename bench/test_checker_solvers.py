@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from checker_solvers import check, compare, main, transcript
-from evaluate import one_search, select_programs
+from evaluate import one_search, read_csv_with_header, select_programs
 
 
 def query(steps):
@@ -97,9 +97,13 @@ class CheckerSolvers(unittest.TestCase):
             "last matched query 1 (cvc5_only)  z3=timeout  cvc5=unsat",
             "first differing command 5", "  z3    (push 1)", "  cvc5  <end of stream>"])
 
-    def test_divergence_refuses_whole_table(self):
+    def test_failures_refuse_the_table_but_not_the_other_programs(self):
         def run(work, name, flags, source, solver, args):
             log = SAT
+            if name == "early" and solver != "z3 -in":
+                log = UNSAT.replace("true", "false")
+            if name == "slow":
+                raise RuntimeError(f"slow/{solver} did not finish in 600 s")
             if name == "later":
                 log += PORTFOLIO_RETRY if solver == "z3 -in" else UNKNOWN + SAT
             return "accepted", transcript(log)
@@ -110,19 +114,35 @@ class CheckerSolvers(unittest.TestCase):
               mock.patch("sys.stderr", new_callable=io.StringIO) as err,
               mock.patch("checker_solvers.ev") as ev,
               mock.patch("checker_solvers.check", side_effect=run)):
-            ev.load_programs.return_value = [(name, "", "", "", "") for name in ("ok", "later")]
+            ev.load_programs.return_value = [
+                (name, "", "", "", "") for name in ("early", "ok", "slow", "later", "last")]
             ev.one_search = one_search
             ev.select_programs = select_programs
             ev.read_fixture.return_value = b"", "digest"
             ev.toolchain.return_value = []
+            ev.first_line.return_value = ev.format_checker_limit.return_value = ""
             with self.assertRaises(SystemExit) as exit_status:
                 main()
             self.assertEqual(exit_status.exception.code, 1)
             self.assertEqual(out.getvalue(), "")
+            incomplete, = Path(scratch).glob("*.csv")
+            self.assertRegex(incomplete.name, "^INCOMPLETE-")
+            header, _, rows = read_csv_with_header(incomplete)
+            self.assertIn("programs: 2 of 5", header)
+            finished = dict(z3="accepted", cvc5="accepted", sat="1", unsat="0", disagree="0",
+                            z3_only="0", cvc5_only="0", neither="0", exceptions="", flags="",
+                            fixture_sha256="digest")
+            self.assertEqual(rows, [{"program": name, **finished} for name in ("ok", "last")])
             self.assertEqual(err.getvalue().splitlines(), [
+                "early: different SMT contexts or query sequences",
+                "no matched query",
+                "first differing command 2", "  z3    (assert true)", "  cvc5  (assert false)",
+                "slow/z3 -in did not finish in 600 s",
                 "later: different SMT contexts or query sequences",
                 "last matched query 2 (z3_only)  z3=unsat  cvc5=unknown ((:reason-unknown incomplete))",
-                "first differing command 9", "  z3    <end of stream>", "  cvc5  (push 1)"])
+                "first differing command 9", "  z3    <end of stream>", "  cvc5  (push 1)",
+                "No table: 3 of 5 programs failed: early, slow, later",
+                f"Finished rows: {incomplete}"])
 
     def test_auto_row_runs_the_winning_settings(self):
         with (tempfile.TemporaryDirectory() as scratch,
