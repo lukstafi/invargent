@@ -1,0 +1,30 @@
+# ship-pr's build of the would-be merge commit. `pr-review.sh merge` and
+# `pr-review.sh merge-build` read this file from master. The docstring of
+# lib/ludics/prreview/mergebuild.py in lukstafi/ludics gives the grammar.
+#
+# Why. Two branches can merge without a conflict and still not compile, as when
+# one removes a function that the other starts to call. Workers check for this
+# before each confirm with `merge-build --recheck-only`, which had nothing to
+# run and passed. They then built the merged tree by hand.
+#
+# What it covers. `dune build` compiles the compiler and all test executables.
+# It runs no test, so a clash that only a test shows stays with CI on master.
+# From an empty build directory it took 9 s on mac-studio.
+#
+# When. `--recheck-only` always builds. A merge builds only when both sides
+# changed one of the inputs below, which held for 107 of the 300 merges before
+# this file. A clash between different files is left to the recheck: no failure
+# that CI still lists for master on 2026-12-27 was a merge that does not compile,
+# so a merge does not wait for a slot more often than that.
+#
+# The switch is `5.5.1` on the Macs and `fleet-5.5.1` on minix-amd-linux.
+command env -u DUNE_BUILD_DIR PATH="$HOME/.opam/5.5.1/bin:$HOME/.opam/fleet-5.5.1/bin:$PATH" dune build --root .
+recheck env -u DUNE_BUILD_DIR PATH="$HOME/.opam/5.5.1/bin:$HOME/.opam/fleet-5.5.1/bin:$PATH" dune build --root .
+timeout 600
+input *.ml
+input *.mli
+input *.mll
+input *.mly
+input dune
+input */dune
+input dune-project

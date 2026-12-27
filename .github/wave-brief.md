@@ -108,8 +108,17 @@ verified by running and what you verified by reading.
   new directory it is given, judges both with the test of the second, and exits 1 only on a
   disagreement that the base lacks. It also lists the right reports that the change withholds. Its
   last lines give the `tools/diff_hole_reports.py` command for the same two builds.
+  A repeat with `--reuse <the earlier directory>` sweeps only the side that changed. If the base does
+  not build because your `src/HoleFillTest.ml` names something new, such as a message's constant, add
+  `--judge base`. The base's test then judges both, so your change to the test is not exercised, and
+  the suite has to show that it works.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_hole_sweeps.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/sweeps-1 7/80 4242/80
+- **An edit to `src/Checker.ml` or `src/Smt.ml` can change the checker's line count in the paper.**
+  The full suite fails while `doc/icfp27/checker-lines.tex` has the old one. Regenerate it with the
+  edit, before you run the suite, and commit it if it changed.
+
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" ocaml doc/icfp27/count_checker.ml . > doc/icfp27/checker-lines.tex
 - **Never start two runs of `bench/test_evaluate.py` in one checkout.** Both build and use the
   compiler in `_build/release`.
 - **Any commit invalidates a green of `jca/agent-collab/replay_instrumented_test.py`.** The test
