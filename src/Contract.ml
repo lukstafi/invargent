@@ -1318,13 +1318,21 @@ let enter_written_scope ~alpha_env ~spelling ~own_binders (w_vs, w_phi, w_ty) =
 
 (* Render missing atoms back in the user's written variable spellings, renaming
    any outer variable whose spelling collides with the inner scheme's own
-   binders away from those spellings and from the inferred type's, and keeping
-   exposed witness binders disjoint from written spellings. *)
+   binders. Names are compared as they print, since a generated variable can
+   print like a written one. A new name avoids every name of the written
+   schemes and of the inferred type. *)
 let render_for_user ~own_binders ~own_alpha ~witnesses ~spelling
     ~published:(p_vs, p_phi, p_ty) atoms =
-  let shown = add_vars (p_vs @ varmap_codom spelling)
-      (VarSet.union (fvs_formula p_phi) (fvs_typ p_ty)) in
-  let used_spellings = ref (vars_of_list own_binders) in
+  let printed v = VNam (Type_sort, var_str v) in
+  let printed_names vs = vars_of_list (List.map printed vs) in
+  let used = ref (printed_names own_binders) in
+  let written = printed_names (varmap_codom spelling) in
+  let shown = VarSet.union written
+      (printed_names (p_vs @ VarSet.elements
+                        (VarSet.union (fvs_formula p_phi) (fvs_typ p_ty)))) in
+  let take name = used := VarSet.add (printed name) !used; name in
+  let free name = not (VarSet.mem (printed name) !used) in
+  let fresh v = take (next_var (VarSet.union shown !used) (var_sort v)) in
   let witness_set = vars_of_list witnesses in
   let fvs = VarSet.union witness_set (fvs_formula atoms) in
   let ren = VarSet.fold (fun v acc ->
@@ -1332,25 +1340,16 @@ let render_for_user ~own_binders ~own_alpha ~witnesses ~spelling
         match VarMap.find_opt v spelling with
         | Some orig -> VarMap.add v orig acc
         | None -> acc
-      else if VarSet.mem v witness_set then
-        let fresh_name = next_var !used_spellings (var_sort v) in
-        used_spellings := VarSet.add fresh_name !used_spellings;
-        VarMap.add v fresh_name acc
       else
-        match VarMap.find_opt v spelling with
-        | Some orig when not (VarSet.mem orig !used_spellings) ->
-          used_spellings := VarSet.add orig !used_spellings;
-          VarMap.add v orig acc
-        | None when not (List.exists (fun w -> var_str w = var_str v)
-                           (VarSet.elements !used_spellings @ varmap_codom spelling)) ->
-          (* The program has no name for [v]. The inferred type, printed in the
-             same report, shows it under its own. *)
-          used_spellings := VarSet.add v !used_spellings;
-          acc
-        | Some _ | None ->
-          let fresh_name = next_var (VarSet.union shown !used_spellings) (var_sort v) in
-          used_spellings := VarSet.add fresh_name !used_spellings;
-          VarMap.add v fresh_name acc)
+        let name =
+          if VarSet.mem v witness_set then fresh v else
+            match VarMap.find_opt v spelling with
+            | Some orig when free orig -> take orig
+            (* The program has no name for [v]. The inferred type, printed in
+               the same report, shows it under its own. *)
+            | None when free v && not (VarSet.mem (printed v) written) -> take v
+            | Some _ | None -> fresh v in
+        VarMap.add v name acc)
       fvs VarMap.empty in
   let witnesses' = List.map (fun v ->
       match VarMap.find_opt v ren with Some w -> w | None -> v) witnesses in
