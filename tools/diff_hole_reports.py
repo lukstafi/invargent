@@ -7,7 +7,8 @@ BASE and NEW are compiler executables. The programs are the strings of FILE that
 hold a `?`. Without `--source`, they are those of `src/InvarGenTTest.ml` and
 `src/HoleFillTest.ml`. The option can be repeated. For each hole whose report
 changed, the tool prints the fields that differ, puts each of `FILLINGS` in the
-hole and prints which of them NEW type-checks.
+hole and prints which of them NEW type-checks. For a guard hole, it applies the
+edit that each report suggests instead, BASE's as well as NEW's.
 
 A report with the field `incomplete` says that a filling can meet its
 requirements and still make an arm unreachable. When NEW gives such a report, the
@@ -15,10 +16,14 @@ tool tries a refused filling again with `-allow_dead_code`, and says so when it
 then type-checks. Any other refusal has to show in the report's goal or
 requirements.
 
+A line `refused` gives NEW's type error. A line `no verdict` says that NEW
+stopped for another reason: the time limit, a search limit or a crash. A
+filling or an edit that gets no verdict may be right.
+
 The compilers run with `-no_check`. With `--check`, they make the hole reports
 with the checker on, which needs `z3` on `PATH`. Only then can a report say that
 `let f x y = if ? then x else y` needs no guard.
-The fillings are type-checked with the checker off in both cases.
+The fillings and edits are type-checked with the checker off in both cases.
 
 A compiler whose checker does not work cannot make that claim. Its report gives
 the checker's error instead, or, before #1257, reads as with `-no_check`.
@@ -37,15 +42,20 @@ there as the definition or the body of a function `f`. The prelude is the first
 string that `src/HoleFillTest.ml` of this checkout binds with `let prelude =`,
 and then `MORE_PRELUDE`. The tool compares every one of
 these programs for which either compiler reports a hole. When several differ, it
-prints the one with the most changed holes. It lists the strings for which
-neither compiler reports a hole with `--verbose` and always counts them, so that
-a string it could not use never passes for an unchanged report.
+prints the one with the most changed holes.
 
-What it does not do: fill a guard hole or a case split, fill two holes at once,
-or judge which report is right. It fills a hole only if one of the reports has a
-goal and neither has a guard or a split. A report without a goal does not say
-what kind of hole it is about, so the tool then says that it filled nothing. A program that exceeds the time limit counts as
-one with no report.
+Two kinds of string show nothing, and the last line counts each of them, so that
+a string the tool could not use never passes for an unchanged report. For the
+first, neither compiler reports a hole. For the second, every program that has a
+report uses a name that nothing defines, and both compilers leave all its holes
+`unsolved`. `--verbose` lists both kinds.
+
+What it does not do: apply the replacement of a case split, fill two holes at
+once, or judge which report is right. It fills a hole only if one of the reports
+has a goal and neither has a guard or a split. A report without a goal does not
+say what kind of hole it is about. The tool says `not filled` when it tried
+nothing in a hole. A program that exceeds the time limit counts as one with no
+report.
 
 Exit codes:
   0  no report differs
@@ -80,6 +90,19 @@ external let app : ∀n. Integer n → (Integer n → Bool) → Bool = "fun x f 
 
 # The checker accepts this program when it works.
 PROBE = "let f x = x + 1"
+
+# The line that ends the hole reports, before any error.
+NOTE = re.compile(r"^InvarGenT: \d+ typed holes?;.*\n?", re.MULTILINE)
+UNDEFINED = re.compile(r"^Undefined (?:variable|constructor) .*", re.MULTILINE)
+# How the compiler starts the messages with which it refuses a program. A new
+# kind of message gets no verdict until it is added here.
+REFUSAL = re.compile(r"(Contradiction|No answer) in \w+: |"
+                     r"The written type of .* is a contract, and the inferred type needs more:")
+# Its messages about a search limit, as `is_solver_limit` in
+# `src/search/SearchChecks.ml` knows them. After any other `No answer`, it says
+# which limit to increase.
+LIMIT = re.compile(r"\blimits?\b|\bexceeded\b|Answers do not converge|Too many min/max requirements")
+INCREASE = "Perhaps increase the -"
 
 # Some programs of the suite are not valid UTF-8 on purpose, so their bytes pass
 # through unchanged.
@@ -131,28 +154,50 @@ def candidates(text, prelude):
         yield f"{prelude}let f = fun {PARAMETERS} -> {text}"
 
 
-def run(compiler, program, timeout, check=False, options=()):
-    """The program's hole reports, and the errors beside them. The reports are
-    None when the compiler gives none, and the errors are empty when all but
-    the holes type-checks."""
+def launch(compiler, program, timeout, *options):
+    """The compiler's process on `program`, or None at the time limit."""
     with tempfile.TemporaryDirectory(prefix="invargent-holes-") as scratch:
         Path(scratch, "p.gadt").write_bytes((program + "\n").encode(**RAW))
         try:
-            proc = subprocess.run(
-                [compiler, *([] if check else ["-no_check"]), *options,
-                 "-no_sig", "-no_ml", "-holes_json", "p.gadt"],
-                cwd=scratch, capture_output=True, timeout=timeout, **RAW)
+            return subprocess.run([compiler, *options, "-no_sig", "-no_ml", "p.gadt"],
+                                  cwd=scratch, capture_output=True, timeout=timeout, **RAW)
         except subprocess.TimeoutExpired:
-            return None, f"no answer in {timeout} s"
+            return None
+
+
+def run(compiler, program, timeout, check=False):
+    """The program's hole reports, and the errors beside them. The reports are
+    None when the compiler gives none, and the errors are empty when all but
+    the holes type-checks."""
+    proc = launch(compiler, program, timeout, *([] if check else ["-no_check"]), "-holes_json")
+    if proc is None:
+        return None, f"no answer in {timeout} s"
     holes = json.loads(proc.stdout)["holes"] if proc.stdout.startswith("{") else None
     # Without reports, the compiler prints most errors to standard output.
     messages = proc.stderr if holes is not None else proc.stdout + proc.stderr
-    errors = [line for line in messages.splitlines()
-              if not re.match(r"InvarGenT: \d+ typed holes?;", line)]
+    errors = NOTE.sub("", messages).rstrip("\n")
     # Exit status 1 with reports says that only the holes are missing.
     if proc.returncode == 0 or (proc.returncode == 1 and holes is not None):
         return holes, ""
-    return holes, "\n".join(errors) or f"exit status {proc.returncode}"
+    return holes, errors or f"exit status {proc.returncode}"
+
+
+def verdict(compiler, program, timeout, *options):
+    """Whether the compiler type-checks all but the holes of `program`, or None
+    when it stopped without an answer; and the first line of its error."""
+    # Beside `-holes_json`, it would not name the limit that it reached.
+    proc = launch(compiler, program, timeout, "-no_check", *options)
+    if proc is None:
+        return None, f"no answer in {timeout} s"
+    *reports, message = NOTE.split(proc.stdout + proc.stderr)
+    if proc.returncode == 0 or (proc.returncode == 1 and reports):
+        return True, ""
+    # The message follows its location.
+    lines = [line for line in message.splitlines() if line and not line.startswith("File ")]
+    line = lines[0] if lines else f"exit status {proc.returncode}"
+    refusal = REFUSAL.match(line)
+    limit = LIMIT.search(line) or (refusal and refusal[1] == "No answer" and INCREASE in message)
+    return (False if proc.returncode == 2 and refusal and not limit else None), line
 
 
 def require_checker(name, compiler, timeout):
@@ -163,21 +208,42 @@ def require_checker(name, compiler, timeout):
         raise ToolError(f"{name} fails the checker's probe: {printable(error.strip())}")
 
 
+def splice(program, place, text):
+    """`program` with `text` between the two positions of `place`."""
+    source = program.encode(**RAW)
+    start, end = place["start"]["offset"], place["end"]["offset"]
+    return (source[:start] + text.encode(**RAW) + source[end:]).decode(**RAW)
+
+
 def fill(program, hole, filling):
-    text = program.encode(**RAW)
-    start, end = hole["start"]["offset"], hole["end"]["offset"]
     # Without the spaces, the filling of `g?` or `x-?` would join its neighbour.
-    return (text[:start] + f" {filling} ".encode() + text[end:]).decode(**RAW)
+    return splice(program, hole, f" {filling} ")
 
 
 def try_filling(compiler, program, hole, noted, filling, timeout):
-    """The filling, the error that it gives, and whether it type-checks with
-    dead code allowed, which is tried only for a `noted` report."""
+    """The filling, the compiler's verdict and error, and whether the filling
+    type-checks with dead code allowed, which is tried only for a `noted`
+    report."""
     filled = fill(program, hole, filling)
-    error = run(compiler, filled, timeout)[1]
-    allowed = (error != "" and noted
-               and run(compiler, filled, timeout, options=["-allow_dead_code"])[1] == "")
-    return filling, error, allowed
+    accepted, error = verdict(compiler, filled, timeout)
+    allowed = (not accepted and noted
+               and verdict(compiler, filled, timeout, "-allow_dead_code")[0] is True)
+    return filling, accepted, error, allowed
+
+
+def try_edits(compiler, program, before, after, timeout):
+    """What `try_filling` gives, for the guard that each report suggests."""
+    names = {}
+    for name, report in (("base", before), ("new", after)):
+        edit = ((report or {}).get("guard") or {}).get("replacement")
+        if edit:
+            names.setdefault(json.dumps(edit, sort_keys=True), []).append(name)
+    tried = []
+    for key, sides in names.items():
+        edit = json.loads(key)
+        accepted, error = verdict(compiler, splice(program, edit, edit["text"]), timeout)
+        tried.append((f"{' and '.join(sides)} edit `{edit['text']}`", accepted, error, False))
+    return tried
 
 
 def is_expression(*reports):
@@ -189,8 +255,9 @@ def is_expression(*reports):
 
 def compare(base, new, program, timeout, check):
     """None when neither compiler reports a hole. Otherwise the program; for each
-    changed hole, both reports and the errors of its fillings; and both errors
-    of the program itself when they differ."""
+    changed hole, both reports and what was tried in it; both errors of the
+    program itself when they differ; and the undefined name for which both
+    compilers leave every hole unsolved."""
     results = [run(compiler, program, timeout, check) for compiler in (base, new)]
     reports = [{h["start"]["offset"]: h for h in holes or ()} for holes, _ in results]
     if not any(reports):
@@ -200,14 +267,19 @@ def compare(base, new, program, timeout, check):
         before, after = (side.get(offset) for side in reports)
         if before == after:
             continue
-        fillings = None
         if is_expression(before, after):
             noted = "incomplete" in (after or {})
-            fillings = [try_filling(new, program, after or before, noted, f, timeout)
-                        for f in FILLINGS]
-        changed.append((before, after, fillings))
+            tried = [try_filling(new, program, after or before, noted, f, timeout)
+                     for f in FILLINGS]
+        else:
+            tried = try_edits(new, program, before, after, timeout)
+        changed.append((before, after, tried))
     errors = [error for _, error in results]
-    return program, changed, errors if errors[0] != errors[1] else None
+    if errors[0] != errors[1]:
+        return program, changed, errors, None
+    undefined = UNDEFINED.search(errors[0])
+    solved = any(h["status"] != "unsolved" for side in reports for h in side.values())
+    return program, changed, None, undefined[0] if undefined and not solved else None
 
 
 def differences(base, new, text, prelude, timeout, check):
@@ -215,8 +287,8 @@ def differences(base, new, text, prelude, timeout, check):
     hole report."""
     results = [r for r in (compare(base, new, p, timeout, check)
                            for p in candidates(text, prelude)) if r]
-    # The first of the readings that differ most.
-    return max(results, key=lambda r: (bool(r[1] or r[2]), len(r[1])), default=None)
+    # The first of the readings that differ most, or else one that shows something.
+    return max(results, key=lambda r: (bool(r[1] or r[2]), len(r[1]), r[3] is None), default=None)
 
 
 def show(report, other):
@@ -227,22 +299,20 @@ def show(report, other):
                                 ensure_ascii=False))
 
 
-def print_difference(prelude, program, changed, errors):
+def print_difference(prelude, program, changed, errors, _):
     print("=" * 72)
     print(printable(program.removeprefix(prelude)))
     skipped = prelude.count("\n") if program.startswith(prelude) else 0
-    for before, after, fillings in changed:
+    for before, after, tried in changed:
         at = (after or before)["start"]
         print(f"-- hole at line {at['line'] - skipped}, column {at['col']}")
         print(f"   base: {show(before, after)}")
         print(f"   new:  {show(after, before)}")
-        if fillings is None:
+        if not tried:
             print("   not filled")
-        for filling, error, allowed in fillings or ():
-            # The message follows its location.
-            lines = [line for line in error.splitlines() if not line.startswith("File ")]
-            verdict = "refused: " + printable((lines or [error])[0]) if error else "type-checks"
-            print(f"   {filling}: {verdict}"
+        for text, accepted, error, allowed in tried:
+            answer = {True: "type-checks", False: "refused: ", None: "no verdict: "}[accepted]
+            print(f"   {printable(text)}: {answer}{printable(error)}"
                   f"{' (type-checks with -allow_dead_code)' if allowed else ''}")
     if errors:
         print(f"-- error, base: {printable(errors[0]) or 'none'}")
@@ -260,7 +330,7 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=20, help="seconds for each run")
     parser.add_argument("--verbose", action="store_true",
-                        help="also list the strings that gave no program")
+                        help="also list the strings that showed nothing")
     args = parser.parse_args(argv)
     try:
         if args.check:
@@ -277,16 +347,21 @@ def main(argv=None):
         print(f"diff_hole_reports: {exc}", file=sys.stderr)
         return 2
     unused = [text for text, result in zip(texts, results) if result is None]
-    found = [result for result in results if result is not None]
-    different = [result for result in found if result[1] or result[2]]
+    different = [result for result in results if result and (result[1] or result[2])]
+    undefined = [(text, result[3]) for text, result in zip(texts, results)
+                 if result and result[3] and not (result[1] or result[2])]
+    compared = len(texts) - len(unused) - len(undefined)
     for result in different:
         print_difference(prelude, *result)
     if args.verbose:
         for text in unused:
             print(f"no program: {text!r}")
-    print(f"{len(different)} of {len(found)} programs differ; "
-          f"{len(unused)} strings with a `?` gave no program")
-    if not found:
+        for text, error in undefined:
+            print(f"undefined name: {text!r}: {printable(error)}")
+    print(f"{len(different)} of {compared} programs differ; "
+          f"{len(unused)} strings with a `?` gave no program; "
+          f"{len(undefined)} use an undefined name")
+    if not compared:
         return 2
     return 1 if different else 0
 

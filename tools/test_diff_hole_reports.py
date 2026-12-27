@@ -90,7 +90,8 @@ let () = check "let \"g\" = \
         base = self.compiler("base", "Bool")
         status, out = self.compare(base, base, 'let p = "let f = ?"')
         self.assertEqual(status, 0, out)
-        self.assertEqual(out, "0 of 1 programs differ; 0 strings with a `?` gave no program\n")
+        self.assertEqual(out, "0 of 1 programs differ; 0 strings with a `?` gave no program; "
+                              "0 use an undefined name\n")
 
     def test_a_changed_report_is_filled(self):
         base, new = self.compiler("base", "Bool"), self.compiler("new", "Integer n")
@@ -172,6 +173,85 @@ let () = check "let \"g\" = \
             status, out = self.compare(*pair, 'let p = "let f = ?"')
             self.assertEqual(status, 1, out)
             self.assertNotIn("True:", out)
+
+    def guarded(self, name, *edits, stop=None):
+        """A compiler that suggests the guard edits[i] for the i-th hole. It runs
+        `stop` in place of its answer when no hole is left."""
+        compiler = self.compiler(name, "()", guard={"kind": "if", "replacement": None})
+        self.change(compiler, "print(json.dumps({", f"""reports = {{"holes": [
+        {{"start": {{"offset": i, "line": 1, "col": i}}, "end": {{"offset": i + 1}},
+          "status": "goal", "guard": {{"replacement": edit and {{
+              "start": {{"offset": i}}, "end": {{"offset": i + 1}}, "text": edit}}}}}}
+        for i, edit in zip(at, {edits!r})]}}
+    print(json.dumps(reports) if True else json.dumps({{""")
+        return self.change(compiler, "if at:", f"if not at:\n    {stop}\nif at:") if stop else compiler
+
+    def test_the_edit_of_each_guard_report_is_applied(self):
+        program = 'let p = "let é x = if ? then need_pos x else ()"'
+        base, new = self.guarded("base", "1 <= x"), self.guarded("new", "é <= x")
+        withheld = self.guarded("withheld", None)
+        for pair, lines in (((base, new), ["base edit `1 <= x`: type-checks",
+                                           "new edit `é <= x`: type-checks"]),
+                            ((base, withheld), ["base edit `1 <= x`: type-checks"]),
+                            ((withheld, new), ["new edit `é <= x`: type-checks"])):
+            with self.subTest(lines=lines):
+                status, out = self.compare(*pair, program)
+                self.assertEqual(status, 1, out)
+                self.assertEqual([line.strip() for line in out.splitlines() if " edit " in line], lines)
+                self.assertNotIn("not filled", out)
+                self.assertNotIn("True:", out)
+
+    def test_an_edit_on_which_both_reports_agree_is_applied_once(self):
+        base = self.guarded("base", "1 <= x")
+        new = self.change(self.guarded("new", "1 <= x"), '"status": "goal", "guard"',
+                          '"status": "goal", "requires": ["1 ≤ n"], "guard"')
+        status, out = self.compare(base, new, 'let p = "let f x = if ? then need_pos x else ()"')
+        self.assertEqual(status, 1, out)
+        self.assertIn("   base and new edit `1 <= x`: type-checks\n", out)
+        self.assertEqual(out.count(" edit "), 1)
+
+    def test_an_edit_is_applied_beside_another_hole(self):
+        base, new = self.guarded("base", "1 <= x", None), self.guarded("new", "2 <= x", None)
+        status, out = self.compare(base, new, 'let p = "let f x = if ? then need_pos x else ?"')
+        self.assertEqual(status, 1, out)
+        self.assertIn("   base edit `1 <= x`: type-checks\n   new edit `2 <= x`: type-checks\n", out)
+
+    def test_only_a_type_error_refuses_an_edit(self):
+        def says(*lines, status=2):
+            return f"print({chr(10).join(lines)!r}); sys.exit({status})"
+        at = 'File "p.gadt", line 1, characters 8-9:'
+        hint = "Perhaps increase the -num_abduction_timeout parameter."
+        for number, (stop, answer) in enumerate((
+                (says(at, "Contradiction in type: Type mismatch", hint),
+                 "refused: Contradiction in type: Type mismatch"),
+                (says(at, "No answer in number: numerical abduction failed"),
+                 "refused: No answer in number: numerical abduction failed"),
+                (says(at, "The written type of f is a contract, and the inferred type needs more:"),
+                 "refused: The written type of f is a contract, and the inferred type needs more:"),
+                (says(at, "The written type of f is a contract, and the check could not decide"),
+                 "no verdict: The written type of f is a contract, and the check could not decide"),
+                (says(at, "No answer in number: numerical abduction failed", hint),
+                 "no verdict: No answer in number: numerical abduction failed"),
+                (says(at, "No answer in type: Answers do not converge"),
+                 "no verdict: No answer in type: Answers do not converge"),
+                (says("", "numerical solving exceeded its enumeration limit"),
+                 "no verdict: numerical solving exceeded its enumeration limit"),
+                (says(at, "Syntax error"), "no verdict: Syntax error"),
+                (says(at, "Contradiction in type: Type mismatch", status=3),
+                 "no verdict: Contradiction in type: Type mismatch"),
+                ("import time; time.sleep(60)", "no verdict: no answer in 2.0 s"),
+                ("os.abort()", "no verdict: exit status -6"))):
+            with self.subTest(answer=answer):
+                new = self.guarded(f"new{number}", "1 <= x", stop=stop)
+                self.change(new, "import json, sys", "import json, os, sys")
+                accepted, error = dhr.verdict(new, "let f x = if 1 <= x then x else ()",
+                                              2.0 if "sleep" in stop else 20)
+                self.assertEqual(f"{ {False: 'refused', None: 'no verdict'}[accepted]}: {error}", answer)
+        # The report shows the verdict of NEW.
+        status, out = self.compare(self.guarded("base", None), new,
+                                   'let p = "let f x = if ? then need_pos x else ()"')
+        self.assertEqual(status, 1, out)
+        self.assertIn("   new edit `1 <= x`: no verdict: exit status -6\n", out)
 
     def test_a_hole_of_unknown_kind_is_not_filled(self):
         for before, after in ((("caller_dep", "unavailable"), ("later use", "unavailable")),
@@ -264,6 +344,41 @@ let () = check "let \"g\" = \
             status, out = self.compare(base, new, 'let p = "let f = ?"')
             self.assertEqual(status, expected, out)
             self.assertIn(f"{expected} of 1 programs differ", out)
+
+    def test_a_string_that_only_undefined_names_keep_unsolved_is_counted_apart(self):
+        def names(name, goal, condition):
+            """A compiler that finds an undefined name when `condition` holds."""
+            return self.change(self.compiler(name, goal), "if at:", f"""if at and {condition}:
+    print(json.dumps({{"holes": [{{"start": {{"offset": i, "line": 1, "col": i}},
+        "end": {{"offset": i + 1}}, "status": "unsolved"}} for i in at]}}))
+    print('InvarGenT: 1 typed hole;\\nFile "p.gadt", line 1, characters 0-1:\\n'
+          'Undefined variable nowhere', file=sys.stderr)
+    sys.exit(2)
+if at:""")
+        text = 'let p = "let f = nowhere ?"'
+        never, always = names("never", "Bool", "False"), names("always", "Bool", "True")
+        status, out = self.compare(always, always, text)
+        self.assertEqual(status, 2, out)
+        self.assertIn("undefined name: 'let f = nowhere ?': Undefined variable nowhere\n", out)
+        self.assertIn("0 of 0 programs differ; 0 strings with a `?` gave no program; "
+                      "1 use an undefined name\n", out)
+        # A new definition or a new name in the prelude lets one compiler solve it.
+        for pair in ((always, never), (never, always)):
+            status, out = self.compare(*pair, text)
+            self.assertEqual(status, 1, out)
+            self.assertIn("1 of 1 programs differ", out)
+        # One reading that is solved shows that the reports are the same.
+        alone = names("alone", "Bool", "b'external' not in text")
+        status, out = self.compare(alone, alone, text)
+        self.assertEqual(status, 0, out)
+        self.assertIn("0 of 1 programs differ; 0 strings with a `?` gave no program; "
+                      "0 use an undefined name\n", out)
+        # So does a hole that is solved beside the name.
+        partly = self.change(names("partly", "Bool", "True"), '"status": "unsolved"',
+                             '"status": "goal" if i == at[0] else "unsolved"')
+        status, out = self.compare(partly, partly, 'let p = "let f = ? let g = nowhere ?"')
+        self.assertEqual(status, 0, out)
+        self.assertIn("0 of 1 programs differ", out)
 
     def test_bytes_that_are_not_utf_8_reach_the_compiler(self):
         text = 'let p = "let f = (* \udce9 *) ?"'
