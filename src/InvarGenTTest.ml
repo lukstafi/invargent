@@ -26486,16 +26486,32 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              even ^ plus "2"
              ^ "let rec f = fun x -> if even x then f (plus x) else True\n",
              "∀k. Cell (2 k) → Bool";
+             (* The minimum is [2 k] or [4 k], and the maximum [2 k] or 0. *)
+             "a minimum of even numbers", "f",
+             external_ "source" "∀n, k[n = min (2 k, 4 k)]. Cell n = \"4\""
+             ^ "let f = fun () -> source\n",
+             "∀k, n[n ≤ 2 k ∧ n ≤ 4 k ∧ n=min (2 k, 4 k)]. () → Cell n";
+             "a maximum of even numbers", "f",
+             external_ "source" "∀n, k[2 k ≤ n ∧ n ≤ max (2 k, 0)]. Cell n = \"4\""
+             ^ "let f = fun () -> source\n",
+             "∀k, n[2 k ≤ n ∧ n≤max (2 k, 0)]. () → Cell n";
+             "a guard that is written in part", "f",
+             source ^ "let f : ∀n[0 ≤ n ∧ _]. () → Cell n = fun () -> source\n",
+             "∀k, n[n ≤ 2 k + 1 ∧ 2 k ≤ n ∧ 3 k ≤ n + 7 ∧ 0 ≤ k ∧ 0 ≤ n]. () → Cell n";
              (* Every [n] has such a [k]. *)
              "a floor is eliminated", "f",
              external_ "source" "∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Cell n = \"17\""
-             ^ "let f = fun () -> source\n", "∀n. () → Cell n";
-             (* The other arm does not ask for an even index. *)
-             "an index that one arm asks for is eliminated", "f",
-             even ^ external_ "zero" "Cell 0 = \"0\""
-             ^ "let f = fun x -> if x <= 0 then even zero else True\n",
-             "∀n. Integer n → Bool"])
+             ^ "let f = fun () -> source\n", "∀n. () → Cell n"])
          @ [
+           (* The type does not ask the other arm for an even index. *)
+           "an index that one arm asks for is eliminated" >:: (fun () ->
+             let program = cell ^ even
+                           ^ external_ "convert" "∀n. Integer n → Cell n = \"fun n -> n\""
+                           ^ "let f = fun x -> if x <= 0 then even (convert x) else True\n" in
+             let sigs, _ = infer_source ~check:false program in
+             assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id "∀n. Integer n → Bool"
+               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" sigs));
+             refused "Checker: [refuted]" (run program));
            "the exported function runs" >:: (fun () ->
              let _, annot = infer_source ~check:true
                  (cell ^ source ^ "let f = fun () -> let a = source in a\n") in
@@ -26506,7 +26522,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                             ^ "let use = fun () -> take (f ())\n" in
              List.iter (fun n -> ignore (infer_source ~check:true (caller n))) ["15"; "17"];
              refused "Checker: [refuted]" (run (caller "16"));
-             refused "" (run (caller "18")));
+             refused abduction_failed_msg (run (caller "18")));
            "a recursion that steps to an odd index is refused" >:: (fun () ->
              refused "Checker: [refuted]"
                (run (cell ^ even ^ plus "1"

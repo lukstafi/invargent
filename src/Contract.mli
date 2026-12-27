@@ -98,6 +98,11 @@ val has_witnesses :
   facts:Terms.formula -> chosen:Defs.VarSet.t -> inner:Defs.VarSet.t ->
   later:Defs.VarSet.t -> (Terms.formula * Terms.atom) list -> bool
 
+(** Whether integer values for [inner] that meet the atoms exist wherever
+    rational ones do, at integer values of the other variables. [false] also
+    covers every form of atom that this test does not know. *)
+val integral_bounds : inner:Defs.VarSet.t -> Terms.formula -> bool
+
 (** Suggest an equivalent guard for one instantiated linear numeric package.
     The checker proves both implications before export. *)
 val simplify_package : premise:Terms.formula -> Terms.typ_scheme -> Terms.typ_scheme option

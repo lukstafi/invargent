@@ -470,6 +470,43 @@ let tests = "Infer" >::: [
                [[], atom (Eq (sum, add (times 1 n) (int 5), dummy_loc))]))
           [0; 15; 14]) [-10; -3; 3; 9]) [2; 6; -7]);
 
+  "#1246: Contract.integral_bounds keeps a rational witness integral" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let open Defs in
+      let open NumDefs in
+      let k = VNam (Int_sort, "k") and j = VNam (Int_sort, "j") and n = VNam (Int_sort, "n") in
+      let integral = Contract.integral_bounds ~inner:(vars_of_list [j; k]) in
+      let atom a = Terms.A (Num_atom a) in
+      let side (a, b, c) = Add [Lin (a, 1, k); Lin (b, 1, n); Cst (c, 1)] in
+      let sides = List.concat_map (fun a -> List.concat_map (fun b ->
+          List.map (fun c -> a, b, c) [-1; 0]) [0; 1; 2]) [-2; -1; 1; 2] in
+      (* [k] is counted in quarters, which are fine enough for these sides. *)
+      let value n q (a, b, c) = a * q + 4 * (b * n + c) in
+      let quarters = List.init 81 (fun i -> i - 40) in
+      let shown = ref 0 in
+      List.iter (fun s1 -> List.iter (fun s2 -> List.iter (fun s3 ->
+          List.iter (fun (extremum, holds) ->
+              if integral [atom (extremum (side s1, side s2, dummy_loc));
+                           atom (Leq (side s3, Cst (0, 1), dummy_loc))]
+              then (
+                incr shown;
+                List.iter (fun n ->
+                    let meets q = holds (value n q s1) (value n q s2) && value n q s3 <= 0 in
+                    if List.exists meets quarters then
+                      assert_bool "an integer meets the atoms"
+                        (List.exists (fun q -> q mod 4 = 0 && meets q) quarters))
+                  [-2; -1; 0; 1; 2]))
+            [(fun (a, b, l) -> Opti (a, b, l)), (fun a b -> max a b = 0);
+             (fun (a, b, l) -> Subopti (a, b, l)), (fun a b -> min a b <= 0)])
+          sides) sides) sides;
+      assert_bool "some of them are shown" (!shown > 1000);
+      List.iter (fun (expected, a, b) ->
+          assert_equal ~printer:string_of_bool expected
+            (integral [atom (Leq (Add [Lin (a, 1, j); Lin (b, 1, k); Lin (3, 1, n)],
+                                  Cst (0, 1), dummy_loc))]))
+        [true, 1, -1; false, 1, 1; false, 2, -2; false, 1, -2]);
+
   "#1246: recursive_answer publishes a private integer it cannot eliminate" >::: List.map
     (fun (name, expected, unconditional, atoms) ->
        name >:: (fun () ->

@@ -778,6 +778,30 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
     List.fold_left eliminate clauses (VarSet.elements chosen) = []
   with Undecided | Not_found | NumDefs.Coefficient_overflow _ -> false
 
+(* Whether integers for the [inner] variables exist wherever rational ones do,
+   at integer values of the other variables. Each side of an atom has to be a
+   sum of integers where [inner] enters as [v], [-v] or [v - w]. Such bounds on
+   [inner] form a network, whose vertices are integral. An extremum picks one
+   of its sides, so that every choice of sides leaves such a network. *)
+let integral_bounds ~inner atoms =
+  let open Num in
+  let row t = match linear_of_term t with
+    | None -> false
+    | Some row ->
+      let vars, _, exact = integer_row row in
+      exact && List.for_all (fun (v, _) -> var_sort v = Int_sort) vars
+      && (match List.filter (fun (v, _) -> VarSet.mem v inner) vars with
+          | [] -> true
+          | [_, c] -> abs_num c =/ num_of_int 1
+          | [_, c; _, d] -> abs_num c =/ num_of_int 1 && c +/ d =/ num_of_int 0
+          | _ -> false) in
+  List.for_all (function
+      | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _) | NumDefs.Leq (t1, t2, _))) ->
+        row (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2])
+      | Terms.A (Num_atom (NumDefs.Opti (t1, t2, _) | NumDefs.Subopti (t1, t2, _))) ->
+        row t1 && row t2
+      | _ -> false) atoms
+
 let lacks_raw_inner ?(binder_images = []) ?ex_pairs ~ambient
     ~written:(w_vs, w_phi, w_ty) ~published:(s_vs, s_phi, s_ty) () =
   if binder_images = [] && (w_vs, w_phi, w_ty) = (s_vs, s_phi, s_ty) then

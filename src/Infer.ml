@@ -8870,10 +8870,13 @@ let prepare_scheme ?(indirect=false) phi res =
   let vs = fvs_formula phi in
   VarSet.union vs rvs, phi
 
-(* The indices that a constraint asks for whatever its arguments are. An arm
-   whose premise mentions an index asks for its own only where that holds. *)
-let unconditional_indices cn =
+(* The indices that a definition's constraint asks for whatever its arguments
+   are. An arm whose premise mentions an index asks for its own only where that
+   holds. The written guard and type, [entry], are a premise of the whole body. *)
+let unconditional_indices ~entry:(sig_cn, t) cn =
   let mentions_index = function
+    | a when List.mem a sig_cn -> false
+    | Eqty (_, t', _) when t' = t -> false
     | Eqty (t1, t2, _) -> has_index t1 || has_index t2
     | PredVarU _ -> false
     | _ -> true in
@@ -8888,10 +8891,9 @@ let unconditional_indices cn =
 (* An answer states what its private integers ask of the published indices after
    eliminating them over the rationals: [n <= 17] for [∃k. 2 k <= n, n <= 2 k + 1,
    3 k <= n + 7], which has no integer [k] at 16 (#1246). The [residual] still
-   relates them. Where [has_witnesses] cannot show that the answer leaves values
-   for such integers, the scheme quantifies them too, with all their atoms.
-   The linear atoms decide, since [has_witnesses] shows little about extrema. A
-   group that only its extrema leave without values keeps its answer.
+   relates them. The answer leaves rational values for them, and integer ones
+   where the atoms have [integral_bounds] or [has_witnesses] finds them. Where
+   neither shows it, the scheme quantifies the integers too, with all their atoms.
    Only [unconditional] indices qualify. Atoms of another index can rest on the
    premise of an arm. *)
 let restore_private_integers ~unconditional ~written bvs residual (vs, phi as answer) =
@@ -8913,10 +8915,9 @@ let restore_private_integers ~unconditional ~written bvs residual (vs, phi as an
     VarSet.exists (fun v -> var_sort v = Int_sort) inner
     && VarSet.subset inner unconditional
     && not (VarSet.disjoint vs published)
+    && not (Contract.integral_bounds ~inner group)
     && not (Contract.has_witnesses ~facts ~chosen:VarSet.empty ~inner ~later:VarSet.empty
-              (List.filter_map (function
-                   | Terms.A (Num_atom (NumDefs.Opti _ | NumDefs.Subopti _)) -> None
-                   | a -> Some ([], a)) group)) in
+              (List.map (fun a -> [], a) group)) in
   match List.concat (List.filter rounded (groups (List.filter is_numeric residual))) with
   | [] -> answer
   | restored ->
@@ -12673,7 +12674,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                    A restored index would hide that reason behind another one. *)
                 let unconditional =
                   if defsig_sch <> None && not rigid_without_chi then VarSet.empty
-                  else unconditional_indices cn in
+                  else unconditional_indices ~entry:(sig_cn, t) cn in
                 recursive_answer_full ~written ~drop_implied_written:(pat_loc = None)
                   ~rigid_params:rp ~rigid_preconds:rpre
                   ~unconditional bvs loc chi_id solution) in
