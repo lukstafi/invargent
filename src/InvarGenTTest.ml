@@ -10884,7 +10884,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           reports "true (no guard needed)" [];
           reports ~env:without_z3 ("undecided (" ^ missing) [];
           reports ~env:without_z3 ({|"reason": "|} ^ missing) ["-holes_json"];
-          reports "undecided (Checker: false stopped responding)" ["-check_solver"; "false"];
+          reports "undecided (Checker: cat answered " ["-check_solver"; "cat"];
           reports ~env:without_z3 unasked ["-no_check"]));
   "#1155 guard: no claim that the program does not support" >:: (fun () ->
       let header = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
