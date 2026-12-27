@@ -357,13 +357,6 @@ def evaluate_fixture(row):
     return "accepted", [(site, *evaluate_site(row, source, site)) for site in sites]
 
 
-def parse_slice(text):
-    match = re.fullmatch(r"([0-9]+)/([0-9]+)", text)
-    if match is None or not 1 <= int(match[1]) <= int(match[2]):
-        raise argparse.ArgumentTypeError(f"bad slice {text!r}: expected K/N with 1 <= K <= N")
-    return int(match[1]), int(match[2])
-
-
 def check_unique(rows):
     if len({row[0] for row in rows}) != len(rows):
         raise ValueError("duplicate program name")
@@ -421,7 +414,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("programs", nargs="*")
     parser.add_argument("--jobs", type=int, help="parallel probes (default: 2)")
-    parser.add_argument("--slice", type=parse_slice, metavar="K/N",
+    parser.add_argument("--slice", type=ev.parse_slice, metavar="K/N",
                         help="run the K-th of N slices that together cover the manifest")
     modes = parser.add_mutually_exclusive_group()
     # A repeated --compare or --head adds reports: replacing them would skip a pair unseen.

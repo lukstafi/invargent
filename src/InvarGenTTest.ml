@@ -373,7 +373,9 @@ let replace_all = TestFixtures.replace_all
     nothing is written beside the fixtures. Afterwards error locations
     name the fixture again, not the deleted copy. *)
 let with_scratch_copy file k =
-  let prefix = "invargent_" ^ Filename.basename file ^ "_" in
+  (* [ocamlc] warns when a file's name is not a module name. *)
+  let name = String.map (function '-' -> '_' | c -> c) (Filename.basename file) in
+  let prefix = "invargent_" ^ name ^ "_" in
   let copy = Filename.temp_file prefix ".gadt" in
   let base = Filename.chop_suffix copy ".gadt" in
   let cleanup () =
@@ -22058,6 +22060,8 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
       test_case ~around:skip_debug_fixture (take_fixture "non_pointwise_run_state2");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree_merge3_annotated");
+      test_case ~around:skip_debug_fixture (take_fixture "avl_tree--rotr-simple");
+      test_case ~around:skip_debug_fixture (take_fixture "avl_tree--rotl-simple");
       test_case ~around:skip_debug_fixture (take_fixture "binomial_heap");
       "binomial_heap progress prints each insert conjunct once" >:: (fun () ->
         let file = example_path "binomial_heap" in

@@ -646,6 +646,13 @@ def select_programs(all_rows, programs=None, tiers=None):
     return rows
 
 
+def parse_slice(text):
+    match = re.fullmatch(r"([0-9]+)/([0-9]+)", text)
+    if match is None or not 1 <= int(match[1]) <= int(match[2]):
+        raise argparse.ArgumentTypeError(f"bad slice {text!r}: expected K/N with 1 <= K <= N")
+    return int(match[1]), int(match[2])
+
+
 def read_csv_with_header(path, *, strict=False):
     """Read leading `#` metadata lines, CSV fieldnames, and DictReader rows."""
     header = []

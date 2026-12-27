@@ -262,6 +262,11 @@ let fixtures = [
   fixture "non_pointwise_run_state2";
   fixture "avl_tree";
   fixture "avl_tree_merge3_annotated";
+  (* Regression fixtures of [SearchSolveTest], kept out of the evaluated
+     corpus. They are listed so that a parity run covers them: a search change
+     has stopped both from converging while every other example agreed. *)
+  fixture "avl_tree--rotr-simple";
+  fixture "avl_tree--rotl-simple";
   fixture "binomial_heap";
   fixture "binomial_heap_merge";
   fixture "binomial_heap_merge_unannotated";
