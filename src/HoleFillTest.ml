@@ -376,10 +376,8 @@ let last_definition source = match List.rev (parse source) with
     body, scheme <> None
   | _ -> assert_failure ("no definition ends " ^ source)
 
-(* The parameters of a definition with this [body], in order. A parameter whose
-   name the definition binds again is [None], since the report may show the
-   other variable. *)
-let parameters body =
+(* The names that a definition with this [body] binds, with repetitions. *)
+let bound_names body =
   let bound = ref [] in
   let rec visit e =
     (match e with
@@ -390,40 +388,65 @@ let parameters body =
      | _ -> ());
     Terms.map_subexprs visit e in
   ignore (visit body);
+  !bound
+
+(* The parameters of a definition with this [body], in order. A parameter whose
+   name the definition binds again is [None], since the report may show the
+   other variable. *)
+let parameters body =
+  let bound = bound_names body in
   let rec leading = function
     | Terms.(Lam (_, [PVar (v, _), [], body], _)) ->
-      (if List.length (List.filter ((=) v) !bound) = 1 then Some v else None) :: leading body
+      (if List.length (List.filter ((=) v) bound) = 1 then Some v else None) :: leading body
     | _ -> [] in
   leading body
 
-(* The equations between the types that the report shows for the [parameters]
-   and the [types] of the same parameters elsewhere. *)
-let rec same_parameters r parameters types = match parameters, types with
-  | Some v :: parameters, ty :: types ->
-    List.filter_map (function
-        | {Holes.name; scheme = [], _, shown; local = true} when name = v ->
-          Some (Terms.Eqty (shown, ty, Defs.dummy_loc))
-        | _ -> None) r.Holes.bindings @ same_parameters r parameters types
-  | None :: parameters, _ :: types -> same_parameters r parameters types
-  | _ -> []
+(* The {!parameters} of a definition of the type [ty], and those of the
+   functions that its result shows, such as [k] in [((fun k -> ?), True)]
+   (#1267), each with its type in [ty]. *)
+let parameter_types body ty =
+  let bound = bound_names body in
+  let rec visit local e ty = match e, ty with
+    | Terms.(Lam (_, [PVar (v, _), [], body], _), Fun (a, b)) ->
+      ((if List.length (List.filter ((=) v) bound) = 1 then Some v else None), a)
+      :: visit local body b
+    | Terms.(Letin (_, PVar (h, _), e, rest, _) | Letrec (_, _, h, e, rest, _)), _ ->
+      visit ((h, visit local e) :: local) rest ty
+    | Terms.Letin (_, _, _, rest, _), _ -> visit local rest ty
+    | Terms.(Cons (c, es, _), TCons (c', tys))
+      when c = Terms.tuple && c' = c && List.length es = List.length tys ->
+      List.concat (List.map2 (visit local) es tys)
+    | Terms.Var (h, _), _ when List.length (List.filter ((=) h) bound) = 1 ->
+      (match List.assoc_opt h local with Some follow -> follow ty | None -> [])
+    | _ -> [] in
+  visit [] body ty
+
+(* The equations between the types that the report shows for the parameters and
+   the types in [taken], which {!parameter_types} gives. *)
+let same_parameters r taken =
+  List.concat_map (fun (v, ty) -> List.filter_map (function
+      | {Holes.name; scheme = [], _, shown; local = true} when Some name = v ->
+        Some (Terms.Eqty (shown, ty, Defs.dummy_loc))
+      | _ -> None) r.Holes.bindings) taken
 
 (* Whether the filling breaks the report at some input that satisfies its [given]
    line and that the type of the filled definition allows. That type can ask more
-   of the [parameters] than the report's program does. It says nothing of the
-   variables that are bound further inside. With [callers] their callers choose
+   of the {!parameter_types} than the report's program does. It says nothing of
+   the variables that are bound further inside. With [callers] their callers choose
    them, and without it some value of theirs may make the filling fit.
 
    The report can also show a parameter with an index that the filled definition
    does not take. Then the two share no input, and the report is at fault when
    the filling fits it for no input at all. *)
-let excluded_by ?(callers = false) ~parameters r {alternatives; _} (vs, precondition, ty) =
+let excluded_by ?(callers = false) ~body r {alternatives; _} (vs, precondition, ty) =
   let rename = List.fold_left (fun sb v -> Defs.VarMap.add v
                                   (Defs.VNam (Defs.var_sort v, "filled " ^ Defs.var_str v)) sb)
       Defs.VarMap.empty vs in
-  let taken = Terms.arg_types (Terms.hvsubst_typ rename ty) in
-  let types, inputs = split_inputs (Defs.VarSet.elements (Terms.fvs_typs taken)) in
+  let taken = parameter_types body (Terms.hvsubst_typ rename ty) in
+  let types, inputs = split_inputs
+      (Defs.VarSet.elements (Terms.fvs_typs (List.map snd taken))) in
   let inner = if callers then snd (split_inputs (scope_variables r)) else [] in
-  let facts = types @ same_parameters r parameters taken @ Terms.hvsubst_formula rename precondition
+  let facts = types @ same_parameters r taken @ Terms.hvsubst_formula rename precondition
               @ r.Holes.given in
   let fits_under phi = List.exists (fun (more, ty) ->
       fits ~values:wide_window r ty (more @ phi)) alternatives in
@@ -440,9 +463,9 @@ let excluded_by ?(callers = false) ~parameters r {alternatives; _} (vs, precondi
    definition can exclude some inputs whatever the filling is. Three of the
    values are tried, and at each an arm can be unreachable. The definition has no
    written type, because the test restricts its parameters. *)
-let refused_at_admitted_inputs ~site ~parameters source r text ty =
+let refused_at_admitted_inputs ~site ~body source r text ty =
   let precondition = match r.Holes.item_scheme with
-    | Some (_, phi, ty) -> same_parameters r parameters (Terms.arg_types ty) @ phi
+    | Some (_, phi, ty) -> same_parameters r (parameter_types body ty) @ phi
     | None -> assert_failure "a report without the type of its definition" in
   let inputs = List.concat_map (fun v ->
       List.filter_map (function
@@ -451,7 +474,7 @@ let refused_at_admitted_inputs ~site ~parameters source r text ty =
             let x = Defs.VNam (Defs.Int_sort, "value of " ^ name) in
             Some (name, x, Terms.(Eqty (
                 shown, TCons (CNam "Integer", [num (NumDefs.Lin (1, 1, x))]), Defs.dummy_loc)))
-          | _ -> None) r.Holes.bindings) parameters in
+          | _ -> None) r.Holes.bindings) (parameters body) in
   let rec points phi = function
     | [] -> if fits r ty phi then [[]] else []
     | (name, x, _) :: rest -> List.concat_map (fun value ->
@@ -484,6 +507,12 @@ let refused_at_admitted_inputs ~site ~parameters source r text ty =
 let checked program holds = match infer_types ~check:true program with
   | types -> holds types
   | exception Checker.Rejected _ -> false
+
+(* Whether the report wrongly excludes the filling, with which inference accepts
+   the [program] and gives its definitions the [types]. *)
+let refutes ?callers ~body r filling program types =
+  let excluded types = excluded_by ?callers ~body r filling (List.assoc r.Holes.item types) in
+  excluded types && checked program excluded
 
 type verdict =
   | Agrees
@@ -712,7 +741,6 @@ let compare_names r ~accepted ~lost ~excluded =
 let judge ?(open_fillings = []) ?callers ?(site = Expression) ?(claim = Fun.id) source =
   let fill source filling = fill ~site source filling in
   let body, written = last_definition source in
-  let parameters = parameters body in
   match report_of ~site source with
   | None -> None
   | Some r ->
@@ -736,17 +764,15 @@ let judge ?(open_fillings = []) ?callers ?(site = Expression) ?(claim = Fun.id) 
             f, filled ~site source text, lazy (
                 admits ?callers r ty
                 && (callers = Some true || admits_at_all_inputs r f
-                    || not written && refused_at_admitted_inputs ~site ~parameters source r text ty)))
+                    || not written && refused_at_admitted_inputs ~site ~body source r text ty)))
             fillings
           @ List.map (fun f -> f, program f, lazy (admits_at_all_inputs r f)) scoped in
         let results = List.map (fun (f, program, admitted) ->
             let outcome, types = infer_filled program in
-            let excluded types =
-              excluded_by ?callers ~parameters r f (List.assoc r.Holes.item types) in
             f.label, lazy (
               Lazy.force admitted
               && blames_report ~fails_there:(fails_in_dead_arm r f.alternatives) r program), outcome,
-            outcome = Accepted && excluded types && checked program excluded) judged in
+            outcome = Accepted && refutes ?callers ~body r f program types) judged in
         let names p = List.filter_map (fun ((name, _, _, _) as result) ->
             if p result then Some name else None) results in
         let accepted = names (fun (_, _, o, _) -> o = Accepted) in
@@ -1256,6 +1282,25 @@ let families = [
       let result = pick g ["?"; "?"; "?"; "(?, 0)"; "(fun z -> ?)"] in
       sp "let rec g = fun %s -> %s%s%s" parameters known (uses g call) result);
     marks = "-r=---==-==----r---=---rrrr-rr";
+    known = [] };
+  { name = "a function inside a recursive result"; numeric_guard = false;
+    open_fillings = []; callers = false;
+    generate = (fun g ->
+      let known, arguments = pick g [
+          "", ["0"; "0"; "True"; "u"; "(fun z -> z)"]; "", ["0"; "0"; "True"; "u"; "(fun z -> z)"];
+          "let _ = k + 1 in ", ["0"; "4"]; "let _ = positive k in ", ["0"; "4"]] in
+      let body = known ^ "?" in
+      let result = pick g [
+          sp "((fun k -> %s), True)" body; sp "((fun k -> %s), True)" body;
+          sp "let rec h = fun k -> %s in (h, True)" body] in
+      let value = sp "(m %s)" (pick g arguments) in
+      let use = pick g [
+          sp "let _ = positive %s in " value; sp "let _ = %s + 1 in " value;
+          sp "assert num %s <= 3; " value; sp "let _ = Two (%s, 0) in " value;
+          sp "let _ = Two (%s, True) in " value; sp "let _ = %s in " value] in
+      sp "let rec g = fun u -> let (m, _) = %s in %s%s"
+        (pick g ["g True"; "g True"; "g u"; "g 0"]) use result);
+    marks = "===r==r=rrrr=rr=rrrr=r==rrr==r";
     known = [] };
   { name = "a callback's argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -2455,6 +2500,27 @@ let refuted_claims =
     n, k, [], Admits "u+1";
   ]
 
+(* Reports before #1267 on a hole in a function inside the result. The type of
+   the filled definition says there that the callers choose the type of [k]. *)
+let claims_inside_a_result =
+  let zero = Terms.(TCons (CNam "Integer", [num (NumDefs.Cst (0, 1))])) in
+  List.map (fun result ->
+      sp "let rec g = fun u -> let (m, _) = g True in let _ = Two (m 0, 0) in %s" result,
+      ["k", Terms.TVar (Defs.VNam (Defs.Type_sort, "a"))], zero)
+    ["((fun k -> ?), True)"; "let rec h = fun k -> ? in (h, True)";
+     "let rec h = fun k -> ? in let n = h in (n, True)"]
+
+let claimed parameters goal r =
+  {r with Holes.status = Holes.Goal; goal = Some goal; requires = [];
+          bindings = List.map (fun (name, ty) ->
+              {Holes.name; scheme = [], [], ty; local = true}) parameters}
+
+let check_claim_inside_a_result (source, parameters, goal) =
+  match judge ~claim:(claimed parameters goal) source with
+  | Some (_, Excludes names) when List.mem "k" (split_names names) -> ()
+  | found -> assert_failure (sp "k does not refute the report on %s: %s" source
+                               (Option.fold ~none:"no report" ~some:(fun (_, v) -> show_verdict v) found))
+
 let check_refuted_claim ?incomplete (source, u, index, requires, verdict) =
   let integer t = Terms.(TCons (CNam "Integer", [num t])) in
   let claim r = {r with Holes.status = Holes.Goal; goal = Some (integer index); incomplete;
@@ -3053,6 +3119,8 @@ let tests = suite_name >::: [
     "#1252: fillings that refute a wrong report" >:: (fun () ->
         List.iter check_refuted_claim refuted_claims);
     "#1313: a failure without an answer refuses nothing" >:: check_failures;
+    "#1267: a filling refutes a report inside the result" >:: (fun () ->
+        List.iter check_claim_inside_a_result claims_inside_a_result);
     "#1242: a note does not hide a lost requirement" >:: (fun () ->
         List.iter (fun (incomplete, claim) -> check_refuted_claim ?incomplete claim)
           lost_beside_a_note;
