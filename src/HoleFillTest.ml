@@ -1559,9 +1559,15 @@ let named = [
     (* [0] fits only where [u] is 0 or less, and the definition takes no such [u]. *)
     {|let f = fun u -> (fun x -> let _ = (match u with y when u <= 0 -> assert false | _ -> 0) in let m = function y when 0 <= u -> below u x | _ -> True in True) ?|},
     "Integer k, 0 ≤ n ⟹ n ≤ k", Agrees;
-    (* Inference accepts [u + -1] here, and the checker refutes the answer. *)
+    (* The type is written for every [u] from 0, and [u + -1] fits only those up
+       to 4, so inference refuses it. *)
     {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = ? in assert num h <= 3; True|},
     "Integer k, k ≤ 3", Agrees;
+    (* An odd number has no exact half. Inference accepts [-1] and [u] here, and
+       the checker refuses both programs (#147). *)
+    {|external let half : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
+let f = fun u -> let _ = half ? in True|},
+    "Integer (2 n)", Agrees;
   ];
   package_beside, [
     beside_package,
@@ -2042,7 +2048,8 @@ let hole_cases =
   List.concat_map (fun sweep -> List.map (sweep_case sweep) sweep.swept) sweeps
 
 (** Ends the sweep that {!start_sweep} began, which consists of [cases]. Prints
-    its last line and returns the exit status. *)
+    its last line and returns the exit status. Without a sweep, it leaves the
+    [results] unread, which take a lookup for every case of the suite. *)
 let end_sweep run ~cases results = match run.log with
   | None -> None
   | Some path ->
@@ -2050,7 +2057,7 @@ let end_sweep run ~cases results = match run.log with
     Sys.remove path;
     let sweep = run.label ^ " " ^ Sys.getenv run.variable in
     Option.map (fun (line, status) -> Printf.printf "%s\n%!" line; status)
-      (conclude ~sweep ~cases ~finished results)
+      (conclude ~sweep ~cases ~finished (Lazy.force results))
 
 let sweep_family sweep family =
   match Sys.getenv_opt sweep_variable with
@@ -2291,12 +2298,13 @@ let f : ∀c, m, k[c = Kind (Integer m) ∧ 0 ≤ k ∧ k ≤ m]. Integer k → 
   "grow u";
 ]
 
+(* A function in scope that returns a package changes no report. *)
 let check_escape (declare, source, filling) =
   List.iter (fun source ->
       assert_equal ~msg:source ~printer:Fun.id
         "unavailable: hole requirement depends on an index or a type that inference picked"
         (Option.fold ~none:"no report" ~some:show_report (report_of source)))
-    [source; declare ^ source];
+    [source; (if declare = "" then package else declare) ^ source];
   assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
     (fill ~declare source filling)
 
