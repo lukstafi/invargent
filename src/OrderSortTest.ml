@@ -118,20 +118,20 @@ type script = {
   on_nonempty : int list;
   timeout_on_empty : bool;
   timeout_on_nonempty : bool;
-  raise_on_probe : bool;
+  probe_exn : exn option;
 }
 
 let script ?(timeout_on_empty = false) ?(timeout_on_nonempty = false)
-    ?(raise_on_probe = false) id on_empty on_nonempty =
-  { id; on_empty; on_nonempty; timeout_on_empty; timeout_on_nonempty; raise_on_probe }
+    ?probe_exn id on_empty on_nonempty =
+  { id; on_empty; on_nonempty; timeout_on_empty; timeout_on_nonempty; probe_exn }
 
 (* One branch attempt. [seen] records the branches tried on a non-empty
    accumulator, so a probe can be told apart from a first attempt. *)
 let scripted ~seen ~discard acc br =
   if acc <> [] then Hashtbl.replace seen br.id ();
-  if acc = [] && discard = [] && br.raise_on_probe && Hashtbl.mem seen br.id then
-    failwith "probe failure"
-  else if (acc = [] && br.timeout_on_empty) || (acc <> [] && br.timeout_on_nonempty) then
+  if acc = [] && discard = [] && Hashtbl.mem seen br.id then
+    Option.iter raise br.probe_exn;
+  if (acc = [] && br.timeout_on_empty) || (acc <> [] && br.timeout_on_nonempty) then
     `Timeout
   else
     let cands = if acc = [] then br.on_empty else br.on_nonempty in
@@ -292,9 +292,14 @@ let tests = "OrderSort" >::: [
       check "probe out of budget" 1
         [script 1 [1; 2; 3; 4] []; script ~timeout_on_empty:true 2 [] []]
         (Error "refused", true, true);
-      check "probe raises" 1
-        [script 1 [1; 2; 3; 4] []; script ~raise_on_probe:true 2 [] []]
+      let probe_raises probe_exn =
+        [script 1 [1; 2; 3; 4] []; script ~probe_exn 2 [] []] in
+      check "probe runs into a limit" 1
+        (probe_raises (NumDefs.Projection_limit NumDefs.Rows))
         (Error "refused", true, false);
+      assert_raises ~msg:"any other exception escapes the probe (#1293)"
+        (Failure "probe failure") (fun () ->
+            new_joint ~limit:1 (probe_raises (Failure "probe failure")));
       check "solved directly" 10
         [script 1 [1] [1]; script 2 [2] [2]]
         (Ok [2; 1], false, false);
