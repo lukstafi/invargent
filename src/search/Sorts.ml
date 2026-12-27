@@ -362,11 +362,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       | None | Some true -> None
       | Some false -> Some vs in
     let keep_for_sep = VarSet.diff keepvs' vs in
+    (* Only [vs] can be eliminated. An equation that binds any other variable
+       constrains that variable, so it stays in the answer (#1235). *)
+    let outer = VarSet.diff (fvs_formula cnj) vs in
     let alien_sb, surviving, sort_atoms =
       List.fold_right
         (fun (Sort.Sort (module S)) (sb_acc, surv_acc, atoms_acc) ->
            let s_sb, s_ans =
-             S.separate_subst q ~keep:keep_for_sep ~bvs ~no_csts:true
+             S.separate_subst q ~avoid:outer ~keep:keep_for_sep ~bvs ~no_csts:true
                ~apply:true (S.part sep) in
            let guard_s = map_opt guard_sep S.part in
            let s_surv, s_ans' =

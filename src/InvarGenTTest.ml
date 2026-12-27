@@ -10603,6 +10603,20 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       ignore (check_identity_refusal ~unverified:true source);
       assert_rigid_refuses ~expected_name:"h" ~expected_atom:"a = (Integer 1)"
         (replace_once ~sub:"?" ~by:"1 <= k" source));
+  (* One branch of [g] returns [x], so the index of [k] is [n - 1]. The
+     invariant of [g] has to say so, although [n] belongs to [f]. *)
+  "#1235: a local function's invariant keeps its equation on an outer index" >:: (fun () ->
+      let source result call = Printf.sprintf {|
+external let unknown : Bool = "true"
+let f : ∀n. Integer n → %s = fun x ->
+  let rec g k = if unknown then x else k + 1 in %s
+|} result call in
+      assert_rigid_refuses ~line:3 ~expected_name:"f" ~expected_atom:"n = 1"
+        (source "()" "assert num 0 <= (g 0); ()");
+      let sigs, annot = infer_source ~check:true (source "Integer n" "g (x + (-1))") in
+      assert_equal ~printer:Fun.id "∀n. Integer n → Integer n"
+        (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs));
+      check_and_run annot);
   (* The [else] arm gives the calls their result, and the recursive arm
      returns it under [1 <= k]. *)
   "#1157 guard: a curried loop takes the result of its else branch" >:: (fun () ->
@@ -10901,17 +10915,14 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
           guard_not_needed ~guards:["unknown"] (header ^ source))
         [loop ("(assert num 1 <= k; " ^ needs ^ ")");
          "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun k -> " ^ needs];
-      (* Inference accepts branches that differ here, and the checker refuses
-         them. *)
+      (* Branches that differ, unless [f] takes only [2] (#1235). *)
       let differ = header ^ "external pick : ∀i, j[i ≤ j]. Integer i → Integer j → Integer j\n\
                              let f : ∀n. Integer n → () = fun x -> let rec g k = \
                              if ? then x else (let rec h j = j + 1 in h k) in \
                              let rec h y = (let _ = pick (g 1) (g y) in ()) in ()" in
       undecided own differ;
-      let _, differ_items = infer_source ~check:false (splice_guard differ "unknown") in
-      (match Checker.check_program differ_items with
-       | () -> assert_failure "the checker accepts branches that differ"
-       | exception Checker.Rejected {refuted; _} -> assert_bool differ refuted);
+      assert_rigid_refuses ~expected_name:"f" ~expected_atom:"n = 2"
+        (splice_guard differ "unknown");
       (* Every [Cargo] has a nonnegative index, unless a later constructor says
          otherwise. *)
       let cargo = "datatype Cargo : int\n\
