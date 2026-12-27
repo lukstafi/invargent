@@ -285,6 +285,14 @@ let package =
   {|external let upz : ∀n. Integer n → ∃k[k = max (n, 0)]. Integer k = "fun x -> max x 0"
 |}
 
+(* The packages of [root] and [span] have no value for some arguments. That of
+   [pk] always has one. *)
+let package_functions =
+  package ^ {|external let root : ∀n. Integer n → ∃k[0 ≤ k ∧ k ≤ n]. Integer k = "fun x -> x"
+external let span : ∀n. Integer n → ∃i, k[n ≤ i ∧ i ≤ k ∧ k ≤ 3]. (Integer i, Integer k) = "fun x -> (x, x)"
+external let pk : ∀n. Integer n → ∃k[0 ≤ k]. (Integer n, Integer k) = "fun x -> (x, 0)"
+|}
+
 let half =
   {|external let half : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
 |}
@@ -1220,6 +1228,42 @@ let packed_branches g =
   if before then sp "%s(fun x -> %s%s%s) ?" k known opened uses
   else sp "(fun x -> %s%s%s%s) ?" known k opened uses
 
+(* The argument [x] goes to functions that return packages, so what follows can
+   hold only where the packages have a value (#1318). *)
+let package_calls g =
+  let call () =
+    let argument = pick g ["x"; "x"; "x"; "(x + 1)"; "(neg x)"; "u"] in
+    match g.int 4 with
+    | 0 | 1 -> sp "let a = root %s in let b = a in " argument
+    | 2 -> sp "let (a, b) = span %s in " argument
+    | _ -> sp "let (a, b) = pk %s in " argument in
+  let ask v = pick g [
+      sp "Two (%s, 0)" v; sp "Two (%s, 4)" v; sp "Two (%s, u)" v; sp "positive %s" v;
+      sp "positive (neg %s)" v; sp "below %s 3" v; sp "below 1 %s" v] in
+  let use () = match g.int 4 with
+    | 0 -> sp "let _ = (match u with y when u <= 3 -> (let _ = %s in 0) | _ -> 0) in " (ask "x")
+    | _ -> sp "let _ = %s in " (ask (pick g ["x"; "x"; "x"; "a"; "b"])) in
+  let before = if g.int 3 = 0 then sp "let _ = %s in " (ask "x") else "" in
+  let calls = if g.int 4 = 0 then call () ^ call () else call () in
+  let body = before ^ calls ^ use () ^ (if g.int 2 = 0 then use () else "") in
+  if g.int 5 = 0 then sp "let g = fun _ -> (%s0) in g 0" body else body ^ "0"
+
+(* A package whose branches have different types, so that inference packs each
+   one. What they share then says more of a parameter than the program does
+   (#1318). *)
+let packed_apart g =
+  let single () = pick g ["x"; "x + 1"; "z"; "0"; "neg z"; "root 3"] in
+  let pair () = pick g ["u"; "u"; "pk 0"; "pk z"; "(x, 0)"; "(0, z)"; "(z, x)"] in
+  let content = if g.int 2 = 0 then single else pair in
+  let last = if g.int 3 = 0 then content () else
+      sp "(match v with True -> %s | False -> %s)" (content ()) (content ()) in
+  let k = sp "let k = efunction y -> (match y with True -> %s | False -> %s) in " (content ()) last in
+  let known = pick g [""; ""; "let (c, d) = u in "; "let _ = z + 1 in "; "let _ = x + 1 in "] in
+  let known = if g.int 2 = 0 then known ^ k else k ^ known in
+  let use = pick g ["Two (x, 1)"; "Two (x, 1)"; "Two (x, True)"; "positive x"; "below x 3";
+                    "Two (x, z)"; "True"] in
+  sp "%slet _ = %s in %s" known use (pick g ["True"; "True"; "positive z"])
+
 (* Uses of [x] where a constructor pattern fixes a type, beside one that the
    observation graph does not follow. *)
 let refining g x =
@@ -1266,6 +1310,8 @@ let unread_closure = "#1151: a bound inside a closure that nothing calls"
 let reachable = "#1151: an arm that a filling can make unreachable"
 let package_beside = "#1210: a package that the definition infers"
 let packed_match = "#1254: a match in a package, which inference can also pack branch by branch"
+let packed_apart_match = "#1318: a package whose branches have no common type"
+let empty_package = "a bound beneath a let whose package can have no value"
 let package_choice = "#1210: a package whose other content inference takes for the hole's"
 let other_call = "#1267: a recursive call whose result has another index"
 let local_call = "#1317: a call of a local function at another type"
@@ -1568,6 +1614,33 @@ let families = [
         (* Any type fits the hole, but the branches make [z] 0. *)
         {|let f = fun u z -> let k = efunction y -> (match y with True -> neg z | False -> z) in (fun x -> let _ = positive z in below z 3) ?|},
         Refuses_needlessly;
+      ];
+    ] };
+  { name = "an argument of a package's function"; numeric_guard = true; open_fillings = [];
+    callers = false;
+    generate = (fun g ->
+      package_functions ^ sp "let f = fun u -> (fun x -> %s) ?" (package_calls g));
+    marks = "=rrr-rr---=r=rr-!!!--rr-rrr-r=";
+    known = [
+      empty_package, List.map (fun (source, verdict) -> package_functions ^ source, verdict) [
+        {|let f = fun u -> (fun x -> let _ = below x 3 in let a = root u in let b = a in let _ = below 1 x in 0) ?|},
+        Excludes "u+1";
+        {|let f = fun u -> (fun x -> let _ = Two (x, 4) in let (a, b) = span x in let _ = Two (x, 4) in let _ = below x 3 in 0) ?|},
+        Excludes "4 u u+1 u-1 -u 4-u";
+        {|let f = fun u -> (fun x -> let a = root u in let b = a in let (a, b) = span u in let _ = (match u with y when u <= 3 -> (let _ = positive (neg x) in 0) | _ -> 0) in 0) ?|},
+        Excludes "-u";
+      ];
+    ] };
+  { name = "a package of a parameter"; numeric_guard = true; open_fillings = []; callers = false;
+    generate = (fun g ->
+      package_functions ^ sp "let f = fun u v z -> (fun x -> %s) ?" (packed_apart g));
+    marks = "===rrr=r=-!r==-==r==r=r=r!r=r=";
+    known = [
+      (* Every filling of the judge fits the hole, but the package decides the
+         type of [x] or [u]. *)
+      packed_apart_match, List.map (fun source -> package_functions ^ source, Refuses_needlessly) [
+        {|let f = fun u v z -> (fun x -> let _ = z + 1 in let k = efunction y -> (match y with True -> pk 0 | False -> (z, x)) in let _ = True in positive z) ?|};
+        {|let f = fun u v z -> (fun x -> let _ = z + 1 in let k = efunction y -> (match y with True -> u | False -> (match v with True -> (x, 0) | False -> pk z)) in let _ = True in positive z) ?|};
       ];
     ] };
   { name = "a type-refining pattern"; numeric_guard = false; open_fillings = []; callers = false;
@@ -3097,6 +3170,28 @@ let f = fun p -> (fun x -> let (u, h) = p in let _ = Two (h, upz) in let k = efu
   "", {|external let flip : ∀a, b. (a, b) → (b, a) = "fun (x, y) -> (y, x)"
 let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> flip x) in True) ?|},
   "(1, True)";
+] @ List.map (fun (source, filling) -> "", package_functions ^ source, filling) [
+  (* The branches of [k] cannot have one type, so inference packs each one. The
+     package gives [z] an index, or [u] two, for which nothing asks (#1318). *)
+  {|let f = fun u z -> (fun x -> let k = efunction y -> (match y with True -> x + 1 | False -> (match u with True -> z | False -> x)) in positive x) ?|},
+  "(let _ = (match z with True -> 0 | False -> 0) in 1)";
+  {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> u | False -> pk 0) in let (c, d) = u in let _ = Two (x, 1) in True) ?|},
+  "(let (_, w) = u in if w then 1 else 1)";
+  (* Any type fits the hole, and still not every type fits [z]. *)
+  {|let f = fun u z -> let k = efunction y -> (match y with True -> 0 | False -> (match u with True -> z | False -> 1)) in ?|},
+  "(match z with True -> 0 | False -> 0)";
+  (* The graph does not follow a hole through the identity. *)
+  {|let f = fun u z -> let k = efunction y -> (match y with True -> 0 | False -> (match u with True -> z | False -> 1)) in let h = ? in (fun a -> a) h|},
+  "(match z with True -> 0 | False -> 0)";
+  (* [root] returns nothing for a negative argument, so what follows its let then
+     holds for no reason (#1318). *)
+  {|let f = fun u -> (fun x -> let y = root x in let _ = Two (x, 4) in 0) ?|}, "minus";
+  {|let f = fun u -> (fun x -> let y = root x in let _ = Two (x, 4) in positive x) ?|}, "minus";
+  {|let f = fun u -> (fun x -> let g = fun v -> (let y = root v in let _ = Two (v, 4) in 0) in g x) ?|},
+  "minus";
+  {|let f = fun u -> (fun x -> let k = efunction y -> (let r = root x in let _ = Two (x, 4) in r) in 0) ?|},
+  "minus";
+  {|let f = fun u -> (fun x -> let (a, b) = span (neg x) in let _ = Two (x, 4) in 0) ?|}, "(neg four)";
 ]
 
 (* A function in scope that returns a package changes no report. *)
@@ -3128,6 +3223,33 @@ let check_let_report (source, report, filling) =
     (shown (package ^ source));
   assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
     (fill ~declare:package source filling)
+
+(* Reports that hold beside a package (#1318), each with a filling. *)
+let package_reports = [
+  (* The package always has a value. *)
+  {|let f = fun u -> (fun x -> let (_, y) = pk x in let _ = Two (x, 4) in 0) ?|}, "Integer 4", "four";
+  {|let f = fun u -> (fun x -> let (a, _) = pk x in let _ = Two (a, 0) in 0) ?|}, "Integer 0", "zero";
+  {|let f = fun u -> (fun x -> let y = upz u in let _ = Two (x, 4) in 0) ?|}, "Integer 4", "four";
+  (* It has one because the program asks for a positive [x], or for 4. *)
+  {|let f = fun u -> (fun x -> let _ = positive x in let y = root x in let _ = Two (x, 4) in 0) ?|},
+  "Integer 4", "four";
+  {|let f = fun u -> (fun x -> let _ = Two (x, 4) in let y = root x in let z = root y in let _ = Two (x, 4) in 0) ?|},
+  "Integer 4", "four";
+  (* The program itself fixes the types of [u], [c] and [d]. *)
+  {|let f : ∀n. Integer n → Bool = fun u -> (fun x -> let k = efunction y -> u in let r = k True in let _ = below u r in let _ = Two (x, 0) in True) ?|},
+  "Integer 0", "zero";
+  {|let f = fun u v -> let (c, d) = u in let _ = c + 1 in let _ = d + 1 in (fun x -> let k = efunction y -> (match y with True -> (0, 0) | False -> (match v with True -> u | False -> (0, 1))) in let _ = Two (x, 1) in True) ?|},
+  "Integer 1", "(let _ = c in 1)";
+  (* No filling can use the [z] whose type the package decides. *)
+  {|let f = fun u z -> let k = efunction y -> (match y with True -> 0 | False -> (match u with True -> z | False -> 1)) in let z = True in ?|},
+  "any type", "z";
+]
+
+let check_package_report (source, report, filling) =
+  let source = package_functions ^ source in
+  assert_equal ~msg:source ~printer:Fun.id report
+    (Option.fold ~none:"no report" ~some:show_report (report_of source));
+  assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted (fill source filling)
 
 (* The let of [a] opens a package, and the let of [b] does not. *)
 let check_opened_let () =
@@ -3346,6 +3468,19 @@ let f = fun u -> let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in let r
       s : Signed -1
       k : Bool → ∃.Signed -1
 |}, {|"(match s with | Natural _ -> ?\n| Negative -> ?)"|};
+  (* The other branches of [k] make [s] a pair of a [Tag Bool]. *)
+  "an arm that only a package of branches contradicts",
+  {|let f = fun u s -> let k = efunction y -> (match y with True -> (TBool, 0) | False -> (match u with True -> s | False -> (TBool, 1))) in let (t, _) = s in match t with ?|},
+  {|  split on Tag Bool:
+    | TBool -> ?
+      goal: unavailable: hole requirement depends on an index or a type that inference picked
+      u : Bool
+      s : (Tag Bool, Integer n)
+      k : Bool → ∃n.(Tag Bool, Integer n)
+      t : Tag Bool
+    | TInt -> ?
+      goal: unavailable: hole requirement depends on an index or a type that inference picked
+|}, {|"(match t with | TBool -> ?\n| TInt -> ?)"|};
   "a scrutinee of any type",
   {|let f = fun s -> let rec g = fun k -> match s with ? in let _ = g 1 0 in g 1 + 1|},
   {|  split on a: the scrutinee's type is not determined
@@ -3513,6 +3648,8 @@ let tests = suite_name >::: [
           withheld_right);
     "#1211: fillings that a picked index would exclude" >:: (fun () ->
         List.iter check_escape escapes);
+    "#1318: reports that hold beside a package" >:: (fun () ->
+        List.iter check_package_report package_reports);
     "#1211: a let that could open a package" >:: (fun () ->
         List.iter check_let_report let_reports;
         check_opened_let ());

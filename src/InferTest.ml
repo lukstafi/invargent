@@ -792,6 +792,10 @@ let tests = "Infer" >::: [
     let is_zero = eq (lin 1 i) (cst 0) and natural = leq (cst 0) (lin 1 i) in
     pattern_picks ~vs:[i] ~premise:is_zero "a bound beneath a pattern that defines its index"
       false [sure low; under [is_zero] high];
+    pattern_picks ~vs:[i] ~premise:natural "a bound beneath a pattern whose index has a value"
+      false [sure low; under [natural] high];
+    pattern_picks ~vs:[i] ~premise:natural "a bound beneath a pattern whose index can have none"
+      true [sure low; under [leq (lin 1 i) (lin 1 k); natural] high];
     pattern_picks ~vs:[i] ~premise:natural "a bound through two arms that refine one index" true
       [sure low; under [is_zero; natural] (leq (lin 1 n) (lin 1 y));
        under [eq (lin 1 i) (cst 1); natural] (leq (lin 1 y) (cst 0))];

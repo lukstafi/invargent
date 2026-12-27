@@ -211,8 +211,9 @@ end) = struct
      item's constraint holds an obligation that nothing has read (#1153). Any
      report on an expression hole or a case split is withheld where the answer
      picks an index that the item's constraint leaves open, since a filling may
-     go with another choice (#1211). The answer to a guard hole is not checked
-     for that.
+     go with another choice (#1211). So is a report where only a package that the
+     item infers gives a variable in scope its type (#1318). The answer to a
+     guard hole is not checked for that.
      Discovery (#774) tracks a hole returned as a value separately from a hole in
      an unevaluated body. A later use as an operator or argument after a
      [let] or a partial application can fall outside the original attachment.
