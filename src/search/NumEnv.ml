@@ -144,6 +144,7 @@ type t = {
   strategy_mark : strategy -> unit;
   traced : unit -> bool;
   on_event : event -> unit;
+  count_charge : int -> unit;
   on_validate : (validate_solve -> unit) option;
   on_region : (region_solve -> unit) option;
   reducer_stats : NumLinear.lp_reduce_stats option;
@@ -159,6 +160,7 @@ let default_env = {
   strategy_mark = ignore;
   traced = (fun () -> false);
   on_event = ignore;
+  count_charge = ignore;
   on_validate = None;
   on_region = None;
   reducer_stats = None;
@@ -177,11 +179,14 @@ let use_affine_fit env = use_fit env.fits.affine
 let use_joint_fit env = use_fit env.fits.joint
 let use_guard_fit env = use_fit env.fits.guard
 
+let counted_row_charge ?on_limit env limit =
+  let charge = NumLogic.row_charge ?on_limit (Some limit) in
+  fun n -> charge n; env.count_charge n
+
 let traced_row_charge env check =
   let limit = env.knobs.search_max_rows in
-  NumLogic.row_charge
+  counted_row_charge env limit
     ~on_limit:(fun used -> env.on_event (Limit { check; used; limit }))
-    (Some limit)
 
 let charge_guard_rows env ?(kind = Guard_other_rows) rows =
   match env.guard with

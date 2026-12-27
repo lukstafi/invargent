@@ -193,6 +193,12 @@ let num_limit check used limit =
     emit (Printf.sprintf "TRACE num_limit check=%s used=%d limit=%d t=%.3fs"
             check used limit (elapsed ()))
 
+(** Numeric charges of an inference that tests what a guard hole's report claims (#1249). *)
+let confirmation_charges used limit =
+  if enabled () then
+    emit (Printf.sprintf "TRACE guard_confirmation charges=%d limit=%s" used
+            (Option.fold ~none:"none" ~some:string_of_int limit))
+
 let guard_work ~used ~limit ~separator ~separator_limits ~validate ~candidates ~prep ~other ~stops =
   if enabled () then
     emit (Printf.sprintf

@@ -11519,6 +11519,62 @@ let f : ∀n. Integer n → %s = fun x ->
           check_and_run (snd (infer_source (splice_guard source "unknown" ^ "\nlet two = f 2\n"))))
         ["let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> " ^ arms;
          "let f x = need_pos x; " ^ arms]);
+  "#1249 guard: the test of a claim stops at its limit" >:: (fun () ->
+      let with_limit limit f =
+        let saved = !GuardBudget.confirmation_limit in
+        GuardBudget.confirmation_limit := limit;
+        Fun.protect ~finally:(fun () -> GuardBudget.confirmation_limit := saved) f in
+      (* The only report on [source], and the charges of its test. *)
+      let tested source =
+        let (_, g), lines = Trace.capture (fun () -> single_guard source) in
+        match List.filter_map (fun line ->
+            try Scanf.sscanf line "TRACE guard_confirmation charges=%d limit=%d%!"
+                  (fun used _ -> Some used)
+            with Scanf.Scan_failure _ | Failure _ | End_of_file -> None) lines with
+        | [used] -> g, used
+        | found -> assert_failure (Printf.sprintf "%d tests for %s" (List.length found) source) in
+      let header = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
+      let stopped = "inference does not type f with an unknown Boolean for the guard: \
+                     the search stopped at this test's limit on numeric work" in
+      let printer = Option.value ~default:"none" in
+      (* Wherever the budget ends, in a probe or a retry too, the report says so
+         and the work that did not fit is not counted. *)
+      let stops_below used source =
+        assert_bool source (used > 0);
+        for limit = 0 to used - 1 do
+          with_limit limit (fun () ->
+              let g, charged = tested source in
+              let msg = Printf.sprintf "%d of %d: %s" limit used source in
+              assert_bool msg (charged <= limit);
+              assert_equal ~msg ~printer (Some stopped) g.Holes.guard_reason;
+              assert_equal ~msg Holes.Guard_undecided g.guard_outcome)
+        done in
+      List.iter (fun source ->
+          let source = header ^ source in
+          let g, used = tested source in
+          assert_equal ~msg:source Holes.Guard_not_needed g.Holes.guard_outcome;
+          stops_below used source;
+          (* The stopped inference leaves nothing behind, and the budget may be
+             spent to the last charge. *)
+          with_limit used (fun () -> guard_not_needed ~guards:[] source))
+        ["let f x = need_pos x; let rec g k = if ? then k else k in g x";
+         (* Only inference makes the claim, as in #1155. *)
+         "let f x = need_pos x; let rec g k = if ? then k \
+          else (let rec h j = j in h k) in g x"];
+      (* The report quotes inference's own refusal only when the budget lasts. *)
+      let refused = header ^ "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> \
+                              assert num (if ? then x else x) <= 3; ()" in
+      let g, used = tested refused in
+      assert_equal ~printer (Some (unconfirmed "f" abduction_failed_msg)) g.Holes.guard_reason;
+      stops_below used refused;
+      with_limit 0 (fun () ->
+          (* A branch's proposal is still tried, and an edit has no limit. *)
+          guard_proposed (header ^ "let f x = let rec g k = if ? then k else \
+                                    (need_pos k; k) in g x") "k <= 0";
+          let edit = header ^ "let f : ∀n. Integer n → () = fun x -> \
+                               if ? then need_pos x else ()" in
+          let _, g = single_guard edit in
+          assert_equal ~printer (Some "1 <= x") g.Holes.guard_edit));
   "#1200 guard: eif and when holes" >:: (fun () ->
       let outcome source = (snd (single_guard source)).Holes.guard_outcome in
       List.iter (fun source -> assert_equal ~msg:source Holes.Guard_not_needed (outcome source))

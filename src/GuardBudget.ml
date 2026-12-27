@@ -9,6 +9,32 @@ open NumDefs
 let guard_abduction_work = ref 8_000_000
 let search_max_rows = ref 8_192
 let abd_timeout_count = ref 1000
+let confirmation_limit = ref 1_000_000
+
+type charge_count = { limit : int option; mutable charged : int; mutable spent : bool }
+
+let active_count : charge_count option ref = ref None
+
+let count_charge n =
+  match !active_count with
+  | None -> ()
+  | Some count ->
+    (* The caller has not done the work of a refused charge. A smaller charge
+       could still fit, so the count stays spent. *)
+    if count.spent
+    || Option.fold ~none:false ~some:(fun limit -> n > limit - count.charged) count.limit
+    then (count.spent <- true; raise Confirmation_limit);
+    count.charged <- count.charged + n
+
+let counting_charges ?limit f =
+  let count = { limit; charged = 0; spent = false } in
+  let previous = !active_count in
+  active_count := Some count;
+  Fun.protect
+    ~finally:(fun () ->
+        active_count := previous;
+        Trace.confirmation_charges count.charged limit)
+    (fun () -> try Some (f ()) with Confirmation_limit -> None)
 
 type guard_hooks = {
   spend_work : guard_work_kind -> int -> unit;
@@ -147,7 +173,9 @@ let charge_guard_rows ?(kind = Guard_other_rows) rows =
 
 let traced_row_charge check =
   let limit = !search_max_rows in
-  NumLogic.row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit)
+  let charge =
+    NumLogic.row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit) in
+  fun n -> charge n; count_charge n
 
 let search_row_charge check =
   charge_guard_rows (traced_row_charge check)

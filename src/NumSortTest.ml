@@ -803,6 +803,19 @@ let c2_disjelim_and_neg_tests =
         (NumNeg.separating_guard skip_env ~variables:(vars_of_list [i; j])
            ~live ~forbidden ~fuel:(ref 100) ~accept:(fun f -> Some f) loc);
       assert_equal ~printer:string_of_int 0 !spent;
+      (* A separator's own row limit does not hide its rows from an enclosing
+         count (#1249). *)
+      let counted = ref 0 in
+      let count_env = {
+        skip_env with
+        guard = Option.map (fun (hooks : NumEnv.guard_hooks) ->
+            { hooks with separator_skip = (fun () -> false) }) skip_env.guard;
+        count_charge = (fun n -> counted := !counted + n);
+      } in
+      ignore (NumNeg.separating_guard count_env ~variables:(vars_of_list [i; j])
+                ~live ~forbidden ~fuel:(ref 100) ~accept:(fun f -> Some f) loc);
+      assert_bool "a separator derives rows" (!counted > 0);
+      assert_equal ~printer:string_of_int !spent !counted;
       (* Active guard budget records a positive separator debit. *)
       let budget = GuardBudget.make_guard_search_budget () in
       let res_n, trace_n =
@@ -1177,6 +1190,36 @@ let c3_abd_tests =
       assert_bool "TRACE joint sort=num emitted on numeric joint stop"
         (List.exists (String.starts_with ~prefix:"TRACE joint sort=num ") lines));
 
+    "#1249: the end of a confirmation's budget escapes a probe" >:: (fun () ->
+      let q = make_bvs_q ~bvs:(vars_of_list [n]) ~unis:[k] in
+      let call = mk_abd_call ~bvs:(vars_of_list [n]) () in
+      (* No answer fits the second branch, so the search discards the first
+         one's and then probes the second. That probe charges last. *)
+      let brs = [
+        true, [], parse_num_formula "0 <= k", parse_num_formula "n <= k";
+        true, [], parse_num_formula "0 <= n", parse_num_formula "k <= 0 ∧ 1 <= k";
+      ] in
+      let solve () = run_installed_num_abd q call ~discard:[] ~negatives:[] brs
+          ~settings:(SearchWiring.settings_of_globals ()) in
+      let charged ?limit () =
+        let result, lines = Trace.capture (fun () -> GuardBudget.counting_charges ?limit solve) in
+        if limit = None then
+          assert_bool "the search probes the branch"
+            (List.exists (String.ends_with ~suffix:" probe=resolved") lines);
+        result, List.find_map (fun line ->
+            try Scanf.sscanf line "TRACE guard_confirmation charges=%d" Option.some
+            with Scanf.Scan_failure _ | Failure _ | End_of_file -> None) lines in
+      let result, used = charged () in
+      (match result with
+       | Some (Error (Terms.NoAnswer (Num_sort, _, _, _), _)) -> ()
+       | _ -> assert_failure "expected numeric refusal");
+      let used = Option.get used in
+      for limit = 0 to used - 1 do
+        let result, charged = charged ~limit () in
+        assert_bool (Printf.sprintf "%d of %d" limit used)
+          (result = None && Option.get charged <= limit)
+      done);
+
     "c3: JointAbd ?probe_unsolvable matrix" >:: (fun () ->
       let run_matrix ~probe_unsolvable =
         let exception Stop in
@@ -1210,13 +1253,16 @@ let c3_abd_tests =
       (* 3. Non-fatal exception in probe_unsolvable is caught -> Inconclusive. *)
       let _, stop3 = run_matrix ~probe_unsolvable:(fun _ -> failwith "boom") in
       assert_equal JointAbd.Inconclusive stop3.probe;
-      (* 4. Fatal Out_of_memory escapes probe_unsolvable. *)
-      let escaped =
-        try
-          ignore (run_matrix ~probe_unsolvable:(fun _ -> raise Out_of_memory));
-          false
-        with Out_of_memory -> true in
-      assert_bool "Out_of_memory escapes probe_unsolvable" escaped);
+      (* 4. Fatal Out_of_memory escapes probe_unsolvable, and so does the end of
+         a confirmation's budget (#1249). *)
+      List.iter (fun fatal ->
+          let escaped =
+            try
+              ignore (run_matrix ~probe_unsolvable:(fun _ -> raise fatal));
+              false
+            with exn when exn = fatal -> true in
+          assert_bool (Printexc.to_string fatal ^ " escapes probe_unsolvable") escaped)
+        [Out_of_memory; NumDefs.Confirmation_limit]);
 
     "#607: reusing the premise preserves liveness under a forced equality" >:: (fun () ->
       let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in

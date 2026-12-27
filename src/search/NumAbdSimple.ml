@@ -551,11 +551,10 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           let hwb_limit = min knobs.search_max_rows witness_max_rows in
           let hwb_charge =
             NumEnv.charge_guard_rows env
-              (row_charge
+              (NumEnv.counted_row_charge env hwb_limit
                  ~on_limit:(fun used ->
                      env.on_event
-                       (NumEnv.Limit { check = "abd_simple.solve"; used; limit = hwb_limit }))
-                 (Some hwb_limit)) in
+                       (NumEnv.Limit { check = "abd_simple.solve"; used; limit = hwb_limit }))) in
           let { state = (d_eqs1, d_ineqs1, _, _); implicits = d_implicits1; _ } =
             solve_get_eqn ~use_quants:Ignore_viol
               ~charge:hwb_charge

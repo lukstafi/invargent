@@ -22,6 +22,7 @@ type signal = Timeout | Timeout_cleared | Failed
 
 let must_escape = function
   | Out_of_memory | Stack_overflow | Sys.Break | NumLogic.Unsorted_row _
+  | NumDefs.Confirmation_limit
   | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
   | _ -> false
 

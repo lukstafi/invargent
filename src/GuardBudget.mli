@@ -18,6 +18,25 @@ val search_max_rows : int ref
     ([-num_abduction_timeout]). *)
 val abd_timeout_count : int ref
 
+(** Limit on the numeric charges of one inference that tests whether a guard is
+    needed (#1249). The claims recorded in [bench/results/guard_holes.tsv] take
+    less than half of it. The tests that it stops there would take from nearly
+    two to about fifty times as much, and none of them would end in a claim. *)
+val confirmation_limit : int ref
+
+(** Runs one inference and counts the charges of all its searches against
+    [limit]. [None] when they exceed it. Unlike the limits above, this one
+    leaves the inference at once, without a try at another strategy. *)
+val counting_charges : ?limit:int -> (unit -> 'a) -> 'a option
+
+(** Adds a charge to the count of the enclosing {!counting_charges}, if any, and
+    raises [NumDefs.Confirmation_limit] when it does not fit. A charge is what
+    {!search_max_rows} limits: mostly a derived row, also an extremum choice or
+    an LP pivot of a cyclic replay. The searches report theirs before the work.
+    A query that takes a [max_rows] of its own, such as a check of a finished
+    answer, reports none. *)
+val count_charge : int -> unit
+
 type guard_search_budget
 
 type guard_hooks = {
