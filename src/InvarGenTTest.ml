@@ -2760,7 +2760,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          expression. *)
       match run_hole_obs_test (replace_once ~sub:"(p+1, p+p+1)" ~by:"?"
           (input_file (example_path "affine_tag" ^ ".gadt"))) with
-      | [r], _ -> assert_hole_unavail "affine_tag" "may restrict an index or a type" r
+      | [r], _ -> assert_hole_unavail "affine_tag" "use of a recursive call's result" r
       | rs, _ -> assert_failure (string_of_int (List.length rs) ^ " reports"));
   "#432: a hole after an opened package sees its postcondition" >:: (fun () ->
       assert_hole_report {hole|datatype T : int
@@ -5083,14 +5083,14 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Refused "later use"];
      (* [fun x -> x] meets both calls and not [Bool → Integer n]. *)
      "calls that fix an argument and a result",
-     "let rec g = fun k -> let m = fun y -> (g 0) y + 1 in let _ = (g 0) True in ?",
+     "let rec g = fun k -> let m = fun y -> (g k) y + 1 in let _ = (g k) True in ?",
      [`Refused "later use"];
      "alias of a local recursive function",
      "let f = fun u -> let rec g = fun k -> ? in let rec a = g in let _ = positive (a 0) in 0",
      [`Refused "invoked local closure"];
      "alias of a toplevel function",
      "let rec g = fun k -> let rec a = g in let _ = positive (a 0) in ?",
-     [`Kept ("Integer n", ["0 ≤ n"])];
+     [`Refused "use of a recursive call's result"];
      "hole in an inner function that the outer one returns",
      "let f = fun u -> let rec g = fun a -> let rec h = fun b -> ? in h in g 1 2 + 1",
      [`Kept ("Integer (n + -1)", [])];
@@ -5098,7 +5098,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "let rec g = fun k -> let g = fun x -> 0 in let _ = positive (g 0) in ?",
      [`Kept ("any type", [])];
      "hole beside the used one",
-     "let rec g = fun k -> let _ = positive (g 0) in let _ = ? in ?",
+     "let rec g = fun k -> let _ = positive (g True) in let _ = ? in ?",
      [`Kept ("any type", []); `Kept ("Integer n", ["0 ≤ n"])];
      "bound on another variable",
      "let f = fun x -> let p = ? in assert num x <= 5; assert num p <= 3; 0",
@@ -5108,7 +5108,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Kept ("Integer n", ["n ≤ 3"])];
      "bound on a recursive result through a pair",
      "let rec g = fun u -> let (a, _) = (g True, 0) in assert num a <= 3; ?",
-     [`Kept ("Integer n", ["n ≤ 3"])];
+     [`Kept ("Integer k", ["k ≤ 3"])];
      "bound by another variable",
      "let f = fun x -> let p = ? in assert num p <= x; 0",
      [`Kept ("Integer k", ["k ≤ n"])];
@@ -5116,20 +5116,31 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "let rec len = fun k -> match k with True -> ? | False -> let r = len True in assert num r <= 3; r + 1",
      [`Kept ("Integer n", ["n ≤ 3"])];
      "call that fixes an index of a compound result",
-     "let rec g = fun k -> let _ = Two (g 0, 3) in ? + 1",
+     "let rec g = fun k -> let _ = Two (g True, 3) in ? + 1",
      [`Kept ("Integer (n + -1)", ["n + -1 = 2"])];
      (* The hole's index reaches the result only through the type of [clamp],
         so [j] is the result at the call. *)
      "bound on a result that the hole's index determines",
      "external let clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k = \"fun x -> x\"\n\
-      let rec g = fun k -> let _ = assert num (g 0) <= 3; 0 in clamp ?",
+      let rec g = fun k -> let _ = assert num (g True) <= 3; 0 in clamp ?",
      [`Kept ("Integer i", ["n=max (i, 0)"; "j ≤ 3"; "j=max (i, 0)"])];
      "call that fixes a result that the hole's index determines",
      "external let clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k = \"fun x -> x\"\n\
-      let rec g = fun k -> let _ = Two (g 0, 3) in clamp ?",
+      let rec g = fun k -> let _ = Two (g True, 3) in clamp ?",
      [`Kept ("Integer i", ["n=max (i, 0)"; "0=max (i + -3, -3)"])];
-     "bounds from two calls",
+     (* [k + 2] and [k] fit, and neither fits what the call at [0] requires. *)
+     "call at a number that fixes an index of a compound result (#1267)",
+     "let rec g = fun k -> let _ = Two (g 0, 3) in ? + 1",
+     [`Refused "use of a recursive call's result"];
+     "bounds from calls at two numbers (#1267)",
      "let rec g = fun k -> let _ = positive (g 0) in assert num (g 1) <= 3; ?",
+     [`Refused "use of a recursive call's result"];
+     (* [(k, 0)] fits. *)
+     "pair from a call at a number (#1267)",
+     pair_uses ^ "let rec g = fun k -> let _ = loose (g 0) in let _ = equal (g 0) in ?",
+     [`Refused "use of a recursive call's result"];
+     "bounds from two calls",
+     "let rec g = fun k -> let _ = positive (g True) in assert num (g False) <= 3; ?",
      [`Kept ("Integer n", ["0 ≤ n"; "n ≤ 3"])];
      (* The identity function meets each call, and it does not have their
         common type [Integer 0 → Integer 1]. *)
@@ -5139,11 +5150,11 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      (* Each pair of uses is pinned in both orders, since the report keeps one
         of two calls that say the same. *)
      "calls at a pair, then at a pair of equals",
-     pair_uses ^ "let rec g = fun k -> let _ = loose (g 0) in let _ = equal (g 0) in ?",
-     [`Kept ("(c, c)", [])];
+     pair_uses ^ "let rec g = fun k -> let _ = loose (g k) in let _ = equal (g k) in ?",
+     [`Kept ("(r, r)", [])];
      "calls at a pair of equals, then at a pair",
-     pair_uses ^ "let rec g = fun k -> let _ = equal (g 0) in let _ = loose (g 0) in ?",
-     [`Kept ("(c, c)", [])];
+     pair_uses ^ "let rec g = fun k -> let _ = equal (g k) in let _ = loose (g k) in ?",
+     [`Kept ("(r, r)", [])];
      "calls at a pair, then at the arguments",
      "let f = fun u v -> let rec h = ? in let (_, _) = h in let _ = Two (h, (u, v)) in True",
      [`Kept ("(a, b)", [])];
@@ -5155,10 +5166,10 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
       let f = fun u -> let _ = Need u in let rec h = ? in let _ = Two (h, u) in True",
      [`Kept ("Cap e", ["e = f"])];
      "two uses that the enclosing calls fix differently",
-     "let rec g = fun k -> let _ = Two (g 0, (1, 2)) in let rec h = ? in (h + 1, h + 1)",
+     "let rec g = fun k -> let _ = Two (g True, (1, 2)) in let rec h = ? in (h + 1, h + 1)",
      [`Refused "later use"];
      "two uses that the enclosing calls fix alike",
-     "let rec g = fun k -> let _ = Two (g 0, (1, 1)) in let rec h = ? in (h + 1, h + 1)",
+     "let rec g = fun k -> let _ = Two (g True, (1, 1)) in let rec h = ? in (h + 1, h + 1)",
      [`Kept ("Integer (n + -1)", ["n + -1 = k + -1"; "n + -1 = 0"])];
      "calls that need a complement the scheme gives",
      complement ^ "let f : ∀e[e = \\bot]. Cap e → Bool = " ^ need,
@@ -5197,7 +5208,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "let f = fun u -> match u with y when u <= 10 -> (let p = ? in assert num p <= 3; 0) | _ -> 0",
      [`Kept ("Integer k", ["k ≤ 3"])];
      "call under a guard that may fail",
-     "let rec g = fun k -> let _ = (match k with y when k <= 10 -> positive (g 0) | _ -> True) in ?",
+     "let rec g = fun k u -> let _ = (match k with y when k <= 10 -> positive (g k True) | _ -> True) in ?",
      [`Refused "unresolved branch"];
      (* The first arm is dead unless the hole is at most the package's index. *)
      "guard that compares the hole with an opened package",
@@ -5283,7 +5294,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "calls that bound an index beside a written one",
      "external let clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k = \"fun x -> x\"\n\
       let f : ∀n. Integer n → Bool = fun u -> let rec g = fun k -> \
-      let _ = assert num (g 0) <= 3; 0 in clamp ? in let _ = Two (u, u) in True",
+      let _ = assert num (g True) <= 3; 0 in clamp ? in let _ = Two (u, u) in True",
      [`Kept ("Integer i", ["j=max (i, 0)"; "m ≤ 3"; "m=max (i, 0)"])];
      "calls that equate a pattern's order with a written one",
      "order P ≤ Q\ndatatype Level : order\ndatatype Box : order\n\
