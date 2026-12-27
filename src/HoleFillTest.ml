@@ -272,6 +272,10 @@ let package =
   {|external let upz : ∀n. Integer n → ∃k[k = max (n, 0)]. Integer k = "fun x -> max x 0"
 |}
 
+let half =
+  {|external let half : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
+|}
+
 (* The start of the [let rec] whose right side is the hole of [source], and the
    name that it defines. *)
 let rec_binding source =
@@ -1607,8 +1611,7 @@ let named = [
     "Integer k, k ≤ 3", Agrees;
     (* An odd number has no exact half. Inference accepts [-1] and [u] here, and
        the checker refuses both programs (#147). *)
-    {|external let half : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
-let f = fun u -> let _ = half ? in True|},
+    half ^ {|let f = fun u -> let _ = half ? in True|},
     "Integer (2 n)", Agrees;
   ];
   package_beside, [
@@ -1755,11 +1758,16 @@ let f = fun u -> let _ = half ? in True|},
     (* The hole's value can depend on [u]. *)
     {|let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?|},
     "Integer k, " ^ decides_arm, Incomplete;
-  ];
-  "#1252: an arm that the report does not mention", [
-    (* [4] makes the first arm unreachable, as it would with [positive h]. *)
+    (* The type of [h] has a term for its index, and so has each use (#1268). *)
     {|let f = fun u -> let rec h = ? in let m = function y when h <= 1 -> positive (neg h) | _ -> True in True|},
-    "Integer (-n), -n ≤ 1 ⟹ 0 ≤ n", Admits "4";
+    "Integer (-n), -n ≤ 1 ⟹ 0 ≤ n, " ^ decides_arm, Incomplete;
+    half ^ {|let f = fun u -> let rec h = ? in let m = function y when h <= 1 -> positive (half h) | _ -> True in True|},
+    "Integer (2 n), 2 n ≤ 1 ⟹ 0 ≤ n, " ^ decides_arm, Incomplete;
+    (* Where [u] is 10, the first requirement makes the second guard true. *)
+    {|let f = fun u -> let rec h = ? in let m = function y when u <= 10 -> positive (neg h) | _ -> True in let m = function y when h <= 1 -> positive (neg h) | _ -> True in True|},
+    "Integer (-k), -k ≤ 1 ⟹ 0 ≤ k, n ≤ 10 ⟹ 0 ≤ k", Agrees;
+    half ^ {|let f = fun u -> let rec h = ? in let m = function y when u <= 10 -> positive (half h) | _ -> True in let m = function y when 0 <= h -> True | _ -> True in True|},
+    "Integer (2 k), n ≤ 10 ⟹ 0 ≤ k", Agrees;
   ];
   "#1101: a function with a branch", [
     {|let f = fun u -> (fun x -> match u with True -> positive x | False -> True) ?|},
