@@ -8,7 +8,8 @@ BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and runs the wide sweeps of
 `src/HoleFillTest.ml` on both for every SEED/COUNT. It prints both commits and
 every program whose verdict differs. First come the disagreements that BASE
-lacks, then the reports that were right in BASE and that NEW withholds.
+lacks, then the reports that were right in BASE and that NEW withholds. A
+refused split that also calls a live arm dead is only among the former.
 
 The test draws and judges the programs, so both builds get the one of NEW, or
 of BASE with `--judge base`. A change to the judge then never looks like a
@@ -56,6 +57,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -234,8 +236,9 @@ def run(args):
         new_wrong, new_withheld = new_wrong + wrong, new_withheld + lost
         sys.stdout.flush()
     print(f"The verdict of every program is in {args.dir}/*.sweep-*/*.jsonl")
-    print("To compare the reports of these builds on the suite's programs:\n  python3 -B "
-          f"tools/diff_hole_reports.py {' '.join(executable(tree, 'Main') for tree in trees)} --check")
+    print("To compare the reports of these builds on the suite's programs:\n  " + shlex.join(
+        ["python3", "-B", "tools/diff_hole_reports.py",
+         *(executable(tree, "Main") for tree in trees), "--check"]))
     print(f"{new_wrong} disagreements that the base lacks; "
           f"{new_withheld} right reports of the base withheld")
     return 1 if new_wrong else 0

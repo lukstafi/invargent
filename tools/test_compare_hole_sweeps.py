@@ -109,13 +109,14 @@ class CompareHoleSweepsTest(unittest.TestCase):
 
     def test_an_unchanged_pair_passes_with_its_known_disagreement(self):
         commit = self.commit(GOOD, wrong("p ?", "admits 4"))
-        status, out = self.compare(commit, "HEAD", "7/80", "8/80")
+        status, out = self.compare(commit, "HEAD", "7/80", "8/80", directory=self.root / "a dir")
         self.assertEqual(status, 0, out)
         for name in ("base", "new"):
             self.assertIn(f"{name}: {commit} a commit\n", out)
         self.assertEqual(out.count("== sweep"), 2)
         self.assertNotIn("\n--", out)
         self.assertIn("2 programs on both sides, 0 only in the base", out)
+        self.assertIn(f"diff_hole_reports.py '{self.root}/a dir/base-{commit[:12]}/", out)
 
     def test_only_a_disagreement_that_the_base_lacks_fails(self):
         one = self.commit(GOOD, wrong("p ?", "admits 4"))

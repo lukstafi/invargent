@@ -518,12 +518,21 @@ let mark = function
 
 let is_disagreement verdict = mark (Some verdict) = '!'
 
+(** The names that a verdict joins with spaces. A name such as [(k, k)] has a
+    space of its own, inside its parentheses. *)
+let split_names names =
+  let count c s = List.length (String.split_on_char c s) in
+  let rec join = function
+    | piece :: next :: rest when count '(' piece > count ')' piece ->
+      join ((piece ^ " " ^ next) :: rest)
+    | name :: rest -> name :: join rest
+    | [] -> [] in
+  join (String.split_on_char ' ' names)
+
 (** What a disagreement gets wrong, one item for each filling, so that two
-    builds can be compared by item. A label such as [(k, k)] falls into two
-    pieces, which no other label contains. *)
+    builds can be compared by item. *)
 let wrong_items verdict =
-  let items what names = List.map (fun name -> what ^ " " ^ name)
-      (String.split_on_char ' ' names) in
+  let items what names = List.map (fun name -> what ^ " " ^ name) (split_names names) in
   match verdict with
   | Agrees | Incomplete | Unsettled | Refused -> []
   | Admits names -> items "admits" names
@@ -2293,6 +2302,8 @@ let check_rows () =
     Some Refused, "r", {|"Refused"|}, "";
     Some (Admits "4 u+1"), "!", {|"Admits \"4 u+1\""|}, {|"admits 4", "admits u+1"|};
     Some (Excludes "0"), "!", {|"Excludes \"0\""|}, {|"excludes 0"|};
+    Some (Admits "4 (k, k) max(u,0) (u, k)"), "!", {|"Admits \"4 (k, k) max(u,0) (u, k)\""|},
+    {|"admits 4", "admits (k, k)", "admits max(u,0)", "admits (u, k)"|};
     Some (Admits_and_excludes ("4", "0")), "!", {|"Admits_and_excludes (\"4\", \"0\")"|},
     {|"admits 4", "excludes 0"|};
     Some Refuses_needlessly, "!", {|"Refuses_needlessly"|}, {|"refuses needlessly"|};

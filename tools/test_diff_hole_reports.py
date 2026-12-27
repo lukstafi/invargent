@@ -121,6 +121,8 @@ let () = check "let \"g\" = \
         path = self.source('(* let prelude = "?" *)\nlet prelude = {|external zero : Int\n|}\n'
                            'let test () = let prelude = "other" in prelude ^ "?"')
         self.assertEqual(dhr.read_prelude(path), "external zero : Int\n" + dhr.MORE_PRELUDE)
+        last = Path(self.source('let prelude = "a"').rename(self.root / "last.ml"))
+        self.assertEqual(dhr.read_prelude(last), "a" + dhr.MORE_PRELUDE)
         for text in ('let p = ""', 'let prelude = "a" ^ b let prelude = "c"',
                      'let prelude = header let prelude = "c"'):
             with self.subTest(text=text), self.assertRaises(dhr.ToolError):

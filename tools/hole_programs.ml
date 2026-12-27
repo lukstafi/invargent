@@ -54,8 +54,9 @@ let programs path =
 
 let first name path =
   let rec find = function
-    | Parser.LET :: LIDENT bound :: EQUAL :: STRING (text, _, _) :: next :: _
-      when bound = name && next <> Parser.INFIXOP1 "^" -> print text
+    | Parser.LET :: LIDENT bound :: EQUAL :: STRING (text, _, _) :: rest
+      when bound = name && not (List.mem (Parser.INFIXOP1 "^") (List.take 1 rest)) ->
+      print text
     | Parser.LET :: LIDENT bound :: EQUAL :: _ when bound = name ->
       failwith (path ^ ": the first " ^ name ^ " is not one string literal")
     | _ :: rest -> find rest
