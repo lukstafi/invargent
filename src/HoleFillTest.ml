@@ -378,13 +378,10 @@ let further_fillings source r =
   let signed (v, x, fact) sign =
     (if sign = 1 then v else "neg " ^ v), [fact], [NumDefs.Lin (sign, 1, x)] in
   let both (v, facts, x) (w, facts', y) = v ^ " + " ^ w, facts @ facts', x @ y in
-  let rec pairs = function
-    | [] -> []
-    | v :: rest -> List.map (fun w -> v, w) rest @ pairs rest in
   let signs = [1; -1] in
   let sums = List.concat_map (fun v -> List.map (signed v) signs) numbers
              @ List.concat_map (fun (v, w) -> List.concat_map (fun s ->
-                 List.map (fun t -> both (signed v s) (signed w t)) signs) signs) (pairs numbers) in
+                 List.map (fun t -> both (signed v s) (signed w t)) signs) signs) (Aux.triangle numbers) in
   (* Each one asks something of a variable. The filling returns another value. *)
   let conditions =
     List.map (fun (text, facts, sum) -> sp "positive (%s + -1)" text,
@@ -863,17 +860,20 @@ let judge ?(open_fillings = []) ?callers ?(site = Expression) ?(claim = Fun.id) 
     Some (report, verdict)
 
 (** The labels of the {!further_fillings} that show that the report on the hole
-    of [source] excludes too much. It judges a report that {!judge} finds no
-    fault with. *)
+    of [source] excludes too much, or [None] when there is no further filling to
+    try. It judges a report that {!judge} finds no fault with. *)
 let judge_again ?callers ?(claim = Fun.id) source =
   let body, _ = last_definition source in
   match Option.map claim (report_of source) with
   | Some ({Holes.status = Holes.Goal; _} as r) ->
-    List.filter_map (fun f ->
+    let refuting = List.filter_map (fun f ->
         let program = filled_in_scope source f.text in
         let outcome, types = infer_filled program in
         if outcome = Accepted && refutes ?callers ~values:sums_window ~body r f program types
-        then Some f.label else None) (further_fillings source r)
+        then Some f.label else None) in
+    (match further_fillings source r with
+     | [] -> None
+     | further -> Some (refuting further))
   | _ -> assert_failure ("no report to judge again: " ^ source)
 
 (* What an arm gets in place of its hole: the integers, [u : Integer n] and its
@@ -2317,8 +2317,8 @@ type sweep = {
   judge : family -> string -> (string * verdict) option;
   keep : string -> bool;  (** Whether to judge this program. *)
   site : site;  (** What the judge puts at the hole of a drawn program. *)
-  again : (family -> string -> string list) option;
-  (** The second pass. A split reports what its hole reports, and the arms have
+  again : (family -> string -> string list option) option;
+  (** The second pass, as {!judge_again}. A split reports what its hole reports, and the arms have
       fillings of their own, so only the first sweep has one. *)
 }
 
@@ -2341,7 +2341,7 @@ type finished = {
   case : string;
   drawn : int;
   judged : int;
-  again : int;  (** The reports that the second pass judged too. *)
+  again : int;  (** The reports on which the second pass tried a filling. *)
   raised : int;
   unlisted : int;  (** Disagreements that no list names, with the [raised]. *)
 }
@@ -2457,13 +2457,16 @@ let sweep_row site ((source, verdict), again) = [
 ]
 
 (* The verdict after the second pass, if there is one, and whether that pass
-   judged the report. It leaves out the reports that the first pass refutes. *)
+   judged the report. It leaves out the reports that the first pass refutes and
+   those for which it has no filling. One that it did not finish is not judged. *)
 let judge_twice again family (source, verdict as first) = match again, verdict with
   | Some again, Some (Agrees | Incomplete | Unsettled) ->
     (match judge_each ~raised:(fun msg -> Raised msg) (fun source ->
          match again family source with
-         | [] -> verdict
-         | labels -> Some (Excludes (String.concat " " labels))) [source] with
+         | None -> None
+         | Some [] -> verdict
+         | Some labels -> Some (Excludes (String.concat " " labels))) [source] with
+     | [_, None] -> first, false
      | [_, Some (Raised _) as stopped] -> stopped, false
      | judged -> List.hd judged, true)
   | _ -> first, false
@@ -2517,6 +2520,29 @@ let check_raised () =
     assert_equal ~printer:Fun.id ("2 reports for " ^ List.hd sources) msg
   | judged -> assert_failure (String.concat "\n" (List.map (fun (source, verdict) ->
       source ^ ": " ^ Option.fold ~none:"none" ~some:show_verdict verdict) judged))
+
+let check_judged_twice () =
+  let source = "a program" in
+  let show ((_, verdict), again) =
+    sp "%s, judged again: %b" (Option.fold ~none:"none" ~some:show_verdict verdict) again in
+  List.iter (fun (what, first, again, verdict, judged) ->
+      assert_equal ~msg:what ~printer:show ((source, Some verdict), judged)
+        (judge_twice (Option.map (fun result _ _ -> result ()) again) (List.hd families)
+           (source, Some first))) [
+    "no second pass", Agrees, None, Agrees, false;
+    "a report that the first pass refutes", Excludes "0", Some (fun () -> Some ["u(0)"]),
+    Excludes "0", false;
+    "no further filling", Agrees, Some (fun () -> None), Agrees, false;
+    "no filling that refutes the report", Unsettled, Some (fun () -> Some []), Unsettled, true;
+    "a filling that refutes the report", Incomplete, Some (fun () -> Some ["u(0)"; "u(True)"]),
+    Excludes "u(0) u(True)", true;
+    "a filling that stops the judge", Agrees, Some (fun () -> raise Not_found),
+    Raised "Not_found", false;
+  ];
+  (* The one variable in scope has the type [Pack]. *)
+  let source = {|let f = fun b -> let h = ? in match b with Packed u -> let _ = h in True|} in
+  assert_equal ~msg:source ~printer:(Option.fold ~none:"no further filling" ~some:(String.concat " "))
+    None (judge_again source)
 
 let check_rows () =
   let source = {|let f = fun u -> "\?"|} in
@@ -2659,14 +2685,15 @@ let check_refuted_again (source, parameters, goal, requires, label) =
   let claim = claimed ~requires parameters goal in
   let printer = Option.fold ~none:"no report" ~some:show_verdict in
   assert_equal ~msg:source ~printer (Some Agrees) (Option.map snd (judge ~claim source));
-  let refuting = judge_again ~claim source in
+  let refuting = Option.value ~default:[] (judge_again ~claim source) in
   assert_bool (sp "%s does not refute the report on %s, but these do: %s"
                  label source (String.concat " " refuting)) (List.mem label refuting)
 
 (* A report that inference really gives, which no filling refutes. *)
 let check_kept_again () =
   List.iter (fun source ->
-      assert_equal ~msg:source ~printer:(String.concat " ") [] (judge_again source)) [
+      assert_equal ~msg:source ~printer:(Option.fold ~none:"no further filling" ~some:(String.concat " "))
+        (Some []) (judge_again source)) [
     {|let f = fun u v -> (fun x -> let _ = below u 3 in let _ = v + 1 in below x 3) ?|};
     {|let f = fun u -> (fun x -> True) ?|};
     {|let rec g = fun u -> let _ = positive (g True) in ?|};
@@ -3309,6 +3336,7 @@ let tests = suite_name >::: [
     "#1207: a program that stops the judge does not stop a sweep" >:: check_raised;
     "#1207: the last line tells a full sweep from a short one" >:: check_conclusion;
     "#1283: a row states what its verdict gets wrong" >:: check_rows;
+    "#1254: which reports count as judged again" >:: check_judged_twice;
   ] @ List.map (fun sweep ->
     sweep.title >::: List.map (fun family ->
         family.name >:: (fun () -> sweep_family sweep family)) sweep.swept) sweeps

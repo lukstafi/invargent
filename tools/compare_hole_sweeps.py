@@ -59,8 +59,8 @@ records.
 What it reads: the rows that `sweep_row` in `src/HoleFillTest.ml` writes. Each
 line is a JSON object with exactly the fields `program`, `mark`, `verdict`,
 `again` and `wrong`. Any other field, type or mark is an error, and so is a
-program that occurs twice in a file. `again` says whether the second pass judged
-the report. A judge from before that pass writes no such field, so its rows count
+program that occurs twice in a file. `again` says whether the second pass tried
+a filling on the report. A judge from before that pass writes no such field, so its rows count
 as not judged again, and `--again` refuses them.
 
 What it writes: DIR, which must not exist. Anything already at that path, a link
