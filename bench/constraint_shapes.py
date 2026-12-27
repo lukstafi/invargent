@@ -2500,6 +2500,8 @@ def build_default_binaries(args: argparse.Namespace) -> None:
 
 
 def run_corpus(args: argparse.Namespace) -> dict:
+    # Before the paths are resolved, since a build can replace a link.
+    build_default_binaries(args)
     manifest_path = Path(args.manifest).resolve()
     examples_dir = resolve_examples_dir(args)
     probe_bin = Path(args.probe_bin).resolve() if args.probe_bin is not None else DEFAULT_PROBE_BIN.resolve()
@@ -2508,7 +2510,6 @@ def run_corpus(args: argparse.Namespace) -> dict:
         main_bin = Path(args.main_bin).resolve() if args.main_bin is not None else DEFAULT_MAIN_BIN.resolve()
     out_dir = Path(args.out_dir).resolve()
 
-    build_default_binaries(args)
     if not probe_bin.is_file():
         raise FileNotFoundError(f"ShapeProbe binary not found: {probe_bin}")
     if args.parity and (main_bin is None or not main_bin.is_file()):

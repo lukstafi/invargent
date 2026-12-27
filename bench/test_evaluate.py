@@ -6447,8 +6447,15 @@ class RedirectedBuildTest(unittest.TestCase):
         for mode in ([], ["--replay-only"]):
             for how in self.REDIRECTIONS:
                 with self.redirected(how) as root:
+                    built = self.executable(root, "ShapeProbe")
+
                     def script(hook):
-                        with mock.patch.object(certificate_search, "probe_and_verify_stubs", hook):
+                        def verify(*, probe_bin, **_):
+                            self.assertEqual(probe_bin, built)
+                            hook()
+
+                        with mock.patch.object(constraint_shapes, "DEFAULT_PROBE_BIN", built), \
+                             mock.patch.object(certificate_search, "probe_and_verify_stubs", verify):
                             certificate_search.main(["--verify-stubs", *mode])
                     with self.subTest(mode=mode):
                         self.assertRunsFresh(script, root, "ShapeProbe")
