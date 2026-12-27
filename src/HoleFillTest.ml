@@ -596,6 +596,34 @@ let report_of ?(site = Expression) source =
      | rs -> assert_failure
                (Printf.sprintf "%d reports for %s" (List.length rs) source))
 
+(* The names that a [let rec] around the hole defines. *)
+let being_defined source =
+  let names = ref [] in
+  let rec visit e =
+    (match e with
+     | Terms.Letrec (_, _, x, body, _, _) when Terms.expr_holes body <> [] -> names := x :: !names
+     | _ -> ());
+    Terms.map_subexprs visit e in
+  ignore (visit (fst (last_definition source)));
+  !names
+
+(* The programs with a filling that uses a variable in scope, for a hole whose
+   report is refused although [0] fits it. Such a report does not show the scope.
+   A split beside a [0] in the same place does, even when it is refused (#1206).
+   Every local name is a filling here, because only acceptance matters and not
+   the type. A function that returns itself has no type whatever the hole must
+   be, so the names in {!being_defined} are left out. *)
+let scope_probes ~site source =
+  match report_of (filled_in_scope source "(let _ = (match True with ?) in 0)") with
+  | None | Some {Holes.bindings = []; _} ->
+    assert_failure ("a refused hole whose scope is unknown: " ^ source)
+  | Some r ->
+    let defined = being_defined source in
+    let names = List.filter_map (fun {Holes.name; local; _} ->
+        if local && not (List.mem name defined) then Some name else None) r.Holes.bindings in
+    let expressions = List.map (fun f -> f.text) (scoped_fillings source r) in
+    List.map (filled_in_scope ~site source) (List.sort_uniq compare (names @ expressions))
+
 let compare_names ~accepted ~lost ~excluded =
   let show = String.concat " " in
   match lost, excluded with
@@ -625,7 +653,8 @@ let judge ?(open_fillings = []) ?callers ?(site = Expression) ?(claim = Fun.id) 
       | Holes.Unavailable _ ->
         if List.for_all (fun filling -> fill source filling = Accepted)
             (List.map (fun (_, filling, _) -> filling) fillings @ open_fillings)
-        && List.for_all (fun f -> fst (infer_filled (program f)) = Accepted) scoped
+        && List.for_all (fun program -> fst (infer_filled program) = Accepted)
+            (scope_probes ~site source)
         then Refuses_needlessly else Refused
       | Holes.Unreached | Holes.Unsolved ->
         assert_failure (Printf.sprintf "%s: %s" source report)
@@ -1493,6 +1522,13 @@ let named = [
     {|let f = fun u -> let rec h = fun x -> fun y -> below x y in let rec p = ? in let _ = h p in 0|},
     "Integer n", Agrees;
   ];
+  "#1252: refusals that only a filling with a variable explains", [
+    {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    (* Only [h] can still name the parameter of [g]. *)
+    {|let f = fun u -> let rec g = fun k -> let rec h = fun x -> k in (fun k -> ?) in Two (g 1, g True)|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+  ];
   other_call, [
     (* Only [g 0] has to be positive, and with [k] in the hole it is 0. *)
     {|let rec g = fun k -> let _ = positive (g 0) in ?|},
@@ -1768,10 +1804,11 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     (* A guard would have to make both branches meet the complement. *)
     {|let f = fun u v -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) (if ? then u else v)|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
-    (* The hole has the type of [u], so "any type" would be wrong. Each filling
-       passes because inference gives [u] the type of the filling. *)
+    (* The hole has the type of [u], so "any type" would be wrong. Each constant
+       passes because inference gives [u] the type of the filling, and only
+       [u + 1] fails. *)
     {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> Two (x, u)) in 0|},
-    "unavailable: hole requirement depends on a later use of its result", Refuses_needlessly;
+    "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> positive x) in 0|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> x) + 1 in 0|},
@@ -1799,7 +1836,7 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The hole has the type of [v], as above. *)
     {|let f = fun u v -> (fun x -> let q = (match u with True -> 0 | False -> 0) in let _ = Two (x, v) in q) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refuses_needlessly;
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
     {|let f = fun u -> (fun x -> match (x, fun y -> positive y) with (a, b) -> b a) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     {|let f = fun u -> (fun x -> let m = (match u with True -> x | False -> 0) in positive m) ?|},
