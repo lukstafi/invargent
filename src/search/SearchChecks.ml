@@ -639,7 +639,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                            (invariant_of [b] @ pre) with
                    | Left _ -> []
                    | Right _ -> pre)
-              with Contradiction _ | Not_found | NumLogic.Projection_limit _ -> []
+              with Contradiction _ | NumLogic.Projection_limit _ -> []
                  | NumDefs.Coefficient_overflow _ -> [] in
           Hashtbl.add table b pre;
           pre in
@@ -905,15 +905,13 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             try Some (NumQuery.quantified_clauses_valid
                         ~max_rows:row_budget ~prefix pairs)
             with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None
-               | NumDefs.Coefficient_overflow _ -> None
-               | Not_found -> Some false in
+               | NumDefs.Coefficient_overflow _ -> None in
           match active with
           | [_, admission, post] ->
             let fast =
               try Some (NumQuery.common_result_possible ~keys:all_keys
                           ~witnesses:inner ~admissions:[admission] ~post [])
-              with NumLogic.Nonlinear_elimination -> None
-                 | Not_found -> Some false in
+              with NumLogic.Nonlinear_elimination -> None in
             if fast = Some true || not (has_alternation exact) then fast
             else run_qe exact [admission, post]
           | _ ->
@@ -1056,6 +1054,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             | Right state ->
               match NumLogic.satisfiable ~state cell_sub with
               | Left _ -> false | Right _ -> true) rows in
+    let exception No_export in
     let proposal witnesses post keys refusal =
       match List.filter (fun b -> VarSet.subset keys (owned b)) owners with
       | [b] when allow_export () ->
@@ -1068,25 +1067,25 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               not (VarSet.is_empty (VarSet.inter admitted_keys witnesses)) ||
               VarSet.exists (fun w ->
                   VarSet.exists (fun u -> q.cmp_v w u = Left_of) admitted_keys) witnesses
-           then raise Not_found;
+           then raise No_export;
            match NumQuery.project_single_cell ~max_rows:10000 ~vars:witnesses ~admission post with
            | Some cell ->
              let state = NumLogic.satisfiable_exn (base @ cell) in
              let cell = cell @ List.filter (fun a -> not (NumLogic.implies_cnj state [a])) written in
              if witnessed ~extra_admission:cell witnesses post <> Some true ||
                 not (keeps_live_branches cell)
-             then raise Not_found;
+             then raise No_export;
              let renaming = Hashtbl.find q.b_renaming b in
              let inverse = VarSet.fold (fun v inverse ->
                  let formals = VarMap.filter (fun _ w -> v = w) renaming in
                  match VarSet.elements (varmap_domain formals) with
                  | [formal] -> VarMap.add v formal inverse
                  | [] when not (VarMap.mem v renaming) -> inverse
-                 | _ -> raise Not_found) (NumDefs.fvs_formula cell) VarMap.empty in
+                 | _ -> raise No_export) (NumDefs.fvs_formula cell) VarMap.empty in
              let guard = List.map (NumDefs.hvsubst_atom inverse) cell in
              Some (Export { owner = b; guard; instantiated = cell; refusal })
            | _ -> None
-         with Not_found | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination | Contradiction _ -> None
+         with No_export | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination | Contradiction _ -> None
             | NumDefs.Coefficient_overflow _ -> None)
       | _ -> None in
     let exception Proposed of extremum_check in

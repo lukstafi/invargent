@@ -13,6 +13,8 @@ open NumLogic
 let separating_guard_max_rows = 1000
 let separating_guard_max_variables = 3
 
+exception Out_of_fuel
+
 let guard_separator_exhausted (env : NumEnv.t) =
   match env.guard with
   | None -> false
@@ -47,8 +49,8 @@ let solve_forbidden ~charge forbidden =
 let separating_guard_of_states (env : NumEnv.t) ~variables ~live ~forbidden_states
     ~fuel ~accept loc =
   if forbidden_states = [] || guard_separator_exhausted env then None else
-  (* Every solve here is capped. Running out of rows ends the search like
-     running out of fuel: no guard is found. *)
+  (* Every solve here is capped. Running out of rows ends the search with
+     no guard found. *)
   let charge = separating_guard_charge env in
   let satisfiable ?state cnj = satisfiable_charged ~charge:(charge ()) ?state cnj
   and satisfiable_exn ?state cnj =
@@ -59,7 +61,7 @@ let separating_guard_of_states (env : NumEnv.t) ~variables ~live ~forbidden_stat
     let normal = VarSet.fold (fun v cols -> VarMap.add v (fresh ()) cols)
         variables VarMap.empty in
     let offset = fresh () in
-    let spend () = if !fuel <= 0 then raise Not_found else decr fuel in
+    let spend () = if !fuel <= 0 then raise Out_of_fuel else decr fuel in
     let validity columns constant eqs bounds =
       spend ();
       affine_validity ~fresh ~charge:(charge ()) loc columns constant eqs bounds in
@@ -96,7 +98,7 @@ let separating_guard_of_states (env : NumEnv.t) ~variables ~live ~forbidden_stat
             (atom_violations violation atom)) cone in
     let full = !fuel in
     let attempt f = fuel := full;
-      try f () with Not_found | Projection_limit _ | Nonlinear_elimination -> None in
+      try f () with Out_of_fuel | Projection_limit _ | Nonlinear_elimination -> None in
     let single cone = select (satisfiable_exn cone) live_cones in
     match attempt (fun () -> match single (List.concat forbidden_cones) with
         | None -> None | Some w -> accept [w]) with
@@ -173,8 +175,11 @@ let separating_guard_of_states (env : NumEnv.t) ~variables ~live ~forbidden_stat
             assign VarMap.empty (VarSet.elements variables) in
           find_map sample cells in
       attempt (fun () ->
-          let faces = List.map (fun cone -> match single cone with
-              | Some form -> form | None -> raise Not_found) forbidden_cones in
+          let rec faces chosen = function
+            | [] -> Some (List.rev chosen)
+            | cone :: rest ->
+              Option.bind (single cone) (fun form -> faces (form :: chosen) rest) in
+          match faces [] forbidden_cones with None -> None | Some faces ->
           match accept faces with Some _ as guard -> guard | None ->
           let degrees cells = List.fold_left (fun n (eqs, _) ->
               max n (VarSet.fold (fun v count -> if MonMap.mem (Coord.of_var v) eqs then count else count + 1)
@@ -451,6 +456,7 @@ let negation_elim_pre_solved
       else if !fuel <= 0 || not (smaller_gap_can_help chosen formula denominator) then None
       else (decr fuel; retry ()) in
     step 1 in
+  let exception No_margin in
   let rec choose finish states chosen = function
     | [] -> finish chosen
     | alternatives :: rest ->
@@ -462,10 +468,10 @@ let negation_elim_pre_solved
                 let next = match satisfiable ~state side with
                   | Right st -> st
                   | Left exn -> raise exn in
-                if implies_cnj next nonpositive then raise Not_found;
+                if implies_cnj next nonpositive then raise No_margin;
                 next in
               choose finish (List.map extend states) (List.rev_append side chosen) rest
-            with Terms.Contradiction _ | Not_found -> None)) alternatives in
+            with Terms.Contradiction _ | No_margin -> None)) alternatives in
   let choose_for ?accept states =
     choose (specialize ?accept states) states [] choices in
   (* Independent picks may contradict each other. If no separator preserves
@@ -500,7 +506,7 @@ let negation_elim_pre_solved
         (match sparse_separating_guard env ~variables ~live ~forbidden_states
                  ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc with
          | Some guard -> guard | None -> fallback ())
-  with Not_found -> res | Coefficient_overflow _ -> res
+  with Out_of_fuel -> res | Coefficient_overflow _ -> res
 
 let negation_elim ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in

@@ -2948,14 +2948,14 @@ let satisfiable_sorted ?max_rows ?max_points cnj =
 
 let affine_validity_dual ~fresh loc columns constant eqs bounds =
   let add_row nonnegative (private_vars, cols, constant, signs) (vs,c,_ as w) =
-    if w_has_nonlinear w then raise Not_found;
+    if w_has_nonlinear w then raise Nonlinear_elimination;
     let u = fresh () in
     let cols = List.fold_left (fun map (m,k) ->
         match m with
         | V [v] ->
           let xs,b = try VarMap.find v map with Not_found -> [],!/0 in
           VarMap.add v ((u,minus_num k)::xs,b) map
-        | _ -> raise Not_found) cols vs in
+        | _ -> raise Nonlinear_elimination) cols vs in
     let signs = if nonnegative then Leq (Cst (0,1), Lin (1,1,u),loc)::signs else signs in
     VarSet.add u private_vars, cols, (u,minus_num c)::constant, signs in
   let initial = VarSet.empty, columns, constant, [] in
@@ -2975,7 +2975,7 @@ let affine_validity ~fresh ~charge loc columns constant eqs bounds =
     affine_validity_dual ~fresh loc columns constant eqs bounds in
   match project_exists_charged ~charge ~vars:private_vars dual with
   | [cone] -> cone
-  | _ -> raise Not_found
+  | _ -> invalid_arg "NumLogic.affine_validity: no valid inequality of this form"
 
 (* The numeric solver eliminates variables in descending name order.
    In ascending order every bound can already be evaluated. Choose the

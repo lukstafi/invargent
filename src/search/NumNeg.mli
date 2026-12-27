@@ -7,6 +7,11 @@
 val separating_guard_max_rows : int
 val separating_guard_max_variables : int
 
+(** The fuel ran out while the separator search still described the cells for
+    some choice of variables. When it runs out in an attempt at a guard, that
+    attempt gives none. *)
+exception Out_of_fuel
+
 val separating_guard :
   NumEnv.t ->
   variables:Defs.VarSet.t ->
