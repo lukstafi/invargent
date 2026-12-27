@@ -26490,6 +26490,55 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 "efunction a -> let u = a in efunction b -> eif u <= 0 then g b else (",
                 "let m = f (u - 1) in let r = m b in r", "let r = f (u - 1) b in r"]);
 
+           "#1236: an efunction whose arm returns a function infers and runs" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1236_" (fun dir ->
+                 (* Each definition, its type, and OCaml code that prints a use of it. *)
+                 List.iter (fun (body, typ, driver, expected) ->
+                     let source = producers ^ body ^ "\n" in
+                     let src_file = Filename.concat dir "p.gadt" in
+                     write_text_file src_file source;
+                     accepted body (run_invargent_cli [src_file]);
+                     let interface = Aux.one_line (input_file (Filename.concat dir "p.gadti")) in
+                     assert_bool (body ^ interface) (contains interface ("val f : " ^ typ));
+                     let ml = Filename.concat dir "p.ml" in
+                     assert_equal ~msg:body ~printer:Fun.id expected (printed_by ml driver);
+                     Sys.remove ml)
+                   (let opened k = "let f = fun u -> let k = " ^ k ^ " in let r = k True in True" in
+                    let run_f = "let () = print_string (string_of_bool (f ()))\n" in
+                    let hidden = "∀a. a → ∃a.(a → a)" in
+                    let run_hidden =
+                      "let () = print_int ((Obj.obj (Obj.field (Obj.repr (f ())) 0) : int -> int) 7)\n" in
+                    [opened "efunction y -> (fun z -> z)", "∀a. a → Bool", run_f, "true";
+                     opened "efunction y -> (fun z -> g z)", "∀a. a → Bool", run_f, "true";
+                     (* The [let] keeps the function out of the constraint of the arm. *)
+                     "let f = efunction y -> (let v = 1 in fun z -> z)", hidden, run_hidden, "7";
+                     "let f = efunction y -> (fun z -> z)", hidden, run_hidden, "7";
+                     "let f = efunction u -> let k = efunction y -> (fun z -> z) in \
+                      let r = k True in r", hidden, run_hidden, "7";
+                     "let f = efunction a -> (ematch a with True -> (efunction b -> g b) \
+                      | False -> (efunction b -> g5 b))",
+                     "∀n[1 ≤ n]. Bool → Integer n → ∃k[k ≤ n + 5 ∧ n ≤ k].Integer k",
+                     "let () = List.iter (fun p -> print_int (Obj.obj (Obj.field (Obj.repr p) 0)))\n\
+                      [f true 3; f false 3]\n", "38"])));
+
+           "#1236: efunction arms that disagree get a located error" >:: (fun () ->
+             let mismatch chars =
+               Printf.sprintf "line 5, characters %s:\nContradiction in type: Type mismatch" chars in
+             let refuse chars body = refused body (mismatch chars) (infer (body ^ "\n")) in
+             (* The last arm belongs to the inner [efunction], so [b] is both an
+                integer and a [Bool]. *)
+             refuse "60-61"
+               "let j = efunction a -> (match a with True -> efunction b -> g b \
+                | False -> efunction b -> g b)";
+             (* Without [ematch], each inner [efunction] has a package of its own. *)
+             refuse "61-96"
+               "let j = efunction a -> (match a with True -> (efunction b -> g b) \
+                | False -> (efunction b -> g b))";
+             (* The function stays inside the package. *)
+             refuse "35-86"
+               "let f : Bool → (Bool → Bool) = fun u -> \
+                let k = efunction y -> (fun z -> z) in k u");
+
            "update keeps a forwarding contract that checks and replaces one that does not" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_upd_" (fun dir ->
                  let src_file = Filename.concat dir "p.gadt" in
