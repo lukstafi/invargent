@@ -255,8 +255,9 @@ end) = struct
      split take over what it requires. The hole is refused where those
      requirements could restrict an index or a type that a caller chooses, and
      where the hole's type decides whether an arm is reachable (#1151). Where
-     only its index does, the report has a note (#1242), unless that is the
-     index of a recursive call (#1267). A guard
+     only its index does, the report has a note (#1242). It is also refused
+     where a recursive call changes the type of a parameter, so that a filling
+     may have another type at the call than at the hole (#1267). A guard
      hole takes only the check of its edit from such a reading
      (#1156), so two more uses can leave its goal too general: one of a recursive call's result behind a [let rec]
      alias (#1099), and one of a local [let rec]'s result after its

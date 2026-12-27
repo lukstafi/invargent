@@ -547,6 +547,9 @@ let wrong_items verdict =
 let refused_arm =
   "unavailable: a match arm could become unreachable, depending on the hole's value"
 
+let other_result =
+  "unavailable: hole requirement depends on a use of a recursive call's result"
+
 let decides_arm =
   "a filling can meet everything listed here and still make a match arm unreachable"
 
@@ -1141,9 +1144,45 @@ let reachable = "#1151: an arm that a filling can make unreachable"
 let package_beside = "#1210: a package that the definition infers"
 let packed_match = "#1254: a match in a package, which inference can also pack branch by branch"
 let package_choice = "#1210: a package whose other content inference takes for the hole's"
-(* The report gives every call of a recursive function the index of the hole's
-   own result. A filling that uses the parameter gives each call its own. *)
-let other_call = "#1252: a recursive call whose result has another index"
+let other_call = "#1267: a recursive call whose result has another index"
+
+(* What a recursive call can ask of a function inside its result (#1267). *)
+let demands = {|external let same_zero : ((Integer 0 → Integer 0), Bool) → Bool = "fun _ -> true"
+external let with_four : ((Integer 0 → Bool), Integer 4) → Bool = "fun _ -> true"
+external let from_bool : ((Bool → Integer 4), Bool) → Bool = "fun _ -> true"
+external let refined : ((Integer 0 → Tag (Integer 0) → Integer 0), Bool) → Bool = "fun _ -> true"
+external let same_tag : ∀a. (a, Tag a) → Bool = "fun _ -> true"
+datatype Box : type
+datacons Box : ∀a. (a → a) ⟶ Box a
+external let zero_box : Box (Integer 0) → Bool = "fun _ -> true"
+|}
+
+(* Programs whose hole has no report, each with a filling that inference accepts
+   and whose type at the recursive call is another than at the hole. *)
+let other_instances = [
+  (* Only [g 0] has to be positive, and with [k] in the hole it is 0. *)
+  {|let rec g = fun k -> let _ = positive (g 0) in ?|}, "k";
+  {|let rec g = fun k -> let rec h = fun x -> positive x in let _ = h (g 0) in ?|}, "k";
+  (* The helper passes its argument to another one. *)
+  {|let rec g = fun u -> let rec h = fun x -> positive x in let rec k = fun x -> h x in let _ = k (g 0) in ?|},
+  "u";
+  {|let rec g = fun u -> let _ = u + 1 in let _ = positive (g 0) in ?|}, "u";
+  {|let rec g = fun u -> let _ = Two (g True, (1, True)) in ?|}, "(1, u)";
+  {|let rec g = fun u -> assert num (g (fun z -> z)) <= 3; ?|}, "(u 2)";
+  (* The call can also change the parameter of a function inside the result. *)
+  demands ^ {|let rec g = fun u -> let _ = same_zero (g True) in ((fun k -> ?), True)|}, "k";
+  demands ^ {|let rec g = fun u -> let _ = same_zero (g True) in ((fun k -> let rec h = fun z -> k in let k = 0 in ?), True)|},
+  "(h 0)";
+  demands ^ {|let rec g = fun u -> let _ = same_zero (g True) in let rec h = fun k -> ? in (h, True)|},
+  "k";
+  (* The type [Box a] shows no function. *)
+  demands ^ {|let rec g = fun u -> let _ = zero_box (g True) in Box (fun k -> ?)|}, "k";
+  demands ^ {|let rec g = fun u -> let _ = zero_box (g True) in let rec h = fun k -> ? in Box h|},
+  "k";
+  (* The match makes [k] a Boolean in the arm, but not at the call. *)
+  demands ^ {|let rec g = fun u -> let _ = refined (g True) in ((fun k -> fun t -> let _ = same_tag (k, t) in match t with TBool -> ?), True)|},
+  "k";
+]
 
 type family = {
   name : string;
@@ -1198,13 +1237,20 @@ let families = [
   { name = "a toplevel recursive call"; numeric_guard = false; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let rec g = fun u -> %s%s" (uses g "(g True)") (hole_result g));
-    marks = "-=-=-=======-==!=r=----===-==r";
-    known = [
-      other_call, [
-        {|let rec g = fun u -> let a = (g True) in let _ = (fun z -> z + 1) a in ?|},
-        Excludes "a+1 a-1";
-      ];
-    ] };
+    marks = "-=-=-=======-====r=----===-==i";
+    known = [] };
+  { name = "a toplevel recursive call with another argument"; numeric_guard = false;
+    open_fillings = []; callers = false;
+    generate = (fun g ->
+      let parameters, call = pick g [
+          "u", "(g 0)"; "u", "(g 0)"; "u", "(g u)"; "u", "(g (u, 0))"; "u", "(g (fun z -> z))";
+          "v u", "(g True u)"; "v u", "(g True u)"; "v u", "(g 0 u)"; "v u", "(g u v)";
+          "v u", "(g True (u + 1))"] in
+      let known = pick g [""; ""; "let _ = u + 1 in "; "let _ = positive u in "] in
+      let result = pick g ["?"; "?"; "?"; "(?, 0)"; "(fun z -> ?)"] in
+      sp "let rec g = fun %s -> %s%s%s" parameters known (uses g call) result);
+    marks = "--=---==-==----r---=---r-rr-rr";
+    known = [] };
   { name = "a callback's argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in let%s g = fun b -> %s in let _ = g (fun x -> %s) in 0"
@@ -1622,7 +1668,7 @@ let named = [
        copy of the body. *)
     {|let f = fun u -> let rec h = fun x -> fun y -> let _ = positive x in h y x in let rec p = ? in let m = fun z -> h 1 p in 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
-    {|let rec g = fun u -> let rec h = fun x -> fun y -> let _ = positive x in h y x in let m = fun z -> h 1 (g 0) in ?|},
+    {|let rec g = fun u -> let rec h = fun x -> fun y -> let _ = positive x in h y x in let m = fun z -> h 1 (g True) in ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The helper's bound is on another argument, and any [p] has a [y]. *)
     {|let f = fun u -> let rec h = fun x -> fun y -> below x y in let rec p = ? in let _ = h p in 0|},
@@ -1635,18 +1681,39 @@ let named = [
     {|let f = fun u -> let rec g = fun k -> let rec h = fun x -> k in (fun k -> ?) in Two (g 1, g True)|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
   ];
-  other_call, [
-    (* Only [g 0] has to be positive, and with [k] in the hole it is 0. *)
-    {|let rec g = fun k -> let _ = positive (g 0) in ?|},
-    "Integer n, 0 ≤ n", Excludes "k k+1 -k 4-k";
-    {|let rec g = fun k -> let rec h = fun x -> positive x in let _ = h (g 0) in ?|},
-    "Integer n, 0 ≤ n", Excludes "k k+1 -k 4-k";
-    (* The helper passes its argument to another one. *)
-    {|let rec g = fun u -> let rec h = fun x -> positive x in let rec k = fun x -> h x in let _ = k (g 0) in ?|},
-    "Integer n, 0 ≤ n", Excludes "u u+1 -u 4-u";
-    (* The report also shows [a : Integer n]. *)
+  other_call, List.map (fun (source, _) -> source, other_result, Refused) other_instances @ [
+    (* The report shows [a : Integer n], and [a + 1] fits too. *)
     {|let rec g = fun u -> let a = g True in let _ = a + 1 in ?|},
-    "Integer n", Excludes "a+1 a-1";
+    "Integer k", Agrees;
+    {|let rec g = fun u -> let a = g True in let _ = positive a in ?|},
+    "Integer k, 0 ≤ k", Agrees;
+    {|let rec f = fun u -> let rec g = fun k -> let a = f True in let _ = a + 1 in ? in g 0|},
+    "Integer i", Agrees;
+    (* The precondition on [v] leads from the recursive call to the outer one. *)
+    {|let rec g = fun u v -> let _ = positive v in let a = g True v in let _ = a + 1 in ?|},
+    "Integer i", Agrees;
+    (* A Boolean gives no integer, and [v] has the same type in the call. *)
+    {|let rec g = fun u -> let _ = positive (g True) in ?|},
+    "Integer n, 0 ≤ n", Agrees;
+    {|let rec g = fun u v -> let _ = below (g True v) v in ?|},
+    "Integer i, i ≤ n", Agrees;
+    (* Any index fits, so another index of [u] changes nothing. *)
+    {|let rec g = fun u -> let _ = u + 1 in let _ = g 0 + 1 in ?|},
+    "Integer k", Agrees;
+    (* No type in scope at the hole mentions the changed parameter, or it is a
+       Boolean at the call. *)
+    demands ^ {|let rec g = fun u -> let _ = with_four (g True) in ((fun k -> True), ?)|},
+    "Integer 4", Agrees;
+    demands ^ {|let rec g = fun u -> let _ = from_bool (g True) in ((fun k -> ?), True)|},
+    "Integer 4", Agrees;
+    (* A goal cannot say how the results of two calls are related. *)
+    {|let rec g = fun u -> let a = g True in let b = g False in let _ = below a b in ?|},
+    other_result, Refused;
+    {|let rec g = fun u -> let a = g True in let b = g False in let _ = Two (a, b + 1) in ?|},
+    other_result, Refused;
+    (* The graph does not follow the alias of a local call's result (#1099). *)
+    {|let f = fun u -> let rec g = fun k -> let r = g True in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g False|},
+    other_result, Refused;
   ];
   "#1252: correct reports that a filling seems to contradict", [
     (* [u + -1] can be negative only where the hole is not evaluated. *)
@@ -1818,9 +1885,8 @@ let named = [
     "Signed k, 0 ≤ k ⟹ 0 ≤ n, " ^ decides_arm, Unsettled;
     same_premise, "Integer k, k ≤ 5 ⟹ 0 ≤ n, k ≤ 5 ⟹ n ≤ k, " ^ decides_arm, Incomplete;
     nested_premises, "Integer k, k ≤ 5 ⟹ 0 ≤ n, k ≤ 10 ⟹ n ≤ k, " ^ decides_arm, Incomplete;
-    (* The goal would have the index of [a], and [a + 1] fits too (#1267). *)
     {|let rec g = fun u -> let a = id (g True) in let m = function y when a <= 3 -> True | _ -> False in ?|},
-    refused_arm, Refused;
+    "Integer k, " ^ decides_arm, Incomplete;
     (* A call that only takes the hole as an argument is no such case. *)
     {|let rec g = fun u -> (fun x -> let m = function y when x <= 3 -> True | _ -> False in let _ = g x in True) ?|},
     "Integer n, " ^ decides_arm, Incomplete;
@@ -1828,7 +1894,7 @@ let named = [
     "unavailable: hole requirement depends on a later use of its result", Refused;
     (* The program of #1099. *)
     {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
-    refused_arm, Refused;
+    other_result, Refused;
     (* [4] makes the arm of the call unreachable too, and inference then refuses
        it even with dead code allowed. *)
     {|let f = fun u -> let rec h = ? in let m = fun y -> (let rec a = h in let m = function y when a <= 3 -> True | _ -> False in 0) in let m = function y when h <= 1 -> positive (neg h) | _ -> True in True|},
@@ -2465,7 +2531,7 @@ let boundaries = [
   {|let f = fun w -> let rec h = Cell ? in let _ = Two (h, Cell 2) in True|}, 2, 1;
   {|let f = fun w -> let rec h = Cell ? in let _ = Two (h, Cell 2) in True|}, 2, 3;
   {|let f = fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?|}, 1, 0;
-  {|let rec g = fun k -> let rec h = fun x -> positive x in let _ = h (g 0) in ?|}, 0, -1;
+  {|let rec g = fun k -> let rec h = fun x -> positive x in let _ = h (g True) in ?|}, 0, -1;
   {|let f = fun u -> let rec h = fun x -> assert num x <= 3; 0 in let rec p = ? in let _ = h p in 0|}, 3, 4;
   {|let f = fun u -> let rec h = ? in assert num h + 3 * h <= 3; 0|}, 0, 1;
   {|let f = fun u -> let rec h = ? in assert num h + 1 * h <= 3; 0|}, 1, 2;
@@ -2913,6 +2979,10 @@ let tests = suite_name >::: [
     "#1210: inference accepts every filling beside an inferred package" >:: (fun () ->
         List.iter (fun (name, filling, _) ->
             assert_bool name (fill beside_package filling = Accepted)) fillings);
+    "#1267: a filling whose type a recursive call changes" >:: (fun () ->
+        List.iter (fun (source, filling) ->
+            assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
+              (fill source filling)) other_instances);
     "#1211: fillings that a picked index would exclude" >:: (fun () ->
         List.iter check_escape escapes);
     "#1211: a let that could open a package" >:: (fun () ->

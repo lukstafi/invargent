@@ -200,6 +200,14 @@ An arm `assert false` must not run. So in `fun u -> (fun x -> match u with y whe
 
 Inference can also settle on an index only because the hole is open. In `fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?`, where `below` takes an `Integer m` and an `Integer n` with `m ≤ n`, it settles on 3 for the hole. But `0` fits too, so the hole gets no report.
 
+#### The result of a recursive call
+
+A recursive call runs the body again, so its result can have another index than the hole. In `let rec g = fun u -> let a = g True in let _ = a + 1 in ?`, the report has `a : Integer n` and the goal `Integer k`, and the filling `a + 1` fits.
+
+A recursive call with another argument can say nothing of the hole that a goal could state. In `let rec g = fun k -> let _ = positive (g 0) in ?`, only the result of `g 0` cannot be negative. The filling `k` makes that result `0`, although `k` itself can be negative. Such a hole is reported as unavailable. The report stays where the changed argument cannot change what the call requires, as in `let rec g = fun u -> let _ = positive (g True) in ?`: no integer comes from a Boolean.
+
+The call can also change the parameter of a function inside the result. In `let rec g = fun u -> let _ = demand (g True) in ((fun k -> ?), True)`, where `demand` takes a pair of an `Integer 0 → Integer 0` and a Boolean, the filling `k` fits, so this hole is unavailable too.
+
 #### Arms that a filling makes unreachable
 
 Every arm other than an `assert false` must be reachable for some input. In `let p = ? in let m = function y when p <= 3 -> True | _ -> False in 0`, a hole filled with `4` makes the first arm unreachable, and inference then rejects the program. The goal `Integer n` and the variables in scope are right, but the report does not say which values keep an arm reachable. It therefore has this line after the requirements:
@@ -214,7 +222,7 @@ With `when p <= y` instead, every value of the hole leaves some `y` for each arm
 
 The hole's value can depend on the variables in its scope. In `fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?`, the filling `u + 1` makes the first arm unreachable, so that report has the note too.
 
-An arm can also need a type that the goal does not show. In `fun u -> (fun x -> match u with TBool -> (let _ = Two (x, True) in 0) | _ -> 0) ?`, where `TBool` has the type `Tag Bool` and `Two` takes two values of one type, only a Boolean in the hole keeps the first arm reachable. Such a hole is reported as unavailable. So is one that decides whether an arm is reachable through the result of a recursive call, as in `let rec g = fun u -> let a = g True in let m = function y when a <= 3 -> True | _ -> False in ?`.
+An arm can also need a type that the goal does not show. In `fun u -> (fun x -> match u with TBool -> (let _ = Two (x, True) in 0) | _ -> 0) ?`, where `TBool` has the type `Tag Bool` and `Two` takes two values of one type, only a Boolean in the hole keeps the first arm reachable. Such a hole is reported as unavailable.
 
 With `-allow_dead_code`, the check is off and no report has the note.
 
