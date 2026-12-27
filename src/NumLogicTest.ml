@@ -2516,6 +2516,40 @@ let tests = "NumLogic" >::: [
       ("mixed negation_elim must not mention variable i from the unsat guard: " ^
        Format.asprintf "%a" pr_formula mixed_ans)
       (not (VarSet.mem i (fvs_formula mixed_ans))));
+  "#1310: the search for a negative guard lets a failed lookup escape" >:: (fun () ->
+    let module NumNeg = Invargent_search.NumNeg in
+    let variables = VarSet.singleton (VNam (Int_sort, "i")) in
+    let live = [satisfiable_exn (numeric_formula "2 i=1")] in
+    let forbidden = [numeric_formula "i≤0", dummy_loc] in
+    let not_found _ = raise Not_found in
+    let separate ?(forbidden=forbidden) fuel accept =
+      separating_guard ~variables ~live ~forbidden ~fuel:(ref fuel) ~accept dummy_loc in
+    let eliminate implies_cnj =
+      NumNeg.negation_elim ~implies_cnj (SearchWiring.num_env ()) q ~bvs:VarSet.empty
+        ~verif_cns:live forbidden in
+    assert_bool "the search finds a guard" (separate 100 Option.some <> None);
+    assert_raises ~msg:"a fault in [accept]" Not_found (fun () -> separate 100 not_found);
+    assert_bool "the negation keeps the live state"
+      (Aux.is_right (satisfiable ~state:(List.hd live)
+                       (eliminate (fun st f -> implies_cnj st f))));
+    (* Only the first question fails, so no later part of the search can
+       report the fault in place of the choice. *)
+    let asked = ref false in
+    assert_raises ~msg:"a fault in a choice" Not_found (fun () ->
+        eliminate (fun st f ->
+            if !asked then implies_cnj st f else (asked := true; raise Not_found)));
+    (* What the search does mean by giving up has names of its own. *)
+    assert_raises ~msg:"no fuel to describe the cells" NumNeg.Out_of_fuel (fun () ->
+        separate 0 Option.some);
+    assert_equal ~msg:"no fuel left for an attempt" None (separate 2 Option.some);
+    let product = [numeric_formula "i≤0 ∧ j≤0 ∧ i * k≤3", dummy_loc] in
+    assert_equal ~msg:"a product in a forbidden cell" None
+      (separate ~forbidden:product 100 Option.some);
+    let live = List.map (fun s -> satisfiable_exn (numeric_formula s))
+        ["i=1 ∧ j=0"; "i=0 ∧ j=1"] in
+    assert_bool "a product leaves the first choice of negations"
+      (negation_elim q ~bvs:VarSet.empty ~verif_cns:live
+         ((numeric_formula "1≤i ∧ 1≤j", dummy_loc) :: product) <> []));
   "negation_elim orders rows by the refined pivot order (#322)" >:: (fun () ->
     let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n") in
     let q = make_q ~unis:[i; n] [i; n] in

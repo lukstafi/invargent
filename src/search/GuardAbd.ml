@@ -1820,7 +1820,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                                 NumNeg.sparse_separating_guard env
                                   ~variables:int_guard_vars ~live:[entry_st]
                                   ~forbidden_states ~fuel ~accept loc
-                              with Not_found when !fuel <= 0 ->
+                              with NumNeg.Out_of_fuel ->
                                 note_limit "guard search fuel exhausted"; None)
                            | _ -> None)
                         | None -> None in

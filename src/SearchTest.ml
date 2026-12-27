@@ -2746,6 +2746,48 @@ let check_half : ∀x. Num x → Bool = fun x ->
           when msg = SearchChecks.hidden_extremum_budget_msg -> true in
       assert_bool "row_budget=0 must raise hidden_extremum_budget_msg" budget_hit);
 
+    "#1310: the hidden-extremum check lets a failed lookup escape" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let module Checks = SearchChecks.Make (SearchWiring.Native_sorts) in
+      let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
+      let b = VNam (Type_sort, "b") in
+      let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
+      let integer v = TCons (CNam "Integer", [TVar v]) in
+      let residual = parse "min(k, n)<=0 ∧ 1<=k" in
+      (* The fault is in the variable order, as when a variable was never
+         registered. It appears only once the check reaches one of its parts. *)
+      let check ?written ?(can_export = true) ?(allow_export = ignore) unknown =
+        let cmp_v v w =
+          if unknown v || unknown w then raise Not_found
+          else if v = w then Same_params else if v = n then Left_of
+          else if w = n then Right_of else Same_quant in
+        let q, _ = Quantifier.create { empty_q with cmp_v; uni_v = ((=) n) } in
+        q.add_bchi b 1 ~posi:false ~chiK:false;
+        q.add_b_vs_of b (VarMap.singleton n n);
+        let p1 = Problem.Pred.make ~kind:Problem.Pred.Invariant 1 in
+        Checks.check_hidden_extrema q ~can_export
+          ~allow_export:(fun () -> allow_export (); true)
+          ~written:(Option.map (fun pre -> 1, integer (VNam (Int_sort, "j")), parse pre) written)
+          ~brs:[{ Problem.is_nonrec = true; prem = []; concl = residual }]
+          ~rol:Problem.Pred.Map.empty
+          ~sol:(Problem.Pred.Map.singleton p1
+                  ([n], [Eqty (tdelta, integer n, dummy_loc)])) residual in
+      let known _ = false in
+      let written = "j<=0 ∧ m<=j" in
+      assert_bool "the written precondition covers the residual"
+        (check ~written ~can_export:false known = Ok None);
+      assert_raises ~msg:"a fault in the written precondition" Not_found (fun () ->
+          check ~written ~can_export:false ((=) m));
+      (match check known with
+       | Error { SearchChecks.guard; _ } ->
+         assert_equal ~cmp:(List.equal NumDefs.eq_atom)
+           ~printer:(Format.asprintf "%a" NumDefs.pr_formula)
+           (NumLogic.sort_formula (parse "n<=0")) guard
+       | Ok _ -> assert_failure "expected an exported guard");
+      let exporting = ref false in
+      assert_raises ~msg:"a fault in the exported guard" Not_found (fun () ->
+          check ~allow_export:(fun () -> exporting := true) (fun _ -> !exporting)));
     "#349 PR2: export_precondition honors Strategy.without even with explicit Settings.default" >:: (fun () ->
       let open Defs in
       let open Terms in
