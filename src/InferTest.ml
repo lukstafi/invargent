@@ -714,6 +714,48 @@ let tests = "Infer" >::: [
       (VarMap.singleton l (Alien (Lattice_term LatticeDefs.Bot), dummy_loc))
       "a lattice index that nothing fixes" true []);
 
+  "#1254: what the arms of a packed match have in common counts as picked" >:: (fun () ->
+    let open Defs in
+    let open Terms in
+    let v sort name = VNam (sort, name) in
+    let n = v Int_sort "n" and k = v Int_sort "k" and m = v Int_sort "m" in
+    let a = v Type_sort "a" and arm = v Type_sort "arm" and c = v Type_sort "c" in
+    let integer t = TCons (integertype, [t]) in
+    let is v t = Asserted [], Eqty (TVar v, t, dummy_loc) in
+    let lin x = NumDefs.Lin (1, 1, x) in
+    let sb = List.fold_left (fun sb (v, t) -> VarMap.add v (t, dummy_loc) sb) VarMap.empty in
+    let picks msg expected ?branches ?(locals = [integer (TVar k)]) atoms answer goal =
+      assert_equal ~msg ~printer:string_of_bool expected
+        (picks_index ?branches atoms (sb answer) ~given:[] ~locals goal) in
+    let hole = integer (TVar n) and branches = [TVar arm] in
+    let same_name = [n, TVar k; m, TVar k; arm, integer (TVar k)] in
+    let equal = Asserted [], A (Num_atom (NumDefs.Eq (lin n, lin k, dummy_loc))) in
+    picks "an arm that shares nothing with the hole" false ~branches
+      [is arm (integer (TVar m))] [arm, integer (TVar m)] hole;
+    picks "an arm whose index only the answer equates with the hole's" true ~branches
+      [equal; is arm (integer (TVar m))] same_name hole;
+    picks "the same without the arms" false
+      [equal; is arm (integer (TVar m))] same_name hole;
+    picks "an arm that returns the hole's value" false ~branches
+      [equal; is arm hole] same_name hole;
+    picks "an arm whose index is a sum" true ~branches
+      [equal; is arm (integer (num (NumDefs.Add [lin m; NumDefs.Cst (1, 1)])))]
+      [n, TVar k; arm, integer (TVar k)] hole;
+    picks "an arm whose type only the answer shows" true ~branches
+      [equal] same_name hole;
+    let branches = [] and u = v Type_sort "u" in
+    picks "a type that nothing else has" false ~branches [] [a, TVar c] (TVar a);
+    picks "the type of a variable in scope" true ~branches ~locals:[TVar u]
+      [] [a, TVar c; u, TVar c] (TVar a);
+    picks "the same type where the constraint proves it" false ~branches ~locals:[TVar u]
+      [is a (TVar u)] [a, TVar c; u, TVar c] (TVar a);
+    picks "one type for two parts" true ~branches ~locals:[]
+      [] [a, TVar c; u, TVar c] (Fun (TVar a, TVar u));
+    picks "one of the two names for both" true ~branches ~locals:[]
+      [] [a, TVar u] (Fun (TVar a, TVar u));
+    picks "the same where the constraint proves it" false ~branches ~locals:[]
+      [is a (TVar u)] [a, TVar c; u, TVar c] (Fun (TVar a, TVar u)));
+
   "#1110: an alias that repeats its source's scheme is covered without projection" >:: (fun () ->
     let open Defs in
     let v sort name = VNam (sort, name) in
