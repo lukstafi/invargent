@@ -8057,8 +8057,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let has_call_index () = List.exists (function
               | Asserted under, PredVarU (i, call, _)
                 when List.exists (function PredVarU (j, _, _) -> i = j | _ -> false) under ->
-                let result = solve_call (solve (return_type call)) in
-                not (VarSet.disjoint hole (fvs_typ (subst_typ sep.cnj_typ result)))
+                (* The constraint can hold a variable for the whole function. *)
+                let call = subst_typ sep.cnj_typ (solve_call (solve call)) in
+                not (VarSet.disjoint hole (fvs_typ (return_type call)))
               | _ -> false) (fst (Lazy.force item_atoms)) in
           if List.mem `Needs_type arms || List.mem `Unreached arms && has_call_index ()
           then Some (`Refuse obs_reachable_msg)

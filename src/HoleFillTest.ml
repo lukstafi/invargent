@@ -525,25 +525,25 @@ let show_report r =
                       @ List.map Holes.implication_str r.Holes.conditional
                       @ Option.to_list r.Holes.incomplete)
 
-(* Whether a filling with these [alternatives] leaves no input for an arm for
-   which the report has a conditional requirement. *)
-let kills_premise r alternatives =
-  List.exists (fun {Holes.premise; _} ->
-      List.for_all (fun (facts, ty) ->
-          not (satisfiable (Terms.Eqty (Option.get r.Holes.goal, ty, Defs.dummy_loc)
-                            :: facts @ premise @ r.requires @ r.given))) alternatives)
+(* Whether a filling with these [alternatives] leaves no input for an arm and
+   also breaks the conditional requirement that the report has for that arm. *)
+let fails_in_dead_arm r alternatives =
+  let excludes atoms = List.for_all (fun (facts, ty) ->
+      not (satisfiable (Terms.Eqty (Option.get r.Holes.goal, ty, Defs.dummy_loc)
+                        :: facts @ atoms @ r.Holes.requires @ r.given))) alternatives in
+  List.exists (fun {Holes.premise; conclusion} -> excludes premise && excludes conclusion)
     r.Holes.conditional
 
 (* Whether the refusal of the [program] shows that the report lost a
    requirement. The note of an incomplete report covers a refusal that only
    dead code explains. Inference finds no numbers for a call in some dead arms
-   even where it allows them, so a filling that [kills] one proves nothing. *)
-let blames_report ?on_holes ~kills r program =
+   even where it allows them, so nothing follows if the filling [fails_there]. *)
+let blames_report ?on_holes ~fails_there r program =
   r.Holes.incomplete = None
   || match InvarGenTTest.with_nodeadcode false (fun () ->
       fst (infer_filled ?on_holes program)) with
   | Mismatch -> true
-  | Out_of_range -> not kills
+  | Out_of_range -> not fails_there
   | Accepted | Gave_up -> false
 
 (* An arm that says less than its split loses a requirement, although the
@@ -706,7 +706,7 @@ let judge ?(open_fillings = []) ?callers ?(site = Expression) ?(claim = Fun.id) 
               excluded_by ?callers ~parameters r f (List.assoc r.Holes.item types) in
             f.label, lazy (
               Lazy.force admitted
-              && blames_report ~kills:(kills_premise r f.alternatives) r program), outcome,
+              && blames_report ~fails_there:(fails_in_dead_arm r f.alternatives) r program), outcome,
             outcome = Accepted && excluded types && checked program excluded) judged in
         let names p = List.filter_map (fun ((name, _, _, _) as result) ->
             if p result then Some name else None) results in
@@ -717,7 +717,7 @@ let judge ?(open_fillings = []) ?callers ?(site = Expression) ?(claim = Fun.id) 
           @ if not r.Holes.any_type then []
           else List.filter (fun filling ->
               fill source filling = Mismatch
-              && blames_report ~kills:false r (filled ~site source filling)) open_fillings in
+              && blames_report ~fails_there:false r (filled ~site source filling)) open_fillings in
         let excluded = names (fun (_, _, _, excluded) -> excluded) in
         compare_names r ~accepted ~lost ~excluded in
     Some (report, verdict)
@@ -782,15 +782,15 @@ let judge_arms ?callers source =
           let u = List.find (fun b -> b.Holes.name = "u") arm.Holes.bindings in
           List.map (fun (name, filling, ty) ->
               name, filling, admits ?callers {arm with Holes.bindings = [u]} ty,
-              kills_premise arm [[], ty])
+              fails_in_dead_arm arm [[], ty])
             (arm_fillings u) in
         let judged = List.combine names [admitted natural; admitted negative] in
         let suits_both name = List.for_all (fun (_, fillings) ->
             List.exists (fun (n, _, admitted, _) -> n = name && admitted) fillings) judged in
         let results = List.concat_map (fun (arm, fillings) ->
-            let results = List.map (fun (name, filling, admitted, kills) ->
+            let results = List.map (fun (name, filling, admitted, fails_there) ->
                 name, admitted, fill arm filling, lazy (
-                  blames_report ~on_holes:ignore ~kills r (program arm filling))) fillings in
+                  blames_report ~on_holes:ignore ~fails_there r (program arm filling))) fillings in
             let some_integer = List.exists (fun (_, _, o, _) -> o = Accepted) results in
             List.map (fun (name, admitted, o, blamed) ->
                 sp "%s:%s" arm name,
@@ -1727,6 +1727,11 @@ let f = fun u -> let _ = half ? in True|},
     (* The goal would have the index of [a], and [a + 1] fits too (#1267). *)
     {|let rec g = fun u -> let a = id (g True) in let m = function y when a <= 3 -> True | _ -> False in ?|},
     refused_arm, Refused;
+    (* A call that only takes the hole as an argument is no such case. *)
+    {|let rec g = fun u -> (fun x -> let m = function y when x <= 3 -> True | _ -> False in let _ = g x in True) ?|},
+    "Integer n, " ^ decides_arm, Incomplete;
+    {|let rec g = fun u -> let p = ? in let m = function y when p <= 3 -> True | _ -> False in let _ = g p in True|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
     (* The program of #1099. *)
     {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
     refused_arm, Refused;
@@ -2247,6 +2252,25 @@ let lost_beside_a_note =
     Some decides_arm, claim "-1";
   ]
 
+(* [4] kills the guarded arm in both programs, and the report has lost the bound
+   of the assertion. In the first, [4] meets what the arm asks, so only the lost
+   bound explains the refusal. In the second, the arm explains it too. *)
+let lost_beside_a_dead_arm = [
+    {|let f = fun u -> (fun x -> let m = function y when x <= 1 -> positive x | _ -> True in assert num x <= 3; True) ?|},
+    Admits "4";
+    {|let f = fun u -> (fun x -> let m = function y when x <= 1 -> positive (neg x) | _ -> True in assert num x <= 3; True) ?|},
+    Incomplete;
+  ]
+
+let check_lost_beside_a_dead_arm (source, verdict) =
+  let claim r =
+    assert_bool ("no bound to lose in " ^ source) (r.Holes.requires <> []);
+    assert_equal ~msg:source ~printer:(Option.value ~default:"no note")
+      (Some decides_arm) r.incomplete;
+    {r with requires = []} in
+  assert_equal ~msg:source ~printer:(Option.fold ~none:"no report" ~some:show_verdict)
+    (Some verdict) (Option.map snd (judge ~claim source))
+
 let show_outcome = function
   | Accepted -> "Accepted" | Mismatch -> "Mismatch"
   | Out_of_range -> "Out_of_range" | Gave_up -> "Gave_up"
@@ -2672,7 +2696,8 @@ let tests = suite_name >::: [
         List.iter check_refuted_claim refuted_claims);
     "#1242: a note does not hide a lost requirement" >:: (fun () ->
         List.iter (fun (incomplete, claim) -> check_refuted_claim ?incomplete claim)
-          lost_beside_a_note);
+          lost_beside_a_note;
+        List.iter check_lost_beside_a_dead_arm lost_beside_a_dead_arm);
     "#1210: inference accepts every filling beside an inferred package" >:: (fun () ->
         List.iter (fun (name, filling, _) ->
             assert_bool name (fill beside_package filling = Accepted)) fillings);
