@@ -401,9 +401,10 @@ module Make
         let brs0 = Quantifier.sb_brs_PredU q sol1 branches in
         let g_par = get_g_par brs0 rol1 in
         let brs1 = Quantifier.sb_brs_PredB q rol1 g_par brs0 in
+        let concls_under = subformulas_among ~on_visit:settings.on_premise_visit
+            (List.map (fun (br : subst_branch) -> br.prem, br.concl) brs1) in
         let verif_brs = map_some (fun (br : subst_branch) ->
-            let allconcl = concat_map (fun (br2 : subst_branch) ->
-                if subformula br2.prem br.prem then br2.concl else []) brs1 in
+            let allconcl = List.concat (concls_under br.prem) in
             let dead_case =
               try
                 ignore (MS.satisfiable q MS.empty_state (br.prem @ allconcl));

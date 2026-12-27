@@ -1113,6 +1113,25 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "retry at rounds_left=0 allowed with allow_finite_retry"
         (Option.is_some (Phase.retry ~allow_finite_retry:true p0 ~after_failure:p0)));
 
+  "#1208: a round visits premises in proportion to the constraint of a local function's calls" >:: (fun () ->
+      (* The nth call is solved under a premise of n equations, so the
+         constraint grows fourfold when the calls double. *)
+      let visits calls =
+        let src = String.concat "\n"
+            (["let f = fun u ->"; "  let rec g = fun k -> (fun z -> k) in"]
+             @ List.init calls (fun _ -> "  let _ = g True in")
+             @ ["  g True"]) in
+        let visited = ref 0 in
+        let settings = { (SearchWiring.settings_of_globals ()) with
+                         on_premise_visit = (fun () -> incr visited) } in
+        ignore (infer_source_with ~settings ~check:false src);
+        !visited in
+      let once = visits 25 and twice = visits 50 in
+      assert_bool
+        (Printf.sprintf "expected under 5 times the visits for twice the calls, got %d and %d"
+           once twice)
+        (0 < once && twice < 5 * once));
+
   "#339: liquid_simplex_step_4 charges each pass 8 retry and return to pass 9" >:: (fun () ->
       let src = input_file (TestFixtures.example_path "liquid_simplex_step_4" ^ ".gadt") in
       let saved_flags = Defs.save_solver_flags () in

@@ -1296,6 +1296,59 @@ let tests = "Infer" >::: [
                       ]))));
     ]);
 
+  "#1208: simplify merges each branch into the next one with an equivalent premise" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let open NumDefs in
+      let ty name = TVar (VNam (Type_sort, name)) and x = VNam (Num_sort, "x") in
+      let con name = TCons (CNam name, []) in
+      let eq a b = Eqty (a, b, dummy_loc) in
+      let bound k = a_num (Leq (Cst (k, 1), Lin (1, 1, x), dummy_loc)) in
+      let clash = [eq (ty "a") (con "Int"); eq (ty "a") (con "Bool")] in
+      let brs = [
+        [eq (ty "a") (con "Int")], [bound 1];
+        clash, [bound 2];
+        [eq (ty "b") (con "Int")], [bound 3];
+        [eq (con "Int") (ty "a")], [bound 4];
+        clash, [bound 5];
+        [eq (ty "a") (con "Int")], [bound 6]] in
+      (* Solving a conclusion reverses its numeric atoms. *)
+      let merged =
+        List.map (fun (_, concl) ->
+            map_some (function
+                | A (Num_atom (Leq (Cst (k, 1), _, _))) -> Some k
+                | _ -> None) concl)
+          (simplify (vars_of_list [VNam (Type_sort, "a"); VNam (Type_sort, "b"); x])
+             empty_q brs) in
+      assert_equal ~msg:"a contradictory premise stays apart"
+        ~printer:(fun rows -> String.concat "; " (List.map (fun row ->
+            String.concat "," (List.map string_of_int row)) rows))
+        [[3]; [6;4;1]; [2]; [5]] merged);
+
+  "#1208: simplify solves each premise once" >:: (fun () ->
+      (* [unify] asks [cmp_v] to orient each equation between two variables.
+         As with the calls to a local function, each premise holds the earlier
+         ones, so twice the branches have four times the equations. *)
+      let open Defs in
+      let open Terms in
+      let oriented branches =
+        let var i = VId (Type_sort, i) in
+        let eq i = Eqty (TVar (var (2*i)), TVar (var (2*i+1)), dummy_loc) in
+        let concl i = Eqty (TVar (var (2*branches+i)), ty_unit, dummy_loc) in
+        let brs = List.init branches (fun n -> List.init (n+1) eq, [concl n]) in
+        let asked = ref 0 in
+        let q = {empty_q with cmp_v = (fun _ _ -> incr asked; Same_quant)} in
+        let preserve = vars_of_list (List.init (3*branches) var) in
+        assert_equal ~msg:"no two premises are equivalent" ~printer:string_of_int
+          branches (List.length (simplify preserve q brs));
+        !asked in
+      let once = oriented 20 and twice = oriented 40 in
+      assert_bool
+        (Printf.sprintf
+           "expected under 5 times the oriented equations for twice the branches, got %d and %d"
+           once twice)
+        (0 < once && twice < 5 * once));
+
   "observer: prenex prefix and pre-simplify merge visibility" >::
     (fun () ->
       Terms.reset_state ();

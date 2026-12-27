@@ -30,6 +30,9 @@ type t = {
   on_pass : pass_count:int -> restart:bool -> retry:bool -> supplier:bool -> int -> unit;
   (** Called at the start of each round with the phase's entry count, the
       round's tags, and the round number. *)
+  on_premise_visit : unit -> unit;
+  (** Called for each atom visited while a round finds the branches whose
+      premises are contained in another's. A test counts that work here. *)
   answers_traced : unit -> bool;
   (** Whether to report each round's answers through {!on_answer}. The search
       prints answers only when this holds, since printing them costs time. *)

@@ -119,6 +119,50 @@ let tests = "Terms" >::: [
         (Printf.sprintf "%.0f words allocated to rewrite one of %d bindings" words n)
         (words < float n));
 
+  "#1208: the subformulas among rows are those that subformula finds, in order" >:: (fun () ->
+      let var s name = VNam (s, name) in
+      let rng = Random.State.make [| 1208 |] in
+      let pick xs = List.nth xs (Random.State.int rng (List.length xs)) in
+      let loc () = pick [dummy_loc; {dummy_loc with beg_pos = {Lexing.dummy_pos with pos_lnum = 2}}] in
+      let typ () = pick [TVar (var Type_sort "a"); TVar (var Type_sort "b"); ty_unit] in
+      let num () = pick [Lin (1, 1, var Num_sort "n"); Cst (1, 1)] in
+      let order () = OrderDefs.(pick [OVar (var Order_sort "o"); Top]) in
+      let lattice () = LatticeDefs.(pick [LVar (var Lattice_sort "l"); Bot]) in
+      (* [eq_atom] equates these two sorts of atoms only with themselves. *)
+      let opaque = [NotEx (ty_unit, dummy_loc); NotEx (ty_unit, dummy_loc);
+                    RetType (ty_unit, ty_unit, dummy_loc);
+                    RetType (ty_unit, ty_unit, dummy_loc)] in
+      let atom () =
+        let lc = loc () in
+        match Random.State.int rng 13 with
+        | 0 -> Eqty (typ (), typ (), lc)
+        | 1 -> CFalse lc
+        | 2 -> PredVarU (pick [0; 1], typ (), lc)
+        | 3 -> PredVarB (pick [0; 1], typ (), typ (), lc)
+        | 4 -> pick opaque
+        | 5 -> a_num (Eq (num (), num (), lc))
+        | 6 -> a_num (Leq (num (), num (), lc))
+        | 7 -> a_num (Opti (num (), num (), lc))
+        | 8 -> a_num (Subopti (num (), num (), lc))
+        | 9 -> A (Order_atom (OrderDefs.Eq (order (), order (), lc)))
+        | 10 -> A (Order_atom (OrderDefs.Leq (order (), order (), lc)))
+        | 11 -> A (Lattice_atom (LatticeDefs.Eq (lattice (), lattice (), lc)))
+        | _ -> A (Lattice_atom (LatticeDefs.Leq (lattice (), lattice (), lc))) in
+      let formula most = List.init (Random.State.int rng (most + 1)) (fun _ -> atom ()) in
+      let found = ref 0 in
+      for _ = 1 to 200 do
+        let rows = List.init 12 (fun i -> formula 3, i) in
+        let among = subformulas_among rows in
+        List.iter (fun phi ->
+            let expected = List.filter_map (fun (row, i) ->
+                if subformula row phi then Some i else None) rows in
+            found := !found + List.length expected;
+            assert_equal ~printer:(fun is -> String.concat " " (List.map string_of_int is))
+              expected (among phi))
+          (formula 40 :: List.map fst rows)
+      done;
+      assert_bool "some nonempty rows are found" (!found > 200 * 13));
+
   "#784: callbacks visit each occurrence in order" >:: (fun () ->
       let seen = ref [] in
       let mapper = {typ_id_map with map_exty = fun i args ->
