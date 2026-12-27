@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -99,6 +100,26 @@ let () = check "let \"g\" = \
         self.assertIn('new:  {"goal": "Integer n"}', out)
         self.assertIn("   0: refused: Contradiction in type: Type mismatch\n", out)
         self.assertIn("   True: type-checks\n", out)
+
+    def test_every_source_is_read(self):
+        base, new = self.compiler("base", "Bool"), self.compiler("new", "Integer n")
+        sources = [self.root / "One.ml", self.root / "Two.ml"]
+        sources[0].write_text('let p = "let f = ?" let q = "let "', encoding="utf-8")
+        # The name `q` of the first file means nothing here.
+        sources[1].write_text('let r = q ^ "let g = ?"', encoding="utf-8")
+        named = [arg for path in sources for arg in ("--source", str(path))]
+        for options, defaults in ((named, []), ([], sources)):
+            with self.subTest(options=options), \
+                 mock.patch.object(dhr, "SOURCES", defaults), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(dhr.main([base, new, *options]), 1)
+                self.assertIn("let f = ?\n", out.getvalue())
+                self.assertIn("\nlet g = ?\n", out.getvalue())
+                self.assertIn("2 of 2 programs differ", out.getvalue())
+
+    def test_the_default_sources_exist(self):
+        self.assertEqual([path.name for path in dhr.SOURCES if path.is_file()],
+                         ["InvarGenTTest.ml", "HoleFillTest.ml"])
 
     def test_a_fragment_is_read_as_a_definition(self):
         base, new = self.compiler("base", "Bool"), self.compiler("new", "Int")
