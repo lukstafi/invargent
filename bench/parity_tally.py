@@ -171,9 +171,11 @@ compiler. It exits 0 only when they are the N slices of one run: each K of N
 once, and rows whose names are, without repetition, the names that every header
 counts. Their columns must agree, and so must every header line outside
 `SLICE_OWN_HEADERS` and `SLICE_BOX_HEADERS`. A line of the second kind may differ
-between boxes and is then reported, but without a clean revision the compiler's
-digest must agree too. It reads no cell but the name, so the outcomes, and the
-exit status of each slice's comparison, remain the reader's to check.
+between boxes and is then reported. The compiler's digest may differ only when
+each header has a clean revision and says `compiler_source: built`, since
+`--no-build` can run a compiler of an older revision. It reads no cell but the
+name, so the outcomes, and the exit status of each slice's comparison, remain
+the reader's to check.
 """
 import argparse
 import collections
@@ -259,7 +261,7 @@ REDUCER_COLUMNS = ("new_reducer_regions", "new_reducer_infeasible_stops",
 SLICE_HEADER = re.compile(
     r"([1-9][0-9]*)/([1-9][0-9]*) of ([0-9]+) fixtures, names_sha256 ([0-9a-f]{64})")
 SLICE_OWN_HEADERS = frozenset(
-    {"date", "box", "machine", "tally_slice", "timeout_reruns", "undecided"})
+    {"date", "box", "machine", "tally_slice", "compiler_source", "timeout_reruns", "undecided"})
 SLICE_BOX_HEADERS = frozenset({"compiler_sha256", "ocaml", "z3"})
 OUNIT_COORDINATOR = re.compile(r"\d{4}-\d{2}-\d{2}T\S+ \S+#00 ([IEW]): (.*)")
 OUNIT_RESULTS = (
@@ -562,10 +564,11 @@ def slice_problems(runs):
 
     keys = {key for run in runs for key in run.meta} - SLICE_OWN_HEADERS
     differing = {key for key in keys if len({run.meta.get(key) for run in runs}) > 1}
-    revision = runs[0].meta.get("invargent", "")
-    clean = re.fullmatch(r"[0-9a-f]{40}", revision) is not None
+    # Without a build of a clean revision, only the digest identifies the compiler.
+    built = all(re.fullmatch(r"[0-9a-f]{40}", run.meta.get("invargent", ""))
+                and run.meta.get("compiler_source") == "built" for run in runs)
     for key in sorted(differing):
-        if key in SLICE_BOX_HEADERS and (clean or key != "compiler_sha256"):
+        if key in SLICE_BOX_HEADERS and (built or key != "compiler_sha256"):
             notes.append(f"{key} differs: {values(key)}")
         else:
             problems.append(f"{key} differs: {values(key)}")
@@ -1233,6 +1236,11 @@ def write_csv(path, rows, header_lines, *, cli_pass_counts=False, reducer_counts
             w.writerow(row)
 
 
+def compiler_source_header(built):
+    """Say whether this tally built the compiler, or was given one whose source it cannot know."""
+    return "compiler_source: " + ("built" if built else "unverified")
+
+
 def limits_header(infer_timeout, check_timeout):
     return (
         f"limits: InvarGenT {infer_timeout} s per run, "
@@ -1606,12 +1614,14 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header, ove
         ]
         base_tc = ev.toolchain(None, compiler=base_compiler, revision=base_revision,
                                exclude_paths=exclude_paths)
-        base_header = base_tc + base_listing_header + base_slice + run_header
+        base_header = base_tc + [compiler_source_header(base_sha is not None)]
+        base_header += base_listing_header + base_slice + run_header
 
         head_revision = "unknown (external --compiler)" if args.compiler else None
         head_tc = ev.toolchain(None, compiler=head_compiler, revision=head_revision,
                                exclude_paths=exclude_paths)
-        head_header = head_tc + head_listing_header + head_slice + run_header
+        head_header = head_tc + [compiler_source_header(not (args.no_build or args.compiler))]
+        head_header += head_listing_header + head_slice + run_header
 
         try:
             run_base = functools.partial(
@@ -1911,6 +1921,7 @@ def main(argv=None):
     tc = ev.toolchain(None, compiler=compiler, revision=revision,
                       exclude_paths=exclude_paths)
     header_lines = tc + listing_header + slice_header + [
+        compiler_source_header(not (args.no_build or args.compiler)),
         f"scope: {args.scope}",
         *flag_overrides_header(overrides),
         "search: new",

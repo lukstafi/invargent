@@ -373,7 +373,9 @@ let replace_all = TestFixtures.replace_all
     nothing is written beside the fixtures. Afterwards error locations
     name the fixture again, not the deleted copy. *)
 let with_scratch_copy file k =
-  let prefix = "invargent_" ^ Filename.basename file ^ "_" in
+  (* [ocamlc] warns when a file's name is not a module name. *)
+  let name = String.map (function '-' -> '_' | c -> c) (Filename.basename file) in
+  let prefix = "invargent_" ^ name ^ "_" in
   let copy = Filename.temp_file prefix ".gadt" in
   let base = Filename.chop_suffix copy ".gadt" in
   let cleanup () =

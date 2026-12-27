@@ -870,7 +870,7 @@ python3 -B bench/parity_tally.py check-slices /path/to/scratch/slice-{1,2}/base.
   python3 -B bench/parity_tally.py check-slices /path/to/scratch/slice-{1,2}/head.csv
 ```
 
-It exits 1 and names each missing or repeated slice, a lost or repeated row, and any difference in the revision, listing, scope, flags or limits. The slices may come from different boxes. A different `compiler_sha256`, `ocaml` or `z3` line is then only noted, unless the revision is unknown or had uncommitted changes, when the compiler digests must agree. The check does not read the outcomes, so each slice's comparison must also have exited 0.
+It exits 1 and names each missing or repeated slice, a lost or repeated row, and any difference in the revision, listing, scope, flags or limits. The slices may come from different boxes. A different `compiler_sha256`, `ocaml` or `z3` line is then only noted. The compiler digests must agree, however, when the revision is unknown or had uncommitted changes, or when a slice ran with `--no-build`, which can use a compiler of an older revision. The `# compiler_source:` line says `built` or `unverified`. The check does not read the outcomes, so each slice's comparison must also have exited 0.
 
 To try one compiler option across the corpus, run the tally with and without it and compare the two CSVs:
 
