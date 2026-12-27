@@ -32,8 +32,10 @@ What it reads:
   that ends the program when there is one.
 
 A test can build its program out of a fragment and definitions that the tool
-does not see. The tool tries the string as a program, then after `PRELUDE`, then
-there as the definition or the body of a function `f`. It compares every one of
+does not see. The tool tries the string as a program, then after a prelude, then
+there as the definition or the body of a function `f`. The prelude is the first
+string that `src/HoleFillTest.ml` of this checkout binds with `let prelude =`,
+and then `MORE_PRELUDE`. The tool compares every one of
 these programs for which either compiler reports a hole. When several differ, it
 prints the one with the most changed holes. It lists the strings for which
 neither compiler reports a hole with `--verbose` and always counts them, so that
@@ -53,6 +55,7 @@ Exit codes:
 
 import argparse
 import concurrent.futures
+import functools
 import json
 import os
 from pathlib import Path
@@ -67,10 +70,8 @@ EXTRACT = ROOT / "tools" / "hole_programs.ml"
 FILLINGS = ("True", "0", "4", "(-1)", "(1, True)", "(fun z -> z)", "()")
 # Names that the suite's fragments use and bind elsewhere.
 PARAMETERS = "u v x y b g k"
-PRELUDE = """\
-datatype Two : type
-datacons Two : ∀a. a * a ⟶ Two a
-external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+PRELUDE_SOURCE = ROOT / "src" / "HoleFillTest.ml"
+MORE_PRELUDE = """\
 external let need_pos : ∀n[1 ≤ n]. Integer n → () = "fun _ -> ()"
 external let invoke : ∀a, b. (a → b) → a → b = "fun f x -> f x"
 external let app : ∀n. Integer n → (Integer n → Bool) → Bool = "fun x f -> f x"
@@ -93,10 +94,11 @@ def printable(text):
     return text.encode(**RAW).decode("utf-8", errors="backslashreplace")
 
 
-def hole_strings(*sources):
+def extracted(*args):
+    """The strings that `tools/hole_programs.ml` prints, without repetitions."""
     ocaml = os.environ.get("INVARGENT_OCAML", "ocaml")
     try:
-        proc = subprocess.run([ocaml, str(EXTRACT), *map(str, sources)], capture_output=True)
+        proc = subprocess.run([ocaml, str(EXTRACT), *map(str, args)], capture_output=True)
     except OSError as exc:
         raise ToolError(f"cannot run {ocaml}: {exc}") from exc
     if proc.returncode != 0:
@@ -109,14 +111,24 @@ def hole_strings(*sources):
     return list(texts)
 
 
-def candidates(text):
+def hole_strings(*sources):
+    return extracted(*sources)
+
+
+@functools.cache
+def read_prelude(source=PRELUDE_SOURCE):
+    [text] = extracted("-first", "prelude", source)
+    return text + MORE_PRELUDE
+
+
+def candidates(text, prelude):
     yield text
-    yield PRELUDE + text
+    yield prelude + text
     if text.lstrip().startswith(("=", ":")):
-        yield f"{PRELUDE}let f {text}"
+        yield f"{prelude}let f {text}"
     else:
-        yield f"{PRELUDE}let f = {text}"
-        yield f"{PRELUDE}let f = fun {PARAMETERS} -> {text}"
+        yield f"{prelude}let f = {text}"
+        yield f"{prelude}let f = fun {PARAMETERS} -> {text}"
 
 
 def run(compiler, program, timeout, check=False, options=()):
@@ -198,10 +210,11 @@ def compare(base, new, program, timeout, check):
     return program, changed, errors if errors[0] != errors[1] else None
 
 
-def differences(base, new, text, timeout, check):
+def differences(base, new, text, prelude, timeout, check):
     """The result of `compare` for `text`, or None when no reading of it has a
     hole report."""
-    results = [r for r in (compare(base, new, p, timeout, check) for p in candidates(text)) if r]
+    results = [r for r in (compare(base, new, p, timeout, check)
+                           for p in candidates(text, prelude)) if r]
     # The first of the readings that differ most.
     return max(results, key=lambda r: (bool(r[1] or r[2]), len(r[1])), default=None)
 
@@ -214,10 +227,10 @@ def show(report, other):
                                 ensure_ascii=False))
 
 
-def print_difference(program, changed, errors):
+def print_difference(prelude, program, changed, errors):
     print("=" * 72)
-    print(printable(program.removeprefix(PRELUDE)))
-    skipped = PRELUDE.count("\n") if program.startswith(PRELUDE) else 0
+    print(printable(program.removeprefix(prelude)))
+    skipped = prelude.count("\n") if program.startswith(prelude) else 0
     for before, after, fillings in changed:
         at = (after or before)["start"]
         print(f"-- hole at line {at['line'] - skipped}, column {at['col']}")
@@ -253,10 +266,12 @@ def main(argv=None):
         if args.check:
             require_checker("BASE", args.base, args.timeout)
             require_checker("NEW", args.new, args.timeout)
+        prelude = read_prelude()
         texts = hole_strings(*(args.source or SOURCES))
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(
-                lambda text: differences(args.base, args.new, text, args.timeout, args.check),
+                lambda text: differences(args.base, args.new, text, prelude,
+                                         args.timeout, args.check),
                 texts))
     except (OSError, ToolError) as exc:
         print(f"diff_hole_reports: {exc}", file=sys.stderr)
@@ -265,7 +280,7 @@ def main(argv=None):
     found = [result for result in results if result is not None]
     different = [result for result in found if result[1] or result[2]]
     for result in different:
-        print_difference(*result)
+        print_difference(prelude, *result)
     if args.verbose:
         for text in unused:
             print(f"no program: {text!r}")

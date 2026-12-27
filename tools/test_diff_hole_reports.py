@@ -117,6 +117,21 @@ let () = check "let \"g\" = \
                 self.assertIn("\nlet g = ?\n", out.getvalue())
                 self.assertIn("2 of 2 programs differ", out.getvalue())
 
+    def test_the_prelude_is_the_first_one_of_its_source(self):
+        path = self.source('(* let prelude = "?" *)\nlet prelude = {|external zero : Int\n|}\n'
+                           'let test () = let prelude = "other" in prelude ^ "?"')
+        self.assertEqual(dhr.read_prelude(path), "external zero : Int\n" + dhr.MORE_PRELUDE)
+        last = Path(self.source('let prelude = "a"').rename(self.root / "last.ml"))
+        self.assertEqual(dhr.read_prelude(last), "a" + dhr.MORE_PRELUDE)
+        for text in ('let p = ""', 'let prelude = "a" ^ b let prelude = "c"',
+                     'let prelude = header let prelude = "c"'):
+            with self.subTest(text=text), self.assertRaises(dhr.ToolError):
+                dhr.read_prelude(Path(self.source(text).rename(self.root / f"{len(text)}.ml")))
+
+    def test_a_program_can_use_the_names_of_the_suites_prelude(self):
+        for name in ("signed", "neg", "below", "four", "need_pos"):
+            self.assertIn(f"external let {name} : ", dhr.read_prelude())
+
     def test_the_default_sources_exist(self):
         self.assertEqual([path.name for path in dhr.SOURCES if path.is_file()],
                          ["InvarGenTTest.ml", "HoleFillTest.ml"])
