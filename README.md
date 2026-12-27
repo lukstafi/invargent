@@ -273,7 +273,7 @@ The report suggests replacing `?` with a comparison, in both text output and `-h
 - No written type of the definition already fails with the hole open.
 - Each index operand is either directly bound as an `Integer` variable in scope (preferred) or exposed by a unique, precondition-justified call to a pure exhaustive projection in scope, such as `height l`. Ambiguous, uncertified or unjustified calls withhold the edit but keep the report of what carries each index.
 - Inference has typed the definition again with the comparison in place of `?`.
-- The comparison takes no assertion goals away. Inference uses these goals to prove that a guarded `assert false` arm cannot run, and arithmetic anywhere in a program turns them off in every definition. So in a program that contains an `assert false`, the comparison must not bring the first arithmetic.
+- The comparison takes no assertion goals away. Inference uses these goals to prove that a guarded `assert false` arm cannot run, and arithmetic anywhere in a program turns them off in every definition. So in a program that contains an `assert false`, the comparison must not bring the first arithmetic, unless `-disable guard_erasure` or `-force_no_dead_code` has already turned the goals off.
 
 If the second inference refuses, or assertion goals would be lost, the report still shows the comparison, but withholds the edit and gives the reason. In `match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () | _ -> ()`, for instance, where `x` is an integer, `1 <= x` makes the branch check, but the first arm can never run.
 
