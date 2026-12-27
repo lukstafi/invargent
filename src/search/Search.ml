@@ -1033,6 +1033,7 @@ module Make
     let rec run_loop (st : state) : run_outcome =
       let descent_of (st : state) =
         { d_phase = phase_on_exit st; d_seen_finite_states = st.seen_finite_states } in
+      let places = !(q.places) in
       match step st with
       | Step_converged c -> Run_ok c
       | Step_backtrack f -> Backtrack (f, descent_of st)
@@ -1061,6 +1062,7 @@ module Make
                 | _ -> formula_loc cuts in
               Abort (Problem.not_converging ~flags:orig_f.flags loc, d)
             | Some retry_phase ->
+              q.places := places;
               let retry_st = {
                 st with
                 phase = retry_phase;

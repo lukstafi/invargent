@@ -665,9 +665,13 @@ let tests = "Search" >::: [
   "Abort skips enclosing finish frames while Backtrack cuts and retries" >:: (fun () ->
       let cut_calls = ref 0 in
       let abd_calls = ref 0 in
+      let a = Defs.VNam (Type_sort, "a")
+      and k = Defs.VNam (Int_sort, "k") and m = Defs.VNam (Int_sort, "m") in
+      let scopes = ref [] in
       let run_mock ~cut_on_round2 =
         cut_calls := 0;
         abd_calls := 0;
+        scopes := [];
         Terms.reset_state ();
         let b = Terms.fresh_typ_var () in
         let dummy_atom =
@@ -678,12 +682,17 @@ let tests = "Search" >::: [
             incr cut_calls;
             if cut_on_round2 && d < 1 then Some (sort, d + 1) else None
 
-          let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
+          let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ (q : Defs.quant_ops)
+              ({round; settle_types; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
+            scopes := q.cmp_v k m :: !scopes;
             if round = 0 then
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
                   Defs.empty_solver_flags)
             else if round = 1 then
+              let _ = settle_types
+                  (Defs.VarMap.singleton a
+                     (Terms.TCons (Terms.integertype, [TVar m]), Defs.dummy_loc)) in
               (* Return an atom so round 1 does not stabilize (takes [Step_continue]
                  instead of [Step_advance_no_cut]), creating two nested [finish]
                  frames (round 0 and round 1) around round 2. *)
@@ -697,7 +706,12 @@ let tests = "Search" >::: [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
         ] in
-        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
+        let order v = List.find_index ((=) v) [a; k; m] in
+        let cmp_v v w = match order v, order w with
+          | Some i, Some j when i < j -> Defs.Left_of
+          | Some i, Some j when i > j -> Defs.Right_of
+          | _ -> Defs.Same_quant in
+        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b); cmp_v } in
         S.solve_clauses ~settings:Settings.default ~check_only:[] ~arms:[]
           q_mock [] (Hashtbl.create 1) brs in
       (* When round 1's finish gets cut = None on round 2's failure, it returns
@@ -717,7 +731,11 @@ let tests = "Search" >::: [
       assert_equal ~msg:"one successful cut then one un-cuttable Abort"
         ~printer:string_of_int 2 !cut_calls;
       assert_equal ~msg:"retry ran round 1 and round 2 once more"
-        ~printer:string_of_int 5 !abd_calls);
+        ~printer:string_of_int 5 !abd_calls;
+      (* Round 1 moves [m] ahead of [k], and its retry finds [m] back (#1285). *)
+      assert_equal ~msg:"a discarded answer takes its places along"
+        ~printer:(fun l -> String.concat " " (List.map Defs.var_scope_str l))
+        Defs.[Left_of; Left_of; Right_of; Left_of; Right_of] (List.rev !scopes));
 
   "Host.abd captures solver flags into results and leaves global refs untouched" >:: (fun () ->
       let saved_cand = !SearchConfig.num_abd_candidates_count
@@ -2464,12 +2482,16 @@ let check_half : ∀x. Num x → Bool = fun x ->
         scope msg Right_of q v;
         assert_equal ~msg ~printer:var_scope_str Same_quant (q.Quantifier.cmp_v a v);
         assert_bool (msg ^ ": z no longer encloses it") (not (Quantifier.upward_of q z v));
+        assert_bool (msg ^ ": it encloses what a does") (Quantifier.upward_of q v k);
         q in
       assert_bool "z encloses m" (op.upward_of z m);
       let q = moves "a variable" (settle (TVar m)) (TVar m) m in
       scope "n is not in the type" Left_of q n;
       let shifted = num (Add [Lin (2, 1, m); Cst (1, 1)]) in
       ignore (moves "a linear term" (settle shifted) shifted m);
+      let cancelled = num (Add [Lin (1, 1, m); Lin (-1, 1, m)]) in
+      let q, _ = settle cancelled in
+      scope "a term that its variable cancels in" Left_of q m;
       ignore (stays "a type inside the scope of k" (settle ~var:c (TVar m)) (TVar m) m);
       ignore (stays "the type of a parameter" (settle ~var:t (TVar m)) (TVar m) m);
       ignore (stays "a type variable" (settle (TVar later)) (TVar later) later);

@@ -13,6 +13,7 @@ type t = {
   cmp_v : var_name -> var_name -> var_scope;
   uni_v : var_name -> bool;
   settle_types : bvs:VarSet.t -> subst -> subst;
+  places : var_name VarMap.t ref;
   positive_b : var_name -> bool;
   is_chiK : int -> bool;
   add_b_vs_of : var_name -> hvsubst -> unit;
@@ -43,23 +44,32 @@ type t = {
    guessed from a specialised arm can equate an outer variable to one of the
    arm's own. *)
 let settle_types (q_ops : quant_ops) =
-  let moved = Hashtbl.create 8 and names = Hashtbl.create 8 in
-  let place v = try Hashtbl.find moved v with Not_found -> v in
+  let places = ref VarMap.empty and names = Hashtbl.create 8 in
+  let place v = try VarMap.find v !places with Not_found -> v in
   let cmp_v v1 v2 =
     let p1 = place v1 and p2 = place v2 in
     if v1 = v2 || p1 == v1 && p2 == v2 then q_ops.cmp_v v1 v2
     else match q_ops.cmp_v p1 p2 with
       | Same_params -> Same_quant
       | c -> c in
-  let upward_of v1 v2 = q_ops.upward_of v1 (place v2) in
-  let rec linear = function
-    | NumDefs.Cst _ | NumDefs.Lin _ -> true
-    | NumDefs.Add ts -> List.for_all linear ts
-    | NumDefs.Mul _ -> false in
+  let upward_of v1 v2 = q_ops.upward_of (place v1) (place v2) in
+  (* The coefficient of the only variable. In [m - m] it is zero. *)
+  let rec coefficient = function
+    | NumDefs.Cst _ -> Some (Num.num_of_int 0)
+    | NumDefs.Lin (i, j, _) -> Some Num.(num_of_int i // num_of_int j)
+    | NumDefs.Add ts ->
+      List.fold_left (fun sum t ->
+          match sum, coefficient t with
+          | Some a, Some b -> Some (Num.add_num a b)
+          | _ -> None) (Some (Num.num_of_int 0)) ts
+    | NumDefs.Mul _ -> None in
+  let injective t = match coefficient t with
+    | Some c -> Num.sign_num c <> 0
+    | None -> false in
   let determined t =
     match t, VarSet.elements (fvs_typ t) with
     | (TVar _ | Alien (Order_term _ | Lattice_term (LatticeDefs.LVar _))), [v] -> Some v
-    | Alien (Num_term n), [v] when linear n -> Some v
+    | Alien (Num_term n), [v] when injective n -> Some v
     | _ -> None in
   let settle ~bvs ans =
     let free v = not (q_ops.uni_v v || VarSet.mem v bvs) in
@@ -72,7 +82,7 @@ let settle_types (q_ops : quant_ops) =
         | TVar _ | Alien _ -> t
       else if not (VarSet.exists (later a) (fvs_typ t)) then t
       else match determined t with
-        | Some v -> if free v then Hashtbl.replace moved v a; t
+        | Some v -> if free v then places := VarMap.add v a !places; t
         | None ->
           (* The type determines the value of the term, and not its variables. *)
           let v =
@@ -80,13 +90,13 @@ let settle_types (q_ops : quant_ops) =
             with Not_found ->
               let v = fresh_var (typ_sort t) in
               Hashtbl.add names t v; v in
-          if later a v then Hashtbl.replace moved v a;
+          if later a v then places := VarMap.add v a !places;
           TVar v in
     VarMap.mapi (fun a (t, lc) -> (if free a then index a t else t), lc) ans in
-  { q_ops with cmp_v; upward_of }, settle
+  { q_ops with cmp_v; upward_of }, places, settle
 
 let create q_ops =
-  let q_ops, settle_types = settle_types q_ops in
+  let q_ops, places, settle_types = settle_types q_ops in
   let posi_b = Hashtbl.create 8 in
   let chiK_i = Hashtbl.create 8 in
   let chiK_anchor = Hashtbl.create 8 in
@@ -153,6 +163,7 @@ let create q_ops =
     cmp_v = q_ops.cmp_v;
     uni_v = q_ops.uni_v;
     settle_types;
+    places;
     add_b_vs_of;
     allchi = Ints.empty;
     chiK_anchor;

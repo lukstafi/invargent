@@ -22,6 +22,9 @@ type t = {
 
       [cmp_v], [upward_of] and [op] keep to these places from then on. Type
       variables and the parameters [bvs] do not move. *)
+  places : Defs.var_name Defs.VarMap.t ref;
+  (** The places that [settle_types] gave. They belong to the answers that
+      gave them, so a search that discards an answer restores them. *)
   positive_b : Defs.var_name -> bool;
   is_chiK : int -> bool;
   add_b_vs_of : Defs.var_name -> Terms.hvsubst -> unit;
