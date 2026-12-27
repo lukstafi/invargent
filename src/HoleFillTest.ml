@@ -2952,23 +2952,46 @@ Hole in f : ∀n, a. a → Integer n
 (* The hole comes before an index that a package or a caller chooses, and its
    value must stay on one side of every such index. *)
 let unfillable = [
-  {|let f = fun b -> let p = ? in match b with Packed u -> assert num p <= u; True|};
-  {|let f = fun w -> (fun x -> let y = (ematch w with Packed z -> z) in match x with z when x <= y -> assert false | _ -> 1) ?|};
-  {|let f = fun b -> let h = ? in match b with Packed u -> assert num 2 * h <= 3; let _ = (match u with y when u <= 1 -> (let _ = h in 0) | _ -> 0) in assert num h <= u; True|};
-  {|let f = fun w -> let h = ? in let rec m : ∀n. Integer n → Bool = fun u -> let _ = Two (h, u) in True in True|};
+  {|let f = fun b -> let p = ? in match b with Packed u -> assert num p <= u; True|},
+  Out_of_range, Out_of_range;
+  {|let f = fun b -> let h = ? in match b with Packed u -> assert num 2 * h <= 3; let _ = (match u with y when u <= 1 -> (let _ = h in 0) | _ -> 0) in assert num h <= u; True|},
+  Out_of_range, Out_of_range;
+  (* A filling makes the written type of [m] fail. *)
+  {|let f = fun w -> let h = ? in let rec m : ∀n. Integer n → Bool = fun u -> let _ = Two (h, u) in True in True|},
+  Out_of_range, Mismatch;
 ]
 
-let check_unfillable source =
-  assert_bool ("inference finishes " ^ source) (report_of source = None);
+(* No value is above every index that [w] can hold, but the search does not
+   establish that: it gives up, also when an integer fills the hole. *)
+let unsettled =
+  {|let f = fun w -> (fun x -> let y = (ematch w with Packed z -> z) in match x with z when x <= y -> assert false | _ -> 1) ?|},
+  Gave_up, Gave_up
+
+let show_outcome = function
+  | Accepted -> "accepted"
+  | Mismatch -> "mismatch"
+  | Out_of_range -> "out of range"
+  | Gave_up -> "gave up"
+
+(* The outcome with the hole open, with an integer or a value of any type in
+   it, and with a filling of another type. A search that gives up refuses
+   nothing. *)
+let check_unfillable (source, opened, integer) =
   let declare = {|external let any : ∀a. () → a = "fun () -> assert false"
 |} in
-  List.iter (fun text ->
-      assert_bool (text ^ " fills " ^ source) (fill ~declare source text <> Accepted))
-    ("(any ())" :: List.map (fun (_, text, _) -> text) fillings)
+  let check name expected outcome =
+    assert_equal ~msg:(name ^ " in " ^ source) ~printer:show_outcome expected outcome in
+  check "?" opened (fst (infer_filled ~on_holes:ignore source));
+  check "any" integer (fill ~declare source "(any ())");
+  List.iter (fun (name, text, _) ->
+      check name (if List.mem name integers then integer else Mismatch) (fill source text))
+    fillings
 
 let tests = suite_name >::: [
     "#1285: inference refuses a hole that nothing can fill" >:: (fun () ->
         List.iter check_unfillable unfillable);
+    "#1285: a hole above every packed index, where the search gives up" >:: (fun () ->
+        check_unfillable unsettled);
     "#1101: one value meets every implication" >:: (fun () ->
         List.iter check_joint joint);
     "#1159: inference refuses what the joint report excludes" >:: (fun () ->

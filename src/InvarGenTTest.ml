@@ -11448,6 +11448,12 @@ let f : ∀n. Integer n → %s = fun x ->
       let picked = r "Pack z -> pick () | Pair (z, u) -> pick ()" in
       let h = "let rec h y = assert num y <= r; () in " in
       let below = "∀k[k ≤ m]. Integer k → ()" in
+      (* The program of the issue: one constructor and one arm. *)
+      assert_local_h (fun body ->
+          "external let pick : ∀m. () → Integer m = \"fun () -> 0\"\n\
+           datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n\
+           let f : ∀n. Integer n → P → () = fun x p -> " ^ body ^ "\n")
+        below (r "Pack z -> pick ()" ^ h ^ "()");
       infers below (picked ^ h ^ "()");
       infers below (picked ^ h ^ "(h x; h 5; h r)");
       infers "∀k[m ≤ k]. Integer k → ()"

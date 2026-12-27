@@ -264,6 +264,23 @@ let host_call ~bvs ~has_guards : Sort.abd_call = {
 let host_branch prem concl : Problem.abd_branch =
   { is_nonrec = true; chi_pos = []; prem; concl }
 
+(* A prefix [∃place_a ∀place_k ∃place_m], in which [move_m] gives [place_m] the
+   place of [place_a] (#1285). *)
+let place_a = Defs.VNam (Type_sort, "place_a")
+let place_k = Defs.VNam (Int_sort, "place_k")
+let place_m = Defs.VNam (Int_sort, "place_m")
+
+let place_order v w =
+  let order v = List.find_index ((=) v) [place_a; place_k; place_m] in
+  match order v, order w with
+  | Some i, Some j when i < j -> Defs.Left_of
+  | Some i, Some j when i > j -> Defs.Right_of
+  | _ -> Defs.Same_quant
+
+let move_m (call : Sort.abd_call) =
+  ignore (call.settle_types (Defs.VarMap.singleton place_a
+    (Terms.TCons (Terms.integertype, [TVar place_m]), Defs.dummy_loc)))
+
 let tests = "Search" >::: [
   "term host uses its own candidate budget" >:: (fun () ->
       let open Defs in
@@ -665,8 +682,6 @@ let tests = "Search" >::: [
   "Abort skips enclosing finish frames while Backtrack cuts and retries" >:: (fun () ->
       let cut_calls = ref 0 in
       let abd_calls = ref 0 in
-      let a = Defs.VNam (Type_sort, "a")
-      and k = Defs.VNam (Int_sort, "k") and m = Defs.VNam (Int_sort, "m") in
       let scopes = ref [] in
       let run_mock ~cut_on_round2 =
         cut_calls := 0;
@@ -683,16 +698,14 @@ let tests = "Search" >::: [
             if cut_on_round2 && d < 1 then Some (sort, d + 1) else None
 
           let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ (q : Defs.quant_ops)
-              ({round; settle_types; _} : Sort.abd_call) ~discard:_ _ _ =
+              ({round; _} as call : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
-            scopes := q.cmp_v k m :: !scopes;
+            scopes := q.cmp_v place_k place_m :: !scopes;
             if round = 0 then
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
                   Defs.empty_solver_flags)
             else if round = 1 then
-              let _ = settle_types
-                  (Defs.VarMap.singleton a
-                     (Terms.TCons (Terms.integertype, [TVar m]), Defs.dummy_loc)) in
+              let () = move_m call in
               (* Return an atom so round 1 does not stabilize (takes [Step_continue]
                  instead of [Step_advance_no_cut]), creating two nested [finish]
                  frames (round 0 and round 1) around round 2. *)
@@ -706,12 +719,7 @@ let tests = "Search" >::: [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
         ] in
-        let order v = List.find_index ((=) v) [a; k; m] in
-        let cmp_v v w = match order v, order w with
-          | Some i, Some j when i < j -> Defs.Left_of
-          | Some i, Some j when i > j -> Defs.Right_of
-          | _ -> Defs.Same_quant in
-        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b); cmp_v } in
+        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b); cmp_v = place_order } in
         S.solve_clauses ~settings:Settings.default ~check_only:[] ~arms:[]
           q_mock [] (Hashtbl.create 1) brs in
       (* When round 1's finish gets cut = None on round 2's failure, it returns
@@ -732,10 +740,107 @@ let tests = "Search" >::: [
         ~printer:string_of_int 2 !cut_calls;
       assert_equal ~msg:"retry ran round 1 and round 2 once more"
         ~printer:string_of_int 5 !abd_calls;
-      (* Round 1 moves [m] ahead of [k], and its retry finds [m] back (#1285). *)
+      (* Round 1 moves [place_m], and its retry finds it back (#1285). *)
       assert_equal ~msg:"a discarded answer takes its places along"
         ~printer:(fun l -> String.concat " " (List.map Defs.var_scope_str l))
         Defs.[Left_of; Left_of; Right_of; Left_of; Right_of] (List.rev !scopes));
+
+  "#1285: a run starts from the places of its own answers" >:: (fun () ->
+      let b = Terms.fresh_typ_var () in
+      let moves = ref false and fails = ref false and seen = ref [] in
+      let module Mock_host = struct
+        include Default_int_host
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ (q : Defs.quant_ops)
+            (call : Sort.abd_call) ~discard:_ _ _ =
+          seen := q.cmp_v place_k place_m :: !seen;
+          if !moves then move_m call;
+          if !fails then
+            Error (Terms.NoAnswer (Type_sort, "refused", None, Defs.dummy_loc),
+                   Defs.empty_solver_flags)
+          else Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+                   Defs.empty_solver_flags)
+      end in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
+      let session = S.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
+          { Defs.empty_q with uni_v = ((=) b); cmp_v = place_order }
+          [] (Hashtbl.create 1)
+          [[Terms.PredVarU (1, TVar b, Defs.dummy_loc)],
+           [Terms.PredVarU (1, TVar b, Defs.dummy_loc)]] in
+      let check msg expected scope =
+        assert_equal ~msg ~printer:Defs.var_scope_str expected scope in
+      let current () = (S.quantifier session).cmp_v place_k place_m in
+      let first run =
+        seen := [];
+        let result = run () in
+        List.hd (List.rev !seen), result in
+      let converged = function
+        | S.Run_ok conv -> conv
+        | S.Backtrack _ | S.Abort _ -> assert_failure "expected the run to converge" in
+      moves := true; fails := true;
+      (match S.run session () with
+       | S.Run_ok _ -> assert_failure "expected the run to fail"
+       | S.Backtrack _ | S.Abort _ -> ());
+      check "a failed run takes its places along" Left_of (current ());
+      fails := false;
+      let start, moved = first (fun () -> converged (S.run session ())) in
+      check "a run after a failed one" Left_of start;
+      check "the converged run moved the index" Right_of (current ());
+      moves := false;
+      let start, _ = first (fun () -> converged (S.run session ())) in
+      check "a fresh run after a converged one" Left_of start;
+      check "the fresh run moved nothing" Left_of (current ());
+      let seed = Option.get (S.resume_seed moved) in
+      let start, _ = first (fun () -> converged (S.resume seed ())) in
+      check "a resumed run" Right_of start;
+      ignore (S.run session ());
+      check "another run in between" Left_of (current ());
+      (match S.check ~can_export:false moved with
+       | Ok checked ->
+         check "the check of the converged run" Right_of (current ());
+         ignore (S.run session ());
+         ignore (S.finish checked);
+         check "the export of the converged run" Right_of (current ())
+       | Error _ -> assert_failure "expected the check to pass"));
+
+  "#1285: a failed forcing attempt takes its places along" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      Terms.reset_state ();
+      Hashtbl.replace sigma (Extype 1)
+        ([delta; delta'], [PredVarB (1, tdelta, tdelta', dummy_loc)],
+         [tdelta], Extype 1, [delta']);
+      let typ name = VNam (Type_sort, name) in
+      let neg = typ "neg" and pos = typ "pos" and anchor = typ "anchor" in
+      let result = typ "result" in
+      let seen = ref [] in
+      let module Mock_host = struct
+        include Default_unit_host
+        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ?keep_indices:_ ~residuum:_ _ =
+          Ok (false, [], ([result], [Eqty (tdelta, TVar result, dummy_loc)]), [])
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ (q : quant_ops)
+            (call : Sort.abd_call) ~discard:_ _ _ =
+          seen := (call.trace_site, q.cmp_v place_k place_m) :: !seen;
+          if call.trace_site = "postcond" then begin
+            move_m call;
+            Error (NoAnswer (Num_sort, "refused", None, dummy_loc), empty_solver_flags)
+          end else
+            Ok ((VarSet.empty, VarMap.empty,
+                 ([], [Eqty (TVar neg, ty_unit, dummy_loc)])), empty_solver_flags)
+      end in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
+      let session = S.prepare ~settings:{ Settings.default with budget = 6 }
+          ~check_only:[] ~arms:[]
+          { empty_q with uni_v = ((=) neg); cmp_v = place_order }
+          [1, dummy_loc] (Hashtbl.create 1) [
+          [PredVarB (1, TVar neg, TVar (typ "p"), dummy_loc)],
+          [PredVarB (1, TVar pos, TVar (typ "r"), dummy_loc);
+           PredVarU (1, TVar anchor, dummy_loc)]] in
+      ignore (S.run session ());
+      assert_bool "a pass follows a failed forcing attempt"
+        (List.length (List.filter (fun (site, _) -> site = "postcond") !seen) > 1);
+      List.iter (fun (site, scope) ->
+          assert_equal ~msg:site ~printer:var_scope_str Left_of scope) !seen);
 
   "Host.abd captures solver flags into results and leaves global refs untouched" >:: (fun () ->
       let saved_cand = !SearchConfig.num_abd_candidates_count

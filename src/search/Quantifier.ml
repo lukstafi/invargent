@@ -8,12 +8,14 @@ open Terms
 open Aux
 open Problem
 
+type places = var_name VarMap.t
+
 type t = {
   op : quant_ops;
   cmp_v : var_name -> var_name -> var_scope;
   uni_v : var_name -> bool;
   settle_types : bvs:VarSet.t -> subst -> subst;
-  places : var_name VarMap.t ref;
+  places : places ref;
   positive_b : var_name -> bool;
   is_chiK : int -> bool;
   add_b_vs_of : var_name -> hvsubst -> unit;
