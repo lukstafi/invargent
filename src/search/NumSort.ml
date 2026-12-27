@@ -574,12 +574,14 @@ module Make
                 (not strict || not (NumDefs.subformula prem prem2))
              then concl2 else [])
           verif_brs_num in
-      let neg_num ~stage ans_num =
+      let neg_num ?(skip_refuted = false) ~stage ans_num =
         if negatives = [] then [], [], 0, 0
         else
-          let verif_cns_num =
-            map_some
-              (fun (_, _, prem, _) ->
+          (* [live_brs] leaves out a dead branch, whose conclusion no answer
+             need prove. *)
+          let live_brs, verif_cns_num =
+            List.split @@ map_some
+              (fun (_, _, prem, concl) ->
                  let allconcl = concluded_under prem in
                  try
                    let full = prim_satisfiable_exn (ans_num @ prem @ allconcl) in
@@ -588,9 +590,27 @@ module Make
                      else lazy (
                        let enclosing = concluded_under ~strict:true prem in
                        prim_satisfiable_exn (ans_num @ prem @ enclosing)) in
-                   Some (prem_st, full)
+                   Some ((prem, concl), (prem_st, full))
                  with Contradiction _ -> None)
               verif_brs_num in
+          let sorted_live cnj =
+            NumLogic.satisfiable_sorted ~max_rows:env.knobs.search_max_rows cnj in
+          (* Every answer proves the conclusions of the branches around a
+             negative one, so a cell that contradicts them needs no guard. *)
+          let refuted_around (g : formula Sort.negative) =
+            let around = concat_map (fun (prem, concl) ->
+                if NumDefs.subformula prem g.premise then concl else [])
+                live_brs in
+            around <> [] && not (sorted_live (ans_num @ around @ g.cell)) in
+          let needed =
+            if skip_refuted
+            then List.filter (fun g -> not (refuted_around g)) negatives
+            else negatives in
+          (* Guard synthesis spends the shared separator budget, so the retry
+             does not repeat a proposal that leaves nothing out. *)
+          if skip_refuted && List.compare_lengths needed negatives = 0
+          then [], [], 0, 0
+          else
           let neg_keep_vs = VarSet.union bvs call.rigid_params in
           (* Resolve lowered comparisons using premise and enclosing
              equations in this cell. A sibling equation such as [m = n] must not identify
@@ -626,9 +646,7 @@ module Make
                        simplify VarSet.empty in
                    Some ({g with premise}, guard)
                  with Contradiction _ -> None)
-              negatives in
-          let sorted_live cnj =
-            NumLogic.satisfiable_sorted ~max_rows:env.knobs.search_max_rows cnj in
+              needed in
           let live_neg, dead_neg =
             let rec partition live dead = function
               | [] -> List.rev live, List.rev dead
@@ -793,9 +811,9 @@ module Make
                 ~discard ~iter_no:call.round ~site:call.trace_site ~round_int
                 ((true, [], [], neg_atoms) :: brs_num) in
             let saved_deadcode = ctx.flags.deadcode in
-            let choose round_int =
-              let nvs, ans_num = run_abd ~round_int live_proposal in
-              nvs, ans_num, live_proposal in
+            let choose ?required proposal round_int =
+              let nvs, ans_num = run_abd ?required ~round_int proposal in
+              nvs, ans_num, proposal in
             let integer_goal = function
               | A (Num_atom atom) ->
                 integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
@@ -836,20 +854,28 @@ module Make
               | (Contradiction _ | Suspect _) as exn ->
                 Error (exn, NumEnv.hit_abd_budget ctx) in
             NumEnv.clear_abd_flags ctx;
-            match solve_with live_proposal choose with
+            match solve_with live_proposal (choose live_proposal) with
             | Ok res -> res
             | Error (first, budget_stopped)
               when live_proposal <> [] && discard = [] && not budget_stopped ->
               let failed_flags = NumEnv.save_flags ctx in
-              NumEnv.clear_abd_flags ctx;
-              ctx.flags.deadcode <- saved_deadcode;
-              (match
-                 try
-                   solve_with [] (fun round_int ->
-                       let nvs, ans_num = run_abd ~required:false ~round_int [] in
-                       nvs, ans_num, [])
-                 with NoAnswer _ -> Error (first, true)
-               with
+              let retry proposal =
+                NumEnv.clear_abd_flags ctx;
+                ctx.flags.deadcode <- saved_deadcode;
+                try solve_with proposal (choose ~required:false proposal)
+                with NoAnswer _ -> Error (first, true) in
+              (* A guard for a cell that needs none can contradict the answer,
+                 and then hides the guard that another cell needs (#1243). *)
+              let needed, _, _, _ =
+                neg_num ~skip_refuted:true ~stage:"retry" [] in
+              let guarded =
+                if needed = [] || NumDefs.subformula live_proposal needed
+                then Error (first, false)
+                else retry needed in
+              let answer = match guarded with
+                | Ok _ -> guarded
+                | Error _ -> retry [] in
+              (match answer with
                | Ok res -> res
                | Error _ ->
                  NumEnv.restore_flags ctx failed_flags;
@@ -1145,7 +1171,7 @@ module Make
                                | Reval_budget -> nvs_cur, ans_cur)
                   with Prim.Projection_limit _ | NumLogic.Projection_limit _ | Reval_budget ->
                     nvs_cur, ans_cur in
-              let live_input, live_local = List.partition all_input live_proposal in
+              let live_input, live_local = List.partition all_input used_search_neg in
               let nvs, trimmed = try_reabduce (nvs, trimmed) live_local live_input in
               trace_answer trimmed;
               nvs, trimmed

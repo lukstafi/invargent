@@ -206,4 +206,38 @@ let tests = "TermDisjElim" >::: [
        assert_equal [] sep_dead.cnj_lat;
        assert_equal [] dsj_brs);
 
+  "an open arm keeps the indices in scope only on request (#1243)" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let lc = dummy_loc in
+      let open_ty = VNam (Type_sort, "open")
+      and inner = VNam (Int_sort, "inner") in
+      let q = { q with uni_v = (fun v -> v = inner) } in
+      let integer t = TCons (integertype, [t]) in
+      let run ?keep_indices index =
+        match SearchWiring.Host.disjelim
+            ~settings:(SearchWiring.settings_of_globals ())
+            q ~previous:[] ~initstep:false
+            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~up_of_anchor:(fun v -> v <> inner) ~do_num:true ~guess:true
+            ?keep_indices ~residuum:[]
+            [[], [Eqty (tdelta, TVar open_ty, lc)];
+             [], [Eqty (tdelta, integer index, lc)]] with
+        | Error (exn, _) -> raise exn
+        | Ok (dissociated, abd, _, _) ->
+          dissociated, List.find_map (function
+              | Eqty (TVar v, TCons (_, [t]), _) when v = open_ty -> Some t
+              | _ -> None) abd in
+      let three = num (NumDefs.Cst (3, 1)) in
+      let fresh = function
+        | Some (TVar v) -> v <> inner
+        | Some (Alien (Num_term (NumDefs.Lin (1, 1, v)))) -> v <> inner
+        | _ -> false in
+      let dissociated, index = run three in
+      assert_bool "a constant is dissociated" (dissociated && fresh index);
+      let dissociated, index = run ~keep_indices:true three in
+      assert_bool "a constant is kept" (not dissociated && index = Some three);
+      let dissociated, index = run ~keep_indices:true (TVar inner) in
+      assert_bool "a variable out of scope is not" (not dissociated && fresh index));
+
 ]
