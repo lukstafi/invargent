@@ -11369,6 +11369,47 @@ let f : ∀n. Integer n → %s = fun x ->
         (outcomes (header ^ "external let produce : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun x -> x\"\n\
                              let f : ∀n. Integer n → () = fun x -> let _ = (if ? then 4 else 4) in \
                              let _ = (match produce x with ?) in ()")));
+  "#1239 guard: no claim for a definition that then types at fewer arguments" >:: (fun () ->
+      let header =
+        "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (1 <= k)\"\n\
+         external let div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k = \
+         \"fun n -> n asr 1\"\n\
+         external let unknown : Bool = \"true\"\n" in
+      let narrows = "an unknown Boolean for the guard may narrow the inferred type of f" in
+      let narrowed scheme source = assert_scheme scheme "f" (splice_guard source "unknown") in
+      let arms = "let rec g k = if ? then k else (need_pos k; k) in g x" in
+      (* A branch can propose the guard that allows every argument. *)
+      let total = header ^ "let f x = " ^ arms in
+      narrowed "∀n[1 ≤ n]. Integer n → Integer n" total;
+      guard_proposed total "k <= 0";
+      let guarded = splice_guard total "k <= 0" in
+      assert_scheme "∀n. Integer n → Integer n" "f" guarded;
+      check_and_run (snd (infer_source (guarded ^ "\nlet zero = f 0\nlet two = f 2\n")));
+      let undecided = expect_guard_without_edit Holes.Guard_undecided (Some narrows) in
+      (* No branch proposes [n <= 0], which allows every argument. *)
+      let unproposed = header ^
+        "let f n = let rec l j = j + 1 in let rec g i j = if ? then () else \
+         (let u = l (div2 n) in need_pos (u + n); g (i + 1) u) in g 1 1" in
+      narrowed "∀n[0 ≤ n]. Integer n → ()" unproposed;
+      undecided unproposed;
+      assert_scheme "∀n. Integer n → ()" "f" (splice_guard unproposed "n <= 0");
+      (* Here the assertion asks for the bound whatever the guard. The report
+         does not tell the two apart. *)
+      let asserted = "let rec g k = if ? then g (k - 1) else 0 in assert num x <= (g x); ()" in
+      narrowed "∀n[n ≤ 0]. Integer n → ()" (header ^ "let f x = " ^ asserted);
+      undecided (header ^ "let f x = " ^ asserted);
+      (* [f] takes every integer, but the comparison of the types does not find
+         the half of each. *)
+      let halved = header ^ "let f n = let rec g k = if ? then k else k in g (div2 n)" in
+      narrowed "∀k, n[2 n ≤ k ∧ k ≤ 2 n + 1]. Integer k → Integer n" halved;
+      undecided halved;
+      (* The bound is written, or holds with the hole open. *)
+      List.iter (fun source ->
+          let source = header ^ source in
+          guard_not_needed ~guards:[] source;
+          check_and_run (snd (infer_source (splice_guard source "unknown" ^ "\nlet two = f 2\n"))))
+        ["let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> " ^ arms;
+         "let f x = need_pos x; " ^ arms]);
   "#1200 guard: eif and when holes" >:: (fun () ->
       let outcome source = (snd (single_guard source)).Holes.guard_outcome in
       List.iter (fun source -> assert_equal ~msg:source Holes.Guard_not_needed (outcome source))
@@ -11637,7 +11678,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       not_needed ~guards:["1 <= j"; "n <= i"]
         ("external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
           external div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k\n\
-          let f n = let rec l j = j + 1 in let rec g i j = if ? then () else\n\
+          let f : ∀n[0 ≤ n]. Integer n → () = fun n -> let rec l j = j + 1 in let rec g i j = if ? then () else\n\
           \  (let u = l (div2 n) in need_pos (u + n); g (i + 1) u) in g 1 1");
       (* A bound in the contract of the enclosing definition can restrict the
          result too. *)
@@ -11658,7 +11699,9 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       not_needed (pos ^ loop "if ? then 5 else pos k");
       (* A requirement of the [else] arm is no disagreement, nor hides one. *)
       let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
-      not_needed ~guards:["k <= 0"] (need_pos ^ loop "if ? then k else (need_pos k; k)");
+      not_needed ~guards:["k <= 0"]
+        (need_pos ^ "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> let rec g k = \
+                     if ? then k else (need_pos k; k) in g x");
       undecided (need_pos ^ loop "if ? then k else (need_pos k; k + 1)");
       (* The recursive arm types with a result equal to the argument, but the
          other arm gives another result. *)

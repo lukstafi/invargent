@@ -13075,9 +13075,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     (* The comparison of the branches reads some requirements of the callers and
        of the branches, and not others. So a report that no guard is needed
        stands only when inference types the item with a guard that says nothing
-       (#1200), and an edit is offered only when inference types the item with
-       it (#1199). The search may give up on such an item, so its refusal does
-       not show that a guard is needed, or that the edit is wrong.
+       (#1200) and asks no more of the indices of the arguments (#1239), and an
+       edit is offered only when inference types the item with it (#1199). The
+       search may give up on such an item, so its refusal does not show that a
+       guard is needed, or that the edit is wrong.
        [before] is the state that the item's own inference started from. That
        inference has solved the item's packages by the time of the report.
        The comparison does not know what a recursive function that a branch
@@ -13085,7 +13086,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        too (#1155). Nothing has compared the branches then, and inference alone
        can accept two that differ. So the claim also needs the checker, which
        takes no other hole. Without the checker there is nothing to ask.
-       A report that is still undecided gives way to the first of its proposals
+       A report that is undecided by then gives way to the first of its proposals
        that inference accepts and that asks no more of the indices of the
        arguments (#1201). The proposal can still give an argument a narrower
        type, such as an integer where any type would do. Many right guards do,
@@ -13123,13 +13124,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Printf.sprintf "inference does not type %s with %s: %s"
               r.Holes.item guard (first_line msg))
           answer in
-      let unless_refused guard filling withdraw =
+      (* [typed] can object to the type that inference finds. *)
+      let unless_refused ?(typed = fun _ -> None) guard filling withdraw =
         match fill_guard filling r.Holes.loc item with
         | None -> withdraw "unwritten eif has no written existential result type" r
         | Some (item, _) ->
-          match infer_filled ~typed:(fun _ _ -> ()) guard filling item with
-          | Ok () -> r
-          | Error reason -> withdraw reason r in
+          match infer_filled ~typed:(fun _ driver -> typed driver) guard filling item with
+          | Ok None -> r
+          | Ok (Some reason) | Error reason -> withdraw reason r in
       let unknown = function
         | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
         | Guard_when -> "a guard that always holds" in
@@ -13160,18 +13162,22 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           then Proposer.checker_agrees ~declarations (committed @ earlier @ [item])
           else Ok false
         | None -> Ok false in
-      let keeps_callers _ driver = match item with
-        (* The edit does not change a written type. *)
+      (* No filling changes a written type. *)
+      let has_written_type = match item with
         | LetRecVal (_, _, _, Some { flexible = false; _ }, _, _)
         | LetVal (_, _, _, Some { flexible = false; _ }, _) -> true
-        | _ ->
-          match r.item_scheme, inferred driver with
-          | Some opened, Some (filled, _, _) ->
-            keeps_domain ~opened filled
-            && undeclaring (fun () ->
-                all_confirmed ~driver (ordinal + 1)
-                  (through_last_use (strings_of_list (bound_names item)) rest))
-          | _ -> false in
+        | _ -> false in
+      let keeps_arguments driver =
+        has_written_type
+        || match r.item_scheme, inferred driver with
+        | Some opened, Some (filled, _, _) -> keeps_domain ~opened filled
+        | _ -> false in
+      let keeps_callers _ driver =
+        has_written_type
+        || keeps_arguments driver
+           && undeclaring (fun () ->
+               all_confirmed ~driver (ordinal + 1)
+                 (through_last_use (strings_of_list (bound_names item)) rest)) in
       let holds_when_proposed p = match p.Holes.guard with
         | Some { Holes.guard_edit = Some edit; _ } ->
           let filling = comparison edit in
@@ -13183,7 +13189,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | _ -> false in
       let confirmed = match r.Holes.guard with
         | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
-          unless_refused (unknown guard_kind) Says_nothing Holes.withdraw_not_needed
+          (* Another guard might allow the arguments that the item loses. The
+             comparison of the two types can also be inconclusive. *)
+          let typed driver =
+            if keeps_arguments driver then None
+            else Some (unknown guard_kind ^ " may narrow the inferred type of " ^ r.item) in
+          unless_refused ~typed (unknown guard_kind) Says_nothing Holes.withdraw_not_needed
         | Some { Holes.guard_outcome = Guard_undecided; guard_kind; _ } ->
           (match fill_guard Says_nothing r.loc item, r.item_scheme with
            | Some (item, branches), Some opened
