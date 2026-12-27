@@ -3080,7 +3080,7 @@ let infer_prog_mockup (prog : program) =
       Hashtbl.replace sigma name (vs, phi, args, c_n, c_args);
       gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimVal (_docu, x, tsch, _ext_def, _loc) ->
-      (x, tsch) :: gamma, ([], VarSet.empty, And []) :: acc
+      (x, closed_scheme tsch) :: gamma, ([], VarSet.empty, And []) :: acc
     | new_ex_types,
       (LetRecVal (_docu, x, e, defsig, tests, _loc) as it) ->
       let _bvs, sig_cn, t = match defsig with
@@ -12289,7 +12289,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | _, PrimVal (docu, x, tsch, ext_def, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
-            bindings = [x, tsch];
+            (* The item keeps the declaration as written, for the interface. *)
+            bindings = [x, closed_scheme tsch];
             items = [IPrimVal (docu, x, tsch, ext_def, lc)];
             reusable_schemes = [];
           } in

@@ -26014,6 +26014,130 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              "∀n, k[" ^ bounds "8" ^ "]. Cell n → Cell n", abduction_failed_msg;
              "a type that forgets parity", even, "∀n[0 ≤ n]. Cell n",
              "Residual integer divisibility constraint"]));
+      "#1245: an external binds the variables it does not list" >:::
+        (let cells = {|external type Cell : num = "int"
+external let a : Cell 1 = "1"
+external let b : Cell 2 = "2"
+|} in
+         let two scheme =
+           cells ^ "external let f : " ^ scheme ^ " = \"fun x -> x\"\n\
+                    let g = fun x -> (f a, f b)\n" in
+         let bounds slack = "2 y ≤ x ∧ x ≤ 2 y + 1 ∧ 0 ≤ y ∧ 3 y ≤ x + " ^ slack in
+         let source scheme = cells ^ "external let source : " ^ scheme ^ " = \"1\"\n" in
+         let type_of ?(check = true) x program =
+           let sigs, _ = infer_source ~check program in
+           Terms.pr_to_str Terms.pr_typscheme (List.assoc x sigs) in
+         let same = assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id in
+         let refused needle program =
+           let status, out, _ = run_cli_on_source ~streams:Merged ["-no_ml"] program in
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+           assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
+             (contains out needle) in
+         [
+           "one use at each of two indices" >:: (fun () ->
+             List.iter (fun check ->
+                 List.iter (fun scheme ->
+                     same "∀a. a → (Cell 1, Cell 2)" (type_of ~check "g" (two scheme)))
+                   ["Cell n → Cell n"; "∀n. Cell n → Cell n"])
+               [false; true];
+             let _, annot = infer_source ~check:true (two "Cell n → Cell n") in
+             ignore (compile_exported_ml ~run_suffix:"let () = assert (g () = (1, 2))" annot));
+           "the constraint of the whole program has an answer" >:: (fun () ->
+             Terms.reset_state ();
+             Infer.reset_state ();
+             let prog = Infer.normalize_program
+                 (InvarGenT.parse (Lexing.from_string (two "Cell n → Cell n"))) in
+             let new_ex_types, preserve, cn = Infer.infer_prog_mockup prog in
+             let q, cn = Infer.prenexize cn in
+             let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q cn in
+             let brs = Infer.simplify preserve q brs in
+             ignore (SearchReplays.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
+                       q new_ex_types exty_res_of_chi brs));
+           "a use still gets the index of its argument" >:: (fun () ->
+             List.iter (fun scheme ->
+                 refused "The numeric constraints that hold in an arm contradict each other"
+                   (two scheme ^ "let bad : Cell 2 = f a\n"))
+               ["Cell n → Cell n"; "∀n. Cell n → Cell n"]);
+           "a use must meet the bound on an unlisted index" >:: (fun () ->
+             let program = two "∀[n ≤ 2]. Cell n → Cell n" in
+             same "∀a. a → (Cell 1, Cell 2)" (type_of "g" program);
+             refused abduction_failed_msg
+               (program ^ "external let c : Cell 3 = \"3\"\nlet bad = f c\n"));
+           "variables of the other sorts" >:: (fun () ->
+             List.iter (fun (program, expected) -> same expected (type_of "g" program))
+               [{|external let fst : a → b → a = "fun x _ -> x"
+let g = (fst 1 True, fst True 2)
+|}, "(Integer 1, Bool)";
+                {|order Lo ≤ Hi
+datatype Level : order
+external let lo : Level Lo = "Obj.magic 0"
+external let hi : Level Hi = "Obj.magic 1"
+external let f : Level o → Level o = "fun x -> x"
+let g = (f lo, f hi)
+|}, "(Level Lo, Level Hi)";
+                {|lattice IO, Exn
+datatype Eff : lattice
+external let io : Eff IO = "Obj.magic 0"
+external let exn : Eff Exn = "Obj.magic 1"
+external let f : Eff e → Eff e = "fun x -> x"
+let g = (f io, f exn)
+|}, "(Eff IO, Eff Exn)"]);
+           "a package returned at an unlisted index" >:: (fun () ->
+             let program = {|external let up : Integer n → ∃k[n ≤ k]. Integer k = "fun x -> x"
+let g = fun x -> up (x + 1)
+let h = (up 1, up 2)
+|} in
+             let _, annot = infer_source ~check:true program in
+             let signature = Terms.pr_to_str Terms.pr_signature annot in
+             List.iter (fun item ->
+                 assert_bool signature
+                   (contains (Aux.one_line signature) item))
+               ["val g : ∀n. Integer n → ∃k[n + 1 ≤ k].Integer k";
+                "val h : (∃k[1 ≤ k].Integer k, ∃k[2 ≤ k].Integer k)"]);
+           "an alias eliminates an unlisted rational index" >:: (fun () ->
+             List.iter (fun check ->
+                 List.iter (fun listed ->
+                     same "∀x[x ≤ 17 ∧ 0 ≤ x]. Cell x"
+                       (type_of ~check "alias"
+                          (source ("∀" ^ listed ^ "[" ^ bounds "7" ^ "]. Cell x")
+                           ^ "let alias = source\n")))
+                   ["x, y"; "x"; ""])
+               [false; true]);
+           "an alias promising more than its source is refused" >:: (fun () ->
+             refused "the inferred type needs more:\n  x ≤ 17\n"
+               (source ("∀x[" ^ bounds "7" ^ "]. Cell x")
+                ^ "let alias : ∀x[x ≤ 18 ∧ 0 ≤ x]. Cell x = source\n"));
+           "the interface repeats the declaration, and the program verifies" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1245_" (fun dir ->
+                 let file = Filename.concat dir "p.gadt" in
+                 write_text_file file
+                   (two "Cell n → Cell n"
+                    ^ "external let source : ∀x[" ^ bounds "7" ^ "]. Cell x = \"1\"\n\
+                       let alias = source\n");
+                 let run flags =
+                   let st, out, _ = run_cli ~streams:Merged (flags @ ["-no_ml"; file]) in
+                   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st in
+                 run [];
+                 let interface = input_file (Filename.concat dir "p.gadti") in
+                 assert_bool interface
+                   (contains interface "external val f : Cell n → Cell n\n");
+                 run ["-verify"]));
+           "a hole report lists the type as the search uses it" >:: (fun () ->
+             assert_hole_report {hole|external let need : ∀[1 ≤ n]. Integer n → Integer n = "fun x -> x"
+let g : ∀k. Integer k → Integer k = fun x -> if ? then need x else x
+|hole} {hole|File "<src>", line 2, characters 52-53:
+Hole in g : ∀k. Integer k → Integer k
+  goal: Integer k
+  x : Integer k
+  guard (if): 1 ≤ k
+    carried by: k in x : Integer k
+    else branch: checks under negation
+    suggest: 1 <= x
+  in scope:
+    need : ∀n[1 ≤ n]. Integer n → Integer n
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+         ]);
       "#1042: a returned package takes the identity of the written result" >:::
         (let producers =
            "external let g : ∀n[1 ≤ n]. Integer n → ∃k[n ≤ k ∧ k ≤ n + 1]. Integer k = \"fun n -> n\"\n\
