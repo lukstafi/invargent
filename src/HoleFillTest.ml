@@ -518,6 +518,21 @@ let mark = function
 
 let is_disagreement verdict = mark (Some verdict) = '!'
 
+(** What a disagreement gets wrong, one item for each filling, so that two
+    builds can be compared by item. A label such as [(k, k)] falls into two
+    pieces, which no other label contains. *)
+let wrong_items verdict =
+  let items what names = List.map (fun name -> what ^ " " ^ name)
+      (String.split_on_char ' ' names) in
+  match verdict with
+  | Agrees | Incomplete | Unsettled | Refused -> []
+  | Admits names -> items "admits" names
+  | Excludes names -> items "excludes" names
+  | Admits_and_excludes (admitted, excluded) ->
+    items "admits" admitted @ items "excludes" excluded
+  | Refuses_needlessly -> ["refuses needlessly"]
+  | Raised msg -> ["raised " ^ msg]
+
 let refused_arm =
   "unavailable: a match arm could become unreachable, depending on the hole's value"
 
@@ -2076,6 +2091,7 @@ let check_family_splits family =
     (List.filter can_split (programs ~seed:fixed_seed ~count:fixed_count family))
 
 let sweep_variable = "INVARGENT_HOLE_SWEEP"
+let rows_variable = "INVARGENT_HOLE_SWEEP_DIR"
 
 let suite_name = "HoleFill"
 
@@ -2190,6 +2206,32 @@ let end_sweep run ~cases results = match run.log with
     Option.map (fun (line, status) -> Printf.printf "%s\n%!" line; status)
       (conclude ~sweep ~cases ~finished (Lazy.force results))
 
+(** Writes one JSON object per program to a new file of the directory that the
+    environment variable [variable] names, for a comparison of two builds. The
+    file is named after [case]. The directory must exist. Anything already at
+    the file's path, a link or a device included, fails the case, and nothing is
+    overwritten. *)
+let write_rows ~variable ~case ~row judged = match Sys.getenv_opt variable with
+  | None | Some "" -> ()
+  | Some dir ->
+    let name = String.map (function
+        | 'a'..'z' | 'A'..'Z' | '0'..'9' as c -> c
+        | _ -> '_') case in
+    let ch = open_out_gen [Open_wronly; Open_creat; Open_excl; Open_binary] 0o644
+        (Filename.concat dir (name ^ ".jsonl")) in
+    Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
+        List.iter (fun entry -> Printf.fprintf ch "%s\n" (Holes.json_object (row entry)))
+          judged)
+
+(** [tools/compare_hole_sweeps.py] reads these fields and refuses others. *)
+let sweep_row (source, verdict) = [
+  "program", Holes.json_string source;
+  "mark", Holes.json_string (String.make 1 (mark verdict));
+  "verdict", Option.fold ~none:"null" ~some:(fun v -> Holes.json_string (show_verdict v)) verdict;
+  "wrong", Holes.json_list (List.map Holes.json_string
+                               (Option.fold ~none:[] ~some:wrong_items verdict));
+]
+
 let sweep_family sweep family =
   match Sys.getenv_opt sweep_variable with
   | None | Some "" ->
@@ -2202,6 +2244,7 @@ let sweep_family sweep family =
         assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
     let drawn = programs ~seed ~count family in
     let judged = judge_all (sweep.judge family) (List.filter sweep.keep drawn) in
+    write_rows ~variable:rows_variable ~case:(sweep_case sweep family) ~row:sweep_row judged;
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
     let count kind = List.length (List.filter (fun (_, verdict) -> kind verdict) judged) in
@@ -2235,6 +2278,26 @@ let check_raised () =
     assert_equal ~printer:Fun.id ("2 reports for " ^ List.hd sources) msg
   | judged -> assert_failure (String.concat "\n" (List.map (fun (source, verdict) ->
       source ^ ": " ^ Option.fold ~none:"none" ~some:show_verdict verdict) judged))
+
+let check_rows () =
+  let source = {|let f = fun u -> "\?"|} in
+  List.iter (fun (verdict, mark, shown, wrong) ->
+      assert_equal ~printer:Fun.id
+        (sp {|{"program": "let f = fun u -> \"\\?\"", "mark": "%s", "verdict": %s, "wrong": [%s]}|}
+           mark shown wrong)
+        (Holes.json_object (sweep_row (source, verdict)))) [
+    None, "-", "null", "";
+    Some Agrees, "=", {|"Agrees"|}, "";
+    Some Incomplete, "i", {|"Incomplete"|}, "";
+    Some Unsettled, "?", {|"Unsettled"|}, "";
+    Some Refused, "r", {|"Refused"|}, "";
+    Some (Admits "4 u+1"), "!", {|"Admits \"4 u+1\""|}, {|"admits 4", "admits u+1"|};
+    Some (Excludes "0"), "!", {|"Excludes \"0\""|}, {|"excludes 0"|};
+    Some (Admits_and_excludes ("4", "0")), "!", {|"Admits_and_excludes (\"4\", \"0\")"|},
+    {|"admits 4", "excludes 0"|};
+    Some Refuses_needlessly, "!", {|"Refuses_needlessly"|}, {|"refuses needlessly"|};
+    Some (Raised "Not_found"), "!", {x|"Raised {|Not_found|}"|x}, {|"raised Not_found"|};
+  ]
 
 let check_conclusion () =
   let finished case unlisted = { case; drawn = 9; judged = 7; raised = 1; unlisted } in
@@ -2849,6 +2912,7 @@ let tests = suite_name >::: [
         family.name >:: (fun () -> check_family judge_refused family)) refused_families;
     "#1207: a program that stops the judge does not stop a sweep" >:: check_raised;
     "#1207: the last line tells a full sweep from a short one" >:: check_conclusion;
+    "#1283: a row states what its verdict gets wrong" >:: check_rows;
   ] @ List.map (fun sweep ->
     sweep.title >::: List.map (fun family ->
         family.name >:: (fun () -> sweep_family sweep family)) sweep.swept) sweeps

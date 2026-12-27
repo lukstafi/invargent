@@ -598,26 +598,12 @@ let claim_of_verdict = function
   | Holds claim | Rejected claim | Gave_up claim | Timed_out (Some claim) -> Some claim
   | No_claim | Timed_out None | Raised _ -> None
 
-(** Writes one JSON object per program to a new file of the directory that
-    {!rows_variable} names, for a comparison of two builds. The directory must
-    exist. Anything already at the file's path, a link or a device included,
-    fails the family, and nothing is overwritten. *)
-let write_rows family judged = match Sys.getenv_opt rows_variable with
-  | None | Some "" -> ()
-  | Some dir ->
-    let name = String.map (function
-        | 'a'..'z' | 'A'..'Z' | '0'..'9' as c -> c
-        | _ -> '_') family.name in
-    let ch = open_out_gen [Open_wronly; Open_creat; Open_excl; Open_binary] 0o644
-        (Filename.concat dir (name ^ ".jsonl")) in
-    Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
-        List.iter (fun (source, verdict) ->
-            let claim = Option.bind verdict claim_of_verdict in
-            Printf.fprintf ch "%s\n" (Holes.json_object [
-                "program", Holes.json_string source;
-                "mark", Holes.json_string (String.make 1 (mark verdict));
-                "claim", Option.fold ~none:"null" ~some:(fun c ->
-                    Holes.json_string (show_claim c)) claim])) judged)
+let sweep_row (source, verdict) = [
+  "program", Holes.json_string source;
+  "mark", Holes.json_string (String.make 1 (mark verdict));
+  "claim", Option.fold ~none:"null" ~some:(fun c -> Holes.json_string (show_claim c))
+    (Option.bind verdict claim_of_verdict);
+]
 
 let sweep_family family =
   match Sys.getenv_opt sweep_variable with
@@ -625,7 +611,7 @@ let sweep_family family =
     skip_if true ("a wide sweep; set " ^ sweep_variable ^ "=1 to run it")
   | Some _ ->
     let judged = judge_all family.programs in
-    write_rows family judged;
+    HoleFillTest.write_rows ~variable:rows_variable ~case:family.name ~row:sweep_row judged;
     let count p = List.length (List.filter (fun (_, v) -> p v) judged) in
     let raised = count (function Some (Raised _) -> true | _ -> false) in
     Printf.printf "%s: %d programs, %d claims, %d confirmed\n%!" family.name

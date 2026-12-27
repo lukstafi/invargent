@@ -1,10 +1,13 @@
 (* Usage: ocaml hole_programs.ml FILE...
+          ocaml hole_programs.ml -first NAME FILE
    Read OCaml sources with the compiler's own lexer. For each string that holds
    a "?", print the string's length in bytes, a newline and the string. A string
    is a literal, or literals joined by [^]. In such a chain, a name stands for the last string that an
    earlier [let name = ...] gave it. Any other operand ends the chain, and
    what stands on either side of it is read on its own. Scopes, applications
-   and format directives are not read. A lexical error stops the script. *)
+   and format directives are not read. A lexical error stops the script.
+   With [-first], print in the same way the literal of the first [let NAME = ...]
+   in the file, and stop when there is none or when [^] follows the literal. *)
 #directory "+compiler-libs";;
 #load "ocamlcommon.cma";;
 
@@ -18,6 +21,8 @@ let tokens path =
     | token -> read (token :: acc) in
   read []
 
+let print text = Printf.printf "%d\n%s" (String.length text) text
+
 let programs path =
   let named = Hashtbl.create 64 in
   let operand = function
@@ -30,8 +35,7 @@ let programs path =
        | Some more -> chain (text ^ more) rest
        | None -> text, all)
     | rest -> text, rest in
-  let emit text =
-    if String.contains text '?' then Printf.printf "%d\n%s" (String.length text) text in
+  let emit text = if String.contains text '?' then print text in
   let rec scan = function
     | Parser.LET :: LIDENT name :: EQUAL :: token :: rest when operand token <> None ->
       let text, rest = chain (Option.get (operand token)) rest in
@@ -48,6 +52,18 @@ let programs path =
     | [] -> () in
   scan (tokens path)
 
+let first name path =
+  let rec find = function
+    | Parser.LET :: LIDENT bound :: EQUAL :: STRING (text, _, _) :: next :: _
+      when bound = name && next <> Parser.INFIXOP1 "^" -> print text
+    | Parser.LET :: LIDENT bound :: EQUAL :: _ when bound = name ->
+      failwith (path ^ ": the first " ^ name ^ " is not one string literal")
+    | _ :: rest -> find rest
+    | [] -> failwith (path ^ " binds no " ^ name) in
+  find (tokens path)
+
 let () =
   set_binary_mode_out stdout true;
-  List.iter programs (List.tl (Array.to_list Sys.argv))
+  match List.tl (Array.to_list Sys.argv) with
+  | ["-first"; name; path] -> first name path
+  | paths -> List.iter programs paths
