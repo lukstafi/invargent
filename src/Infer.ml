@@ -7873,14 +7873,17 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               (sep_formula given_sep @ sep_formula sep) in
           let defs, num = define_away (fun v -> not (VarSet.mem v vs)) num in
           List.filter (fun a -> VarSet.subset (fvs_atom a) vs) (num @ defs others), defs in
-        (* The parts of a call's type that stand for variables in [vs]. *)
-        let rec passed vs acc = function
+        (* The parts of a call's type that stand for variables in [vs], and
+           those that stand for another numeric term over [vs], as [-n]. *)
+        let rec passed vs (sb, terms as acc) = function
           | TCons (c, args), TCons (c', args')
             when c = c' && List.compare_lengths args args' = 0 ->
             List.fold_left (passed vs) acc (List.combine args args')
           | Fun (a, b), Fun (a', b') -> passed vs (passed vs acc (a, a')) (b, b')
           | t, t' -> match var_of_typ t with
-            | Some v when VarSet.mem v vs -> VarMap.add v (t', h.hole_loc) acc
+            | Some v when VarSet.mem v vs -> VarMap.add v (t', h.hole_loc) sb, terms
+            | None when is_numeric_sort (typ_sort t)
+                     && not (VarSet.disjoint vs (fvs_typ t)) -> sb, (t, t') :: terms
             | _ -> acc in
         (* The type variables of a call that stand for a part of [t]. Such a
            call is an alias of the hole, or returns the hole's value, and its own
@@ -7914,12 +7917,22 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             let def' = subst_typ aliases
                 (subst_typ sep.cnj_typ (subst_typ cnj_typ def)) in
             let aliases = aliased ~own aliases (def', call) in
-            let sb = passed vs VarMap.empty (def', subst_typ aliases call) in
+            let sb, terms = passed vs (VarMap.empty, []) (def', subst_typ aliases call) in
+            (* Such a term need not give its variables, as [2 n = k] does not
+               give [n], so the call has its own ones and an equation. *)
+            let _, ren = freshening (VarSet.elements (VarSet.filter (fun v ->
+                VarSet.mem v vs && not (VarMap.mem v sb)) (fvs_typs (List.map fst terms)))) in
+            let sb = VarMap.fold (fun v w -> VarMap.add v (TVar w, h.hole_loc)) ren sb in
+            let vs = List.fold_left (fun vs t -> VarSet.union (own (fvs_typ t)) vs) vs
+                (List.map snd terms @ List.map (fun (_, (t, _)) -> t) (varmap_to_assoc sb)) in
+            let equations = List.filter (fun a -> VarSet.subset (fvs_atom a) vs)
+                (List.concat_map (fun (t, t') ->
+                     index_equations_of (Eqty (subst_typ sb t, t', h.hole_loc))) terms) in
             at_calls ~own ((def, call) :: seen) aliases
-              (VarMap.fold (fun _ (t, _) vs -> VarSet.union (own (fvs_typ t)) vs) sb vs,
+              (vs,
                List.filter (fun a -> VarMap.exists (fun v _ ->
                    VarSet.mem v (fvs_atom a)) sb) facts
-               |> subst_formula sb |> List.rev_append facts) in
+               |> subst_formula sb |> List.rev_append facts |> List.rev_append equations) in
         (* One input that reaches an arm is enough, so the inputs under which a
            conditional requirement holds can serve. The hole must not decide its
            premise. Only an arm that depends on the hole asks for these. *)
