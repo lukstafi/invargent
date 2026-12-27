@@ -752,6 +752,19 @@ let infer_source ?check ?on_written_schemes ?extra_layers ?fixture source =
   | None -> infer ()
   | Some (case, name) -> with_fixture_pass_count ~case name infer
 
+(* Solve the constraint of the whole program at once. *)
+let solve_mockup source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let prog = Infer.normalize_program
+      (InvarGenT.parse (Lexing.from_string source)) in
+  let new_ex_types, preserve, cn = Infer.infer_prog_mockup prog in
+  let q, cn = Infer.prenexize cn in
+  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q cn in
+  let brs = Infer.simplify preserve q brs in
+  ignore (SearchReplays.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
+            q new_ex_types exty_res_of_chi brs)
+
 let check_and_run ?expect_output annot =
   InvarGenT.check_annotated annot;
   let ml, ch = Filename.open_temp_file "invargent_inline_" ".ml" in
@@ -26134,16 +26147,7 @@ external let b : Cell 2 = "2"
              let _, annot = infer_source ~check:true (two "Cell n → Cell n") in
              ignore (compile_exported_ml ~run_suffix:"let () = assert (g () = (1, 2))" annot));
            "the constraint of the whole program has an answer" >:: (fun () ->
-             Terms.reset_state ();
-             Infer.reset_state ();
-             let prog = Infer.normalize_program
-                 (InvarGenT.parse (Lexing.from_string (two "Cell n → Cell n"))) in
-             let new_ex_types, preserve, cn = Infer.infer_prog_mockup prog in
-             let q, cn = Infer.prenexize cn in
-             let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q cn in
-             let brs = Infer.simplify preserve q brs in
-             ignore (SearchReplays.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
-                       q new_ex_types exty_res_of_chi brs));
+             solve_mockup (two "Cell n → Cell n"));
            "a use still gets the index of its argument" >:: (fun () ->
              List.iter (fun scheme ->
                  refused "The numeric constraints that hold in an arm contradict each other"
@@ -26228,6 +26232,138 @@ Hole in g : ∀k. Integer k → Integer k
     need : ∀n[1 ≤ n]. Integer n → Integer n
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+         ]);
+      "#1266: a constructor binds the variables it does not list" >:::
+        (let cells = {|external type Cell : num = "int"
+external let a : Cell 1 = "1"
+external let b : Cell 2 = "2"
+external let same : ∀n. Cell n → Cell n → Bool = "fun x y -> x = y"
+|} in
+         let box quantifier =
+           cells ^ "datatype Box\ndatacons Bx : " ^ quantifier ^ "Cell n ⟶ Box\n" in
+         let quantifiers = [""; "∀n. "] in
+         let type_of ?(check = true) x program =
+           let sigs, _ = infer_source ~check program in
+           Terms.pr_to_str Terms.pr_typscheme (List.assoc x sigs) in
+         let same = assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id in
+         let refused ?(flags = []) needle program =
+           let status, out, _ =
+             run_cli_on_source ~streams:Merged (flags @ ["-no_ml"]) program in
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+           assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
+             (contains out needle) in
+         (* The search itself must refuse, not only the checker. *)
+         let search_refuses needle program =
+           List.iter (fun flags -> refused ~flags needle program) [[]; ["-no_check"]] in
+         let pair = "let h = (Bx a, Bx b)\n" in
+         let mixed = "let f = fun x y -> match x, y with Bx c, Bx d -> same c d\n" in
+         [
+           "one use at each of two indices" >:: (fun () ->
+             List.iter (fun check ->
+                 List.iter (fun q -> same "(Box, Box)" (type_of ~check "h" (box q ^ pair)))
+                   quantifiers)
+               [false; true];
+             let _, annot = infer_source ~check:true (box "" ^ pair) in
+             ignore (compile_exported_ml
+                       ~run_suffix:"let () = match h with Bx x, Bx y -> assert ((x, y) = (1, 2))"
+                       annot));
+           "the constraint of the whole program has an answer" >:: (fun () ->
+             solve_mockup (box "" ^ pair));
+           "two boxes need not hide the same index" >:: (fun () ->
+             List.iter (fun q -> search_refuses abduction_failed_msg (box q ^ mixed))
+               quantifiers);
+           "one box hides one index" >:: (fun () ->
+             List.iter (fun q ->
+                 same "Box → Bool"
+                   (type_of "f" (box q ^ "let f = fun x -> match x with Bx c -> same c c\n")))
+               quantifiers);
+           "arms at different private indices are all reachable" >:: (fun () ->
+             List.iter (fun q ->
+                 same "W → W → Bool" (type_of "f" ({|datatype V : num
+datacons One : V 1
+datacons Two : V 2
+datatype W
+datacons Wr : |} ^ q ^ {|V n ⟶ W
+let f = fun x y ->
+  match x, y with
+  | Wr One, Wr One -> True
+  | Wr One, Wr Two -> False
+  | Wr Two, Wr One -> False
+  | Wr Two, Wr Two -> True
+|})))
+               quantifiers);
+           "a private index beside one of the result type" >:: (fun () ->
+             let program = cells ^ {|datatype T : num
+datacons K : ∀[n ≤ 1]. Cell n * Cell m ⟶ T m
+let snd = fun x -> match x with K (_, d) -> d
+let g = (K (a, a), snd (K (a, b)))
+|} in
+             same "∀n. T n → Cell n" (type_of "snd" program);
+             same "(T 1, Cell 2)" (type_of "g" program);
+             refused abduction_failed_msg (program ^ "let bad = K (b, a)\n");
+             search_refuses abduction_failed_msg
+               (program ^ "let bad = fun x -> match x with K (c, d) -> same c d\n"));
+           "a compound index of the result type" >:: (fun () ->
+             let program = cells ^ {|datatype T : num
+datacons K : Cell n ⟶ T (n + 1)
+let get = fun x -> match x with K c -> c
+let g = (K a, get (K b))
+|} in
+             same "∀n. T (n + 1) → Cell n" (type_of "get" program);
+             same "(T 2, Cell 2)" (type_of "g" program));
+           "variables of the other sorts" >:: (fun () ->
+             List.iter (fun (decls, uses, mixed) ->
+                 same "(B, B)" (type_of "g" (decls ^ uses));
+                 search_refuses "No answer in type: term abduction failed" (decls ^ mixed))
+               [{|external let eq : ∀a. a → a → Bool = "fun x y -> x = y"
+datatype B
+datacons Bx : a ⟶ B
+|}, "let g = (Bx 1, Bx True)\n",
+                "let f = fun x y -> match x, y with Bx c, Bx d -> eq c d\n"];
+             List.iter (fun program -> same "(B, B)" (type_of "g" program))
+               [{|order Lo ≤ Hi
+datatype Level : order
+external let lo : Level Lo = "Obj.magic 0"
+external let hi : Level Hi = "Obj.magic 1"
+datatype B
+datacons Bx : Level o ⟶ B
+let g = (Bx lo, Bx hi)
+|};
+                {|lattice IO, Exn
+datatype Eff : lattice
+external let io : Eff IO = "Obj.magic 0"
+external let exn : Eff Exn = "Obj.magic 1"
+datatype B
+datacons Bx : Eff e ⟶ B
+let g = (Bx io, Bx exn)
+|}]);
+           "the interface repeats the declaration, verifies and exports its clauses" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1266_" (fun dir ->
+                 let file = Filename.concat dir "p.gadt" in
+                 write_text_file file (box "" ^ pair);
+                 let run flags =
+                   let st, out, _ = run_cli ~streams:Merged (flags @ ["-no_ml"; file]) in
+                   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st in
+                 run ["-horn"; Filename.concat dir "p.smt2"; "-horn_check_answer"];
+                 let interface = input_file (Filename.concat dir "p.gadti") in
+                 assert_bool interface
+                   (contains interface "datacons Bx : Cell n ⟶ Box\n");
+                 run ["-verify"]));
+           "a hole report names the two private indices apart" >:: (fun () ->
+             List.iter (fun q ->
+                 let decl = "datatype Box\ndatacons Bx : " ^ q ^ "Cell n ⟶ Box\n" in
+                 assert_hole_report ("external type Cell : num = \"int\"\n" ^ decl ^
+{hole|let f : Box → Box → Bool = fun x y -> match x, y with Bx c, Bx d -> ?
+|hole}) {hole|File "<src>", line 4, characters 72-73:
+Hole in f : Box → Box → Bool
+  goal: Bool
+  x : Box
+  y : Box
+  d : Cell k
+  c : Cell n
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole})
+               quantifiers);
          ]);
       "#1042: a returned package takes the identity of the written result" >:::
         (let producers =
