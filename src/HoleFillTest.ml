@@ -1676,7 +1676,8 @@ let f = fun u -> let _ = half ? in True|},
   ];
   packed_match, [
     (* One package around the match would make [x] 0. With a package in each
-       branch, any type fits. *)
+       branch, any type fits. The programs where only some fillings refute the
+       report are in [escapes]. *)
     {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> 0) in True) ?|},
     "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
     {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> x) in True) ?|},
@@ -1687,57 +1688,15 @@ let f = fun u -> let _ = half ? in True|},
     "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
     {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> (match u with True -> x | False -> 0)) in True) ?|},
     "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
-    (* The branches relate [u] to 0 before the hole. *)
-    {|let f = fun u -> let k = efunction y -> (match y with True -> u | False -> 0) in (fun x -> let _ = Two (x, u) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    (* No premise separates these branches, so the hole has their equations in
-       scope. *)
-    {|let f = fun u -> let k = efunction y -> (match y with a -> u | b -> 0) in (fun x -> let _ = Two (x, u) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
     (* Callers choose [a]. *)
     {|let f : ∀a. Bool → a → Bool = fun b z -> (fun x -> let k = efunction y -> (match y with True -> x | False -> z) in True) ?|},
     "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
     (* [u + 1] fits, and it does not have the type of [u]. *)
     {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> u) in True) ?|},
     "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
-    (* The goal is right, but the branches make [u] 0. The report would exclude
-       [u + 1], which fits where [u] is -1. *)
-    {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = below x 3 in positive (neg x)) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    (* The branches make [u] 0. The filling [u] is a Boolean, and
-       [positive (u + -1)] fits where [u] is an integer. *)
-    {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, True) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    {|let f = fun u -> let _ = u + 1 in (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, True) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    {|let f = fun u -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = ? in True|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refuses_needlessly;
-    (* The type of [p] has a package beside the number that the branches make
-       0. *)
-    {|external let upz : ∀n. Integer n → ∃k[k = max (n, 0)]. Integer k = "fun x -> max x 0"
-let f = fun p -> (fun x -> let (u, h) = p in let _ = Two (h, upz) in let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, 1) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    (* [x] has the index of [u], and only [z] has to be positive. *)
-    {|let f = fun u z -> (fun x -> let _ = Two (x, u) in let k = efunction y -> (match y with True -> u | False -> z) in let _ = positive z in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    {|let f = fun u z -> (fun x -> let _ = x + 1 in let k = efunction y -> (match y with True -> x | False -> z) in let _ = positive z in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    (* The branches give [x] the index of [u], which nothing bounds. *)
-    {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> u) in x + 1) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    {|let f = fun u -> (fun x -> let _ = x + 1 in let k = efunction y -> (match y with True -> x | False -> u) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    (* No variable at the hole has the type of [w]. *)
-    {|let f = fun u -> (fun x -> let _ = x + 1 in let g = fun w -> (let k = efunction y -> (match y with True -> x | False -> w) in positive w) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    {|let f = fun u -> (fun x -> let g = fun w -> (let k = efunction y -> (match y with True -> x + 1 | False -> neg w) in positive w) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    (* The branches give the two parts of the pair one type. *)
-    {|external let flip : ∀a, b. (a, b) → (b, a) = "fun (x, y) -> (y, x)"
-let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> flip x) in True) ?|},
-    "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
-    (* The use of what [k] holds makes [x] 0. The constraint of a match packed
-       branch by branch does not say so. *)
+    (* No filling refutes the report [Integer 0] that is withheld here. The use
+       of what [k] holds makes [x] 0 even with a package in each branch, but the
+       constraint does not say so. *)
     {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> neg x | False -> x) in let m = fun y -> (let r = k True in let _ = Two (r, 0) in True) in (match u with True -> True | False -> positive x)) ?|},
     "unavailable: hole requirement depends on an index or a type that inference picked", Refused;
     (* These hold whichever way inference packs the match. *)
@@ -2456,8 +2415,8 @@ let check_deciding (source, keeps, kills) =
     assert_equal ~msg:source ~printer:Fun.id Terms.unreachable_arm_msg msg
   | () -> assert_failure (sp "inference accepts %s in %s" kills source)
 
-(* Fillings that inference accepts, although each contradicts the index that the
-   hole's report would name (#1211). *)
+(* Fillings that inference accepts, although each contradicts an index or a type
+   that the hole's report would name (#1211, #1254). *)
 let escapes =
   let issue =
     {|let f = fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|}
@@ -2491,6 +2450,47 @@ let f : ∀c, m, k[c = Kind (Integer m) ∧ 0 ≤ k ∧ k ≤ m]. Integer k → 
 |},
   {|let f : ∀n[-3 ≤ n]. Signed n → Integer n → Bool = fun s u -> let h = ? in let m = function y when u <= 2 -> below u h | _ -> True in let m = function y when u <= -1 -> below h u | _ -> True in True|},
   "grow u";
+  (* The branches of [k] relate [u] to 0 before the hole (#1254). *)
+  "", {|let f = fun u -> let k = efunction y -> (match y with True -> u | False -> 0) in (fun x -> let _ = Two (x, u) in True) ?|},
+  "four";
+  (* No premise separates these branches, so the hole has their equations in
+     scope. *)
+  "", {|let f = fun u -> let k = efunction y -> (match y with a -> u | b -> 0) in (fun x -> let _ = Two (x, u) in True) ?|},
+  "four";
+  (* The goal would be right, but the branches make [u] 0, and [u + 1] fits where
+     [u] is -1. *)
+  "", {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = below x 3 in positive (neg x)) ?|},
+  "(u + 1)";
+  (* Here [u] can be a Boolean, or an integer from 1. *)
+  "", {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, True) in True) ?|},
+  "u";
+  "", {|let f = fun u -> let _ = u + 1 in (fun x -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, True) in True) ?|},
+  "(positive (u + -1))";
+  "", {|let f = fun u -> let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = ? in True|},
+  "(positive (u + -1))";
+  (* The type of [p] has a package beside the number that the branches make 0. *)
+  "", {|external let upz : ∀n. Integer n → ∃k[k = max (n, 0)]. Integer k = "fun x -> max x 0"
+let f = fun p -> (fun x -> let (u, h) = p in let _ = Two (h, upz) in let k = efunction y -> (match y with True -> 0 | False -> u) in let _ = Two (x, 1) in True) ?|},
+  "(let (v, _) = p in v)";
+  (* Only [z] has to be positive. *)
+  "", {|let f = fun u z -> (fun x -> let _ = Two (x, u) in let k = efunction y -> (match y with True -> u | False -> z) in let _ = positive z in True) ?|},
+  "minus";
+  "", {|let f = fun u z -> (fun x -> let _ = x + 1 in let k = efunction y -> (match y with True -> x | False -> z) in let _ = positive z in True) ?|},
+  "minus";
+  (* The branches give [x] the index of [u], which nothing bounds. *)
+  "", {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> u) in x + 1) ?|},
+  "(u + 1)";
+  "", {|let f = fun u -> (fun x -> let _ = x + 1 in let k = efunction y -> (match y with True -> x | False -> u) in True) ?|},
+  "(u + 1)";
+  (* No variable at the hole has the type of [w]. *)
+  "", {|let f = fun u -> (fun x -> let _ = x + 1 in let g = fun w -> (let k = efunction y -> (match y with True -> x | False -> w) in positive w) in True) ?|},
+  "minus";
+  "", {|let f = fun u -> (fun x -> let g = fun w -> (let k = efunction y -> (match y with True -> x + 1 | False -> neg w) in positive w) in True) ?|},
+  "four";
+  (* The branches give the two parts of the pair one type. *)
+  "", {|external let flip : ∀a, b. (a, b) → (b, a) = "fun (x, y) -> (y, x)"
+let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> flip x) in True) ?|},
+  "(1, True)";
 ]
 
 (* A function in scope that returns a package changes no report. *)
