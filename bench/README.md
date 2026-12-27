@@ -379,11 +379,18 @@ Two workers each run one program at a time, first with `z3 -in` and then
 with `cvc5 --incremental`. Both runs use the manifest flags, with `-auto`
 replaced by the [winning settings](#the-benchmark-set), the default
 resource limits and `-check_timeout 60000`. The driver keeps the two
-`-check_log` transcripts under a fresh directory for each program. It
-stops without a table if a compiler run exceeds 600 s, a solver fails,
-a session is interrupted or the two streams of SMT commands differ after
-removing solver options for time and resources and collapsing each
-portfolio into one check. A portfolio contributes its final answer.
+`-check_log` transcripts under a fresh directory for each program. A
+portfolio contributes its final answer.
+
+A program fails if a compiler run exceeds 600 s, a solver fails, a session
+is interrupted or the two streams of SMT commands differ. The comparison of
+streams ignores solver options for time and resources and counts each
+portfolio as one check. After a failure the script still runs the remaining
+programs. It reports every failed program on stderr, exits with status 1
+and prints no table, so the redirected `checker_solvers.csv` is empty. The
+finished rows are in `$scratch/INCOMPLETE-checker_solvers-*.csv`, whose
+header counts them as, say, `249 of 251`. `gen_numbers.py` refuses that
+file too.
 
 The `z3` and `cvc5` columns give the compiler outcome. Both accepted 238
 programs and rejected 13 before a final answer. Four accepted programs

@@ -10,17 +10,23 @@ last query in the common command prefix. Every published count covers
 the full stream. No Horn export, arbitrary SMT-LIB or user-supplied logs.
 Read tagged checker failures and the ordinary benchmark
 refusals below from the CLI. On success require exactly one unindented
--time summary in joined stdout and stderr, as in evaluate.py. Abort on
-compiler timeouts or tool errors.
+-time summary in joined stdout and stderr, as in evaluate.py.
+
+A refused log, a compiler timeout or a tool error fails its program alone.
+Run the other programs, report every failure on stderr, and exit 1 without
+a table. The finished rows then go to a file in the scratch parent named
+INCOMPLETE-checker_solvers-*.csv. Any other error, such as a full disk,
+aborts the run and keeps only the transcripts.
 
 The scratch parent must be an existing directory. All writes start at
-absent paths inside fresh private directories. No existing file, link,
-FIFO, device, descriptor path or other destination is supported. The
-completed CSV goes to stdout.
+absent paths: the incomplete file itself, and the rest inside fresh private
+directories. No existing file, link, FIFO, device, descriptor path or other
+destination is supported. The completed CSV goes to stdout.
 
 Programs named after the scratch directory restrict the run to those rows.
 The header of such a table reads "programs: N of M", which gen_numbers.py
-refuses, so a trial cannot be published by mistake.
+refuses, so a trial cannot be published by mistake. An incomplete file has
+the same header.
 """
 
 import sys
@@ -175,6 +181,23 @@ def benchmark(row, args):
             exceptions, flags, digest]
 
 
+def attempt(row, args):
+    """Return a program's failure, so that it does not cancel the other programs."""
+    try:
+        return benchmark(row, args)
+    except (ValueError, RuntimeError) as exc:
+        return exc
+
+
+def write_table(out, toolchain, limits, results, total):
+    count = f"programs: {len(results)}" + (f" of {total}" if len(results) < total else "")
+    for line in (*toolchain, count, *limits):
+        print("# " + line, file=out)
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(["program", "z3", "cvc5", *COLUMNS, "exceptions", "flags", "fixture_sha256"])
+    writer.writerows(results)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path)
@@ -190,20 +213,26 @@ def main():
     if not names or len(set(names)) != len(names) or not all(re.fullmatch(r"\w+", n) for n in names):
         parser.error("expected distinct fixture names")
     ev.prepare_compiler()
-    header = ev.toolchain() + [
-        f"programs: {len(rows)}" + (f" of {len(manifest)}" if len(rows) < len(manifest) else ""),
+    toolchain = ev.toolchain()
+    limits = [
         "cvc5: " + ev.first_line(["cvc5", "--version"]),
         "limits: 600 s per compiler run, " + ev.format_checker_limit(ev.effective_check_timeout(args))]
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda row: benchmark(row, args), rows))
-    except ValueError as exc:
-        parser.exit(1, f"{exc}\n")
-    for line in header:
-        print("# " + line)
-    writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["program", "z3", "cvc5", *COLUMNS, "exceptions", "flags", "fixture_sha256"])
-    writer.writerows(results)
+    results, failed = [], []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for name, result in zip(names, pool.map(lambda row: attempt(row, args), rows)):
+            if isinstance(result, Exception):
+                failed.append(name)
+                print(result, file=sys.stderr, flush=True)
+            else:
+                results.append(result)
+    if failed:
+        with tempfile.NamedTemporaryFile(
+                "w", dir=args.scratch, prefix="INCOMPLETE-checker_solvers-", suffix=".csv",
+                encoding="utf-8", newline="", delete=False) as out:
+            write_table(out, toolchain, limits, results, len(manifest))
+        parser.exit(1, f"No table: {len(failed)} of {len(rows)} programs failed: {', '.join(failed)}\n"
+                       f"Finished rows: {out.name}\n")
+    write_table(sys.stdout, toolchain, limits, results, len(manifest))
 
 
 if __name__ == "__main__":
