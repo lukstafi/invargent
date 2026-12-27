@@ -1698,6 +1698,11 @@ let unconfirmed item msg =
 let refused_edit item msg =
   Printf.sprintf "inference does not type %s with this guard: %s" item msg
 
+(* The same for an edit whose arithmetic could break another definition (#1238). *)
+let goals_lost =
+  "this guard brings the first arithmetic into the program, and that turns off \
+   the assertion goals that its assert false arms may need"
+
 let apply_guard source =
   let r, _ = single_guard source in
   match Holes.guard_replacement ~source r with
@@ -11207,8 +11212,46 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
         \    (match prior with r when 1 <= r && r <= size -> assert false | _ -> 0)\n" in
       ignore (infer_source (run "1 <= y"));
       check_guard_withheld ~edit:"3 <= 2 * size + y"
-        ~reason:(refused_edit "run" abduction_failed_msg)
-        (needs_more "n = 1") (run "?"));
+        ~reason:goals_lost (needs_more "n = 1") (run "?"));
+  "#1238 guard: an edit with arithmetic leaves the other definitions their assertion goals" >:: (fun () ->
+      let less = "external let less : ∀i, j[i + 1 ≤ j]. Integer i → Integer j → () = \"fun _ _ -> ()\"\n" in
+      let f = "let f : ∀i, j. Integer i → Integer j → () = fun x y -> if ? then less x y else ()\n" in
+      let run =
+        "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n\
+         let rec run : ∀x,n[1≤x ∧ x≤n ∧ n≤2]. Integer n → Nat →\n\
+        \  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -x,x+1 + -l)≤0]. Integer l =\n\
+        \  fun size -> efunction\n\
+        \  | Z -> 0\n\
+        \  | S d -> let prior = run size d in\n\
+        \    (match prior with r when 1 <= r && r <= size -> assert false | _ -> 0)\n" in
+      let edit = "x + 1 <= y" and offered = check_guard_offered ~run:"let () = f 1 2\n" in
+      (* [run] needs the goals, whether it comes after [f] or before it. *)
+      List.iter (check_guard_withheld ~edit ~reason:goals_lost (needs_more "n = 1"))
+        [less ^ f ^ run; less ^ run ^ f];
+      (* A comparison of two variables is not arithmetic. *)
+      offered ~edit:"x <= y" (replace_once ~sub:"i + 1 ≤ j" ~by:"i ≤ j" (less ^ f) ^ run);
+      (* Without an [assert false], there are no goals to lose. *)
+      offered ~edit (less ^ f);
+      (* This arm needs no goal, but only a second inference of the whole program
+         would show it. The arm of a [test] counts too. *)
+      let checked = "fun x -> match x with y when y <= 0 -> assert false | _ -> ()" in
+      let harmless = "let g : ∀n[1 ≤ n]. Integer n → () = " ^ checked ^ "\n" in
+      let tested = "let rec g = fun y -> y\n\
+                    test (let rec h : ∀n[1 ≤ n]. Integer n → () = " ^ checked
+                   ^ " in let _ = h 1 in True)\n" in
+      List.iter (fun other ->
+          let source = less ^ f ^ other in
+          let _, g = single_guard source in
+          assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+            (Some goals_lost) g.Holes.guard_reason;
+          assert_equal ~msg:source None g.guard_edit;
+          ignore (infer_source (replace_once ~sub:"?" ~by:edit source));
+          (* The program's own arithmetic has already turned the goals off. *)
+          offered ~edit (source ^ "let two = 1 + 1\n"))
+        [harmless; tested];
+      (* So has this option. *)
+      let out, _ = assert_guard_cli ~args:["-disable"; "guard_erasure"] (less ^ f ^ harmless) in
+      assert_bool out (contains out ("suggest: " ^ edit)));
   "#1199 guard: the edit is inferred as an editor would write it" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -11860,7 +11903,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
           (Holes.Guard_undecided, Some (unproved "Quantifier violation"), None)
           (g.Holes.guard_outcome, g.guard_reason, g.guard_edit) in
       (* The first arithmetic in a program turns assertion goals off, and the
-         written bound on [l] needs them. So no proposal brings it, whether
+         written bound on [l] needs them. So no proposal brings it here, whether
          [run] uses [f], ignores it or comes before it. *)
       let sum = "external let need_sum : ∀i, j[3 ≤ 2 i + j]. Integer i → Integer j → () = \"fun _ _ -> ()\"\n" in
       let f = sum ^ "let f x y = if ? then need_sum x y else ()\n" in
@@ -11877,11 +11920,14 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
           undecided source;
           assert_rejects source (needs_more "n = 1") (splice_guard source sum_guard))
         [f ^ run "let () = f size y in "; f ^ run ""; run "" ^ f];
-      (* This caller would still type. The report gives the guard up all the
+      (* This definition would still type. The report gives the guard up all the
          same, because it does not infer the whole program again to find out. *)
-      let source = f ^ "let later () = f 0 3\n" in
+      let source = f ^ "let g : ∀n[1 ≤ n]. Integer n → () = \
+                        fun x -> match x with y when y <= 0 -> assert false | _ -> ()\n" in
       undecided source;
       ignore (infer_source (splice_guard source sum_guard));
+      (* No arm is [assert false], so there are no goals to lose (#1238). *)
+      guard_proposed (f ^ "let later () = f 0 3\n") sum_guard;
       (* This program has arithmetic of its own, so the guard changes nothing. *)
       guard_proposed (f ^ "let later () = f 0 (1 + 2)\n") sum_guard);
   "#1201 guard: an inconclusive check says why it gave up" >:: (fun () ->
