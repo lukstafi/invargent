@@ -10862,6 +10862,38 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
          eif ? then half x else (let rec h j = j in either (h x))" in
       assert_equal ~msg:after_others [Holes.Guard_not_needed; Guard_not_needed]
         (List.map (fun (_, g) -> g.Holes.guard_outcome) (guard_reports after_others)));
+  "#1257 guard: a report names the checker that did not answer" >:: (fun () ->
+      let source = "let f x = if ? then () else (let rec h j = () in h x)\nlet g y = ?" in
+      with_export_dir ~prefix:"invargent_no_solver_" (fun dir ->
+          let file = Filename.concat dir "p.gadt" in
+          write_text_file file source;
+          let no_programs = Filename.concat dir "bin" in
+          Unix.mkdir no_programs 0o700;
+          let without_z3 = Array.append [|"PATH=" ^ no_programs|]
+              (Array.of_list (List.filter (fun v -> not (String.starts_with ~prefix:"PATH=" v))
+                 (Array.to_list (Unix.environment ())))) in
+          let reports ?env guard args =
+            let status, out, err = run_cli_raw ?env ~streams:Split (args @ [file]) in
+            let shown = String.concat " " args ^ ":\n" ^ out ^ err in
+            assert_equal ~msg:shown ~printer:pr_process_status (Unix.WEXITED 1) status;
+            assert_bool shown (contains out guard);
+            (* The other hole keeps its own report. A hole that inference did
+               not reach would be listed too, without a goal. *)
+            if List.mem "-holes_json" args then
+              match jfield "holes" (decode_strict_utf8_json out) with
+              | `Arr [_; g] ->
+                assert_equal ~msg:shown (`Str "g", `Str "goal", `Bool true)
+                  (jfield "item" g, jfield "status" g, jfield "any_type" g)
+              | _ -> assert_failure ("expected two holes in JSON:\n" ^ out)
+            else
+              assert_bool shown (contains out "Hole in g : ∀a, b. a → b\n  goal: any type\n") in
+          let missing = "Checker: the SMT solver `z3 -in` is not installed or not in PATH." in
+          let unasked = "undecided (the branch does not check at the types inferred without it" in
+          reports "true (no guard needed)" [];
+          reports ~env:without_z3 ("undecided (" ^ missing) [];
+          reports ~env:without_z3 ({|"reason": "|} ^ missing) ["-holes_json"];
+          reports "undecided (Checker: cat answered " ["-check_solver"; "cat"];
+          reports ~env:without_z3 unasked ["-no_check"]));
   "#1155 guard: no claim that the program does not support" >:: (fun () ->
       let header = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
                     external let unknown : Bool = \"true\"\n" in

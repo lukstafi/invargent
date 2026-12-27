@@ -13,8 +13,9 @@ with the checker on, which needs `z3` on `PATH`. Only then can a report say that
 a guard hole needs no guard when a branch defines its own recursive function.
 The fillings are type-checked with the checker off in both cases.
 
-A compiler whose checker does not work reports as with `-no_check`, and does not
-say so. `--check` therefore stops unless each compiler first accepts one small
+A compiler whose checker does not work cannot make that claim. Its report gives
+the checker's error instead, or, before #1257, reads as with `-no_check`.
+`--check` therefore stops unless each compiler first accepts one small
 program, `PROBE`. That promises nothing about a checker that fails later.
 
 What it reads:
@@ -135,8 +136,8 @@ def run(compiler, program, timeout, check=False):
 
 
 def require_checker(name, compiler, timeout):
-    """Refuse a compiler whose checker does not work. It reports as with
-    `-no_check` and does not say so, and two such compilers would seem to agree."""
+    """Refuse a compiler whose checker does not work. Two such compilers would
+    seem to agree."""
     _, error = run(compiler, PROBE, timeout, check=True)
     if error:
         raise ToolError(f"{name} fails the checker's probe: {printable(error.strip())}")
