@@ -752,6 +752,19 @@ let infer_source ?check ?on_written_schemes ?extra_layers ?fixture source =
   | None -> infer ()
   | Some (case, name) -> with_fixture_pass_count ~case name infer
 
+(* Solve the constraint of the whole program at once. *)
+let solve_mockup source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let prog = Infer.normalize_program
+      (InvarGenT.parse (Lexing.from_string source)) in
+  let new_ex_types, preserve, cn = Infer.infer_prog_mockup prog in
+  let q, cn = Infer.prenexize cn in
+  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q cn in
+  let brs = Infer.simplify preserve q brs in
+  ignore (SearchReplays.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
+            q new_ex_types exty_res_of_chi brs)
+
 let check_and_run ?expect_output annot =
   InvarGenT.check_annotated annot;
   let ml, ch = Filename.open_temp_file "invargent_inline_" ".ml" in
@@ -26088,16 +26101,7 @@ external let b : Cell 2 = "2"
              let _, annot = infer_source ~check:true (two "Cell n → Cell n") in
              ignore (compile_exported_ml ~run_suffix:"let () = assert (g () = (1, 2))" annot));
            "the constraint of the whole program has an answer" >:: (fun () ->
-             Terms.reset_state ();
-             Infer.reset_state ();
-             let prog = Infer.normalize_program
-                 (InvarGenT.parse (Lexing.from_string (two "Cell n → Cell n"))) in
-             let new_ex_types, preserve, cn = Infer.infer_prog_mockup prog in
-             let q, cn = Infer.prenexize cn in
-             let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q cn in
-             let brs = Infer.simplify preserve q brs in
-             ignore (SearchReplays.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
-                       q new_ex_types exty_res_of_chi brs));
+             solve_mockup (two "Cell n → Cell n"));
            "a use still gets the index of its argument" >:: (fun () ->
              List.iter (fun scheme ->
                  refused "The numeric constraints that hold in an arm contradict each other"
@@ -26205,17 +26209,6 @@ external let same : ∀n. Cell n → Cell n → Bool = "fun x y -> x = y"
          (* The search itself must refuse, not only the checker. *)
          let search_refuses needle program =
            List.iter (fun flags -> refused ~flags needle program) [[]; ["-no_check"]] in
-         let mockup_answers program =
-           Terms.reset_state ();
-           Infer.reset_state ();
-           let prog = Infer.normalize_program
-               (InvarGenT.parse (Lexing.from_string program)) in
-           let new_ex_types, preserve, cn = Infer.infer_prog_mockup prog in
-           let q, cn = Infer.prenexize cn in
-           let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q cn in
-           let brs = Infer.simplify preserve q brs in
-           ignore (SearchReplays.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
-                     q new_ex_types exty_res_of_chi brs) in
          let pair = "let h = (Bx a, Bx b)\n" in
          let mixed = "let f = fun x y -> match x, y with Bx c, Bx d -> same c d\n" in
          [
@@ -26226,10 +26219,10 @@ external let same : ∀n. Cell n → Cell n → Bool = "fun x y -> x = y"
                [false; true];
              let _, annot = infer_source ~check:true (box "" ^ pair) in
              ignore (compile_exported_ml
-                       ~run_suffix:"let () = match h with Bx x, Bx y -> assert (Obj.magic x + Obj.magic y = 3)"
+                       ~run_suffix:"let () = match h with Bx x, Bx y -> assert ((x, y) = (1, 2))"
                        annot));
            "the constraint of the whole program has an answer" >:: (fun () ->
-             mockup_answers (box "" ^ pair));
+             solve_mockup (box "" ^ pair));
            "two boxes need not hide the same index" >:: (fun () ->
              List.iter (fun q -> search_refuses abduction_failed_msg (box q ^ mixed))
                quantifiers);
