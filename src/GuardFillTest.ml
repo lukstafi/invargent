@@ -440,7 +440,7 @@ let families = [
          "let h = fun y -> assert num y <= w; ()"; "let rec h y = less y (w + 1); ()";
          "let rec h : ∀i[i ≤ 0]. Integer i → () = fun y -> assert num y <= w; ()"]
         ["()"; "h 0"; "h x"; "h w"];
-    marks = "rrrrrrrr=rrrrrrrrrrrrr";
+    marks = "=rrr=rrr=rrrrrrrrrrr=r";
     known = [] };
   { name = "a definition that nothing calls"; step = 7;
     programs = combine uncalled guarded_loops

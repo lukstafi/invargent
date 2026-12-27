@@ -10678,7 +10678,8 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       refused ~caller:later ~expected:(Source "the inferred type needs more:\n  n = m")
         "a later parameter can differ" "fun y -> assert num (g x) <= y; assert num y <= (g x); ()";
       (* A witness bound before the binder cannot depend on it. *)
-      refused ~unverified:true ~caller:(pick ^ "let f : ∀n. Integer n → () = fun x -> ")
+      refused ~unverified:true ~expected:(needs_more "m = n")
+        ~caller:(pick ^ "let f : ∀n. Integer n → () = fun x -> ")
         "the witness precedes the binder" pinned_outside;
       (* A caller's assertion cannot repair a step that breaks identity. *)
       refused ~step:"g (k - 1) + 2" "the step adds one too many"
@@ -11186,6 +11187,75 @@ let f : ∀n. Integer n → %s = fun x ->
         ("\"status\": \"undecided\", \"condition\": [], \"carriers\": [], \
           \"else_status\": null, \"else_checks\": null, \"else_reason\": null, \
           \"reason\": \"" ^ fails ^ "\", \"replacement\": null"));
+  "#1241: a local let rec compares its argument to an index that nothing bounds" >:: (fun () ->
+      let header =
+        "external let pick : ∀m. () → Integer m = \"fun () -> 9\"\n\
+         datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n" in
+      let f body = header ^ "let f : ∀n. Integer n → P → () = fun x p -> " ^ body ^ "\n" in
+      let rec local_h = function
+        | Terms.Letrec (_, (sch, _, _), "h", _, _, _) -> Some sch
+        | Terms.Letin (_, _, _, body, _) | Terms.Letrec (_, _, _, _, body, _)
+        | Terms.AssertLeq (_, _, body, _) -> local_h body
+        | Terms.Lam (_, [_, _, body], _) -> local_h body
+        | _ -> None in
+      (* [scheme] is the type of [h] with [k] for its parameter and [m] for the
+         index that it takes from outside. *)
+      let infers scheme body =
+        let _, annot = infer_source (f body ^ "let run = f 2 (Pack 3)\n") in
+        check_and_run annot;
+        ignore (compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot);
+        match List.find_map (function
+            | Terms.ILetVal (_, _, e, _, _, _, _, _) -> local_h e
+            | _ -> None) annot with
+        | Some (([k], _, _) as sch) ->
+          let outer, _ = Terms.letrec_scope ~in_scope:(fun _ -> false) sch in
+          let shown = List.fold_left (fun shown (v, name) ->
+              replace_all ~sub:(Defs.var_str v) ~by:name shown)
+              (Terms.pr_to_str Terms.pr_typscheme sch)
+              (List.map (fun m -> m, "m") (Defs.VarSet.elements outer) @ [k, "k"]) in
+          assert_equal ~msg:body ~printer:Fun.id scheme shown
+        | _ -> assert_failure ("no type of h with one parameter: " ^ body) in
+      let below = "∀k[k ≤ m]. Integer k → ()" in
+      let h = "let w = pick () in let rec h y = assert num y <= w; () in " in
+      infers below (h ^ "()");
+      (* Each call bounds [w] from below, and none narrows [h]. *)
+      infers below (h ^ "(h x; h 5; h w)");
+      infers "∀k[m ≤ k]. Integer k → ()"
+        "let w = pick () in let rec h y = assert num w <= y; () in ()";
+      infers below
+        "let w = pick () in let rec h y = assert num y <= w; \
+         (if 9 <= y then () else h (y + 1)) in h 0";
+      (* Inference found this type before, and still does. *)
+      infers "∀k[k ≤ 0]. Integer k → ()"
+        "let w = pick () in assert num 0 <= w; let rec h y = assert num y <= w; () in ()";
+      let rejects expected body = assert_rejects body expected (f body) in
+      rejects Num_abduction (h ^ "(assert num w <= 0; h 5)");
+      (* The program has no name for the index of [w]. Its own [n] is another
+         index, so the message gives the name that the inferred type shows. *)
+      let shown bound =
+        match infer_source (f ("let w = pick () in let rec h : ∀" ^ bound ^ ". Integer " ^ bound
+                               ^ " → () = fun y -> assert num y <= w; () in ()")) with
+        | exception Defs.Report_toplevel (msg, _) ->
+          let after sub text =
+            let n = String.length sub in
+            let rec find i = if String.sub text i n = sub then i + n else find (i + 1) in
+            let from = find 0 in
+            let rec stop i = match text.[i] with ']' | '\n' -> i | _ -> stop (i + 1) in
+            String.sub text from (stop from - from) in
+          after ("needs more:\n  " ^ bound ^ " ≤ ") msg, after "[k ≤ " msg
+        | _ -> assert_failure "accepted" in
+      let missing, inferred = shown "i" in
+      assert_equal ~printer:Fun.id inferred missing;
+      assert_bool missing (missing <> "n");
+      (* The program can also use the generated name. *)
+      let renamed, _ = shown inferred in
+      assert_bool renamed (not (List.mem renamed [inferred; "n"; "k"]));
+      (* The index of [r] would have to be at least every index that [p] can
+         hold. The one that the arm picks for its [z] is out of scope at [h]. *)
+      rejects Num_abduction
+        "let r = (match p with Pack z -> let w = pick () in assert num z <= w; w) in \
+         let g = fun q -> (let rec l t = \
+         (let rec h y = assert num y <= r; () in ()) in l 0) in g ()");
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -11221,15 +11291,13 @@ let f : ∀n. Integer n → %s = fun x ->
         "match (if ? then (need_pos x; 4) else 4) with y when y <= " ^ bound ^ " -> () | _ -> ()" in
       withheld ~edit:"1 <= x" dead (matched "3");
       offered ~edit:"1 <= x" (matched "x");
-      (* The guard is right here, but inference does not find the types of a
-         [let rec] that compares its argument to an index nothing has bounded
-         yet. The program without the guard shows it, and so does a written
-         type for [h]. *)
-      let captured h = g ^ "let w = g x in let rec h " ^ h ^ "assert num y <= w; () in h 0" in
-      withheld hinted (captured "y = ");
+      let captured ?(arg = "0") h =
+        g ^ "let w = g x in let rec h " ^ h ^ "assert num y <= w; () in h " ^ arg in
+      offered (captured "y = ");
       offered (captured ": ∀i[i ≤ 0]. Integer i → () = fun y -> ");
-      assert_rejects "no guard" Num_abduction
-        (header ^ unit ^ "let w = any () in let rec h y = assert num y <= w; () in ()");
+      (* The result of [g] is 0, so [h] refuses 1. *)
+      check_guard_withheld ~reason:"a caller's assertion fails on the shared result" Num_deadcode
+        (header ^ unit ^ captured ~arg:"1" "y = " ^ "\n");
       let uncalled arms h =
         "let rec g k = if ? then (need_pos k; " ^ arms ^ " in let rec h " ^ h
         ^ "assert num 1 <= y; let rec j : ∀m. Integer m → () = fun v -> let z = any () in \
@@ -11535,7 +11603,8 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
        | exception Terms.NoAnswer (Num_sort, msg, _, _) ->
          assert_bool msg (contains msg "integer divisibility")
        | _ -> assert_failure "an odd argument is not twice a witness");
-      withheld (undecided ^ "quantified integer obligation could not be certified") Num_deadcode
+      withheld (undecided ^ "quantified integer obligation could not be certified")
+        (needs_more "m ≤ n")
         "let z = pick () in let rec h : ∀m. Integer m → () = fun y -> assert num y <= z + (g x); () in ()");
   "#1103 guard: branches that give different results are not reported as needing no guard" >:: (fun () ->
       let expect = expect_guard_without_edit in
@@ -12151,7 +12220,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
          of the call. *)
       refused (Some (needs "m ≤ 0"))
         "let rec h : ∀m. Integer m → () = fun y -> assert num y <= (g x); () in ()";
-      refused (Some Num_deadcode)
+      refused (Some (needs "m ≤ n"))
         "let w = g x in let rec h : ∀m. Integer m → () = fun y -> assert num y <= w; () in ()";
       (* Without recursion the result follows the call's own argument, and one
          call's obligation does not excuse another's. *)
@@ -12171,7 +12240,7 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       refused ~caller:(pick ^ written)
         ~reason:"a caller's assertion on the shared result is undecided: \
                  quantified integer obligation could not be certified"
-        (Some Num_deadcode)
+        (Some (needs "m ≤ n"))
         "let w = pick () in let rec h : ∀m. Integer m → () = fun y -> \
          assert num y <= w + (g x); () in ()";
       refused ~base:"k + 1" ~step:"k + 1"
@@ -12256,7 +12325,7 @@ let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
       (* The definition fails with the hole still open. *)
       withheld (written "h") (needs_more "m = 0")
         (returns ^ "let z = g y in assert num 0 <= z; z + z");
-      withheld (written "w") Num_deadcode
+      withheld (written "w") (needs_more "i = 0")
         (checks ^ "let z = g y in assert num 0 <= z; \
                    let rec w : ∀i. Integer i → Integer i = fun u -> z in ()"));
   "#1104 guard: each recursive call matches its own patterns" >:: (fun () ->
@@ -12375,7 +12444,7 @@ datacons Least : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Least i
         (checks "" "let l = Least (y, g y) in ()");
       offered (checks "[m ≤ 0]" "let l = Least (y, g y) in ()");
       (* The result is chosen before the local's written binder. *)
-      withheld need_le Num_deadcode ("let w = g x in " ^ checks "" "need_le y w");
+      withheld need_le (needs_more "m ≤ n") ("let w = g x in " ^ checks "" "need_le y w");
       offered ("let w = g x in " ^ checks "[m ≤ 0]" "need_le y w");
       (* Without recursion the result follows the call's own argument. *)
       offered ~base:"k" ~step:"k" (checks "" "need_le y (g y)");

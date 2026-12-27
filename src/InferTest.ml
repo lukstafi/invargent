@@ -1120,6 +1120,44 @@ let tests = "Infer" >::: [
            assert_failure ("unexpected Undetermined on inner y = k: " ^ r))
       | vs ->
         assert_failure (Printf.sprintf "expected 2 verdicts, got %d" (List.length vs)));
+  "#1241: a refusal names two indices apart when generated names print like written ones" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      Terms.preserving_fresh_ids @@ fun () ->
+      let iv s = VNam (Int_sort, s) in
+      let lin v = NumDefs.Lin (1, 1, v) in
+      let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
+      let fn v = Fun (TCons (CNam "Integer", [Alien (Num_term (lin v))]),
+                      TCons (CNam "Bool", [])) in
+      let at line = { dummy_loc with beg_pos = {
+          dummy_loc.beg_pos with Lexing.pos_lnum = line; pos_cnum = line } } in
+      let body = Var ("x", at 2) in
+      (* The names [n1] and [n2] of the generated indices, and every letter for
+         an index, are taken. *)
+      Terms.reset_state ();
+      let i1 = fresh_var Int_sort in
+      let i2 = fresh_var Int_sort in
+      let names = List.map iv ["n"; "k"; "i"; "j"; "m"; "l"] in
+      let outer = names, [], fn (iv "n") in
+      let inner own bounds =
+        let k = iv "k" in
+        let published = [k], List.map (fun u -> leq (lin k) (lin u)) bounds, fn k in
+        let source = LetRecVal (None, "outer",
+            Letrec (None, Some { scheme = [own], [], fn own; flexible = false },
+                    "inner", body, body, at 2),
+            Some { scheme = outer; flexible = true }, [], at 1) in
+        let annotated = ILetRecVal (None, "outer",
+            Letrec (None, (published, false, Written), "inner", body, body, at 2),
+            outer, [], no_choices, Written, at 1) in
+        match Contract.check_item source [annotated] with
+        | { Contract.outcome = Contract.Strengthened (_, atoms); _ } :: _ ->
+          List.map var_str (VarSet.elements (fvs_formula atoms))
+        | _ -> assert_failure "the inner contract is not refused" in
+      List.iter (fun own ->
+          let shown = inner (iv own) [i1; i2] in
+          assert_equal ~msg:own ~printer:string_of_int 3
+            (List.length (Aux.unique_sorted shown)))
+        ["n1"; "n2"; "a"]);
 
   "#658: dead-arm opening ancestry" >::: (
     let open Defs in
