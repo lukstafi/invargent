@@ -4039,15 +4039,18 @@ let hides_bound chi_sb i = match List.assoc_opt i chi_sb with
 
 (* The premises in [cn], each with the variables of the quantifier directly above
    it. For the premise of an arm these are the variables that its pattern
-   binds. *)
+   binds. For what a let gets from a package that it opens, they are the let's
+   own variable and the package's. *)
 let rec premise_binders acc = function
   | A _ | ArmCheck _ | RigidInhab _ -> acc
   | And cns -> List.fold_left premise_binders acc cns
   | All (vs, Impl (prem, cn)) ->
     premise_binders (List.fold_left (fun acc a -> (a, vs) :: acc) acc prem) cn
   | All (_, cn) | Ex (_, cn) | Impl (_, cn) -> premise_binders acc cn
-  | Or (_, disjs, cn) ->
-    List.fold_left (fun acc (_, c_cn, _, _) -> premise_binders acc c_cn)
+  | Or (b0, disjs, cn) ->
+    List.fold_left (fun acc (bs, c_cn, entered, _) ->
+        let vs = VarSet.add b0 bs in
+        premise_binders (List.fold_left (fun acc a -> (a, vs) :: acc) acc entered) c_cn)
       (premise_binders acc cn) disjs
 
 let solved_types equations =
@@ -4096,7 +4099,11 @@ let open_types (t1, t2) =
       [p ==> c] with [t] for [a].
    4. A let whose right-hand side is no package in the solved answer is a plain
       binding. A filling that returns a package there has to meet the let's
-      uses with every value of the package, so they ask no less of it.
+      uses with every value of the package, so they ask no less of it. Where
+      the let opens a package that a function in scope returns, the package's
+      facts are a premise of what follows, and the let binds their variables.
+      A package can have no value for some arguments, as [0 <= k /\ k <= n]
+      has none for a negative [n] (#1318).
 
    What the rules do not explain proves nothing. An equation that they reduce to
    equations of indices leaves those in the premise. Any other stays as it is,
@@ -4220,10 +4227,14 @@ let picks_case_splits = 3
    With [contents = false], what is inside the packages of [goal] does not
    count.
 
+   An index in [rigid] belongs to a written type. Where the constraint gives the
+   hole's type no other index, there was nothing to pick.
+
    Whatever this cannot explain counts as picked: a part of the answer with an
    index where the constraint, as [read_types] reads it, shows no type, and what
    lies past a limit of the solvers. *)
-let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~locals =
+let picks_index ?(binders = []) ?(packages = false) ?(rigid = VarSet.empty) ?branches
+    atoms sb ~given ~locals =
   let results = Option.value branches ~default:[] in
   let owned = Hashtbl.create 64 in
   List.iter (fun (premise, vs) -> Hashtbl.replace owned premise vs) binders;
@@ -4235,9 +4246,15 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
   let cnj_typ = name_indices (List.filter_map (function
       | Some (_ :: _), Eqty (t1, t2, _) -> Some (t1, t2)
       | _ -> None) stated) plain in
+  (* The answer leaves the variables of a pattern around the hole as they are.
+     The facts in scope say what types they stand for. *)
+  let opened = VarMap.filter (fun _ (t, _) -> var_of_typ t = None)
+      (Option.value ~default:VarMap.empty (solved_types (List.filter (function
+           | Eqty _ -> true | _ -> false) (subst_formula sb given)))) in
+  let answer_typ t = subst_typ opened (subst_typ sb t) in
   (* The types of one hole and of its scope share the reading above. *)
   fun ?(contents = true) goal ->
-  let types t = subst_typ cnj_typ t, subst_typ sb t in
+  let types t = subst_typ cnj_typ t, answer_typ t in
   let shown, answer =
     if contents then types goal else outside_packages (types goal) in
   let connects v w = branches <> None && List.exists (fun t ->
@@ -4259,7 +4276,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
   || List.exists (fun t ->
       List.exists (fun (_, answer) -> shares_index answer)
         (open_types (types t))) results then true
-  else if not (has_index shown) then false else
+  else if VarSet.subset (VarSet.filter is_index (fvs_typ shown)) rigid then false else
   try
     let solve = subst_typ cnj_typ in
     let indices ts = VarSet.filter is_index (fvs_typs (List.map solve ts)) in
@@ -4287,7 +4304,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
         when c1 = c2 && List.compare_lengths ts1 ts2 = 0 ->
         List.fold_left place sb (List.combine ts1 ts2)
       | _ -> sb in
-    let goal_answer = answer and answer t = subst_typ sb t in
+    let goal_answer = answer and answer = answer_typ in
     let sb = List.fold_left (fun placed t ->
         place placed (solve t, answer t)) (place sb (shown, goal_answer)) (results @ locals) in
     (* The index of a result can be a sum, whose variables have no such place. *)
@@ -4304,8 +4321,8 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
        every value, as a type variable has in rule 3 of [read_types]. Any other
        index stays: the premise can be about an input that comes after the hole,
        or about one that the filling depends on. *)
-    let rec eliminate names premise = function
-      | [] -> names, premise
+    let rec eliminate names premise private_facts = function
+      | [] -> names, premise, List.rev private_facts
       | (own, _) :: _ as under ->
         let same, inner = List.partition (fun (vs, _) -> VarSet.equal own vs) under in
         let here = List.fold_left (fun phi sb -> subst_formula sb phi)
@@ -4314,24 +4331,30 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
             if VarSet.mem v own then 1 else 0)} in
         let sb, here = separate_subst ~keep:(VarSet.diff (fvs_formula here) own)
             ~bvs:own ~apply:true q here in
-        eliminate (names @ [sb]) (premise @ here) inner in
+        let private_facts =
+          match List.filter (fun a -> not (VarSet.disjoint own (fvs_atom a))) here with
+          | [] -> private_facts
+          | phi -> (own, phi) :: private_facts in
+        eliminate (names @ [sb]) (premise @ here) private_facts inner in
     let clause (under, premise, a, conclusion) =
       if List.exists (function
           | _, Eqty (t1, t2, _) -> open_types (t1, t2) <> []
           | _ -> false) under
       (* The arm then connects its indices and proves nothing. *)
-      then Some (under, premise @ conclusion, [])
+      then Some (under, premise @ conclusion, [], [])
       else match
-          let names, premise = eliminate [] [] (List.rev under) in
-          names, snd (separate_subst ~keep:(fvs_formula premise) ~apply:true empty_q premise)
+          let names, premise, private_facts = eliminate [] [] [] (List.rev under) in
+          names, snd (separate_subst ~keep:(fvs_formula premise) ~apply:true empty_q premise),
+          private_facts
         with
       (* No value takes such an arm. *)
       | exception Contradiction _ -> None
-      | names, premise ->
+      | names, premise, private_facts ->
         match a, premise, List.filter_map integer_complement premise with
-        | CFalse _, [_], [complement] -> Some ([], [], [Terms.A (Num_atom complement)])
+        | CFalse _, [_], [complement] -> Some ([], [], [Terms.A (Num_atom complement)], [])
         | _ -> Some (under, premise,
-                     List.fold_left (fun phi sb -> subst_formula sb phi) conclusion names) in
+                     List.fold_left (fun phi sb -> subst_formula sb phi) conclusion names,
+                     private_facts) in
     let clauses = List.filter_map clause clauses in
     let reached ?(fixed = VarSet.empty) parts =
       let parts clause = VarSet.diff (fvs_formula (parts clause)) fixed in
@@ -4339,12 +4362,24 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
       List.fold_left VarSet.union start
         (connected_by Fun.id start (List.map parts clauses)) in
     (* The facts with what the clauses add whose premises they prove, and the
-       clauses that stay open. *)
+       clauses that stay open. What a pattern or a package says of its own
+       indices needs no proof where they always have a value: what follows then
+       holds for that value. The facts say nothing else of these indices, since
+       each arm beneath the pattern can be about another value. *)
     let rec settle facts clauses =
-      let held, rest = List.partition (fun (_, premise, _) ->
-          proved facts premise) clauses in
-      if held = [] then facts, rest
-      else settle (List.concat_map (fun (_, _, conclusion) -> conclusion) held @ facts) rest in
+      let hold, rest = List.partition_map (fun (_, premise, conclusion, private_facts as clause) ->
+          let given = List.fold_left (fun given (own, phi) ->
+              Option.bind given (fun given ->
+                  if proved given phi then Some given
+                  else if VarSet.disjoint own (fvs_formula given)
+                       && Contract.has_witnesses ~facts:given ~chosen:VarSet.empty ~inner:own
+                         ~later:VarSet.empty (List.map (fun a -> [], a) phi)
+                  then Some (phi @ given) else None)) (Some facts) private_facts in
+          match given with
+          | Some given when proved given premise ->
+            Left (conclusion @ List.concat_map snd private_facts)
+          | _ -> Right clause) clauses in
+      if hold = [] then facts, rest else settle (List.concat hold @ facts) rest in
     (* An equation as two bounds, which have complements. *)
     let halves = List.concat_map (function
         | Terms.A (Num_atom (NumDefs.Eq (a, b, loc))) ->
@@ -4355,11 +4390,11 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
        always holds. *)
     let rec by_cases splits (facts, clauses) phi =
       proved facts phi || splits > 0 &&
-      match List.find_opt (fun (_, premise, _) ->
+      match List.find_opt (fun (_, premise, _, _) ->
           Contract.unimplied_checked (premise @ facts) phi <> Contract.Unsat_premise
           && proved (fst (settle (premise @ facts) clauses)) phi) clauses with
       | None -> false
-      | Some (_, premise, _) -> List.for_all (fun a -> match integer_complement a with
+      | Some (_, premise, _, _) -> List.for_all (fun a -> match integer_complement a with
           | None -> false
           | Some other ->
             let other = Terms.A (Num_atom other) in
@@ -4375,7 +4410,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
         | Some (t, loc) when VarSet.is_empty (fvs_typ t) ->
           follows_from known (index_atoms [Eqty (TVar v, t, loc)])
         | _ -> false) (indices [shown]) in
-    let related = reached ~fixed (fun (_, premise, conclusion) -> premise @ conclusion) in
+    let related = reached ~fixed (fun (_, premise, conclusion, _) -> premise @ conclusion) in
     (* What the answer states beyond names: an index of its own, which nothing
        here mentions, only renames, and an index that is not in scope is
        replaced by what it stands for. *)
@@ -4385,7 +4420,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
     (* The outermost arms that mention [v], each with its index premise. An index
        in scope belongs to no arm. *)
     let arms v = if VarSet.mem v visible then [] else
-      let mention = List.filter_map (fun (under, premise, conclusion) ->
+      let mention = List.filter_map (fun (under, premise, conclusion, _) ->
           if VarSet.mem v (fvs_formula (premise @ conclusion)) then Some (under, premise)
           else None) clauses in
       List.fold_left (fun arms (under, premise) ->
@@ -4436,7 +4471,7 @@ let picks_index ?(binders = []) ?(packages = false) ?branches atoms sb ~given ~l
         let equations = List.filter (function
             | Terms.A (Num_atom (NumDefs.Eq _)) -> true
             | _ -> false)
-            (List.concat_map (fun (outer, _, conclusion) ->
+            (List.concat_map (fun (outer, _, conclusion, _) ->
                  if inside outer under then conclusion else []) clauses) in
         let own = VarSet.filter (fun w -> w <> except
             && List.map fst (arms w) = [under]) (fvs_formula equations) in
@@ -5082,14 +5117,16 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
   (* What a let opens in the solution, for [positioned_atoms]. The solver named
      the variables of an opened package after the value that it opens. *)
-  let opened rhs disjs = match subst_typ sb rhs with
+  let entered_package rhs disjs = match subst_typ sb rhs with
     | TCons ((Extype _ as tag), _) ->
-      let entered = List.find_map (fun (bs, c_cn, entered, _) ->
+      List.find_map (fun (bs, c_cn, entered, _) ->
           if List.exists (function
               | Eqty (TCons (c, _), _, _) | Eqty (_, TCons (c, _), _) -> c = tag
               | _ -> false) (shallow_atoms [] c_cn)
-          then Some (bs, entered) else None) disjs in
-      Option.bind entered (fun (bs, entered) ->
+          then Some (bs, entered) else None) disjs
+    | _ -> None in
+  let opened rhs disjs =
+      Option.bind (entered_package rhs disjs) (fun (bs, entered) ->
           let read (lets, witnesses, phi) = function
             | PredVarB (i, (TVar v as t1), t2, loc) ->
               Option.map (fun (vs, solution, res, params) ->
@@ -5112,8 +5149,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               {op_lets; op_equations; op_facts;
                op_witnesses = VarSet.diff op_witnesses op_lets})
             (List.fold_left (fun acc a -> Option.bind acc (fun acc -> read acc a))
-               (Some (VarSet.empty, bs, [])) entered))
-    | _ -> None in
+               (Some (VarSet.empty, bs, [])) entered)) in
   (* The item's constraint holds every atom on a variable it generated, while
      another hole's observation may carry obligations the constraint lacks.
      Identity accepts a caller it would otherwise refuse, so it recovers a
@@ -8840,8 +8876,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let binders = lazy (premise_binders [] item_cn) in
     let atoms = lazy (
       let plain rhs = known_rhs (subst_typ sb rhs) in
+      (* The facts of a package that the item infers belong to the answer. They
+         prove nothing here, and are no premise either. *)
+      let opened rhs disjs =
+        Option.bind (entered_package rhs disjs) (fun (bs, entered) ->
+            if List.exists (function PredVarB _ -> true | _ -> false) entered then None
+            else Some {op_lets = VarSet.empty; op_equations = [];
+                       op_facts = entered; op_witnesses = bs}) in
       List.map (fun (pos, a) -> (), pos, a)
-        (positioned_atoms ~plain ~lets:(ref VarSet.empty) [] item_cn)) in
+        (positioned_atoms ~plain ~opened ~lets:(ref VarSet.empty) [] item_cn)) in
     fun h ->
       let locals = List.filter_map (function
           | _, ([], _, ty) -> Some ty
@@ -8850,6 +8893,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let around = List.filter_map (fun o -> match Lazy.force o with
           | Local_precond (PredVarU (i, _, _), _) -> Some i
           | _ -> None) h.hole_scope in
+      let rigid = List.fold_left (fun acc o -> match Lazy.force o with
+          | Rigid {vars; flexible = false} -> VarSet.union vars acc
+          | _ -> acc) (if rigid_top then body_names else VarSet.empty) h.hole_scope in
       (* The body of a local definition can prove an index at its calls. Its
          solution would not do, since that belongs to the answer. *)
       let given = List.concat_map observed_with_links h.hole_scope in
@@ -8858,7 +8904,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             ~renamed:(fun _ _ -> ())
             ~local:(fun v -> not (VarSet.mem v in_scope)) atoms in
         let picks = picks_index ~binders:(Lazy.force binders) ~packages:(solved_packages <> [])
-            ?branches (List.map (fun ((), pos, a) -> pos, a) atoms) sb ~given ~locals in
+            ~rigid ?branches (List.map (fun ((), pos, a) -> pos, a) atoms) sb ~given ~locals in
         fun ~contents ty -> picks ~contents ty in
       let one_type = lazy (picks (Lazy.force atoms) sb given) in
       let apart = lazy (Option.map (fun packed ->
@@ -8875,18 +8921,22 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         || match Lazy.force apart with
         | None -> false
         | Some picks -> picks ~contents ty in
-  (* Whether a match in a package decides the type that a split takes apart,
-     and with it the arms that seem dead. *)
+  (* What inference puts in one package, in one piece or arm by arm, gets one
+     type that the program does not ask for (#1254, #1318). *)
+  let infers_package = packs_match || solved_packages <> [] in
+  (* Whether a package decides the type that a split takes apart, and with it the
+     arms that seem dead. *)
   let picks_scrutinee h picks = match h.hole_cases with
-    | Some (scrutinee, _) -> packs_match && picks ~contents:true scrutinee
+    | Some (scrutinee, _) -> infers_package && picks ~contents:true scrutinee
     | None -> false in
-  (* Whether a match in a package decides the type of a variable in scope. The
+  (* Whether a package decides the type of a variable in scope. The
      report then excludes the fillings that use the variable at another type,
      whatever the goal is. What a package contains is always the answer's, and
      no filling can compute with it. *)
   let picks_local h picks =
-    packs_match && List.exists (function
-        | _, ([], _, ty) -> picks ~contents:false ty
+    infers_package && List.exists (function
+        | x, ([], _, ty as sch) ->
+          List.assoc x h.hole_gamma == sch && picks ~contents:false ty
         | _ -> false) h.hole_gamma in
   (* The patterns of the item can contradict each other's types. What an arm
      asks of the hole's type then shows in no solution. *)
@@ -8914,7 +8964,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           VarSet.exists (fun v -> var_sort v = Type_sort) (fvs_typ t)) in
       if scope = Some false && h.hole_guard = None
       then refused h.hole_loc obs_later_use_msg
-      else if r.status <> Holes.Goal || scope = Some true || h.hole_guard <> None then r
+      else if r.status <> Holes.Goal || h.hole_guard <> None then r
+      else if scope = Some true then
+        if picks_local h (picks_index h) then refused h.hole_loc obs_picked_msg else r
       else if !(h.hole_unproved)
            && (Lazy.force unread_obligation || open_type () || Lazy.force types_disagree)
       then refused h.hole_loc obs_ambiguous_msg

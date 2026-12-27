@@ -10939,10 +10939,12 @@ let f : ∀n. Integer n → %s = fun x ->
          let f = fun x -> let y = x in let _ = y + 0 in if ? then same x (pack 1) else True\n");
   "#1157 hole: a goal keeps a package's sole parameter that is a tuple" >:: (fun () ->
       (* The written package and the inferred one, which has two indices, get
-         the same number from two counters. *)
+         the same number from two counters. Without [y + 1], only the inferred
+         package gives [y] a type, and the report is withheld (#1318). *)
       let r = match fst (run_hole_obs_test
           "external let take : ∀a. a → (() → ∃m[0 ≤ m]. (a, Integer m)) → () = \"fun _ _ -> ()\"\n\
-           let f = fun b x y -> let g = fun c -> eif c then (x, y) else (y, x + 1) in \
+           let f = fun b x y -> let _ = y + 1 in \
+           let g = fun c -> eif c then (x, y) else (y, x + 1) in \
            take (True, False) ?\n") with
         | [r] -> r
         | _ -> assert_failure "expected one hole" in
