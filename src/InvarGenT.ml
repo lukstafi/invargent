@@ -1237,15 +1237,21 @@ let cli_options ?on_item_event ?on_normalized ?check () =
   and auto = ref false
   and verify_mode = ref false
   and update_mode = ref false in
-  let set_convergence_step i =
-    SearchConfig.convergence_step := Some i in
   let with_integer_ref ((_, spec, _) as option) =
     option, (match spec with Arg.Set_int target -> Some target | _ -> None) in
-  let nonnegative_int name target limit help =
+  (* A value the search or the solver cannot use must not reach it: the failure
+     would read as a verdict on the program (#1244, #1288). *)
+  let checked_int ~least name set limit help =
+    let kind = if least > 0 then "positive" else "nonnegative" in
     let set n =
-      if n < 0 then raise (Arg.Bad (name ^ ": expected a nonnegative " ^ limit));
-      target := n in
-    (name, Arg.Int set, help), Some target in
+      if n < least then
+        raise (Arg.Bad (Printf.sprintf "%s: expected a %s %s" name kind limit));
+      set n in
+    name, Arg.Int set, help in
+  let nonnegative_int name target limit help =
+    checked_int ~least:0 name ((:=) target) limit help, Some target in
+  let positive_int name target limit help =
+    checked_int ~least:1 name ((:=) target) limit help, Some target in
   let cli = List.map with_integer_ref [
     "-inform", Arg.Set Infer.inform_toplevel,
     " Print type schemes of toplevel definitions as they are inferred";
@@ -1288,27 +1294,32 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     (Printf.sprintf
        "<steps> Limit on term simple abduction steps (default %d)"
        !SearchConfig.term_abd_timeout);
-  ] @ List.map with_integer_ref [
-    "-term_abduction_fail", Arg.Set_int SearchConfig.term_abd_fail,
+    nonnegative_int "-term_abduction_fail" SearchConfig.term_abd_fail
+    "step limit"
     (Printf.sprintf
        "<steps> Limit on backtracking steps in term joint abduction (default %d)"
        !SearchConfig.term_abd_fail);
-    "-convergence_step", Arg.Int set_convergence_step,
+    (checked_int ~least:0 "-convergence_step"
+       (fun n -> SearchConfig.convergence_step := Some n)
+    "iteration"
     (Printf.sprintf
        "<iteration> Fix the widening schedule. By default the search can jump to \
         iteration %d when the same answers leave a caller demand open. \
         Skipped rounds count toward the budget. \
         A restart past the threshold gives strengthening a longer window"
-       SearchConfig.disj_step.(Array.length SearchConfig.disj_step - 1));
-    "-num_abduction_rotations", Arg.Set_int SearchConfig.num_abd_rotations,
+       SearchConfig.disj_step.(Array.length SearchConfig.disj_step - 1)), None);
+    (* Zero would leave out even the coefficients +/- 1, and then almost no
+       numeric constraint has an answer. *)
+    positive_int "-num_abduction_rotations" SearchConfig.num_abd_rotations
+    "coefficient bound"
     (Printf.sprintf
        "<N> Numerical abduction: enumerate coefficients from +/- 1/N to +/- N before fitting branch samples (default %d)"
        !SearchConfig.num_abd_rotations);
-    "-num_prune_at", Arg.Set_int SearchConfig.num_abd_prune_at,
+    nonnegative_int "-num_prune_at" SearchConfig.num_abd_prune_at
+    "element count"
     (Printf.sprintf
        "<N> Keep less than N elements in abduction sums (default %d)"
        !SearchConfig.num_abd_prune_at);
-  ] @ [
     nonnegative_int "-num_abduction_timeout" GuardBudget.abd_timeout_count
     "step limit"
     (Printf.sprintf
@@ -1335,11 +1346,12 @@ let cli_options ?on_item_event ?on_normalized ?check () =
        "<seconds> Per-attempt OCaml CPU time limit in seconds under -auto \
         (default %d, 0 disables; does not cap external SMT solver time)"
        !auto_timeout);
-  ] @ List.map with_integer_ref [
-    "-num_abduction_fail", Arg.Set_int SearchConfig.num_abd_fail_timeout_count,
+    nonnegative_int "-num_abduction_fail" SearchConfig.num_abd_fail_timeout_count
+    "step limit"
     (Printf.sprintf
        "<steps> Limit on backtracking steps in numerical joint abduction (default %d)"
        !SearchConfig.num_abd_fail_timeout_count);
+  ] @ List.map with_integer_ref [
     "-affine_penalty", Arg.Set_int SearchConfig.affine_penalty,
     (Printf.sprintf
        "<penalty> How much to penalize an abduction candidate inequality for \
@@ -1384,20 +1396,26 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     "-same_with_assertions", Arg.Set SearchConfig.same_with_assertions,
     " Do not treat definitions with positive assertions (assert num, \
      assert type) specially";
-    "-concl_abd_penalty", Arg.Set_int SearchConfig.concl_abd_penalty,
+  ] @ [
+    (* The search looks for guesses to penalize only when this is above zero, so
+       a negative value would not act as a reward. *)
+    nonnegative_int "-concl_abd_penalty" SearchConfig.concl_abd_penalty
+    "penalty"
     (Printf.sprintf
        "<penalty> Penalize abductive guess when the supporting argument comes from \
         the partial answer, instead of from the current premise (default %d)"
        !SearchConfig.concl_abd_penalty);
+  ] @ List.map with_integer_ref [
     "-more_general_num", Arg.Set SearchConfig.num_more_general,
     " Filter out less general numerical abduction candidate atoms";
     "-no_num_abduction", Arg.Set SearchConfig.no_num_abduction,
     " Turn off numerical abduction; will not ensure correctness";
-    "-postcond_rotations", Arg.Set_int SearchConfig.disjelim_rotations,
+  ] @ [
+    nonnegative_int "-postcond_rotations" SearchConfig.disjelim_rotations
+    "coefficient bound"
     (Printf.sprintf
        "<N> In postconditions, check coefficients from 1/N to N (default %d)"
        !SearchConfig.disjelim_rotations);
-  ] @ [
     nonnegative_int "-postcond_opti_limit" SearchConfig.max_opti_postcond
     "atom limit"
     (Printf.sprintf

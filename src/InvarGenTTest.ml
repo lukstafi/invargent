@@ -1549,38 +1549,71 @@ let cli_help_tracks_runtime_refs =
             pow_exp
             (single_float_default "-abd_pow_scaling" (help_for "-abd_pow_scaling"))))
 
-(* A negative budget must not reach the search or the solver, whose failure
-   would read as a verdict on the program (#1244). Zero stays legal: it is an
-   empty budget, whose failure names the option to raise, or no limit. *)
-let cli_negative_budgets_refused =
-  "#1244: a negative budget is a usage error that names its option" >:: (fun () ->
+(* A count that the search or the solver cannot use must not reach it, since the
+   failure would read as a verdict on the program (#1244, #1288). Zero stays legal
+   where it switches something off, lifts a limit, or is an empty budget whose
+   failure names the option to raise. Every option that reads an integer has to
+   stand in one of the two lists; an option that parses a number out of a string
+   is outside this test, and so is a value too large to use. *)
+let cli_unusable_counts_refused =
+  "#1244, #1288: an unusable count is a usage error that names its option" >:: (fun () ->
+      let signed = ["-affine_penalty"; "-reward_constrn"] in
       let run flag value =
         run_cli_on_source ~streams:Split [flag; value; "-no_ml"] "let f x = x\n" in
+      let accepts flag value =
+        let status, out, err = run flag value in
+        assert_equal ~msg:(flag ^ " " ^ value ^ ":\n" ^ out ^ err)
+          ~printer:pr_process_status (Unix.WEXITED 0) status in
+      let refuses flag value expected =
+        let status, out, err = run flag value in
+        assert_equal ~msg:(flag ^ " " ^ value) ~printer:pr_process_status
+          (Unix.WEXITED 2) status;
+        assert_equal ~msg:(flag ^ " " ^ value ^ " must not run the program")
+          ~printer:Fun.id "" out;
+        let refusal = flag ^ ": expected a " ^ expected ^ "." in
+        assert_bool ("expected " ^ refusal ^ " in:\n" ^ err) (contains err refusal) in
+      let counts =
+        ["-term_abduction_timeout", "step limit", `Exhausted;
+         "-term_abduction_fail", "step limit", `Accepts;
+         "-convergence_step", "iteration", `Accepts;
+         "-num_abduction_rotations", "coefficient bound", `Refuses;
+         "-num_prune_at", "element count", `Accepts;
+         "-num_abduction_timeout", "step limit", `Exhausted;
+         "-num_abduction_candidates", "candidate limit", `Accepts;
+         "-guard_abduction_work", "work limit", `Accepts;
+         "-num_search_rows", "row limit", `Accepts;
+         "-auto_timeout", "auto timeout in seconds", `Accepts;
+         "-num_abduction_fail", "step limit", `Accepts;
+         "-concl_abd_penalty", "penalty", `Accepts;
+         "-postcond_rotations", "coefficient bound", `Accepts;
+         "-postcond_opti_limit", "atom limit", `Accepts;
+         "-postcond_subopti_limit", "atom limit", `Accepts;
+         "-iterations_timeout", "round limit", `Exhausted;
+         "-check_rlimit", "solver resource limit", `Accepts;
+         "-check_timeout", "time limit in milliseconds", `Accepts] in
+      let options, _ = InvarGenT.cli_options () in
+      let integers = List.filter_map (fun ((name, spec, _), _) ->
+          match spec with
+          | Arg.Int _ | Arg.Set_int _ -> Some name
+          | _ -> None) options in
+      assert_equal ~msg:"every integer option refuses unusable counts or is signed"
+        ~printer:(String.concat " ")
+        (List.sort compare (signed @ List.map (fun (flag, _, _) -> flag) counts))
+        (List.sort compare integers);
+      List.iter (fun flag -> accepts flag "-1") signed;
       List.iter (fun (flag, limit, at_zero) ->
-          let status, out, err = run flag "-1" in
-          assert_equal ~msg:(flag ^ " -1") ~printer:pr_process_status
-            (Unix.WEXITED 2) status;
-          assert_equal ~msg:(flag ^ " -1 must not run the program")
-            ~printer:Fun.id "" out;
-          let refusal = flag ^ ": expected a nonnegative " ^ limit ^ "." in
-          assert_bool ("expected " ^ refusal ^ " in:\n" ^ err) (contains err refusal);
-          let status, out, err = run flag "0" in
+          let kind = if at_zero = `Refuses then "positive " else "nonnegative " in
+          refuses flag "-1" (kind ^ limit);
           match at_zero with
-          | `Accepts ->
-            assert_equal ~msg:(flag ^ " 0:\n" ^ out ^ err)
-              ~printer:pr_process_status (Unix.WEXITED 0) status
+          | `Refuses -> refuses flag "0" (kind ^ limit); accepts flag "1"
+          | `Accepts -> accepts flag "0"
           | `Exhausted ->
+            let status, out, _ = run flag "0" in
             assert_equal ~msg:(flag ^ " 0") ~printer:pr_process_status
               (Unix.WEXITED 2) status;
             assert_bool (flag ^ " 0 must report the exhausted budget:\n" ^ out)
               (contains out ("Perhaps increase the " ^ flag ^ " parameter")))
-        ["-term_abduction_timeout", "step limit", `Exhausted;
-         "-num_abduction_timeout", "step limit", `Exhausted;
-         "-iterations_timeout", "round limit", `Exhausted;
-         "-postcond_opti_limit", "atom limit", `Accepts;
-         "-postcond_subopti_limit", "atom limit", `Accepts;
-         "-check_rlimit", "solver resource limit", `Accepts;
-         "-check_timeout", "time limit in milliseconds", `Accepts])
+        counts)
 
 let find_nested_letrec ~outer ~inner annot =
   List.find_map (function
@@ -13155,7 +13188,7 @@ let tests =
       "hole reports" >::: hole_report_tests;
       cli_help_defaults;
       cli_help_tracks_runtime_refs;
-      cli_negative_budgets_refused;
+      cli_unusable_counts_refused;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
         Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
