@@ -258,7 +258,7 @@ let host_call ~bvs ~has_guards : Sort.abd_call = {
   bvs; rigid_params = Defs.VarSet.empty; under_contract = false; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
   upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
   allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
-  recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = has_guards;
+  recover_caller = false; dissociate = false; neg_before_abd = true; settle_types = Fun.id; any_negatives = has_guards;
 }
 
 let host_branch prem concl : Problem.abd_branch =
@@ -742,7 +742,7 @@ let tests = "Search" >::: [
             bvs; rigid_params = Defs.VarSet.empty; under_contract = false; xbvs = [pred, bvs]; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
             upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
             allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
-            recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = false } in
+            recover_caller = false; dissociate = false; neg_before_abd = true; settle_types = Fun.id; any_negatives = false } in
           SearchConfig.num_abd_candidates_count := 0;
           (match
              SearchWiring.Host.abd ~settings:Settings.default ~sort_negatives:true
@@ -2430,6 +2430,58 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "whitelists written fractional atom" (allow frac);
       assert_bool "rejects unwritten fractional atom" (not (allow other_frac));
       assert_bool "integral atom is not in written_frac allowlist" (not (allow integ)));
+
+    "#1285: an index takes the place of the type variable whose type determines it" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let int name = VNam (Int_sort, name) and typ name = VNam (Type_sort, name) in
+      let a = typ "a" and c = typ "c" and t = typ "t" and later = typ "later" in
+      let k = int "k" and z = int "z" and m = int "m" and n = int "n" and p = int "p" in
+      (* [∃a. (∀k ∃c, p) ∧ (∀z ∃m, n, later)]: [z] encloses [m], and [k] does not. *)
+      let op, _ =
+        let ex vs = Infer.Ex (vars_of_list vs, A []) in
+        Infer.prenexize
+          (Infer.Ex (VarSet.singleton a, And [
+               All (vars_of_list [k; t], ex [c; p]);
+               All (VarSet.singleton z, All (VarSet.singleton (int "z2"), ex [m; n; later]))])) in
+      let num x = Alien (Num_term x) in
+      let sum = num (NumDefs.Add [Lin (1, 1, m); Lin (1, 1, n)]) in
+      let settle ?(var = a) index =
+        let q, _ = Quantifier.create op in
+        let ans = q.settle_types ~bvs:(vars_of_list [k; t])
+            (VarMap.singleton var (TCons (integertype, [index]), dummy_loc)) in
+        match VarMap.find var ans with
+        | TCons (_, [index]), _ -> q, index
+        | _ -> assert_failure "expected an integer type" in
+      let scope msg expected q v =
+        assert_equal ~msg ~printer:var_scope_str expected (q.Quantifier.cmp_v k v) in
+      let stays msg (q, found) index v =
+        assert_equal ~msg index found;
+        scope msg Left_of q v;
+        q in
+      let moves msg (q, found) index v =
+        assert_equal ~msg index found;
+        scope msg Right_of q v;
+        assert_equal ~msg ~printer:var_scope_str Same_quant (q.Quantifier.cmp_v a v);
+        assert_bool (msg ^ ": z no longer encloses it") (not (Quantifier.upward_of q z v));
+        q in
+      assert_bool "z encloses m" (op.upward_of z m);
+      let q = moves "a variable" (settle (TVar m)) (TVar m) m in
+      scope "n is not in the type" Left_of q n;
+      let shifted = num (Add [Lin (2, 1, m); Cst (1, 1)]) in
+      ignore (moves "a linear term" (settle shifted) shifted m);
+      ignore (stays "a type inside the scope of k" (settle ~var:c (TVar m)) (TVar m) m);
+      ignore (stays "the type of a parameter" (settle ~var:t (TVar m)) (TVar m) m);
+      ignore (stays "a type variable" (settle (TVar later)) (TVar later) later);
+      (match settle sum with
+       | q, TVar v ->
+         scope "the name of a sum" Right_of q v;
+         scope "a term of the sum" Left_of q m;
+         let again = q.settle_types ~bvs:VarSet.empty
+             (VarMap.singleton a (TCons (integertype, [sum]), dummy_loc)) in
+         assert_equal ~msg:"a sum keeps its name" (TCons (integertype, [TVar v]))
+           (fst (VarMap.find a again))
+       | _ -> assert_failure "expected a name for the sum"));
 
     "#1107: a rigid witness whose modulus overflows is refused" >:: (fun () ->
       let open Defs in

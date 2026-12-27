@@ -36,6 +36,9 @@ type abd_call = {
   dissociate : bool;
   any_negatives : bool;
   neg_before_abd : bool;
+  settle_types : Terms.subst -> Terms.subst;
+  (** Applied to the type answer before the residuals of the branches are
+      computed: {!Quantifier.t.settle_types}. *)
 }
 
 (** Uniform interface for a non-term constraint sort ([OrderSort],

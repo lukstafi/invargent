@@ -451,7 +451,7 @@ let tests = "Trace" >::: [
           recover_caller = false;
           dissociate = false;
           any_negatives = false;
-          neg_before_abd = false;
+          neg_before_abd = false; settle_types = Fun.id;
         } in
         let res, lines =
           Trace.capture (fun () ->

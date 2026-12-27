@@ -75,7 +75,7 @@ let run_host_abd ?premise ?(rigid_params=VarSet.empty) ?(iter_no=0) ?(discard=Se
     recover_caller = false;
     dissociate = false;
     any_negatives = negs <> [];
-    neg_before_abd = settings.neg_before_abd;
+    neg_before_abd = settings.neg_before_abd; settle_types = Fun.id;
   } in
   let inputs = List.map (fun (is_nonrec, chi_pos, prem, concl) ->
       Problem.{

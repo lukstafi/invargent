@@ -292,7 +292,7 @@ let r3_min_int_tests =
         upward_of = (fun _ _ -> false);
         nonparam_vars = VarSet.empty; allow_fractional = (fun _ -> false);
         round = 0; trace_site = "test"; recover_caller = false;
-        dissociate = false; neg_before_abd = true; any_negatives = true;
+        dissociate = false; neg_before_abd = true; settle_types = Fun.id; any_negatives = true;
       } in
       let brs = [true, [], parse_num_formula "0 ≤ i", parse_num_formula "0 ≤ i"] in
       let negatives = [Sort.{ cell = dead_neg; premise = dead_neg; loc }] in
@@ -422,7 +422,7 @@ let wrapper_and_routing_tests =
         recover_caller = false;
         dissociate = false;
         any_negatives = true;
-        neg_before_abd = true;
+        neg_before_abd = true; settle_types = Fun.id;
       } in
       let settings = SearchWiring.settings_of_globals () in
       (match Routed.abd ~settings empty_q call ~discard:[]
@@ -923,7 +923,7 @@ let mk_abd_call ?(bvs = VarSet.empty) ?(rigid_params = VarSet.empty) ?(xbvs = []
     recover_caller;
     dissociate;
     any_negatives;
-    neg_before_abd;
+    neg_before_abd; settle_types = Fun.id;
   }
 
 let run_installed_num_abd ~settings q call ~discard ~negatives brs =
