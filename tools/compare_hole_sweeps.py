@@ -24,7 +24,8 @@ to a list hides nothing. When NEW draws a program that BASE does not, all its
 disagreements are new.
 
 A sweep counts only when every family finished, when it wrote one file of rows
-for each, and when the two sides share a program. The judge must therefore know
+for each, and when the two sides share a program. A file can be empty, because a
+sweep may judge none of the programs that a family draws. The judge must know
 `INVARGENT_HOLE_SWEEP_DIR` (#1283). The tool also stops when either compiler's
 checker does not work, because the judge asks it before it blames a report. When
 BASE or NEW is the commit checked out here, uncommitted changes stop the tool
@@ -211,10 +212,10 @@ def compare(base, new):
 
 def run(args):
     commits = [resolve(args.base), resolve(args.new)]
-    if resolve("HEAD") in commits and git("status", "--porcelain"):
+    if resolve("HEAD") in commits and git("status", "--porcelain", "--untracked-files=normal"):
         raise ToolError("the checkout has uncommitted changes, which the sweep would leave out")
     for name, commit in zip(("base", "new"), commits):
-        print(f"{name}: {git('log', '-1', '--format=%H %s', commit)}")
+        print(f"{name}: {git('log', '-1', '--no-show-signature', '--format=%H %s', commit)}")
     print("Each side is built from an archive of its commit, without uncommitted changes.")
     if git("merge-base", *commits) != commits[0]:
         print("Note: the new commit does not contain the base.")

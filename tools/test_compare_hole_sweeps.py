@@ -208,6 +208,17 @@ class CompareHoleSweepsTest(unittest.TestCase):
                     self.assertEqual(status, 2, out)
                     self.assertIn(message, out)
 
+    def test_a_family_can_judge_nothing_but_needs_its_file(self):
+        end = "complete: all 2 families finished"
+        populated = {"a_family": text(GOOD)}
+        empty = self.commit(files={**populated, "b_family": ""}, end=end)
+        missing = self.commit(files=populated, end=end)
+        status, out = self.compare(empty, empty)
+        self.assertEqual(status, 0, out)
+        status, out = self.compare(empty, missing)
+        self.assertEqual(status, 2, out)
+        self.assertIn("1 files of rows for 2 families", out)
+
     def test_a_compiler_whose_checker_does_not_work_is_an_error(self):
         good = self.commit(GOOD)
         self.script(self.repo / "Main", "#!/bin/sh\necho no solver\nexit 2\n")
@@ -218,6 +229,8 @@ class CompareHoleSweepsTest(unittest.TestCase):
     def test_uncommitted_changes_stop_a_comparison_of_the_checkout(self):
         one = self.commit(GOOD)
         two = self.commit(GOOD, wrong("p ?", "admits 4"))
+        # The caller may have told git to hide untracked files.
+        self.git("config", "status.showUntrackedFiles", "no")
         (self.repo / "new_file").touch()
         status, out = self.compare(one, two)
         self.assertEqual(status, 2, out)

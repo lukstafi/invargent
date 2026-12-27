@@ -2109,17 +2109,18 @@ type sweep = {
   swept : family list;
   judge : family -> string -> (string * verdict) option;
   keep : string -> bool;  (** Whether to judge this program. *)
+  site : site;  (** What the judge puts at the hole of a drawn program. *)
 }
 
 let sweeps = [
   { title = "#1100: wide sweep"; swept = families;
-    judge = judge_filled Expression; keep = (fun _ -> true) };
+    judge = judge_filled Expression; keep = (fun _ -> true); site = Expression };
   { title = "#1171: wide sweep of splits"; swept = families;
-    judge = judge_filled Split; keep = can_split };
+    judge = judge_filled Split; keep = can_split; site = Split };
   { title = "#1207: wide sweep of arms"; swept = arm_families;
-    judge = judge_filled_arms; keep = (fun _ -> true) };
+    judge = judge_filled_arms; keep = (fun _ -> true); site = Expression };
   { title = "#1206: wide sweep of refused splits"; swept = refused_families;
-    judge = judge_refused; keep = (fun _ -> true) };
+    judge = judge_refused; keep = (fun _ -> true); site = Expression };
 ]
 
 let sweep_case { title; _ } family = String.concat ":" [suite_name; title; family.name]
@@ -2232,9 +2233,10 @@ let write_rows ~variable ~case ~row judged = match Sys.getenv_opt variable with
         List.iter (fun entry -> Printf.fprintf ch "%s\n" (Holes.json_object (row entry)))
           judged)
 
-(** [tools/compare_hole_sweeps.py] reads these fields and refuses others. *)
-let sweep_row (source, verdict) = [
-  "program", Holes.json_string source;
+(** [tools/compare_hole_sweeps.py] reads these fields and refuses others. The
+    program is the one that the judge infers, with its [site] opened. *)
+let sweep_row site (source, verdict) = [
+  "program", Holes.json_string (open_site site source);
   "mark", Holes.json_string (String.make 1 (mark verdict));
   "verdict", Option.fold ~none:"null" ~some:(fun v -> Holes.json_string (show_verdict v)) verdict;
   "wrong", Holes.json_list (List.map Holes.json_string
@@ -2253,7 +2255,8 @@ let sweep_family sweep family =
         assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
     let drawn = programs ~seed ~count family in
     let judged = judge_all (sweep.judge family) (List.filter sweep.keep drawn) in
-    write_rows ~variable:rows_variable ~case:(sweep_case sweep family) ~row:sweep_row judged;
+    write_rows ~variable:rows_variable ~case:(sweep_case sweep family)
+      ~row:(sweep_row sweep.site) judged;
     let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
         (disagreements judged) in
     let count kind = List.length (List.filter (fun (_, verdict) -> kind verdict) judged) in
@@ -2294,7 +2297,7 @@ let check_rows () =
       assert_equal ~printer:Fun.id
         (sp {|{"program": "let f = fun u -> \"\\?\"", "mark": "%s", "verdict": %s, "wrong": [%s]}|}
            mark shown wrong)
-        (Holes.json_object (sweep_row (source, verdict)))) [
+        (Holes.json_object (sweep_row Expression (source, verdict)))) [
     None, "-", "null", "";
     Some Agrees, "=", {|"Agrees"|}, "";
     Some Incomplete, "i", {|"Incomplete"|}, "";
@@ -2308,7 +2311,13 @@ let check_rows () =
     {|"admits 4", "excludes 0"|};
     Some Refuses_needlessly, "!", {|"Refuses_needlessly"|}, {|"refuses needlessly"|};
     Some (Raised "Not_found"), "!", {x|"Raised {|Not_found|}"|x}, {|"raised Not_found"|};
-  ]
+  ];
+  assert_equal ~printer:(String.concat "\n")
+    [{|"let f = fun u -> positive ?"|}; {|"let f = fun u -> positive (match True with ?)"|};
+     {|"let f = fun u -> positive ?"|}; {|"let f = fun u -> positive ?"|}]
+    (List.map (fun { site; _ } ->
+         List.assoc "program" (sweep_row site ({|let f = fun u -> positive ?|}, Some Agrees)))
+        sweeps)
 
 let check_conclusion () =
   let finished case unlisted = { case; drawn = 9; judged = 7; raised = 1; unlisted } in
