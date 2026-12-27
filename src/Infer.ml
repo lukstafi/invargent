@@ -4690,6 +4690,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   (* A rigid answer keeps its written names, so [nice_sb] has no keys
      for them. They stay in scope even when no pattern binds the input. *)
   let body_names = if rigid_top then VarSet.union nice_names scheme_names else nice_names in
+  (* The variables of the written signatures around the hole, which no filling
+     can specialize. *)
+  let rigid_around h = List.fold_left (fun acc o -> match Lazy.force o with
+      | Rigid {vars; flexible = false} -> VarSet.union vars acc
+      | _ -> acc) (if rigid_top then body_names else VarSet.empty) h.hole_scope in
   let numeric phi = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
   let others phi = List.filter (function Terms.A (Num_atom _) | Eqty _ -> false | _ -> true) phi in
   (* Prefer keeping outer/scheme variables over fresh constructor variables
@@ -5241,10 +5246,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      arm asks of the indices, but not the types it asks for. *)
   let no_guard_types h gh =
     let scope = List.map Lazy.force h.hole_scope in
-    let rigid = List.fold_left (fun acc -> function
-        | Rigid {vars; flexible = false} -> VarSet.union vars acc
-        | _ -> acc) (if rigid_top then body_names else VarSet.empty) scope in
-    let rigid = VarSet.filter (fun v -> var_sort v = Type_sort) rigid in
+    let rigid = VarSet.filter (fun v -> var_sort v = Type_sort) (rigid_around h) in
     let q = {empty_q with
              uni_v = (fun v -> VarSet.mem v rigid);
              cmp_v = guard_scope_order (fun v -> if VarSet.mem v rigid then 0 else 1)} in
@@ -8754,10 +8756,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let outer = VarSet.diff (fvs_formula phi) bound in
         VarSet.diff (vars_in bound) (vars_in outer), shape (solve (subst_typ cnj_typ ty)) in
       let types = VarSet.filter (fun v -> var_sort v = Type_sort) in
-      let around = List.fold_left (fun acc o -> match Lazy.force o with
-          | Rigid {vars; flexible = false} -> VarSet.union vars acc
-          | _ -> acc) (if rigid_top then body_names else VarSet.empty) h.hole_scope in
-      let rigid = types (vars_of (VarSet.union around rigid_params)) in
+      let rigid = types (vars_of (VarSet.union (rigid_around h) rigid_params)) in
       (* The variables that occur outside the scheme, or the definition, that
          binds [v]. *)
       let outer_of v = types (vars_of (types (outside_scheme_of v item_cn))) in
@@ -8893,9 +8892,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let around = List.filter_map (fun o -> match Lazy.force o with
           | Local_precond (PredVarU (i, _, _), _) -> Some i
           | _ -> None) h.hole_scope in
-      let rigid = List.fold_left (fun acc o -> match Lazy.force o with
-          | Rigid {vars; flexible = false} -> VarSet.union vars acc
-          | _ -> acc) (if rigid_top then body_names else VarSet.empty) h.hole_scope in
       (* The body of a local definition can prove an index at its calls. Its
          solution would not do, since that belongs to the answer. *)
       let given = List.concat_map observed_with_links h.hole_scope in
@@ -8904,7 +8900,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             ~renamed:(fun _ _ -> ())
             ~local:(fun v -> not (VarSet.mem v in_scope)) atoms in
         let picks = picks_index ~binders:(Lazy.force binders) ~packages:(solved_packages <> [])
-            ~rigid ?branches (List.map (fun ((), pos, a) -> pos, a) atoms) sb ~given ~locals in
+            ~rigid:(rigid_around h) ?branches (List.map (fun ((), pos, a) -> pos, a) atoms) sb ~given ~locals in
         fun ~contents ty -> picks ~contents ty in
       let one_type = lazy (picks (Lazy.force atoms) sb given) in
       let apart = lazy (Option.map (fun packed ->
@@ -8950,6 +8946,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         || hides_bound chi_sb i && List.exists (function
             | PredVarU (j, _, _) -> i = j | _ -> false) under
       | _ -> false) (fst (Lazy.force item_atoms))) in
+  (* The report of a hole of any type, unless a package decides the type of a
+     variable in scope. *)
+  let any_type_report h r =
+    if picks_local h (picks_index h) then refused h.hole_loc obs_picked_msg else r in
   let report h =
     let unread = match !(h.hole_obs_unavailable) with
       | None when !(h.hole_recursive_use) -> Some obs_recursive_use_msg
@@ -8965,8 +8965,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       if scope = Some false && h.hole_guard = None
       then refused h.hole_loc obs_later_use_msg
       else if r.status <> Holes.Goal || h.hole_guard <> None then r
-      else if scope = Some true then
-        if picks_local h (picks_index h) then refused h.hole_loc obs_picked_msg else r
+      else if scope = Some true then any_type_report h r
       else if !(h.hole_unproved)
            && (Lazy.force unread_obligation || open_type () || Lazy.force types_disagree)
       then refused h.hole_loc obs_ambiguous_msg
@@ -8980,7 +8979,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       else match try_report h.hole_loc (fun () ->
           let r = report_observed h in
           if r.any_type && admits_scope h = Some true then r else refusal) with
-        | {Holes.status = Holes.Goal; _} as r -> r
+        | {Holes.status = Holes.Goal; _} as r -> any_type_report h r
         | _ -> refusal in
   (* A refusal concerns what the hole must be. The arms of a split depend only
      on the type of its scrutinee and on the facts in scope, so they are listed

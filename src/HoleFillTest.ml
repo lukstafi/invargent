@@ -3180,6 +3180,9 @@ let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | Fals
   (* Any type fits the hole, and still not every type fits [z]. *)
   {|let f = fun u z -> let k = efunction y -> (match y with True -> 0 | False -> (match u with True -> z | False -> 1)) in ?|},
   "(match z with True -> 0 | False -> 0)";
+  (* The graph does not follow a hole through the identity. *)
+  {|let f = fun u z -> let k = efunction y -> (match y with True -> 0 | False -> (match u with True -> z | False -> 1)) in let h = ? in (fun a -> a) h|},
+  "(match z with True -> 0 | False -> 0)";
   (* [root] returns nothing for a negative argument, so what follows its let then
      holds for no reason (#1318). *)
   {|let f = fun u -> (fun x -> let y = root x in let _ = Two (x, 4) in 0) ?|}, "minus";
