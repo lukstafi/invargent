@@ -335,7 +335,7 @@ let families = [
          "(if k <= 0 then 0 else k)"; "(if x <= 0 then x else g (k - 1))"]
         ["let _ = g x in ()"; "assert num x <= (g x); ()";
          local_precondition ^ "h 1"; local_precondition ^ "h 0"];
-    marks = "==rr==rr=rrrrrr=rr=rrrrrr";
+    marks = "==rr==rr=rr==rr=rr=rrrrrr";
     known = [] };
   { name = "a curried loop's branch"; step = 3;
     programs = combine curried
@@ -378,7 +378,7 @@ let families = [
         ["Bool", "g x"; "()", "g x"; "Integer n", "g x"; "Integer 0", "g x"; "Integer 1", "g x";
          "Integer n", "g 0"; "()", "let _ = g x in ()"; "()", "assert num x <= (g x); ()";
          "Bool", "positive (g x)"];
-    marks = "rr=rrr=r=r=rrrrrrrr=rrrrrrrrr=r=r=r==rrrrrrrrrrrrrrr";
+    marks = "rr=rrr=r=r=rrrrrrrr=rrrrrrrrr=r=r=r==rr=rrrrrrrrrrrr";
     known = [] };
   { name = "a loop that returns a function"; step = 7;
     programs = combine (fun nested choice (result, use) ->
@@ -391,7 +391,7 @@ let families = [
         ["Integer 1 → Bool", "g x"; "Integer 0 → Bool", "g x"; "Integer n → Bool", "g x";
          "Bool → Bool", "g x"; "Bool", "g x 1"; "Bool", "g x 0"; "()", "let _ = g x in ()";
          "Integer 1", "g x 1"];
-    marks = "rr=rrrr==rrrrrrrrr=rr=rrrrrrrrrrrrr";
+    marks = "rr=rrrr==rrrrrrrrr=rr=r==r=rrrr=rrr";
     known = [] };
   { name = "a branch's own requirement"; step = 5;
     programs = combine (fun first (own_first, second) (header, use) ->
@@ -404,7 +404,7 @@ let families = [
          "let f : ∀n. Integer n → () = fun x -> ", "let _ = g x in ()";
          "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "let _ = g x in ()";
          "let f : ∀n[1 ≤ n]. Integer n → () = fun x -> ", "assert num 0 <= (g x); ()"];
-    marks = "rr========rrr===rrrr==============rrrr=========rrrrrrrrrrrrrrrrrr==rrrrrr";
+    marks = "rr========rrr===rrrr==============rrrr=========rrrrrrrrrrrrrrrrrr===rrrrr";
     known = [] };
   { name = "a caller that calls itself"; step = 11;
     programs = combine self_caller guarded_loops

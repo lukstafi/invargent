@@ -17,7 +17,7 @@ requirements.
 
 The compilers run with `-no_check`. With `--check`, they make the hole reports
 with the checker on, which needs `z3` on `PATH`. Only then can a report say that
-a guard hole needs no guard when a branch defines its own recursive function.
+`let f x y = if ? then x else y` needs no guard.
 The fillings are type-checked with the checker off in both cases.
 
 A compiler whose checker does not work cannot make that claim. Its report gives

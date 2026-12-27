@@ -619,16 +619,14 @@ type guard_filling =
 (* The normalized [item] with [filling] in place of the guard hole at [loc]
    (#1199, #1200). As a guard that says nothing, an [if ?] or [eif ?] gets the
    Boolean variable [unknown_guard]. A [when] clause takes only comparisons, and
-   [0 <= 0] tells later arms nothing. Also gives the branches: both arms of an
-   [if ?] or [eif ?], and the body of a [when] clause. [None] for an unwritten
-   [eif ?], whose arms [normalize_expr] has not packed as it packs those of other
-   matches. *)
+   [0 <= 0] tells later arms nothing. [None] for an unwritten [eif ?], whose
+   arms [normalize_expr] has not packed as it packs those of other matches. *)
 let fill_guard filling loc item =
-  let branches = ref None in
+  let filled = ref false in
   let fill_when (p, guards, body) =
     p, List.map (function
         | Hole (Guard Guard_when, q_loc), _ when q_loc = loc ->
-          branches := Some [body];
+          filled := true;
           (match filling with
            | Says_nothing -> Num (0, q_loc), Num (0, q_loc)
            | Comparison (lhs, rhs) -> lhs, rhs)
@@ -637,7 +635,7 @@ let fill_guard filling loc item =
     | App (Lam (ann, cls, lam_loc), (Cons (CNam "Tuple", [], _) as unit), app_loc) as e ->
       (match guard_if_arms cls with
        | Some (_, q_loc, e1, e2) when q_loc = loc ->
-         branches := Some [e1; e2];
+         filled := true;
          let arms, arg = match filling with
            | Says_nothing ->
              [PCons (CNam "True", [], expr_loc e1), [], e1;
@@ -657,15 +655,13 @@ let fill_guard filling loc item =
       LetRecVal (docu, x, fill e, ty, List.map fill tests, lc)
     | LetVal (docu, p, e, ty, lc) -> LetVal (docu, p, fill e, ty, lc)
     | item -> item in
-  Option.map (fun branches -> item, branches) !branches
+  if !filled then Some item else None
 
 let rec exists_subexpr p e =
   p e ||
   let found = ref false in
   ignore (map_subexprs (fun e -> if exists_subexpr p e then found := true; e) e);
   !found
-
-let has_letrec = exists_subexpr (function Letrec _ -> true | _ -> false)
 
 let normalize_program prog =
   OrderDefs.with_order (order_of_struct_items prog) (fun () ->
@@ -13312,16 +13308,20 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        guard is needed, or that the edit is wrong.
        [before] is the state that the item's own inference started from. That
        inference has solved the item's packages by the time of the report.
-       The comparison does not know what a recursive function that a branch
-       defines returns, and leaves the report undecided. Inference is asked there
-       too (#1155). Nothing has compared the branches then, and inference alone
-       can accept two that differ. So the claim also needs the checker, which
-       takes no other hole. Without the checker there is nothing to ask.
-       A report that is undecided by then gives way to the first of its proposals
-       that inference accepts and that asks no more of the indices of the
-       arguments (#1201). The proposal can still give an argument a narrower
-       type, such as an integer where any type would do. Many right guards do,
-       so it must leave the later definitions that use the item well typed. *)
+       An undecided report first gives way to the first of its proposals that
+       inference accepts and that asks no more of the indices of the arguments
+       (#1201). The proposal can still give an argument a narrower type, such as
+       an integer where any type would do. Many right guards do, so it must leave
+       the later definitions that use the item well typed.
+       Where no proposal holds, inference is asked whether a guard is needed at
+       all (#1155, #1240). The comparison may not have settled that, since it
+       reads the branches at the types that inference finds without them, and
+       does not know what a recursive function that a branch defines returns.
+       Nothing has then shown that the branches agree, and inference alone can
+       accept two that differ. So the claim also needs the checker, which takes
+       no other hole. Without the checker there is nothing to ask. The question
+       comes last because a definition can type without a guard and still leave a
+       local function with a requirement that a proposal removes. *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
       let first_line msg = List.hd (String.split_on_char '\n' msg) in
       (* [typed] gets the values in scope of the item, and the driver that has
@@ -13349,9 +13349,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               (* Only the question whether a guard is needed has a limit.
                  Refusing an edit would lose a guard that may be right, and a
                  proposal has fewer steps already. *)
-              let limit = match filling with
-                | Says_nothing -> Some !GuardBudget.confirmation_limit
-                | Comparison _ -> None in
+              let limit = match filling, r.Holes.guard with
+                | Comparison _, _ -> None
+                | Says_nothing, Some { Holes.guard_outcome = Guard_undecided; _ } ->
+                  Some !GuardBudget.undecided_confirmation_limit
+                | Says_nothing, _ -> Some !GuardBudget.confirmation_limit in
               let infer () = confirming ?limit ~driver ordinal (packages, item) rest in
               match if proposed then with_fewer_steps infer else infer () with
               | None -> Ok (typed scope driver)
@@ -13365,7 +13367,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       let unless_refused ?(typed = fun _ -> None) guard filling withdraw =
         match fill_guard filling r.Holes.loc item with
         | None -> withdraw "unwritten eif has no written existential result type" r
-        | Some (item, _) ->
+        | Some item ->
           match infer_filled ~typed:(fun _ driver -> typed driver) guard filling item with
           | Ok None -> r
           | Ok (Some reason) | Error (_, reason) -> withdraw reason r in
@@ -13419,42 +13421,48 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | Some { Holes.guard_edit = Some edit; _ } ->
           let filling = comparison edit in
           (match fill_guard filling r.loc item with
-           | Some (item, _) ->
+           | Some item ->
              infer_filled ~proposed:true ~typed:keeps_callers "this guard"
                filling item = Ok true
            | None -> false)
         | _ -> false in
-      let confirmed = match r.Holes.guard with
-        | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
-          (* Another guard might allow the arguments that the item loses. The
-             comparison of the two types can also be inconclusive. *)
-          let typed driver =
-            if keeps_arguments driver then None
-            else Some (unknown guard_kind ^ " may narrow the inferred type of " ^ r.item) in
-          unless_refused ~typed (unknown guard_kind) Says_nothing Holes.withdraw_not_needed
-        | Some { Holes.guard_outcome = Guard_undecided; guard_kind; _ } ->
-          (match fill_guard Says_nothing r.loc item, r.item_scheme with
-           | Some (item, branches), Some opened
-             when !Checker.enabled && List.exists has_letrec branches
-                  && struct_item_holes item = [] ->
-             (match infer_filled ~typed:(holds_without_guard opened)
-                      (unknown guard_kind) Says_nothing item with
-              | Ok (Ok true) -> Holes.claim_not_needed r
-              (* The item types without a guard, and only the checker could
-                 still object. A proposal would hide that nobody asked it. *)
-              | Ok (Error msg) ->
-                Holes.withdraw_not_needed (first_line msg) {r with proposals = lazy []}
-              | Error (`Out_of_budget, reason) -> Holes.withdraw_not_needed reason r
-              | Ok (Ok false) | Error (`Refused, _) -> r)
-           | _ -> r)
-        | Some { Holes.guard_edit = Some edit; _ } ->
-          unless_refused "this guard" (comparison edit) Holes.withhold_edit
+      let proposal r =
+        List.find_opt holds_when_proposed (Lazy.force r.Holes.proposals) in
+      let ask_undecided kind own_reason =
+        match fill_guard Says_nothing r.Holes.loc item, r.item_scheme with
+        | Some item, Some opened when !Checker.enabled && struct_item_holes item = [] ->
+          (match infer_filled ~typed:(holds_without_guard opened)
+                   (unknown kind) Says_nothing item with
+           | Ok (Ok true) -> Holes.claim_not_needed r
+           (* The item types without a guard, and only the checker could still
+              object. *)
+           | Ok (Error msg) -> Holes.withdraw_not_needed (first_line msg) r
+           (* The comparison's reason still says why no guard is offered. *)
+           | Error (`Out_of_budget, reason) ->
+             Holes.withdraw_not_needed
+               (String.concat "; " (Option.to_list own_reason @ [reason])) r
+           | Ok (Ok false) | Error (`Refused, _) -> r)
         | _ -> r in
-      match confirmed.guard with
-      | Some { Holes.guard_outcome = Guard_undecided; _ } ->
-        Option.value ~default:confirmed
-          (List.find_opt holds_when_proposed (Lazy.force confirmed.proposals))
-      | _ -> confirmed in
+      match r.Holes.guard with
+      | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
+        (* Another guard might allow the arguments that the item loses. The
+           comparison of the two types can also be inconclusive. *)
+        let typed driver =
+          if keeps_arguments driver then None
+          else Some (unknown guard_kind ^ " may narrow the inferred type of " ^ r.item) in
+        let r = unless_refused ~typed (unknown guard_kind) Says_nothing
+            Holes.withdraw_not_needed in
+        (match r.guard with
+         | Some { Holes.guard_outcome = Guard_undecided; _ } ->
+           Option.value ~default:r (proposal r)
+         | _ -> r)
+      | Some { Holes.guard_outcome = Guard_undecided; guard_kind; guard_reason; _ } ->
+        (match proposal r with
+         | Some proposed -> proposed
+         | None -> ask_undecided guard_kind guard_reason)
+      | Some { Holes.guard_edit = Some edit; _ } ->
+        unless_refused "this guard" (comparison edit) Holes.withhold_edit
+      | _ -> r in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
       let before = lazy (Proposer.save ()) in
