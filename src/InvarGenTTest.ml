@@ -410,7 +410,7 @@ let solver_version () =
   try
     Checker.with_solver (fun solver ->
         Smt.send ~record:false solver "(get-info :version)";
-        flush solver.Smt.oc;
+        Smt.flush_commands solver;
         Printf.sprintf "%s %s" solver.Smt.name (Smt.read_line ~record:false solver))
   with Defs.Report_toplevel _ | Unix.Unix_error _ | Sys_error _ ->
     "solver version unavailable"
@@ -916,6 +916,12 @@ let sibling_exe name =
   assert_bool ("missing sibling executable: " ^ exe) (Sys.file_exists exe);
   exe
 
+(* A child inherits an ignored SIGPIPE, and a CI runner may ignore it. Started
+   from a shell, a program has the default. *)
+let with_default_sigpipe f =
+  let saved = Sys.signal Sys.sigpipe Sys.Signal_default in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigpipe saved) f
+
 (** Runs the built sibling executable [exe_name] with exact [args] and optional
     child [env], returning its exit status, stdout (or merged stdout+stderr
     under [Merged]), and stderr (empty under [Merged]). *)
@@ -927,6 +933,7 @@ let run_sibling_exe ?env ~streams exe_name args =
     try Unix.waitpid [] pid
     with Unix.Unix_error (Unix.EINTR, _, _) -> wait pid in
   let spawn argv fd_out fd_err =
+    with_default_sigpipe @@ fun () ->
     match env with
     | None -> Unix.create_process exe argv Unix.stdin fd_out fd_err
     | Some env -> Unix.create_process_env exe argv env Unix.stdin fd_out fd_err in
@@ -963,6 +970,26 @@ let run_cli ~streams args =
 let run_invargent_cli args =
   let status, out, _ = run_cli ~streams:Merged args in
   status, out
+
+(* Write a solver to [dir] that stops when it answers a line matching the shell
+   pattern [last]. It closes its input before it answers, so every later write
+   to it fails. *)
+let write_stopping_solver dir ~last =
+  let script = Filename.concat dir "stops.sh" in
+  write_text_file script
+    (Printf.sprintf
+       "#!/bin/sh\n\
+        while read -r line; do\n\
+          case \"$line\" in\n\
+            *ready*) answer=ready ;;\n\
+            *check-sat*) answer=unsat ;;\n\
+            *) continue ;;\n\
+          esac\n\
+          case \"$line\" in %s) exec 0<&-; echo $answer; exit 0 ;; esac\n\
+          echo $answer\n\
+        done\n" last);
+  Unix.chmod script 0o700;
+  script
 
 let run_cli_on_source ?(prefix = "invargent_cli_src_") ~streams extra_args source =
   with_export_dir ~prefix (fun dir ->
@@ -11062,7 +11089,52 @@ let f : ∀n. Integer n → %s = fun x ->
           reports ~env:without_z3 ("undecided (" ^ missing) [];
           reports ~env:without_z3 ({|"reason": "|} ^ missing) ["-holes_json"];
           reports "undecided (Checker: cat answered " ["-check_solver"; "cat"];
+          let stops = ["-check_solver"; write_stopping_solver dir ~last:"*ready*"] in
+          let stopped = "Checker: stops.sh stopped responding" in
+          reports ("undecided (" ^ stopped ^ ")") stops;
+          reports ({|"reason": "|} ^ stopped) ("-holes_json" :: stops);
           reports ~env:without_z3 unasked ["-no_check"]));
+  "#1287: a solver that stops ends the run with a message" >:: (fun () ->
+      with_export_dir ~prefix:"invargent_solver_stops_" (fun dir ->
+          let stops ~last source =
+            let solver = write_stopping_solver dir ~last in
+            let file = Filename.concat dir "p.gadt" in
+            write_text_file file source;
+            let status, out, err =
+              run_cli ~streams:Split ["-check_solver"; solver; file] in
+            assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_equal ~printer:Fun.id
+              "Checker: stops.sh stopped responding\n\
+               Use -no_check to skip the program check." (String.trim out);
+            assert_bool "no interface without the checker"
+              (not (Sys.file_exists (Filename.concat dir "p.gadti"))) in
+          (* The checker sends declarations for this one, but no query. *)
+          stops ~last:"*ready*" "let f x = x + 1";
+          let queries =
+            "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> (assert num 1 <= x; x)\n\
+             let g : ∀n[2 ≤ n]. Integer n → Integer n = fun x -> f x" in
+          stops ~last:"*ready*" queries;
+          stops ~last:"*check-sat*" queries;
+          (* The declaration of a long name overflows the channel's buffer, so
+             it is written before anything flushes it. *)
+          stops ~last:"*ready*"
+            (Printf.sprintf "order A%s ≤ B\nlet f x = x + 1" (String.make 70_000 'a'))));
+  "#1287: a closed standard output still ends the run with SIGPIPE" >:: (fun () ->
+      with_export_dir ~prefix:"invargent_closed_output_" (fun dir ->
+          let file = Filename.concat dir "p.gadt" in
+          write_text_file file "let f x = x + 1";
+          let exe = sibling_exe MainExePath.path in
+          (* Each run has used the solver by the time it prints. *)
+          List.iter (fun args ->
+              let read_end, write_end = Unix.pipe ~cloexec:true () in
+              Unix.close read_end;
+              let pid = Fun.protect ~finally:(fun () -> Unix.close write_end) (fun () ->
+                  with_default_sigpipe (fun () ->
+                      Unix.create_process exe (Array.of_list (exe :: args @ [file]))
+                        Unix.stdin write_end Unix.stderr)) in
+              assert_equal ~msg:(String.concat " " args) ~printer:pr_process_status
+                (Unix.WSIGNALED Sys.sigpipe) (snd (Unix.waitpid [] pid)))
+            [["-no_ml"]; ["-check_solver"; write_stopping_solver dir ~last:"*ready*"]]));
   "#1155 guard: no claim that the program does not support" >:: (fun () ->
       let header = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
                     external let unknown : Bool = \"true\"\n" in

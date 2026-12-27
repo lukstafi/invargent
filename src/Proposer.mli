@@ -154,8 +154,8 @@ val checker_accept : Checker.session -> Terms.annot_item list -> verdict
 (** Whether the checker accepts [items] in a program with [declarations]. This
     is for a report on an unfinished program, so nothing is printed or logged.
     [Error] carries the message of a checker that gave no verdict, for instance
-    because its solver is missing: the report must not pass that off as a
-    refusal. *)
+    because its solver is missing or has stopped: the report must not pass that
+    off as a refusal. *)
 val checker_agrees :
   declarations:Terms.annot_item list -> Terms.annot_item list -> (bool, string) result
 

@@ -483,19 +483,32 @@ let tests = "Horn" >::: [
                 assert_equal ~printer:(String.concat " | ") logged replayed)));
 
     "the solver log marks an error as a diagnostic, not an answer" >:: (fun () ->
-        let lines = solver_log_lines (fun () ->
+        let logged_as_diagnostic run =
+          let lines = solver_log_lines run in
+          let text = String.concat "\n" lines in
+          assert_bool ("the error must be logged as a diagnostic:\n" ^ text)
+            (List.exists (String.starts_with ~prefix:"; diagnostic: (error") lines);
+          assert_bool ("the error must not be logged as an answer:\n" ^ text)
+            (not (List.exists (String.starts_with ~prefix:"; -> (error") lines));
+          lines in
+        ignore (logged_as_diagnostic (fun () ->
             let solver = Smt.start "z3 -in" ~rlimit:10_000
                 ~timeout_ms:!Checker.timeout_ms in
             Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
                 Smt.assert_ solver "undeclared_x";
                 match Smt.check solver with
                 | _ -> assert_failure "an undeclared constant must stop the solver"
-                | exception Smt.Solver_failure _ -> ())) in
-        let text = String.concat "\n" lines in
-        assert_bool ("the error must be logged as a diagnostic:\n" ^ text)
-          (List.exists (String.starts_with ~prefix:"; diagnostic: (error") lines);
-        assert_bool ("the error must not be logged as an answer:\n" ^ text)
-          (not (List.exists (String.starts_with ~prefix:"; -> (error") lines)));
+                | exception Smt.Solver_failure _ -> ())));
+        (* Without a query, the exchange that confirms the solver reads the
+           error. The log keeps the error and leaves the exchange out. *)
+        let lines = logged_as_diagnostic (fun () ->
+            match Checker.check_items
+                    ~declarations:["(define-fun bad () Bool undeclared_x)"] [] with
+            | () -> assert_failure "an undeclared constant must stop the check"
+            | exception Defs.Report_toplevel (msg, _) ->
+              assert_bool msg (contains msg "undeclared_x")) in
+        assert_equal ~printer:string_of_int 1
+          (List.length (List.filter (( = ) "(echo \"ready\")") lines)));
 
     "a written existential type stays given, nested ones too" >:: (fun () ->
         let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\

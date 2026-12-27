@@ -590,9 +590,28 @@ let in_path prog =
     replays as SMT-LIB. *)
 let log : out_channel option ref = ref None
 
+let stopped_responding s = Solver_failure (s.name ^ " stopped responding")
+
+(* Every write to a solver goes through here: a write to one that has exited
+   would otherwise end the compiler with SIGPIPE. The signal is ignored only
+   meanwhile, so it still ends [invargent ... | head], and a solver does not
+   inherit the setting. An [-auto] time limit can raise in between, so the old
+   behaviour comes back before any exception goes on. [Fun.protect] would wrap
+   one that the restoring itself lets in. *)
+let writing f =
+  let saved = Sys.signal Sys.sigpipe Sys.Signal_ignore in
+  match f () with
+  | () -> Sys.set_signal Sys.sigpipe saved
+  | exception exn -> Sys.set_signal Sys.sigpipe saved; raise exn
+
+let write s f =
+  try writing (fun () -> f s.oc) with Sys_error _ -> raise (stopped_responding s)
+
+(** Pass on the commands that [send] has buffered. *)
+let flush_commands s = write s flush
+
 let send ?(record=true) s cmd =
-  output_string s.oc cmd;
-  output_char s.oc '\n';
+  write s (fun oc -> output_string oc cmd; output_char oc '\n');
   match !log with
   | Some ch when record -> output_string ch cmd; output_char ch '\n'
   | Some _ -> ()
@@ -600,20 +619,20 @@ let send ?(record=true) s cmd =
 
 (* Read one answer. Like [send], copy it to the log unless [record] is false;
    the reply to an unrecorded command stays out with it. An error can answer
-   an earlier command that printed nothing, so it is logged as a diagnostic
-   rather than as the answer to the last command. [input_line] returns one
-   line, so either stays one comment. *)
+   an earlier command that printed nothing, so it is logged in either case, as
+   a diagnostic rather than as the answer to the last command. [input_line]
+   returns one line, so either stays one comment. *)
 let rec read_line ?(input=input_line) ?(record=true) s =
   match input s.ic with
   | exception End_of_file ->
-    raise (Solver_failure (s.name ^ " stopped responding"))
+    raise (stopped_responding s)
   | line ->
     let line = String.trim line in
     if line = "" then read_line ~input ~record s
     else
       let is_error = String.starts_with ~prefix:"(error" line in
       (match !log with
-       | Some ch when record ->
+       | Some ch when record || is_error ->
          output_string ch (if is_error then "; diagnostic: " else "; -> ");
          output_string ch line; output_char ch '\n'
        | Some _ | None -> ());
@@ -638,6 +657,15 @@ let configure s =
     send s ("(set-option :timeout " ^ string_of_int s.timeout_ms ^ ")"));
   send s "(set-logic ALL)"
 
+(** Raise [Solver_failure] unless the solver reads and answers. *)
+let handshake ?record s =
+  send ?record s "(echo \"ready\")";
+  flush_commands s;
+  let line = read_line ?record s in
+  if not (String.starts_with ~prefix:"ready" line
+          || String.starts_with ~prefix:"\"ready" line)
+  then raise (Solver_failure (s.name ^ " answered " ^ line))
+
 (** [start command ~rlimit ~timeout_ms] runs [command] (split on spaces),
     for example ["z3 -in"] or ["cvc5 --incremental"]. Each query is bounded
     by the solver's resource limit [rlimit], which does not depend on the
@@ -656,16 +684,11 @@ let start command ~rlimit ~timeout_ms =
   (* Start each recorded session with fresh declarations and options. *)
   Option.iter (fun ch -> output_string ch "(reset)\n") !log;
   configure s;
-  send s "(echo \"ready\")";
-  flush s.oc;
-  let line = read_line s in
-  if not (String.starts_with ~prefix:"ready" line
-          || String.starts_with ~prefix:"\"ready" line)
-  then raise (Solver_failure (name ^ " answered " ^ line));
+  handshake s;
   s
   with exn ->
     (* Do not leave a solver that failed its handshake waiting on input. *)
-    (try close_out_noerr oc; ignore (Unix.close_process (ic, oc))
+    (try writing (fun () -> close_out_noerr oc); ignore (Unix.close_process (ic, oc))
      with Unix.Unix_error _ | Sys_error _ -> ());
     raise exn
 
@@ -841,7 +864,7 @@ let read_answer ?input s =
   | "timeout" -> `Unknown "timeout"
   | "unknown" ->
     send s "(get-info :reason-unknown)";
-    flush s.oc;
+    flush_commands s;
     `Unknown (parse_reason_unknown (read_line ?input s))
   | line -> raise (Solver_failure (s.name ^ " answered " ^ line))
 
@@ -894,7 +917,7 @@ let check ?(quantified=false) ?(default_first=false) ?deadline ?(now=Unix.gettim
       send s ("(set-option :timeout " ^ string_of_int ms ^ ")");
       send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")"));
     send s (make_cmd ms);
-    flush s.oc;
+    flush_commands s;
     match deadline with
     | Some d when is_cvc5 s -> cvc5_answer s d now
     | _ -> read_answer s in
@@ -944,10 +967,17 @@ let check ?(quantified=false) ?(default_first=false) ?deadline ?(now=Unix.gettim
       | `Unsat -> Unsat
       | `Unknown reason -> Unknown (Single reason)
 
+(** Raise [Solver_failure] when the solver has stopped. A session that asked
+    nothing would not notice otherwise. The exchange stays out of the log, but
+    an error that an earlier command left does not. *)
+let confirm_running s =
+  if s.state = Running then handshake ~record:false s
+
 let close s =
   let running = s.state = Running in
   s.state <- Closed;
   if running then (
-    (try send ~record:false s "(exit)"; flush s.oc with Sys_error _ -> ());
+    (try send ~record:false s "(exit)"; flush_commands s with Solver_failure _ -> ());
+    (* Nothing is left to write: a flush that fails with EPIPE drops the rest. *)
     ignore (try Unix.close_process (s.ic, s.oc)
             with Unix.Unix_error _ | Sys_error _ -> Unix.WEXITED 0))
