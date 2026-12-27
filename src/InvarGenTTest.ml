@@ -26072,7 +26072,7 @@ let h = (up 1, up 2)
                    ["x, y"; "x"; ""])
                [false; true]);
            "an alias promising more than its source is refused" >:: (fun () ->
-             refused "the inferred type needs more:\n  x ≤ 17"
+             refused "the inferred type needs more:\n  x ≤ 17\n"
                (source ("∀x[" ^ bounds "7" ^ "]. Cell x")
                 ^ "let alias : ∀x[x ≤ 18 ∧ 0 ≤ x]. Cell x = source\n"));
            "the interface repeats the declaration, and the program verifies" >:: (fun () ->
