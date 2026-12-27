@@ -171,8 +171,9 @@ compiler. It exits 0 only when they are the N slices of one run by one compiler:
 each K of N once, and rows whose names are, without repetition, the names that
 every header counts. Their columns must agree, and so must every header line
 outside `SLICE_OWN_HEADERS`, the digest of the compiler among them. It does not
-prove that this compiler was built from the revision in the headers, which is
-the checkout's. It reads no cell but the name, so the outcomes, and the exit
+prove that this compiler was built from the revision in the headers. It accepts
+slices whose revision `--no-build` marked as not verified when all of them carry
+the mark. It reads no cell but the name, so the outcomes, and the exit
 status of each slice's comparison, remain the reader's to check.
 """
 import argparse
@@ -1320,25 +1321,16 @@ def extract_git_revision(commit_sha, dest_dir, *, repo_root=None):
 
 def build_base_tree(base_src):
     """Build `src/Main.exe` and `src/CheckProgramFlags.exe` in an extracted base tree."""
-    build_dir = os.path.join(base_src, "_build")
-    proc = subprocess.run(
-        [
-            "dune", "build",
-            "--root", base_src,
-            "--build-dir", build_dir,
-            "src/CheckProgramFlags.exe",
-            "src/Main.exe",
-        ],
-        cwd=base_src,
-        capture_output=True,
-    )
+    proc = ev.dune_build("src/CheckProgramFlags.exe", "src/Main.exe", root=base_src,
+                         capture_output=True)
     if proc.returncode != 0:
         detail = ev.decode_output(proc.stderr or proc.stdout).strip()
         tail = "\n".join(detail.splitlines()[-10:]) if detail else f"exit {proc.returncode}"
         raise RuntimeError(f"dune build failed for base revision: {tail}")
+    built = os.path.join(base_src, "_build", "default", "src")
     return (
-        os.path.join(build_dir, "default", "src", "Main.exe"),
-        os.path.join(build_dir, "default", "src", "CheckProgramFlags.exe"),
+        os.path.join(built, "Main.exe"),
+        os.path.join(built, "CheckProgramFlags.exe"),
     )
 
 
@@ -1605,7 +1597,7 @@ def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header, ove
 
         head_revision = "unknown (external --compiler)" if args.compiler else None
         head_tc = ev.toolchain(None, compiler=head_compiler, revision=head_revision,
-                               exclude_paths=exclude_paths)
+                               exclude_paths=exclude_paths, built=not args.no_build)
         head_header = head_tc + head_listing_header + head_slice + run_header
 
         try:
@@ -1751,7 +1743,8 @@ def main(argv=None):
     ap.add_argument(
         "--no-build",
         action="store_true",
-        help="skip `dune build`; require the needed executables to exist",
+        help="skip `dune build`; require the needed executables to exist, and "
+             "record the revision as not verified",
     )
     ap.add_argument(
         "--jobs",
@@ -1831,12 +1824,7 @@ def main(argv=None):
         if not args.compiler:
             targets.append("src/Main.exe")
         try:
-            subprocess.run(
-                ["dune", "build"] + targets,
-                cwd=ev.ROOT,
-                check=True,
-                stderr=subprocess.DEVNULL,
-            )
+            ev.dune_build(*targets, check=True, stderr=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError) as e:
             print(f"error: dune build failed: {e}", file=sys.stderr)
             return 1
@@ -1904,7 +1892,7 @@ def main(argv=None):
     revision = "unknown (external --compiler)" if args.compiler else None
     exclude_paths = (args.out,) if args.out else ()
     tc = ev.toolchain(None, compiler=compiler, revision=revision,
-                      exclude_paths=exclude_paths)
+                      exclude_paths=exclude_paths, built=not args.no_build)
     header_lines = tc + listing_header + slice_header + [
         f"scope: {args.scope}",
         *flag_overrides_header(overrides),

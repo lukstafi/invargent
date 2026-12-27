@@ -471,6 +471,7 @@ class GenNumbersCliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
             for i, (value, clean) in enumerate((
                     (commit, True), (commit + b" (uncommitted changes)", False),
+                    (commit + b" (compiler not verified: --no-build)", False),
                     (b"unknown", False), (commit[:12], False), (None, False))):
                 with self.subTest(value=value):
                     line = b"" if value is None else b"invargent: " + value

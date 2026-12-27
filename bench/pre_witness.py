@@ -21,8 +21,8 @@ import re
 import subprocess
 import tempfile
 
-from evaluate import (MEASURED_PROFILE, ROOT, first_line, legacy_checker_verdict,
-                      normalize_flags, run, toolchain, z3_version)
+from evaluate import (MEASURED_PROFILE, ROOT, dune_build, first_line,
+                      legacy_checker_verdict, normalize_flags, run, toolchain, z3_version)
 
 
 ARCHIVE = "3b05d8c2f8d054110a8f3f285979f6ce838dffd0"
@@ -74,13 +74,8 @@ def build_replay(scratch):
     if text.count(original) != 1:
         raise ValueError("the pinned source lacks the expected rejection handler")
     driver.write_bytes(text.replace(original, instrumented))
-    build_dir = source / "_build"
-    subprocess.run(
-        ["dune", "build", "--profile", MEASURED_PROFILE,
-         "--root", source, "--build-dir", build_dir, "src/Main.exe"],
-        cwd=source, check=True,
-    )
-    return build_dir / "default" / "src" / "Main.exe"
+    dune_build("src/Main.exe", root=source, profile=MEASURED_PROFILE, check=True)
+    return source / "_build" / "default" / "src" / "Main.exe"
 
 
 def replay(compiler, scratch, name, flags, fixture, headline):

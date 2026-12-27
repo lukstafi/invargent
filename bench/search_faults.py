@@ -374,10 +374,8 @@ def build_patched_binaries(rev, patch_path, build_root):
         )
         if ap.returncode != 0:
             raise ValueError(f"patch failed for {patch_path}: {ap.stderr.decode('utf-8', 'replace')}")
-    bp = subprocess.run(
-        ["dune", "build", "src/FaultProbe.exe", "src/Main.exe"],
-        cwd=build_root, capture_output=True, text=True,
-    )
+    bp = ev.dune_build("src/FaultProbe.exe", "src/Main.exe", root=build_root,
+                       capture_output=True, text=True)
     if bp.returncode != 0:
         raise ValueError(f"dune build failed in {build_root}:\n{bp.stdout}\n{bp.stderr}")
     probe = build_root / "_build/default/src/FaultProbe.exe"
@@ -760,6 +758,9 @@ def main():
     ap.add_argument("--out", help="absent output file path (default: stdout)")
     args = ap.parse_args()
 
+    if args.baseline or args.ablation_other_type:
+        # These two modes credit the checkout's own binaries to its revision.
+        ev.dune_build("src/FaultProbe.exe", "src/Main.exe", check=True)
     if args.baseline:
         text = run_baseline(jobs=args.jobs)
     elif args.ablation_other_type:

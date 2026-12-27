@@ -71,11 +71,9 @@ def replay_results(parent, results, revision):
     archive = scratch / "source.tar"
     git("archive", f"--output={archive}", revision)
     subprocess.run(["tar", "-xf", archive, "-C", source], check=True)
-    build_dir = source / "_build"
-    subprocess.run(["dune", "build", "--profile", ev.MEASURED_PROFILE,
-                    "--root", source, "--build-dir", build_dir, "src/Main.exe"],
-                   cwd=source, stdout=sys.stderr, check=True)
-    compiler = build_dir / "default/src/Main.exe"
+    ev.dune_build("src/Main.exe", root=source, profile=ev.MEASURED_PROFILE,
+                  stdout=sys.stderr, check=True)
+    compiler = source / "_build/default/src/Main.exe"
     counts = [replay(compiler, source, scratch, row, args)
               for row in rows if row["invargent"] == "accepts"]
     if digest != ev.file_sha256(results):

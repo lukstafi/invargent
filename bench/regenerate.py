@@ -178,10 +178,12 @@ def run(out, subset, mutation, faults):
     if faults:
         targets += ["src/FaultProbe.exe", "src/Main.exe"]
     if targets:
-        subprocess.run(["dune", "build", *targets], cwd=ROOT, check=True)
+        ev.dune_build(*targets, check=True)
 
     def evaluate(*args, script="evaluate.py", dest=out, jobs=4):
-        cmd = [sys.executable, "-B", ROOT / "bench" / script, "--no-build",
+        # Each step repeats the build above, which Dune finds up to date, because
+        # read_tables refuses the revision that --no-build records.
+        cmd = [sys.executable, "-B", ROOT / "bench" / script,
                "--out", dest, "--jobs", str(jobs), *args]
         print(*cmd, file=sys.stderr, flush=True)
         subprocess.run(cmd, cwd=ROOT, check=True)

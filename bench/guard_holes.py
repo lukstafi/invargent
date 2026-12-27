@@ -464,7 +464,7 @@ def main(argv=None):
         manifest = ev.one_search(ev.load_programs())
         selection = (slice_rows(manifest, args.slice) if args.slice
                      else ev.select_programs(manifest, args.programs))
-        subprocess.run(["dune", "build", "src/GuardProbe.exe"], cwd=ev.ROOT, check=True)
+        ev.dune_build("src/GuardProbe.exe", check=True)
         head = run(selection, 2 if args.jobs is None else args.jobs)
         if base is None:
             return 0

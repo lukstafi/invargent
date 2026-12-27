@@ -548,14 +548,16 @@ class FaultStudy(unittest.TestCase):
                 receipt = json.loads((out / "run.json").read_text(encoding="utf-8"))
         return out, [step for step in self.steps if isinstance(step, list)], receipt
 
-    RELEASE = ["dune", "build", "--profile", "release",
+    DEV = ["dune", "build", "--root", regen.ev.ROOT, "--build-dir", str(regen.ROOT / "_build")]
+    RELEASE = ["dune", "build", "--profile", "release", "--root", regen.ev.ROOT,
                "--build-dir", regen.ev.MEASURED_BUILD_DIR, "src/Main.exe"]
 
     def test_default_run_is_unchanged(self):
         _, plain, receipt = self.host(False)
         self.assertEqual(self.steps, [*plain[:2], "check_auto_winners", *plain[2:]])
         self.assertEqual(plain[0], self.RELEASE)
-        self.assertIn("--no-build", plain[1])
+        # read_tables would refuse the revision that --no-build records.
+        self.assertFalse(any("--no-build" in cmd for cmd in plain))
         self.assertEqual(sum("--round-trip" in cmd for cmd in plain), 1)
         self.assertEqual(set(receipt["sha256"]), set(regen.files_for_comparison(False)))
         _, studied, receipt = self.host(True)
@@ -564,7 +566,7 @@ class FaultStudy(unittest.TestCase):
         self.assertEqual(studied[4][-1], "--recheck")
         # The study's dev binaries never replace the release one the tables time.
         self.assertEqual(studied[:2], [self.RELEASE, [
-            "dune", "build", "src/FaultProbe.exe", "src/Main.exe"]])
+            *self.DEV, "src/FaultProbe.exe", "src/Main.exe"]])
         self.assertEqual(studied[2:], plain[1:])
         self.assertEqual(set(receipt["sha256"]),
                          {*regen.files_for_comparison(False), *regen.FAULT_FILES})
@@ -573,7 +575,7 @@ class FaultStudy(unittest.TestCase):
         out, commands, receipt = self.host(False, mutation=True)
         self.assertEqual(self.steps, [*commands[:3], "check_auto_winners",
                                       *commands[3:5], "mutation", *commands[5:]])
-        self.assertEqual(commands[:2], [self.RELEASE, ["dune", "build", "src/GuardProbe.exe"]])
+        self.assertEqual(commands[:2], [self.RELEASE, [*self.DEV, "src/GuardProbe.exe"]])
         self.assertEqual(set(receipt["sha256"]),
                          {*regen.files_for_comparison(False), "mutation/plan.csv",
                           "mutation/results.csv", "mutation/annotated.csv"})

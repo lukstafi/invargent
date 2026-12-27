@@ -31,6 +31,11 @@ each table records the answer as `# profile:`.
 
 - `evaluate.py` and `floor_division.py` refuse a compiler in `_build/release`
   that is not a release build. `--no-build` skips the build, not this check.
+  The compiler may then come from another revision, so `# invargent:` ends in
+  `(compiler not verified: --no-build)`. `compare.py` prints that line and does
+  not judge by it. `regenerate.py` and the paper's `gen_numbers.py` refuse such
+  a table. `--recheck` accepts one, since it runs only the binary whose SHA-256
+  the table records.
   A compiler older than `-build_profile`, as in the artifact of the current
   tables, runs only when the script has just built it.
 - `evaluate.py --compiler` accepts any binary and records its profile, or
@@ -592,7 +597,6 @@ the runner also invokes the patched `Main.exe` with checking enabled to record
 whether `Proposer` backtracking recovers a checked-valid alternative.
 
 ```sh
-dune build src/FaultProbe.exe src/Main.exe
 python3 -B bench/search_faults.py --ablation-other-type --out "$scratch/ablation_other_type.csv"
 python3 -B bench/search_faults.py --baseline --jobs 4 --out "$scratch/baseline.csv"
 python3 -B bench/search_faults.py --faults all --baseline-csv "$scratch/baseline.csv" --jobs 4 --out "$scratch/results.csv"
@@ -870,7 +874,7 @@ python3 -B bench/parity_tally.py check-slices /path/to/scratch/slice-{1,2}/base.
   python3 -B bench/parity_tally.py check-slices /path/to/scratch/slice-{1,2}/head.csv
 ```
 
-It exits 1 and names each missing or repeated slice, a lost or repeated row, and any difference in the revision, compiler digest, OCaml or z3 version, listing, scope, flags or limits. The slices therefore ran one compiler, and boxes that build different binaries cannot share a run. The check does not prove that this compiler was built from the recorded revision, which is the checkout's: `--no-build`, for example, can run an older one. Nor does it read the outcomes, so each slice's comparison must also have exited 0.
+It exits 1 and names each missing or repeated slice, a lost or repeated row, and any difference in the revision, compiler digest, OCaml or z3 version, listing, scope, flags or limits. The slices therefore ran one compiler, and boxes that build different binaries cannot share a run. The check does not prove that this compiler was built from the recorded revision. `--no-build` can run an older one, and marks the revision as not verified, which the check accepts when every slice carries the mark. Nor does it read the outcomes, so each slice's comparison must also have exited 0.
 
 To try one compiler option across the corpus, run the tally with and without it and compare the two CSVs:
 

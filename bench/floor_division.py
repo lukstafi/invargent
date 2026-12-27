@@ -401,7 +401,9 @@ def main():
                     "(default %d; 0 uses the resource limit alone)"
                     % ev.DEFAULT_CHECK_TIMEOUT_MS)
     ap.add_argument("--out", default=os.path.join(ev.ROOT, "bench", "results"))
-    ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--no-build", action="store_true",
+                    help="run the release compiler already built, and record its "
+                    "revision as not verified")
     ap.add_argument("--emit", help="also write the generated variants to this directory")
     args = ap.parse_args()
     if args.check_timeout < 0:
@@ -461,7 +463,7 @@ def main():
     if shutil.which("z3") is None:
         ap.error("z3 is required for the InvarGenT checker")
     ev.prepare_compiler(build=not args.no_build)
-    tc = ev.toolchain(exclude_paths=all_outputs)
+    tc = ev.toolchain(exclude_paths=all_outputs, built=not args.no_build)
     print("\n".join(tc), file=sys.stderr)
     results = {}
     jobs = []
