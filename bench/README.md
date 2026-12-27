@@ -33,8 +33,8 @@ each table records the answer as `# profile:`.
   that is not a release build. `--no-build` skips the build, not this check.
   The compiler may then come from another revision, so `# invargent:` ends in
   `(compiler not verified: --no-build)`. `compare.py` prints that line and does
-  not judge by it. `regenerate.py` and the paper's `gen_numbers.py` refuse such
-  a table. `--recheck` accepts one, since it runs only the binary whose SHA-256
+  not judge by it. `regenerate.py` and the paper's `gen_numbers.py` refuse any
+  such table. `--recheck` accepts one, since it runs only the binary whose SHA-256
   the table records.
   A compiler older than `-build_profile`, as in the artifact of the current
   tables, runs only when the script has just built it.
@@ -586,6 +586,12 @@ with. To replay the published study, check out the revision its headers name,
 which holds its patches and fixtures. That revision can predate the ablation
 table published with the counts. Copy the published table to a scratch directory and pass it to the recheck as
 `--ablation-csv`. (`f5916c7c` lacks the option, but already holds the table.)
+The script at that revision does not build the two executables it runs, so build
+them there first. The current script builds them itself.
+
+```sh
+dune build --root "$PWD" --build-dir "$PWD/_build" src/FaultProbe.exe src/Main.exe
+```
 
 `bench/search_faults.py` drives the study using `src/FaultProbe.ml`, which
 runs inference without checker-guided `Proposer` backtracking, writes the

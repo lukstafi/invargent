@@ -490,6 +490,45 @@ class GenNumbersCliTest(unittest.TestCase):
                                       proc.stderr)
                         self.assertEqual(list(out_dir.iterdir()), [])
 
+    def test_every_table_names_a_clean_commit(self):
+        """Mark one table at a time as --no-build does, beside a clean toolchain.txt."""
+        source = ROOT / "bench/results"
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            results = Path(tmp) / "results"
+            for name in ("mutation", "search_faults"):
+                shutil.copytree(source / name, results / name, copy_function=shutil.copyfile)
+            # cross_host.json would refuse any changed table by its digest.
+            for name in ("results.csv", "floor_division.csv", "entry_any.csv", "ablation.csv",
+                         "invariant_retries.csv", "round_trip.csv", "checker_solvers.csv",
+                         "pre_witness.csv", "toolchain.txt"):
+                shutil.copyfile(source / name, results / name)
+            args = ["--results-dir", str(results), "--out", tmp]
+            proc = _run_gen_numbers(args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            marked = 0
+            for path in sorted(results.rglob("*.csv")):
+                clean = path.read_bytes()
+                changed = re.sub(rb"^(# invargent: .*)$",
+                                 rb"\1 (compiler not verified: --no-build)", clean, flags=re.M)
+                if changed == clean:
+                    continue
+                marked += 1
+                # The fault study would refuse a changed ablation.csv by its digest.
+                faults = results / "search_faults"
+                hidden = path.name == "ablation.csv"
+                if hidden:
+                    faults.rename(Path(tmp) / "hidden")
+                path.write_bytes(changed)
+                with self.subTest(table=str(path.relative_to(results))):
+                    proc = _run_gen_numbers(args)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertRegex(proc.stderr, re.escape(path.name) +
+                                     ": must name a full, clean compiler commit, found .*--no-build")
+                path.write_bytes(clean)
+                if hidden:
+                    (Path(tmp) / "hidden").rename(faults)
+            self.assertEqual(marked, 14)
+
     def test_floor_division_counts(self):
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
         expected = {"Runs": 61, "Plain": 8, "Callers": 15, "Refuted": 15, "Existential": 10,
@@ -508,7 +547,7 @@ class GenNumbersCliTest(unittest.TestCase):
             path = results / "floor_division.csv"
             header, cols, rows = _read_csv_with_header(ROOT / "bench/results" / path.name)
             args = ["--results-dir", str(results), "--out", tmp]
-            path.write_bytes(_serialize_csv(["invargent: stale"], cols, rows))
+            path.write_bytes(_serialize_csv(["invargent: " + "0" * 40], cols, rows))
             proc = _run_gen_numbers(args)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("floor_division.csv: revision differs", proc.stderr)
@@ -625,7 +664,8 @@ class GenNumbersCliTest(unittest.TestCase):
             refuse("incomplete manifest", header=with_header("programs"))
             refuse("missing or duplicate program", rows=[*rows[:-1], rows[0]])
             refuse("missing columns", fields=[f for f in fields if f != "round_trip"])
-            refuse("expected a clean compiler revision",
+            refuse("expected a clean compiler revision", header=with_header("invargent"))
+            refuse("must name a full, clean compiler commit",
                    header=with_header("invargent", "f" * 40 + " (uncommitted changes)"))
             refuse("missing '# limits:'", header=with_header("limits"))
             refuse("expected one -verify time limit", header=with_header("limits", "none"))
@@ -1264,7 +1304,6 @@ class GenNumbersCliTest(unittest.TestCase):
             prefix="invargent-smoke-gen-numbers-", dir=_temp_parent()
         ) as tmp:
             raw_csv = (
-                b"# invargent: facc6d2649e24112ffb258ae5707e7241e9bf6c5\n"
                 b"# z3: Z3 version 5.4.1 - 64 bit\n"
                 b"# box: test-box\n"
                 + (ROOT / "bench" / "results" / "results.csv").read_bytes()

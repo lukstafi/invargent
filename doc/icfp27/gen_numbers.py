@@ -17,6 +17,8 @@ toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, roun
 cross_host.json,
 the three CSVs in mutation/, and the four CSVs and manifest.tsv in search_faults/. The
 invargent line of toolchain.txt must be a clean 40-digit commit, since the paper prints its first digits.
+A CSV that has an invargent line must give one there too, so a table made with uncommitted changes,
+a supplied compiler or --no-build is refused.
 results.csv must have the verdict, time and model columns of each required solver. --results-dir relocates these
 files. For a fresh evaluation without pre_witness.csv, checker_solvers.csv, round_trip.csv,
 cross_host.json, mutation/, or search_faults/, the corresponding historical data still come from
@@ -341,7 +343,7 @@ def read_csv_table(csv_path, label):
     """Read a CSV file with optional leading `#` provenance comments.
 
     Returns (header_lines, fieldnames, rows), failing closed on duplicate
-    columns or rows with extra cells.
+    columns, rows with extra cells, or a header whose compiler has no known commit.
     """
     header = []
     with open(csv_path, encoding="utf-8", newline="") as f:
@@ -359,6 +361,11 @@ def read_csv_table(csv_path, label):
             rows = list(reader)
         else:
             fieldnames, rows = [], []
+    revision = parse_header_meta(header, {"invargent"}, label).get("invargent")
+    if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError(
+            "%s: must name a full, clean compiler commit, found %r" % (label, revision)
+        )
     seen_fields = set()
     dup_fields = []
     for col in fieldnames:
