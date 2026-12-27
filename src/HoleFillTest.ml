@@ -107,6 +107,7 @@ type outcome =
   (** No numeric answer. This blames the filling only when inference accepts
       another integer in its place. *)
   | Gave_up
+  (** Inference stopped without an answer, so the program may still be right. *)
 
 (* Every program below needs a small part of this. The limit keeps a wide
    sweep from hanging. *)
@@ -132,18 +133,22 @@ let breaks_contract msg =
   else if Aux.contains msg " is a contract, and the check could not decide" then Some Gave_up
   else None
 
-(* A message missing here fails the case, so that a new reason to refuse a
-   program is classified before it can hide a lost requirement. *)
+(* {!GuardFillTest} reads failures here too. A message missing here fails the
+   case, so that a new reason to refuse a program is classified before it can
+   hide a lost requirement or confirm that no guard fits. *)
 let outcome_of_failure = function
   | exn when Invargent_search.SearchChecks.is_solver_limit
         (Defs.save_solver_flags ()) exn -> Gave_up
   | Terms.Contradiction
-      (Defs.Type_sort, ("Type mismatch" | "Occurs check fail"), _, _) -> Mismatch
+      (Defs.Type_sort, ("Type mismatch" | "Occurs check fail"
+                       | "Should not be existential"), _, _) -> Mismatch
   | Terms.Contradiction (_, msg, _, _)
     when msg = Terms.recursive_package_msg -> Mismatch
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _)
-    when msg = Invargent_search.NumSort.abduction_failed_msg
-      || msg = Invargent_search.Problem.reachable_assert_msg -> Out_of_range
+    when msg = Invargent_search.NumSort.abduction_failed_msg -> Out_of_range
+  (* Inference can say this of any sort. *)
+  | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
+    when msg = Invargent_search.Problem.reachable_assert_msg -> Out_of_range
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = NumLogic.contradictory_arm_msg -> Out_of_range
   (* The program with its hole has no such arm, or it is not judged. *)
@@ -155,6 +160,7 @@ let outcome_of_failure = function
   | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
     when List.mem msg [
         "term abduction failed"; "Quantifier violation";
+        "Could not witness satisfiability of numeric precondition";
         "Quantifier violation (numeric equation)";
         "Recursive call leaves the guard domain"]
       || String.starts_with ~prefix:"A branch discarded as dead code" msg ->
@@ -2517,6 +2523,28 @@ let check_joint source =
       (List.filter_map (fun (name, _, ty) ->
            if List.mem name integers && admits r ty then Some name else None) fillings)
 
+(* {!GuardFillTest} takes a failure without an answer for no verdict. *)
+let failures = Terms.[
+  Contradiction (Defs.Type_sort, "Type mismatch", None, Defs.dummy_loc), Mismatch;
+  Contradiction (Defs.Type_sort, "Should not be existential", None, Defs.dummy_loc), Mismatch;
+  NoAnswer (Defs.Num_sort, Invargent_search.NumSort.abduction_failed_msg, None, Defs.dummy_loc),
+  Out_of_range;
+  NoAnswer (Defs.Type_sort, Invargent_search.Problem.reachable_assert_msg, None, Defs.dummy_loc),
+  Out_of_range;
+  NoAnswer (Defs.Num_sort, "Could not witness satisfiability of numeric precondition", None,
+            Defs.dummy_loc), Gave_up;
+  NoAnswer (Defs.Type_sort, "term abduction failed", None, Defs.dummy_loc), Gave_up;
+  Defs.Attempt_timeout, Gave_up;
+]
+
+let check_failures () =
+  Defs.clear_solver_flags ();
+  List.iter (fun (exn, outcome) ->
+      assert_equal ~msg:(Printexc.to_string exn) ~printer:show_outcome
+        outcome (outcome_of_failure exn)) failures;
+  let unknown = Terms.NoAnswer (Defs.Num_sort, "a new message", None, Defs.dummy_loc) in
+  assert_raises unknown (fun () -> outcome_of_failure unknown)
+
 (* The greatest or least integer that each report admits (#1151, #1153), and the next
    one, which inference refuses. *)
 let boundaries = [
@@ -3024,6 +3052,7 @@ let tests = suite_name >::: [
     (* [Agrees] takes one filling that inference accepts, if it refutes none. *)
     "#1252: fillings that refute a wrong report" >:: (fun () ->
         List.iter check_refuted_claim refuted_claims);
+    "#1313: a failure without an answer refuses nothing" >:: check_failures;
     "#1242: a note does not hide a lost requirement" >:: (fun () ->
         List.iter (fun (incomplete, claim) -> check_refuted_claim ?incomplete claim)
           lost_beside_a_note;

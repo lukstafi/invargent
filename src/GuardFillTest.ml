@@ -8,7 +8,8 @@
       {!uninformative} guard, from which inference learns nothing. Another
       guard can still contradict what a branch requires;
     - it says that no guard was found, so none types the program (#1157). The
-      test tries each guard of {!menu}. It can only refute this claim.
+      test tries each guard of {!menu}. It can only refute this claim, and it
+      leaves the claim open when inference gives up on one of them.
 
     {!named} and {!families} list by cause the claims that inference is known
     not to confirm. A case fails when such a claim is not listed, and when
@@ -67,8 +68,8 @@ type verdict =
   | No_claim
   | Rejected of claim
   | Gave_up of claim
-  (** Inference stopped at one of its search limits. The user's program does
-      not type, but another limit might show that the claim holds. *)
+  (** Inference stopped without an answer, at a search limit for example, so it
+      neither confirms the claim nor refutes it. *)
   | Timed_out of claim option
   (** The CPU limit of {!HoleFillTest.infer} came before the report, or while
       inference tested the claim. It depends on the box, so no list may name
@@ -103,26 +104,19 @@ let mark = function
 
 let infer = HoleFillTest.infer ~prelude
 
-(* Any other error, such as a syntax error, fails the case. *)
-let is_refusal = function
-  | Terms.Contradiction _ | Terms.NoAnswer _ -> true
-  | Defs.Report_toplevel (msg, _) ->
-    String.starts_with ~prefix:"The written type of " msg
-    && InvarGenTTest.contains msg " is a contract, and the inferred type needs more"
+let is_timeout = function
+  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
   | _ -> false
 
 (** The verdict on [claim], which says that inference types each of the
     [spliced] programs, or none of them. *)
 let verdict_of claim spliced =
-  let timed_out = function
-    | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
-    | _ -> false in
   let judge_one source = match infer source with
     | () -> Holds claim
-    | exception exn when timed_out exn -> Timed_out (Some claim)
-    | exception exn when Invargent_search.SearchChecks.is_solver_limit
-          (Defs.save_solver_flags ()) exn -> Gave_up claim
-    | exception exn when is_refusal exn -> Rejected claim in
+    | exception exn when is_timeout exn -> Timed_out (Some claim)
+    | exception exn ->
+      if HoleFillTest.outcome_of_failure exn = HoleFillTest.Gave_up then Gave_up claim
+      else Rejected claim in
   let rec all = function
     | [] -> Holds claim
     | source :: rest -> match judge_one source with Holds _ -> all rest | v -> v in
@@ -149,8 +143,8 @@ let claim_of source =
   let timed_out =
     match infer ~on_holes:(fun rs -> reports := rs @ !reports) source with
     | () -> false
-    | exception (Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout) -> true
-    | exception exn when is_refusal exn -> false in
+    | exception exn when is_timeout exn -> true
+    | exception exn -> ignore (HoleFillTest.outcome_of_failure exn); false in
   match !reports with
   | [] -> if timed_out then raise Defs.Attempt_timeout else None
   | [{Holes.guard = None; _}] -> Some None
@@ -308,14 +302,35 @@ let uncalled choice first rest =
   returning "()" ("let rec h y = " ^ first ^ rest ^ " in ()") false (choose choice)
 
 let inner_index = "#1154: no claim where the inner branches need one index"
+let no_answer =
+  "#1313: a type error that no guard repairs, where inference gives up on some guards"
 let dead_arm = "#1199: the result makes an arm of a later match unreachable"
+
+(* The branches have two types, or the program uses the result at a third. No
+   guard changes that, but for some of {!menu} the search for types stops
+   without an answer. *)
+let ill_typed =
+  List.concat_map (fun second -> List.map (fun (result, use) ->
+      returning result use false (choose ("0", second)))
+      ["Integer 0", "g x"; "()", "let _ = g x in ()"; "()", "assert num x <= (g x); ()"])
+    ["True"; "()"]
+  @ List.map (fun (choice, use) -> written ^ closure ("if ? then " ^ choice) ^ use) [
+    "need_pos x else ()", "assert num (g ()) <= 3; ()";
+    "need_pos x else ()", "assert num 5 <= (g ()); ()";
+    "need_pos x else ()", "let y = g () in assert num y <= 3; ()";
+    "need_pos x else ()", "assert num (g () + 1) <= 3; ()";
+    "need_pos x else ()", "let m = fun y -> (assert type (g ()) = y; need_pos y) in ()";
+    "need_pos x else ()", "if g () <= x then () else ()";
+    "(need_pos x; 4) else 4", "g (); ()"; "x else 1", "g (); ()"]
+  @ List.map (fun choice -> written ^ "let y = " ^ choice ^ " in assert num y <= 3; ()")
+    ["(if ? then need_pos x else ())"; "id ((if ? then need_pos x else ()))"]
 
 let families = [
   { name = "a closure's branch"; step = 7;
     programs = combine (fun choice place use ->
         written ^ put place (closure choice ^ put use "g ()")) choices places uses;
-    marks = "=rrrrrr=rrrr=rrrrrrr-r-r---=-----";
-    known = [] };
+    marks = "?rrrrrr=rrrr=rrrrrrr-r-r---=-----";
+    known = [no_answer, [List.nth ill_typed 6, Gave_up No_guard_found]] };
   { name = "a captured closure's branch"; step = 7;
     programs = combine (fun choice place use ->
         written ^ closure choice ^ put place (put use "g ()"))
@@ -378,8 +393,8 @@ let families = [
         ["Bool", "g x"; "()", "g x"; "Integer n", "g x"; "Integer 0", "g x"; "Integer 1", "g x";
          "Integer n", "g 0"; "()", "let _ = g x in ()"; "()", "assert num x <= (g x); ()";
          "Bool", "positive (g x)"];
-    marks = "rr=rrr=r=r=rrrrrrrr=rrrrrrrrr=r=r=r==rr=rrrrrrrrrrrr";
-    known = [] };
+    marks = "rr=rrr=r=r=rrrrrrrr?rrrrrrrrr=r=r=r==rr=rrrrrrrrrrrr";
+    known = [no_answer, [List.nth ill_typed 5, Gave_up No_guard_found]] };
   { name = "a loop that returns a function"; step = 7;
     programs = combine (fun nested choice (result, use) ->
         returning result use nested (choose choice))
@@ -557,6 +572,7 @@ let named = [
     written ^ "if b then (match (if ? then (need_pos x; 4) else 4) with y when y <= 3 -> () \
                | _ -> ()) else ()", No_claim;
   ];
+  no_answer, List.map (fun source -> source, Gave_up No_guard_found) ill_typed;
   "#1156: inference rejects the abduced comparison, so the edit is withheld", [
     loop "(need_pos k; g (k - 1))" "0" (local_precondition ^ "h 1"), No_claim;
     written ^ "let _ = positive (if ? then x else 1) in ()", No_claim;
