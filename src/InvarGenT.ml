@@ -1221,9 +1221,9 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     SearchConfig.convergence_step := Some i in
   let with_integer_ref ((_, spec, _) as option) =
     option, (match spec with Arg.Set_int target -> Some target | _ -> None) in
-  let nonnegative_int name target error help =
+  let nonnegative_int name target limit help =
     let set n =
-      if n < 0 then raise (Arg.Bad error);
+      if n < 0 then raise (Arg.Bad (name ^ ": expected a nonnegative " ^ limit));
       target := n in
     (name, Arg.Int set, help), Some target in
   let cli = List.map with_integer_ref [
@@ -1262,10 +1262,13 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     "-force_no_dead_code", Arg.Set Defs.force_nodeadcode,
     " Forbid programs with dead code (can discard some good programs with \
      `min` or `max` in invariants)";
-    "-term_abduction_timeout", Arg.Set_int SearchConfig.term_abd_timeout,
+  ] @ [
+    nonnegative_int "-term_abduction_timeout" SearchConfig.term_abd_timeout
+    "step limit"
     (Printf.sprintf
        "<steps> Limit on term simple abduction steps (default %d)"
        !SearchConfig.term_abd_timeout);
+  ] @ List.map with_integer_ref [
     "-term_abduction_fail", Arg.Set_int SearchConfig.term_abd_fail,
     (Printf.sprintf
        "<steps> Limit on backtracking steps in term joint abduction (default %d)"
@@ -1285,28 +1288,29 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     (Printf.sprintf
        "<N> Keep less than N elements in abduction sums (default %d)"
        !SearchConfig.num_abd_prune_at);
-    "-num_abduction_timeout", Arg.Set_int GuardBudget.abd_timeout_count,
+  ] @ [
+    nonnegative_int "-num_abduction_timeout" GuardBudget.abd_timeout_count
+    "step limit"
     (Printf.sprintf
        "<steps> Limit on numerical simple abduction steps (default %d)"
        !GuardBudget.abd_timeout_count);
-  ] @ [
     nonnegative_int "-num_abduction_candidates" SearchConfig.num_abd_candidates_count
-    "Expected a nonnegative candidate limit"
+    "candidate limit"
     (Printf.sprintf
        "<count> Limit on candidate work in a first numerical simple abduction search (default %d)"
        !SearchConfig.num_abd_candidates_count);
     nonnegative_int "-guard_abduction_work" GuardBudget.guard_abduction_work
-    "Expected a nonnegative work limit"
+    "work limit"
     (Printf.sprintf
        "<count> Limit on cumulative candidate and projection work in a guarded search (default %d)"
        !GuardBudget.guard_abduction_work);
     nonnegative_int "-num_search_rows" GuardBudget.search_max_rows
-    "Expected a nonnegative row limit"
+    "row limit"
     (Printf.sprintf
        "<rows> Limit on rows per abduction projection, extremum split, disjunction arm projection or cyclic replay implication (default %d)"
        !GuardBudget.search_max_rows);
     nonnegative_int "-auto_timeout" auto_timeout
-    "Expected a nonnegative auto timeout in seconds"
+    "auto timeout in seconds"
     (Printf.sprintf
        "<seconds> Per-attempt OCaml CPU time limit in seconds under -auto \
         (default %d, 0 disables; does not cap external SMT solver time)"
@@ -1373,22 +1377,27 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     (Printf.sprintf
        "<N> In postconditions, check coefficients from 1/N to N (default %d)"
        !SearchConfig.disjelim_rotations);
-    "-postcond_opti_limit", Arg.Set_int SearchConfig.max_opti_postcond,
+  ] @ [
+    nonnegative_int "-postcond_opti_limit" SearchConfig.max_opti_postcond
+    "atom limit"
     (Printf.sprintf
        "<count> Limit the number of atoms x = min(a, b), x = max(a, b) \
         in (intermediate and final) postconditions (default %d)"
        !SearchConfig.max_opti_postcond);
-    "-postcond_subopti_limit", Arg.Set_int SearchConfig.max_subopti_postcond,
+    nonnegative_int "-postcond_subopti_limit" SearchConfig.max_subopti_postcond
+    "atom limit"
     (Printf.sprintf
        "<count> Limit the number of atoms min(a, b) <= x, x <= max(a, b) \
         in (intermediate and final) postconditions (default %d)"
        !SearchConfig.max_subopti_postcond);
-    "-iterations_timeout", Arg.Set_int SearchConfig.iterations_timeout,
+    nonnegative_int "-iterations_timeout" SearchConfig.iterations_timeout
+    "round limit"
     (Printf.sprintf
        "<rounds> Initial search budget including retries (default %d). A new low in \
         postcondition atoms during widening restores the budget minus -convergence_step \
         before charging the next round"
        !SearchConfig.iterations_timeout);
+  ] @ List.map with_integer_ref [
     "-stronger_pruning", Arg.Set SearchConfig.strong_int_pruning,
     " Allow weaker answers by pruning integer inequalities whose violations \
      cannot exceed a unit margin.";
@@ -1420,18 +1429,22 @@ let cli_options ?on_item_event ?on_normalized ?check () =
      each answer following its command as a comment line";
     "-check_verbose", Arg.Set Checker.verbose,
     " Print the checker's constraints and obligations";
-    "-check_rlimit", Arg.Set_int Checker.rlimit,
+  ] @ [
+    nonnegative_int "-check_rlimit" Checker.rlimit
+    "solver resource limit"
     (Printf.sprintf
        "<limit> Base SMT resource limit per query (default %d). Z3 uses 10× for \
         plain queries, default, and qsat, and 100× for qe. With -check_timeout 0 \
         and the same solver version, verdicts are reproducible across machines."
        !Checker.rlimit);
-    "-check_timeout", Arg.Set_int Checker.timeout_ms,
+    nonnegative_int "-check_timeout" Checker.timeout_ms
+    "time limit in milliseconds"
     (Printf.sprintf
        "<ms> Time limit per solver query (each tactic of a quantified z3 portfolio) \
         and shared across diagnosis queries, in milliseconds (default %d, \
         0 uses only the solver's resource limit)"
        !Checker.timeout_ms);
+  ] @ List.map with_integer_ref [
     "-horn", Arg.Set_string Horn.output_file,
     "<file> Write the typing constraint as constrained Horn clauses (SMT-LIB 2) to \
      this file: the type shapes of the inferred answer, with its numeric \
