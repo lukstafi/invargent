@@ -14,6 +14,7 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
     do_num:bool ->
     guess:bool ->
     initstep:bool ->
+    ?keep_indices:bool ->
     residuum:Terms.formula ->
     (Terms.formula * Terms.formula) list ->
     (bool * Terms.formula * Terms.answer * Terms.formula list,

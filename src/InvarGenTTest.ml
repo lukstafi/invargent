@@ -20576,6 +20576,54 @@ let check_half : ∀x. Num x → Bool = fun x ->
         assert_bool actual
           (signature_tokens "∀n[1 ≤ n]. Integer n → Integer 1" = signature_tokens actual);
         check_and_run annot);
+      "#1243: an index that nothing determines does not stop the search" >::: (
+        let signed = {|datatype Signed : int
+datacons Natural : ∀n[0 ≤ n]. Integer n ⟶ Signed n
+datacons Negative : ∀n[n ≤ -1]. Signed n
+external let signed : ∀n. Integer n → Signed n = "fun x -> if x < 0 then Negative else Natural x"
+external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun x y -> assert (x <= y); true"
+external let neg : ∀n. Integer n → Integer (-n) = "fun x -> -x"
+external let zero : Integer 0 = "0"
+external let some_index : ∀k. Bool → Integer k = "fun _ -> 1"
+|}
+        and refuted_clause = {|let s = signed zero in let h = (match s with Natural k -> some_index True | Negative -> assert false) in let m = (match u with y when h <= u -> assert false | _ -> let _ = below h 3 in below u h) in let _ = (match s with Natural k -> True | Negative -> below h (neg u)) in let _ = below 1 h in True|}
+        and open_result = {|external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun x y -> assert (x <= y); true"
+external let any : ∀a. Bool → a = "fun _ -> Obj.magic 3"
+|} in [
+          "a guard proposal of a refuted clause hides no other proposal" >:: (fun () ->
+            (* [1 ≤ h] and a proposed bound on [u] refute the clause [h ≤ u].
+               The split of [s] needs a proposal of its own. *)
+            let source = signed ^ "let f = fun u -> " ^ refuted_clause in
+            assert_scheme ~check:true "∀n[n + 3 ≤ 0]. Integer n → Bool" "f" source;
+            check_neighbour_main "the refuted clause"
+              (source ^ "\nlet main = f (neg 3)"));
+          "the refuted clause stands in an arm whose premise is an equation" >:: (fun () ->
+            assert_scheme ~check:true "∀k, n[n + 3 ≤ 0]. Kind k → Integer n → Bool" "f"
+              (signed ^ {|datatype Kind : int
+datacons Zero : Kind 0
+datacons Other : ∀n[1 ≤ n]. Kind n
+let f : ∀k, n[n ≤ -3]. Kind k → Integer n → Bool = fun t u -> match t with Zero -> (|}
+               ^ refuted_clause ^ ") | Other -> True"));
+          "a clause that the conclusions around it allow is refused" >:: (fun () ->
+            assert_rejects "h <= 5" Reachable_assert
+              (signed ^ {|let f = fun u -> let h = some_index True in let _ = below 1 h in let _ = below h 3 in match u with y when h <= 5 -> assert false | _ -> True|}));
+          "an open arm takes the index that the answer states" >:: (fun () ->
+            let source = open_result ^ {|let f = efunction True -> any True | False -> 3|} in
+            assert_scheme ~check:true "Bool → ∃.Integer 3" "f" source;
+            check_neighbour_main "the open arm"
+              (source ^ "\nlet main = (let r = f True in below r 3)"));
+          "an open arm takes an index in scope" >:: (fun () ->
+            assert_scheme ~check:true "∀n. Integer n → Bool → ∃.Integer n" "f"
+              (open_result ^ {|let f = fun u -> efunction True -> any True | False -> let _ = below u u in u|}));
+          "an open arm beside an index out of scope" >:: (fun () ->
+            assert_scheme ~check:true "Pack → ∃n.Integer n" "f"
+              (open_result ^ {|datatype Pack
+datacons Packed : ∀n. Integer n ⟶ Pack
+let f = efunction Packed y -> any True | Packed x -> x|}));
+          "a use beyond the index is refused" >:: (fun () ->
+            assert_rejects "r = 3" Num_abduction
+              (open_result ^ {|let f = fun u -> let k = efunction True -> any True | False -> 3 in let r = k True in below r 2|}));
+        ]);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
           let source =

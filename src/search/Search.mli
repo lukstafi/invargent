@@ -22,6 +22,10 @@ module Make
     flags : Defs.solver_flags;
     seen_finite_states : Sorts.finite_history;
     call_inputs : Terms.sep_formula list;
+    keep_indices : bool;
+    (** Whether only dissociated indices, which nothing constrains, kept an
+        earlier pass from converging on the present postconditions.
+        {!Sort.HOST.disjelim} then keeps the indices it can. *)
   }
 
   (** Prepared per-solve environment holding the shared {!Quantifier.t},

@@ -59,6 +59,17 @@ module Make
       | _ -> Type_sort in
     { sort; flags; exn; limit = SearchChecks.is_solver_limit flags exn }
 
+  (* Whether every index in the type equations of [abd] stays in those of the
+     answer [ans] and in no atom of its own sort. An index that the answer
+     replaced is constrained. *)
+  let unconstrained_indices abd ans =
+    let of_types cnj = List.partition (fun a -> atom_sort a = Type_sort) cnj in
+    let indices = VarSet.filter (fun v -> var_sort v <> Type_sort)
+        (fvs_formula (fst (of_types abd))) in
+    let types, atoms = of_types ans in
+    VarSet.subset indices (fvs_formula types)
+    && VarSet.disjoint indices (fvs_formula atoms)
+
   type state = {
     phase : Phase.t;
     discard : Host.discard;
@@ -68,6 +79,7 @@ module Make
     flags : solver_flags;
     seen_finite_states : Sorts.finite_history;
     call_inputs : Terms.sep_formula list;
+    keep_indices : bool;
   }
 
   type session = {
@@ -458,6 +470,7 @@ module Make
                         ~do_num:facts.num_postconditions
                         ~guess:facts.guess
                         ~initstep:facts.initial
+                        ~keep_indices:st.keep_indices
                         ~residuum cnjs
                     with
                     | Error f ->
@@ -864,8 +877,18 @@ module Make
                 let finished1 = facts.postconditions && map_subformula sol2 sol1 in
                 let finished2 = map_subformula rol2 rol1 in
                 let finished3 = map_subformula rol1 rol2 in
-                let reproduced =
-                  not pc.dissoc_abdsj && not dropped && finished1 && finished2 && finished3 in
+                let repeated = not dropped && finished1 && finished2 && finished3 in
+                let reproduced = repeated && not pc.dissoc_abdsj in
+                (* When only dissociated indices keep this pass from converging,
+                   the next one would repeat it. The answer states an index
+                   for an open branch, which the branch can take when no atom
+                   constrains its own, for as long as the answer stands. *)
+                let keep_indices =
+                  finished2 && finished3 && not !postcond_restarted
+                  && (st.keep_indices
+                      || not facts.initial && repeated && pc.dissoc_abdsj
+                         && not flags.unfinished_postcond
+                         && unconstrained_indices pc.abdsjelim ans_res) in
                 let finished = reproduced && not flags.unfinished_postcond in
                 if not facts.initial && finished then
                   Step_converged {
@@ -903,6 +926,7 @@ module Make
                       flags;
                       seen_finite_states = st.seen_finite_states;
                       call_inputs = [];
+                      keep_indices;
                     }
                   | None ->
                     if facts.check_recursive_guards && not finished1 &&
@@ -973,6 +997,7 @@ module Make
                           flags;
                           seen_finite_states = next_history;
                           call_inputs = [];
+                          keep_indices;
                         };
                         retry_phase;
                         cuts = more_discard;
@@ -1103,6 +1128,7 @@ module Make
       flags = Defs.empty_solver_flags;
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
+      keep_indices = false;
     } in
     run_with s ~branches initial_state
 
@@ -1121,6 +1147,7 @@ module Make
       flags = seed.flags;
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
+      keep_indices = false;
     } in
     run_with s ~branches initial_state
 

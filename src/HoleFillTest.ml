@@ -1890,12 +1890,8 @@ let judge_refused _ source = match report_of source with
   | _ -> None
 
 (* The right side of a [let rec] is a value, and a [match] is not one, also
-   under a constructor. Only a function around it makes it one. Inference can
-   give up on a [match] that is a branch of an [efunction]. *)
-let can_split source =
-  let before = List.hd (String.split_on_char '?' source) in
-  not (Aux.contains before "efunction" && String.ends_with ~suffix:"-> " before)
-  && rec_binding source = None
+   under a constructor. Only a function around it makes it one. *)
+let can_split source = rec_binding source = None
 
 let disagreements judged =
   List.filter_map (function
@@ -2379,6 +2375,19 @@ let check_boundary (source, within, beyond) =
       [within, true, "accepted"; beyond, false, "refused"]
       (List.map try_integer [within; beyond])
 
+(* Inference refused the replacement of each split and accepted the split
+   filled (#1243). *)
+let check_open_splits () =
+  assert_equal ~msg:"a split whose other arm is dead" (Some Refused)
+    (Option.map snd (judge_arms
+      {|let f = fun u -> let s = signed zero in let h = (match s with ?) in let m = (match u with y when h <= u -> assert false | _ -> let _ = below h 3 in below u h) in let _ = (match s with Natural k -> True | Negative -> below h (neg u)) in let _ = below 1 h in True|}));
+  let source = {|let f = fun u -> let k = efunction True -> ? | False -> 3 in let r = k True in True|} in
+  let shown site = Option.map show_report (report_of ~site source) in
+  assert_equal ~printer:(Option.value ~default:"no report")
+    (Some "unavailable: hole requirement depends on an index or a type that inference picked")
+    (shown Split);
+  assert_equal (shown Expression) (shown Split)
+
 (* Refused splits (#1206): each source with the split of its report, as text,
    and the replacement in JSON. *)
 let refused_splits = [
@@ -2604,6 +2613,7 @@ let tests = suite_name >::: [
         family.name >:: (fun () -> check_family_splits family)) families;
     "#1207: fixed run of arms" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family judge_filled_arms family)) arm_families;
+    "#1243: an open split is accepted like a filled one" >:: check_open_splits;
     "#1206: a refused split lists its arms" >::: List.map (fun (label, _, _, _ as case) ->
         label >:: (fun () -> check_split_shown case)) refused_splits;
     "#1206: a refused split reports its scope" >:: check_refused_report;

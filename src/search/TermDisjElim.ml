@@ -202,10 +202,11 @@ let disjelim_typ ~more_existential q ~bvs ~target brs =
           if typ_is_type t then None else Some (Eqty (TVar v, t, lc)))) eqs in
       usb, avs, ty_ans @ eqv_ans, induced
 
-let dissociate cnj_typ =
+let dissociate ~keep cnj_typ =
   let alien_vs = ref [] in
   let alien_eqs = ref VarMap.empty in
   let rec purge = function
+    | t when not (typ_is_type t) && keep t -> t
     | t when not (typ_is_type t) ->
       let n = fresh_var (typ_sort t) in
       (* Alien vars become abduction answer vars. *)
@@ -310,7 +311,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
 
   exception Sort_failure of exn * solver_flags
   let run ~settings q ?previous_type ~previous ~bvs ~param_bvs ~up_of_anchor
-      ~do_num ~guess ~initstep ~residuum brs =
+      ~do_num ~guess ~initstep ?(keep_indices = false) ~residuum brs =
     let target = delta in
     let brs = map_some
         (fun (prem, br) ->
@@ -330,6 +331,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       let target_vs =
         try fvs_typ (fst (List.assoc target ty_ans))
         with Not_found -> VarSet.empty in
+      let in_scope v = not (List.mem v avs) && up_of_anchor v in
       let lift_vs = VarSet.filter
           (fun v -> not (List.mem v avs) && not (up_of_anchor v))
           target_vs in
@@ -342,9 +344,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         (fun (v, (t, lc)) ->
           (try VarMap.find v lift_rn with Not_found -> v),
           (hvsubst_typ lift_rn t, lc)) ty_ans in
-      let dissoc_vs, _, usb = dissociate usb in
+      (* The answer states a constant, or a variable in scope, as it is. No
+         later pass would relate the open branch's fresh variable to it. A
+         variable out of scope gets a new name in the answer, and the open
+         branch leaves that name unconstrained. *)
+      let keep t = keep_indices && VarSet.for_all in_scope (fvs_typ t) in
+      let dissoc_vs, _, usb = dissociate ~keep usb in
+      let dissociated = dissoc_vs <> [] && not keep_indices in
       let empty_answer () =
-        dissoc_vs <> [], to_formula usb,
+        dissociated, to_formula usb,
         simplify q ?previous_type ~target ~param_bvs (dissoc_vs @ avs) ty_ans
           (List.map (fun _ -> []) L.sorts), [] in
       if not do_num then empty_answer () else
@@ -374,14 +382,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           L.sorts in
       let vs = dissoc_vs @ concat_map (fun (vs, _, _, _) -> vs) parts @ avs in
       let abd = to_formula usb @ concat_map (fun (_, abd, _, _) -> abd) parts in
-      dissoc_vs <> [], abd,
+      dissociated, abd,
       simplify q ?previous_type ~target ~param_bvs vs ty_ans (List.map (fun (_, _, f, _) -> f) parts),
       join_regions (List.length live) (List.map (fun (_, _, _, rs) -> rs) parts)
 
   let disjelim ~settings q ?previous_type ~previous ~bvs ~param_bvs ~up_of_anchor
-      ~do_num ~guess ~initstep ~residuum brs =
+      ~do_num ~guess ~initstep ?keep_indices ~residuum brs =
     try Ok (run ~settings q ?previous_type ~previous ~bvs ~param_bvs ~up_of_anchor
-              ~do_num ~guess ~initstep ~residuum brs)
+              ~do_num ~guess ~initstep ?keep_indices ~residuum brs)
     with
     | Sort_failure (exn, flags) -> Error (exn, flags)
     | (NoAnswer _ | Contradiction _ | Suspect _) as exn -> Error (exn, empty_solver_flags)

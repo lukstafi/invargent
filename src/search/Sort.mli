@@ -236,7 +236,13 @@ module type HOST = sig
     ((Defs.VarSet.t * Terms.subst * Terms.answer) * Defs.solver_flags,
      exn * Defs.solver_flags) result
 
-  (** Multi-sort disjunction elimination for one postcondition predicate. *)
+  (** Multi-sort disjunction elimination for one postcondition predicate.
+
+      A branch whose result has an open type takes the type of the others. Its
+      indices are dissociated: each becomes a fresh variable, for the next pass
+      to relate to the answer. The first component of the result says whether
+      any were. With [keep_indices], an index stays when all its variables are
+      in scope at the predicate, and the first component is [false]. *)
   val disjelim :
     settings:Settings.t -> Defs.quant_ops ->
     ?previous_type:Terms.typ ->
@@ -247,6 +253,7 @@ module type HOST = sig
     do_num:bool ->
     guess:bool ->
     initstep:bool ->
+    ?keep_indices:bool ->
     residuum:Terms.formula ->
     (Terms.formula * Terms.formula) list ->
     (bool * Terms.formula * Terms.answer * Terms.formula list,

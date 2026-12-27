@@ -26,7 +26,7 @@ module Make_mock_host (D : sig
   let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
     Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])), Defs.empty_solver_flags)
   let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-      ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+      ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ?keep_indices:_ ~residuum:_ _ =
     Ok (false, [], ([], []), [])
 end
 
@@ -1507,7 +1507,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let module Mock_host = struct
           include Default_unit_host
           let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_
-              ~param_bvs:_ ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep
+              ~param_bvs:_ ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep ?keep_indices:_
               ~residuum:_ _ =
             let payload =
               match mode with
@@ -1667,7 +1667,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let module Mock_host = struct
         include Default_unit_host
         let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_
-            ~param_bvs:_ ~up_of_anchor ~do_num:_ ~guess:_ ~initstep:_
+            ~param_bvs:_ ~up_of_anchor ~do_num:_ ~guess:_ ~initstep:_ ?keep_indices:_
             ~residuum:_ _ =
           if up_of_anchor t_cb then
             Ok (false, [],
