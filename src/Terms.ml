@@ -660,6 +660,8 @@ type hvsubst = var_name VarMap.t
 
 exception Contradiction of sort * string * (typ * typ) option * loc
 let unreachable_arm_msg = "Unreachable match arm"
+let recursive_package_msg =
+  "Occurs check fail, the existential type inferred here contains itself"
 
 (* Every [Alien (Num_term _)] has numeric sort ([Int_sort] or [Num_sort]) and
    [TVar v] has sort [var_sort v], so matching here decides numeric sort
@@ -3047,6 +3049,34 @@ let package_instances ty =
     | TVar _ | Alien _ -> acc in
   collect [] ty
 
+let mentioned_packages (_, phi, ty) =
+  let of_typ = typ_fold { (typ_make_fold (@) []) with
+                          fold_exty = fun i args -> i :: List.concat args } in
+  of_typ ty @ concat_map (function
+      | Eqty (t1, t2, _) -> of_typ t1 @ of_typ t2
+      | _ -> []) phi
+
+(* The packages that a scheme mentions, directly or in their contents, the
+   last one found first. *)
+let reachable_packages sch =
+  let rec visit seen i =
+    if List.mem i seen then seen
+    else match Hashtbl.find_opt sigma (Extype i) with
+      | Some (vs, phi, tys, _, _) ->
+        List.fold_left visit (i :: seen)
+          (mentioned_packages (vs, phi, TCons (tuple, tys)))
+      | None -> i :: seen in
+  List.fold_left visit [] (mentioned_packages sch)
+
+let contains_itself i =
+  match Hashtbl.find_opt sigma (Extype i) with
+  | Some (vs, phi, tys, _, _) ->
+    List.mem i (reachable_packages (vs, phi, TCons (tuple, tys)))
+  | None -> false
+
+let recursive_package sch =
+  List.find_opt contains_itself (List.rev (reachable_packages sch))
+
 (* A published instance uses canonical names fresh for the entire scheme.
    Plain printing keeps the constructor's names unless they capture an argument. *)
 let open_package ?avoid args (vs, phi, ty, pvs) =
@@ -3091,6 +3121,14 @@ let package_body (vs, pre, ty) args (ws, guard, fields, _, params) =
 
 let () = pr_exty :=
   fun (print, views) ppf (i, args) ->
+  if contains_itself i then
+    (* Only diagnostics show such a package. Its content has no end, so they
+       name it. *)
+    fprintf ppf "%s%a" (cns_str (Extype i))
+      (fun ppf -> function
+         | [] | [TCons (CNam "Tuple", [])] -> ()
+         | args -> fprintf ppf " (%a)" (pr_sep_list "," (pr_ty_with (print, []))) args) args
+  else
     let evs, phi, ty =
       match List.assoc_opt (TCons (Extype i, args)) views with
       | Some body -> body

@@ -27370,6 +27370,55 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
                "let f : Bool → (Bool → Bool) = fun u -> \
                 let k = efunction y -> (fun z -> z) in k u");
 
+           "#1289: a published package that contains itself gets a located error" >:: (fun () ->
+             List.iter (fun (chars, body) ->
+                 refused body
+                   (Printf.sprintf "line 5, characters %s:\nContradiction in type: %s"
+                      chars Terms.recursive_package_msg)
+                   (infer (body ^ "\n")))
+               ["12-33", "let rec f = efunction y -> (f, 1)";
+                "12-54", "let rec f = efunction y -> (let v = 1 in fun z -> f z)";
+                "12-41", "let rec f = efunction y -> (fun z -> f z)";
+                (* Two packages contain each other. *)
+                "12-99",
+                "let rec f = efunction y -> (let rec g = efunction z -> \
+                 (let v = 1 in fun w -> f w) in fun u -> g u)";
+                "58-79", "let rec f = fun b -> let rec g = efunction z -> (f, 1) in efunction y -> (g, 1)";
+                (* The type reaches the package of a local definition. *)
+                "29-50", "let f = fun x -> let rec g = efunction z -> (g, 1) in g";
+                "24-45", "let v, w = (let rec g = efunction z -> (g, 1) in (g, 2))"]);
+
+           "#1289: a package that contains an earlier package, or a local one itself, runs" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1289_" (fun dir ->
+                 List.iter (fun (body, typ, driver, expected) ->
+                     let src_file = Filename.concat dir "p.gadt" in
+                     write_text_file src_file (body ^ "\n");
+                     (* The verbose checker prints the types of local definitions. *)
+                     accepted body (run_invargent_cli ["-check_verbose"; src_file]);
+                     let interface = Aux.one_line (input_file (Filename.concat dir "p.gadti")) in
+                     assert_bool (body ^ interface) (contains interface ("val f : " ^ typ));
+                     let ml = Filename.concat dir "p.ml" in
+                     assert_equal ~msg:body ~printer:Fun.id expected (printed_by ml driver);
+                     Sys.remove ml)
+                   (let print_f = "let () = print_int (f true)\n" in
+                    ["let g = efunction z -> (z, 1)\nlet f = efunction y -> (g y, 2)",
+                     "∀a. a → ∃.(∃.(a, Integer 1), Integer 2)",
+                     "let () = match f 7 with Ex2 (Ex1 (a, b), c) -> print_int (a + b + c)\n", "10";
+                     "let f = efunction y -> (let rec k = efunction z -> (z, 1) in (k, 1))",
+                     "∀a. a → ∃a.((a → ∃.(a, Integer 1)), Integer 1)",
+                     "let () = match f () with Ex2 (_, b) -> print_int b\n", "1";
+                     "let f = fun x -> let rec g = efunction z -> (g, 1) in let h, m = g x in m",
+                     "∀a. a → Integer 1", print_f, "1";
+                     "let f = efunction x -> let rec g = efunction z -> (g, x) in let h, m = g x in m",
+                     "∀a. a → ∃.a",
+                     "let () = match f 5 with Ex2 a -> print_int a\n", "5"])));
+
+           "#1289: a hole report names a package that contains itself" >:: (fun () ->
+             let body = "let f = fun x -> let rec g = efunction z -> (g, 1) in ?\n" in
+             let status, out = infer body in
+             assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 1) status;
+             assert_bool out (contains out "goal: any type\n  x : a\n  g : ∀c. c → Ex4\n"));
+
            "update keeps a forwarding contract that checks and replaces one that does not" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1042_upd_" (fun dir ->
                  let src_file = Filename.concat dir "p.gadt" in

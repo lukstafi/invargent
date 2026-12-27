@@ -139,6 +139,8 @@ let outcome_of_failure = function
         (Defs.save_solver_flags ()) exn -> Gave_up
   | Terms.Contradiction
       (Defs.Type_sort, ("Type mismatch" | "Occurs check fail"), _, _) -> Mismatch
+  | Terms.Contradiction (_, msg, _, _)
+    when msg = Terms.recursive_package_msg -> Mismatch
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _)
     when msg = Invargent_search.NumSort.abduction_failed_msg
       || msg = Invargent_search.Problem.reachable_assert_msg -> Out_of_range

@@ -536,6 +536,8 @@ exception NoAnswer of Defs.sort * string * (typ * typ) option * lc
 exception Suspect of formula * lc
 (** The message of the [Contradiction] for a match arm that no value reaches. *)
 val unreachable_arm_msg : string
+(** The message that refuses a published type with a {!recursive_package}. *)
+val recursive_package_msg : string
 (** Change [Contradiction] to [NoAnswer] and vice-versa, identity on
     other exceptions. *)
 val convert : exn -> exn
@@ -697,6 +699,12 @@ val pr_binding : package_views -> string -> Format.formatter -> typ_scheme -> un
 
 (** Outermost package occurrences in a type. *)
 val package_instances : typ -> typ list
+
+(** The first package that the scheme mentions, directly or in the content of
+    another package, and that contains itself in the same way. The [∃]
+    notation writes a package as its content, so it cannot write such a
+    scheme. *)
+val recursive_package : typ_scheme -> int option
 
 (** Instantiate a package with distinct formal variables, avoiding capture
     of the enclosing scheme's variables. *)
