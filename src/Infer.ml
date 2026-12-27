@@ -7923,8 +7923,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             let _, ren = freshening (VarSet.elements (VarSet.filter (fun v ->
                 VarSet.mem v vs && not (VarMap.mem v sb)) (fvs_typs (List.map fst terms)))) in
             let sb = VarMap.fold (fun v w -> VarMap.add v (TVar w, h.hole_loc)) ren sb in
-            let vs = List.fold_left (fun vs t -> VarSet.union (own (fvs_typ t)) vs) vs
-                (List.map snd terms @ List.map (fun (_, (t, _)) -> t) (varmap_to_assoc sb)) in
+            let vs = VarSet.union vs
+                (own (VarSet.union (fvs_sb sb) (fvs_typs (List.map snd terms)))) in
             let equations = List.filter (fun a -> VarSet.subset (fvs_atom a) vs)
                 (List.concat_map (fun (t, t') ->
                      index_equations_of (Eqty (subst_typ sb t, t', h.hole_loc))) terms) in
