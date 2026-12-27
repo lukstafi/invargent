@@ -305,7 +305,7 @@ The comparison of the branches does not know what a recursive function that a br
 - its type asks no more of the indices of the arguments than with the hole open;
 - the checker accepts the result.
 
-For instance, `if ? then g (k - 1) + 1 else (let rec h j = j in h k)` needs no guard. With `-no_check` inference is not asked, and the report stays undecided.
+For instance, `if ? then g (k - 1) + 1 else (let rec h j = j in h k)` needs no guard. With `-no_check` inference is not asked, and the report stays undecided. It also stays undecided when the checker cannot answer, for instance because `z3` is not on `PATH`, and then it gives the checker's error as the reason.
 
 Only indices are compared. With the hole open, the branches do not take part in inference, so an argument can turn out to be an `Integer`, and two arguments can turn out to share one type, as in `let f x y = if ? then x else (let rec h j = j in h y)`. With `(need_pos j; j)` as the body of `h` and no written type for `f`, the definition types only for a positive argument, and the report stays undecided.
 

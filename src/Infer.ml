@@ -13071,6 +13071,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        type, such as an integer where any type would do. Many right guards do,
        so it must leave the later definitions that use the item well typed. *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
+      let first_line msg = List.hd (String.split_on_char '\n' msg) in
       (* [typed] gets the values in scope of the item, and the driver that has
          inferred it. It runs before the state is restored. *)
       let infer_filled ?(proposed = false) ~typed guard filling item =
@@ -13099,8 +13100,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               | Some msg -> Error msg) in
         Result.map_error (fun msg ->
             (* The later lines of a message show types of the second run. *)
-            let msg = List.hd (String.split_on_char '\n' msg) in
-            Printf.sprintf "inference does not type %s with %s: %s" r.Holes.item guard msg)
+            Printf.sprintf "inference does not type %s with %s: %s"
+              r.Holes.item guard (first_line msg))
           answer in
       let unless_refused guard filling withdraw =
         match fill_guard filling r.Holes.loc item with
@@ -13135,9 +13136,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | Some (filled, item, committed) ->
           let earlier = List.rev_map (fun (x, sch) ->
               IPrimVal (None, x, sch, Left "", dummy_loc)) scope in
-          keeps_domain ~opened filled
-          && Proposer.checker_agrees ~declarations (committed @ earlier @ [item])
-        | None -> false in
+          if keeps_domain ~opened filled
+          then Proposer.checker_agrees ~declarations (committed @ earlier @ [item])
+          else Ok false
+        | None -> Ok false in
       let keeps_callers _ driver = match item with
         (* The edit does not change a written type. *)
         | LetRecVal (_, _, _, Some { flexible = false; _ }, _, _)
@@ -13169,8 +13171,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   && struct_item_holes item = [] ->
              (match infer_filled ~typed:(holds_without_guard opened)
                       (unknown guard_kind) Says_nothing item with
-              | Ok true -> Holes.claim_not_needed r
-              | Ok false | Error _ -> r)
+              | Ok (Ok true) -> Holes.claim_not_needed r
+              (* The item types without a guard, and only the checker could
+                 still object. A proposal would hide that nobody asked it. *)
+              | Ok (Error msg) ->
+                Holes.withdraw_not_needed (first_line msg) {r with proposals = lazy []}
+              | Ok (Ok false) | Error _ -> r)
            | _ -> r)
         | Some { Holes.guard_edit = Some edit; _ } ->
           unless_refused "this guard" (comparison edit) Holes.withhold_edit
@@ -13178,7 +13184,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       match confirmed.guard with
       | Some { Holes.guard_outcome = Guard_undecided; _ } ->
         Option.value ~default:confirmed
-          (List.find_opt holds_when_proposed (Lazy.force r.proposals))
+          (List.find_opt holds_when_proposed (Lazy.force confirmed.proposals))
       | _ -> confirmed in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in

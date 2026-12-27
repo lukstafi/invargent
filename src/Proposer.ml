@@ -179,9 +179,9 @@ let checker_agrees ~declarations items =
        Smt.log := None;
        match Checker.with_session ~declarations (fun session ->
            checker_accept session items) with
-       | Accepted | Accepted_original -> true
-       | Refuted _ | Undecided _ -> false
-       | exception Defs.Report_toplevel _ -> false)
+       | Accepted | Accepted_original -> Ok true
+       | Refuted _ | Undecided _ -> Ok false
+       | exception Defs.Report_toplevel (msg, _) -> Error msg)
 
 let gamma d = d.gamma
 let reusable_cycle_schemes d = d.reusable_cycle_schemes

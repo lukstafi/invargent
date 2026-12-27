@@ -152,9 +152,12 @@ val fork_for_diagnostics :
 val checker_accept : Checker.session -> Terms.annot_item list -> verdict
 
 (** Whether the checker accepts [items] in a program with [declarations]. This
-    is for a report on an unfinished program, so nothing is printed or logged,
-    and a missing solver counts as a refusal. *)
-val checker_agrees : declarations:Terms.annot_item list -> Terms.annot_item list -> bool
+    is for a report on an unfinished program, so nothing is printed or logged.
+    [Error] carries the message of a checker that gave no verdict, for instance
+    because its solver is missing: the report must not pass that off as a
+    refusal. *)
+val checker_agrees :
+  declarations:Terms.annot_item list -> Terms.annot_item list -> (bool, string) result
 
 val gamma : driver -> (string * Terms.typ_scheme) list
 val reusable_cycle_schemes : driver -> Terms.typ_scheme list
