@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for tools/compare_hole_sweeps.py.
 
-They need `git`. The repository is a small one made here, and `dune`, the
+They need `git`. The repository is a small one made here, and `dune`, z3, the
 compiler and the test executable are scripts, so no test needs InvarGenT."""
 
 import contextlib
@@ -66,6 +66,7 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.script(self.root / "bin" / "dune", DUNE)
+        self.script(self.root / "bin" / "z3", "#!/bin/sh\necho 1.0\n")
         self.script(self.repo / "Tests", TESTS)
         self.script(self.repo / "Main", "#!/bin/sh\n")
         self.script(self.repo / "src" / "HoleFillTest.ml", "")
@@ -98,13 +99,13 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "a commit")
         return self.git("rev-parse", "HEAD")
 
-    def compare(self, base, new, *seeds, directory=None, judge="new"):
+    def compare(self, base, new, *seeds, directory=None, judge="new", options=()):
         self.runs += 1
         directory = directory or self.root / f"out{self.runs}"
         with contextlib.redirect_stdout(io.StringIO()) as out, \
              contextlib.redirect_stderr(io.StringIO()) as err:
             status = chs.main([base, new, str(directory), *(seeds or ["7/80"]),
-                               "--judge", judge])
+                               "--judge", judge, *map(str, options)])
         return status, out.getvalue() + err.getvalue()
 
     def test_an_unchanged_pair_passes_with_its_known_disagreement(self):
@@ -164,7 +165,8 @@ class CompareHoleSweepsTest(unittest.TestCase):
         (self.repo / "src" / "HoleFillTest.ml").write_text("lenient", encoding="utf-8")
         (self.repo / "lenient").touch()
         two = self.commit(GOOD)
-        for judge, status, shown in (("new", 2, "does not build with the judge of " + two),
+        for judge, status, shown in (("new", 2, f"does not build with the judge of {two}. If the judge names "
+                                               "something that this commit lacks, try another"),
                                      ("base", 0, "HoleFillTest.ml of " + one),
                                      ("each", 0, "   base: Agrees\n   new:  Agrees at least\n")):
             with self.subTest(judge=judge):
@@ -180,6 +182,100 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertNotIn("\n-- ", out)
         self.assertIn("Agrees at least", "".join(path.read_text(encoding="utf-8") for path in
                                                  self.root.glob(f"out{self.runs}/base-*.sweep-*/*.jsonl")))
+
+    def swept(self):
+        """The sides that the last comparison swept itself: a reused sweep has no log."""
+        return sorted(path.name.split("-")[0]
+                      for path in self.root.glob(f"out{self.runs}/*.sweep-*.log"))
+
+    def test_an_unchanged_side_is_reused(self):
+        base = self.commit(GOOD, wrong("p ?", "admits 4"))
+        one = self.commit(GOOD)
+        self.assertEqual(self.compare(base, one)[0], 0)
+        two = self.commit(GOOD, wrong("p ?", "admits 4", "excludes 0"))
+        fresh = self.compare(base, two)
+        self.assertEqual(self.swept(), ["base", "new"])
+        status, out = self.compare(base, two, options=["--reuse", self.root / "out1"])
+        self.assertEqual(self.swept(), ["new"])
+        self.assertEqual(status, 1, out)
+        rows = f"out1/base-{base[:12]}.sweep-7-80"
+        self.assertIn(f"The sweep 7/80 of {base} is reused from {self.root / rows}\n", out)
+        self.assertIn(f"The sweep 7/80 of {two} is new: {self.root / 'out1'} has no finished one", out)
+        kept = [line for line in out.replace("/out3/", "/out2/").splitlines()
+                if not line.startswith("The sweep ")]
+        self.assertEqual(kept, fresh[1].splitlines())
+        # The copy serves the next run without the first directory.
+        (self.root / "out1").rename(self.root / "gone")
+        status, again = self.compare(base, two, options=["--reuse", self.root / "out3"])
+        self.assertEqual((status, self.swept()), (1, []), again)
+
+    def test_a_sweep_with_another_input_is_not_reused(self):
+        (self.repo / "lenient").touch()
+        base = self.commit(GOOD)
+        (self.repo / "src" / "HoleFillTest.ml").write_text("lenient", encoding="utf-8")
+        new = self.commit(GOOD)
+        old = self.root / "old"
+        self.assertEqual(self.compare(base, new, directory=old, judge="base")[0], 0)
+        reuse = {"judge": "base", "options": ["--reuse", old]}
+        self.assertEqual(self.compare(base, new, **reuse)[0], 0)
+        self.assertEqual(self.swept(), [])
+        self.compare(base, new, "8/80", **reuse)
+        self.assertEqual(self.swept(), ["base", "new"])
+        self.compare(base, new, judge="base", options=["--reuse", old, "--jobs", 3])
+        self.assertEqual(self.swept(), ["base", "new"])
+        # Only the judge of the base changes here.
+        status, out = self.compare(base, new, judge="new", options=["--reuse", old])
+        self.assertEqual((status, self.swept()), (0, ["base", "new"]), out)
+        self.assertNotIn("\n-- ", out)
+        # The same tree at another commit.
+        self.compare(base, self.commit(GOOD), **reuse)
+        self.assertEqual(self.swept(), ["new"])
+        for name, patch in (("runtime", mock.patch.dict(os.environ, {"OCAMLRUNPARAM": "l=1M"})),
+                            ("box", mock.patch.object(chs.platform, "node", lambda: "elsewhere"))):
+            with self.subTest(changed=name), patch:
+                self.compare(base, new, **reuse)
+                self.assertEqual(self.swept(), ["base", "new"])
+        for name, content in (("z3", "#!/bin/sh\necho 1.0  # rebuilt\n"),
+                              ("dune", DUNE + "echo '# another compiler' >> _build/default/src/Main.exe\n")):
+            with self.subTest(changed=name):
+                self.script(self.root / "bin" / name, content)
+                self.compare(base, new, **reuse)
+                self.assertEqual(self.swept(), ["base", "new"])
+                self.script(self.root / "bin" / name, DUNE if name == "dune" else "#!/bin/sh\necho 1.0\n")
+        self.compare(base, new, **reuse)
+        self.assertEqual(self.swept(), [])
+
+    def test_a_damaged_or_unfinished_sweep_is_not_reused(self):
+        base, new = self.commit(GOOD, {**GOOD, "program": "p ?"}), self.commit(GOOD, wrong("p ?", "admits 4"))
+        name = f"base-{base[:12]}.sweep-7-80"
+        def change_rows(old):
+            path = old / name / "a_family.jsonl"
+            path.write_text(text(GOOD, wrong("p ?", "admits 4")), encoding="utf-8")
+        for damage in (change_rows,
+                       lambda old: (old / name / "a_family.jsonl").unlink(),
+                       lambda old: (old / name / "b_family.jsonl").touch(),
+                       lambda old: (old / f"{name}.json").write_text("{", encoding="utf-8"),
+                       # What an interrupted run or one still going has.
+                       lambda old: (old / f"{name}.json").rename(old / f"{name}.part")):
+            old = self.root / f"old{self.runs}"
+            self.assertEqual(self.compare(base, new, directory=old)[0], 1)
+            damage(old)
+            status, out = self.compare(base, new, options=["--reuse", old])
+            # With the changed rows, the disagreement of `new` would be known.
+            self.assertEqual((status, self.swept()), (1, ["base"]), out)
+
+    def test_a_run_that_fails_leaves_its_finished_sweeps(self):
+        base = self.commit(GOOD)
+        unfinished = self.commit(GOOD, status=1)
+        self.assertEqual(self.compare(base, unfinished)[0], 2)
+        first = self.root / "out1"
+        self.assertEqual([path.name for path in first.glob("*.json")], [f"base-{base[:12]}.sweep-7-80.json"])
+        status, out = self.compare(base, unfinished, options=["--reuse", first])
+        self.assertEqual((status, self.swept()), (2, ["new"]), out)
+        status, out = self.compare(base, base, options=["--reuse", self.root / "nowhere"])
+        self.assertEqual(status, 2, out)
+        self.assertIn(f"no directory {self.root / 'nowhere'} to reuse", out)
+        self.assertFalse((self.root / f"out{self.runs}").exists())
 
     def test_a_program_of_one_side(self):
         one = self.commit(GOOD)
