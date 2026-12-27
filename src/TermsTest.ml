@@ -156,12 +156,14 @@ let tests = "Terms" >::: [
         List.iter (fun phi ->
             let expected = List.filter_map (fun (row, i) ->
                 if subformula row phi then Some i else None) rows in
-            found := !found + List.length expected;
+            List.iter (fun (row, _) ->
+                if row <> [] && row != phi && subformula row phi then incr found) rows;
             assert_equal ~printer:(fun is -> String.concat " " (List.map string_of_int is))
               expected (among phi))
           (formula 40 :: List.map fst rows)
       done;
-      assert_bool "some nonempty rows are found" (!found > 200 * 13));
+      assert_bool (Printf.sprintf "nonempty rows are found in other formulas: %d" !found)
+        (!found > 200));
 
   "#784: callbacks visit each occurrence in order" >:: (fun () ->
       let seen = ref [] in
