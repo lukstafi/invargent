@@ -407,6 +407,8 @@ dune exec src/Tests.exe -- \
 
 `moving_interval_guard` and `moving_native_menu` must reach their expected verdicts under z3's resource limit alone. Both tests set the checker timeout to zero and fail if z3 leaves the verdict undecided. See `must_decide` and `expected_rejections` in [the fixture registry](src/FixtureRegistry.ml) for the required verdicts.
 
+One `Checker` case runs [cvc5](https://github.com/cvc5/cvc5) and is skipped where `cvc5` is not on `PATH`. With `INVARGENT_REQUIRE_CVC5=1`, the case fails there instead. CI sets the variable and installs cvc5 1.5.0.
+
 Set `INVARGENT_PROFILE=60` to sample the OCaml call stack every 10 ms of CPU time. The report on stderr lists the 60 functions that appeared in the most samples (inclusive) and the 60 that were on top most often (self). An empty or nonnumeric value gives 40 rows per table.
 
 `INVARGENT_PROFILE_DEPTH` sets the number of raw frames to capture, including the sampling handler that the report drops. Values outside 2–4096 or invalid integers fall back to 200. The `at_limit` count tells you how many samples reached the limit and may have lost outer callers. OCaml can expand one raw frame into several inlined calls.

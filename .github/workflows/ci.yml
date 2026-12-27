@@ -58,6 +58,15 @@ jobs:
           echo "$RUNNER_TEMP/z3-5.4.1-x64-glibc-2.39/bin" >> "$GITHUB_PATH"
           rm z3.zip
 
+      # The version that the solver comparison in bench/README.md uses. Both
+      # jobs install it, because a case changes slices when one is added before it.
+      - name: Install cvc5
+        run: |
+          curl -fsSL -o cvc5.zip https://github.com/cvc5/cvc5/releases/download/cvc5-1.5.0/cvc5-Linux-x86_64-static.zip
+          unzip -q cvc5.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/cvc5-Linux-x86_64-static/bin" >> "$GITHUB_PATH"
+          rm cvc5.zip
+
       - run: opam install -y . --deps-only --with-test --with-doc
 
       - name: Build
@@ -84,6 +93,8 @@ jobs:
         env:
           INVARGENT_CHECK_TIMEOUT_MS: "60000"
           INVARGENT_TEST_SLICE: ${{ matrix.slice }}/2
+          # Without cvc5, its test fails instead of being skipped.
+          INVARGENT_REQUIRE_CVC5: "1"
         run: opam exec -- dune test --no-buffer
 
       - name: Smoke-test bench/evaluate.py, the regeneration controls and the comparison tools
