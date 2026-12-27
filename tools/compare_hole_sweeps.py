@@ -2,7 +2,7 @@
 """Compare the wide hole sweeps of two commits, program by program.
 
     python3 -B tools/compare_hole_sweeps.py BASE NEW DIR SEED/COUNT... [--jobs N]
-                                            [--judge new|base|each]
+                                            [--judge new|base|each] [--reuse OLD]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and runs the wide sweeps of
@@ -14,8 +14,11 @@ refused split that also calls a live arm dead is only among the former.
 The test draws and judges the programs, so both builds get the one of NEW, or
 of BASE with `--judge base`. A change to the judge then never looks like a
 change to the reports. The test may not compile against the other commit's
-compiler. If neither does, `--judge each` leaves each commit its own, and then a
-difference can come from the judge.
+compiler: a test of NEW that names a new error message by its constant does not
+compile with BASE, which lacks the constant. `--judge base` then judges both,
+but it exercises nothing that NEW changed in the test. If neither test compiles
+with both, `--judge each` leaves each commit its own, and then a difference can
+come from the judge.
 
 A disagreement is one filling that a program's report wrongly admits or
 excludes, a hole refused needlessly, or an exception that stopped the judge. The
@@ -31,6 +34,21 @@ checker does not work, because the judge asks it before it blames a report. When
 BASE or NEW is the commit checked out here, uncommitted changes stop the tool
 too: the sweep would silently leave them out.
 
+`--reuse OLD` takes a sweep from OLD, the DIR of an earlier run, when nothing
+that decides its verdicts has changed. The tool builds both commits all the
+same, then compares what `inputs` lists: the commit, the files of its judge, both
+executables, SEED/COUNT with the other settings, z3, and the box. If anything
+differs, it sweeps again. So it does when OLD's rows are not the ones that the
+sweep wrote. For each sweep, the tool prints whether it was reused.
+
+A sweep can be reused only when it has a record, which the tool writes last, once
+the sweep finished and its rows were read. An interrupted run leaves its finished
+sweeps to reuse and nothing of the others, and so does a run that is still going.
+Two runs never write to one DIR, since each has to create its own. Two that start
+together both sweep. A reused sweep is copied into DIR with its record, so OLD can
+be deleted and DIR can be the next OLD. A DIR from before `--reuse` has no
+records.
+
 What it reads: the rows that `sweep_row` in `src/HoleFillTest.ml` writes. Each
 line is a JSON object with exactly the fields `program`, `mark`, `verdict` and
 `wrong`. Any other field, type or mark is an error, and so is a program that
@@ -38,8 +56,8 @@ occurs twice in a file.
 
 What it writes: DIR, which must not exist. Anything already at that path, a link
 included, is an error. DIR keeps both source trees with their builds, the logs,
-and the rows, which have the verdict of every program. Choose a DIR outside the
-checkout.
+the records, and the rows, which have the verdict of every program. Choose a DIR
+outside the checkout. The tool changes nothing in OLD.
 
 It needs `dune` and `ocaml` from one switch and `z3` on `PATH`. Variables that
 start with `INVARGENT_`, `OUNIT_` or `DUNE_` do not reach the builds and sweeps.
@@ -54,11 +72,14 @@ Exit codes:
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -68,6 +89,10 @@ from diff_hole_reports import ToolError, printable
 ROOT = Path(__file__).resolve().parent.parent
 # The guard sweep is built on the hole sweep, so the two files go together.
 JUDGE = ("src/HoleFillTest.ml", "src/GuardFillTest.ml")
+# The tests that `sweep` runs.
+SWEEPS = ("-only-name", "wide sweep")
+# Variables that change how an OCaml program or z3 runs.
+RUNTIME = ("OCAMLRUNPARAM", "CAMLRUNPARAM", "LD_", "DYLD_")
 MARKS = {"-": "no verdict", "=": "agree", "i": "incomplete", "?": "unsettled",
          "r": "refused", "!": "disagree"}
 
@@ -86,7 +111,10 @@ def resolve(commit):
 def environment(**more):
     kept = {name: value for name, value in os.environ.items()
             if not name.startswith(("INVARGENT_", "OUNIT_", "DUNE_"))}
-    return {**kept, **more}
+    # The probe and the sweep run in other directories, and have to find the z3
+    # that `solver` finds.
+    path = os.pathsep.join(map(os.path.abspath, os.get_exec_path()))
+    return {**kept, "PATH": path, **more}
 
 
 def logged(command, log, **options):
@@ -112,9 +140,11 @@ def build(commit, judge, tree):
     log = tree.with_suffix(".build.log")
     if logged(["dune", "build", "--root", ".", "./src/Main.exe", "./src/Tests.exe"],
               log, cwd=tree, env=environment()) != 0:
-        hint = "" if judge == commit else f" with the judge of {judge}, so try another --judge"
+        hint = "" if judge == commit else (
+            f" with the judge of {judge}. If the judge names something that this commit lacks, "
+            "try another --judge")
         raise ToolError(f"{commit} does not build{hint}; see {log}")
-    diff_hole_reports.require_checker(commit, executable(tree, "Main"), 60)
+    diff_hole_reports.require_checker(commit, executable(tree, "Main"), 60, environment())
 
 
 def executable(tree, name):
@@ -142,31 +172,106 @@ def read_rows(path):
     return rows
 
 
-def sweep(commit, tree, seed, jobs):
-    """The rows of all families, by family and program."""
-    directory = tree.with_name(f"{tree.name}.sweep-{seed.replace('/', '-')}")
-    directory.mkdir()
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def solver():
+    path = shutil.which("z3", path=environment()["PATH"])
+    if path is None:
+        raise ToolError("z3 is not on PATH")
+    version = subprocess.run([path, "--version"], env=environment(), capture_output=True, text=True,
+                             check=True).stdout
+    return [os.path.realpath(path), digest(path), version]
+
+
+def inputs(commit, judge, tree, seed, jobs):
+    """Everything that decides the verdicts of a sweep, as JSON holds it."""
+    return {
+        "commit": commit,
+        "judge": [git("rev-parse", f"{judge}:{path}") for path in JUDGE],
+        # These also depend on the compiler and the libraries of the switch.
+        "executables": [digest(executable(tree, name)) for name in ("Main", "Tests")],
+        "sweeps": list(SWEEPS),
+        "settings": {"INVARGENT_HOLE_SWEEP": seed, "INVARGENT_CHECK_TIMEOUT_MS": "60000",
+                     "OUNIT_SHARDS": str(jobs)},
+        "runtime": {name: value for name, value in sorted(os.environ.items())
+                    if name.startswith(RUNTIME)},
+        "solver": solver(),
+        "box": [platform.node(), platform.platform()],
+    }
+
+
+def contents(directory):
+    return {path.name: path.read_bytes() for path in sorted(directory.iterdir())}
+
+
+def digests(files):
+    return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+
+
+def finished_sweep(old, wanted):
+    """The rows' directory and files of a sweep in `old` with the inputs
+    `wanted`, or None."""
+    for path in sorted(old.glob("*.sweep-*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record["inputs"] == wanted:
+                files = contents(path.with_suffix(""))
+                if record["rows"] == digests(files):
+                    return path.with_suffix(""), files
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # A damaged sweep is as good as none.
+    return None
+
+
+def run_sweep(commit, tree, directory, settings):
+    """Sweep into the empty `directory`. Return the number of families."""
     log = directory.with_name(directory.name + ".log")
     # OUnit leaves its own logs in the current directory.
-    status = logged([executable(tree, "Tests"), "-only-name", "wide sweep"], log, cwd=tree,
-                    env=environment(INVARGENT_HOLE_SWEEP=seed,
-                                    INVARGENT_HOLE_SWEEP_DIR=str(directory),
-                                    INVARGENT_CHECK_TIMEOUT_MS="60000",
-                                    OUNIT_SHARDS=str(jobs)))
+    status = logged([executable(tree, "Tests"), *SWEEPS], log, cwd=tree,
+                    env=environment(INVARGENT_HOLE_SWEEP_DIR=str(directory), **settings))
     lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    seed = settings["INVARGENT_HOLE_SWEEP"]
     done = re.match(rf"Hole sweep {seed} is complete: all (\d+) families finished",
                     lines[-1] if lines else "")
     # 3 says that the only failures are disagreements.
     if status not in (0, 3) or not done:
         raise ToolError(f"the sweep {seed} of {commit} did not finish; see {log}")
+    return int(done[1])
+
+
+def sweep(commit, judge, tree, seed, jobs, old):
+    """The rows of all families, by family and program."""
+    directory = tree.with_name(f"{tree.name}.sweep-{seed.replace('/', '-')}")
+    directory.mkdir()
+    wanted = inputs(commit, judge, tree, seed, jobs)
+    found = finished_sweep(old, wanted) if old else None
+    if found:
+        print(f"The sweep {seed} of {commit} is reused from {found[0]}")
+        for name, data in found[1].items():
+            (directory / name).write_bytes(data)
+    else:
+        if old:
+            print(f"The sweep {seed} of {commit} is new: {old} has no finished one "
+                  "with the same inputs")
+        sys.stdout.flush()
+        families = run_sweep(commit, tree, directory, wanted["settings"])
     files = sorted(directory.iterdir())
     if not files:
         raise ToolError(f"the sweep of {commit} writes no rows; "
                         "its judge may lack INVARGENT_HOLE_SWEEP_DIR (#1283)")
-    if len(files) != int(done[1]):
-        raise ToolError(f"{len(files)} files of rows for {done[1]} families in {directory}")
-    return {(path.stem, program): row
+    if not found and len(files) != families:
+        raise ToolError(f"{len(files)} files of rows for {families} families in {directory}")
+    rows = {(path.stem, program): row
             for path in files for program, row in read_rows(path).items()}
+    # The renaming keeps a half-written record from ever having its final name.
+    record = directory.with_name(directory.name + ".json")
+    part = record.with_suffix(".part")
+    part.write_text(json.dumps({"inputs": wanted, "rows": digests(contents(directory))}, indent=1),
+                    encoding="utf-8")
+    part.rename(record)
+    return rows
 
 
 def show(row):
@@ -225,14 +330,17 @@ def run(args):
     else:
         print(f"Each is judged by its own {JUDGE[0]}, so a difference can come from the judge.")
     sys.stdout.flush()
+    if args.reuse and not args.reuse.is_dir():
+        raise ToolError(f"no directory {args.reuse} to reuse")
     args.dir.mkdir()
     trees = [args.dir / f"{name}-{commit[:12]}" for name, commit in zip(("base", "new"), commits)]
     for commit, judge, tree in zip(commits, judges, trees):
         build(commit, judge, tree)
     new_wrong = new_withheld = 0
     for seed in dict.fromkeys(args.seeds):
-        rows = [sweep(commit, tree, seed, args.jobs) for commit, tree in zip(commits, trees)]
         print(f"== sweep {seed}")
+        rows = [sweep(commit, judge, tree, seed, args.jobs, args.reuse)
+                for commit, judge, tree in zip(commits, judges, trees)]
         wrong, lost = compare(*rows)
         new_wrong, new_withheld = new_wrong + wrong, new_withheld + lost
         sys.stdout.flush()
@@ -258,6 +366,8 @@ def main(argv=None):
     parser.add_argument("dir", type=lambda path: Path(os.path.abspath(path)))
     parser.add_argument("seeds", nargs="+", type=seed_and_count, metavar="SEED/COUNT")
     parser.add_argument("--jobs", type=int, default=2, help="workers of each sweep")
+    parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
+                        help="the DIR of an earlier run, whose sweeps are used where nothing changed")
     parser.add_argument("--judge", choices=("new", "base", "each"), default="new",
                         help="the commit whose test judges both (each: its own)")
     args = parser.parse_args(argv)
