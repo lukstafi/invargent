@@ -85,19 +85,19 @@ four_state_interval	699	717	when	undecided
 fractional_guard_result			baseline	accepted		
 fractional_guard_result	564	583	when	undecided		
 function_alias			baseline	accepted		
-function_alias	769	775	when	undecided		
+function_alias	769	775	when	no_guard_needed		
 guard_contract			baseline	accepted		
 guard_contract	1050	1056	when	undecided		
 guard_kills_sibling_arm			baseline	accepted		
 guard_kills_sibling_arm	61	67	if	undecided		
 guard_overflow			baseline	accepted		
-guard_overflow	323	329	when	undecided		
+guard_overflow	323	329	when	no_guard_needed		
 guarded_client_key			baseline	accepted		
 guarded_interval_bands			baseline	accepted		
 guarded_interval_bands	563	579	when	undecided		
 guarded_interval_bands	605	623	when	undecided		
 guarded_payload			baseline	accepted		
-guarded_payload	769	775	when	undecided		
+guarded_payload	769	775	when	no_guard_needed		
 impossible_maximum			baseline	accepted		
 inferred_folded_cycle			baseline	accepted		
 interior_interval			baseline	accepted		
@@ -115,10 +115,10 @@ lattice_guard	813	830	when	undecided
 limit_result_keys			baseline	accepted		
 limit_result_keys	632	639	when	unsolved		
 liquid_bcopy			baseline	accepted		
-liquid_bcopy	689	695	when	undecided		
+liquid_bcopy	689	695	when	no_guard_needed		
 liquid_bcopy	716	724	when	undecided		
 liquid_bcopy_simpler			baseline	accepted		
-liquid_bcopy_simpler	689	695	when	undecided		
+liquid_bcopy_simpler	689	695	when	no_guard_needed		
 liquid_bcopy_simpler	716	724	when	undecided		
 liquid_bsearch			baseline	accepted		
 liquid_bsearch	1087	1095	if	undecided		
@@ -415,7 +415,7 @@ liquid_vecswap_simpler			baseline	accepted
 liquid_vecswap_simpler	794	800	if	undecided		
 list_head			baseline	accepted		
 local_guard_helper			baseline	accepted		
-local_guard_helper	989	1007	when	undecided		
+local_guard_helper	989	1007	when	no_guard_needed		
 local_guard_pair			baseline	accepted		
 local_guard_pair	989	1007	when	undecided		
 local_packed_guards			baseline	accepted		
@@ -461,9 +461,9 @@ observed_coordinate			baseline	accepted
 observed_coordinate	469	475	when	undecided		
 observed_tag			baseline	accepted		
 only_guarded_arm			baseline	accepted		
-only_guarded_arm	300	306	when	undecided		
+only_guarded_arm	300	306	when	no_guard_needed		
 opaque_guard			baseline	accepted		
-opaque_guard	917	932	when	undecided		
+opaque_guard	917	932	when	no_guard_needed		
 opposite_result_bands			baseline	accepted		
 opposite_result_bands	559	579	when	undecided		
 ordered_calls			baseline	accepted		
@@ -538,7 +538,7 @@ unit_floor_shift			baseline	accepted
 unreachable_payload			baseline	accepted		
 unreachable_payload	915	936	when	undecided		
 unreachable_payload	1148	1159	when	undecided		
-unreachable_payload	1262	1268	when	undecided		
+unreachable_payload	1262	1268	when	no_guard_needed		
 unused_result_key			baseline	inference_failed		
 variable_width_interval			baseline	accepted		
 variable_width_interval	676	692	when	undecided		

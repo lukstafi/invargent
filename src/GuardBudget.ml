@@ -10,6 +10,7 @@ let guard_abduction_work = ref 8_000_000
 let search_max_rows = ref 8_192
 let abd_timeout_count = ref 1000
 let confirmation_limit = ref 1_000_000
+let undecided_confirmation_limit = ref 100_000
 
 type charge_count = { limit : int option; mutable charged : int; mutable spent : bool }
 

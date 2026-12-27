@@ -24,6 +24,11 @@ val abd_timeout_count : int ref
     two to about fifty times as much, and none of them would end in a claim. *)
 val confirmation_limit : int ref
 
+(** The lower limit where the comparison of the branches left the report
+    undecided (#1240). Most of these tests end without a claim, and the claims
+    of the corpus, the suite and the guard sweep take at most 420 charges. *)
+val undecided_confirmation_limit : int ref
+
 (** Runs one inference and counts the charges of all its searches against
     [limit]. [None] when they exceed it. Unlike the limits above, this one
     leaves the inference at once, without a try at another strategy. *)
