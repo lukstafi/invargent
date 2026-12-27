@@ -2,19 +2,28 @@
 """Compare the wide hole sweeps of two commits, program by program.
 
     python3 -B tools/compare_hole_sweeps.py BASE NEW DIR SEED/COUNT... [--jobs N]
+                                            [--judge new|base|each]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and runs the wide sweeps of
-`src/HoleFillTest.ml` on both for every SEED/COUNT. It prints both commits,
-every program whose verdict differs, and the disagreements that BASE lacks. A
-disagreement is one filling that a program's report wrongly admits or excludes,
-a hole refused needlessly, or an exception that stopped the judge. The rows are
-compared without the lists of known disagreements, so adding an entry to a list
-hides nothing. When NEW draws a program that BASE does not, all its
+`src/HoleFillTest.ml` on both for every SEED/COUNT. It prints both commits and
+every program whose verdict differs. First come the disagreements that BASE
+lacks, then the reports that were right in BASE and that NEW withholds.
+
+The test draws and judges the programs, so both builds get the one of NEW, or
+of BASE with `--judge base`. A change to the judge then never looks like a
+change to the reports. The test may not compile against the other commit's
+compiler. If neither does, `--judge each` leaves each commit its own, and then a
+difference can come from the judge.
+
+A disagreement is one filling that a program's report wrongly admits or
+excludes, a hole refused needlessly, or an exception that stopped the judge. The
+rows are compared without the lists of known disagreements, so adding an entry
+to a list hides nothing. When NEW draws a program that BASE does not, all its
 disagreements are new.
 
 A sweep counts only when every family finished, when it wrote one file of rows
-for each, and when the two sides share a program. BASE must therefore have
+for each, and when the two sides share a program. The judge must therefore know
 `INVARGENT_HOLE_SWEEP_DIR` (#1283). The tool also stops when either compiler's
 checker does not work, because the judge asks it before it blames a report. When
 BASE or NEW is the commit checked out here, uncommitted changes stop the tool
@@ -26,8 +35,9 @@ line is a JSON object with exactly the fields `program`, `mark`, `verdict` and
 occurs twice in a file.
 
 What it writes: DIR, which must not exist. Anything already at that path, a link
-included, is an error. DIR keeps both source trees with their builds, the rows
-and the logs. Choose a DIR outside the checkout.
+included, is an error. DIR keeps both source trees with their builds, the logs,
+and the rows, which have the verdict of every program. Choose a DIR outside the
+checkout.
 
 It needs `dune` and `ocaml` from one switch and `z3` on `PATH`. Variables that
 start with `INVARGENT_`, `OUNIT_` or `DUNE_` do not reach the builds and sweeps.
@@ -53,7 +63,8 @@ import diff_hole_reports
 from diff_hole_reports import ToolError, printable
 
 ROOT = Path(__file__).resolve().parent.parent
-JUDGE = "src/HoleFillTest.ml"
+# The guard sweep is built on the hole sweep, so the two files go together.
+JUDGE = ("src/HoleFillTest.ml", "src/GuardFillTest.ml")
 MARKS = {"-": "no verdict", "=": "agree", "i": "incomplete", "?": "unsettled",
          "r": "refused", "!": "disagree"}
 
@@ -82,17 +93,24 @@ def logged(command, log, **options):
                               stderr=subprocess.STDOUT, **options).returncode
 
 
-def build(commit, tree):
-    """Build `commit` in the new directory `tree`."""
-    tree.mkdir()
+def extract(commit, tree, *paths):
     archive = tree.with_suffix(".tar")
-    git("archive", "--format=tar", f"--output={archive}", commit)
+    git("archive", "--format=tar", f"--output={archive}", commit, *paths)
     subprocess.run(["tar", "-xf", str(archive), "-C", str(tree)], check=True)
     archive.unlink()
+
+
+def build(commit, judge, tree):
+    """Build `commit` with the test of `judge` in the new directory `tree`."""
+    tree.mkdir()
+    extract(commit, tree)
+    if judge != commit:
+        extract(judge, tree, *JUDGE)
     log = tree.with_suffix(".build.log")
     if logged(["dune", "build", "--root", ".", "./src/Main.exe", "./src/Tests.exe"],
               log, cwd=tree, env=environment()) != 0:
-        raise ToolError(f"{commit} does not build; see {log}")
+        hint = "" if judge == commit else f" with the judge of {judge}, so try another --judge"
+        raise ToolError(f"{commit} does not build{hint}; see {log}")
     diff_hole_reports.require_checker(commit, executable(tree, "Main"), 60)
 
 
@@ -140,7 +158,8 @@ def sweep(commit, tree, seed, jobs):
         raise ToolError(f"the sweep {seed} of {commit} did not finish; see {log}")
     files = sorted(directory.iterdir())
     if not files:
-        raise ToolError(f"{commit} writes no rows; it may lack INVARGENT_HOLE_SWEEP_DIR (#1283)")
+        raise ToolError(f"the sweep of {commit} writes no rows; "
+                        "its judge may lack INVARGENT_HOLE_SWEEP_DIR (#1283)")
     if len(files) != int(done[1]):
         raise ToolError(f"{len(files)} files of rows for {done[1]} families in {directory}")
     return {(path.stem, program): row
@@ -151,8 +170,15 @@ def show(row):
     return "not drawn" if row is None else printable(row["verdict"] or MARKS["-"])
 
 
+def withheld(before, after):
+    """Whether a right report of `before` is missing from `after`."""
+    return bool(before and after and before["mark"] in "=i"
+                and (after["mark"] in "r-" or "refuses needlessly" in after["wrong"]))
+
+
 def compare(base, new):
-    """Print the differences. Return the number of disagreements that `base` lacks."""
+    """Print the differences. Return the number of disagreements that `base`
+    lacks and the number of its right reports that `new` withholds."""
     both = base.keys() & new.keys()
     if not both:
         raise ToolError("the two sweeps share no program")
@@ -161,20 +187,24 @@ def compare(base, new):
     for name, rows in (("base", base), ("new", new)):
         counts = Counter(row["mark"] for row in rows.values())
         print(f"  {name}: " + ", ".join(f"{counts[mark]} {MARKS[mark]}" for mark in MARKS))
-    total = 0
+    changed = []
     for key in sorted(base.keys() | new.keys()):
         before, after = base.get(key), new.get(key)
         known = before["wrong"] if before else []
         added = [item for item in (after["wrong"] if after else []) if item not in known]
-        total += len(added)
         # A changed generator can replace every program of a family, so one that
         # a side did not draw is shown only when it adds a disagreement.
         if added or (before and after and before["verdict"] != after["verdict"]):
-            print(f"-- {key[0]}\n{printable(key[1])}")
-            print(f"   base: {show(before)}\n   new:  {show(after)}")
-            for item in added:
-                print(f"   NEW DISAGREEMENT: {printable(item)}")
-    return total
+            changed.append((key, before, after, added, withheld(before, after)))
+    changed.sort(key=lambda change: (not change[3], not change[4]))
+    for key, before, after, added, lost in changed:
+        print(f"-- {key[0]}\n{printable(key[1])}")
+        print(f"   base: {show(before)}\n   new:  {show(after)}")
+        for item in added:
+            print(f"   NEW DISAGREEMENT: {printable(item)}")
+        if lost:
+            print("   WITHHELD: the base has a right report")
+    return sum(len(change[3]) for change in changed), sum(change[4] for change in changed)
 
 
 def run(args):
@@ -186,23 +216,29 @@ def run(args):
     print("Each side is built from an archive of its commit, without uncommitted changes.")
     if git("merge-base", *commits) != commits[0]:
         print("Note: the new commit does not contain the base.")
-    if git("diff", "--name-only", *commits, "--", JUDGE):
-        print(f"Note: {JUDGE}, which draws and judges the programs, differs between them.")
+    judges = {"new": commits[1:] * 2, "base": commits[:1] * 2, "each": commits}[args.judge]
+    if judges[0] == judges[1]:
+        print(f"Both are judged by {JUDGE[0]} of {judges[0]}.")
+    else:
+        print(f"Each is judged by its own {JUDGE[0]}, so a difference can come from the judge.")
     sys.stdout.flush()
     args.dir.mkdir()
     trees = [args.dir / f"{name}-{commit[:12]}" for name, commit in zip(("base", "new"), commits)]
-    for commit, tree in zip(commits, trees):
-        build(commit, tree)
-    total = 0
+    for commit, judge, tree in zip(commits, judges, trees):
+        build(commit, judge, tree)
+    new_wrong = new_withheld = 0
     for seed in dict.fromkeys(args.seeds):
         rows = [sweep(commit, tree, seed, args.jobs) for commit, tree in zip(commits, trees)]
         print(f"== sweep {seed}")
-        total += compare(*rows)
+        wrong, lost = compare(*rows)
+        new_wrong, new_withheld = new_wrong + wrong, new_withheld + lost
         sys.stdout.flush()
+    print(f"The verdict of every program is in {args.dir}/*.sweep-*/*.jsonl")
     print("To compare the reports of these builds on the suite's programs:\n  python3 -B "
           f"tools/diff_hole_reports.py {' '.join(executable(tree, 'Main') for tree in trees)} --check")
-    print(f"{total} disagreements that the base lacks")
-    return 1 if total else 0
+    print(f"{new_wrong} disagreements that the base lacks; "
+          f"{new_withheld} right reports of the base withheld")
+    return 1 if new_wrong else 0
 
 
 def seed_and_count(text):
@@ -218,6 +254,8 @@ def main(argv=None):
     parser.add_argument("dir", type=lambda path: Path(os.path.abspath(path)))
     parser.add_argument("seeds", nargs="+", type=seed_and_count, metavar="SEED/COUNT")
     parser.add_argument("--jobs", type=int, default=2, help="workers of each sweep")
+    parser.add_argument("--judge", choices=("new", "base", "each"), default="new",
+                        help="the commit whose test judges both (each: its own)")
     args = parser.parse_args(argv)
     try:
         return run(args)

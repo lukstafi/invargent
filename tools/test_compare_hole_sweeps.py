@@ -22,12 +22,14 @@ import compare_hole_sweeps as chs  # noqa: E402
 
 DUNE = """#!/bin/sh
 [ -z "$DUNE_BUILD_DIR" ] || exit 1
+[ -z "$(cat src/HoleFillTest.ml)" ] || [ -e "$(cat src/HoleFillTest.ml)" ] || exit 1
 mkdir -p _build/default/src
 cp Main _build/default/src/Main.exe
 cp Tests _build/default/src/Tests.exe
 """
 
-# Writes the rows of sweep.json as the wide sweeps would.
+# Writes the rows of sweep.json as the wide sweeps would. The test file names a
+# file that it needs from the compiler. The one that needs "lenient" words a verdict differently.
 TESTS = f"""#!{sys.executable}
 import json, os, sys
 sweep = json.load(open("sweep.json", encoding="utf-8"))
@@ -37,6 +39,8 @@ if "INVARGENT_TEST_SLICE" in os.environ:
 for name, text in sweep["files"].items():
     with open(os.path.join(os.environ["INVARGENT_HOLE_SWEEP_DIR"], name + ".jsonl"), "x",
               encoding="utf-8") as out:
+        if open("src/HoleFillTest.ml", encoding="utf-8").read() == "lenient":
+            text = text.replace('"Agrees"', '"Agrees at least"')
         out.write(text)
 print(f"Hole sweep {{os.environ['INVARGENT_HOLE_SWEEP']}} is {{sweep['end']}}")
 sys.exit(sweep["status"])
@@ -64,6 +68,8 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.script(self.root / "bin" / "dune", DUNE)
         self.script(self.repo / "Tests", TESTS)
         self.script(self.repo / "Main", "#!/bin/sh\n")
+        self.script(self.repo / "src" / "HoleFillTest.ml", "")
+        self.script(self.repo / "src" / "GuardFillTest.ml", "")
         self.git("init", "-q")
         path = f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}"
         for patch in (mock.patch.object(chs, "ROOT", self.repo),
@@ -92,12 +98,13 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "a commit")
         return self.git("rev-parse", "HEAD")
 
-    def compare(self, base, new, *seeds, directory=None):
+    def compare(self, base, new, *seeds, directory=None, judge="new"):
         self.runs += 1
         directory = directory or self.root / f"out{self.runs}"
         with contextlib.redirect_stdout(io.StringIO()) as out, \
              contextlib.redirect_stderr(io.StringIO()) as err:
-            status = chs.main([base, new, str(directory), *(seeds or ["7/80"])])
+            status = chs.main([base, new, str(directory), *(seeds or ["7/80"]),
+                               "--judge", judge])
         return status, out.getvalue() + err.getvalue()
 
     def test_an_unchanged_pair_passes_with_its_known_disagreement(self):
@@ -129,6 +136,49 @@ class CompareHoleSweepsTest(unittest.TestCase):
         status, out = self.compare(one, two)
         self.assertEqual(status, 0, out)
         self.assertIn("   base: Agrees\n   new:  Incomplete\n", out)
+
+    def test_a_right_report_that_is_withheld_is_listed(self):
+        def rows(first, second, third):
+            return [{**GOOD, "program": f"{i} ?", **row} for i, row in enumerate((first, second, third))]
+        refused = {"mark": "r", "verdict": "Refused"}
+        nothing = {"mark": "-", "verdict": None}
+        noted = {"mark": "i", "verdict": "Incomplete"}
+        one = self.commit(*rows({}, {}, noted))
+        two = self.commit(*rows(noted, refused, nothing))
+        three = self.commit(*rows({}, wrong("1 ?", "refuses needlessly"), {}))
+        status, out = self.compare(one, two)
+        self.assertEqual(status, 0, out)
+        # Those withheld come before the other change.
+        self.assertEqual([line for line in out.splitlines() if line.endswith(" ?")],
+                         ["1 ?", "2 ?", "0 ?"])
+        self.assertEqual(out.count("WITHHELD"), 2)
+        self.assertIn("\n0 disagreements that the base lacks; 2 right reports of the base withheld\n", out)
+        status, out = self.compare(one, three)
+        self.assertEqual(status, 1, out)
+        self.assertIn("\n1 disagreements that the base lacks; 1 right reports of the base withheld\n", out)
+        self.assertNotIn("WITHHELD", self.compare(two, one)[1])
+
+    def test_one_judge_serves_both(self):
+        one = self.commit(GOOD)
+        (self.repo / "src" / "HoleFillTest.ml").write_text("lenient", encoding="utf-8")
+        (self.repo / "lenient").touch()
+        two = self.commit(GOOD)
+        for judge, status, shown in (("new", 2, "does not build with the judge of " + two),
+                                     ("base", 0, "HoleFillTest.ml of " + one),
+                                     ("each", 0, "   base: Agrees\n   new:  Agrees at least\n")):
+            with self.subTest(judge=judge):
+                found, out = self.compare(one, two, judge=judge)
+                self.assertEqual(found, status, out)
+                self.assertIn(shown, out)
+                self.assertEqual("\n-- " in out, judge == "each", out)
+        # Here the compiler of the base has what the new test needs.
+        (self.repo / "src" / "HoleFillTest.ml").write_text("", encoding="utf-8")
+        three = self.commit(GOOD)
+        status, out = self.compare(three, two)
+        self.assertEqual(status, 0, out)
+        self.assertNotIn("\n-- ", out)
+        self.assertIn("Agrees at least", "".join(path.read_text(encoding="utf-8") for path in
+                                                 self.root.glob(f"out{self.runs}/base-*.sweep-*/*.jsonl")))
 
     def test_a_program_of_one_side(self):
         one = self.commit(GOOD)

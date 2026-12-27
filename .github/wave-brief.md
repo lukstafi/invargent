@@ -105,8 +105,9 @@ verified by running and what you verified by reading.
   The scripts can run `dune build` in `_build`, so never start one while a suite slice runs there.
 - **A change to the hole reports shows that it adds no wrong report to the wide sweeps.** Commit
   it, then compare it with its merge base, slot-wrapped. The command builds both commits in the
-  new directory it is given, and exits 1 only on a disagreement that the base lacks. Its last lines
-  give the `tools/diff_hole_reports.py` command for the same two builds. The base must contain #1283.
+  new directory it is given, judges both with the test of the second, and exits 1 only on a
+  disagreement that the base lacks. It also lists the right reports that the change withholds. Its
+  last lines give the `tools/diff_hole_reports.py` command for the same two builds.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_hole_sweeps.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/sweeps-1 7/80 4242/80
 - **Never start two runs of `bench/test_evaluate.py` in one checkout.** Both build and use the
