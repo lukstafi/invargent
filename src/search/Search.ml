@@ -832,9 +832,15 @@ module Make
                         let _, g_ans = List.assoc b ans_sol' in
                         let dans =
                           subst_formula (VarMap.singleton b (tdelta, dummy_loc)) dans in
-                        let vs' = dvs @ vs in
-                        let sb, (_, ans') =
-                          MS.simplify q.op ~bvs (vs', g_ans @ dans @ ans) in
+                        let cnj = g_ans @ dans @ ans in
+                        (* [split] lists only the parameters it adds, but its
+                           equations can mention one of [b] that an earlier
+                           pass dropped from [vs]. *)
+                        let owned = VarSet.diff
+                            (VarSet.inter (Hashtbl.find q.b_vs b) (fvs_formula cnj))
+                            (vars_of_list (dvs @ vs)) in
+                        let vs' = dvs @ VarSet.elements owned @ vs in
+                        let sb, (_, ans') = MS.simplify q.op ~bvs (vs', cnj) in
                         sb, (pred, (vs', ans'))
                       | _ -> assert false) (Pred.Map.bindings sol1)) in
                 let new_sb = varmap_concat new_sbs in
