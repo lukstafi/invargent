@@ -159,7 +159,8 @@ reads only the leading `#` header lines and CSV rows of ablation.csv (never
 trusting ablation.md for verification), rejects duplicate or malformed CSV
 columns and rows, verifies `compiler_sha256` before executing the binary,
 and fails closed if any required provenance field is missing, duplicated,
-or differs from the live checkout: `invargent`, `compiler_sha256`, `profile`, `box`
+or differs from the live checkout: `invargent` (less the mark that `--no-build`
+leaves on it, since the digest names the binary), `compiler_sha256`, `profile`, `box`
 (comparing names with any trailing `.local` stripped), `strategies`,
 `ablation_flags`, `ablation_mode`, `limit`, and every recorded program's
 normalized `flags` and `tags` in bench/programs.tsv (with `-auto` replaced
