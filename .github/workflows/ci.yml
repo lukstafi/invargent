@@ -63,7 +63,9 @@ jobs:
       - name: Build
         run: opam exec -- dune build
 
-      # Slice 1 also runs the checks that do not depend on the slice.
+      # A check that does not depend on the slice runs in one job only. Slice 2
+      # runs the smoke tests of the Python scripts, which take longest, and
+      # slice 1 runs the rest, so that the two jobs end at about the same time.
       - name: Build API documentation and check its index
         if: matrix.slice == 1
         run: opam exec -- dune build @api-index-check
@@ -85,7 +87,7 @@ jobs:
         run: opam exec -- dune test --no-buffer
 
       - name: Smoke-test bench/evaluate.py, the regeneration controls and the comparison tools
-        if: matrix.slice == 1
+        if: matrix.slice == 2
         env:
           PYTHONWARNINGS: "error::ResourceWarning"
         run: |
