@@ -61,6 +61,9 @@ let timeout_ms = ref 10000
    With the same solver version and a resource limit alone, the verdict
    is reproducible across machines. *)
 let rlimit = ref 1_000_000
+(* The seconds beyond its own limits after which a silent solver has failed.
+   Tests shorten it. *)
+let solver_grace = ref Smt.default_grace
 let verbose = ref false
 let log_file = ref ""
 (* Numbers are native integers: a guard compares integers. *)
@@ -2378,7 +2381,7 @@ let solver_error ?hint msg =
 let start_solver ?(timeout = !timeout_ms) ?hint () =
   if !log_file <> "" && !Smt.log = None then
     Smt.log := Some (open_out !log_file);
-  try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:timeout with
+  try Smt.start ~grace:!solver_grace !solver_command ~rlimit:!rlimit ~timeout_ms:timeout with
   | Not_found ->
     solver_error ?hint ("the SMT solver `" ^ !solver_command ^ "` is not \
                         installed or not in PATH. Install z3 or choose a solver \
