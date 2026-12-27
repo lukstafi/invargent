@@ -21,9 +21,13 @@ val instance_opening :
   ?lp_count:int ref -> premise:NumDefs.formula -> hidden:Defs.VarSet.t ->
   NumDefs.formula -> Defs.loc -> (Defs.var_name * opening_def) list option
 
-(** Check a numeric value alias after identifying the requested public tuple. *)
+(** Check a numeric value alias after identifying the requested public tuple.
+    A premise that does not entail a row without hidden indices is refused
+    before the hidden indices are projected. [pivot] is charged as in
+    {!Linear.cycle_point}, for the feasibility of the premise, for the rows it
+    must entail and for the projection. *)
 val cycle_alias :
-  budget:int -> premise:NumDefs.formula -> hidden:Defs.VarSet.t ->
+  ?pivot:(int -> unit) -> budget:int -> premise:NumDefs.formula -> hidden:Defs.VarSet.t ->
   NumDefs.formula -> Defs.loc -> bool
 
 (** Linear-form and polytope helpers exported for [Cycles]. *)

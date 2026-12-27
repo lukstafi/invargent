@@ -1602,12 +1602,14 @@ let merge_one_nonredund ~cmp_w l1 l2 =
   match l1 with
   | [] -> List.filter (fun e -> not (taut_strict_ineq e)) l2
   | _ ->
-  let l2 =
-    let index = redund_index l1 in
-    List.filter (fun e -> not (check_one_redund index e)) l2 in
-  let l1 =
-    let index = redund_index l2 in
-    List.filter (fun e -> not (check_one_redund index e)) l1 in
+  (* The worklist can hold thousands of rows. Only those that share their
+     linear part with a new row can imply one or be implied by one. *)
+  let index1 = redund_index l1 and index2 = ref affine_empty in
+  let l2 = List.filter (fun (vars, _, _ as e) ->
+      if not (CombMap.mem (redund_key vars) index1) then not (taut_strict_ineq e)
+      else not (check_one_redund index1 e) &&
+           (index2 := redund_add e !index2; true)) l2 in
+  let l1 = List.filter (fun e -> not (check_one_redund !index2 e)) l1 in
   let rec aux index acc = function
     | [], l -> List.rev_append acc l
     | l, [] -> List.rev_append acc (keep_one_nonredund ~index l)
