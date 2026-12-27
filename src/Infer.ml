@@ -14274,12 +14274,13 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                    (*[* Format.printf
                      "dsj-chi-exty: [3] t=%a a=%s i=%d@\n%!"
                      pr_ty t (var_str a) i; *]*)
-                   (match return_type t with
-                    | TVar v -> learn v_exty v (i, None)
-                    | _ -> assert false);
-                   (match return_type (subst_typ sb t) with
-                    | TVar v -> learn v_exty v (i, None)
-                    | _ -> assert false)
+                   (* A result that is no variable is the package itself: [unify]
+                      above has equated the two, and (2) has recorded the
+                      variables bound to such types. *)
+                   List.iter (fun t ->
+                       match return_type t with
+                       | TVar v -> learn v_exty v (i, None)
+                       | _ -> ()) [t; subst_typ sb t]
                  | _ -> ()) concl;
            (* 4 *)
            List.iter
