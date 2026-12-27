@@ -3053,8 +3053,10 @@ let mentioned_packages (_, phi, ty) =
   let of_typ = typ_fold { (typ_make_fold (@) []) with
                           fold_exty = fun i args -> i :: List.concat args } in
   of_typ ty @ concat_map (function
-      | Eqty (t1, t2, _) -> of_typ t1 @ of_typ t2
-      | _ -> []) phi
+      | Eqty (t1, t2, _) | RetType (t1, t2, _) | PredVarB (_, t1, t2, _) ->
+        of_typ t1 @ of_typ t2
+      | PredVarU (_, t, _) | NotEx (t, _) -> of_typ t
+      | CFalse _ | A _ -> []) phi
 
 (* The packages that a scheme mentions, directly or in their contents, the
    last one found first. *)

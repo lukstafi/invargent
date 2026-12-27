@@ -10455,8 +10455,9 @@ let refuse_generalization loc (x, (_, _, ty)) =
     raise (Report_toplevel (non_value_generalized_msg x vs, Some loc))
 
 (* The interface writes a package as its content, so no published type can
-   mention a package that contains itself. A local definition can have such a
-   package: the checker and the generated OCaml refer to it by name (#1289). *)
+   mention a package that contains itself. A local definition, or a part that
+   a pattern drops, can have such a package: the checker and the generated
+   OCaml refer to it by name (#1289). *)
 let refuse_recursive_package sch =
   Option.iter (fun i ->
       raise (Contradiction (Type_sort, recursive_package_msg, None,
@@ -13127,7 +13128,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               if not generalizes && not reports_split then
                 List.iter (refuse_generalization loc)
                   ((item_name_of_pat p_pat, top_sch) :: typ_schs);
-              List.iter refuse_recursive_package (top_sch :: List.map snd typ_schs);
+              List.iter (fun (_, sch) -> refuse_recursive_package sch) typ_schs;
               let pkg_ws =
                 if packed_vars = [] then package_witnesses !package_openings q sb_raw scopes elim_extypes
                 else [] in

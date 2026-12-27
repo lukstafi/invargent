@@ -27386,7 +27386,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
                 "58-79", "let rec f = fun b -> let rec g = efunction z -> (f, 1) in efunction y -> (g, 1)";
                 (* The type reaches the package of a local definition. *)
                 "29-50", "let f = fun x -> let rec g = efunction z -> (g, 1) in g";
-                "24-45", "let v, w = (let rec g = efunction z -> (g, 1) in (g, 2))"]);
+                "24-45", "let v, w = (let rec g = efunction z -> (g, 1) in (g, 2))";
+                "24-45", "let v, _ = (let rec g = efunction z -> (g, 1) in (g, 2))"]);
 
            "#1289: a package that contains an earlier package, or a local one itself, runs" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1289_" (fun dir ->
@@ -27411,7 +27412,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
                      "∀a. a → Integer 1", print_f, "1";
                      "let f = efunction x -> let rec g = efunction z -> (g, x) in let h, m = g x in m",
                      "∀a. a → ∃.a",
-                     "let () = match f 5 with Ex2 a -> print_int a\n", "5"])));
+                     "let () = match f 5 with Ex2 a -> print_int a\n", "5";
+                     "let _, f = (let rec g = efunction z -> (g, 1) in (g, 2))",
+                     "Integer 2", "let () = print_int f\n", "2"])));
 
            "#1289: a hole report names a package that contains itself" >:: (fun () ->
              let body = "let f = fun x -> let rec g = efunction z -> (g, 1) in ?\n" in
