@@ -4584,8 +4584,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   let refused loc msg =
     {Holes.loc; item; item_scheme = Some scheme;
      status = Holes.Unavailable msg; goal = None;
-     any_type = false; given = []; requires = []; conditional = []; bindings = []; split = None;
-     guard = None; proposals = lazy []} in
+     any_type = false; given = []; requires = []; conditional = []; incomplete = None;
+     bindings = []; split = None; guard = None; proposals = lazy []} in
   let try_report loc f =
     try f () with
     | (Contradiction _ | NoAnswer _ | Report_toplevel _
@@ -4988,8 +4988,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                               VarSet.mem v (fvs_typ ty)) locals)
       | _ -> false in
     {Holes.loc = h.hole_loc; item; item_scheme = Some scheme; status = Holes.Goal;
-     goal = Some goal; any_type; given; requires; conditional; bindings = locals @ outer;
-     split = None; guard = None; proposals = lazy []},
+     goal = Some goal; any_type; given; requires; conditional; incomplete = None;
+     bindings = locals @ outer; split = None; guard = None; proposals = lazy []},
     raw_scrut, scrut_shown, typ_sb, rename, raw_locals, raw_outer, requires_sep in
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
   (* What a let opens in the solution, for [positioned_atoms]. The solver named
@@ -7830,8 +7830,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            @ List.concat_map (fun {Holes.premise; conclusion} ->
                List.map (fun a -> premise, a) conclusion) conditional) in
     (* What the item asks of the hole beyond what a report can state, given the
-       [requires] that it states (#1151), as the reason to refuse the hole:
-       - an arm has to be reachable for some input. The hole's indices, here and
+       [requires] that it states (#1151). [`Refuse] and [`Note] hold the reason
+       to refuse the hole, or to say that the requirements are incomplete:
+       - an arm has to be reachable for some input. The goal and [requires] hold
+         all the same, so this is a note (#1242), unless the arm needs a type
+         that the goal does not show, or the goal has the index of a recursive
+         call, which can be wrong (#1267). The hole's indices, here and
          at the calls of the definitions that generalize them, are taken as
          given. So are the indices of the variables in scope, since the hole's
          value can depend on them. Any other index can be chosen;
@@ -7843,7 +7847,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           not (VarSet.mem v rigid || opened v)) vs in
       match unify ~use_quants:false empty_q
               (subst_formula given_sep.cnj_typ requires) with
-      | exception (Contradiction _ | NoAnswer _) -> Some obs_later_use_msg
+      | exception (Contradiction _ | NoAnswer _) -> Some (`Refuse obs_later_use_msg)
       | sep ->
         let solve_here phi =
           subst_formula sep.cnj_typ (subst_formula given_sep.cnj_typ phi) in
@@ -7936,7 +7940,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let instances, facts = at_calls ~own [] VarMap.empty
             (hole, fst (facts_over hole)) in
         let instances, hole = VarSet.diff instances hole, instances in
-        let reachable (under, opened) =
+        let reached (under, opened) =
           let facts_there = List.filter_map (fun (under', a) ->
               if List.for_all (fun a -> List.mem a under) under'
               && (under' = [] || not (List.for_all (fun a -> List.mem a under') under))
@@ -7946,7 +7950,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let atoms = solve_here (under @ opened @ facts_there) in
           let inner = VarSet.diff (fvs_formula atoms) hole in
           match unify ~use_quants:false (make_arm_q inner) atoms with
-          | exception (Contradiction _ | NoAnswer _) -> false
+          | exception (Contradiction (Type_sort, _, _, _) | NoAnswer (Type_sort, _, _, _)) ->
+            `Needs_type
+          | exception (Contradiction _ | NoAnswer _) -> `Unreached
+          | sep when not (VarMap.for_all (fun v _ -> VarSet.mem v inner) sep.cnj_typ) ->
+            `Needs_type
           | sep ->
             let atoms = sep_formula sep in
             let premise = List.concat_map (function
@@ -7957,8 +7965,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             let decided = List.fold_left (fun vs a -> VarSet.union (own (fvs_atom a)) vs)
                 hole (connected_by (fun a -> own (fvs_atom a)) hole atoms) in
             let near = connected_undirected hole atoms in
-            VarMap.for_all (fun v _ -> VarSet.mem v inner) sep.cnj_typ
-            && (List.for_all (fun a -> VarSet.disjoint decided (fvs_atom a)) premise
+            if List.for_all (fun a -> VarSet.disjoint decided (fvs_atom a)) premise
                 || let rest = List.filter (fun a -> not (List.memq a near)) atoms in
                 let witnesses facts ~inner atoms =
                   Contract.has_witnesses ~facts ~chosen:VarSet.empty ~inner
@@ -7970,7 +7977,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                     && let inputs = rest @ List.filter (fun a ->
                         VarSet.disjoint hole (fvs_atom a)) facts in
                     witnesses [] inputs ~inner:(fvs_formula inputs))
-                  (Lazy.force worlds)) in
+                  (Lazy.force worlds)
+            then `Reached else `Unreached in
         let hole_types = VarSet.filter (fun v -> var_sort v = Type_sort) hole in
         let outer = VarSet.union in_scope rigid in
         let needs_type under =
@@ -8042,13 +8050,23 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            && List.exists needs_type (List.sort_uniq compare (List.filter_map (function
                | Asserted (_ :: _ as under), Eqty _ -> Some under
                | _ -> None) (atoms @ copies)))
-        then Some obs_ambiguous_msg
-        else if not (List.for_all reachable (List.map (fun (under, opened) ->
-            solve_calls under, solve_calls opened) (Lazy.force arms_to_reach)))
-        then Some obs_reachable_msg
-        else if not (List.for_all states recursive_calls) then Some obs_ambiguous_msg
-        else if relates_results hole
-        then Some obs_later_use_msg else None in
+        then Some (`Refuse obs_ambiguous_msg)
+        else
+          let arms = List.map (fun (under, opened) ->
+              reached (solve_calls under, solve_calls opened)) (Lazy.force arms_to_reach) in
+          let has_call_index () = List.exists (function
+              | Asserted under, PredVarU (i, call, _)
+                when List.exists (function PredVarU (j, _, _) -> i = j | _ -> false) under ->
+                (* The constraint can hold a variable for the whole function. *)
+                let call = subst_typ sep.cnj_typ (solve_call (solve call)) in
+                not (VarSet.disjoint hole (fvs_typ (return_type call)))
+              | _ -> false) (fst (Lazy.force item_atoms)) in
+          if List.mem `Needs_type arms || List.mem `Unreached arms && has_call_index ()
+          then Some (`Refuse obs_reachable_msg)
+          else if not (List.for_all states recursive_calls)
+          then Some (`Refuse obs_ambiguous_msg)
+          else if relates_results hole then Some (`Refuse obs_later_use_msg)
+          else if List.mem `Unreached arms then Some (`Note obs_incomplete_msg) else None in
     let rec indices = function
       | TCons (_, args) -> List.fold_left (fun n t -> n + indices t) 0 args
       | Fun (a, b) -> indices a + indices b
@@ -8236,9 +8254,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               when spares requires (!settled @ conditional) ->
               Option.to_result ~none:obs_ambiguous_msg stated
             | _ -> Error obs_callers_msg in
-    let stated = Result.bind stated (fun (requires, conditional as answer) ->
-        Option.fold ~none:(Ok answer) ~some:Result.error
-          (leaves_out requires conditional)) in
+    let stated = Result.bind stated (fun (requires, conditional) ->
+        match leaves_out requires conditional with
+        | Some (`Refuse msg) -> Error msg
+        | Some (`Note msg) -> Ok (requires, conditional, Some msg)
+        | None -> Ok (requires, conditional, None)) in
     match stated with
     | Error msg -> refuse msg
     (* Then the constraint has not confirmed what #1153 added. *)
@@ -8247,8 +8267,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       refuse obs_ambiguous_msg
     (* A guard that ignores the implication could break it, and taking the
        conclusion for a fact would demand too much of the branches. *)
-    | Ok (_, _ :: _) when h.hole_guard <> None -> refuse obs_ambiguous_msg
-    | Ok (base_requires, conditional) ->
+    | Ok (_, _ :: _, _) when h.hole_guard <> None -> refuse obs_ambiguous_msg
+    | Ok (base_requires, conditional, incomplete) ->
+    Option.fold ~none:Fun.id ~some:Holes.mark_incomplete incomplete @@
     let primary, alternative = match h.hole_guard with
       | Some gh -> guard_entry h gh base_given_sep base_requires
       | None -> (base_given_sep, plain_entry), None in

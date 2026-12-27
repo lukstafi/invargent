@@ -202,11 +202,21 @@ Inference can also settle on an index only because the hole is open. In `fun u -
 
 #### Arms that a filling makes unreachable
 
-Every arm other than an `assert false` must be reachable for some input. In `let p = ? in let m = function y when p <= 3 -> True | _ -> False in 0`, a hole filled with `4` makes the first arm unreachable, and inference then rejects the program. The report does not say which values keep an arm reachable, so such a hole gets no report. With `when p <= y` instead, every value of the hole leaves some `y` for each arm, and the hole is reported.
+Every arm other than an `assert false` must be reachable for some input. In `let p = ? in let m = function y when p <= 3 -> True | _ -> False in 0`, a hole filled with `4` makes the first arm unreachable, and inference then rejects the program. The goal `Integer n` and the variables in scope are right, but the report does not say which values keep an arm reachable. It therefore has this line after the requirements:
 
-The hole's value can depend on the variables in its scope. In `fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?`, the filling `u + 1` makes the first arm unreachable, so that hole gets no report either.
+```
+  note: a filling can meet everything listed here and still make a match arm unreachable
+```
 
-With `-allow_dead_code`, the check is off and all three holes are reported.
+Under `-holes_json`, the field `incomplete` holds the text of the note, both in the hole's object and in each open arm of a split. The field is absent when there is no note. A tool that reads `requires` and `conditional_requires` as everything that a filling must meet should check this field first.
+
+With `when p <= y` instead, every value of the hole leaves some `y` for each arm, and the report has no note.
+
+The hole's value can depend on the variables in its scope. In `fun u -> (fun x -> match u with y when x <= u -> True | _ -> True) ?`, the filling `u + 1` makes the first arm unreachable, so that report has the note too.
+
+An arm can also need a type that the goal does not show. In `fun u -> (fun x -> match u with TBool -> (let _ = Two (x, True) in 0) | _ -> 0) ?`, where `TBool` has the type `Tag Bool` and `Two` takes two values of one type, only a Boolean in the hole keeps the first arm reachable. Such a hole is reported as unavailable. So is one that decides whether an arm is reachable through the result of a recursive call, as in `let rec g = fun u -> let a = g True in let m = function y when a <= 3 -> True | _ -> False in ?`.
+
+With `-allow_dead_code`, the check is off and no report has the note.
 
 #### Holes of any type
 

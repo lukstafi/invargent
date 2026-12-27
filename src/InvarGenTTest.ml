@@ -1630,12 +1630,13 @@ let assert_hole_report ?(args = []) source expected =
   assert_equal ~printer:Fun.id "" err;
   assert_equal ~printer:Fun.id expected out
 
-let decides_arm_msg = "a match arm could become unreachable, depending on the hole's value"
+let decides_arm_msg =
+  "a filling can meet everything listed here and still make a match arm unreachable"
 
 (* [expected] is the report where dead code is allowed. Otherwise inference
-   refuses a filling that makes an arm unreachable, and no report says so. The
-   holes of the definitions [deciding] can do that, so they are refused
-   (#1151), and the other reports stay as they are. *)
+   refuses a filling that makes an arm unreachable. The holes of the
+   definitions [deciding] can do that, so their reports have a note that says so
+   (#1242), and are the same in all else. *)
 let assert_hole_report_with_dead_code ~deciding source expected =
   assert_hole_report ~args:["-allow_dead_code"] source expected;
   let status, out, err, produced = run_hole_cli source in
@@ -1653,13 +1654,11 @@ let assert_hole_report_with_dead_code ~deciding source expected =
   let name = function
     | _ :: line :: _ -> List.nth (String.split_on_char ' ' line) 2
     | _ -> assert_failure "a report without a name" in
-  let expected = reports expected and out = reports out in
-  assert_equal ~printer:string_of_int (List.length expected) (List.length out);
   assert_equal ~printer:(String.concat ", ") deciding
-    (List.map name (List.filter decides out));
-  List.iter2 (fun expected report ->
-      if not (decides report) then
-        assert_equal ~printer:(String.concat "\n") expected report) expected out
+    (List.map name (List.filter decides (reports out)));
+  assert_equal ~printer:Fun.id expected
+    (String.concat "\n" (List.filter ((<>) ("  note: " ^ decides_arm_msg))
+                           (String.split_on_char '\n' out)))
 
 let assert_guard_cli ?args ?(msg = "") ?(stderr = "") source =
   let status, out, err, produced = run_hole_cli ?args source in
@@ -2171,19 +2170,23 @@ let assert_hole_goal_req label expected_goal expected_reqs r =
     (Holes.atoms_str r.Holes.requires
      @ List.map Holes.implication_str r.Holes.conditional)
 
-(* [check] holds of the report on the one hole of [program "?"] where dead code
-   is allowed. Otherwise [filling] makes an arm unreachable, so inference
-   refuses it, and the hole has no report (#1151). *)
+(* [check] holds of the report on the one hole of [program "?"], whether or not
+   dead code is allowed. Where it is not, [filling] makes an arm unreachable, so
+   inference refuses it, and the report has a note (#1242). *)
 let assert_hole_decides_arm label program filling check =
   let report () = match run_hole_obs_test (program "?") with
     | [r], _ -> r
     | rs, _ -> assert_failure (Printf.sprintf "%s: %d reports" label (List.length rs)) in
-  assert_hole_unavail label decides_arm_msg (report ());
+  let check incomplete r =
+    check r;
+    assert_equal ~msg:(label ^ " note") ~printer:(Option.value ~default:"none")
+      incomplete r.Holes.incomplete in
+  check (Some decides_arm_msg) (report ());
   (match infer_source (program filling) with
    | exception Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _)) ->
      assert_equal ~msg:(label ^ " filled") ~printer:Fun.id Terms.unreachable_arm_msg msg
    | _ -> assert_failure (label ^ ": inference accepts " ^ filling));
-  with_nodeadcode false (fun () -> check (report ()))
+  with_nodeadcode false (fun () -> check None (report ()))
 
 let assert_hole_goal_reqs rs cases =
   List.iter (fun (label, idx, expected_goal, expected_reqs) ->
@@ -2725,6 +2728,38 @@ InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and n
 let shadow = fun a -> (fun a -> ?) True
 let rec rf = ?
 |hole} expected);
+  "#1242: a hole that decides whether an arm is reachable keeps its report" >:: (fun () ->
+      let choose = {hole|let choose : ∀a, n. a → Integer n → a → a =
+  fun a b c -> if ? <= b then a else c
+|hole} in
+      assert_hole_report choose {hole|File "<src>", line 2, characters 18-19:
+Hole in choose : ∀n, a. a → Integer n → a → a
+  goal: Integer k
+  note: a filling can meet everything listed here and still make a match arm unreachable
+  a : a
+  b : Integer n
+  c : a
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let hole ?(args = []) source =
+        let _, out, _, _ = run_hole_cli ~args:("-holes_json" :: args) source in
+        match jfield "holes" (decode_strict_utf8_json out) with
+        | `Arr [hole] -> hole
+        | _ -> assert_failure "expected one hole in JSON" in
+      let shown hole = List.map (fun field -> jfield field hole) ["status"; "goal"; "incomplete"] in
+      let noted = [`Str "goal"; `Str "Integer k"; `Str decides_arm_msg] in
+      assert_equal noted (shown (hole choose));
+      let has_note = function
+        | `Obj fields -> List.mem_assoc "incomplete" fields
+        | _ -> assert_failure "expected an object" in
+      assert_bool "a note where dead code is allowed"
+        (not (has_note (hole ~args:["-allow_dead_code"] choose)));
+      (* A reader of one arm of a split sees the note too. *)
+      let split = hole (replace_once ~sub:"?" ~by:"(match True with ?)" choose) in
+      assert_equal noted (shown split);
+      match jfield "arms" (jfield "split" split) with
+      | `Arr [one; two] -> List.iter (fun arm -> assert_equal noted (shown arm)) [one; two]
+      | _ -> assert_failure "expected two arms");
   "#432: a hole typing skipped is reported as unreached" >:: (fun () ->
       assert_hole_report (hole_avl_skipped ()) {hole|File "<src>", line 30, characters 39-40:
 Hole in rotr
@@ -4943,7 +4978,11 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
            assert_equal ~printer:string_of_int (List.length expected) (List.length rs);
            List.iter2 (fun r -> function
                | `Refused reason -> assert_hole_unavail label reason r
-               | `Kept (goal, reqs) -> assert_hole_goal_req label (Some goal) reqs r;
+               | `Kept (goal, reqs) | `Noted (goal, reqs) as expected ->
+                 assert_hole_goal_req label (Some goal) reqs r;
+                 assert_equal ~msg:(label ^ " note") ~printer:(Option.value ~default:"none")
+                   (match expected with `Kept _ -> None | `Noted _ -> Some decides_arm_msg)
+                   r.Holes.incomplete;
                  (* The recovered bound is not a fact about the hole's context. *)
                  List.iter (fun req -> assert_bool (label ^ ": " ^ req ^ " is given")
                                (not (List.mem req (Holes.atoms_str r.Holes.given)))) reqs)
@@ -5089,7 +5128,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "external let produce : ∀n. Integer n → ∃i[i ≤ 0]. Integer i = \"fun _ -> 0\"\n\
       let f = fun u -> (fun p -> let y = produce 0 in \
       match u with n when p <= y -> True | _ -> False) ?",
-     [`Refused decides_arm_msg];
+     [`Noted ("Integer n", [])];
      "guard that every opened package leaves open",
      "external let produce : ∀n. Integer n → ∃i[i ≤ 0]. Integer i = \"fun _ -> 0\"\n\
       let f = fun u -> (fun p -> let y = produce 0 in \
@@ -5097,7 +5136,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Kept ("Integer n", [])];
      "guard that compares the hole",
      "let f = fun u -> let p = ? in let m = function y when p <= 3 -> True | _ -> False in 0",
-     [`Refused decides_arm_msg];
+     [`Noted ("Integer n", [])];
      "written scheme",
      "let rec g : ∀n. Integer n → Integer n = fun k -> let _ = positive (g 0) in ?",
      [`Kept ("Integer n", [])];
@@ -5806,23 +5845,25 @@ let f : ∀n. Integer n → Tag n → Bool = fun u w ->
       | [r], _ -> assert_hole_unavail "uses that conflict" "a later use of its result" r
       | rs, _ -> assert_failure (Printf.sprintf "uses that conflict: %d reports" (List.length rs)));
   "#1101: a case split keeps an arm that only a conclusion contradicts" >:: (fun () ->
-      let reports () = fst (run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+      let report () = List.hd @@ fst (run_hole_obs_test {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 datatype Sign : int
 datacons Minus : ∀n[n ≤ -1]. Sign n
 datacons Plus : ∀n[0 ≤ n]. Sign n
 let f : ∀n. Integer n → Sign n → Bool = fun u w ->
   (fun x -> match u with y when x <= u -> positive u | _ -> True) (match w with ?)
 |hole}) in
+      let check incomplete r = match r.Holes.split with
+        | Some {Holes.arms = [_, Holes.Open minus; _, Holes.Open plus]; _} ->
+          (* A value above [u] avoids the obligation. *)
+          assert_hole_goal_req "Minus" (Some "Integer k") ["k ≤ n ⟹ 0 ≤ n"] minus;
+          assert_hole_goal_req "Plus" (Some "Integer k") [] plus;
+          List.iter (fun r ->
+              assert_equal ~printer:(Option.value ~default:"none") incomplete r.Holes.incomplete)
+            [r; minus; plus]
+        | _ -> assert_failure (Format.asprintf "%a" (Holes.pr_report ?source:None) r) in
       (* [u + 1] in both arms makes the guarded arm unreachable (#1151). *)
-      assert_hole_unavail "dead code refused" decides_arm_msg (List.hd (reports ()));
-      with_nodeadcode false @@ fun () ->
-      let rs = reports () in
-      match (List.hd rs).Holes.split with
-      | Some {Holes.arms = [_, Holes.Open minus; _, Holes.Open plus]; _} ->
-        (* A value above [u] avoids the obligation. *)
-        assert_hole_goal_req "Minus" (Some "Integer k") ["k ≤ n ⟹ 0 ≤ n"] minus;
-        assert_hole_goal_req "Plus" (Some "Integer k") [] plus
-      | _ -> assert_failure (Format.asprintf "%a" (Holes.pr_report ?source:None) (List.hd rs)));
+      check (Some decides_arm_msg) (report ());
+      with_nodeadcode false (fun () -> check None (report ())));
   "#1032: a hole under a guard that may fail need not meet the arm's requirement" >:: (fun () ->
       let program fill = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun n -> assert (n >= 0); true"
 let f = fun u -> (fun x -> match u with y when u <= 10 -> positive x | _ -> True) (|hole} ^ fill ^ {hole|)
@@ -9299,7 +9340,7 @@ let f : ∀n. Integer n → Integer n = function
           assert_bool op_out (contains op_out ("goal: " ^ goal)))
         [["-allow_dead_code"], "Integer";
          (* 11 makes the arm unreachable (#1151). *)
-         [], "unavailable: " ^ decides_arm_msg]);
+         [], "Integer k\n  note: " ^ decides_arm_msg]);
   "#432 guard: independent else check, conjunction negation, and local let rec in else" >:: (fun () ->
       (* 1. Single-comparison if ? with broken else still reports then condition and fails else. *)
       let bad_else = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =

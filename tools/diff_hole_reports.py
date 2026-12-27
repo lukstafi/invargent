@@ -9,6 +9,12 @@ hold a `?`. Without `--source`, they are those of `src/InvarGenTTest.ml` and
 changed, the tool prints the fields that differ, puts each of `FILLINGS` in the
 hole and prints which of them NEW type-checks.
 
+A report with the field `incomplete` says that a filling can meet its
+requirements and still make an arm unreachable. When NEW gives such a report, the
+tool tries a refused filling again with `-allow_dead_code`, and says so when it
+then type-checks. Any other refusal has to show in the report's goal or
+requirements.
+
 The compilers run with `-no_check`. With `--check`, they make the hole reports
 with the checker on, which needs `z3` on `PATH`. Only then can a report say that
 a guard hole needs no guard when a branch defines its own recursive function.
@@ -113,7 +119,7 @@ def candidates(text):
         yield f"{PRELUDE}let f = fun {PARAMETERS} -> {text}"
 
 
-def run(compiler, program, timeout, check=False):
+def run(compiler, program, timeout, check=False, options=()):
     """The program's hole reports, and the errors beside them. The reports are
     None when the compiler gives none, and the errors are empty when all but
     the holes type-checks."""
@@ -121,7 +127,7 @@ def run(compiler, program, timeout, check=False):
         Path(scratch, "p.gadt").write_bytes((program + "\n").encode(**RAW))
         try:
             proc = subprocess.run(
-                [compiler, *([] if check else ["-no_check"]),
+                [compiler, *([] if check else ["-no_check"]), *options,
                  "-no_sig", "-no_ml", "-holes_json", "p.gadt"],
                 cwd=scratch, capture_output=True, timeout=timeout, **RAW)
         except subprocess.TimeoutExpired:
@@ -152,6 +158,16 @@ def fill(program, hole, filling):
     return (text[:start] + f" {filling} ".encode() + text[end:]).decode(**RAW)
 
 
+def try_filling(compiler, program, hole, noted, filling, timeout):
+    """The filling, the error that it gives, and whether it type-checks with
+    dead code allowed, which is tried only for a `noted` report."""
+    filled = fill(program, hole, filling)
+    error = run(compiler, filled, timeout)[1]
+    allowed = (error != "" and noted
+               and run(compiler, filled, timeout, options=["-allow_dead_code"])[1] == "")
+    return filling, error, allowed
+
+
 def is_expression(*reports):
     """Whether the reports show that the hole stands for an expression."""
     reports = [r for r in reports if r]
@@ -174,7 +190,8 @@ def compare(base, new, program, timeout, check):
             continue
         fillings = None
         if is_expression(before, after):
-            fillings = [(f, run(new, fill(program, before or after, f), timeout)[1])
+            noted = "incomplete" in (after or {})
+            fillings = [try_filling(new, program, after or before, noted, f, timeout)
                         for f in FILLINGS]
         changed.append((before, after, fillings))
     errors = [error for _, error in results]
@@ -208,11 +225,12 @@ def print_difference(program, changed, errors):
         print(f"   new:  {show(after, before)}")
         if fillings is None:
             print("   not filled")
-        for filling, error in fillings or ():
+        for filling, error, allowed in fillings or ():
             # The message follows its location.
             lines = [line for line in error.splitlines() if not line.startswith("File ")]
             verdict = "refused: " + printable((lines or [error])[0]) if error else "type-checks"
-            print(f"   {filling}: {verdict}")
+            print(f"   {filling}: {verdict}"
+                  f"{' (type-checks with -allow_dead_code)' if allowed else ''}")
     if errors:
         print(f"-- error, base: {printable(errors[0]) or 'none'}")
         print(f"-- error, new:  {printable(errors[1]) or 'none'}")

@@ -121,6 +121,10 @@ and report = {
   (** What the arms of a choice assert about the value when their premises
       hold (#1101). A reader that takes [requires] for facts must not add
       these conclusions to them. *)
+  incomplete : string option;
+  (** Why a filling can meet the goal, [requires] and [conditional] and
+      inference still refuse it (#1242). A reader must not take the
+      requirements of such a report for all of them. *)
   bindings : binding list;
   split : split option;
   (** Present for [match e with ?], [ematch e with ?], [function ?], and
@@ -150,6 +154,18 @@ let claim_not_needed r =
 let withhold_edit reason r =
   { r with guard = Option.map (fun g ->
         { g with guard_edit = None; guard_reason = Some reason }) r.guard }
+
+(** The report and those of its open arms, with the reason why the
+    requirements they state are not all of them. One without a goal states
+    none. *)
+let rec mark_incomplete reason r = match r.status with
+  | Unreached | Unsolved | Unavailable _ -> r
+  | Goal ->
+    let arm = function
+      | pat, Open report -> pat, Open (mark_incomplete reason report)
+      | _, Impossible as arm -> arm in
+    { r with incomplete = Some reason;
+             split = Option.map (fun s -> { s with arms = List.map arm s.arms }) r.split }
 
 (** One source range, one report, in source order. *)
 let compare_reports r1 r2 =
@@ -351,6 +367,7 @@ let pr_body ~indent ppf r =
     fprintf ppf "%srequires: %s@\n" indent (String.concat " ∧ " (atoms_str r.requires));
   List.iter (fun c ->
       fprintf ppf "%sconditionally requires: %s@\n" indent (implication_str c)) r.conditional;
+  Option.iter (fprintf ppf "%snote: %s@\n" indent) r.incomplete;
   List.iter (fun b ->
       if b.local then fprintf ppf "%s%s : %s@\n" indent b.name (one_line pr_typscheme b.scheme))
     r.bindings
@@ -508,6 +525,7 @@ let json_body_fields ~show_outer r = [
     "conditional_requires", json_list (List.map (fun c ->
         json_object ["premise", json_atoms c.premise;
                      "conclusion", json_atoms c.conclusion]) r.conditional)])
+  @ Option.to_list (Option.map (fun msg -> "incomplete", json_string msg) r.incomplete)
   @ ["variables", json_bindings ~show_outer r.bindings]
 
 let json_arm site (inner_pat, arm) =

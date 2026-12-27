@@ -121,6 +121,29 @@ let () = check "let \"g\" = \
         self.assertEqual([path.name for path in dhr.SOURCES if path.is_file()],
                          ["InvarGenTTest.ml", "HoleFillTest.ml"])
 
+    def test_a_refusal_beside_a_note_is_tried_with_dead_code(self):
+        def refuses(name, unless, **fields):
+            return self.change(self.compiler(name, "Integer n", **fields),
+                               'if b"=  0 " in text:', f'if b"=  0 " in text{unless}:')
+        base = self.compiler("base", "arm", status="unavailable")
+        allowed = " and '-allow_dead_code' not in sys.argv"
+        for unless, fields, accepted in (
+                (allowed, {"incomplete": "dead"}, True),
+                ("", {"incomplete": "dead"}, False),  # The report lost a requirement.
+                (allowed, {}, False)):
+            with self.subTest(unless=unless, fields=fields):
+                new = refuses("new", unless, **fields)
+                status, out = self.compare(base, new, 'let p = "let f = ?"')
+                self.assertEqual(status, 1, out)
+                self.assertIn("   0: refused: Contradiction in type: Type mismatch"
+                              + (" (type-checks with -allow_dead_code)" if accepted else "") + "\n", out)
+                self.assertIn("   True: type-checks\n", out)
+        # A note of BASE says nothing of what NEW refuses.
+        noted = refuses("noted", allowed, incomplete="dead")
+        status, out = self.compare(noted, refuses("new", allowed), 'let p = "let f = ?"')
+        self.assertEqual(status, 1, out)
+        self.assertNotIn("-allow_dead_code", out)
+
     def test_a_fragment_is_read_as_a_definition(self):
         base, new = self.compiler("base", "Bool"), self.compiler("new", "Int")
         status, out = self.compare(base, new, 'let p = "= ?" let q = "%d ?"')
