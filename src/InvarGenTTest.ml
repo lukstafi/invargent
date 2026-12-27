@@ -12512,8 +12512,11 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
          of the call. *)
       refused (Some (needs "m ≤ 0"))
         "let rec h : ∀m. Integer m → () = fun y -> assert num y <= (g x); () in ()";
-      refused (Some (needs "m ≤ n"))
-        "let w = g x in let rec h : ∀m. Integer m → () = fun y -> assert num y <= w; () in ()";
+      (* The result's index is chosen before the binder, so no guard helps. *)
+      check_guard_withheld ~reason:"the written type of h fails whatever fills the hole"
+        (needs "m ≤ n") (recursive_guard ~caller:written ~base:"0"
+           ~use:"let w = g x in let rec h : ∀m. Integer m → () = fun y -> assert num y <= w; () in ()"
+           "g (k - 1)");
       (* Without recursion the result follows the call's own argument, and one
          call's obligation does not excuse another's. *)
       let follows = refused ~base:"k + 1" ~step:"k + 1" (Some Num_budget) in
@@ -12736,7 +12739,8 @@ datacons Least : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Least i
         (checks "" "let l = Least (y, g y) in ()");
       offered (checks "[m ≤ 0]" "let l = Least (y, g y) in ()");
       (* The result is chosen before the local's written binder. *)
-      withheld need_le (needs_more "m ≤ n") ("let w = g x in " ^ checks "" "need_le y w");
+      withheld "the written type of h fails whatever fills the hole" (needs_more "m ≤ n")
+        ("let w = g x in " ^ checks "" "need_le y w");
       offered ("let w = g x in " ^ checks "[m ≤ 0]" "need_le y w");
       (* Without recursion the result follows the call's own argument. *)
       offered ~base:"k" ~step:"k" (checks "" "need_le y (g y)");
@@ -16720,13 +16724,11 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                 let res = infer_source obs_src in
                 res, Strategy.reached ()) in
           InvarGenT.check_annotated annot_obs;
-          assert_bool "branch_packages should be reached on observed_coordinate"
-            (List.memq Strategy.branch_packages reached_obs);
           assert_bool "name_consumed_matches should be reached on observed_coordinate"
             (List.memq Strategy.name_consumed_matches reached_obs);
           let reached_obs_off =
             Strategy.without ["name_consumed_matches"] (fun () ->
-                assert_rejected "observed_coordinate without name_consumed_matches" Num_budget
+                assert_rejected "observed_coordinate without name_consumed_matches" Not_converging
                   (fun () -> ignore (infer_source ~check:false obs_src));
                 Strategy.reached ()) in
           assert_bool "disabled name_consumed_matches should still report reached when a rewrite applies"

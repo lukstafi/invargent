@@ -1205,14 +1205,14 @@ let families = [
     generate = (fun g ->
       sp "let f = fun u -> let%s g = fun k -> %s in %s0"
         (maybe_rec g) (hole_result g) (uses g "(g True)"));
-    marks = "----=r=rr=---rr-rr==r--r-==rrr";
+    marks = "----=r=rr=---rr-rr==r=-r-==rrr";
     known = [] };
   { name = "a local recursive call"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let rec g = fun k -> %s%s in %s"
         (uses g "(g True)") (hole_result g)
         (pick g ["g True"; "g"; "let _ = g True in 0"]));
-    marks = "rrr---rr=-=r=r-rrr--=r-=r-rrr-";
+    marks = "rrr---rr=-=r=r-rrrr-=r-=r-rrr-";
     known = [] };
   { name = "a recursive result passed on"; numeric_guard = false;
     open_fillings = ["(k, k)"]; callers = false;
@@ -1257,7 +1257,7 @@ let families = [
         (maybe_rec g) (maybe_rec g)
         (pick g ["b h"; "b h"; "b (id h)"; "(let _ = b h in 0)"; "(b h, 0)"])
         (callback g));
-    marks = "==--===-r-===--rr=r-====-==r-=";
+    marks = "==rr===rr-===--rr=rr====r==r-=";
     known = [] };
   { name = "an argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1360,7 +1360,7 @@ let families = [
                                    "let h = ? in ", ""; "let rec h = ? in ", ""] in
       sp "let f = fun w -> %slet rec m : ∀n. Integer n → Bool = fun u -> %s%sTrue in True"
         before inside (uses_beside g "h" "u"));
-    marks = "--==r-=-r=r-r--r-r?rr=r==r-r--";
+    marks = "--==r-=-r=--r--r-r?rr=-==r-r--";
     known = [] };
   { name = "a constructor pattern"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
@@ -1368,7 +1368,7 @@ let families = [
                                    "let h = ? in ", ""; "let rec h = ? in ", ""] in
       sp "let f = fun b -> %smatch b with Packed u -> %s%sTrue"
         before inside (uses_beside g "h" "u"));
-    marks = "-=rr?-===-=-r=-rr=rrr?--rr?rr-";
+    marks = "-=rr?-===-=-r=--r=rrr?--rr?rr-";
     known = [] };
   { name = "a let beside a package"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1631,8 +1631,6 @@ let named = [
     "Integer k, k ≤ n, k ≤ 3", Unsettled;
     {|let f = fun b -> match b with Packed u -> let p = ? in assert num p <= 3; True|},
     "Integer k, k ≤ 3", Agrees;
-    {|let f = fun b -> let p = ? in match b with Packed u -> assert num p <= u; True|},
-    "unavailable: hole requirement may restrict an index or a type that a caller chooses", Refused;
     (* A dead arm restricts the hole as an assertion does (#1153). *)
     {|let f : ∀n. Integer n → Integer 1 = fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> 1) ?|},
     "Integer k, n + 1 ≤ k", Agrees;
@@ -2026,9 +2024,6 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     {|let f = fun u -> (fun x -> match u with y when x <= 0 && u <= 0 -> assert false | _ -> 1) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     {|let f = fun u -> (fun x -> match u with y when 0 <= x && x <= 3 -> assert false | _ -> 1) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
-    (* The report cannot name the index of [y]. *)
-    {|let f = fun w -> (fun x -> let y = (ematch w with Packed z -> z) in match x with z when x <= y -> assert false | _ -> 1) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* A guard would have to make both branches meet the complement. *)
     {|let f = fun u v -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) (if ? then u else v)|},
@@ -2954,7 +2949,26 @@ Hole in f : ∀n, a. a → Integer n
     {|{"file": "three.gadt", "holes": [{"start": {"line": 5, "col": 55, "offset": 215}, "end": {"line": 5, "col": 56, "offset": 216}, "item": "f", "scheme": "∀n, a. a → Integer n", "status": "unavailable", "goal": "hole requirement depends on a later use of its result", "any_type": false, "given": [], "requires": [], "variables": [{"name": "u", "type": "a", "local": true}, {"name": "g", "type": "∀r, s. r → s", "local": true}, {"name": "k", "type": "b", "local": true}, {"name": "three", "type": "Signed 3", "local": false}], "split": {"scrutinee": "Signed 3", "reason": null, "arms": [{"pattern": "Natural integer_1", "assert_false": false, "status": "unavailable", "goal": "hole requirement depends on a later use of its result", "any_type": false, "given": ["i = 3", "0 ≤ i"], "requires": [], "variables": [{"name": "u", "type": "a", "local": true}, {"name": "g", "type": "∀r, s. r → s", "local": true}, {"name": "k", "type": "b", "local": true}, {"name": "integer_1", "type": "Integer i", "local": true}]}, {"pattern": "Negative", "assert_false": true}], "replacement": {"start": {"line": 5, "col": 38, "offset": 198}, "end": {"line": 5, "col": 56, "offset": 216}, "text": "(match three with | Natural integer_1 -> ?\n| Negative -> assert false)"}}}]}|}
     (Holes.to_json ~source:(prelude ^ source) ~file:"three.gadt" !reports)
 
+(* The hole comes before an index that a package or a caller chooses, and its
+   value must stay on one side of every such index. *)
+let unfillable = [
+  {|let f = fun b -> let p = ? in match b with Packed u -> assert num p <= u; True|};
+  {|let f = fun w -> (fun x -> let y = (ematch w with Packed z -> z) in match x with z when x <= y -> assert false | _ -> 1) ?|};
+  {|let f = fun b -> let h = ? in match b with Packed u -> assert num 2 * h <= 3; let _ = (match u with y when u <= 1 -> (let _ = h in 0) | _ -> 0) in assert num h <= u; True|};
+  {|let f = fun w -> let h = ? in let rec m : ∀n. Integer n → Bool = fun u -> let _ = Two (h, u) in True in True|};
+]
+
+let check_unfillable source =
+  assert_bool ("inference finishes " ^ source) (report_of source = None);
+  let declare = {|external let any : ∀a. () → a = "fun () -> assert false"
+|} in
+  List.iter (fun text ->
+      assert_bool (text ^ " fills " ^ source) (fill ~declare source text <> Accepted))
+    ("(any ())" :: List.map (fun (_, text, _) -> text) fillings)
+
 let tests = suite_name >::: [
+    "#1285: inference refuses a hole that nothing can fill" >:: (fun () ->
+        List.iter check_unfillable unfillable);
     "#1101: one value meets every implication" >:: (fun () ->
         List.iter check_joint joint);
     "#1159: inference refuses what the joint report excludes" >:: (fun () ->

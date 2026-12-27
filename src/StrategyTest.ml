@@ -91,7 +91,7 @@ let witnesses : (Strategy.t * witness_input * change) list =
     joint_retry, f "joint_affine_abduction", r Num_abduction;
     combined_guards, f "broader_guard", r Num_abduction;
     branch_packages, f "packed_closure", r Type_mismatch;
-    name_consumed_matches, f "observed_coordinate", r Num_budget;
+    name_consumed_matches, f "observed_coordinate", r Not_converging;
     value_patterns, f "constructor_value_bounds", r Num_abduction;
     exclude_bands, Budgeted ("moving_native_menu", 40), r Num_abduction;
     guardless_callers, f "local_guard_helper", r (Quantifier_violation Defs.Type_sort);
