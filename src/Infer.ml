@@ -13279,15 +13279,17 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Proposer.restore saved)
         f in
     (* Why inference refuses an item when it tests a claim, if it does. *)
-    let confirming ~driver ordinal source rest =
-      match infer_one ~ordinal ~driver ~rigid_without_chi:true
-              ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse
-              ~on_holes:(Some ignore) source rest with
-      | () -> None
+    let confirming ?row_limit ~driver ordinal source rest =
+      match GuardBudget.counting_rows ?limit:row_limit (fun () ->
+          infer_one ~ordinal ~driver ~rigid_without_chi:true
+            ~run:Trace.Guard_confirmation ~on_written_schemes:Contract.refuse
+            ~on_holes:(Some ignore) source rest) with
+      | Some () -> None
+      | None -> Some (`Out_of_rows, "the search stopped at this test's limit on numeric rows")
       | exception (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
-                  | Report_toplevel (msg, _)) -> Some msg
+                  | Report_toplevel (msg, _)) -> Some (`Refused, msg)
       | exception (NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _
-                  | NumDefs.Coefficient_overflow _) -> Some "numeric limit" in
+                  | NumDefs.Coefficient_overflow _) -> Some (`Refused, "numeric limit") in
     (* Many proposals are wrong, and inference then runs several searches to
        their limits. A definition that types with one needs far fewer steps. *)
     let with_fewer_steps f =
@@ -13329,28 +13331,34 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            turns assertion goals off. Any definition can need them, before or
            after this one, and nothing here infers them all again (#1238). *)
         if not (can_use_assertion_goals [packages, item]) && Lazy.force has_goals then
-          Error (guard ^ " brings the first arithmetic into the program, and that turns off \
-                          the assertion goals that its assert false arms may need")
+          Error (`Refused, guard ^ " brings the first arithmetic into the program, and that turns off \
+                                    the assertion goals that its assert false arms may need")
         else
         let bindings = match filling with
           | Says_nothing -> [unknown_guard, ([], [], TCons (booltype, []))]
           | Comparison _ -> [] in
         let answer = match item_non_value item with
           (* The edit can call a function in a definition that must be a value. *)
-          | Some (msg, _) -> Error msg
+          | Some (msg, _) -> Error (`Refused, msg)
           | None -> preserving_fresh_ids @@ fun () ->
           diagnose ~bindings driver (fun driver ->
               Proposer.restore (Lazy.force before);
               let scope = Proposer.gamma driver in
               (* The item's other holes stay open, and their reports are not
                  needed. *)
-              let infer () = confirming ~driver ordinal (packages, item) rest in
+              (* Only the question whether a guard is needed has a row limit.
+                 Refusing an edit would lose a guard that may be right, and a
+                 proposal has fewer steps already. *)
+              let row_limit = match filling with
+                | Says_nothing -> Some !GuardBudget.confirmation_rows
+                | Comparison _ -> None in
+              let infer () = confirming ?row_limit ~driver ordinal (packages, item) rest in
               match if proposed then with_fewer_steps infer else infer () with
               | None -> Ok (typed scope driver)
-              | Some msg -> Error msg) in
-        Result.map_error (fun msg ->
+              | Some refusal -> Error refusal) in
+        Result.map_error (fun (why, msg) ->
             (* The later lines of a message show types of the second run. *)
-            Printf.sprintf "inference does not type %s with %s: %s"
+            why, Printf.sprintf "inference does not type %s with %s: %s"
               r.Holes.item guard (first_line msg))
           answer in
       (* [typed] can object to the type that inference finds. *)
@@ -13360,7 +13368,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | Some (item, _) ->
           match infer_filled ~typed:(fun _ driver -> typed driver) guard filling item with
           | Ok None -> r
-          | Ok (Some reason) | Error reason -> withdraw reason r in
+          | Ok (Some reason) | Error (_, reason) -> withdraw reason r in
       let unknown = function
         | Guard_if | Guard_eif -> "an unknown Boolean for the guard"
         | Guard_when -> "a guard that always holds" in
@@ -13436,7 +13444,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                  still object. A proposal would hide that nobody asked it. *)
               | Ok (Error msg) ->
                 Holes.withdraw_not_needed (first_line msg) {r with proposals = lazy []}
-              | Ok (Ok false) | Error _ -> r)
+              | Error (`Out_of_rows, reason) -> Holes.withdraw_not_needed reason r
+              | Ok (Ok false) | Error (`Refused, _) -> r)
            | _ -> r)
         | Some { Holes.guard_edit = Some edit; _ } ->
           unless_refused "this guard" (comparison edit) Holes.withhold_edit

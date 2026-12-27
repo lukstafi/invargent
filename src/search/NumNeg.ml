@@ -22,7 +22,7 @@ let separating_guard_charge (env : NumEnv.t) () =
   let on_limit _ =
     Option.iter (fun (budget : NumEnv.guard_hooks) -> budget.separator_limit ())
       env.guard in
-  let rows = row_charge ~on_limit (Some separating_guard_max_rows) in
+  let rows = NumEnv.counted_row_charge ~on_limit env separating_guard_max_rows in
   let rows = match env.guard with
     | None -> rows
     | Some budget ->
@@ -277,7 +277,7 @@ let negation_elim_pre_solved
       | (g, None) :: rest ->
         let outcome =
           try Some (satisfiable_charged
-                      ~charge:(row_charge (Some separating_guard_max_rows))
+                      ~charge:(NumEnv.counted_row_charge env separating_guard_max_rows)
                       g.Sort.cell)
           with Projection_limit _ -> None in
         match outcome with

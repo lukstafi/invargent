@@ -18,6 +18,22 @@ val search_max_rows : int ref
     ([-num_abduction_timeout]). *)
 val abd_timeout_count : int ref
 
+(** Limit on the rows of one inference that tests whether a guard is needed
+    (#1249). The claims recorded in [bench/results/guard_holes.tsv] take at
+    most 415,197 rows. The tests that the limit stops there would take from 1.9
+    to 45 million, and none of them would end in a claim. *)
+val confirmation_rows : int ref
+
+(** Runs one inference and counts the rows of all its searches against
+    [limit]. [None] when they exceed it. Unlike the limits above, this one
+    leaves the inference at once, without a try at another strategy. *)
+val counting_rows : ?limit:int -> (unit -> 'a) -> 'a option
+
+(** Counts rows for the enclosing {!counting_rows}, if any. The projections of
+    the numeric search and the cyclic replays report theirs. A query that takes
+    a [max_rows] of its own, such as a check of a finished answer, does not. *)
+val spend_rows : int -> unit
+
 type guard_search_budget
 
 type guard_hooks = {

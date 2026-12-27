@@ -100,6 +100,7 @@ let num_env () : NumEnv.t =
     strategy_mark = (fun s -> Strategy.mark (strategy_of_num s));
     traced = Trace.enabled;
     on_event = emit_num_event;
+    spend_rows = GuardBudget.spend_rows;
     on_validate = None;
     on_region = None;
     reducer_stats = !SearchConfig.reducer_stats;

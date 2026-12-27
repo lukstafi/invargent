@@ -803,6 +803,19 @@ let c2_disjelim_and_neg_tests =
         (NumNeg.separating_guard skip_env ~variables:(vars_of_list [i; j])
            ~live ~forbidden ~fuel:(ref 100) ~accept:(fun f -> Some f) loc);
       assert_equal ~printer:string_of_int 0 !spent;
+      (* A separator's own row limit does not hide its rows from an enclosing
+         count (#1249). *)
+      let counted = ref 0 in
+      let count_env = {
+        skip_env with
+        guard = Option.map (fun (hooks : NumEnv.guard_hooks) ->
+            { hooks with separator_skip = (fun () -> false) }) skip_env.guard;
+        spend_rows = (fun n -> counted := !counted + n);
+      } in
+      ignore (NumNeg.separating_guard count_env ~variables:(vars_of_list [i; j])
+                ~live ~forbidden ~fuel:(ref 100) ~accept:(fun f -> Some f) loc);
+      assert_bool "a separator derives rows" (!counted > 0);
+      assert_equal ~printer:string_of_int !spent !counted;
       (* Active guard budget records a positive separator debit. *)
       let budget = GuardBudget.make_guard_search_budget () in
       let res_n, trace_n =

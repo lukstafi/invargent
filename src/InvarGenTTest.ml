@@ -11519,6 +11519,44 @@ let f : ∀n. Integer n → %s = fun x ->
           check_and_run (snd (infer_source (splice_guard source "unknown" ^ "\nlet two = f 2\n"))))
         ["let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> " ^ arms;
          "let f x = need_pos x; " ^ arms]);
+  "#1249 guard: the test of a claim stops at its limit on rows" >:: (fun () ->
+      let with_rows limit f =
+        let saved = !GuardBudget.confirmation_rows in
+        GuardBudget.confirmation_rows := limit;
+        Fun.protect ~finally:(fun () -> GuardBudget.confirmation_rows := saved) f in
+      (* The rows of the test in the only report on [source]. *)
+      let rows source =
+        let _, lines = Trace.capture (fun () -> single_guard source) in
+        match List.filter_map (fun line ->
+            try Scanf.sscanf line "TRACE guard_confirmation rows=%d limit=%d%!"
+                  (fun used _ -> Some used)
+            with Scanf.Scan_failure _ | Failure _ | End_of_file -> None) lines with
+        | [used] -> used
+        | found -> assert_failure (Printf.sprintf "%d tests for %s" (List.length found) source) in
+      let header = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
+      let stopped = "inference does not type f with an unknown Boolean for the guard: \
+                     the search stopped at this test's limit on numeric rows" in
+      let needs_none = [
+        header ^ "let f x = need_pos x; let rec g k = if ? then k else k in g x";
+        (* Only inference makes the claim, as in #1155. *)
+        header ^ "let f x = need_pos x; let rec g k = if ? then k \
+                  else (let rec h j = j in h k) in g x" ] in
+      List.iter (fun source ->
+          let used = rows source in
+          assert_bool source (used > 0);
+          with_rows used (fun () -> guard_not_needed ~guards:[] source);
+          with_rows (used - 1) (fun () ->
+              expect_guard_without_edit Holes.Guard_undecided (Some stopped) source);
+          (* The stopped inference leaves nothing behind. *)
+          guard_not_needed ~guards:[] source) needs_none;
+      with_rows 0 (fun () ->
+          (* A branch's proposal is still tried, and an edit has no limit. *)
+          guard_proposed (header ^ "let f x = let rec g k = if ? then k else \
+                                    (need_pos k; k) in g x") "k <= 0";
+          let edit = header ^ "let f : ∀n. Integer n → () = fun x -> \
+                               if ? then need_pos x else ()" in
+          let _, g = single_guard edit in
+          assert_equal ~printer:(Option.value ~default:"none") (Some "1 <= x") g.Holes.guard_edit));
   "#1200 guard: eif and when holes" >:: (fun () ->
       let outcome source = (snd (single_guard source)).Holes.guard_outcome in
       List.iter (fun source -> assert_equal ~msg:source Holes.Guard_not_needed (outcome source))
