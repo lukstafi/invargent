@@ -208,6 +208,22 @@ A recursive call with another argument can say nothing of the hole that a goal c
 
 The call can also change the parameter of a function inside the result. In `let rec g = fun u -> let _ = demand (g True) in ((fun k -> ?), True)`, where `demand` takes a pair of an `Integer 0 → Integer 0` and a Boolean, the filling `k` fits, so this hole is unavailable too.
 
+#### The result of a local function
+
+A local `let rec` can be used at several types, so the rule for another argument also holds for a call from outside its body. In `let f = fun u -> let rec g = fun k -> ? in let _ = g 0 + 1 in 0`, only the result of `g 0` has to be an integer. The filling `k` fits, and `g True` could then give a Boolean, so the hole is unavailable. The same holds when a name for `g` makes the call, as in `let rec a = g in a 0 + 1`.
+
+The report stays in three cases:
+
+- The argument has nothing of the type that the call asks for. With `g True + 1`, the goal is `Integer n`.
+- The call leaves the type or the index of the result free. With `? + 1` as the body of `g`, any integer fits, whatever `g 0` is.
+- The function has one type for all its calls, as `let g = fun k -> ?` without `rec` does. Then `k` is an `Integer 0`.
+
+Two calls can also need one type at the hole. With `Any ?` as the body of `g`, where `Any` takes an `Integer n` to a `Plain n`, `Two (g 0, g 1)` admits `0` but not `k`. The compiler follows each chain of calls from the hole. When two chains give the hole's type a common variable and one of them changes an argument, the hole is unavailable. The rule does not compare the arguments of different chains. So with `let rec a = g`, the hole is unavailable for `Two (a 0, g 0)` too, although `k` fits. The same goes for a loop that calls itself with its own argument, `let rec loop = fun x -> match u with True -> loop x | False -> g x`.
+
+A chain ends where a recursive call would repeat it. After 64 steps the compiler stops following calls, and the report then stands without this comparison.
+
+The rule looks at the types of the arguments and not at whether a filling can use them. So `let rec g = fun _ -> ? in g 0 + 1` has no report either, although no filling can name the argument. Nor does `fun b -> b ?` when a call passes it a function on integers, although `b` gives no value of the hole's type.
+
 #### Arms that a filling makes unreachable
 
 Every arm other than an `assert false` must be reachable for some input. In `let p = ? in let m = function y when p <= 3 -> True | _ -> False in 0`, a hole filled with `4` makes the first arm unreachable, and inference then rejects the program. The goal `Integer n` and the variables in scope are right, but the report does not say which values keep an arm reachable. It therefore has this line after the requirements:

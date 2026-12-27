@@ -5185,7 +5185,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      "let rec g = fun k -> let rec a = g in let _ = positive (a 0) in ?",
      [`Refused "use of a recursive call's result"];
      "hole in an inner function that the outer one returns",
-     "let f = fun u -> let rec g = fun a -> let rec h = fun b -> ? in h in g 1 2 + 1",
+     "let f = fun u -> let rec g = fun a -> let rec h = fun b -> ? in h in g True True + 1",
      [`Kept ("Integer (n + -1)", [])];
      "shadowed recursive name",
      "let rec g = fun k -> let g = fun x -> 0 in let _ = positive (g 0) in ?",
@@ -5269,7 +5269,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Kept ("Cap ⊥", [])];
      "many calls that fix nothing",
      "let f = fun u -> let rec g = fun k -> ? in "
-     ^ String.concat "" (List.init 70 (fun _ -> "let _ = g True in ")) ^ "g 1 + 1",
+     ^ String.concat "" (List.init 70 (fun _ -> "let _ = g True in ")) ^ "g True + 1",
      [`Kept ("Integer (n + -1)", [])];
      (* The search for calls stops at a limit here, and the report is then
         that of the hole's own context, unless the calls fix its type
@@ -5437,14 +5437,14 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Kept ("a", [])];
      "calls that fix a local function's argument to a written index",
      local ^ "m u",
-     [callers];
+     [`Refused "invoked local closure"];
      "calls that fix an argument the facts bound to a written index",
      "let f : ∀n. Integer n → Bool = fun u -> let rec m = fun v -> match v with y when v <= 10 -> \
       let rec h = ? in let _ = Two (h, v) in let _ = Two (h, u) in True | _ -> True in m u",
-     [callers];
+     [`Refused "invoked local closure"];
      "calls that a local function's caller contradicts",
      local ^ "m 3",
-     [callers];
+     [`Refused "invoked local closure"];
      "calls that bound a written index as the scheme does",
      "let f : ∀n[n ≤ 3]. Integer n → Bool = fun u -> let rec h = ? in let _ = Two (h, u) in assert num h <= 3; True",
      [`Kept ("Integer n", [])];
@@ -6000,7 +6000,7 @@ let f : ∀n. Integer n → Tag n → Bool = fun u w ->
         | rs, _ -> assert_failure (Printf.sprintf "%s: %d reports" what (List.length rs)) in
       List.iter split [
         "a use that fixes the type",
-        " = fun u -> let b = L in let rec g = fun k -> match b with ? in g 1 + 1",
+        " = fun u -> let b = L in let rec g = fun k -> match b with ? in g True + 1",
         "Integer (n + -1)", [], [[]; []];
         "a use that fixes nothing",
         " = fun u -> let b = L in let rec g = fun k -> match b with ? in g 1",
