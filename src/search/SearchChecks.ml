@@ -554,6 +554,8 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
         let inner = component (VarSet.singleton k) in
         let around v =
           is_uni v && VarSet.for_all (Quantifier.upward_of q v) inner in
+        (* Values that meet the conclusion meet the branch, whatever its premise
+           says of them. *)
         let live = List.filter_map (fun (prem, concl) ->
             let prem = List.filter (fun a -> not (mentions inner a)) prem in
             match List.filter (mentions inner) concl with

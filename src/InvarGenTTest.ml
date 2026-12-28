@@ -25210,7 +25210,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_nonparallel =
               "external let need_band : ∀n, k[n ≤ 2 * k ∧ 3 * k ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n[n ≤ 0]. Integer n → Bool = fun x -> need_band x\n" in
-            let loud_nonparallel =
+            let ok_nonparallel =
               "external let need_band : ∀n, k[n ≤ 2 * k ∧ 3 * k ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n[n ≤ -2]. Integer n → Bool = fun x -> need_band x\n" in
             let ok_even =
@@ -25240,13 +25240,13 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_coupled_cong =
               "external let need_cong : ∀n, k, j, l[2 * k = l + n ∧ 2 * j = l + n + 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_cong v\n" in
-            let loud_coupled_cong =
+            let ok_coupled_cong =
               "external let need_cong : ∀n, k, j, l[2 * k = l + n ∧ 2 * j = l + n + 2]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer n → Bool = fun v -> need_cong v\n" in
             let bad_eq_bounded_ex =
               "external let need_mod3 : ∀n, k, l[3 * k = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_mod3 v\n" in
-            let loud_eq_bounded_ex =
+            let ok_eq_bounded_ex =
               "external let need_mod2 : ∀n, k, l[2 * k = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer n → Bool = fun v -> need_mod2 v\n" in
             let loud_opti_prem_even =
@@ -25300,6 +25300,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "ok_crown", ok_crown;
                 "ok_even", ok_even;
                 "ok_parallel_half", ok_parallel_half;
+                "ok_nonparallel", ok_nonparallel;
+                "ok_coupled_cong", ok_coupled_cong;
+                "ok_eq_bounded_ex", ok_eq_bounded_ex;
                 "ok_num_pinned", ok_num_pinned;
                 "ok_num_int_bound", ok_num_int_bound;
                 "ok_num_ex_absorb", ok_num_ex_absorb;
@@ -25335,9 +25338,6 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_real_ineq_extremum", bad_real_ineq_extremum;
                 (* Loud out-of-boundary cases pinned as fail-closed refusals;
                    deferred to a follow-up issue. *)
-                "loud_nonparallel", loud_nonparallel;
-                "loud_coupled_cong", loud_coupled_cong;
-                "loud_eq_bounded_ex", loud_eq_bounded_ex;
                 "loud_opti_prem_even", loud_opti_prem_even;
                 "loud_num_unit_band", loud_num_unit_band;
                 "loud_concl_extremum", loud_concl_extremum;
