@@ -35,12 +35,15 @@ let reserved_word = function
     | "type" | "val" | "virtual" | "when" | "while" | "with" -> true
   | _ -> false
 
+(* No written type variable starts with [v], so the prefix cannot meet
+   another variable. OCaml rejects a leading [_] in [type _begin .]. *)
+let unreserved_variable name =
+  if reserved_word name then "var_" ^ name else name
+
 (* Locally abstract types and concrete type constructors share OCaml's
    namespace. Map a, a', ... to the successive available names in that
    sequence so an escape cannot collide with another binder. A reserved word
-   takes a prefix instead, so that the legal begin' keeps its name beside it.
-   No written type variable starts with [v], and OCaml rejects a leading [_]
-   in [type _begin .]. *)
+   takes a prefix instead, so that the legal begin' keeps its name beside it. *)
 let local_type_name name =
   let available = available_name (fun n ->
       n = "unit" || CNameMap.exists (fun _ concrete -> n = concrete) !type_names) in
@@ -49,19 +52,51 @@ let local_type_name name =
     if n > 0 && name.[n-1] = '\'' then
       available (escape (String.sub name 0 (n-1)) ^ "'")
     else available name in
-  if reserved_word name then available ("var_" ^ name) else escape name
+  if reserved_word name then available (unreserved_variable name) else escape name
+
+(* Quoted variables have a namespace of their own, so a declared type takes no
+   name from them. OCaml reads ['a'] as a character, and itself writes the
+   variable [a'] as [' a']. *)
+let quoted_type_name name =
+  let name = unreserved_variable name in
+  if String.length name > 1 && name.[1] = '\'' then "' " ^ name else "'" ^ name
+
+(* Mark the names of locally abstract types in the printed code. Formatters
+   ignore tags unless told to print them, as [free_type_variables] does. *)
+type stag += Local_type of var_name | Local_type_binder of var_name
 
 (* A neat hack: the [VId] variables should only be those existential
    variables that have not been, and should not be, generalized. *)
 let pr_tyvar ppf v =
   match v with
   | VNam _ ->
-    if !altsyn then fprintf ppf "'%s" (var_str v)
-    else if var_sort v = Type_sort then pp_print_string ppf (local_type_name (var_str v))
-    else pp_print_string ppf (var_str v)
+    if var_sort v <> Type_sort then
+      fprintf ppf "%s%s" (if !altsyn then "'" else "") (var_str v)
+    else if !altsyn then pp_print_string ppf (quoted_type_name (var_str v))
+    else (
+      pp_open_stag ppf (Local_type v);
+      pp_print_string ppf (local_type_name (var_str v));
+      pp_close_stag ppf ())
   | VId _ ->
     assert (not !altsyn);
     fprintf ppf "_"
+
+(* The type variables that the printed code names and does not bind. The
+   printer decides which annotations appear, so ask it instead of repeating
+   its choices. Annotation gives a local scheme names that its surroundings
+   do not use, so a name is either bound or free in the whole code. *)
+let free_type_variables print =
+  let named = ref VarSet.empty and bound = ref VarSet.empty in
+  let ppf = make_formatter (fun _ _ _ -> ()) ignore in
+  pp_set_print_tags ppf true;
+  pp_set_formatter_stag_functions ppf
+    { (pp_get_formatter_stag_functions ppf ()) with
+      print_open_stag = (function
+          | Local_type v -> named := VarSet.add v !named
+          | Local_type_binder v -> bound := VarSet.add v !bound
+          | _ -> ()) };
+  print ppf;
+  VarSet.diff !named !bound
 
 (* Ordinary datatype names and locally abstract types start with a letter,
    so a leading [_] keeps Match distinct from Match_ and Match'. *)
@@ -163,7 +198,10 @@ let has_type_params (vs, _, _) =
 (* The variables that OCaml binds, with the rest of the quantifier in comments. *)
 let pr_type_params ppf (vs, phi) =
   let pr_param ppf v =
-    if var_sort v = Type_sort then pr_tyvar ppf v
+    if var_sort v = Type_sort then (
+      pp_open_stag ppf (Local_type_binder v);
+      pr_tyvar ppf v;
+      pp_close_stag ppf ())
     else fprintf ppf "(*%a*)" pr_tyvar v in
   pp_print_list ~pp_sep:(fun ppf () -> pp_print_char ppf ' ') pr_param ppf vs;
   if phi<>[] then fprintf ppf " (*%a*)" pr_formula phi
@@ -1389,19 +1427,35 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
-    (match p, tysch with
-     | One _, (vs, phi, ty) when has_type_params tysch ->
-       (* OCaml allows [type a .] only on a variable. The body still needs the
-          names: its annotations can use them, and a GADT match refines them. *)
-       fprintf ppf "@[<2>let _ =@ fun (type %a) ->@ (%t :@ %a)@]@\n"
-         pr_type_params (vs, phi) pr_body pr_ty ty
-     | _ ->
-       fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %t@]@\n"
-         (pr_export_pat ~export_var:value_name ~export_pat_type
-            ~export_cons_name:(constructor_name ctx) bools) p
-         (if vdef then "" else "(*")
-         pr_typscheme (tysch, false) (if vdef then "" else "*)")
-         pr_body);
+    let pr_pat =
+      pr_export_pat ~export_var:value_name ~export_pat_type
+        ~export_cons_name:(constructor_name ctx) bools in
+    let vs, phi, ty = tysch in
+    let in_scheme, hidden =
+      VarSet.partition (fun v -> List.mem v vs) (free_type_variables pr_body) in
+    (* A binding that packs a hidden type publishes the types of its variables
+       alone. The body can still name a type of a component that it drops. *)
+    let pr_body ppf =
+      if VarSet.is_empty hidden then pr_body ppf
+      else fprintf ppf "fun (type %a) ->@ (%t)"
+          pr_type_params (VarSet.elements hidden, []) pr_body in
+    (* OCaml allows [type a .] only on a variable. The body of another pattern
+       still needs the names: its annotations can use them, and a GADT match
+       refines them. A body under a compound pattern that names none of them
+       keeps its type in a comment. *)
+    let binds_types = has_type_params tysch && match p with
+      | PVar _ -> false
+      | One _ -> true
+      | Zero | PAnd _ | PCons _ -> not (VarSet.is_empty in_scheme) in
+    if binds_types then
+      fprintf ppf "@[<2>let %a =@ fun (type %a) ->@ (%t :@ %a)@]@\n"
+        pr_pat p pr_type_params (vs, phi) pr_body pr_ty ty
+    else
+      fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %t@]@\n"
+        pr_pat p
+        (if vdef then "" else "(*")
+        pr_typscheme (tysch, false) (if vdef then "" else "*)")
+        pr_body;
     assert (CNames.is_empty defining);
     let bound_env =
       List.map (fun (x, s) -> x, (scheme_to_oscheme ctx s, vdef)) bound_schs in
