@@ -70,6 +70,9 @@ type entailment =
 
 (** Shared linear numeric normalization helpers (used by both [Contract] and [Infer]). *)
 val linear_of_term : NumDefs.term -> ((Defs.var_name * Num.num) list * Num.num) option
+
+(** Raises [NumDefs.Coefficient_overflow] for a coefficient that no source term
+    can spell. *)
 val term_of_linear : (Defs.var_name * Num.num) list * Num.num -> NumDefs.term
 val norm_num_term : NumDefs.term -> NumDefs.term
 val norm_num_typ : Terms.typ -> Terms.typ
@@ -93,8 +96,11 @@ val unimplied_checked :
     or lattice) values that meet every clause, a premise with its atom, for all
     values of the other variables that meet [facts]. The value of a [chosen]
     variable cannot depend on the variables [later]. [false] also covers every
-    case that the elimination does not decide. *)
+    case that the elimination does not decide. [entails premise goal] shows a
+    clause, by default with {!unimplied_checked} over integers. A test gives one
+    that fails, because no formula makes a lookup fail. *)
 val has_witnesses :
+  ?entails:(Terms.formula -> Terms.formula -> entailment) ->
   facts:Terms.formula -> chosen:Defs.VarSet.t -> inner:Defs.VarSet.t ->
   later:Defs.VarSet.t -> (Terms.formula * Terms.atom) list -> bool
 

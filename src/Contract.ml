@@ -71,11 +71,10 @@ let linear_of_term t =
 
 let term_of_linear (vars, cst) =
   let open Num in
-  let frac c = match NumDefs.source_fraction_opt c with
-    | Some jk -> jk | None -> raise Not_found in
   let summands =
-    List.map (fun (v, c) -> let j, k = frac c in NumDefs.Lin (j, k, v)) vars
-    @ (if sign_num cst = 0 then [] else let j, k = frac cst in [NumDefs.Cst (j, k)]) in
+    List.map (fun (v, c) -> let j, k = NumDefs.source_fraction c in NumDefs.Lin (j, k, v)) vars
+    @ (if sign_num cst = 0 then []
+       else let j, k = NumDefs.source_fraction cst in [NumDefs.Cst (j, k)]) in
   match summands with
   | [] -> NumDefs.Cst (0, 1)
   | [t] -> t
@@ -83,7 +82,7 @@ let term_of_linear (vars, cst) =
 
 let norm_num_term t =
   match linear_of_term t with
-  | Some lin -> (try term_of_linear lin with Not_found -> t)
+  | Some lin -> (try term_of_linear lin with NumDefs.Coefficient_overflow _ -> t)
   | None -> t
 
 let rec norm_num_typ = function
@@ -105,7 +104,7 @@ let leq_of_nonpositive t lc =
        let lhs = term_of_linear (pos, lhs_cst)
        and rhs = term_of_linear (neg_pos, rhs_cst) in
        NumDefs.Leq (lhs, rhs, lc)
-     with Not_found -> NumDefs.Leq (t, NumDefs.Cst (0, 1), lc))
+     with NumDefs.Coefficient_overflow _ -> NumDefs.Leq (t, NumDefs.Cst (0, 1), lc))
   | None -> NumDefs.Leq (t, NumDefs.Cst (0, 1), lc)
 
 let is_zero_term t =
@@ -552,7 +551,7 @@ let linear_definition private_set = function
                    && subsort (NumDefs.term_sort rhs) (var_sort v)
                 then Some (v, Alien (Num_term rhs))
                 else None
-              with Not_found -> None)) vars)
+              with NumDefs.Coefficient_overflow _ -> None)) vars)
   | _ -> None
 
 let direct_definition private_set = function
@@ -634,11 +633,12 @@ let integer_row (vars, cst) =
    (the dark shadow of the Omega test), and with [a] or [b] equal to 1 only
    there. The clauses left must follow from [facts]. The answer is [false]
    whenever such a step is missing or a solver stops at a limit. *)
-let has_witnesses ~facts ~chosen ~inner ~later clauses =
+let has_witnesses ?(entails = fun premise goal -> unimplied_checked ~round_int:true premise goal)
+    ~facts ~chosen ~inner ~later clauses =
   let open Num in
   let zero = num_of_int 0 and one = num_of_int 1 in
   let proved (prem, a) =
-    match unimplied_checked ~round_int:true (prem @ facts) [a] with
+    match entails (prem @ facts) [a] with
     | Unimplied rest -> rest = []
     | Unsat_premise -> true
     | Limit _ -> false in
@@ -776,7 +776,7 @@ let has_witnesses ~facts ~chosen ~inner ~later clauses =
         mentions chosen a && not (VarSet.disjoint later (fvs_formula (a :: prem)))) clauses
     then raise Undecided;
     List.fold_left eliminate clauses (VarSet.elements chosen) = []
-  with Undecided | Not_found | NumDefs.Coefficient_overflow _ -> false
+  with Undecided | NumDefs.Coefficient_overflow _ -> false
 
 (* Whether integers for the [inner] variables exist wherever rational ones do,
    at integer values of the other variables. Each side of an atom has to be a
