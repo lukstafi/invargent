@@ -335,6 +335,19 @@ The report says so only after inference has typed the definition again with a gu
 
 A definition that asks more of its arguments may still need a guard to accept them all. In `let f x = let rec g k = if ? then k else (need_pos k; k) in g x`, the branches agree, but without a guard `f` takes only positive integers. The report offers `k <= 0`, which the `else` branch [proposes](#a-comparison-that-a-branch-proposes) and which lets `f` take every integer. When no branch proposes such a guard, the report is undecided, even where no guard would help. In `let f x = let rec g k = if ? then g (k - 1) else 0 in assert num x <= (g x); ()`, the assertion asks for `x <= 0` whatever the guard. The report is undecided too when the comparison of the two types is inconclusive, as it is when the result is half of the argument.
 
+In each of these cases the report shows both types, so that you can see which arguments need a guard. For the first `f` above it ends with:
+
+```
+  guard (if): i ≤ 0
+    carried by: i in k : Integer i
+    else branch: checks under negation
+    suggest: k <= 0
+    with the hole open: ∀a, b. b → a
+    without a guard: ∀n[1 ≤ n]. Integer n → Integer n
+```
+
+The second type names the index of an argument as the report's list of variables does, here `x : Integer n`. Under `-holes_json`, the field `scheme_without_guard` of the guard holds the second type, and the field `scheme` of the hole holds the first. When the report has no such type, `scheme_without_guard` is absent.
+
 The comparison of the branches can also leave the question open. It reads the branches at the types that inference finds without them, and it does not know what a recursive function that a branch defines returns. When inference also accepts no comparison that a branch [proposes](#a-comparison-that-a-branch-proposes), and the definition has no other hole, `invargent` asks inference and the checker. The report says that no guard is needed if three things hold:
 
 - the definition types with a guard that says nothing;

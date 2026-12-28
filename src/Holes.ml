@@ -66,6 +66,11 @@ type guard = {
   else_status : guard_else option;
   guard_edit : string option;
   guard_reason : string option;
+  scheme_without_guard : string option;
+  (** The type of the definition with a guard that says nothing, where that
+      type may take fewer arguments than the definition takes with the hole
+      open (#1307). It is text because the packages it names exist only in the
+      inference that found it. *)
 }
 
 and split_arm =
@@ -166,6 +171,21 @@ let rec mark_incomplete reason r = match r.status with
       | _, Impossible as arm -> arm in
     { r with incomplete = Some reason;
              split = Option.map (fun s -> { s with arms = List.map arm s.arms }) r.split }
+
+let with_scheme_without_guard scheme r =
+  { r with guard = Option.map (fun g ->
+        { g with scheme_without_guard = Some scheme }) r.guard }
+
+(** The type variables of a guard's report, besides those of its scheme. *)
+let shown_vars r =
+  List.fold_left (fun vars b ->
+      let vs, phi, ty = b.scheme in
+      if b.local then
+        VarSet.union vars
+          (VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) (vars_of_list vs))
+      else vars)
+    (VarSet.union (fvs_typs (Option.to_list r.goal)) (fvs_formula (r.given @ r.requires)))
+    r.bindings
 
 (** One source range, one report, in source order. *)
 let compare_reports r1 r2 =
@@ -458,7 +478,13 @@ let pr_report ?source ppf r =
    | None -> fprintf ppf "Hole in %s@\n" r.item);
   pr_body ~indent:"  " ppf r;
   Option.iter (pr_split ?source ppf) r.split;
-  Option.iter (pr_guard ppf) r.guard;
+  Option.iter (fun g ->
+      pr_guard ppf g;
+      match r.item_scheme, g.scheme_without_guard with
+      | Some opened, Some filled ->
+        fprintf ppf "    with the hole open: %s@\n" (one_line pr_typscheme opened);
+        fprintf ppf "    without a guard: %s@\n" filled
+      | _ -> ()) r.guard;
   pr_outer_bindings ppf r.bindings
 
 let pr_text ?source ppf reports =
@@ -582,7 +608,7 @@ let json_guard ?source r g =
     | Some (Else_fails (Some msg)) -> json_string "fails", "false", json_string msg
     | Some (Else_undecided msg) -> json_string "undecided", "null", json_string msg
     | Some Else_unreachable -> json_string "unreachable", "null", "null" in
-  json_object [
+  json_object ([
     "kind", json_string (guard_kind_str g.guard_kind);
     "status", json_string (json_guard_outcome g.guard_outcome);
     "condition", json_list (List.map (fun a -> json_string (one_line NumDefs.pr_atom a)) g.comparisons);
@@ -591,8 +617,9 @@ let json_guard ?source r g =
     "else_checks", else_checks;
     "else_reason", else_reason;
     "reason", (match g.guard_reason with None -> "null" | Some msg -> json_string msg);
-    "replacement", json_replacement rep;
-  ]
+  ] @ Option.to_list (Option.map (fun sch ->
+      "scheme_without_guard", json_string sch) g.scheme_without_guard)
+    @ ["replacement", json_replacement rep])
 
 let json_report ?source r =
   let fields = [

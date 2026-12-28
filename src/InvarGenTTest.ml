@@ -11879,6 +11879,82 @@ let f : ∀n. Integer n → %s = fun x ->
           check_and_run (snd (infer_source (splice_guard source "unknown" ^ "\nlet two = f 2\n"))))
         ["let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> " ^ arms;
          "let f x = need_pos x; " ^ arms]);
+  "#1307 guard: the report shows the type that takes fewer arguments" >:: (fun () ->
+      let need_pos = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (1 <= k)\"\n" in
+      let arms k = "if ? then " ^ k ^ " else (need_pos " ^ k ^ "; " ^ k ^ ")" in
+      let program = need_pos ^ "let f x = let rec g k = " ^ arms "k" ^ " in g x\n" in
+      assert_hole_report program {hole|File "<src>", line 2, characters 27-28:
+Hole in f : ∀a, b. b → a
+  goal: any type
+  x : Integer n
+  g : ∀r, s. r → s
+  k : Integer i
+  guard (if): i ≤ 0
+    carried by: i in k : Integer i
+    else branch: checks under negation
+    suggest: k <= 0
+    with the hole open: ∀a, b. b → a
+    without a guard: ∀n[1 ≤ n]. Integer n → Integer n
+  in scope:
+    need_pos : ∀k[1 ≤ k]. Integer k → ()
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* The assertion asks for the bound, and no guard lifts it. *)
+      let countdown = "let rec g k = if ? then g (k - 1) else 0 in assert num x <= (g x); " in
+      let asserted = "let f x = " ^ countdown ^ "()\n" in
+      assert_hole_report asserted {hole|File "<src>", line 1, characters 27-28:
+Hole in f : ∀n. Integer n → ()
+  goal: any type
+  x : Integer n
+  g : ∀b, c. b → c
+  k : Integer i
+  guard (if): undecided (an unknown Boolean for the guard may narrow the inferred type of f)
+    with the hole open: ∀n. Integer n → ()
+    without a guard: ∀n[n ≤ 0]. Integer n → ()
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      List.iter (fun (source, status, opened, filled) ->
+          let out, _ = assert_guard_cli ~stderr:(incomplete_note 1) ~args:["-holes_json"] source in
+          match jfield "holes" (decode_strict_utf8_json out) with
+          | `Arr [hole] ->
+            let guard = jfield "guard" hole in
+            assert_equal ~msg:out (`Str status) (jfield "status" guard);
+            assert_equal ~msg:out (`Str opened) (jfield "scheme" hole);
+            assert_equal ~msg:out (`Str filled) (jfield "scheme_without_guard" guard)
+          | _ -> assert_failure "expected one hole in JSON")
+        [program, "ok", "∀a, b. b → a", "∀n[1 ≤ n]. Integer n → Integer n";
+         asserted, "undecided", "∀n. Integer n → ()", "∀n[n ≤ 0]. Integer n → ()"];
+      let shows expected source =
+        let _, g = single_guard source in
+        assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+          expected g.Holes.scheme_without_guard in
+      let externals = need_pos ^
+        "external let div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k = \
+         \"fun n -> n asr 1\"\n\
+         external let ordered : ∀i, j[i ≤ j]. Integer i → Integer j → () = \"fun i j -> ()\"\n" in
+      (* An argument keeps the index that the report shows for it: here [n] for
+         [x] and [k] for [y], though the type with the hole open names neither. *)
+      let source = externals ^
+        "let f x y = let rec l j = j + 1 in let rec g i j = if ? then () else \
+         (let u = l (div2 x) in ordered (u + x) y; g (i + 1) u) in g 1 1" in
+      let r, _ = single_guard source in
+      List.iter (fun (x, index) ->
+          assert_equal ~msg:x ~printer:Fun.id ("Integer " ^ index)
+            (Holes.one_line Terms.pr_ty (monomorphic_local r x))) ["x", "n"; "y", "k"];
+      shows (Some "∀n, k[3 n + 2 ≤ 2 k]. Integer n → Integer k → ()") source;
+      (* So does one that only the type with the hole open names. *)
+      shows (Some "∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k")
+        (externals ^ "let f n = let rec g k = if ? then k else k in g (div2 n)");
+      (* The report's [x : Integer n] is the inner one, so [n] is not the index
+         of the argument of [f]. *)
+      shows (Some "∀k[1 ≤ k]. Integer k → Integer k")
+        (need_pos ^ "let f x = let rec g x = " ^ arms "x" ^ " in g x");
+      (* The package has these bounds only in the inference without a guard. *)
+      shows (Some "∀n[n ≤ 0]. Integer n → Bool → ∃k[n ≤ k ∧ k ≤ 0].Integer k")
+        ("let f x b = " ^ countdown ^ "ematch b with True -> x | False -> 0");
+      (* Neither a claim that stands nor a refusal has such a type. *)
+      shows None (need_pos ^ "let f x = need_pos x; let rec g k = " ^ arms "k" ^ " in g x");
+      shows None "let f : ∀n. Integer n → () = fun x -> assert num (if ? then 4 else 4) <= 3; ()");
   "#1249 guard: the test of a claim stops at its limit" >:: (fun () ->
       let with_limit ?(limits = GuardBudget.[confirmation_limit; undecided_confirmation_limit])
           limit f =
