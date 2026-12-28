@@ -881,8 +881,10 @@ val atom_violations :
   NumDefs.atom -> 'a list list
 val integer_equalities_possible :
   ((mon * Num.num) list * Num.num * 'a) MonMap.t -> bool
-(** Whether solved equations give the row an integer value, for all integer
-    values of the integer variables that satisfy them. *)
+(** Whether the row equals a polynomial over integer variables with integer
+    coefficients, modulo solved equations. [false] leaves it open whether the
+    row is an integer. Raises [Projection_limit] for a polynomial that is too
+    large. *)
 val integer_row_modulo : w_subst -> w -> bool
 val bounded_integer_cover_points : int
 val fvs_affine : 'a CombMap.t -> Defs.VarSet.t -> Defs.VarSet.t

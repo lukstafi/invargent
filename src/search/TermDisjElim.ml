@@ -202,40 +202,18 @@ let disjelim_typ ~more_existential q ~bvs ~target brs =
           if typ_is_type t then None else Some (Eqty (TVar v, t, lc)))) eqs in
       usb, avs, ty_ans @ eqv_ans, induced
 
-(* The equations that the facts of an arm imply, solved. *)
-let solved_equations facts =
-  match NumLogic.satisfiable facts with
-  | Right (eqs, _, _, _) -> Some eqs
-  | Left _ | exception NumDefs.Projection_limit _ -> None
-
-(* Whether the facts of an arm give the index [t] an integer value. *)
+(* Whether the equations that the facts of an arm imply give the index [t] an
+   integer value. See [NumLogic.integer_row_modulo] for the integers that this
+   does not find. Their index keeps the sort of its terms. *)
 let integer_index facts t =
   is_numeric_sort (typ_sort t) &&
-  match solved_equations facts with
-  | None -> false
-  | Some eqs ->
-    try NumLogic.integer_row_modulo eqs
-          (NumLogic.flatten_term ~cmp_v:NumLogic.state_cmp_v dummy_loc (NumLogic.num_of t))
-    with NumDefs.Projection_limit _ -> false
-
-(* Whether the facts of an arm tie the index [t] by equations to an integer
-   variable, such as the index that a constructor takes. A literal index is
-   such a variable too, with an equation that gives its value. It ties nothing,
-   since a literal also has the rational sort. Facts about a single variable
-   are left out: a value that an early pass gives to a variable would replace
-   it in the solved equations, and hide what it is tied to. *)
-let tied_to_integer facts t =
-  let literals = List.fold_left (fun acc -> function
-      | NumDefs.(Eq (Cst _, Lin (_, _, v), _) | Eq (Lin (_, _, v), Cst _, _)) ->
-        VarSet.add v acc
-      | _ -> acc) VarSet.empty facts in
-  let relations = List.filter (fun a ->
-      VarSet.cardinal (NumDefs.fvs_atom a) > 1) facts in
-  match solved_equations relations with
-  | None -> false
-  | Some eqs ->
-    VarSet.exists (fun v -> var_sort v = Int_sort && not (VarSet.mem v literals))
-      (NumLogic.close_vs_with_components (NumLogic.eq_components eqs) (fvs_typ t))
+  match NumLogic.satisfiable facts with
+  | Left _ -> false
+  | Right (eqs, _, _, _) ->
+    (try NumLogic.integer_row_modulo eqs
+           (NumLogic.flatten_term ~cmp_v:NumLogic.state_cmp_v dummy_loc (NumLogic.num_of t))
+     with NumDefs.Projection_limit _ -> false)
+  | exception NumDefs.Projection_limit _ -> false
 
 let rename_equations rn = List.map (fun (v, (t, lc)) ->
     (try VarMap.find v rn with Not_found -> v), (hvsubst_typ rn t, lc))
@@ -368,20 +346,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           (List.map (fun (_, br) -> varmap_to_assoc br.cnj_typ) brs) in
       (* Anti-unification gives an index the sort of the arms' terms, and a
          rational variable can stand for an integer: [x] in an arm where
-         [x = 0]. A constructor can require the integer (#1366). So the index
-         is one when every arm gives an integer and one of them ties it to an
-         integer variable. Without the second condition, a type whose indices
-         are all rational would get integer results from [0] and [x + 1]. *)
+         [x = 0]. A constructor can require the integer (#1366). So an index
+         that every arm makes an integer is one in the result. *)
       let integers = List.filter (fun v ->
           var_sort v = Num_sort &&
-          let arms = List.map2 (fun (prem, br) eqs ->
-              prem.cnj_num @ residuum.cnj_num @ br.cnj_num,
-              List.find_map (function
-                  | Eqty (TVar w, t, _) when w = v -> Some t
-                  | _ -> None) eqs) brs eqs in
-          let index test (facts, t) = Option.fold ~none:false ~some:(test facts) t in
-          List.exists (index tied_to_integer) arms &&
-          List.for_all (index integer_index) arms) avs in
+          List.for_all2 (fun (prem, br) ->
+              List.exists (function
+                  | Eqty (TVar w, t, _) when w = v ->
+                    integer_index (prem.cnj_num @ residuum.cnj_num @ br.cnj_num) t
+                  | _ -> false)) brs eqs) avs in
       let usb, avs, ty_ans, eqs =
         if integers = [] then usb, avs, ty_ans, eqs else
           let rn = varmap_of_assoc

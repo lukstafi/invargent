@@ -28127,12 +28127,11 @@ let rec filter : ∀x, a[0 ≤ x]. (a → Bool) → List (a, x) → |} ^ result 
              List.iter (fun needle ->
                  assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
                    (contains out needle)) ["Checker: [refuted]"; "does not follow (type)"]) in
-         let halved twice =
+         let halved ?(use="LCons (1, l)") twice =
            integer ^ long ^ "datatype Pairs : type * num\ndatacons PNil : ∀a. Pairs (a, 0)\n"
            ^ "datacons PTwice : " ^ twice ^ {|
 let half = efunction PNil -> LNil | PTwice l -> l
-let g = fun p -> let l = half p in long (LCons (1, l))
-|} in
+let g = fun p -> let l = half p in long |} ^ "(" ^ use ^ ")\n" in
          let whole = "∀x, a. (a → Bool) → List (a, x) → ∃n[n ≤ x ∧ 0 ≤ n].List (a, n)"
          and fraction = "∀x, a. (a → Bool) → List (a, x) → ∃y[y ≤ x ∧ 0 ≤ y].List (a, y)" in
          [accepts "the issue's program" "filter" whole (integer ^ filter)
@@ -28164,9 +28163,10 @@ let g = fun p -> let l = half p in long (LCons (1, l))
             "∀n, a[0 ≤ n]. Bool → a → List (a, n) → Bool"
             (integer ^ long ^ optional
              ^ "let g = fun b x l -> let r = f b x l in long (LCons (x, r))\n");
-          accepts "a constructor with a rational index" "filter" fraction (rational ^ filter);
+          (* Every arm still gives an integer, though no constructor needs one. *)
+          accepts "a constructor with a rational index" "filter" whole (rational ^ filter);
           accepts "literal lengths with a rational constructor" "f"
-            "Bool → ∃x[0 ≤ x ∧ x ≤ 1].List (Integer 1, x)"
+            "Bool → ∃n[0 ≤ n ∧ n ≤ 1].List (Integer 1, n)"
             (rational ^ "let f = efunction True -> LNil | False -> LCons (1, LNil)\n");
           accepts "an arm that adds a half" "filter" fraction
             (half_step ^ {|let rec filter = fun f -> efunction LNil -> LNil
@@ -28196,10 +28196,32 @@ let g = fun b x l -> let r = f b x l in long (LCons (x, r))
             "∀k, n, a[0 ≤ n ∧ k = 2 n]. List (a, 1/2 k) ⟶ Pairs (a, k)";
             "between two equal bounds",
             "∀n, x, a[0 ≤ n ∧ n ≤ x ∧ x ≤ n]. List (a, x) ⟶ Pairs (a, 2 n)";
+            "between bounds that need another value",
+            "∀n, x, y, a[0 ≤ n ∧ y = 0 ∧ n ≤ x ∧ x ≤ n + y]. List (a, x) ⟶ Pairs (a, 2 n)";
             "as a third of a multiple of three",
             "∀k, n, x, a[0 ≤ n ∧ x = 1/3 k ∧ 2 k = 3 n]. List (a, x) ⟶ Pairs (a, k)"]
+         (* The result has no lower bound where the payload has one length, and
+            the checker does not decide the nonlinear one, so the caller of these
+            asks for an integer length alone. *)
+         @ List.map (fun (label, twice) ->
+             accepts ("an integer length, " ^ label) "g" "∀x, a. Pairs (a, x) → Bool"
+               (halved ~use:"l" twice))
+           ["with a value", "∀n, x, a[0 ≤ n ∧ x = n ∧ x + n = 2]. List (a, x) ⟶ Pairs (a, 2 n)";
+            "as a literal", "∀a. List (a, 1) ⟶ Pairs (a, 2)";
+            "as a square", "∀n, x, a[0 ≤ n ∧ x = n]. List (a, x * x) ⟶ Pairs (a, x)";
+            "as a quarter of an even square",
+            "∀k, n, a[0 ≤ n ∧ k = 2 n]. List (a, 1/4 k * k) ⟶ Pairs (a, k)"]
          @ [refuses "half of any integer"
-              (halved "∀k, a[0 ≤ k]. List (a, 1/2 k) ⟶ Pairs (a, k)")]);
+              (halved "∀k, a[0 ≤ k]. List (a, 1/2 k) ⟶ Pairs (a, k)")]
+         @ List.map (fun (label, payload, index) ->
+             (label ^ " keeps the rational sort") >:: (fun () ->
+               let sigs, _ = infer_source ~check:true
+                   (halved ~use:"LNil" ("∀n, x, a[0 ≤ n ∧ 0 ≤ x]. List (a, " ^ payload
+                                        ^ ") ⟶ Pairs (a, " ^ index ^ ")")) in
+               let half = Terms.pr_to_str Terms.pr_typscheme (List.assoc "half" sigs) in
+               assert_bool half (contains half "List (a, y)")))
+           ["the square of a rational", "x * x", "x";
+            "a quarter of any square", "1/4 n * n", "n"]);
       "#1245: an external binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"

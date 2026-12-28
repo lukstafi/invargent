@@ -2788,19 +2788,39 @@ let integer_equalities_possible eqs =
       try List.assoc (V [v]) terms with Not_found -> zero) rows in
   in_integer_span (List.map column (VarSet.elements vars)) target
 
-(* The equations make [row] an integer when it equals an integer combination
-   of 1 and integer monomials modulo them. Their solved form can state one
-   integer as a fraction of another, [n = k/2] for [2 n = k], so the
-   combination is sought among the solved forms of all these monomials. The
-   answer does not depend on the choice of pivots. *)
+(* The equations make [row] an integer when it equals, modulo them, a
+   polynomial over integer variables with integer coefficients. Their solved
+   form can state one integer as a fraction of another, [n = k/2] for
+   [2 n = k], so the polynomial is sought as an integer combination of the
+   products of the solved forms, up to the degree of the solved row. The
+   answer does not depend on the choice of pivots. Some integers are not found:
+   a row that a bound alone keeps from being a fraction, a minimum or maximum,
+   and a polynomial with fractional coefficients, [1/2 n (n + 1)]. *)
 let integer_row_modulo eqs row =
   let monomials (vars, _, _) = List.map fst vars in
-  let integers = List.sort_uniq Coord.compare (List.filter Coord.is_int
-      (monomials row @ MonMap.fold (fun m w acc -> m :: monomials w @ acc) eqs [])) in
-  let solved = subst_w ~cmp_v:state_cmp_v eqs in
+  let cmp_v = state_cmp_v in
+  let solved = subst_w ~cmp_v eqs in
   let target = solved row in
-  let columns = ([], !/1, dummy_loc)
-                :: List.map (fun m -> solved ([m, !/1], !/0, dummy_loc)) integers in
+  let vars = MonMap.fold (fun m w acc ->
+      VarSet.union (Coord.vars m) (VarSet.union (fvs_w w) acc))
+      eqs (VarSet.union (fvs_w row) (fvs_w target)) in
+  let integers = List.map (fun v ->
+      solved ([Coord.of_var v, !/1], !/0, dummy_loc))
+      (VarSet.elements (VarSet.filter (fun v -> var_sort v = Int_sort) vars)) in
+  let degree = List.fold_left (fun d m -> max d (Coord.degree m)) 1 (monomials target) in
+  let product_count = ref 0 in
+  (* Each product takes its factors in the order of [integers]. *)
+  let rec products degree integers acc product =
+    if degree = 0 then acc else
+      match integers with
+      | [] -> acc
+      | w :: rest ->
+        incr product_count;
+        if !product_count > max_poly_monomials then raise (Projection_limit Expansion);
+        let next = solved (mul_w ~cmp_v product w) in
+        products degree rest (products (degree-1) integers (next :: acc) next) product in
+  let one = [], !/1, dummy_loc in
+  let columns = products degree integers [one] one in
   let coordinates = List.sort_uniq Coord.compare
       (concat_map monomials (target :: columns)) in
   let vector (vars, cst, _) = Array.of_list
