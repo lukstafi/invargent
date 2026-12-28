@@ -22118,6 +22118,14 @@ let f = fun u x -> let rec m = fun s -> (match s with TBool -> (|} ^ arm ^ ") | 
                 assert_rejects "s ≤ u" Not_converging
                   (below ^ "let f = fun u -> " ^ package "a" "u" "u + 1" ^ "let s = a True in below s u")) in
             assert_bool "plain_lets ran" (not (List.memq Strategy.plain_lets reached)));
+          (* Only the dry run for the [-allow_dead_code] hint gets to the lets. *)
+          "a dead arm gets no second reading" >:: (fun () ->
+            let (), reached = TestFixtures.reached_during (fun () ->
+                assert_rejects "a dead arm" Type_mismatch
+                  (some ^ "datatype Tag : type\ndatacons TBool : Tag Bool\ndatacons TInt : Tag Int\n"
+                   ^ "let f : Tag Int → Tag Int = fun t -> " ^ unknown ^ swap
+                   ^ "match t with TBool -> t | TInt -> t")) in
+            assert_bool "plain_lets ran" (not (List.memq Strategy.plain_lets reached)));
         ]);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->

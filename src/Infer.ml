@@ -15682,8 +15682,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
       let found = Hashtbl.fold (fun w known found ->
           if found = None && subst_typ sb (TVar w) = t
           then package (Some known) else found) v_exty None in
+      (* A dry run ([run_triggers] off) makes no choice that a retry could undo. *)
       (match !Proposer.let_reading with
-       | NumDefs.Observe seen when found <> None -> seen := NumDefs.Possible
+       | NumDefs.Observe seen when run_triggers && found <> None -> seen := NumDefs.Possible
        | _ -> ());
       found
     | known -> package known in
