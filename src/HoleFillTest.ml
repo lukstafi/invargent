@@ -1643,13 +1643,13 @@ let families = [
     known = [] };
   { name = "an inferred package"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g -> sp "let f = fun u -> (fun x -> %s) ?" (packages g));
-    marks = "----=r---rr-r===r--=r-=r=r===-";
+    marks = "----=r-=-rr-r===r--=r-=r=r===-";
     known = [] };
   { name = "a package and an input"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
       let facts = pick g [""; ""; "[0 ≤ n]"; "[n ≤ 3]"] in
       sp "let f : ∀n%s. Integer n → Bool = fun u -> %s" facts (packages_beside g));
-    marks = "-rr---r--r---=-=---=r--r-!-=--";
+    marks = "=rr---r--r-r-=-=---=r--r-!-=--";
     known = [
       wide_refusal, [
         {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let k = efunction z when z <= u -> ? | _ -> 3 in let m = fun y -> (let r = k u in let _ = r + 1 in True) in True|},

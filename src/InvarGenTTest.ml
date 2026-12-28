@@ -21358,6 +21358,50 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
             assert_rejects "r = 3" Num_abduction
               (open_result ^ {|let f = fun u -> let k = efunction True -> any True | False -> 3 in let r = k True in below r 2|}));
         ]);
+      "#1291: an efunction arm keeps the constraints on an outer variable it returns" >::: (
+        let prelude = {|external let some : ∀a. Bool → a = "fun _ -> Obj.magic 3"
+external let any : ∀k. Bool → Integer k = "fun _ -> 3"
+external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun x y -> assert (x <= y); true"
+datatype Arm
+datacons A : Arm
+datacons B : Arm
+datacons C : Arm
+|} in
+        let issue = {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in below x u|} in
+        let accepts label scheme definition =
+          label >:: (fun () ->
+            assert_scheme ~check:true scheme "f" (prelude ^ definition)) in [
+          "the issue's program" >:: (fun () ->
+            let source = prelude ^ issue in
+            assert_scheme ~check:true "∀n. Integer n → Bool" "f" source;
+            check_neighbour_main "the issue's program" (source ^ "\nlet main = f 5"));
+          accepts "the index is declared" "∀n. Integer n → Bool"
+            {|let f : ∀n. Integer n → Bool = fun u -> let x = any True in let k = efunction True -> x | False -> u in let r = k True in below x u|};
+          accepts "nothing is unpacked" "∀n. Integer n → Bool"
+            {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in below x u|};
+          accepts "nothing constrains the index" "∀n. Integer n → Bool"
+            {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in True|};
+          (* The arm does not take the index [n] of the other one. *)
+          accepts "the result covers both arms" "∀n. Integer n → Bool → ∃k[k ≤ n].Integer k"
+            {|let f = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below x u in k)|};
+          accepts "the constraint reaches a use of the result" "∀n[3 ≤ n]. Integer n → Bool"
+            {|let f = fun u -> let x = some True in let k = efunction True -> x | False -> 3 in let r = k True in (let _ = below x u in below r u)|};
+          accepts "beside an arm whose index nothing constrains" "∀n. Integer n → Bool"
+            {|let f = fun u -> let x = some True in let z = some True in let k = efunction A -> x | B -> z | C -> u in let r = k A in below x u|};
+          accepts "two packages" "∀n. Integer n → Bool"
+            {|let f = fun u -> let x = some True in let k = efunction True -> x | False -> u in let j = efunction True -> 3 | False -> x in let r = k True in let s = j True in below x u|};
+          (* The answer gives the second field of [x] a variable and its value
+             in turn. *)
+          accepts "the other arm determines a field of the payload" "∀n[0 ≤ n]. Integer n → Bool"
+            {|datatype Tree : num * type
+datacons Leaf : ∀a. Tree (0, a)
+external let tree : ∀n. Integer n → Tree (n, Bool) = "fun _ -> Leaf"
+external let short : ∀m, n, a[m ≤ n]. Tree (m, a) → Integer n → Bool = "fun _ _ -> true"
+let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> tree u in let r = k True in short x u|};
+          "a use that the arm does not allow is refused" >:: (fun () ->
+            assert_rejects "u ≤ r" Not_converging
+              (prelude ^ {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below x u in below u r)|}));
+        ]);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
           let source =
