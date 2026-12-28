@@ -11945,6 +11945,10 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       (* So does one that only the type with the hole open names. *)
       shows (Some "∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k")
         (externals ^ "let f n = let rec g k = if ? then k else k in g (div2 n)");
+      shows (Some "∀n[0 ≤ n]. Integer n → ()")
+        (externals ^ "let f x = let x = div2 x in let rec l j = j + 1 in \
+                      let rec g i j = if ? then () else \
+                      (let u = l (div2 x) in need_pos (u + x); g (i + 1) u) in g 1 1");
       (* So does a part of a tuple. *)
       shows (Some "∀n, c[1 ≤ n]. (Integer n, c) → Integer n")
         (need_pos ^ "let f (x, y) = let rec g k = " ^ arms "k" ^ " in g x");
