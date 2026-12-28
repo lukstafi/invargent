@@ -3,7 +3,8 @@
 
     Each program here has one [?] in place of a guard. Its report can make one
     of three claims that inference can test:
-    - it offers an edit, so the program types with the edit for its guard;
+    - it offers an edit, so the program types with the edit for its guard. A
+      report can make this claim and the next one together;
     - it says that no guard is needed, so the program types with the
       {!uninformative} guard, from which inference learns nothing. Another
       guard can still contradict what a branch requires;
@@ -60,6 +61,8 @@ let menu kind variables =
 
 type claim =
   | Suggests of string
+  | Suggests_unneeded of string
+  (** The report offers the edit and also says that no guard is needed (#1308). *)
   | No_guard_needed
   | No_guard_found
 
@@ -80,6 +83,7 @@ type verdict =
 
 let show_claim = function
   | Suggests edit -> Printf.sprintf "Suggests %S" edit
+  | Suggests_unneeded edit -> Printf.sprintf "Suggests_unneeded %S" edit
   | No_guard_needed -> "No_guard_needed"
   | No_guard_found -> "No_guard_found"
 
@@ -130,7 +134,7 @@ let verdict_of claim spliced =
       | Gave_up _ as v -> none v rest
       | _ -> none verdict rest in
   match claim with
-  | Suggests _ | No_guard_needed -> all spliced
+  | Suggests _ | Suggests_unneeded _ | No_guard_needed -> all spliced
   | No_guard_found -> none (Holds claim) spliced
 
 (** What the report on the hole of [source] claims, and the programs that test
@@ -160,10 +164,13 @@ let claim_of source =
         match b.Holes.scheme with
         | [], _, Terms.TCons (c, _) when b.local && c = Terms.integertype -> Some b.name
         | _ -> None) r.bindings in
+    let unguarded = fill (uninformative g.guard_kind) in
     (match Holes.guard_replacement ~source:full r, g.guard_outcome with
+     | Some rep, Holes.Guard_not_needed ->
+       Some (Some (Suggests_unneeded (String.trim rep.rep_text), [splice rep; unguarded]))
      | Some rep, _ -> Some (Some (Suggests (String.trim rep.rep_text), [splice rep]))
      | None, Holes.Guard_not_needed ->
-       Some (Some (No_guard_needed, [fill (uninformative g.guard_kind)]))
+       Some (Some (No_guard_needed, [unguarded]))
      | None, Guard_failed -> Some (Some (No_guard_found, List.map fill (menu g.guard_kind integers)))
      | None, (Guard_abduced | Guard_undecided) -> Some None)
   | rs -> assert_failure
@@ -413,7 +420,7 @@ let families = [
         (List.concat_map (fun use -> [false, use; true, use])
            ["let _ = g x in ()"; "assert num x <= (g x); ()"; local_precondition ^ "h 0";
             "let rec h y = (let _ = pick (g 1) (g y) in ()) in ()"]);
-    marks = "==rr=rrrrr==r=r=rrr=rr=rr==rrrr=rrrrrrr===r=rrrrrrrrrrrrrrrrrrr=rr=rr=rr=rrrrrrrr";
+    marks = "==rr=rrrrr==r=r=rrr=rr=rr==rrrr=rrrrrrr===r==rrrrr==rr=rrrrrrrr=rr=rr=rr=rrrrrrrr";
     known = [] };
   { name = "a caller that wants another type"; step = 7;
     programs = combine (fun nested choice (result, use) ->
@@ -554,6 +561,18 @@ let missed =
     "let rec f : ∀n. Integer n → () = fun x -> \
      if ? then () else (need_pos x; f (x - 1))", Suggests "x <= 0";
     "let f x = if ? then x else (need_pos x; x)", Suggests "x <= 0";
+    (* A branch's own definition says what its calls need (#1308). *)
+    "let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in ()",
+    Suggests_unneeded "1 <= k";
+    "let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in g x",
+    Suggests "1 <= k";
+    "let f x = let rec g k = if ? then () else (let rec h j = need_pos j in h k) in ()",
+    Suggests_unneeded "k <= 0";
+    "let f x = let rec g = function | k when ? -> need_pos k | _ -> () in ()",
+    Suggests_unneeded "1 <= k";
+    "let f x = let rec g k = if ? then (let rec h j = () in h k) else () in ()", No_guard_needed;
+    "let f x = let rec g k = if ? then (let rec h j = need_pos j in h 3) else () in ()",
+    No_guard_needed;
     (* No guard types these. *)
     "let f x = let rec h : ∀a. a → () = fun y -> let rec g k = if ? then need_pos y \
      else () in g y; () in h x; ()", No_guard_found;
