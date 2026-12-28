@@ -1371,13 +1371,18 @@ let real_code_originals = [
   "variable_width_interval", ["0 <= r && r <= 0", "True"], Type_mismatch;
 ]
 
-(** The scheme inference gives [name], compared by its tokens. *)
-let assert_scheme ?(check=false) expected name source =
+(** The program with its inferred types, where [name] has the scheme [expected],
+    compared by its tokens. *)
+let infer_scheme ?(check=false) expected name source =
   let sigs, annot = infer_source source in
   let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
   assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
     (signature_tokens expected = signature_tokens actual);
-  if check then InvarGenT.check_annotated annot
+  if check then InvarGenT.check_annotated annot;
+  annot
+
+let assert_scheme ?check expected name source =
+  ignore (infer_scheme ?check expected name source)
 
 (** Asserts that [source] is refused under [Contract.refuse] at [expected_name]
     with a [Contract.Strengthened] verdict whose missing atoms contain
@@ -11725,6 +11730,70 @@ let f : ∀n. Integer n → %s = fun x ->
       (* The type that the arm opens does not leave it. *)
       rejects Type_abduction ("let b = (match some with Ex c -> c) in " ^ h ^ "()");
       rejects Num_abduction (b "Pack z -> of_int z" ^ h ^ "()"));
+  "#1360: a name for a local function does not change what inference accepts" >:: (fun () ->
+      let lists =
+        "datatype List : type * int\ndatacons LNil : ∀a. List(a, 0)\n\
+         datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)\n\
+         external let hd : ∀n, a [1≤n]. List (a, n) → a = \"fun _ -> assert false\"\n" in
+      let arms ?(lambda = "efunction") ?(cases = "match") () =
+        "fun f -> " ^ lambda ^ " LNil -> LNil | LCons (x, l) -> let ys = filter f l in (" ^
+        cases ^ " f x with True -> LCons (x, ys) | False -> ys)" in
+      let filter = "let rec filter = " ^ arms () ^ " in " in
+      let package = "List (a, n) → ∃k[k ≤ n ∧ 0 ≤ k]. List (a, k)" in
+      let filters = "∀n, a. (a → Bool) → " ^ package in
+      let compile annot =
+        List.iter (fun full ->
+            ignore (compile_exported_ml ~funtys:full ~lettys:full annot)) [false; true] in
+      let infers ?(name = "f") scheme body =
+        compile (infer_scheme ~check:true scheme name (lists ^ body ^ "\n")) in
+      (* The six programs of the issue. *)
+      let issue = filter ^ "filter" in
+      infers filters ("let f = " ^ issue);
+      infers filters ("let rec f = " ^ issue);
+      infers ~name:"a" filters ("let a, b = (" ^ issue ^ "), 1");
+      infers filters ("let f, _ = (" ^ issue ^ "), 1");
+      infers ("∀n, a, b. b → (a → Bool) → " ^ package) ("let f = fun u -> (" ^ issue ^ ")");
+      let _, annot = infer_source (lists ^ "let _ = " ^ issue ^ "\n") in
+      (match List.rev annot with
+       | Terms.ILetVal (_, _, _, scheme, _, _, _, _) :: _ ->
+         let actual = Format.asprintf "%a" Terms.pr_typscheme scheme in
+         assert_bool actual (signature_tokens filters = signature_tokens actual)
+       | _ -> assert_failure "no binding");
+      InvarGenT.check_annotated annot;
+      compile annot;
+      (* Neither do other names, an item before it, or the order of the arms. *)
+      infers filters "let g = fun u -> u\nlet f = let rec keep = fun p -> efunction \
+                      LCons (h, t) -> let r = keep p t in \
+                      (match p h with False -> r | True -> LCons (h, r)) \
+                      | LNil -> LNil in keep";
+      infers filters ("let f = let rec filter = " ^ arms ~cases:"ematch" () ^ " in filter");
+      infers filters
+        "let f = let rec filter = fun f -> efunction LNil -> LNil | LCons (x, l) -> \
+         eif f x then let ys = filter f l in LCons (x, ys) else filter f l in filter";
+      (* A local function around it, or after it, has an answer of its own too. *)
+      infers filters ("let f = let rec g = " ^ filter ^ "filter in g");
+      let after = "let rec g = fun p l -> filter p l in g" in
+      infers filters ("let f = " ^ filter ^ after);
+      infers filters ("let f, _ = (" ^ filter ^ after ^ "), 1");
+      infers ("∀n, a, b. b → (a → Bool) → " ^ package) ("let f = " ^ filter ^ "fun u -> " ^ after);
+      infers ("∀n, a. " ^ package) ("let f = " ^ filter ^ "fun l -> filter (fun x -> True) l");
+      (* The package of [g] takes its parameter [a] from the function around it. *)
+      infers filters
+        "let f = fun p -> let rec g = efunction LNil -> LNil | LCons (x, l) -> \
+         let ys = g l in (ematch p x with True -> LCons (x, ys) | False -> ys) in g";
+      (* A renamed parameter would lose its equation with the enclosing one here. *)
+      infers "∀n. Integer n → Bool → ∃k[k ≤ n + 1 ∧ n ≤ k]. Integer k"
+        "let f = fun x -> let rec g = efunction True -> x | False -> x + 1 in g";
+      (* The lengths stay equal where every arm keeps the element. *)
+      infers "∀n, a, b. (a → b) → List (a, n) → List (b, n)"
+        "let f = let rec map = fun f -> function LNil -> LNil \
+         | LCons (x, l) -> LCons (f x, map f l) in map";
+      let rejects reason body = assert_rejects body reason (lists ^ body ^ "\n") in
+      rejects Num_abduction
+        ("let f = let rec filter = " ^ arms ~lambda:"function" () ^ " in filter");
+      rejects Num_abduction ("let f = " ^ filter ^ "fun p l -> let ys = filter p l in hd ys");
+      rejects Type_mismatch
+        ("let f : ∀n, a. (a → Bool) → List (a, n) → List (a, n) = " ^ issue));
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\

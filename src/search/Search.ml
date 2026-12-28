@@ -710,6 +710,17 @@ module Make
                       | _ -> TCons (Extype ex_i, [tpar]);
                 } in
               let esb_formula = map_eqty_types esb_typ in
+              (* The parameters that [esb] writes into an answer belong to the
+                 definition whose body makes the package. The answer for [b] can
+                 name them only inside that definition. The order of the blocks
+                 does not tell: nothing need separate a definition from one
+                 inside or after it, and prenexing then puts both in one block
+                 (#1360). An existential variable is no such parameter. It has one
+                 value, so the answer can name it unless its block is later. *)
+              let out_of_scope b v = match q.cmp_v b v with
+                | Left_of -> true
+                | Same_params -> false
+                | Same_quant | Right_of -> q.uni_v v && not (upward_of v b) in
               let sol1 = Pred.Map.mapi (fun pred (vs, old_phi) ->
                   let i = Pred.id pred in
                   let recover_escaping =
@@ -726,7 +737,7 @@ module Make
                     let ibvs = Hashtbl.find q.b_vs b in
                     let rvs = List.filter (fun v ->
                         VarSet.mem v ibvs && not (List.mem v vs)) fvs in
-                    let nvs = List.filter (fun v -> q.cmp_v b v = Left_of) fvs in
+                    let nvs = List.filter (out_of_scope b) fvs in
                     let nvs =
                       varmap_of_assoc (List.map (fun v -> v, freshen_var v) nvs) in
                     let escaping_sb = Quantifier.renaming_sb nvs in
