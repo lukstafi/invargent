@@ -21516,6 +21516,55 @@ let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let x = some True in let k 
             assert_rejects "u ≤ r" Not_converging
               (prelude ^ {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below x u in below u r)|}));
         ]);
+      "#1354: the parameters of a package match its uses" >::: (
+        let any = {|external let any : ∀k. Bool → Integer k = "fun _ -> 3"
+|} in
+        let below = {|external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun x y -> assert (x <= y); true"
+|} in
+        let arms = {|let k = efunction True -> x | False -> u in let j = efunction True -> u | False -> u in |} in
+        let two = "fun u -> let x = any True in " ^ arms in
+        let accepts label ?main scheme source =
+          label >:: (fun () ->
+            assert_scheme ~check:true scheme "f" source;
+            Option.iter (fun main ->
+                check_neighbour_main label (source ^ "\nlet main = " ^ main)) main) in [
+          accepts "the issue's program" ~main:"(let r = f 5 False in below r 5)"
+            "∀n. Integer n → Bool → ∃.Integer n" (any ^ below ^ "let f = " ^ two ^ "j");
+          accepts "the first package beside the second" "∀n. Integer n → Bool → ∃n.Integer n"
+            (any ^ "let f = " ^ two ^ "k");
+          accepts "three packages" ~main:"(let r = f 5 False in below r 5)"
+            "∀n. Integer n → Bool → ∃.Integer n"
+            (any ^ below ^ "let f = " ^ two ^ "let l = efunction True -> u | False -> u in l");
+          accepts "the packages in the other order" "∀n. Integer n → Bool → ∃.Integer n"
+            (any ^ {|let f = fun u -> let j = efunction True -> u | False -> u in let x = any True in let k = efunction True -> x | False -> u in j|});
+          accepts "a type parameter in place of the index" ~main:"(let r = f (Box 5) True in match r with Box x -> below x 5)"
+            "∀a. Box a → Bool → ∃.Box a"
+            ({|datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
+external let box : ∀a. Bool → Box a = "fun _ -> Obj.magic 0"
+|} ^ below ^ "let f = fun u -> let x = box True in " ^ arms ^ "j");
+          accepts "a type and an index" "∀n, a. a → List (a, n) → Bool → ∃.List (a, n)"
+            ({|datatype List : type * int
+datacons LNil : ∀a. List (a, 0)
+datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
+external let list : ∀k, a. a → List (a, k) = "fun _ -> assert false"
+let f = fun e u -> let x = list e in |} ^ arms ^ "j");
+          accepts "one package, whose type has a sum" "∀n. Integer n → Bool → ∃.Integer (n + 1)"
+            {|external let succ : ∀k. Integer k → Integer (k + 1) = "fun x -> x + 1"
+let f = fun u -> let x = succ u in let j = efunction True -> x | False -> x in j|};
+          accepts "the definition opens the second package" ~main:"f 5" "∀n[n ≤ 5]. Integer n → Bool"
+            (any ^ below ^ "let f = " ^ two ^ "let r = j True in below r 5");
+          accepts "a written type" "∀n. Integer n → Bool → ∃k.Integer k"
+            (any ^ "let f : ∀n. Integer n → Bool → ∃k.Integer k = " ^ two ^ "j");
+          (* No parameter gives the index alone, so the package states what its
+             parameter is. *)
+          accepts "a parameter that is a type with an index" ~main:"(let r = f 5 True in below r 5)"
+            "∀n. Integer n → Bool → ∃k[(Integer n) = (Integer k)].Integer k"
+            (any ^ below ^ "let f, _ = (" ^ two ^ "j), 1");
+          "a use beyond the index is refused" >:: (fun () ->
+            assert_rejects "r <= 4" Num_abduction
+              (any ^ below ^ "let f = " ^ two ^ "j\nlet main = (let r = f 5 True in below r 4)"));
+        ]);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
           let source =
