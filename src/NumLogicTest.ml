@@ -2625,7 +2625,28 @@ let tests = "NumLogic" >::: [
         ~verif_cns:arms [numeric_formula "1≤n ∧ 1≤m", dummy_loc, None] in
     check "no arm refuted" ~keeps:0 (List.map snd arms) ["1≤n ∧ 1≤m"] guard;
     assert_bool "the first choice stands"
-      (implies_cnj (satisfiable_exn guard) (numeric_formula "n≤0")));
+      (implies_cnj (satisfiable_exn guard) (numeric_formula "n≤0"));
+    (* [x≤1/2] keeps the second arm, but leaves the first only [m=1/2]. *)
+    let m = VNam (Int_sort, "m") in
+    let n1 = numeric_formula "n=1" in
+    let full = n1 @ Eq (Lin (1, 1, x), Lin (1, 1, m), dummy_loc)
+                    :: numeric_formula "1≤2 m" in
+    let whole f = let st = satisfiable_exn f in Lazy.from_val st, st in
+    let arms = [Lazy.from_val (satisfiable_exn n1), satisfiable_exn full;
+                whole (n1 @ at 1 2); whole (n1 @ at 1 1)] in
+    let bad = Leq (Cst (1, 1), Lin (1, 1, x), dummy_loc) :: numeric_formula "1≤n" in
+    let guard = negation_elim_pre_solved q ~bvs:(fvs_formula (full @ bad))
+        ~verif_cns:arms [bad, dummy_loc, None] in
+    check "no arm refuted over the integers" ~keeps:0 (List.map snd arms) [] guard;
+    (* The only row allowed proves that [1≤2*i ∧ 2*i≤1] has no integer. *)
+    let arms = [arm "n=1" "1≤2 i"; whole (numeric_formula "n=1 ∧ i=1")] in
+    let bad = List.map (fun s -> numeric_formula s, dummy_loc, None)
+        ["i≤0"; "1≤i ∧ 1≤n"] in
+    let guard = with_search_rows 1 (fun () ->
+        negation_elim_pre_solved q ~bvs:(fvs_formula (numeric_formula "n=i"))
+          ~verif_cns:arms bad) in
+    assert_bool (Format.asprintf "a proven loss is not undecided: got %a" pr_formula guard)
+      (satisfiable_sorted guard));
   "negation_elim orders rows by the refined pivot order (#322)" >:: (fun () ->
     let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n") in
     let q = make_q ~unis:[i; n] [i; n] in

@@ -490,19 +490,25 @@ let negation_elim_pre_solved
       (* A guard that refutes an arm cannot be an answer, while one that
          excludes the premises of every arm still can (#605). A contradiction
          excludes them too, but any guard is better than that. *)
-      let refuted guard = let _, n, _ = score guard in n in
+      let refuted guard =
+        List.length (List.filter (fun (prem, full) ->
+            not (keeps ~on_limit:true guard full) &&
+            (try keeps ~on_limit:true guard (Lazy.force prem)
+             with Terms.Contradiction _ -> false)) verif_cns) in
       let allowed =
         if is_right (satisfiable res) then refuted res else List.length live in
-      let witness ~on_limit state =
+      let undecided = ref None in
+      let witness state =
         (* Decided inside [choose], so that a rejected guard makes it try
            another side of the same forbidden cell. *)
         let accept guard =
-          keeps ~on_limit guard state && refuted guard <= allowed in
+          keeps ~on_limit:true guard state && refuted guard <= allowed &&
+          (keeps ~on_limit:false guard state ||
+           (if !undecided = None then undecided := Some guard; false)) in
         choose_for ~accept [state] in
-      match find_map (witness ~on_limit:false) live with
+      match find_map witness live with
       | Some guard -> guard
-      | None ->
-        Option.value ~default:res (find_map (witness ~on_limit:true) live) in
+      | None -> Option.value ~default:res !undecided in
   try match choose_for live with
     | Some formula -> formula
     | None ->
