@@ -12332,8 +12332,6 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                | _ -> acc, eqs_o, eqs_l)
             | _ -> acc, eqs_o, eqs_l
           else acc, eqs_o, eqs_l) s.ws_orig_params (VarMap.empty, [], []) in
-    let scope_of_refs ref_map =
-      VarMap.fold (fun v _ acc -> VarSet.add v acc) ref_map VarSet.empty in
 
     let witness_sb = ref VarMap.empty in
     let site_ord_ws : (int, (var_name * OrderDefs.term * wref VarMap.t) list) Hashtbl.t =
@@ -12368,7 +12366,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
               let s_refs, eqs_o, _ = site_scheme_refs Order_sort all_hidden_ord s in
               VarMap.union (fun _ a _ -> Some a) base_ord s_refs, eqs_o
             | None -> base_ord, [] in
-          let search_scope = scope_of_refs ref_map in
+          let search_scope = varmap_domain ref_map in
           let comp_prem = extra_prem @ prem_ord in
           let result =
             if comp_branches = [] then
@@ -12419,7 +12417,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
               let s_refs, _, eqs_l = site_scheme_refs Lattice_sort all_hidden_lat s in
               VarMap.union (fun _ a _ -> Some a) base_lat s_refs, eqs_l
             | None -> base_lat, [] in
-          let search_scope = scope_of_refs ref_map in
+          let search_scope = varmap_domain ref_map in
           let comp_prem = extra_prem @ prem_lat in
           let result =
             if comp_branches = [] then
@@ -12614,9 +12612,9 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           (* The checker can name these indices. Eliminating one could leave no
              name for its value, such as [f ⊔ A] when no type shows [f] alone. *)
           let binds = Option.to_list binds in
-          let keep = VarMap.fold (fun v _ vs -> VarSet.add v vs)
+          let keep = varmap_domain
               (varmap_merge (collect_opened_refs Order_sort binds)
-                 (collect_opened_refs Lattice_sort binds)) VarSet.empty in
+                 (collect_opened_refs Lattice_sort binds)) in
           (match decompose_prem ~keep bs prem with
            | None -> ()
            | Some (ty_sb, n_p, o_p, l_p) ->
