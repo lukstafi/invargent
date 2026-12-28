@@ -23,9 +23,24 @@ let type_names = ref CNameMap.empty
 let rec available_name taken name =
   if taken name then available_name taken (name ^ "'") else name
 
+(* OCaml 5.5 reserves word operators as well as keywords. *)
+let reserved_word = function
+  | "and" | "as" | "assert" | "asr" | "begin" | "class" | "constraint"
+    | "do" | "done" | "downto" | "effect" | "else" | "end" | "exception"
+    | "external" | "false" | "for" | "fun" | "function" | "functor" | "if"
+    | "in" | "include" | "inherit" | "initializer" | "land" | "lazy" | "let"
+    | "lor" | "lsl" | "lsr" | "lxor" | "match" | "method" | "mod" | "module"
+    | "mutable" | "new" | "nonrec" | "object" | "of" | "open" | "or"
+    | "private" | "rec" | "sig" | "struct" | "then" | "to" | "true" | "try"
+    | "type" | "val" | "virtual" | "when" | "while" | "with" -> true
+  | _ -> false
+
 (* Locally abstract types and concrete type constructors share OCaml's
    namespace. Map a, a', ... to the successive available names in that
-   sequence so an escape cannot collide with another binder. *)
+   sequence so an escape cannot collide with another binder. A reserved word
+   takes a prefix instead, so that the legal begin' keeps its name beside it.
+   No written type variable starts with [v], and OCaml rejects a leading [_]
+   in [type _begin .]. *)
 let local_type_name name =
   let available = available_name (fun n ->
       n = "unit" || CNameMap.exists (fun _ concrete -> n = concrete) !type_names) in
@@ -34,7 +49,7 @@ let local_type_name name =
     if n > 0 && name.[n-1] = '\'' then
       available (escape (String.sub name 0 (n-1)) ^ "'")
     else available name in
-  escape name
+  if reserved_word name then available ("var_" ^ name) else escape name
 
 (* A neat hack: the [VId] variables should only be those existential
    variables that have not been, and should not be, generalized. *)
@@ -47,18 +62,6 @@ let pr_tyvar ppf v =
   | VId _ ->
     assert (not !altsyn);
     fprintf ppf "_"
-
-(* OCaml 5.5 reserves word operators as well as keywords. *)
-let reserved_word = function
-  | "and" | "as" | "assert" | "asr" | "begin" | "class" | "constraint"
-    | "do" | "done" | "downto" | "effect" | "else" | "end" | "exception"
-    | "external" | "false" | "for" | "fun" | "function" | "functor" | "if"
-    | "in" | "include" | "inherit" | "initializer" | "land" | "lazy" | "let"
-    | "lor" | "lsl" | "lsr" | "lxor" | "match" | "method" | "mod" | "module"
-    | "mutable" | "new" | "nonrec" | "object" | "of" | "open" | "or"
-    | "private" | "rec" | "sig" | "struct" | "then" | "to" | "true" | "try"
-    | "type" | "val" | "virtual" | "when" | "while" | "with" -> true
-  | _ -> false
 
 (* Ordinary datatype names and locally abstract types start with a letter,
    so a leading [_] keeps Match distinct from Match_ and Match'. *)
@@ -154,28 +157,32 @@ and pr_fun_ty ppf ty = match ty with
     fprintf ppf "(%a)" pr_ty ty
   | _ -> pr_ty ppf ty
 
-let pr_typscheme ppf ((vs, phi, ty), nested_free_vars) =
+let has_type_params (vs, _, _) =
+  List.exists (fun v -> var_sort v = Type_sort) vs
+
+(* The variables that OCaml binds, with the rest of the quantifier in comments. *)
+let pr_type_params ppf (vs, phi) =
+  let pr_param ppf v =
+    if var_sort v = Type_sort then pr_tyvar ppf v
+    else fprintf ppf "(*%a*)" pr_tyvar v in
+  pp_print_list ~pp_sep:(fun ppf () -> pp_print_char ppf ' ') pr_param ppf vs;
+  if phi<>[] then fprintf ppf " (*%a*)" pr_formula phi
+
+let pr_typscheme ppf ((vs, phi, ty as tysch), nested_free_vars) =
   assert (not (!altsyn && nested_free_vars));
-  let haspms = List.exists (fun v->var_sort v = Type_sort) vs in
+  let haspms = has_type_params tysch in
   if (phi=[] && vs=[]) then pr_ty ppf ty
   else (
     if haspms && not !altsyn then fprintf ppf "@[<0>type "
     else if vs<>[] && not !altsyn then fprintf ppf "(*@[<0>type "
     else if haspms then fprintf ppf "@[<0>"
     else fprintf ppf "(*@[<0>";
-    List.iter
-      (fun v->
-         if var_sort v=Type_sort || not haspms
-         then fprintf ppf "%a " pr_tyvar v
-         else fprintf ppf "(*%a*) " pr_tyvar v)
-      vs;
-    if phi<>[]
-    then
-      if haspms then fprintf ppf "(*%a*). " pr_formula phi
-      else fprintf ppf "[%a].*) " pr_formula phi
-    else
-      if haspms then fprintf ppf ". "
-      else fprintf ppf ".*) ";
+    if haspms then
+      fprintf ppf "%a%s. " pr_type_params (vs, phi) (if phi=[] then " " else "")
+    else (
+      List.iter (fprintf ppf "%a " pr_tyvar) vs;
+      if phi<>[] then fprintf ppf "[%a].*) " pr_formula phi
+      else fprintf ppf ".*) ");
     fprintf ppf "%a@]" pr_ty ty)
 
 let pr_typsig ppf (vs, phi, ty) =
@@ -1378,15 +1385,23 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
       collect_pat_annots ctx ~shadowable ~pat_annots:top_pat_annots
         IntMap.empty None p;
     let export_pat_type = lookup_owner !top_pat_annots in
+    let pr_body ppf = pr_expr ctx ~cons_annots ~pat_annots funtys lettys ppf e in
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
-    fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %a@]@\n"
-      (pr_export_pat ~export_var:value_name ~export_pat_type
-         ~export_cons_name:(constructor_name ctx) bools) p
-      (if vdef then "" else "(*")
-      pr_typscheme (tysch, false) (if vdef then "" else "*)")
-      (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) e;
+    (match p, tysch with
+     | One _, (vs, phi, ty) when has_type_params tysch ->
+       (* OCaml allows [type a .] only on a variable. The body still needs the
+          names: its annotations can use them, and a GADT match refines them. *)
+       fprintf ppf "@[<2>let _ =@ fun (type %a) ->@ (%t :@ %a)@]@\n"
+         pr_type_params (vs, phi) pr_body pr_ty ty
+     | _ ->
+       fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %t@]@\n"
+         (pr_export_pat ~export_var:value_name ~export_pat_type
+            ~export_cons_name:(constructor_name ctx) bools) p
+         (if vdef then "" else "(*")
+         pr_typscheme (tysch, false) (if vdef then "" else "*)")
+         pr_body);
     assert (CNames.is_empty defining);
     let bound_env =
       List.map (fun (x, s) -> x, (scheme_to_oscheme ctx s, vdef)) bound_schs in
