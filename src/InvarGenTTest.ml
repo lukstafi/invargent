@@ -11778,6 +11778,9 @@ let f : ∀n. Integer n → %s = fun x ->
       infers filters
         "let f = fun p -> let rec g = efunction LNil -> LNil | LCons (x, l) -> \
          let ys = g l in (ematch p x with True -> LCons (x, ys) | False -> ys) in g";
+      (* A renamed parameter would lose its equation with the enclosing one here. *)
+      infers "∀n. Integer n → Bool → ∃k[k ≤ n + 1 ∧ n ≤ k]. Integer k"
+        "let f = fun x -> let rec g = efunction True -> x | False -> x + 1 in g";
       (* The lengths stay equal where every arm keeps the element. *)
       infers "∀n, a, b. (a → b) → List (a, n) → List (b, n)"
         "let f = let rec map = fun f -> function LNil -> LNil \
