@@ -21957,8 +21957,12 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
           assert_scheme "Pack → Integer 1" "f" (packed "[n ≤ 3]" ^ at_four);
           (* The answers repeat, but a later pass would do other work. *)
           keeps_advice "before the last phase" (rounds 5) (packed "" ^ at_four);
+          keeps_advice "the answers still change in the last phase" (rounds 8)
+            (nat ^ positive_and_below ^
+             "let rec g = efunction Z -> 0 | S t ->\n\
+             \  let r = g t in let u = below r 7 in r + 1\n");
           let capped_pair = input_file (example_path "capped_pair" ^ ".gadt") in
-          keeps_advice "the answers still change" [] capped_pair;
+          keeps_advice "a higher limit helps" [] capped_pair;
           let status, out = run_invargent_cli_on_source
               ("-no_ml" :: "-no_check" :: rounds 24) capped_pair in
           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
