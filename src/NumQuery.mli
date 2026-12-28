@@ -82,9 +82,15 @@ val constant_witness :
     integer comparison. Return the sampled input equalities, payload and
     instantiated atom, or [None] on a miss or limit. The refutation
     is a shortcut: a step that exhausts the samples, or the [max_rows]
-    cells built between them, goes to the search. *)
+    cells built between them, goes to the search. [witness value inputs cell]
+    finds a sample, the values of [value] and [inputs] at an integer point of
+    [cell]. The default solves [cell]. A test gives one that fails, because no
+    formula makes a lookup fail. *)
 val refuted_package_bound :
-  max_rows:int -> inputs:NumDefs.term list -> result:Defs.var_name ->
+  max_rows:int ->
+  ?witness:(NumDefs.term -> NumDefs.term list -> NumDefs.formula -> Defs.loc ->
+            (NumDefs.term * NumDefs.formula) option) ->
+  inputs:NumDefs.term list -> result:Defs.var_name ->
   admission:NumDefs.formula -> post:NumDefs.formula -> bands:NumDefs.formula list ->
   required:NumDefs.formula -> successor:NumDefs.formula -> Defs.loc ->
   (NumDefs.formula * NumDefs.term * NumDefs.atom) option

@@ -683,10 +683,9 @@ let close_strict { closed; strict } =
    the successor. Each further way adds one to the shared total. *)
 let package_input_samples = 8
 
-let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~required ~successor loc =
-  let complement = function
-    | [a] -> (match int_complement a with Some b -> b | None -> raise Not_found)
-    | _ -> raise Not_found in
+let refuted_package_bound ~max_rows ?(witness = witness_at_inputs ~max_rows ~integer:true)
+    ~inputs ~result ~admission ~post ~bands ~required ~successor loc =
+  let complement = function [a] -> int_complement a | _ -> None in
   (* A query can run out of rows or overflow a coefficient. It then has no
      answer, but must not end the search: another sample can still refute. *)
   let attempt query =
@@ -696,9 +695,9 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
   let project f = attempt (fun () ->
       List.map close_strict (f ~charge:(row_charge (Some max_rows)))) in
   try
-    let live = List.map complement bands in
+    let live = List.filter_map complement bands in
     let premise = live @ required @ admission @ post in
-    if bands = [] || var_sort result <> Int_sort ||
+    if bands = [] || List.compare_lengths live bands <> 0 || var_sort result <> Int_sort ||
        VarSet.mem result (fvs_formula admission) ||
        List.exists (fun t -> VarSet.mem result (fvs_term t) || is_nonlinear_term t) inputs ||
        List.exists is_nonlinear_atom (premise @ successor)
@@ -764,8 +763,7 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
     let rec search left = function
       | (_,[]) :: rest -> search left rest
       | (bound,(cell :: cells as region)) :: rest when left > 0 ->
-        (match Option.join (attempt (fun () ->
-             witness_at_inputs ~max_rows ~integer:true opened_result inputs cell loc)) with
+        (match Option.join (attempt (fun () -> witness opened_result inputs cell loc)) with
          | None -> search left ((bound,cells) :: rest)
          | Some (payload,fixed) ->
            (* Keep the input and payload. The recursive call can choose
@@ -785,7 +783,7 @@ let refuted_package_bound ~max_rows ~inputs ~result ~admission ~post ~bands ~req
                    (outside (other_payloads ~excluded:(answer <> None) admission payload) fixed)))
       | _ -> None in
     search (package_input_samples + List.length regions - 1) regions
-  with Not_found | Projection_limit _ | Coefficient_overflow _ -> None
+  with Projection_limit _ | Coefficient_overflow _ -> None
 
 let bounded_integer_points ~max_rows ~max_points value formulas loc =
   let charge = row_charge (Some max_rows) in
