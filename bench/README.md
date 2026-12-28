@@ -263,6 +263,9 @@ target. The next run on two hosts will therefore change the following.
 - **`search_faults/` and `checker_solvers.csv`.** Measure both again. The first
   is bound to the new `ablation.csv`. The second must cover the
   searches of `results.csv`, or `test_gen_numbers.py` fails.
+- **`floor_division.csv` and `floor_division.md`.** An inferred bound on an
+  integer index is now whole (#1292). One row changes: the universal variant of
+  `liquid_bsearch_simpler` has `n ≤ 3` for `n ≤ (7/2)`.
 - **The paper.** `\NSteeredPrograms` falls from 14 to 1 and `\NAutoPrograms`
   rises from 0 to 10. C2 covers two tiers and has its own counts:
   `\NClaimSteeredPrograms` falls from 11 to 1 and `\NClaimAutoPrograms` rises
@@ -277,6 +280,12 @@ target. The next run on two hosts will therefore change the following.
   \texttt{limit\_\allowbreak result\_\allowbreak keys} changes under \texttt{fixed\_\allowbreak for\_\allowbreak retry} and \texttt{unsplit\_\allowbreak retry} because of a limit: its answer needs neither.
   With either retry off, most failed attempts search about three times as far, and the attempts together exhaust the numeric work limit they share before the one that succeeds.
   With \texttt{-num\_abduction\_timeout 40}, the search accepts the program at the same type with either retry off.
+  ```
+  In the same file, §7.4 quotes the floor-division row. With the new table, its
+  sentence on `bsearch` becomes:
+
+  ```tex
+  The accepted \texttt{bsearch} variants narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 3$, \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$, and \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} to arrays of length~$1$).
   ```
 - **The artifact.** `package_artifact.py` packs `auto_settings.tsv` once
   `results.csv` has `-auto` rows.
