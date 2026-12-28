@@ -567,9 +567,9 @@ let local_functions body annotated =
    does not take. Then the two share no input, and the report is at fault when
    the filling fits it for no input at all. *)
 let excluded_by ?(callers = false) ?(values = wide_window) ~body r {alternatives; _} (types, annotated) =
-  (* A result can show a local function, so the item's type has its parameters
-     too. The function's own type comes first, since each one names the choice of
-     the callers differently. *)
+  (* A result can show a local function, and then the item's type has its
+     parameters too. Only one of the two types counts for a parameter, since each
+     has a variable of its own for what the callers choose. *)
   let functions = local_functions body annotated @ [body, List.assoc r.Holes.item types] in
   let rename = List.fold_left (fun sb v -> Defs.VarMap.add v
                                   (Defs.VNam (Defs.var_sort v, "filled " ^ Defs.var_str v)) sb)
@@ -2979,13 +2979,16 @@ let claims_inside_a_result =
     ["((fun k -> ?), True)"; "let rec h = fun k -> ? in (h, True)";
      "let rec h = fun k -> ? in let n = h in (n, True)"]
 
+(* The goal [Integer n] and two requirements that a report can have with it. *)
+let integer_goal, at_least_0, at_most_3 =
+  let n = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, "n")) in
+  let at_most a b = Terms.A (Num_atom (NumDefs.Leq (a, b, Defs.dummy_loc))) in
+  Terms.(TCons (CNam "Integer", [num n])), at_most (NumDefs.Cst (0, 1)) n, at_most n (NumDefs.Cst (3, 1))
+
 (* Reports before #1317 on a hole in a local function, with the fillings of the
    first pass that contradict each one (#1335). *)
 let claims_in_a_local_function =
-  let any name = name, Terms.TVar (Defs.VNam (Defs.Type_sort, name)) in
-  let n = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, "n")) in
-  let at_least_0 = Terms.A (Num_atom (NumDefs.Leq (Cst (0, 1), n, Defs.dummy_loc)))
-  and at_most_3 = Terms.A (Num_atom (NumDefs.Leq (n, Cst (3, 1), Defs.dummy_loc))) in [
+  let any name = name, Terms.TVar (Defs.VNam (Defs.Type_sort, name)) in [
     {|let f = fun u -> let rec g = fun k -> ? in let _ = g 0 + 1 in 0|}, [any "k"], [], "k";
     {|let f = fun u -> let rec g = fun k -> ? in let _ = g 0 + 1 in let _ = g True in 0|},
     [any "k"], [], "k";
@@ -2997,7 +3000,7 @@ let claims_in_a_local_function =
     (* The two parameters [k] have nothing to do with each other. *)
     {|let f = fun u -> let rec h = fun k -> (fun x -> let _ = neg x in x) ? in let rec c = fun k -> below (h k) 3 in let _ = h 5 in 0|},
     [any "k"], [at_most_3], "k k+1 k-1 -k 4-k";
-  ], Terms.(TCons (CNam "Integer", [num n]))
+  ]
 
 let claimed ?(requires = []) parameters goal r =
   {r with Holes.status = Holes.Goal; goal = Some goal; requires;
@@ -3010,24 +3013,31 @@ let check_claim_inside_a_result (source, parameters, goal) =
   | found -> assert_failure (sp "k does not refute the report on %s: %s" source
                                (Option.fold ~none:"no report" ~some:(fun (_, v) -> show_verdict v) found))
 
-let check_claim_in_a_local_function goal (source, parameters, requires, labels) =
+let check_claim_in_a_local_function (source, parameters, requires, labels) =
   assert_equal ~msg:source ~printer:(Option.fold ~none:"no report" ~some:show_verdict)
     (Some (Excludes labels))
-    (Option.map snd (judge ~claim:(claimed ~requires parameters goal) source))
+    (Option.map snd (judge ~claim:(claimed ~requires parameters integer_goal) source))
 
-(* No filling contradicts these reports. A plain [let] has one type for all its
-   calls, so its parameter is what the call passes. *)
-let check_kept_in_a_local_function goal =
-  let any = Terms.TVar (Defs.VNam (Defs.Type_sort, "k")) in
-  List.iter (fun source ->
-      let claim = claimed ["k", any] goal in
-      assert_equal ~msg:source ~printer:(Option.fold ~none:"no report" ~some:show_verdict)
-        (Some Agrees) (Option.map snd (judge ~claim source));
-      assert_equal ~msg:source ~printer:(Option.fold ~none:"no further filling" ~some:(String.concat " "))
-        (Some []) (judge_again ~claim source))
-    ({|let f = fun u -> let rec g = fun k -> ? in let _ = g True + 1 in 0|}
-     :: {|let f = fun u -> let g = fun k -> ? in let _ = g 0 + 1 in 0|}
-     :: withheld_right)
+(* Reports with this goal on a hole in a local function that no filling
+   contradicts. *)
+let kept_in_a_local_function = [
+  {|let f = fun u -> let rec g = fun k -> ? in let _ = g True + 1 in 0|}, [];
+  (* A plain [let] has one type for all its calls, so [k] is what the call passes. *)
+  {|let f = fun u -> let g = fun k -> ? in let _ = g 0 + 1 in 0|}, [];
+  (* With [k] in the hole, no call can pass 4. *)
+  {|let f = fun u -> let rec g = fun k -> (fun x -> below x 3) ? in 0|}, [at_most_3];
+  (* The calls do not choose the type of [k], which is that of [x]. *)
+  "external let any : ∀a. () → a = \"fun () -> assert false\"\n"
+  ^ {|let f = fun u -> let x = any () in let rec g = fun k -> let _ = Two (k, x) in ? in let _ = positive (g x) in 0|},
+  [at_least_0];
+] @ List.map (fun source -> source, []) withheld_right
+
+let check_kept_in_a_local_function (source, requires) =
+  let claim = claimed ~requires ["k", Terms.TVar (Defs.VNam (Defs.Type_sort, "k"))] integer_goal in
+  assert_equal ~msg:source ~printer:(Option.fold ~none:"no report" ~some:show_verdict)
+    (Some Agrees) (Option.map snd (judge ~claim source));
+  assert_equal ~msg:source ~printer:(Option.fold ~none:"no further filling" ~some:(String.concat " "))
+    (Some []) (judge_again ~claim source)
 
 let check_refuted_again (source, parameters, goal, requires, label) =
   let claim = claimed ~requires parameters goal in
@@ -3711,9 +3721,8 @@ let tests = suite_name >::: [
     "#1267: a filling refutes a report inside the result" >:: (fun () ->
         List.iter check_claim_inside_a_result claims_inside_a_result);
     "#1335: a filling refutes a report in a local function" >:: (fun () ->
-        let claims, goal = claims_in_a_local_function in
-        List.iter (check_claim_in_a_local_function goal) claims;
-        check_kept_in_a_local_function goal);
+        List.iter check_claim_in_a_local_function claims_in_a_local_function;
+        List.iter check_kept_in_a_local_function kept_in_a_local_function);
     "#1254: fillings of the second pass that refute a wrong report" >:: (fun () ->
         List.iter check_refuted_again claims_refuted_again;
         check_kept_again ());
