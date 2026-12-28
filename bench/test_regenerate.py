@@ -580,6 +580,17 @@ class FaultStudy(unittest.TestCase):
                          {*regen.files_for_comparison(False), "mutation/plan.csv",
                           "mutation/results.csv", "mutation/annotated.csv"})
 
+    def test_only_floor_division_gets_the_longer_limit(self):
+        for subset in (False, True):
+            _, commands, _ = self.host(True, subset=subset)
+            limits = {}
+            for cmd in commands:
+                if "--infer-timeout" in cmd:
+                    script = Path(next(word for word in cmd if word.endswith(".py"))).name
+                    limits.setdefault(script, set()).add(cmd[cmd.index("--infer-timeout") + 1])
+            with self.subTest(subset=subset):
+                self.assertEqual(limits, {"evaluate.py": {"180"}, "floor_division.py": {"600"}})
+
     def test_refused_mutation_study_stops_before_the_long_steps(self):
         _, commands, _ = self.host(True, mutation=True)
         self.assertEqual(self.steps, ["check_patches", *commands[:3], "check_auto_winners",

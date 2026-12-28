@@ -209,7 +209,10 @@ def run(out, subset, mutation, faults):
             ablation = sample / "ablation.csv"
         run_fault_study(out, revision, ablation, FAULT_SAMPLE if subset else ())
     evaluate("--entry", "any", *checked, *selected)
-    evaluate(*limits, *(FLOOR_SAMPLE if subset else ()), script="floor_division.py")
+    # liquid_fft.existential.hoisted is refused only after minutes. At 180 s one
+    # host could time out where the other refuses, and the comparison would fail.
+    evaluate("--infer-timeout", "600", "--check-timeout", "60000",
+             *(FLOOR_SAMPLE if subset else ()), script="floor_division.py")
     evaluate("--round-trip", *limits, *selected)
     for name, path in repeats(subset):
         print(f"{path} load {os.getloadavg()}", file=sys.stderr)
