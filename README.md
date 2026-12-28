@@ -220,7 +220,7 @@ The report stays in three cases:
 
 Two calls can also need one type at the hole. With `Any ?` as the body of `g`, where `Any` takes an `Integer n` to a `Plain n`, `Two (g 0, g 1)` admits `0` but not `k`. The compiler follows each chain of calls from the hole. When two chains give the hole's type a common variable and one of them changes an argument, the hole is unavailable. The rule does not compare the arguments of different chains. So with `let rec a = g`, the hole is unavailable for `Two (a 0, g 0)` too, although `k` fits. The same goes for a loop that calls itself with its own argument, `let rec loop = fun x -> match u with True -> loop x | False -> g x`.
 
-A chain ends where a recursive call would repeat it. After 64 steps the compiler stops following calls, and the report then stands without this comparison.
+A chain ends where a recursive call would repeat it. After 64 steps the compiler stops following calls. A call that it has not followed can ask for anything, so the hole is then unavailable. Only a hole of any type can keep its report, because the check in [Holes of any type](#holes-of-any-type) reads all the calls.
 
 The rule looks at the types of the arguments and not at whether a filling can use them. So `let rec g = fun _ -> ? in g 0 + 1` has no report either, although no filling can name the argument. Nor does `fun b -> b ?` when a call passes it a function on integers, although `b` gives no value of the hole's type.
 
@@ -246,7 +246,7 @@ With `-allow_dead_code`, the check is off and no report has the note.
 
 A hole that nothing constrains has any type, and then the types of the variables in its scope fit too. In `fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)`, where `Two` takes two values of one type, `0` fills the hole but `k` does not, since it is an integer in one call and a boolean in the other. The report therefore says that the hole is unavailable.
 
-To decide this, `invargent` tries fillings built from the scope. Where the check cannot tell, the report stays "any type". This is so where two arms of a `match` contradict each other's types.
+To decide this, `invargent` tries fillings built from the scope. Where the check cannot tell, the report stays "any type". This is so where two arms of a `match` contradict each other's types. If the compiler has also [stopped following calls](#the-result-of-a-local-function), the hole is unavailable.
 
 The types of the fillings can grow exponentially, as when `fun t -> g (g t)` is itself composed in the same way a few times over. As it tries the fillings for one hole, the check walks at most a million type constructors and variables. Past that, it reports the hole as unavailable. The count leaves out two kinds of copies: the types of the variables in scope, which the check copies once beforehand, and the types at the calls, which it copies once in each of its passes over the definition.
 

@@ -1967,11 +1967,33 @@ let f : Eq (Integer 0, Bool) → Bool = fun k -> let h = (function Refl -> ?) in
    paths from its calls. *)
 let limited =
   {|let rec h = fun k -> (fun x -> let _ = neg x in let m = (match u with True -> 0 | False -> 0) in x) ? in |}
-let doubled ?(argument = "k") n =
+let doubled ?(argument = "k") ?(pair = "Two ") n =
   sp "let rec a0 = fun k -> h %s in let rec b0 = fun k -> h %s in " argument argument
   ^ String.concat "" (List.init n (fun i ->
-      let both = sp "fun k -> Two (a%d k, b%d k)" i i in
+      let both = sp "fun k -> %s(a%d k, b%d k)" pair i i in
       sp "let rec a%d = %s in let rec b%d = %s in " (i + 1) both (i + 1) both))
+
+let unread_result =
+  "unavailable: hole requirement depends on an unresolved branch"
+
+(* Five doublings pass the limit on the calls that the compiler follows, and four
+   do not. The pairs ask nothing of the hole. *)
+let integer_result = {|let f = fun u -> let rec h = fun k -> (fun x -> let _ = neg x in x) ? in |}
+let paired ?argument n = doubled ?argument ~pair:"" n
+
+(* Programs that ask something of the hole past that limit (#1334), each with a
+   filling that inference refuses and one that it accepts. Reports before
+   #1334 admitted both. *)
+let past_the_limit = [
+  integer_result ^ paired 5 ^ "let m = fun s -> Two (h 0, h 1) in 0", "k", "zero";
+  (* No call changes an argument here. *)
+  {|let f = fun u -> let rec h = fun () -> (fun x -> let _ = neg x in x) ? in |}
+  ^ paired ~argument:"()" 5 ^ "let rec c = fun x -> positive (h ()) in 0", "minus", "zero";
+  (* The arms of [q] contradict each other's types, so the check of the scope
+     does not tell which types the hole can have. *)
+  {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun () -> ? in |}
+  ^ paired ~argument:"()" 5 ^ "let _ = h () + 1 in 0", "True", "zero";
+]
 
 (* The program of #1210. *)
 let beside_package =
@@ -2123,6 +2145,15 @@ let named = [
     (* The call passes the same argument, so the hole has its type. *)
     {|let rec g = fun u -> let _ = positive u in let a = g u in let _ = Two (a, 0) in ?|},
     "Integer 0", Agrees;
+  ];
+  "#1334: more calls than the compiler follows",
+  List.map (fun (source, _, _) -> source, unread_result, Refused) past_the_limit @ [
+    (* Without the last call of the first program, [Integer n] would be right.
+       The compiler cannot tell the two apart. *)
+    integer_result ^ paired 5 ^ "0", unread_result, Refused;
+    integer_result ^ paired 4 ^ "0", "Integer n", Agrees;
+    (* The check of the scope reads all the calls. *)
+    {|let f = fun u -> let rec h = fun k -> ? in |} ^ paired 5 ^ "0", "any type", Agrees;
   ];
   other_call, List.map (fun (source, _) -> source, other_result, Refused) other_instances @ [
     (* The report shows [a : Integer n], and [a + 1] fits too. *)
@@ -3109,6 +3140,15 @@ let show_outcome = function
   | Accepted -> "Accepted" | Mismatch -> "Mismatch"
   | Out_of_range -> "Out_of_range" | Gave_up -> "Gave_up"
 
+(* Inference refuses the first filling and accepts the second. *)
+let check_told_apart (source, refused, fits) =
+  assert_equal ~msg:(fits ^ " in " ^ source) ~printer:show_outcome Accepted (fill source fits);
+  (* [Gave_up] would not show that inference refuses the filling. *)
+  match fill source refused with
+  | Mismatch | Out_of_range -> ()
+  | Accepted | Gave_up as outcome ->
+    assert_failure (sp "%s in %s: %s" refused source (show_outcome outcome))
+
 let check_scope (_, source, open_fillings, fits) =
   let report = match report_of source with
     | None -> assert_failure ("inference does not finish " ^ source)
@@ -3748,15 +3788,10 @@ let tests = suite_name >::: [
             assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
               (fill source filling)) other_local_instances);
     "#1317: a filling with different types at two chains of calls" >:: (fun () ->
-        List.iter (fun (source, _, differs, fits) ->
-            assert_equal ~msg:(fits ^ " in " ^ source) ~printer:show_outcome Accepted
-              (fill source fits);
-            (* [Gave_up] would not show that inference refuses the filling. *)
-            match fill source differs with
-            | Mismatch | Out_of_range -> ()
-            | Accepted | Gave_up as outcome ->
-              assert_failure (sp "%s in %s: %s" differs source (show_outcome outcome)))
+        List.iter (fun (source, _, differs, fits) -> check_told_apart (source, differs, fits))
           shared_types);
+    "#1334: a filling that a call past the limit refuses" >:: (fun () ->
+        List.iter check_told_apart past_the_limit);
     "#1317: right reports that the rule withholds" >:: (fun () ->
         List.iter (fun source ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
