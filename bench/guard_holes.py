@@ -348,7 +348,9 @@ def probe(mode, row, source, tests=None):
                              check=True)
     except subprocess.TimeoutExpired as exc:
         if tests is not None:
-            tests += read_charges(exc.stderr or b"")
+            # The timeout can cut the last line anywhere, even within a number.
+            trace = exc.stderr or b""
+            tests += read_charges(trace[:trace.rfind(b"\n") + 1])
         return "timeout"
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"{mode} {name}: {exc}: {exc.stderr!r}") from exc

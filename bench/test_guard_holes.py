@@ -708,11 +708,13 @@ let band : ∀n. Integer n → () = fun x -> if 0 <= x && x <= 5 then need_band 
             "# charges sites: tested=2 untested=1"])
 
     def test_a_timeout_keeps_the_finished_tests(self):
-        trace = b"TRACE item f guard_confirmation\nTRACE guard_confirmation charges=5 limit=none\nTRACE it"
-        tests = []
-        with patch.object(gh.subprocess, "run", side_effect=subprocess.TimeoutExpired("probe", 600, stderr=trace)):
-            self.assertEqual(gh.probe("report", ROW, b"", tests), "timeout")
-        self.assertEqual(tests, [(5, None)])
+        finished = b"TRACE item f guard_confirmation\nTRACE guard_confirmation charges=5 limit=none\n"
+        for cut in (b"", b"TRACE guard_confirmation charges=7 lim", b"TRACE guard_confirmation charges=7 limit=10"):
+            tests = []
+            timeout = subprocess.TimeoutExpired("probe", 600, stderr=finished + cut)
+            with self.subTest(cut=cut), patch.object(gh.subprocess, "run", side_effect=timeout):
+                self.assertEqual(gh.probe("report", ROW, b"", tests), "timeout")
+                self.assertEqual(tests, [(5, None)])
 
     def test_an_unknown_charges_line_is_refused(self):
         with self.assertRaisesRegex(ValueError, "unexpected charges line"):
