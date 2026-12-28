@@ -38,17 +38,18 @@ let reserved_word = function
 (* Locally abstract types and concrete type constructors share OCaml's
    namespace. Map a, a', ... to the successive available names in that
    sequence so an escape cannot collide with another binder. A reserved word
-   is not available. *)
+   takes a prefix instead, so that the legal begin' keeps its name beside it.
+   No written type variable starts with [v], and OCaml rejects a leading [_]
+   in [type _begin .]. *)
 let local_type_name name =
   let available = available_name (fun n ->
-      n = "unit" || reserved_word n
-      || CNameMap.exists (fun _ concrete -> n = concrete) !type_names) in
+      n = "unit" || CNameMap.exists (fun _ concrete -> n = concrete) !type_names) in
   let rec escape name =
     let n = String.length name in
     if n > 0 && name.[n-1] = '\'' then
       available (escape (String.sub name 0 (n-1)) ^ "'")
     else available name in
-  escape name
+  if reserved_word name then available ("var_" ^ name) else escape name
 
 (* A neat hack: the [VId] variables should only be those existential
    variables that have not been, and should not be, generalized. *)

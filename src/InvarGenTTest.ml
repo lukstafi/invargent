@@ -22730,10 +22730,16 @@ let _ =
   let rec tail : ∀n,a. List (a, n) → ∃k[0≤k ∧ k≤n]. List (a, k) =
     efunction LNil -> LNil | LCons (_, l) -> l in
   tail|}, "let _ = fun (type (*n*) a) ->";
-            (* The escaped names stay distinct, and named values escape too. *)
-            "reserved words", {|let _ : ∀begin, begin'. begin → begin' → begin = fun x _ -> x
-let f : ∀begin, begin'. begin → begin' → begin = fun x _ -> x|},
-            "let _ = fun (type begin' begin'') ->";
+            "reserved word", "let _ : ∀begin, begin'. begin → begin' → begin = fun x _ -> x",
+            "let _ = fun (type var_begin begin') ->";
+            "reserved word beside a datatype", {|datatype Var_begin
+datacons B : Var_begin
+let _ : ∀begin. begin → Var_begin → begin = fun x B -> x|},
+            "let _ = fun (type var_begin') -> ((fun x B -> x)";
+            "named value, reserved word", "let f : ∀begin. begin → begin = fun x -> x",
+            "let f : type var_begin . (var_begin -> var_begin) =";
+            "named value, primed word", "let f : ∀begin'. begin' → begin' = fun x -> x",
+            "let f : type begin' . (begin' -> begin') =";
             (* These keep their annotation: they bind no type variable. *)
             "numeric scheme", "let _ = fun x -> x + 1", "let _ : (*type n .*)";
             "no scheme", "let _ = 1", "let _ : (* 1 *) integer = 1" ]);
