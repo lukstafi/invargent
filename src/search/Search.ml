@@ -695,7 +695,7 @@ module Make
                  name them only inside that definition. The order of the blocks
                  does not tell: nothing need separate a definition from one
                  inside or after it, and prenexing then puts both in one block
-                 (#1360). *)
+                 (#1360). [upward_of] knows only universal binders. *)
               let out_of_scope b v = match q.cmp_v b v with
                 | Left_of -> true
                 | Same_params -> false
