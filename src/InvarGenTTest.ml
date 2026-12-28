@@ -21846,6 +21846,8 @@ datacons C : Arm
 |} in
         let j = "let j = efunction True -> u | False -> u in "
         and k = "let k = efunction True -> 3 | False -> u in " in
+        let opens l j =
+          Printf.sprintf "let %s = efunction True -> %s True | False -> %s False in " l j j in
         let accepts label ?main scheme source =
           label >:: (fun () ->
             assert_scheme ~check:true scheme "f" source;
@@ -21883,6 +21885,13 @@ let f = fun u -> |} ^ j ^ "let s = j True in match s with Box x -> x + 1");
           (* The base typed this one as [∃a.∃.a]. *)
           accepts "both arms return an opened package" "∀a. a → Bool → ∃.a"
             ("let f = fun u -> " ^ j ^ "let l = efunction True -> j True | False -> j False in l");
+          accepts "a chain of three packages" "∀a. a → Bool → ∃.a"
+            ("let f = fun u -> " ^ j ^ opens "k" "j" ^ opens "l" "k" ^ "l");
+          accepts "the result of a chain of four packages in a sum" "∀n. Integer (n + -1) → Integer n"
+            ("let f = fun u -> " ^ j ^ opens "k" "j" ^ opens "l" "k" ^ opens "m" "l" ^ "let s = m True in s + 1");
+          accepts "a chain that starts from constants" ~main:"(let r = f True True in below r 4)"
+            "∀a. a → Bool → ∃n[3 ≤ n ∧ n ≤ 4].Integer n"
+            (below ^ "let f = fun u -> let j = efunction True -> 3 | False -> 4 in " ^ opens "k" "j" ^ opens "l" "k" ^ "l");
           accepts "the result of an arm that opens a package in a sum" ~main:"(let _ = below (f 5) 6 in below 6 (f 5))"
             "∀n. Integer (n + -1) → Integer n"
             (below ^ "let f = fun u -> " ^ j ^ "let l = efunction True -> j True | False -> u in let s = l True in s + 1");

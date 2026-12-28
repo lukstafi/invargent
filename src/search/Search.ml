@@ -556,8 +556,9 @@ module Make
                 | Eqty (v, tpar, _) when v = tdelta' ->
                   Some (Eqty (u.param, tpar, u.loc))
                 | _ -> None) post) (opened br) in
-        (* The initial answer for a package joins the arms whose type is known.
-           An arm that opens a package without an answer waits for it. *)
+        (* The answer for a package joins the arms whose type is known. An arm
+           that opens a package without an answer waits for it. In a chain of
+           packages that takes a pass for each of them. *)
         let opens_unknown br = List.exists (fun (_, post) ->
             not (VarSet.mem delta (fvs_formula post))) (opened br) in
         let bvs = Quantifier.bparams q in
@@ -581,7 +582,7 @@ module Make
             let g_collect broad =
               collect (concat_map (fun (br : subst_branch) ->
                   if (br.is_nonrec || broad)
-                  && not (facts.initial && opens_unknown br) then
+                  && not (opens_unknown br) then
                     List.map (fun (u : chiK_use) ->
                         let phi = Eqty (tdelta, u.arg, u.loc)
                                   :: own_params br @ br.prem @ br.concl in
@@ -1054,16 +1055,17 @@ module Make
                   st.arm_types = [] ||
                   try MS.implies q (Lazy.force res_state) st.arm_types
                   with Contradiction _ -> false in
-                (* Likewise for the parameters that the arms relied on. *)
+                (* Likewise for the parameters that the arms relied on. An arm
+                   that still waits has not joined the answer. *)
                 let own_params_hold () = List.for_all (fun br ->
                     match own_params br with
-                    | [] -> true
+                    | [] when not (opens_unknown br) -> true
                     | params ->
                       (* An arm that no value reaches relies on nothing. *)
                       match MS.satisfiable q (Lazy.force res_state) br.prem with
                       | exception Contradiction _ -> true
                       | state ->
-                        try MS.implies q state params
+                        try not (opens_unknown br) && MS.implies q state params
                         with Contradiction _ -> false) brs1 in
                 let reproduced =
                   repeated && not pc.dissoc_abdsj && arm_types_hold
