@@ -1271,14 +1271,17 @@ let assert_rejects msg expected source =
 (* The type of the local [h] in the program [f body], where [scheme] has [k] for
    its parameter, if it has one, and [m] for the index that it takes from
    outside. Inference runs alone, and then the checker judges its answer. *)
-let assert_local_h f scheme body =
+let assert_local_h ?(run = "f 2 (Pack 3)") ?interface f scheme body =
   let rec local_h = function
     | Terms.Letrec (_, (sch, _, _), "h", _, _, _) -> Some sch
     | Terms.Letin (_, _, _, body, _) | Terms.Letrec (_, _, _, _, body, _)
     | Terms.AssertLeq (_, _, body, _) -> local_h body
     | Terms.Lam (_, [_, _, body], _) | Terms.App (body, _, _) -> local_h body
     | _ -> None in
-  let _, annot = infer_source ~check:false (f body ^ "let run = f 2 (Pack 3)\n") in
+  let _, annot = infer_source ~check:false (f body ^ "let run = " ^ run ^ "\n") in
+  Option.iter (fun interface ->
+      let printed = Format.asprintf "%a" Terms.pr_signature annot in
+      assert_bool printed (List.mem interface (String.split_on_char '\n' printed))) interface;
   check_and_run annot;
   ignore (compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot);
   match List.find_map (function
@@ -11674,6 +11677,15 @@ let f : ∀n. Integer n → %s = fun x ->
         assert_bool msg (contains msg "The written type of h is a contract, \
                                        and the inferred type needs more:\n  k ≤ ")
       | _ -> assert_failure "accepted a written type without the bound");
+  "#1324: the program of the issue, whose toplevel function has no written type" >:: (fun () ->
+      assert_local_h ~run:"()" ~interface:"val f : P → ()"
+        (fun body ->
+           "datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n\
+            datatype B : type\ndatacons Bx : ∀a. a ⟶ B a\n\
+            external let mk : ∀a. () → B a = \"fun () -> failwith \\\"mk\\\"\"\n\
+            external let same : ∀a. a → B a → () = \"fun _ _ -> ()\"\n\
+            let f = fun p -> " ^ body ^ "\n")
+        "m → ()" "let b = (match p with Pack z -> mk ()) in let rec h y = same y b in ()");
   "#1324: a local let rec uses a type variable that a match arm picks" >:: (fun () ->
       let header =
         "datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n\
@@ -11686,12 +11698,16 @@ let f : ∀n. Integer n → %s = fun x ->
          external let of_int : ∀k. Integer k → B (Integer k) = \"fun x -> Bx x\"\n\
          external let same : ∀a. a → B a → () = \"fun _ _ -> ()\"\n" in
       let f body = header ^ "let f : ∀n. Integer n → P → () = fun x p -> " ^ body ^ "\n" in
-      let infers = assert_local_h f in
+      (* Without a written type for [f], inference looks for that type too. *)
+      let infers scheme body =
+        assert_local_h f scheme body;
+        assert_local_h ~run:"f (Pack 3)" ~interface:"val f : P → ()"
+          (fun body -> header ^ "let f = fun p -> " ^ body ^ "\n") scheme body in
       let b arms = "let b = (match p with " ^ arms ^ ") in " in
       let picked = b "Pack z -> mk ()" and h = "let rec h y = same y b in " in
-      (* The program of the issue. The type of [h] is [a → ()] for [b : B a]. *)
+      (* The type of [h] is [a → ()] for [b : B a]. *)
       infers "m → ()" (picked ^ h ^ "()");
-      infers "m → ()" (b "Pack z when 0 <= x -> mk () | Pack z -> mk ()" ^ h ^ "()");
+      infers "m → ()" (b "Pack z when 0 <= z -> mk () | Pack z -> mk ()" ^ h ^ "()");
       infers "m → ()" (b "Pack z -> (match p with Pack v -> mk ())" ^ h ^ "()");
       infers "m → ()" (b "Pack z -> C (mk (), N)" ^
                        "let rec h y = (match b with N -> () | C (c, r) -> same y c) in ()");
