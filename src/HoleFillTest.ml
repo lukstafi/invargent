@@ -3150,6 +3150,18 @@ let check_refuted_claim ?incomplete (source, u, index, requires, verdict) =
   | Some (_, found) ->
     assert_equal ~msg:source ~printer:show_verdict verdict found
 
+(* The filling [four + neg c] computes with a value that the package picked, so a
+   report must admit it at every such value. The judge of the family must see that
+   the report without its condition does not (#1363). *)
+let check_opened_value () =
+  let { callers; _ } = List.hd costly_families in
+  let claim r = Holes.{ r with conditional = []; requires =
+      r.requires @ List.concat_map (fun c -> c.conclusion) r.conditional } in
+  let source = package_functions
+               ^ {|let f = fun u -> let c = root u in (fun x -> let (a, b) = span c in let _ = positive x in 0) ?|} in
+  assert_equal ~printer:(Option.fold ~none:"no report" ~some:show_verdict)
+    (Some (Excludes "4-c")) (Option.map snd (judge ~callers ~claim source))
+
 (* A report that lost the requirement of the second arm, with and without the
    note that an arm can become unreachable. The note explains why inference
    refuses [u + 1], which kills the first arm, but not why it refuses [-1]. *)
@@ -3924,6 +3936,7 @@ let tests = suite_name >::: [
     "#1335: a filling refutes a report in a local function" >:: (fun () ->
         List.iter check_claim_in_a_local_function claims_in_a_local_function;
         List.iter check_kept_in_a_local_function kept_in_a_local_function);
+    "#1363: a filling refutes a report beneath an opened package" >:: check_opened_value;
     "#1254: fillings of the second pass that refute a wrong report" >:: (fun () ->
         List.iter check_refuted_again claims_refuted_again;
         check_kept_again ());
