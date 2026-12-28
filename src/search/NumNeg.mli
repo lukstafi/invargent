@@ -38,7 +38,23 @@ val negation_order :
 
 (** The optional state solves the simplified [cell]. Each [premise]
     bound must hold in the original forbidden branch. Equivalent bounds
-    inside that branch can exclude different live arms. *)
+    inside that branch can exclude different live arms.
+
+    The first choice negates, for each cell by itself, the atom that costs the
+    fewest live states. It is the answer if it keeps every live state and
+    contradicts every cell.
+    Otherwise the search looks for another guard that keeps every live state.
+    Both read the integer variables as rationals.
+
+    If that search finds nothing and the first choice does not provably keep a
+    live state, a guard that provably keeps one replaces it. Here an integer
+    variable needs an integer value. A guard that replaces a consistent first
+    choice also refutes no arm: each arm is provably kept, or its premise is
+    provably excluded.
+
+    In every other case the first choice is the answer, also where a product or
+    a limit leaves the question open. It can then lose every live state, be a
+    contradiction, or admit a cell of which no atom can be negated in scope. *)
 val negation_elim_pre_solved :
   ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
   ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
