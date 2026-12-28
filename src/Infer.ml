@@ -2988,25 +2988,27 @@ let keeps_domain ~opened:(_, phi, ty) (vs, phi', ty') =
   Contract.covers_written_domain (closed_vars [] phi [ty], phi, ty) (vs, phi', domain ty')
 
 (* The type of an item as far as a hole's report shows it: the arguments are
-   the variables that the item binds first, with the types that the report
-   lists. The rest is the unit type. An argument whose name is bound again
-   counts as unknown, since the report may list the other variable. *)
+   the variables that the item binds first, alone or in tuples, with the types
+   that the report lists. The rest is the unit type. An argument whose name is
+   bound again counts as unknown, since the report may list the other
+   variable. *)
 let shown_arguments item bindings =
   let rec rebinds x e = exists_subexpr (function
       | Letin (_, p, _, _, _) -> List.mem x (pat_vars [] p)
       | Letrec (_, _, y, _, _, _) -> x = y
       | Lam (_, cls, _) | ExLam (_, cls, _) ->
         List.exists (fun (p, _, _) -> List.mem x (pat_vars [] p)) cls
-      | _ -> false) e
-  and arguments = function
-    | Lam (_, [p, [], e], _) ->
-      let shown = match p with
-        | PVar (x, _) when not (rebinds x e) ->
-          List.find_map (function
-              | { Holes.name; local = true; scheme = [], _, ty } when name = x -> Some ty
-              | _ -> None) bindings
-        | _ -> None in
-      Fun (Option.value ~default:ty_unit shown, arguments e)
+      | _ -> false) e in
+  let rec argument e = function
+    | PVar (x, _) when not (rebinds x e) ->
+      Option.value ~default:ty_unit
+        (List.find_map (function
+             | { Holes.name; local = true; scheme = [], _, ty } when name = x -> Some ty
+             | _ -> None) bindings)
+    | PCons (c, ps, _) when c = tuple -> TCons (tuple, List.map (argument e) ps)
+    | _ -> ty_unit in
+  let rec arguments = function
+    | Lam (_, [p, [], e], _) -> Fun (argument e p, arguments e)
     | _ -> ty_unit in
   match item with
   | LetRecVal (_, _, e, _, _, _) | LetVal (_, _, e, _, _) -> arguments e
@@ -3014,18 +3016,21 @@ let shown_arguments item bindings =
 
 (* [filled], as in [keeps_domain], in the names of [opened], and then of
    [arguments]: a variable takes the name at its place in one of these types.
-   Any other gets a name that is neither in [opened] nor in [used], so that a
+   The name of another sort would say something else, as [Num x] does for
+   [Num n]. Any other variable gets a name that is neither in [opened] nor in [used], so that a
    name shown beside both types means one thing. *)
 let named_like ~opened:(_, phi, ty) ~arguments ~used (vs, phi', ty') =
   let rec pair rn = function
-    | TVar v, TVar w when not (VarMap.mem w rn) ->
-      let v = VNam (var_sort w, var_str v) in
-      if VarMap.exists (fun _ v' -> v = v') rn then rn else VarMap.add w v rn
     | Fun (a, r), Fun (a', r') -> pair (pair rn (a, a')) (r, r')
     | TCons (c, args), TCons (c', args')
       when c = c' && List.compare_lengths args args' = 0 ->
       List.fold_left pair rn (List.combine args args')
-    | _ -> rn in
+    | t, t' ->
+      match var_of_typ t, var_of_typ t' with
+      | Some v, Some w
+        when var_sort v = var_sort w && not (VarMap.mem w rn)
+          && not (VarMap.exists (fun _ v' -> v = v') rn) -> VarMap.add w v rn
+      | _ -> rn in
   let used = VarSet.union used (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
   let _, rn = List.fold_left (fun (used, rn) w ->
       if VarMap.mem w rn then used, rn

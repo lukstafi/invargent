@@ -11945,6 +11945,15 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       (* So does one that only the type with the hole open names. *)
       shows (Some "∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k")
         (externals ^ "let f n = let rec g k = if ? then k else k in g (div2 n)");
+      (* So does a part of a tuple. *)
+      shows (Some "∀n, c[1 ≤ n]. (Integer n, c) → Integer n")
+        (need_pos ^ "let f (x, y) = let rec g k = " ^ arms "k" ^ " in g x");
+      (* With the hole open [y] is [Num x], for any rational [x]. Without a
+         guard its index is an integer, which [x] would hide. *)
+      shows (Some "∀k[1 ≤ k]. Num k → Num k")
+        "external let need_posi : ∀n[1 ≤ n]. Num n → () = \"fun n -> ()\"\n\
+         external let same : ∀x. Num x → Num x = \"fun x -> x\"\n\
+         let f y = let u = same y in let rec g k = if ? then k else (need_posi k; k) in g y";
       (* The report's [x : Integer n] is the inner one, so [n] is not the index
          of the argument of [f]. *)
       shows (Some "∀k[1 ≤ k]. Integer k → Integer k")
