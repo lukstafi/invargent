@@ -2801,10 +2801,10 @@ let integer_equalities_possible eqs =
       try List.assoc (V [v]) terms with Not_found -> zero) rows in
   in_integer_span (List.map column (VarSet.elements vars)) target
 
-(* Each product is an unknown of its own, so the test is linear and exact for
-   its claim. It works on expanded polynomials, not on the form in which the
-   solver leaves the products, which depends on its order of variables. A
-   product that occurs neither in [t] nor in an equation cannot help. *)
+(* Each product is an unknown of its own, so the span test is linear. It works
+   on expanded polynomials, not on the form in which the solver leaves the
+   products, which depends on its order of variables. The solver sees only the
+   facts without products, so their bounds do not meet the other equations. *)
 let integer_term_modulo facts t =
   let linear, products = List.partition (not % NumDefs.is_nonlinear_atom) facts in
   match satisfiable linear with

@@ -342,7 +342,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       (* Anti-unification gives an index the sort of the arms' terms, and a
          rational variable can stand for an integer: [x] in an arm where
          [x = 0]. A constructor can require the integer (#1366). So an index
-         that every arm makes an integer is one in the result. *)
+         that is found to be an integer in every arm is one in the result. *)
       let integers = List.filter (fun v ->
           var_sort v = Num_sort &&
           List.for_all2 (fun (prem, br) ->
