@@ -214,8 +214,14 @@ end) = struct
      report on an expression hole or a case split is withheld where the answer
      picks an index that the item's constraint leaves open, since a filling may
      go with another choice (#1211). So is a report where only a package that the
-     item infers gives a variable in scope its type (#1318). The answer to a
-     guard hole is not checked for that.
+     item infers gives a variable in scope its type (#1318), or only code beneath
+     a [let] whose package can have no value (#1337). The answer to a guard hole
+     is not checked for that.
+     The graph does not know that a [let] opens a package, since inference
+     decides it later, so it counts what the body asks as asked on every path.
+     [Infer.hole_reports] finds each of these requirements in the item's
+     constraint and puts it beneath the condition under which the package has a
+     value (#1337).
      Discovery (#774) tracks a hole returned as a value separately from a hole in
      an unevaluated body. A later use as an operator or argument after a
      [let] or a partial application can fall outside the original attachment.
@@ -295,7 +301,8 @@ end) = struct
     oa_first_guard : obs_expr option;
     oa_later_guards : obs_expr list;
     oa_body : obs_expr;
-    oa_is_neg : bool;
+    oa_dead : loc option;
+    (** Where the [assert false] is that the arm consists of. *)
     oa_has_prem : bool;
     oa_binders : VarSet.t;
     oa_pattern : formula;
@@ -537,7 +544,7 @@ end) = struct
   let is_straight_line_lam arms shadowed_arms =
     shadowed_arms = [] &&
     match arms with
-    | [arm] -> not arm.oa_guarded && not arm.oa_has_prem && not arm.oa_is_neg
+    | [arm] -> not arm.oa_guarded && not arm.oa_has_prem && arm.oa_dead = None
     | _ -> false
 
   let ignores_argument = function
@@ -1304,11 +1311,12 @@ end) = struct
             in_context (arm_context `Guards lam_oe_id idx VarSet.empty (fun facts ->
                 Option.map (shallow_atoms facts) arm.oa_premise)) (fun () ->
                 (* An arm that is [assert false] requires its premise to fail. *)
-                if arm.oa_is_neg then begin
+                match arm.oa_dead with
+                | Some loc ->
                   let ctx = !context in
                   if ctx == every_path then set_unavail obs_ambiguous_msg
-                  else ctx.ac_atoms <- CFalse dummy_loc :: ctx.ac_atoms
-                end else
+                  else ctx.ac_atoms <- CFalse loc :: ctx.ac_atoms
+                | None ->
                   let res, _ = eval ~tail:true env arm.oa_body in
                   if hides_uses res then set_unavail obs_ambiguous_msg)) in
       ignore (eval ~tail:true env oe);

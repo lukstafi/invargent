@@ -104,6 +104,12 @@ val has_witnesses :
   facts:Terms.formula -> chosen:Defs.VarSet.t -> inner:Defs.VarSet.t ->
   later:Defs.VarSet.t -> (Terms.formula * Terms.atom) list -> bool
 
+(** What the other variables have to meet for [inner] to have values that meet
+    the atoms: [Some phi] is equivalent to the atoms with [inner] quantified
+    existentially, and [Some []] says that such values always exist. [None]
+    covers every case that the elimination does not decide. *)
+val project : inner:Defs.VarSet.t -> Terms.formula -> Terms.formula option
+
 (** Whether integer values for [inner] that meet the atoms exist wherever
     rational ones do, at integer values of the other variables. [false] also
     covers every form of atom that this test does not know. *)

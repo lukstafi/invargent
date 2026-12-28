@@ -835,11 +835,13 @@ let envfrag_gen_pat count p t =
   let bs, _, phi, env = envfrag_gen_pat_split count p t in
   bs, phi, env
 
-let rec single_assert_false = function
-    | AssertFalse _ -> true
-    | Letin (_, _, AssertFalse _, _, _) -> true
-    | Lam (_, [_, _, e], loc) -> single_assert_false e
-    | _ -> false
+(* The location that the constraint gives the [CFalse] of such an expression. *)
+let rec single_assert_false_loc = function
+    | AssertFalse loc | Letin (_, _, AssertFalse _, _, loc) -> Some loc
+    | Lam (_, [_, _, e], _) -> single_assert_false_loc e
+    | _ -> None
+
+let single_assert_false e = single_assert_false_loc e <> None
 
 (* Single-clause [assert false] lambdas keep their inferred type annotation
    whenever function annotations are enabled, so OCaml export can see an
@@ -2499,7 +2501,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_first_guard = None;
         oa_later_guards = [];
         oa_body = body_oe;
-        oa_is_neg = false;
+        oa_dead = None;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
         oa_binders = bs;
         oa_pattern = prem;
@@ -2514,7 +2516,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         oa_whole; oa_other; oa_vars; oa_ignores_argument = false;
         oa_guarded = true;
         oa_first_guard = None; oa_later_guards = [];
-        oa_body = oe_empty; oa_is_neg = false;
+        oa_body = oe_empty; oa_dead = None;
         oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
         oa_binders = bs;
         oa_pattern = prem;
@@ -2625,7 +2627,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       oa_first_guard = first_guard_oe;
       oa_later_guards = List.rev later_guard_oes;
       oa_body = body_oe;
-      oa_is_neg = is_neg;
+      oa_dead = single_assert_false_loc e;
       oa_has_prem = refutable;
       oa_binders = bs;
       oa_pattern = prem;
@@ -3831,6 +3833,22 @@ type opening = {
   op_witnesses : VarSet.t;  (* The variables that only this opening names. *)
 }
 
+(* The variables that an opening's equations give to the package's parameters. *)
+let package_parameters equations =
+  fvs_typs (List.concat_map (function
+      | Eqty (TCons (Extype _, ts), _, _) | Eqty (_, TCons (Extype _, ts), _) -> ts
+      | _ -> []) equations)
+
+(* The item's atoms, as a hole report reads them. *)
+type item_reading = {
+  ir_atoms : (position * atom) list;
+  ir_lets : VarSet.t;  (* See [positioned_atoms]. *)
+  ir_gives : atom -> bool;  (* Whether what a let gets from a package proves it. *)
+  ir_conditions : (atom * formula) list;
+  (* The atoms that hold only where a package has a value, as the constraint has
+     them, each with the condition for the value. *)
+}
+
 (* Every atom of [cn] with its position. A rigid inhabitation check counts as
    an alternative. [lets] collects the binders of ordinary lets. A let that may
    open a package counts as one of these where its RHS has a [plain] type.
@@ -4628,8 +4646,8 @@ let rec outside_scheme_of v = function
    [packed_matches] says that a package of the item holds the result of a whole
    match, and that inference would retry with a package in each branch
    ([branch_packages]). The constraint gives all branches one type, while a
-   filling can give them different types. So no report then reads the packages,
-   and [separate_arms] says what the constraint still proves. *)
+   filling can give them different types. So no report then reads the packages
+   that the item infers, and [separate_arms] says what the constraint still proves. *)
 let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = [])
     ?packed_matches ?(recursive = false) ?own_chi ~item_cn
     ?(rigid_params = VarSet.empty)
@@ -5183,6 +5201,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               | _ -> false) (shallow_atoms [] c_cn)
           then Some (bs, entered) else None) disjs
     | _ -> None in
+  (* Whether the item infers what the package holds. *)
+  let infers_contents rhs disjs = match entered_package rhs disjs with
+    | Some (_, entered) ->
+      List.exists (function PredVarB _ -> true | _ -> false) entered
+    | None -> false in
   let opened rhs disjs =
       Option.bind (entered_package rhs disjs) (fun (bs, entered) ->
           let read (lets, witnesses, phi) = function
@@ -5208,6 +5231,18 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                op_witnesses = VarSet.diff op_witnesses op_lets})
             (List.fold_left (fun acc a -> Option.bind acc (fun acc -> read acc a))
                (Some (VarSet.empty, bs, [])) entered)) in
+  let index_facts phi = List.filter (function Terms.A _ -> true | _ -> false)
+      (subst_formula sb phi) in
+  (* What the solved atoms assert, and what they assert only where a condition on
+     indices holds. No such condition changes the structure of a type. *)
+  let under_condition phi =
+    List.partition (function
+        | Eqty (t, _, _) -> typ_sort t = Type_sort
+        | Terms.A _ | CFalse _ | PredVarU _ | PredVarB _ -> false
+        | NotEx _ | RetType _ -> true)
+      (List.concat_map (function
+           | Eqty (t1, t2, loc) -> index_equations loc [] (t1, t2)
+           | a -> [a]) phi) in
   (* The item's constraint holds every atom on a variable it generated, while
      another hole's observation may carry obligations the constraint lacks.
      Identity accepts a caller it would otherwise refuse, so it recovers a
@@ -5217,45 +5252,170 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let atoms = positioned_atoms ~lets [] item_cn in
     atoms, !lets) in
   (* The same with the packages that the solution opens. A guard cannot rely on
-     them, because its branches can lead inference to others. *)
-  let item_reading = lazy (
-    let lets = ref VarSet.empty and openings = ref [] in
+     them, because its branches can lead inference to others. Where inference
+     can pack a match branch by branch, only the conditions of written packages
+     are read (#1337). The reading is for the holes that have the opened values
+     [visible] in the types of their scope. *)
+  let read_item = lazy (
+    let lets = ref VarSet.empty and openings = ref [] and inferred = ref [] in
     let plain rhs = match subst_typ sb rhs with TCons (Extype _, _) -> false | _ -> true in
     let opened rhs disjs =
-      let o = opened rhs disjs in
-      openings := Option.to_list o @ !openings; o in
-    let atoms = if packs_match then positioned_atoms ~lets [] item_cn
-      else positioned_atoms ~plain ~opened ~lets [] item_cn in
+      let own = infers_contents rhs disjs in
+      if own && packs_match then None else
+        let o = opened rhs disjs in
+        openings := Option.to_list o @ !openings;
+        if own then inferred :=
+            List.concat_map (fun o -> o.op_facts) (Option.to_list o) @ !inferred;
+        if packs_match then Option.map (fun o -> {o with op_equations = []}) o else o in
+    let plain = if packs_match then None else Some plain in
+    let atoms = positioned_atoms ?plain ~opened ~lets [] item_cn in
     let facts = List.concat_map (fun o -> o.op_facts) !openings
     and witnesses = List.fold_left (fun vs o -> VarSet.union o.op_witnesses vs)
         VarSet.empty !openings in
     (* The facts that share an opened value with [phi]. *)
     let about phi = connected_by (fun a -> VarSet.inter witnesses (fvs_atom (subst_atom sb a)))
         (VarSet.inter witnesses (fvs_formula (subst_formula sb phi))) facts in
-    (* A package is there to be opened, so its facts hold for some value. They
-       are no premise of what does not speak of the value. *)
-    let atoms = if facts = [] then atoms else List.map (fun (pos, a) ->
-        map_premises (fun under ->
-            let given, others = List.partition (fun b -> List.memq b facts) under in
-            if given = [] then under else
-              let about = about (a :: others) in
-              List.filter (fun b -> not (List.memq b given) || List.memq b about) under) pos, a)
-        atoms in
-    atoms, !lets, fun a ->
+    let gives a =
       let about = about [a] in
-      about <> [] && proved (List.filter (function Terms.A _ -> true | _ -> false)
-                               (subst_formula sb about)) [a]) in
-  let item_atoms = lazy (
-    let atoms, lets, _ = Lazy.force item_reading in atoms, lets) in
+      about <> [] && proved (index_facts about) [a] in
+    witnesses, fun visible ->
+    if facts = [] then {ir_atoms = atoms; ir_lets = !lets; ir_gives = gives; ir_conditions = []}
+    else
+    (* The facts are no premise of what does not speak of the package's value.
+       What follows the let then holds where the package has a value. Its
+       condition is what the facts say without the value (#1337). A value that
+       the hole's scope already has stays in the condition, since a filling can
+       compute with it. A package that the item infers adds none, since its
+       facts belong to the answer. *)
+    let condition =
+      let found = ref [] in
+      fun dropped ->
+        let own, written = List.partition (fun b -> List.memq b !inferred) dropped in
+        if written = [] then [] else
+          match List.find_opt (fun (facts, _) -> List.equal (==) facts dropped) !found with
+          | Some (_, phi) -> phi
+          | None ->
+            (* An opening names the package's parameters afresh too. They are
+               what the let's right-hand side gives, and not for the package to
+               choose. *)
+            let equations = List.concat_map (fun o ->
+                if List.exists (fun a -> List.memq a written) o.op_facts
+                then index_facts (snd (under_condition o.op_equations)) else []) !openings in
+            let parameters =
+              package_parameters (List.concat_map (fun o -> o.op_equations) !openings) in
+            let inner = VarSet.diff (VarSet.diff witnesses visible)
+                (VarSet.diff parameters (fvs_formula equations)) in
+            let phi = match Contract.project ~inner (equations @ written) with
+              | Some phi -> List.filter (fun a -> not (proved (index_facts own) [a])) phi
+              (* The value in them keeps any report from stating them. *)
+              | None -> written in
+            found := (dropped, phi) :: !found; phi in
+    let atoms = List.map (function
+        | (Premise | Alternative as pos), a -> pos, [], [], a
+        | Asserted under, a ->
+          let given, others = List.partition (fun b -> List.memq b facts) under in
+          let about = if given = [] then [] else about (a :: others) in
+          let dropped = List.filter (fun b -> not (List.memq b about)) given in
+          Asserted (List.filter (fun b -> not (List.memq b dropped)) under), under,
+          condition dropped, a) atoms in
+    (* A condition is met where the item asserts it outside the let. What the
+       let's body asserts cannot prove it. *)
+    let rec discharge atoms =
+      let within under = List.for_all (fun a -> List.memq a under) in
+      let holds = List.filter_map (function
+          | Asserted under, _, [], (Terms.A _ as a) -> Some (under, a)
+          | _ -> None) atoms in
+      let left = ref [] in
+      let decide under phi =
+        match List.find_opt (fun (under', phi', _) ->
+            phi' == phi && List.equal (==) under under') !left with
+        | Some (_, _, rest) -> rest
+        | None ->
+          let known = index_facts (List.filter_map (fun (under', a) ->
+              if within under under' then Some a else None) holds @ under) in
+          let rest = List.filter (fun a -> not (proved known [a])) phi in
+          left := (under, phi, rest) :: !left; rest in
+      let atoms = List.map (function
+          | Asserted under as pos, all, (_ :: _ as phi), a -> pos, all, decide under phi, a
+          | atom -> atom) atoms in
+      if List.exists (fun (_, phi, rest) -> rest = [] && phi <> []) !left
+      then discharge atoms else atoms in
+    let atoms = discharge atoms in
+    {ir_atoms = List.concat_map (fun (pos, _, phi, a) -> match pos, phi with
+         | Asserted under, _ :: _ ->
+           let always, conditional = under_condition [subst_atom sb a] in
+           List.map (fun a -> pos, a) always
+           @ List.map (fun a -> Asserted (phi @ under), a) conditional
+         | _ -> [pos, a]) atoms;
+     ir_lets = !lets; ir_gives = gives;
+     ir_conditions = List.filter_map (fun (_, _, phi, a) ->
+         if phi = [] then None else Some (a, phi)) atoms}) in
+  (* The opened values that a filling of [h] can compute with: those in the types
+     of its scope, as the facts there solve them, or equal to an index there. *)
+  let opened_in_scope h given_sep =
+    let free = List.fold_left (fun vs (_, sch) -> VarSet.union vs (scheme_fvs sch))
+        VarSet.empty h.hole_gamma in
+    let in_scope = fvs_typs (List.map (fun v ->
+        subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb (TVar v))))
+        (VarSet.elements free)) in
+    let equations = List.filter (function
+        | Terms.A (Num_atom (NumDefs.Eq _)) -> true | _ -> false) (sep_formula given_sep) in
+    VarSet.inter (fst (Lazy.force read_item))
+      (VarSet.union in_scope (fvs_formula (connected_by fvs_atom in_scope equations))) in
+  let per_scope read =
+    let known = ref [] in
+    fun visible ->
+      match List.find_opt (fun (vs, _) -> VarSet.equal vs visible) !known with
+      | Some (_, reading) -> reading
+      | None ->
+        let reading = read visible in
+        known := (visible, reading) :: !known; reading in
+  let item_reading = per_scope (fun visible -> snd (Lazy.force read_item) visible) in
+  (* For what does not depend on the conditions of the packages. *)
+  let item_atoms = lazy (item_reading VarSet.empty).ir_atoms in
   let solved_atom a = List.hd (tuple_package_indices [subst_atom sb a]) in
   (* Whether what a let gets from a package proves [a]. *)
-  let package_gives a =
-    let _, _, gives = Lazy.force item_reading in gives a in
+  let package_gives a = (item_reading VarSet.empty).ir_gives a in
+  (* The graph follows the program into the body of a let and does not know that
+     the let opens a package. So where the item's constraint puts a condition on
+     what the graph read, the requirement moves beneath the condition (#1337).
+     Both have the location of an [assert false]. *)
+  let requires_of_graph h given_sep =
+    let conditions = (item_reading (opened_in_scope h given_sep)).ir_conditions in
+    let condition a = Option.value ~default:[] (List.assoc_opt a conditions) in
+    (* The atoms that need no condition, and the others with theirs. *)
+    let rec split = function
+      | [] -> [], []
+      | (a, []) :: rest -> let plain, groups = split rest in a :: plain, groups
+      | (_, phi) :: _ as atoms ->
+        let same, rest = List.partition (fun (_, phi') -> phi = phi') atoms in
+        let plain, groups = split rest in
+        plain, (phi, List.map fst same) :: groups in
+    (* The solved requirements of an arm, some of them beneath conditions. *)
+    let arm r =
+      let plain, groups = split (List.map (fun a -> a, condition a) r.ar_atoms) in
+      let always, conditional = List.split (List.map (fun (phi, atoms) ->
+          let always, conditional = under_condition (resolve atoms) in
+          (* The opened packages can prove these, as they can on every path. *)
+          always, (phi, if h.hole_guard <> None then conditional else
+                     List.filter (fun a -> not (package_gives a)) conditional)) groups) in
+      let ar_premise = Option.map resolve r.ar_premise in
+      {r with ar_premise; ar_atoms = resolve plain @ List.concat always}
+      :: List.filter_map (fun (phi, ar_atoms) ->
+          if ar_atoms = [] then None else
+            Some {r with ar_premise = Option.map (List.append (resolve phi)) ar_premise;
+                         ar_atoms}) conditional in
+    let every_path = arm {ar_premise = Some []; ar_binders = VarSet.empty;
+                          ar_atoms = !(h.hole_requires)} in
+    (List.hd every_path).ar_atoms,
+    List.tl every_path
+    @ List.filter (fun r -> r.ar_atoms <> [])
+      (List.concat_map arm !(h.hole_arm_requires)) in
   (* The solution of the item's type equations, and the variables that its
      other atoms constrain. The check of a guard's branches enforces [NotEx]. *)
   let item_types = lazy (
     let eqs, rest = List.partition (function Eqty _ -> true | _ -> false)
-        (List.map (fun (_, a) -> solved_atom a) (fst (Lazy.force item_atoms))) in
+        (List.map (fun (_, a) -> solved_atom a) (Lazy.force item_atoms)) in
     match unify ~use_quants:false empty_q eqs with
     | exception (Contradiction _ | NoAnswer _) -> None
     | {cnj_typ; _} ->
@@ -5266,14 +5426,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      constraint still asserts the predicate once, of a variable that no other
      atom mentions, since the definition must have some type. *)
   let uncalled i =
-    let atoms = List.map snd (fst (Lazy.force item_atoms)) in
+    let atoms = List.map snd (Lazy.force item_atoms) in
     let mentions v a = VarSet.mem v (fvs_atom a) in
     List.for_all (function
         | Asserted _, PredVarU (j, TVar v, _) when i = j ->
           List.length (List.filter (mentions v) atoms) = 1
         | _, PredVarU (j, _, _) when i = j -> false
         | _ -> true) (List.filter (fun (pos, _) -> pos <> Premise)
-                        (fst (Lazy.force item_atoms))) in
+                        (Lazy.force item_atoms)) in
   let generalized_by i = match List.assoc_opt i chi_sb with
     | Some (vs, _) -> vars_of_list vs
     | None -> VarSet.empty in
@@ -7453,16 +7613,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           (go under (List.rev_append (opens cn) opened) acc sub) disjs in
     if !nodeadcode || !force_nodeadcode
     then List.sort_uniq compare (go [] [] [] item_cn) else []) in
-  let solved_item = lazy (
-    let atoms, lets = Lazy.force item_atoms in
+  let solved_item = per_scope (fun visible ->
     List.map (fun (pos, a) ->
         map_premises (fun under -> stated_premises (List.map solved_atom under)) pos,
-        solved_atom a) atoms, lets) in
+        solved_atom a) (item_reading visible).ir_atoms) in
   (* Each inferred definition of the item: the variables it generalizes, the
      formula that gives its type, that type, and its type at each call with the
      call's premise. *)
-  let definitions = lazy (
-    let atoms, _ = Lazy.force solved_item in
+  let definitions = per_scope (fun visible ->
+    let atoms = solved_item visible in
     let calls = Hashtbl.create 8 in
     List.iter (function
         | Asserted under, PredVarU (i, call, _) -> Hashtbl.add calls i (under, call)
@@ -7512,7 +7671,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      the calls of an inferred definition put on it. *)
   let item_requires ?max_rows ?(result = []) h given_sep =
     let exception Varies of string in
-    let atoms, lets = Lazy.force solved_item in
+    let visible = opened_in_scope h given_sep in
+    let atoms = solved_item visible and lets = (item_reading visible).ir_lets in
     let solve t = subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb t)) in
     let in_scope = fvs_typs (List.filter_map (function
         | _, ([], _, ty) -> Some (solve ty)
@@ -7522,7 +7682,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let instances = ref [solve h.hole_goal] in
     let raw = List.map (fun (pos, a) ->
         (), map_premises (List.map solved_atom) pos, solved_atom a)
-        (fst (Lazy.force item_atoms)) in
+        (item_reading visible).ir_atoms in
     (* [added] and the item's atoms, then what the bodies of the definitions
        outside [known] assert at each call. The third list holds the type
        of each call that a limit left out and that can have a bound. *)
@@ -7593,7 +7753,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     (* An integer has one index wherever it is used (#1151). The equations that
        do not define a call's own variable are left. *)
     let atoms, copies, definitions, one_index, solve_calls, solve_call =
-      let definitions = Lazy.force definitions in
+      let definitions = definitions visible in
       let equations = if h.hole_guard <> None then [] else
           List.concat_map (fun (_, _, _, calls) ->
               match List.filter_map (function
@@ -7728,7 +7888,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let components = List.fold_left (fun vs -> function
         | Premise, Eqty (TCons (CNam "Tuple", args), _, _) ->
           add_vars (List.filter_map var_of_typ args) vs
-        | _ -> vs) VarSet.empty (fst (Lazy.force item_atoms)) in
+        | _ -> vs) VarSet.empty (Lazy.force item_atoms) in
     let generalized v = List.exists (fun (bound, _, _, _) -> VarSet.mem v bound)
         definitions in
     let opened v = q.uni_v v && not (VarSet.mem v lets) && not (VarSet.mem v components)
@@ -8368,7 +8528,18 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             let decided = List.fold_left (fun vs a -> VarSet.union (own (fvs_atom a)) vs)
                 hole (connected_by (fun a -> own (fvs_atom a)) hole atoms) in
             let near = connected_undirected hole atoms in
-            if List.for_all (fun a -> VarSet.disjoint decided (fvs_atom a)) premise
+            (* The arm runs only where the packages opened on the way have
+               values. So the hole also decides whether it runs where it has to
+               leave one of them a value (#1337). *)
+            let packages = fst (Lazy.force read_item) in
+            let opens =
+              let through vs = VarSet.union (own vs) (VarSet.inter packages vs) in
+              let facts = subst_formula sep.cnj_typ (solve_here (List.filter (function
+                  | Terms.A _ -> true | _ -> false) opened)) in
+              List.exists (fun a -> List.mem a facts)
+                (connected_by (fun a -> through (fvs_atom a)) hole atoms) in
+            if not opens
+               && List.for_all (fun a -> VarSet.disjoint decided (fvs_atom a)) premise
                 || let rest = List.filter (fun a -> not (List.memq a near)) atoms in
                 let witnesses facts ~inner atoms =
                   Contract.has_witnesses ~facts ~chosen:VarSet.empty ~inner
@@ -8592,10 +8763,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let facts o =
       if h.hole_guard = None then observed_with_links o else observed (Lazy.force o) in
     let base_given = resolve (List.concat_map facts h.hole_scope) in
-    let base_requires = resolve !(h.hole_requires) in
+    let base_given_sep = unify ~use_quants:false empty_q base_given in
+    let base_requires, arm_requires = requires_of_graph h base_given_sep in
     let base_requires = if h.hole_guard <> None then base_requires else
         List.filter (fun a -> not (package_gives a)) base_requires in
-    let base_given_sep = unify ~use_quants:false empty_q base_given in
     let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
     let result_bounds result =
       match fst (item_requires ?max_rows ~result h base_given_sep) with
@@ -8616,9 +8787,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let requires, premised, spares_callers = match reading with
       | `Skipped | `Bounds _ -> [], [], None
       | `Read found -> found in
-    let arm_requires = List.map (fun r ->
-        {r with ar_premise = Option.map resolve r.ar_premise;
-                ar_atoms = resolve r.ar_atoms}) !(h.hole_arm_requires) in
     let is_dead r = List.exists (function CFalse _ -> true | _ -> false) r.ar_atoms in
     let premise r = Option.value ~default:[] r.ar_premise in
     (* The graph has read most of the dead arms that the item states. *)
@@ -8830,7 +8998,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           Option.map (fun v ->
               let bound, ty = resolved bound phi def in
               v, (ty, VarSet.union rigid (VarSet.diff (outer_of v) bound)))
-            (var_of_typ def)) (Lazy.force definitions) in
+            (var_of_typ def)) (definitions VarSet.empty) in
       let vars_in eqs =
         let rec add vs t = match t, children t with
           | TVar v, _ -> VarSet.add v vs
@@ -8984,23 +9152,47 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   (* What inference puts in one package, in one piece or arm by arm, gets one
      type that the program does not ask for (#1254, #1318). *)
   let infers_package = packs_match || solved_packages <> [] in
+  (* Whether the item opens a package that has no value for some arguments. What
+     follows then holds only for the other ones, but the answer has it in the
+     types of the variables in scope (#1337). The answer can already have used
+     it, so it is no proof here that there is a value. *)
+  let may_open_nothing = lazy (
+    let rec opens = function
+      | A _ | ArmCheck _ | RigidInhab _ -> false
+      | And cns -> List.exists opens cns
+      | All (_, cn) | Ex (_, cn) | Impl (_, cn) -> opens cn
+      | Or (_, disjs, sub) as cn ->
+        opens sub || List.exists (fun (_, c_cn, _, _) -> opens c_cn) disjs
+        || match let_opening cn with
+        | None -> false
+        | Some (rhs, _, others, _) ->
+          not (infers_contents rhs others)
+          && match entered_package rhs others with
+          | None -> false
+          | Some (vs, entered) ->
+            let facts = List.filter (function Terms.A _ -> true | _ -> false) entered in
+            Contract.project ~inner:(VarSet.diff vs (package_parameters entered)) facts
+            <> Some [] in
+    opens item_cn) in
+  let packages_decide = lazy (infers_package || Lazy.force may_open_nothing) in
   (* Whether a package decides the type that a split takes apart, and with it the
      arms that seem dead. *)
   let picks_scrutinee h picks = match h.hole_cases with
-    | Some (scrutinee, _) -> infers_package && picks ~contents:true scrutinee
+    | Some (scrutinee, _) ->
+      Lazy.force packages_decide && picks ~contents:true scrutinee
     | None -> false in
   (* Whether a package decides the type of a variable in scope. The
      report then excludes the fillings that use the variable at another type,
      whatever the goal is. What a package contains is always the answer's, and
      no filling can compute with it. *)
   let picks_local h picks =
-    infers_package && List.exists (function
+    Lazy.force packages_decide && List.exists (function
         | x, ([], _, ty as sch) ->
           List.assoc x h.hole_gamma == sch && picks ~contents:false ty
         | _ -> false) h.hole_gamma in
   (* The patterns of the item can contradict each other's types. What an arm
      asks of the hole's type then shows in no solution. *)
-  let types_disagree = lazy (types_disagree (fst (Lazy.force item_atoms))) in
+  let types_disagree = lazy (types_disagree (Lazy.force item_atoms)) in
   (* Whether the item calls a definition for whose bounds neither the graph nor
      [item_requires] answers (#1153). These are a package whose solution was not
      read, and the call of a definition in its own body. *)
@@ -9009,7 +9201,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         not (List.mem_assoc i chi_sb || not packs_match && solved_package i <> None)
         || hides_bound chi_sb i && List.exists (function
             | PredVarU (j, _, _) -> i = j | _ -> false) under
-      | _ -> false) (fst (Lazy.force item_atoms))) in
+      | _ -> false) (Lazy.force item_atoms)) in
   (* The report of a hole of any type, unless a package decides the type of a
      variable in scope. *)
   let any_type_report h r =
@@ -9057,7 +9249,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | Holes.Unavailable _, Some (scrutinee, _) ->
       let facts = List.concat_map observed_with_links h.hole_scope in
       let chosen = lazy (picks_scrutinee h (picks_index h)
-                         || chooses_index (fst (Lazy.force item_atoms)) sb scrutinee facts) in
+                         || chooses_index (Lazy.force item_atoms) sb scrutinee facts) in
       let without_goal report =
         {report with Holes.status = r.status; goal = None; any_type = false;
                      requires = []; conditional = []} in

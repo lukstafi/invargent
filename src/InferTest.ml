@@ -509,6 +509,47 @@ let tests = "Infer" >::: [
                [[], atom (Eq (sum, add (times 1 n) (int 5), dummy_loc))]))
           [0; 15; 14]) [-10; -3; 3; 9]) [2; 6; -7]);
 
+  "#1337: Contract.project keeps exactly the values that leave a witness" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let open Defs in
+      let open NumDefs in
+      let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n") in
+      let atom a = Terms.A (Num_atom a) in
+      let leq a b = atom (Leq (a, b, dummy_loc)) in
+      let times c x = Lin (c, 1, x) and int c = Cst (c, 1) in
+      let project = Contract.project ~inner:(VarSet.singleton k) in
+      let shown = Option.map (fun phi -> Format.asprintf "%a" Terms.pr_formula phi) in
+      let expect wanted phi =
+        assert_equal ~printer:(Option.value ~default:"undecided") wanted (shown (project phi)) in
+      expect (Some "0 ≤ n") [leq (int 0) (times 1 k); leq (times 1 k) (times 1 n)];
+      expect (Some "") [leq (int 0) (times 1 k)];
+      expect (Some "n ≤ 3") [leq (times 1 n) (times 1 k); leq (times 1 k) (int 3)];
+      (* No [int] is [max_int + 1], so the atom keeps its form. *)
+      let far = leq (add (times 1 n) (int max_int)) (int (-1)) in
+      assert_equal ~printer:(Option.value ~default:"undecided")
+        (shown (Some [far])) (shown (project [far; leq (int 0) (times 1 k)]));
+      (* Only an even [n] leaves a value, and no atom says so. *)
+      expect None [atom (Eq (times 2 k, times 1 n, dummy_loc))];
+      let decided = ref 0 and undecided = ref 0 in
+      let range lo hi = List.init (hi - lo + 1) (fun i -> lo + i) in
+      (* [c n <= a k] and [b k <= n + e]. *)
+      List.iter (fun a -> List.iter (fun b -> List.iter (fun c -> List.iter (fun e ->
+          match project [leq (times c n) (times a k);
+                         leq (times b k) (add (times 1 n) (int e))] with
+          | None -> incr undecided
+          | Some phi ->
+            incr decided;
+            List.iter (fun at ->
+                let holds = Result.is_ok (Infer.check_conjunction_sat empty_q
+                    (atom (Eq (times 1 n, int at, dummy_loc)) :: phi)) in
+                assert_equal ~printer:string_of_bool
+                  ~msg:(Printf.sprintf "%d n <= %d k, %d k <= n + %d at n = %d" c a b e at)
+                  (List.exists (fun k -> c * at <= a * k && b * k <= at + e) (range (-60) 60)) holds)
+              (range (-8) 8)) (range (-3) 3)) (range 0 2)) (range 1 3)) (range 1 3);
+      assert_bool "some are decided" (!decided > 20);
+      assert_bool "some are not" (!undecided > 0));
+
   "#1246: Contract.integral_bounds keeps a rational witness integral" >:: (fun () ->
       Terms.reset_state ();
       Infer.reset_state ();
@@ -1717,7 +1758,7 @@ let tests = "Infer" >::: [
           oa_first_guard = None;
           oa_later_guards = [];
           oa_body;
-          oa_is_neg = false;
+          oa_dead = None;
           oa_has_prem = has_prem;
           oa_binders = Defs.VarSet.empty;
           oa_pattern = pattern;
