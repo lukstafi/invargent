@@ -474,20 +474,35 @@ let negation_elim_pre_solved
             with Terms.Contradiction _ | No_margin -> None)) alternatives in
   let choose_for ?accept states =
     choose (specialize ?accept states) states [] choices in
-  (* Independent picks may contradict each other. If no separator preserves
-     all arms, spend the remaining choice fuel on a live witness. *)
+  (* The picks for the single branches may contradict each other, or together
+     lose every live arm. If no separator preserves all arms, spend the
+     remaining choice fuel on a guard that preserves one. *)
   let fallback () =
-    if !fuel <= 0 || List.length public < 2 || is_right (satisfiable res) then res
+    let charge = NumEnv.search_row_charge env "negation_elim.witness" in
+    (* A gap between consecutive integers holds no point of an integer arm.
+       [on_limit] answers where that is undecided, as it is for a product. *)
+    let keeps ~on_limit guard state =
+      not (contradicted state guard) &&
+      satisfiable_sorted_charged ~charge ~on_limit
+        (formula_of_state state @ guard) in
+    if !fuel <= 0 || List.exists (keeps ~on_limit:true res) live then res
     else
-      let charge = NumEnv.search_row_charge env "negation_elim.witness" in
-      let witness state =
-        (* Reject a gap between consecutive integers inside [choose], while
-           it can still try another side of the same forbidden cell. *)
+      (* A guard that refutes an arm cannot be an answer, while one that
+         excludes the premises of every arm still can (#605). A contradiction
+         excludes them too, but any guard is better than that. *)
+      let refuted guard = let _, n, _ = score guard in n in
+      let allowed =
+        if is_right (satisfiable res) then refuted res else List.length live in
+      let witness ~on_limit state =
+        (* Decided inside [choose], so that a rejected guard makes it try
+           another side of the same forbidden cell. *)
         let accept guard =
-          satisfiable_sorted_charged ~charge ~on_limit:false
-            (formula_of_state state @ guard) in
+          keeps ~on_limit guard state && refuted guard <= allowed in
         choose_for ~accept [state] in
-      Option.value ~default:res (find_map witness live) in
+      match find_map (witness ~on_limit:false) live with
+      | Some guard -> guard
+      | None ->
+        Option.value ~default:res (find_map (witness ~on_limit:true) live) in
   try match choose_for live with
     | Some formula -> formula
     | None ->
@@ -503,10 +518,12 @@ let negation_elim_pre_solved
           let has_margin state = match satisfiable ~state chosen with
             | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
           if List.for_all has_margin live then specialize live chosen else None in
-        (match sparse_separating_guard env ~variables ~live ~forbidden_states
-                 ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc with
-         | Some guard -> guard | None -> fallback ())
-  with Out_of_fuel -> res | Coefficient_overflow _ -> res
+        let separator =
+          try sparse_separating_guard env ~variables ~live ~forbidden_states
+                ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc
+          with Out_of_fuel -> None in
+        match separator with Some guard -> guard | None -> fallback ()
+  with Coefficient_overflow _ -> res
 
 let negation_elim ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in

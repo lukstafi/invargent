@@ -2574,6 +2574,58 @@ let tests = "NumLogic" >::: [
     List.iter (fun (cell, _) ->
         assert_bool "the guard excludes each forbidden cell"
           (not (Aux.is_right (satisfiable (guard @ cell))))) forbidden);
+  "#1333: a negative guard keeps a live state where it can" >:: (fun () ->
+    let state s = satisfiable_exn (numeric_formula s) in
+    let check name ~keeps live bad guard =
+      let msg = Format.asprintf "%s: got %a" name pr_formula guard in
+      assert_equal ~msg:(msg ^ ", live states kept") ~printer:string_of_int keeps
+        (List.length (List.filter (fun st ->
+             satisfiable_sorted (formula_of_state st @ guard)) live));
+      List.iter (fun cell ->
+          assert_bool (msg ^ ", which admits " ^ cell)
+            (not (is_right (satisfiable (guard @ numeric_formula cell))))) bad in
+    let run name ~keeps live bad =
+      let live = List.map state live in
+      check name ~keeps live bad
+        (negation_elim q ~bvs:VarSet.empty ~verif_cns:live
+           (List.map (fun s -> numeric_formula s, dummy_loc) bad)) in
+    (* The first choice is [4≤i*k ∧ i≤0]. No linear separator is found for the
+       product. *)
+    let product = ["i≤0 ∧ j≤0 ∧ i * k≤3"; "1≤i ∧ 1≤j"] in
+    run "both states lost" ~keeps:1 ["i=1 ∧ j=0"; "i=0 ∧ j=1"] product;
+    run "a product in the live state" ~keeps:1
+      ["i=0 ∧ j=1 ∧ 5≤j * k * k"; "i=1 ∧ j=1"] product;
+    (* [i+j=1] keeps both states, but describing the cells takes more fuel
+       than the search for one state. *)
+    let live = ["i=1 ∧ j=0"; "i=0 ∧ j=1 ∧ k=0"]
+    and linear = ["i≤0 ∧ j≤0 ∧ i+k≤3"; "1≤i ∧ 1≤j"] in
+    run "a separator" ~keeps:2 live linear;
+    with_ref abd_timeout_count 7 (fun () ->
+        run "no fuel for a separator" ~keeps:1 live linear);
+    (* The second state is forbidden, and the first choice leaves the first
+       state only [i=1/2]. *)
+    run "between two integers" ~keeps:1 ["0≤i ∧ i≤1 ∧ j=0"; "i=0 ∧ j=0"]
+      ["2 i≤0 ∧ j≤0"; "2≤2 i ∧ 1≤j"];
+    (* The second state is forbidden. A unit gap would lose the first too. *)
+    let x = VNam (Num_sort, "x") in
+    let at n d = [Eq (Lin (1, 1, x), Cst (n, d), dummy_loc)] in
+    let live = [satisfiable_exn (at 1 2); satisfiable_exn (at (-1) 1)] in
+    let guard = negation_elim q ~bvs:VarSet.empty ~verif_cns:live
+        [[Leq (Lin (1, 1, x), Cst (0, 1), dummy_loc)], dummy_loc] in
+    check "a gap below one" ~keeps:1 live [] guard;
+    (* Where every guard loses all states, the first choice stands. *)
+    run "every state is forbidden" ~keeps:0 ["i=0 ∧ j=0"; "i=2 ∧ j=2"]
+      ["i≤0 ∧ j≤0"; "1≤i ∧ 1≤j"];
+    (* [n≤0] excludes the premises of both arms. [m≤0] keeps the second, but
+       contradicts the conclusion of the first. *)
+    let arm premise conclusion =
+      Lazy.from_val (state premise), state (premise ^ " ∧ " ^ conclusion) in
+    let arms = [arm "1≤n ∧ i=0" "1≤m"; arm "1≤n ∧ i=1" "m≤0"] in
+    let guard = negation_elim_pre_solved q ~bvs:(fvs_formula (numeric_formula "n=m"))
+        ~verif_cns:arms [numeric_formula "1≤n ∧ 1≤m", dummy_loc, None] in
+    check "no arm refuted" ~keeps:0 (List.map snd arms) ["1≤n ∧ 1≤m"] guard;
+    assert_bool "the first choice stands"
+      (implies_cnj (satisfiable_exn guard) (numeric_formula "n≤0")));
   "negation_elim orders rows by the refined pivot order (#322)" >:: (fun () ->
     let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n") in
     let q = make_q ~unis:[i; n] [i; n] in
