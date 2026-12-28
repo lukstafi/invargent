@@ -504,7 +504,7 @@ let negation_elim_pre_solved
         let accept guard =
           keeps ~on_limit:true guard state && refuted guard <= allowed &&
           (keeps ~on_limit:false guard state ||
-           (if !undecided = None then undecided := Some guard; false)) in
+           (if Option.is_none !undecided then undecided := Some guard; false)) in
         choose_for ~accept [state] in
       match find_map witness live with
       | Some guard -> guard

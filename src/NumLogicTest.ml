@@ -2594,18 +2594,18 @@ let tests = "NumLogic" >::: [
     let product = ["i≤0 ∧ j≤0 ∧ i * k≤3"; "1≤i ∧ 1≤j"] in
     run "both states lost" ~keeps:1 ["i=1 ∧ j=0"; "i=0 ∧ j=1"] product;
     run "a product in the live state" ~keeps:1
-      ["i=0 ∧ j=1 ∧ 5≤j * k * k"; "i=1 ∧ j=1"] product;
-    (* [i+j=1] keeps both states, but describing the cells takes more fuel
-       than the search for one state. *)
-    let live = ["i=1 ∧ j=0"; "i=0 ∧ j=1 ∧ k=0"]
+      ["i=1 ∧ j=0 ∧ 5≤k * k"; "i=0 ∧ j=1 ∧ 5≤k * k"] product;
+    (* [i+j=1] keeps every state. Describing the two forbidden and six live
+       cells takes more fuel than the search for one state. *)
+    let live = List.concat (List.init 3 (fun _ -> ["i=1 ∧ j=0"; "i=0 ∧ j=1 ∧ k=0"]))
     and linear = ["i≤0 ∧ j≤0 ∧ i+k≤3"; "1≤i ∧ 1≤j"] in
-    run "a separator" ~keeps:2 live linear;
-    with_ref abd_timeout_count 7 (fun () ->
-        run "no fuel for a separator" ~keeps:1 live linear);
+    run "a separator" ~keeps:6 live linear;
+    with_ref abd_timeout_count 6 (fun () ->
+        run "no fuel for a separator" ~keeps:3 live linear);
     (* The second state is forbidden, and the first choice leaves the first
-       state only [i=1/2]. *)
-    run "between two integers" ~keeps:1 ["0≤i ∧ i≤1 ∧ j=0"; "i=0 ∧ j=0"]
-      ["2 i≤0 ∧ j≤0"; "2≤2 i ∧ 1≤j"];
+       state only [i=1 ∧ k=1/2]. *)
+    run "between two integers" ~keeps:1 ["0≤i ∧ i≤2 ∧ i=2 k ∧ j=0"; "i=0 ∧ j=0"]
+      ["i≤0 ∧ j≤0"; "2≤i ∧ 1≤j"];
     (* The second state is forbidden. A unit gap would lose the first too. *)
     let x = VNam (Num_sort, "x") in
     let at n d = [Eq (Lin (1, 1, x), Cst (n, d), dummy_loc)] in
@@ -2638,13 +2638,10 @@ let tests = "NumLogic" >::: [
     let guard = negation_elim_pre_solved q ~bvs:(fvs_formula (full @ bad))
         ~verif_cns:arms [bad, dummy_loc, None] in
     check "no arm refuted over the integers" ~keeps:0 (List.map snd arms) [] guard;
-    (* The only row allowed proves that [1≤2*i ∧ 2*i≤1] has no integer. *)
-    let arms = [arm "n=1" "1≤2 i"; whole (numeric_formula "n=1 ∧ i=1")] in
-    let bad = List.map (fun s -> numeric_formula s, dummy_loc, None)
-        ["i≤0"; "1≤i ∧ 1≤n"] in
-    let guard = with_search_rows 1 (fun () ->
-        negation_elim_pre_solved q ~bvs:(fvs_formula (numeric_formula "n=i"))
-          ~verif_cns:arms bad) in
+    (* The one guard that keeps a state keeps only [i=1/2]. *)
+    let live = List.map state ["n=1 ∧ 1≤2 i"; "n=1 ∧ i=1"] in
+    let guard = negation_elim q ~bvs:VarSet.empty ~verif_cns:live
+        (List.map (fun s -> numeric_formula s, dummy_loc) ["i≤0"; "1≤n ∧ 1≤i"]) in
     assert_bool (Format.asprintf "a proven loss is not undecided: got %a" pr_formula guard)
       (satisfiable_sorted guard));
   "negation_elim orders rows by the refined pivot order (#322)" >:: (fun () ->
