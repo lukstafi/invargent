@@ -1284,14 +1284,17 @@ let assert_local_h f scheme body =
   match List.find_map (function
       | Terms.ILetVal (_, _, e, _, _, _, _, _) -> local_h e
       | _ -> None) annot with
-  | Some (([] | [_] as own, _, _) as sch) ->
+  | Some (([] | [_] as own, phi, ty) as sch) ->
     let outer, _ = Terms.letrec_scope ~in_scope:(fun _ -> false) sch in
-    let shown = List.fold_left (fun shown (v, name) ->
-        replace_all ~sub:(Defs.var_str v) ~by:name shown)
-        (Terms.pr_to_str Terms.pr_typscheme sch)
-        (List.map (fun m -> m, "m") (Defs.VarSet.elements outer)
-         @ List.map (fun k -> k, "k") own) in
-    assert_equal ~msg:body ~printer:Fun.id scheme shown
+    let outer = Defs.VarSet.elements outer in
+    (* The checker could pick equal values for two of them. *)
+    assert_bool ("more than one outside index in the type of h: " ^ body)
+      (List.length outer <= 1);
+    let named name = List.map (fun v -> v, Defs.VNam (Defs.var_sort v, name)) in
+    let own = named "k" own in
+    let sb = Defs.varmap_of_assoc (named "m" outer @ own) in
+    let sch = List.map snd own, Terms.hvsubst_formula sb phi, Terms.hvsubst_typ sb ty in
+    assert_equal ~msg:body ~printer:Fun.id scheme (Terms.pr_to_str Terms.pr_typscheme sch)
   | _ -> assert_failure ("no type of h with at most one parameter: " ^ body)
 
 let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
@@ -11656,6 +11659,7 @@ let f : ∀n. Integer n → %s = fun x ->
       rejects "let rec h y = assert num y <= x; () in match p with Pack w -> h w";
       rejects ("let rec h y = (match p with Pack w -> assert num y <= w; ()) in h 0");
       rejects ("match p with Pack w -> " ^ h ^ "(match p with Pack v -> h v)");
+      rejects ("let w = mk x in " ^ h ^ "let v = mk (x + 1) in h v");
       (* [h] leaves the arm, where its caller cannot name the bound. *)
       rejects ("let g = (match p with Pack w -> " ^ h ^ "h) in g x");
       (* The call breaks the bound or the equation. *)

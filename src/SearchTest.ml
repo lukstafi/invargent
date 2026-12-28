@@ -260,7 +260,6 @@ let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union
    below the invariant. *)
 let split_opened ~same_block ~around ~owned ~sibling ~inside atoms =
   let open Defs in
-  let module MS = Sorts.Make (struct let sorts = SearchWiring.native_sorts end) in
   let owner = VNam (Type_sort, "a") and local = VNam (Type_sort, "local") in
   let all v body = Infer.All (VarSet.singleton v, body)
   and ex v body = Infer.Ex (VarSet.singleton v, body) in
@@ -269,14 +268,12 @@ let split_opened ~same_block ~around ~owned ~sibling ~inside atoms =
       (And [all sibling (A []);
             all around (if same_block then invariant
                         else ex (VNam (Type_sort, "between")) invariant)]) in
-  let q, _ = Quantifier.create op in
-  q.add_bchi owner 0 ~posi:false ~chiK:false;
-  q.add_b_vs_of owner (VarMap.singleton owned owned);
+  let _, split =
+    split_installed_invariant op ~owner ~params:(VarMap.singleton owned owned) in
   let scope = if same_block then Same_quant else Left_of in
   List.iter (fun v -> assert_equal ~printer:var_scope_str scope (op.cmp_v v owned))
     [around; sibling];
-  let residuum, _, sol = MS.split false ~avs:[] atoms ~bvs:(q.get_recbvs ()) q in
-  residuum, List.assoc owner sol
+  split atoms
 
 let split_tie_tests ?order_expected ?lattice_expected name split_invariant =
   ("#385: " ^ name) >::: [
