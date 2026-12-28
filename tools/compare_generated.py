@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Compare the types that two commits infer for generated programs.
+
+    python3 -B tools/compare_generated.py BASE NEW DIR SEED/COUNT... [--generator FILE]
+                                          [--jobs N] [--timeout S] [--reuse OLD]
+
+BASE and NEW are commits of this repository. The tool builds each from `git
+archive`, so no uncommitted change can enter, and gives both compilers the same
+programs: COUNT different ones for every SEED. It prints each program that BASE
+types and that NEW refuses (LOST) or gives another type (CHANGED).
+
+The programs come from the function `program` of a Python file, by default
+`tools/generators/packages.py`. The function takes a `random.Random` and returns
+the source of one program. It must draw all its choices from that argument. This
+is a whole generator:
+
+    def program(rnd):
+        return f"let f = fun x -> x + {rnd.randrange(9)}\\n"
+
+A generator with fewer than COUNT programs gives those that a long search finds,
+and the tool prints how many.
+
+A compiler types a program when it exits with 0: inference and the checker accept
+the program, and `ocamlc` compiles its export. The type is the text of the
+`.gadti` file, so a renamed type variable is a change too. Any other exit status
+is a refusal. The checker runs with `-check_timeout 0`. Only z3's resource limit
+then stops a query, so a busy box does not change a verdict.
+
+A run that reaches the time limit, or that a signal kills, is undecided. It shows
+neither agreement nor loss. The tool lists such a program unless BASE refuses it,
+because then nothing can be lost. To decide it, repeat the command in a new DIR
+with `--reuse` and a longer `--timeout`, and with `--jobs 1` if the box was busy.
+
+`--reuse OLD` takes answers from OLD, the DIR of an earlier run. It takes one for
+the same program when the executable, the options, z3, `ocamlc` and the box are
+unchanged. An undecided program always runs again. SEED, COUNT and the generator
+may differ, since they only choose the programs. OLD has a side's answers once
+that side finished all its programs. The tool changes nothing in OLD.
+
+What it writes: DIR, which must not exist. DIR keeps both source trees with their
+builds, and the results of each side in a `.results.json`. Each program that ran
+has a directory with its source, the compiler's output and the files that the
+compiler wrote. Choose a DIR outside the checkout.
+
+It needs `dune`, `ocamlc` and `ocaml` from one switch and `z3` on `PATH`.
+Variables that start with `INVARGENT_`, `OUNIT_` or `DUNE_` do not reach the
+builds and the compilers.
+
+Exit codes:
+  0  NEW gives every program that BASE types the same type
+  1  a program is lost or has another type
+  2  usage error, a build that fails, or programs that show nothing because BASE
+     types none
+  3  no program is lost or changed, but some are undecided
+"""
+
+import argparse
+import concurrent.futures
+import difflib
+import json
+import os
+from pathlib import Path
+import random
+import runpy
+import subprocess
+import sys
+from typing import NamedTuple
+
+import compare_hole_sweeps as sweeps
+from diff_hole_reports import ToolError, printable
+
+GENERATOR = Path(__file__).resolve().parent / "generators" / "packages.py"
+# Draws in a row that repeat earlier programs before a generator counts as exhausted.
+REPEATS = 10000
+# Lines of an answer or of a difference to print. DIR has the rest.
+SHOWN = 20
+
+ANSWER, REFUSED, UNDECIDED = "answer", "refused", "undecided"
+
+
+class Case(NamedTuple):
+    name: str  # Also the path of its directory.
+    source: str
+    options: tuple
+
+
+class Result(NamedTuple):
+    kind: str
+    text: str  # The file that the compiler wrote, or why there is none.
+
+
+def run_case(compiler, case, directory, written, timeout):
+    """Run `compiler` in the new `directory`. Its answer is the file `written`."""
+    directory.mkdir(parents=True)
+    (directory / "p.gadt").write_text(case.source, encoding="utf-8")
+    log = directory / "log"
+    try:
+        status = sweeps.logged([compiler, *case.options, "p.gadt"], log, cwd=directory,
+                               env=sweeps.environment(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return Result(UNDECIDED, f"no answer in {timeout:g} s")
+    if status < 0:
+        return Result(UNDECIDED, f"killed by signal {-status}")
+    if status == 0:
+        return Result(ANSWER, (directory / written).read_text(encoding="utf-8"))
+    output = log.read_text(encoding="utf-8", errors="replace")
+    if "unknown option" in output:
+        raise ToolError(f"{compiler} lacks an option of {case.name}; see {log}")
+    if "did not compile" in output:
+        return Result(REFUSED, "ocamlc rejects the export")
+    lines = [line for line in output.splitlines()
+             if line and not line.startswith(("File ", "{no loc}"))]
+    return Result(REFUSED, lines[0] if lines else f"exit status {status}")
+
+
+def earlier(old, wanted):
+    """The decided results of the records in `old` that have the inputs `wanted`,
+    by source and options."""
+    results = {}
+    for path in sorted(old.glob("*.results.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record["inputs"] == wanted:
+                for source, options, kind, text in record["results"]:
+                    if kind != UNDECIDED:
+                        results[source, tuple(options)] = Result(kind, text)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # A damaged record is as good as none.
+    return results
+
+
+def run_side(name, tree, cases, written, args):
+    """The results of one compiler on all `cases`, in their order."""
+    compiler = sweeps.executable(tree, "Main")
+    wanted = {"executable": sweeps.digest(compiler), "written": written, **sweeps.machine(),
+              "ocamlc": sweeps.program("ocamlc", "-version")}
+    known = earlier(args.reuse, wanted) if args.reuse else {}
+    directory = tree.with_name(tree.name + ".programs")
+
+    def result(case):
+        return (known.get((case.source, case.options))
+                or run_case(compiler, case, directory / case.name, written, args.timeout))
+
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        futures = [pool.submit(result, case) for case in cases]
+        try:
+            results = [future.result() for future in futures]
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
+    if args.reuse:
+        reused = sum((case.source, case.options) in known for case in cases)
+        print(f"{name}: {reused} of {len(cases)} results are reused from {args.reuse}")
+    # The renaming keeps a half-written record from ever having its final name.
+    record = tree.with_name(tree.name + ".results.json")
+    part = record.with_suffix(".part")
+    part.write_text(json.dumps({"inputs": wanted, "results": [
+        [case.source, case.options, *found] for case, found in zip(cases, results)]}, indent=1),
+        encoding="utf-8")
+    part.rename(record)
+    return results
+
+
+def verdict(before, after):
+    if before.kind == REFUSED:
+        return "gained" if after.kind == ANSWER else "not in the base"
+    if UNDECIDED in (before.kind, after.kind):
+        return "UNDECIDED"
+    if after.kind == REFUSED:
+        return "LOST"
+    return "same" if before.text == after.text else "CHANGED"
+
+
+def print_lines(lines):
+    for line in lines[:SHOWN]:
+        print(f"   {printable(line)}")
+    if len(lines) > SHOWN:
+        print(f"   ... and {len(lines) - SHOWN} more lines")
+
+
+def print_difference(case, before, after, found, show_source):
+    print(f"-- {found} {case.name}")
+    if show_source:
+        print(printable(case.source.rstrip()))
+    if found == "CHANGED":
+        lines = difflib.unified_diff(before.text.splitlines(), after.text.splitlines(),
+                                     "base", "new", lineterm="", n=0)
+        print_lines([line for line in lines if not line.startswith("@@")])
+        return
+    for side, result in (("base", before), ("new", after)):
+        if result.kind != ANSWER:
+            print(f"   {side}: {result.kind}: {printable(result.text)}")
+        elif show_source:
+            print(f"   {side}:")
+            # The program itself shows its external values.
+            print_lines([line for line in result.text.splitlines()
+                         if line and not line.startswith("external ")])
+        else:
+            print(f"   {side}: {result.kind}")
+
+
+def compare(cases, base, new, noun, show_source):
+    """Print the differences and the counts. Return the exit status."""
+    if not any(result.kind == ANSWER for result in base):
+        raise ToolError(f"the base gives no {noun} for any of the {len(cases)} programs, "
+                        "so they show nothing")
+    counts = dict.fromkeys(("same", "LOST", "CHANGED", "UNDECIDED", "gained", "not in the base"), 0)
+    for wanted in ("LOST", "CHANGED", "UNDECIDED"):
+        for case, before, after in zip(cases, base, new):
+            if verdict(before, after) == wanted:
+                print_difference(case, before, after, wanted, show_source)
+    for before, after in zip(base, new):
+        counts[verdict(before, after)] += 1
+    print(f"{len(cases)} programs: {counts['same']} with the same {noun}, {counts['LOST']} lost, "
+          f"{counts['CHANGED']} with another {noun}, {counts['UNDECIDED']} undecided, and "
+          f"{counts['gained'] + counts['not in the base']} that the base refuses. "
+          f"Of these, {counts['gained']} have a {noun} in the new commit.")
+    if counts["LOST"] or counts["CHANGED"]:
+        return 1
+    return 3 if counts["UNDECIDED"] else 0
+
+
+def draw(generator, seeds):
+    """The cases of all seeds, without repeated programs."""
+    try:
+        program = runpy.run_path(str(generator))["program"]
+        cases, seen = [], set()
+        for seed in dict.fromkeys(seeds):
+            number, count = map(int, seed.split("/"))
+            rnd, found, repeats = random.Random(number), 0, 0
+            while found < count and repeats < REPEATS:
+                source = program(rnd)
+                if source in seen:
+                    repeats += 1
+                    continue
+                seen.add(source)
+                found, repeats = found + 1, 0
+                cases.append(Case(f"{number}-{count}/{found}", source, ("-check_timeout", "0")))
+            print(f"seed {seed}: {found} programs")
+    # Its exit status would otherwise be that of a lost program.
+    except Exception as exc:
+        raise ToolError(f"{generator} fails: {type(exc).__name__}: {exc}") from exc
+    return cases
+
+
+def run(args):
+    cases = draw(args.generator, args.seeds)
+    commits = sweeps.two_commits(args.base, args.new)
+    sys.stdout.flush()
+    sweeps.new_directory(args)
+    trees = sweeps.tree_paths(args.dir, commits)
+    for commit, tree in zip(commits, trees):
+        sweeps.build(commit, tree, "Main")
+    results = [run_side(name, tree, cases, "p.gadti", args)
+               for name, tree in zip(("base", "new"), trees)]
+    status = compare(cases, *results, "type", True)
+    print(f"The results are in {args.dir}/*.results.json, and the files of the programs that ran "
+          "in *.programs/ there")
+    return status
+
+
+def arguments(doc):
+    """The options that every comparison of two compilers has."""
+    parser = argparse.ArgumentParser(description=doc.splitlines()[0])
+    parser.add_argument("base")
+    parser.add_argument("new")
+    parser.add_argument("dir", type=lambda path: Path(os.path.abspath(path)))
+    parser.add_argument("--jobs", type=int, default=2, help="programs to run at once")
+    parser.add_argument("--timeout", type=float, default=60, help="seconds for each program")
+    parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
+                        help="the DIR of an earlier run, whose results are used where nothing changed")
+    return parser
+
+
+def main(argv=None):
+    parser = arguments(__doc__)
+    parser.add_argument("seeds", nargs="+", type=sweeps.seed_and_count, metavar="SEED/COUNT")
+    parser.add_argument("--generator", type=Path, default=GENERATOR, metavar="FILE",
+                        help="a Python file whose `program(rnd)` returns a program")
+    args = parser.parse_args(argv)
+    try:
+        return run(args)
+    except (OSError, ValueError, subprocess.CalledProcessError, ToolError) as exc:
+        print(f"compare_generated: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

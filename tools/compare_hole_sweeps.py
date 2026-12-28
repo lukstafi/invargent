@@ -121,7 +121,7 @@ def environment(**more):
     kept = {name: value for name, value in os.environ.items()
             if not name.startswith(("INVARGENT_", "OUNIT_", "DUNE_"))}
     # The probe and the sweep run in other directories, and have to find the z3
-    # that `solver` finds.
+    # that `machine` finds.
     path = os.pathsep.join(map(os.path.abspath, os.get_exec_path()))
     return {**kept, "PATH": path, **more}
 
@@ -140,16 +140,17 @@ def extract(commit, tree, *paths):
     archive.unlink()
 
 
-def build(commit, judge, tree):
-    """Build `commit` with the test of `judge` in the new directory `tree`."""
+def build(commit, tree, *names, judge=None):
+    """Build the executables `names` of `commit` in the new directory `tree`,
+    with the test of `judge` if that is given."""
     tree.mkdir()
     extract(commit, tree)
-    if judge != commit:
+    if judge not in (None, commit):
         extract(judge, tree, *JUDGE)
     log = tree.with_suffix(".build.log")
-    if logged(["dune", "build", "--root", ".", "./src/Main.exe", "./src/Tests.exe"],
+    if logged(["dune", "build", "--root", ".", *(f"./src/{name}.exe" for name in names)],
               log, cwd=tree, env=environment()) != 0:
-        hint = "" if judge == commit else (
+        hint = "" if judge in (None, commit) else (
             f" with the judge of {judge}. If the judge names something that this commit lacks, "
             "try another --judge")
         raise ToolError(f"{commit} does not build{hint}; see {log}")
@@ -191,13 +192,23 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def solver():
-    path = shutil.which("z3", path=environment()["PATH"])
+def program(name, version_option):
+    path = shutil.which(name, path=environment()["PATH"])
     if path is None:
-        raise ToolError("z3 is not on PATH")
-    version = subprocess.run([path, "--version"], env=environment(), capture_output=True, text=True,
+        raise ToolError(f"{name} is not on PATH")
+    version = subprocess.run([path, version_option], env=environment(), capture_output=True, text=True,
                              check=True).stdout
     return [os.path.realpath(path), digest(path), version]
+
+
+def machine():
+    """What decides a compiler's verdicts beside its executable and its input."""
+    return {
+        "runtime": {name: value for name, value in sorted(os.environ.items())
+                    if name.startswith(RUNTIME)},
+        "solver": program("z3", "--version"),
+        "box": [platform.node(), platform.platform()],
+    }
 
 
 def inputs(commit, judge, tree, seed, jobs, again):
@@ -211,10 +222,7 @@ def inputs(commit, judge, tree, seed, jobs, again):
         "settings": {"INVARGENT_HOLE_SWEEP": seed, "INVARGENT_CHECK_TIMEOUT_MS": "60000",
                      "INVARGENT_HOLE_SWEEP_AGAIN": "1" if again else "",
                      "OUNIT_SHARDS": str(jobs)},
-        "runtime": {name: value for name, value in sorted(os.environ.items())
-                    if name.startswith(RUNTIME)},
-        "solver": solver(),
-        "box": [platform.node(), platform.platform()],
+        **machine(),
     }
 
 
@@ -332,27 +340,42 @@ def compare(base, new):
     return sum(len(change[3]) for change in changed), sum(change[4] for change in changed)
 
 
-def run(args):
-    commits = [resolve(args.base), resolve(args.new)]
+def two_commits(base, new):
+    """The hashes of both commits, which it also prints."""
+    commits = [resolve(base), resolve(new)]
     if resolve("HEAD") in commits and git("status", "--porcelain", "--untracked-files=normal"):
-        raise ToolError("the checkout has uncommitted changes, which the sweep would leave out")
+        raise ToolError("the checkout has uncommitted changes, which the comparison would leave out")
     for name, commit in zip(("base", "new"), commits):
         print(f"{name}: {git('log', '-1', '--no-show-signature', '--format=%H %s', commit)}")
     print("Each side is built from an archive of its commit, without uncommitted changes.")
     if git("merge-base", *commits) != commits[0]:
         print("Note: the new commit does not contain the base.")
+    return commits
+
+
+def new_directory(args):
+    """Create the directory of this run. Refuse a missing one to reuse."""
+    if args.reuse and not args.reuse.is_dir():
+        raise ToolError(f"no directory {args.reuse} to reuse")
+    args.dir.mkdir()
+
+
+def tree_paths(directory, commits):
+    return [directory / f"{name}-{commit[:12]}" for name, commit in zip(("base", "new"), commits)]
+
+
+def run(args):
+    commits = two_commits(args.base, args.new)
     judges = {"new": commits[1:] * 2, "base": commits[:1] * 2, "each": commits}[args.judge]
     if judges[0] == judges[1]:
         print(f"Both are judged by {JUDGE[0]} of {judges[0]}.")
     else:
         print(f"Each is judged by its own {JUDGE[0]}, so a difference can come from the judge.")
     sys.stdout.flush()
-    if args.reuse and not args.reuse.is_dir():
-        raise ToolError(f"no directory {args.reuse} to reuse")
-    args.dir.mkdir()
-    trees = [args.dir / f"{name}-{commit[:12]}" for name, commit in zip(("base", "new"), commits)]
+    new_directory(args)
+    trees = tree_paths(args.dir, commits)
     for commit, judge, tree in zip(commits, judges, trees):
-        build(commit, judge, tree)
+        build(commit, tree, "Main", "Tests", judge=judge)
     new_wrong = new_withheld = 0
     for seed in dict.fromkeys(args.seeds):
         print(f"== sweep {seed}")

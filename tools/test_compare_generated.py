@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/compare_generated.py.
+
+They need `git`. The repository is a small one made here, and `dune`, z3,
+`ocamlc` and the compiler are scripts, so no test needs InvarGenT."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import compare_generated as cg  # noqa: E402
+import compare_hole_sweeps as sweeps  # noqa: E402
+
+DUNE = """#!/bin/sh
+[ "$*" = "build --root . ./src/Main.exe" ] || exit 1
+mkdir -p _build/default/src
+cp Main _build/default/src/Main.exe
+"""
+
+# A compiler that looks up what to do for each program. It writes a line into
+# `runs` beside itself, so that a test can count the runs.
+MAIN = f"""#!{sys.executable}
+import os, signal, sys, time
+if "-holes_json" in sys.argv:
+    sys.exit(0)
+assert sys.argv[1:] == ["-check_timeout", "0", "p.gadt"], sys.argv
+assert not any(name.startswith("INVARGENT_") for name in os.environ)
+with open("p.gadt", encoding="utf-8") as program:
+    source = program.read()
+with open(__file__ + ".runs", "a", encoding="utf-8") as runs:
+    runs.write(source)
+answer = ANSWERS.get(source.strip(), "val f : Bool")
+if answer == "sleep":
+    time.sleep(60)
+if answer == "die":
+    os.kill(os.getpid(), signal.SIGKILL)
+if not answer.startswith("val"):
+    sys.exit("File \\"p.gadt\\", line 1:\\n" + answer)
+with open("p.gadti", "w", encoding="utf-8") as out:
+    out.write("external val g : Bool\\n\\n" + answer + "\\n")
+"""
+
+GENERATOR = """
+def program(rnd):
+    return f"p{rnd.randrange(4)} → \\n"
+"""
+
+
+class Repository(unittest.TestCase):
+    """A repository whose commits hold a compiler, and the tools beside it."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.script("bin/dune", DUNE)
+        self.script("bin/z3", "#!/bin/sh\necho 1.0\n")
+        self.script("bin/ocamlc", "#!/bin/sh\necho 5.0\n")
+        self.git("init", "-q")
+        path = f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}"
+        for patch in (mock.patch.object(sweeps, "ROOT", self.repo),
+                      mock.patch.dict(os.environ, {"PATH": path, "INVARGENT_PROFILE": "60"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.runs = 0
+
+    def script(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", *args],
+            check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, main):
+        self.script("repo/Main", main)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "a commit")
+        return self.git("rev-parse", "HEAD")
+
+    def tool(self, module, *args):
+        self.runs += 1
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            status = module.main([str(arg) for arg in args])
+        return status, out.getvalue() + err.getvalue()
+
+
+class CompareGeneratedTest(Repository):
+    def setUp(self):
+        super().setUp()
+        self.generator = self.script("generator.py", GENERATOR)
+
+    def compiler(self, **answers):
+        """A commit whose compiler gives these answers, and `val f : Bool` to
+        every other program."""
+        answers = {f"{name} →": answer for name, answer in answers.items()}
+        return self.commit(MAIN.replace("ANSWERS", repr(answers)))
+
+    def compare(self, base, new, *options, seeds=("7/4",)):
+        return self.tool(cg, base, new, self.root / f"out{self.runs + 1}", *seeds,
+                         "--generator", self.generator, *options)
+
+    def ran(self):
+        """How many programs each compiler of the last comparison ran."""
+        return [len(path.read_text(encoding="utf-8").splitlines()) if path.exists() else 0
+                for path in (next(self.root.glob(f"out{self.runs}/{side}-*/_build")) /
+                             "default" / "src" / "Main.exe.runs" for side in ("base", "new"))]
+
+    def test_equal_types_pass(self):
+        one = self.compiler(p1="No answer in type: a")
+        two = self.compiler(p1="No answer in type: b", p9="val f : ()")
+        status, out = self.compare(one, two)
+        self.assertEqual(status, 0, out)
+        self.assertNotIn("\n-- ", out)
+        self.assertIn("4 programs: 3 with the same type, 0 lost, 0 with another type, 0 undecided, "
+                      "and 1 that the base refuses. Of these, 0 have a type in the new commit.", out)
+
+    def test_a_lost_program_fails(self):
+        one, two = self.compiler(), self.compiler(p2="No answer in type: a")
+        status, out = self.compare(one, two)
+        self.assertEqual(status, 1, out)
+        self.assertEqual(out.count("-- LOST"), 1)
+        self.assertIn("\np2 →\n   base:\n   val f : Bool\n   new: refused: No answer in type: a\n", out)
+        # The other way round, the program is gained.
+        status, out = self.compare(two, one)
+        self.assertEqual(status, 0, out)
+        self.assertIn("Of these, 1 have a type in the new commit", out)
+        self.assertIn("Note: the new commit does not contain the base.", out)
+
+    def test_another_type_fails(self):
+        one, two = self.compiler(), self.compiler(p0="val f : ()")
+        status, out = self.compare(one, two)
+        self.assertEqual(status, 1, out)
+        self.assertIn("-- CHANGED 7-4/", out)
+        self.assertIn("\np0 →\n   --- base\n   +++ new\n   -val f : Bool\n   +val f : ()\n", out)
+
+    def test_an_export_that_ocamlc_rejects_is_a_loss(self):
+        two = self.compiler(p2="InvarGenT: Wrote interface p.gadti, but OCaml export p.ml did not compile.")
+        status, out = self.compare(self.compiler(), two)
+        self.assertEqual(status, 1, out)
+        self.assertIn("new: refused: ocamlc rejects the export\n", out)
+
+    def test_a_time_limit_is_neither_agreement_nor_loss(self):
+        status, out = self.compare(self.compiler(), self.compiler(p2="sleep"), "--timeout", 2)
+        self.assertEqual(status, 3, out)
+        self.assertIn("   new: undecided: no answer in 2 s\n", out)
+        self.assertIn("3 with the same type, 0 lost", out)
+
+    def test_an_undecided_program_is_neither_the_same_nor_lost(self):
+        killed = self.compiler(p2="die")
+        refuses = self.compiler(p2="No answer in type: a")
+        for base, new, side in ((self.compiler(), killed, "new"), (killed, refuses, "base")):
+            status, out = self.compare(base, new)
+            self.assertEqual(status, 3, out)
+            self.assertIn("-- UNDECIDED 7-4/", out)
+            self.assertIn(f"   {side}: undecided: killed by signal 9\n", out)
+            self.assertIn("3 with the same type, 0 lost", out)
+        # The base refuses the program, so nothing can be lost.
+        status, out = self.compare(refuses, killed)
+        self.assertEqual(status, 0, out)
+        # A loss counts for more than an undecided program.
+        both = self.compiler(p1="die", p2="No answer in type: a")
+        status, out = self.compare(self.compiler(), both)
+        self.assertEqual(status, 1, out)
+        self.assertLess(out.index("-- LOST"), out.index("-- UNDECIDED"))
+
+    def test_a_base_that_types_nothing_is_an_error(self):
+        nothing = self.compiler(**{f"p{i}": "No answer in type: a" for i in range(4)})
+        status, out = self.compare(nothing, nothing)
+        self.assertEqual(status, 2, out)
+        self.assertIn("the base gives no type for any of the 4 programs", out)
+
+    def test_a_compiler_without_the_option_is_an_error(self):
+        status, out = self.compare(self.compiler(), self.compiler(p1="Main: unknown option '-x'."))
+        self.assertEqual(status, 2, out)
+        self.assertIn("lacks an option", out)
+
+    def test_a_commit_that_does_not_build_is_an_error(self):
+        commit = self.compiler()
+        self.script("bin/dune", "#!/bin/sh\nexit 1\n")
+        status, out = self.compare(commit, commit)
+        self.assertEqual(status, 2, out)
+        self.assertIn(f"{commit} does not build; see ", out)
+
+    def test_a_failing_generator_is_an_error(self):
+        commit = self.compiler()
+        for text in ("program = 3\n", "", "def program(rnd):\n    return rnd.nothing\n", "import\n"):
+            with self.subTest(text=text):
+                self.generator.write_text(text, encoding="utf-8")
+                status, out = self.compare(commit, commit)
+                self.assertEqual(status, 2, out)
+                self.assertIn(f"{self.generator} fails: ", out)
+
+    def test_a_generator_may_have_fewer_programs(self):
+        commit = self.compiler()
+        with mock.patch.object(cg, "REPEATS", 100):
+            status, out = self.compare(commit, commit, seeds=("7/2", "8/9"))
+        self.assertEqual(status, 0, out)
+        self.assertIn("seed 7/2: 2 programs\nseed 8/9: 2 programs\n", out)
+
+    def test_only_changed_and_undecided_programs_run_again(self):
+        base = self.compiler(p1="No answer in type: a")
+        slow = self.compiler(p2="die")
+        self.assertEqual(self.compare(base, slow)[0], 3)
+        self.assertEqual(self.ran(), [4, 4])
+        first = self.root / f"out{self.runs}"
+        before = {path: path.read_bytes() for path in first.rglob("*") if path.is_file()}
+        # The same compilers: only the undecided program runs.
+        status, out = self.compare(base, slow, "--reuse", first)
+        self.assertEqual((status, self.ran()), (3, [0, 1]), out)
+        self.assertIn(f"base: 4 of 4 results are reused from {first}\nnew: 3 of 4", out)
+        # Another seed draws the same programs.
+        self.assertEqual(self.compare(base, slow, "--reuse", first, seeds=("8/4",))[0], 3)
+        self.assertEqual(self.ran(), [0, 1])
+        # Another compiler: all its programs run.
+        lost = self.compiler(p2="No answer in type: a")
+        status, out = self.compare(base, lost, "--reuse", first)
+        self.assertEqual((status, self.ran()), (1, [0, 4]), out)
+        # The run that reused results can be reused.
+        self.assertEqual(self.compare(base, lost, "--reuse", self.root / f"out{self.runs}")[0], 1)
+        self.assertEqual(self.ran(), [0, 0])
+        self.assertEqual(before, {path: path.read_bytes() for path in first.rglob("*") if path.is_file()})
+        # Another z3 may give other verdicts.
+        self.script("bin/z3", "#!/bin/sh\necho 2.0\n")
+        self.assertEqual(self.compare(base, lost, "--reuse", first)[0], 1)
+        self.assertEqual(self.ran(), [4, 4])
+
+    def test_a_damaged_record_is_not_reused(self):
+        commit = self.compiler()
+        self.assertEqual(self.compare(commit, commit)[0], 0)
+        first = self.root / f"out{self.runs}"
+        for record in first.glob("*.results.json"):
+            data = json.loads(record.read_text(encoding="utf-8"))
+            record.write_text(json.dumps({**data, "results": [["p1 → \n"]]}), encoding="utf-8")
+        self.assertEqual(self.compare(commit, commit, "--reuse", first)[0], 0)
+        self.assertEqual(self.ran(), [4, 4])
+
+    def test_existing_and_missing_directories_are_errors(self):
+        commit = self.compiler()
+        (self.root / "out1").mkdir()
+        self.assertEqual(self.compare(commit, commit)[0], 2)
+        self.assertFalse(list((self.root / "out1").iterdir()))
+        status, out = self.compare(commit, commit, "--reuse", self.root / "none")
+        self.assertEqual(status, 2, out)
+        self.assertIn("to reuse", out)
+
+    def test_the_packages_generator_repeats_itself(self):
+        cases = cg.draw(cg.GENERATOR, ["3/20"])
+        self.assertEqual(cases, cg.draw(cg.GENERATOR, ["3/20"]))
+        self.assertEqual(len({case.source for case in cases}), 20)
+        # The program of #1395 is the first of this seed, but for its last line.
+        self.assertIn("  let a = efunction True -> some True | False -> some True in\n"
+                      "  let b = efunction True -> a False | False -> a True in\n", cases[0].source)
+
+
+if __name__ == "__main__":
+    unittest.main()
