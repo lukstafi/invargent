@@ -191,7 +191,9 @@ let split_with sorts op ~owner ~params =
   q.add_bchi owner 0 ~posi:false ~chiK:false;
   q.add_b_vs_of owner params;
   let bvs = q.get_recbvs () in
-  bvs, fun ans -> ignore (MS.split false ~avs:[] ans ~bvs q)
+  bvs, fun ans ->
+    let residuum, _, sol = MS.split false ~avs:[] ans ~bvs q in
+    residuum, List.assoc owner sol
 
 (* The installed native sorts. *)
 let split_installed_invariant = split_with SearchWiring.native_sorts
@@ -209,12 +211,13 @@ let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union
   let check_names owned foreign expected_loc =
     let root = VNam (Type_sort, "root") and owner = VNam (Type_sort, "a") in
     let bridge = VNam (sort, "bridge") in
-    let setup () =
+    let setup ?(encloses = false) () =
+      let all v body = Infer.All (VarSet.singleton v, body) in
+      let invariant = all owner (Ex (VarSet.singleton bridge, A [])) in
       let op, _ = Infer.prenexize
           (Infer.Ex (VarSet.singleton root,
-                     All (VarSet.singleton foreign,
-                          All (VarSet.singleton owner,
-                               Ex (VarSet.singleton bridge, A []))))) in
+                     if encloses then all foreign invariant
+                     else And [all foreign (A []); invariant])) in
       let bvs, split =
         split_invariant op ~owner ~params:(VarMap.singleton owned owned) in
       assert_equal Same_quant (op.cmp_v owned foreign);
@@ -223,11 +226,22 @@ let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union
          && VarSet.mem owned bvs && not (VarSet.mem foreign bvs));
       split in
     let lower = leq foreign bridge lower_loc and upper = leq bridge owned upper_loc in
-    setup () [upper];
+    ignore (setup () [upper]);
+    (* An index opened around the predicate may bound its parameter (#1290). *)
+    let residuum, (vs, answer) = setup ~encloses:true () [lower; upper] in
+    let shown = Terms.pr_to_str Terms.pr_formula in
+    (match residuum, vs with
+     | [Terms.Eqty (TVar renamed, TVar witness, _)], [parameter] ->
+       assert_equal [bridge; parameter] [renamed; witness];
+       let expected = Terms.hvsubst_formula (VarMap.singleton bridge witness)
+           [lower; upper] in
+       assert_equal ~printer:shown ~cmp:(fun a b -> Terms.(subformula a b && subformula b a))
+         expected answer
+     | _ -> assert_failure (shown residuum ^ " left of " ^ shown answer));
     let msg = String.capitalize_ascii (sort_str sort) ^ " quantifier violation" in
     let split = setup () in
     match split [lower; upper] with
-    | () -> assert_failure ("expected " ^ msg)
+    | _ -> assert_failure ("expected " ^ msg)
     | exception Terms.NoAnswer (s, m, None, lc) when s = sort && m = msg ->
       assert_equal ~printer:(fun lc ->
           Printf.sprintf "%d..%d" lc.beg_pos.pos_cnum lc.end_pos.pos_cnum)
