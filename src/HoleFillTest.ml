@@ -23,8 +23,11 @@
     report is wrong to admit a filling only if it does so at every input, or if
     inference also refuses the filling at single inputs that the report admits.
     Where the report says that its requirements are incomplete (#1242), it is
-    wrong only if inference refuses the filling with dead code allowed too. The test does not know which inputs inference allows a
-    function inside the definition, so there it misses some wrong reports.
+    wrong only if inference refuses the filling with dead code allowed too.
+    A filling can also use a parameter of a [let rec] around the hole. The type
+    that inference gives that function with the filling says which arguments it
+    takes (#1335). The test does not know this for a [fun] or a [let] inside the
+    definition, so there it misses some wrong reports.
 
     {!named} and {!families} list the known disagreements by cause. A case
     fails when a program disagrees and its entry does not say so, and when an
@@ -118,14 +121,14 @@ let cpu_seconds = 10
 let parse ?(prelude = prelude) source =
   InvarGenT.parse (Lexing.from_string (prelude ^ source ^ "\n"))
 
-(** The types of the program's definitions. *)
+(** The types of the program's definitions, and its annotated definitions. *)
 let infer_types ?prelude ?(check = false) ?on_holes source =
   Terms.reset_state ();
   Infer.reset_state ();
   Defs.clear_solver_flags ();
   let program = parse ?prelude source in
   InvarGenT.with_attempt_timeout cpu_seconds (fun () ->
-      fst (InvarGenT.infer ~check ?on_holes (Infer.normalize_program program)))
+      InvarGenT.infer ~check ?on_holes (Infer.normalize_program program))
 
 let infer ?prelude ?on_holes source = ignore (infer_types ?prelude ?on_holes source)
 
@@ -188,12 +191,12 @@ let filled ?(declare = "") ?(site = Expression) source filling =
       | Split -> Printf.sprintf "(match True with True -> %s | False -> %s)"
                    filling filling)
 
-(* The outcome, and the types of the definitions when it is [Accepted]. *)
+(* The outcome, and what {!infer_types} gives when it is [Accepted]. *)
 let infer_filled ?on_holes program =
   match infer_types ?on_holes program with
   | types -> Accepted, types
   | exception exn ->
-    try outcome_of_failure exn, [] with exn ->
+    try outcome_of_failure exn, ([], []) with exn ->
       assert_failure (Printf.sprintf "%s\nin %s" (Printexc.to_string exn) program)
 
 let fill ?declare ?site ?on_holes source filling =
@@ -509,24 +512,81 @@ let same_parameters r taken =
         Some (Terms.Eqty (shown, ty, Defs.dummy_loc))
       | _ -> None) r.Holes.bindings) taken
 
+(* The definitions of the [let rec]s around the hole of [body], each with its
+   name, from the innermost out. *)
+let around_hole body =
+  let found = ref [] in
+  let rec visit e =
+    (match e with
+     | Terms.Letrec (_, _, x, e, _, _) when Terms.expr_holes e <> [] -> found := (x, e) :: !found
+     | _ -> ());
+    Terms.map_subexprs visit e in
+  ignore (visit body);
+  !found
+
+(* [Terms.map_subexprs] takes no annotated expression. *)
+let subexpressions : Terms.texpr -> Terms.texpr list = function
+  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> []
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> [a]
+  | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, _, _, a, b, _) | Letin (_, _, a, b, _) -> [a; b]
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> [a; b; c]
+  | Cons (_, args, _) -> args
+  | Lam (_, clauses, _) | ExLam (_, clauses, _) ->
+    List.concat_map (fun (_, guards, body) ->
+        List.concat_map (fun (a, b) -> [a; b]) guards @ [body]) clauses
+
+(* The {!around_hole} functions of [body], each definition with the type that
+   inference gives it in the [annotated] program with the filling (#1335). A
+   function whose name [body] binds twice is left out. *)
+let local_functions body annotated =
+  let bound = bound_names body in
+  let schemes = ref [] in
+  let rec visit e =
+    (match e with
+     | Terms.Letrec (_, (scheme, _, _), x, _, _, _) -> schemes := (x, scheme) :: !schemes
+     | _ -> ());
+    List.iter visit (subexpressions e) in
+  (match List.rev annotated with
+   | Terms.(ILetVal (_, _, e, _, _, _, _, _) | ILetRecVal (_, _, e, _, _, _, _, _)) :: _ -> visit e
+   | _ -> assert_failure "no definition ends the annotated program");
+  List.filter_map (fun (x, e) ->
+      if List.length (List.filter ((=) x) bound) > 1 then None
+      else Some (e, List.assoc x !schemes)) (around_hole body)
+
 (* Whether the filling breaks the report at some input that satisfies its [given]
    line and that the type of the filled definition allows. That type can ask more
-   of the {!parameter_types} than the report's program does. It says nothing of
-   the variables that are bound further inside. With [callers] their callers choose
-   them, and without it some value of theirs may make the filling fit.
+   of the {!parameter_types} than the report's program does. The same goes for the
+   {!local_functions} around the hole. The calls of such a function choose its
+   parameters, and each call can choose others.
+
+   Nothing is known of the variables that are bound in another way. With [callers]
+   their callers choose them, and without it some value of theirs may make the
+   filling fit.
 
    The report can also show a parameter with an index that the filled definition
    does not take. Then the two share no input, and the report is at fault when
    the filling fits it for no input at all. *)
-let excluded_by ?(callers = false) ?(values = wide_window) ~body r {alternatives; _} (vs, precondition, ty) =
+let excluded_by ?(callers = false) ?(values = wide_window) ~body r {alternatives; _} (types, annotated) =
+  (* A result can show a local function, so the item's type has its parameters
+     too. The function's own type comes first, since each one names the choice of
+     the callers differently. *)
+  let functions = local_functions body annotated @ [body, List.assoc r.Holes.item types] in
   let rename = List.fold_left (fun sb v -> Defs.VarMap.add v
                                   (Defs.VNam (Defs.var_sort v, "filled " ^ Defs.var_str v)) sb)
-      Defs.VarMap.empty vs in
-  let taken = parameter_types body (Terms.hvsubst_typ rename ty) in
-  let types, inputs = split_inputs
-      (Defs.VarSet.elements (Terms.fvs_typs (List.map snd taken))) in
+      Defs.VarMap.empty (List.concat_map (fun (_, (vs, precondition, ty)) ->
+          vs @ Defs.VarSet.elements (Terms.fvs_formula precondition)
+          @ Defs.VarSet.elements (Terms.fvs_typ ty)) functions) in
+  let taken = List.fold_left (fun taken (definition, (_, _, ty)) ->
+      taken @ List.filter (fun (v, _) -> v = None || not (List.mem_assoc v taken))
+        (parameter_types definition (Terms.hvsubst_typ rename ty))) [] functions in
+  (* Something else than a caller decides a variable that no type quantifies. *)
+  let chosen = List.concat_map (fun (_, (vs, _, _)) ->
+      List.map (fun v -> Defs.VarMap.find v rename) vs) functions in
+  let types, inputs = split_inputs (List.filter (fun v -> List.mem v chosen)
+      (Defs.VarSet.elements (Terms.fvs_typs (List.map snd taken)))) in
   let inner = if callers then snd (split_inputs (scope_variables r)) else [] in
-  let facts = types @ same_parameters r taken @ Terms.hvsubst_formula rename precondition
+  let facts = types @ same_parameters r taken
+              @ Terms.hvsubst_formula rename (List.concat_map (fun (_, (_, phi, _)) -> phi) functions)
               @ r.Holes.given in
   let fits_under phi = List.exists (fun (more, ty) ->
       fits ~values r ty (more @ phi)) alternatives in
@@ -591,7 +651,7 @@ let checked program holds = match infer_types ~check:true program with
 (* Whether the report wrongly excludes the filling, with which inference accepts
    the [program] and gives its definitions the [types]. *)
 let refutes ?callers ?values ~body r filling program types =
-  let excluded types = excluded_by ?callers ?values ~body r filling (List.assoc r.Holes.item types) in
+  let excluded = excluded_by ?callers ?values ~body r filling in
   excluded types && checked program excluded
 
 type verdict =
@@ -778,15 +838,7 @@ let report_of ?(site = Expression) source =
                (Printf.sprintf "%d reports for %s" (List.length rs) source))
 
 (* The names that a [let rec] around the hole defines. *)
-let being_defined source =
-  let names = ref [] in
-  let rec visit e =
-    (match e with
-     | Terms.Letrec (_, _, x, body, _, _) when Terms.expr_holes body <> [] -> names := x :: !names
-     | _ -> ());
-    Terms.map_subexprs visit e in
-  ignore (visit (fst (last_definition source)));
-  !names
+let being_defined source = List.map fst (around_hole (fst (last_definition source)))
 
 (* The programs with a filling that uses a variable in scope, for a hole whose
    report is refused although [0] fits it. Such a report does not show the scope.
@@ -2893,7 +2945,7 @@ let refuted_claims =
 
 (* Wrong reports that only the second pass refutes, each with one filling that
    does. The first three claim too narrow a type for a parameter, as the reports
-   before #1254 did. The last two are the reports before #1267. *)
+   before #1254 did. The next two are the reports before #1267. *)
 let claims_refuted_again =
   let integer t = Terms.(TCons (CNam "Integer", [num t])) in
   let index name = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, name)) in
@@ -2910,6 +2962,11 @@ let claims_refuted_again =
     ["u", any], integer (const 0), [], "u(0)";
     {|let rec g = fun u -> let _ = positive (g (u, 0)) in ?|},
     ["u", any], integer (index "n"), [at_most (const 0) (index "n")], "second(u)";
+    (* The reports before #1317. *)
+    {|let f = fun u -> let rec g = fun k -> ? in let _ = g (fun z -> z) + 1 in 0|},
+    ["k", any], integer (index "n"), [], "k(0)";
+    {|let f = fun u -> let rec g = fun k -> ? in let rec a = fun x -> g (x, 0) in let _ = a True + 1 in 0|},
+    ["k", any], integer (index "n"), [], "second(k)";
   ]
 
 (* Reports before #1267 on a hole in a function inside the result. The type of
@@ -2922,6 +2979,26 @@ let claims_inside_a_result =
     ["((fun k -> ?), True)"; "let rec h = fun k -> ? in (h, True)";
      "let rec h = fun k -> ? in let n = h in (n, True)"]
 
+(* Reports before #1317 on a hole in a local function, with the fillings of the
+   first pass that contradict each one (#1335). *)
+let claims_in_a_local_function =
+  let any name = name, Terms.TVar (Defs.VNam (Defs.Type_sort, name)) in
+  let n = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, "n")) in
+  let at_least_0 = Terms.A (Num_atom (NumDefs.Leq (Cst (0, 1), n, Defs.dummy_loc)))
+  and at_most_3 = Terms.A (Num_atom (NumDefs.Leq (n, Cst (3, 1), Defs.dummy_loc))) in [
+    {|let f = fun u -> let rec g = fun k -> ? in let _ = g 0 + 1 in 0|}, [any "k"], [], "k";
+    {|let f = fun u -> let rec g = fun k -> ? in let _ = g 0 + 1 in let _ = g True in 0|},
+    [any "k"], [], "k";
+    (* [g 0] is not negative, whatever [g] gives for other numbers. *)
+    {|let f = fun u -> let rec g = fun k -> ? in let _ = positive (g 0) in 0|},
+    [any "k"], [at_least_0], "k k+1 -k 4-k";
+    {|let f = fun u -> let rec g = fun a -> let rec h = fun b -> ? in h in g 1 2 + 1|},
+    [any "a"; any "b"], [], "a b";
+    (* The two parameters [k] have nothing to do with each other. *)
+    {|let f = fun u -> let rec h = fun k -> (fun x -> let _ = neg x in x) ? in let rec c = fun k -> below (h k) 3 in let _ = h 5 in 0|},
+    [any "k"], [at_most_3], "k k+1 k-1 -k 4-k";
+  ], Terms.(TCons (CNam "Integer", [num n]))
+
 let claimed ?(requires = []) parameters goal r =
   {r with Holes.status = Holes.Goal; goal = Some goal; requires;
           bindings = List.map (fun (name, ty) ->
@@ -2932,6 +3009,25 @@ let check_claim_inside_a_result (source, parameters, goal) =
   | Some (_, Excludes names) when List.mem "k" (split_names names) -> ()
   | found -> assert_failure (sp "k does not refute the report on %s: %s" source
                                (Option.fold ~none:"no report" ~some:(fun (_, v) -> show_verdict v) found))
+
+let check_claim_in_a_local_function goal (source, parameters, requires, labels) =
+  assert_equal ~msg:source ~printer:(Option.fold ~none:"no report" ~some:show_verdict)
+    (Some (Excludes labels))
+    (Option.map snd (judge ~claim:(claimed ~requires parameters goal) source))
+
+(* No filling contradicts these reports. A plain [let] has one type for all its
+   calls, so its parameter is what the call passes. *)
+let check_kept_in_a_local_function goal =
+  let any = Terms.TVar (Defs.VNam (Defs.Type_sort, "k")) in
+  List.iter (fun source ->
+      let claim = claimed ["k", any] goal in
+      assert_equal ~msg:source ~printer:(Option.fold ~none:"no report" ~some:show_verdict)
+        (Some Agrees) (Option.map snd (judge ~claim source));
+      assert_equal ~msg:source ~printer:(Option.fold ~none:"no further filling" ~some:(String.concat " "))
+        (Some []) (judge_again ~claim source))
+    ({|let f = fun u -> let rec g = fun k -> ? in let _ = g True + 1 in 0|}
+     :: {|let f = fun u -> let g = fun k -> ? in let _ = g 0 + 1 in 0|}
+     :: withheld_right)
 
 let check_refuted_again (source, parameters, goal, requires, label) =
   let claim = claimed ~requires parameters goal in
@@ -3614,6 +3710,10 @@ let tests = suite_name >::: [
     "#1313: a failure without an answer refuses nothing" >:: check_failures;
     "#1267: a filling refutes a report inside the result" >:: (fun () ->
         List.iter check_claim_inside_a_result claims_inside_a_result);
+    "#1335: a filling refutes a report in a local function" >:: (fun () ->
+        let claims, goal = claims_in_a_local_function in
+        List.iter (check_claim_in_a_local_function goal) claims;
+        check_kept_in_a_local_function goal);
     "#1254: fillings of the second pass that refute a wrong report" >:: (fun () ->
         List.iter check_refuted_again claims_refuted_again;
         check_kept_again ());
