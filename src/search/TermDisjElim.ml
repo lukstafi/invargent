@@ -202,6 +202,37 @@ let disjelim_typ ~more_existential q ~bvs ~target brs =
           if typ_is_type t then None else Some (Eqty (TVar v, t, lc)))) eqs in
       usb, avs, ty_ans @ eqv_ans, induced
 
+(* Whether the facts of an arm give the index [t] an integer value. Solving
+   eliminates the rational variables first, so one that is left in [t] is free
+   to be a fraction. *)
+let integer_index facts t =
+  is_numeric_sort (typ_sort t) &&
+  match NumLogic.satisfiable facts with
+  | Left _ | exception NumDefs.Projection_limit _ -> false
+  | Right (eqs, _, _, _) ->
+    let cmp_v = NumLogic.state_cmp_v in
+    match NumLogic.flatten_term ~cmp_v dummy_loc (NumLogic.num_of t) with
+    | row -> NumLogic.integer_w (NumLogic.subst_w ~cmp_v eqs row)
+    | exception NumDefs.Projection_limit _ -> false
+
+(* Whether the equations [facts] tie the index [t] to an integer variable, such
+   as the index that a constructor takes. A literal index is such a variable
+   too, with an equation of its own that gives its value. It ties nothing,
+   since a literal also has the rational sort. *)
+let tied_to_integer facts t =
+  let literals = List.fold_left (fun acc -> function
+      | NumDefs.Eq _ as a when VarSet.cardinal (NumDefs.fvs_atom a) = 1 ->
+        VarSet.union acc (NumDefs.fvs_atom a)
+      | _ -> acc) VarSet.empty facts in
+  let rec linked vs =
+    let vs' = List.fold_left (fun vs -> function
+        | NumDefs.Eq _ as a when not (VarSet.disjoint vs (NumDefs.fvs_atom a)) ->
+          VarSet.union vs (NumDefs.fvs_atom a)
+        | _ -> vs) vs facts in
+    if VarSet.equal vs vs' then vs else linked vs' in
+  VarSet.exists (fun v -> var_sort v = Int_sort && not (VarSet.mem v literals))
+    (linked (fvs_typ t))
+
 let dissociate ~keep cnj_typ =
   let alien_vs = ref [] in
   let alien_eqs = ref VarMap.empty in
@@ -328,6 +359,32 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       let usb, avs, ty_ans, eqs =
         disjelim_typ ~more_existential:settings.Settings.more_existential q ~bvs ~target
           (List.map (fun (_, br) -> varmap_to_assoc br.cnj_typ) brs) in
+      (* Anti-unification gives an index the sort of the arms' terms, and a
+         rational variable can stand for an integer: [x] in an arm where
+         [x = 0]. A constructor can require the integer (#1366). So the index
+         is one when every arm gives an integer and one of them ties it to an
+         integer variable. Without the second condition, a type whose indices
+         are all rational would get integer results from [0] and [x + 1]. *)
+      let integers = List.filter (fun v ->
+          var_sort v = Num_sort &&
+          let arms = List.map2 (fun (prem, br) eqs ->
+              prem.cnj_num @ residuum.cnj_num @ br.cnj_num,
+              List.find_map (function
+                  | Eqty (TVar w, t, _) when w = v -> Some t
+                  | _ -> None) eqs) brs eqs in
+          let index test (facts, t) = Option.fold ~none:false ~some:(test facts) t in
+          List.exists (index tied_to_integer) arms &&
+          List.for_all (index integer_index) arms) avs in
+      let usb, avs, ty_ans, eqs =
+        if integers = [] then usb, avs, ty_ans, eqs else
+          let rn = varmap_of_assoc
+              (List.map (fun v -> v, fresh_var Int_sort) integers) in
+          let rename v = try VarMap.find v rn with Not_found -> v in
+          let rename_all sb = List.map (fun (v, (t, lc)) ->
+              rename v, (hvsubst_typ rn t, lc)) sb in
+          VarMap.map (fun (t, lc) -> hvsubst_typ rn t, lc) usb,
+          List.map rename avs, rename_all ty_ans,
+          List.map (hvsubst_formula rn) eqs in
       let target_vs =
         try fvs_typ (fst (List.assoc target ty_ans))
         with Not_found -> VarSet.empty in

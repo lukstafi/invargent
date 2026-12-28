@@ -28095,6 +28095,89 @@ let rec filter : ∀x, a[0 ≤ x]. (a → Bool) → List (a, x) → |} ^ result 
              let st, out, _ = run (filter "∃y[y ≤ x ∧ 0 ≤ y]. List (a, y)") in
              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
              assert_bool out (contains out congruence))]);
+      "#1366: a result has an integer index where a constructor needs one" >:::
+        (let list step = "datatype List : type * num\ndatacons LNil : ∀a. List (a, 0)\n" ^ step in
+         let integer = list "datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)\n"
+         and rational = list "datacons LCons : ∀x, a[0 ≤ x]. a * List (a, x) ⟶ List (a, x + 1)\n" in
+         let half_step = integer
+                         ^ "datacons LHalf : ∀x, a[0 ≤ x]. a * List (a, x) ⟶ List (a, x + 1/2)\n" in
+         let filter = {|let rec filter f = efunction LNil -> LNil
+  | LCons (x, xs) -> eif f x then let ys = filter f xs in LCons (x, ys) else filter f xs
+|} in
+         let halves = {|  | LHalf (x, xs) -> let ys = filter f xs in |} in
+         let optional = "let f = fun b x l -> eif b then LCons (x, l) else l\n" in
+         let long = "external let long : ∀n, a. List (a, n) → Bool = \"fun l -> l <> LNil\"\n" in
+         let some index =
+           long ^ "external let some : ∀a. Bool → ∃" ^ index ^ "[0 ≤ " ^ index ^ " ∧ " ^ index
+           ^ " ≤ 1]. List (a, " ^ index ^ ") = \"fun _ -> LNil\"\n" in
+         let cons = "let g = fun u -> let r = some u in long (LCons (1, r))\n" in
+         let accepts label ?main x scheme program =
+           label >:: (fun () ->
+             let main = Option.map (fun main -> long ^ "let main = " ^ main) main in
+             let sigs, annot =
+               infer_source ~check:true (program ^ Option.value ~default:"" main) in
+             assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id scheme
+               (Terms.pr_to_str Terms.pr_typscheme (List.assoc x sigs));
+             ignore (compile_exported_ml
+                       ?run_suffix:(Option.map (fun _ -> "let () = assert main") main) annot)) in
+         let refuses label program =
+           label >:: (fun () ->
+             let st, out, _ = run_cli_on_source ~streams:Merged ["-no_ml"] program in
+             assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+             List.iter (fun needle ->
+                 assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
+                   (contains out needle)) ["Checker: [refuted]"; "does not follow (type)"]) in
+         let whole = "∀x, a. (a → Bool) → List (a, x) → ∃n[n ≤ x ∧ 0 ≤ n].List (a, n)"
+         and fraction = "∀x, a. (a → Bool) → List (a, x) → ∃y[y ≤ x ∧ 0 ≤ y].List (a, y)" in
+         [accepts "the issue's program" "filter" whole (integer ^ filter)
+            ~main:"(let r = filter (fun x -> x) (LCons (True, LCons (False, LNil))) in long r)";
+          accepts "the arms in the other order" "filter" whole
+            (integer ^ {|let rec filter = fun f -> efunction
+    LCons (x, xs) -> eif f x then let ys = filter f xs in LCons (x, ys) else filter f xs
+  | LNil -> LNil
+|});
+          accepts "ematch in place of eif" "filter" whole
+            (integer ^ {|let rec filter = fun f -> efunction LNil -> LNil
+  | LCons (x, xs) -> let ys = filter f xs in ematch f x with True -> LCons (x, ys) | False -> ys
+|});
+          accepts "a longer result" "dup"
+            "∀x, a. (a → Bool) → List (a, x) → ∃n[n ≤ 2 x ∧ 0 ≤ n].List (a, n)"
+            (integer ^ {|let rec dup = fun f -> efunction LNil -> LNil
+  | LCons (x, xs) -> let ys = dup f xs in eif f x then LCons (x, LCons (x, ys)) else ys
+|});
+          accepts "an argument of rational length" "filter" whole
+            (half_step ^ filter ^ "  | LHalf (x, xs) -> filter f xs\n");
+          accepts "a caller passes the result to the constructor" "g"
+            "∀x, a. (a → Bool) → a → List (a, x) → Bool"
+            (integer ^ long ^ filter
+             ^ "let g = fun f x l -> let r = filter f l in long (LCons (x, r))\n");
+          accepts "a function that is not recursive" "f"
+            "∀n, a[0 ≤ n]. Bool → a → List (a, n) → ∃k[n ≤ k ∧ k ≤ n + 1].List (a, k)"
+            (integer ^ optional);
+          accepts "its caller passes the result to the constructor" "g"
+            "∀n, a[0 ≤ n]. Bool → a → List (a, n) → Bool"
+            (integer ^ long ^ optional
+             ^ "let g = fun b x l -> let r = f b x l in long (LCons (x, r))\n");
+          accepts "a constructor with a rational index" "filter" fraction (rational ^ filter);
+          accepts "literal lengths with a rational constructor" "f"
+            "Bool → ∃x[0 ≤ x ∧ x ≤ 1].List (Integer 1, x)"
+            (rational ^ "let f = efunction True -> LNil | False -> LCons (1, LNil)\n");
+          accepts "an arm that adds a half" "filter" fraction
+            (half_step ^ {|let rec filter = fun f -> efunction LNil -> LNil
+  | LCons (x, xs) -> eif f x then filter f xs else LNil
+|} ^ halves ^ "LHalf (x, ys)\n");
+          accepts "a function with an arm of rational length" "f"
+            "∀n, a[0 ≤ n]. Bool → a → List (a, n) → ∃x[0 ≤ x ∧ x ≤ n + 1].List (a, x)"
+            (integer ^ some "y" ^ "let f = fun b x l -> eif b then some b else LCons (x, l)\n");
+          accepts "a source of whole length" "g" "Bool → Bool" (integer ^ some "n" ^ cons);
+          refuses "a source of rational length" (integer ^ some "y" ^ cons);
+          refuses "an arm of rational length"
+            (integer ^ some "y" ^ {|let f = fun b x l -> eif b then some b else LCons (x, l)
+let g = fun b x l -> let r = f b x l in long (LCons (x, r))
+|});
+          refuses "a recursion that mixes both steps"
+            (half_step ^ filter ^ halves ^ "LHalf (x, ys)\n");
+         ]);
       "#1245: an external binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"
