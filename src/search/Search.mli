@@ -132,6 +132,11 @@ module Make
   val quantifier : session -> Quantifier.t
   val branches : session -> Problem.raw_branch list
   val has_search_negatives : session -> bool
+
+  (** Whether an arm of one package opens another one, so that
+      [Settings.link_packages] can change the search. *)
+  val links_packages : session -> bool
+
   val is_rec_exchi : session -> int -> bool
   val last_round : session -> int
   val set_last_round : session -> int -> unit

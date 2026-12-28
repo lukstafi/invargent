@@ -291,6 +291,7 @@ let sb_brs_PredB q rol par (brs : u_subst_branch list) : subst_branch list =
   List.map (fun ({ is_nonrec; chi_pos; chiK_neg; chiK_pos; prem; concl } : u_subst_branch) -> ({
       is_nonrec;
       chi_pos;
+      chiK_neg;
       chiK_pos;
       prem = concat_map (sb_PredB q false rol) chiK_neg @ prem;
       concl = concat_map (sb_PredB_par par) chi_pos @ concl;

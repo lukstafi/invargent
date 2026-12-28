@@ -1068,6 +1068,55 @@ let tests = "Search" >::: [
       ignore (converged (S.resume seed ()));
       expect "a resumed run keeps it" [Some (known settled)]);
 
+  "#1355: an arm that opens a package relies on the package's parameters" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let typ name = VNam (Type_sort, name) in
+      let outer = typ "outer" and param = typ "param" in
+      let run ~answered =
+        Terms.reset_state ();
+        List.iter (fun i ->
+            Hashtbl.replace sigma (Extype i)
+              ([delta; delta'], [PredVarB (i, tdelta, tdelta', dummy_loc)],
+               [tdelta], Extype i, [delta'])) [1; 2];
+        let anchor = typ "anchor" in
+        let given = ref [] in
+        let module Mock_host = struct
+          include Default_unit_host
+          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ?keep_indices:_ ~residuum:_ brs =
+            List.iter (fun (_, phi) -> List.iter (function
+                | Eqty (TVar v, TCons (_, [TVar w]), _) when v = param ->
+                  given := w :: !given
+                | _ -> ()) phi) brs;
+            Ok (false, [], ([], [Eqty (tdelta, TVar outer, dummy_loc)]), [])
+          let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
+            let ans = List.map (fun (v, ty) -> Eqty (TVar v, ty, dummy_loc)) answered in
+            Ok ((VarSet.empty, VarMap.empty, ([], ans)), empty_solver_flags)
+        end in
+        let module S = Search.Make (Empty_sorts) (Mock_host) in
+        let session = S.prepare
+            ~settings:{ Settings.default with link_packages = true } ~check_only:[] ~arms:[]
+            { empty_q with upward_of = (fun v _ -> v = outer) }
+            [1, dummy_loc; 2, dummy_loc] (Hashtbl.create 1) [
+            [], [PredVarB (1, TVar (typ "whole"), TVar (typ "p"), dummy_loc);
+                 PredVarU (1, TVar anchor, dummy_loc)];
+            [PredVarB (1, TVar (typ "opened"), TVar param, dummy_loc)],
+            [PredVarB (2, TVar (typ "arm"), TVar (typ "r"), dummy_loc);
+             PredVarU (2, TVar (typ "anchor2"), dummy_loc)]] in
+        let converged = match S.run session () with
+          | S.Run_ok _ -> true
+          | S.Backtrack _ | S.Abort _ -> false in
+        converged, List.mem outer !given in
+      let printer (converged, given) =
+        Printf.sprintf "converged %b, given the parameter %b" converged given in
+      assert_equal ~printer (true, true) (run ~answered:[param, TCons (tuple, [TVar outer])]);
+      assert_equal ~msg:"the answer does not say what the parameter is"
+        ~printer (false, true) (run ~answered:[]);
+      assert_equal ~msg:"the answer says that the parameter is something else"
+        ~printer (false, true) (run ~answered:[
+            param, TCons (tuple, [TCons (CNam "Int", [])]); outer, TCons (CNam "Bool", [])]));
+
   "Host.abd captures solver flags into results and leaves global refs untouched" >:: (fun () ->
       let saved_cand = !SearchConfig.num_abd_candidates_count
       and saved_flags = Defs.save_solver_flags () in

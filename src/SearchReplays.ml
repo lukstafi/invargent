@@ -145,6 +145,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
         failure : Problem.failure;
         round : int;
         has_negatives : bool;
+        links_packages : bool;
         after_conv : Search_impl.converged option;
       }
 
@@ -156,7 +157,9 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
        preserves the least atom count. Only a new minimum can refill the
        budget during the replay;
      - [earlier_guard_schedule]: at most one fresh attempt with the undelayed
-       negative-guard schedule after a reachable-assertion refusal. *)
+       negative-guard schedule after a reachable-assertion refusal;
+     - [linked_packages]: at most one fresh attempt, when an arm of a package
+       opens another one. *)
   let solve_internal ~(settings : Settings.t) ~earlier_guard_settings
       ?(check_only = []) ?(arms = []) ?on_unreachable_arm
       ?written ?rigid_params ?rigid_inhabs ~uses_pos_assertions
@@ -331,12 +334,13 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                 | NumDefs.Coefficient_overflow _ -> Error (fail_export e) in
 
           let has_negatives = Search_impl.has_search_negatives session in
+          let links_packages = Search_impl.links_packages session in
           try
             match search_with_guardless () with
             | Search_impl.Backtrack (f, _) | Search_impl.Abort (f, _) ->
               let r = get_round () in
               last_session_round := r;
-              Attempt_failed { failure = f; round = r; has_negatives; after_conv = None }
+              Attempt_failed { failure = f; round = r; has_negatives; links_packages; after_conv = None }
             | Search_impl.Run_ok conv ->
               in_settle := true;
               match settle conv with
@@ -347,30 +351,46 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
               | Error f ->
                 let r = get_round () in
                 last_session_round := r;
-                Attempt_failed { failure = f; round = r; has_negatives; after_conv = Some conv }
+                Attempt_failed { failure = f; round = r; has_negatives; links_packages; after_conv = Some conv }
           with exn ->
             let bt = Printexc.get_raw_backtrace () in
             last_session_round := get_round ();
             Printexc.raise_with_backtrace exn bt in
 
+        (* A retry that hit a limit replaces a reachable assertion, since a
+           larger budget could show that the assertion is unreachable. *)
+        let retry_attempt name retry_settings orig (orig_f : Problem.failure) =
+          trace_solve_retry name;
+          let saved_round = !last_session_round in
+          let keep_original () = last_session_round := saved_round; orig in
+          let reachable = Problem.is_reachable_assert orig_f.exn in
+          try
+            match run_attempt retry_settings with
+            | Attempt_ok _ as ok -> ok
+            | Attempt_failed { failure = rf; _ } as lim when reachable && rf.limit -> lim
+            | Attempt_failed _ -> keep_original ()
+          with
+          | (NoAnswer _ | Contradiction _) as exn when reachable && is_limit exn -> raise exn
+          | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow _ -> keep_original () in
+
         let retry_earlier_guard_schedule orig =
           match orig, earlier_guard_settings with
-          | Attempt_failed { failure = orig_f; has_negatives; _ }, Some retry_settings
-            when has_negatives && Problem.is_reachable_assert orig_f.exn ->
-            trace_solve_retry "earlier_guard_schedule";
-            (try
-               match run_attempt retry_settings with
-               | Attempt_ok _ as ok -> ok
-               | Attempt_failed { failure = rf; _ } as lim when rf.limit -> lim
-               | Attempt_failed _ -> orig
-             with
-             | (NoAnswer _ | Contradiction _) as exn when is_limit exn -> raise exn
-             | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow _ -> orig)
+          | Attempt_failed { failure; has_negatives; _ }, Some retry_settings
+            when has_negatives && Problem.is_reachable_assert failure.exn ->
+            retry_attempt "earlier_guard_schedule" retry_settings orig failure
           | _ -> orig in
+
+        (* What an arm knows of the packages that it opens can change an answer,
+           so the search uses it only when it finds none without it (#1355). *)
+        let retry_linked_packages = function
+          | Attempt_failed { failure; links_packages = true; _ } as orig ->
+            retry_attempt "linked_packages" { settings with link_packages = true } orig failure
+          | outcome -> outcome in
 
         settings.on_solve_begin ();
         let outcome =
-          try retry_earlier_guard_schedule (run_attempt settings)
+          try retry_linked_packages
+                (retry_earlier_guard_schedule (run_attempt settings))
           with exn ->
             let bt = Printexc.get_raw_backtrace () in
             let r = !last_session_round in
