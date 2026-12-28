@@ -117,6 +117,26 @@ let same_solution (before : solution) (after : solution) =
   Pred.Map.equal (same ~witness:(fun _ _ -> false)) before.sol after.sol
   && Pred.Map.equal (same ~witness:not_parameter) before.rol after.rol
 
+(* The parameters of a solved package, and the equations that define some of
+   them. The search makes a parameter of every outer variable of a
+   postcondition, although one can fix another, as in [(n, t)] with
+   [t = Integer n]. The result has an entry for each solved argument: [None]
+   when the arguments that are variables determine it, and its parameter
+   otherwise. An argument with any other variable gets a parameter of its own,
+   which an equation defines. It gives none of its variables to the rest, since
+   [Integer (n + m)] does not fix [n]. The uses drop the arguments at the same
+   positions, so they agree with the declaration in number and sort (#1354). *)
+let package_parameters args =
+  let given, own = List.fold_left_map (fun given -> function
+      | TVar v when not (VarSet.mem v given) -> VarSet.add v given, Some v
+      | _ -> given, None) VarSet.empty args in
+  let params = List.map2 (fun arg own ->
+      if own <> None || VarSet.subset (fvs_typ arg) given then own, []
+      else
+        let v = fresh_var (typ_sort arg) in
+        Some v, [Eqty (TVar v, arg, dummy_loc)]) args own in
+  List.map fst params, concat_map snd params
+
 module Make
     (L : sig val sorts : Sort.packed list end)
     (Host : Sort.HOST) = struct
@@ -1459,21 +1479,7 @@ module Make
           else s.q.op.Defs.cmp_v v1 v2 in
         { s.q.op with cmp_v } in
       let ans_sb, _ = MS.separate_subst ~bvs ~apply:false q_op ans_res in
-      let ex_ids = List.map fst s.new_ex_types in
-      let unwrap_exty = typ_map {
-          typ_id_map with
-          map_exty = fun ex_i args ->
-            match args with
-            | [TCons (t, targs)] when t = tuple && List.mem ex_i ex_ids ->
-              TCons (Extype ex_i, targs)
-            | _ -> TCons (Extype ex_i, args);
-        } in
-      let esb_formula = map_eqty_types unwrap_exty in
-      let ans_res = esb_formula ans_res in
-      let sol_out =
-        List.map (fun (p, (vs, ans)) -> Pred.id p, (vs, esb_formula ans))
-          (Pred.Map.bindings sol) in
-      let packages = List.map (fun (ex_i, _) ->
+      let solved_packages = List.map (fun (ex_i, _) ->
           let _, exphi, ty, _, pvs = Hashtbl.find sigma (Extype ex_i) in
           let ty = match ty with [ty] -> ty | _ -> assert false in
           let chi_i, t1, t2 =
@@ -1495,20 +1501,44 @@ module Make
                 v2, (TVar v, lc)
               | sv -> sv) (varmap_to_assoc sb) in
           let sb = varmap_of_assoc sb in
+          let params =
+            match VarMap.find_opt delta' sb with
+            | Some (TCons (t, args), _) when t = tuple ->
+              Some (package_parameters args)
+            | _ -> None in
+          ex_i, (ty, sb, rphi, params))
+          s.new_ex_types in
+      let unwrap_exty = typ_map {
+          typ_id_map with
+          map_exty = fun ex_i args ->
+            match args, List.assoc_opt ex_i solved_packages with
+            | [TCons (t, targs)], Some (_, _, _, params) when t = tuple ->
+              TCons (Extype ex_i, match params with
+                | Some (own, _) when List.compare_lengths own targs = 0 ->
+                  map_some2 (fun param targ ->
+                      Option.map (fun _ -> targ) param) own targs
+                | _ -> targs)
+            | _ -> TCons (Extype ex_i, args);
+        } in
+      let esb_formula = map_eqty_types unwrap_exty in
+      let ans_res = esb_formula ans_res in
+      let sol_out =
+        List.map (fun (p, (vs, ans)) -> Pred.id p, (vs, esb_formula ans))
+          (Pred.Map.bindings sol) in
+      let packages = List.map (fun (ex_i, (ty, sb, rphi, params)) ->
+          let pvs, equations =
+            match params with
+            | Some (own, equations) -> List.filter_map Fun.id own, equations
+            | None ->
+              (try VarSet.elements (fvs_typ (fst (VarMap.find delta' sb)))
+               with Not_found -> [delta']), [] in
           let rty = unwrap_exty (subst_typ sb ty)
-          and rphi = esb_formula (subst_formula sb rphi) in
-          let pvs =
-            try
-              match fst (VarMap.find delta' sb) with
-              | TCons (t, args) when t = tuple ->
-                concat_map (fun a -> VarSet.elements (fvs_typ a)) args
-              | t -> VarSet.elements (fvs_typ t)
-            with Not_found -> [delta'] in
+          and rphi = esb_formula (equations @ subst_formula sb rphi) in
           let allvs =
             add_vars pvs (VarSet.union (fvs_formula rphi) (fvs_typ rty)) in
           let ety_n = Extype ex_i in
           ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs))
-          s.new_ex_types in
+          solved_packages in
       let final_q_ops = {
         s.q.op with
         b_renaming = (fun b ->

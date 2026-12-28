@@ -618,6 +618,36 @@ let tests = "Search" >::: [
       same false "another variable of an invariant"
         (solution ~parameter:101 ~witness:102 ~bound:104));
 
+  "Search.package_parameters keeps what the variables do not determine" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let n = VId (Num_sort, 101) and m = VId (Num_sort, 102)
+      and t = VId (Type_sort, 103) in
+      let index v = TCons (numtype, [TVar v]) in
+      let sum = TCons (numtype, [Alien (Num_term NumDefs.(
+          Add [Lin (1, 1, n); Lin (1, 1, m)]))]) in
+      let parameters args =
+        let own, equations = Search.package_parameters args in
+        List.map2 (fun arg -> function
+            | None -> "dropped"
+            | Some v when arg = TVar v -> "variable"
+            | Some v when List.exists (function
+                | Eqty (TVar w, ty, _) -> v = w && ty = arg
+                | _ -> false) equations -> "defined"
+            | Some _ -> "undefined") args own in
+      let same expected args =
+        assert_equal ~printer:(String.concat ", ") expected (parameters args) in
+      same ["variable"; "variable"] [TVar n; TVar t];
+      same ["variable"; "dropped"] [TVar n; TVar n];
+      same ["variable"; "dropped"] [TVar n; index n];
+      same ["dropped"; "variable"] [index n; TVar n];
+      same ["dropped"] [ty_string];
+      same ["defined"] [index n];
+      (* The sum alone does not determine its first term. *)
+      same ["defined"; "defined"] [sum; index n];
+      same ["defined"; "variable"] [sum; TVar n];
+      same ["variable"; "dropped"; "variable"] [TVar n; sum; TVar m]);
+
   "Phase.settled holds only when repeated events repeat the facts" >:: (fun () ->
       let settings = { Settings.default with budget = 40 } in
       let restart = { phase_events with postcond_restarted = true } in

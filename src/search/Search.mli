@@ -13,6 +13,12 @@
     postconditions. A changed parameter is a difference. *)
 val same_solution : Problem.solution -> Problem.solution -> bool
 
+(** Which arguments of a solved package are its parameters, in their order, and
+    the equations that define those that are not variables. [None] marks an
+    argument that the variables among the others determine. *)
+val package_parameters :
+  Terms.typ list -> Defs.var_name option list * Terms.formula
+
 module Make
     (L : sig val sorts : Sort.packed list end)
     (Host : Sort.HOST) : sig
