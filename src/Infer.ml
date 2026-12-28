@@ -9225,6 +9225,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let sb, apply = solution hidden eqs in
         Hashtbl.fold (fun v t eqs ->
             if VarSet.mem v hidden then eqs else (TVar v, apply t) :: eqs) sb [] in
+      (* The equations, if they agree with each other and the written schemes. *)
+      let consistent eqs = ignore (solution VarSet.empty (fixed @ eqs)); eqs in
       (* The equations of the item when [start] holds at the hole. As in
          inference, a definition is solved and each call takes an instance of
          the solution. A recursive call takes it from the previous pass. The
@@ -9233,7 +9235,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
          instance for each call in each pass. *)
       let at_calls start =
         let solutions = Hashtbl.create 16 and all = ref start in
-        let instance under i call = match Hashtbl.find_opt solutions i with
+        (* An arm can fix types that a call beneath it needs. [`Alone] gives them
+           only to a call that cannot be typed without them, and [`Together] to
+           every call. *)
+        let instance calls under i call = match Hashtbl.find_opt solutions i with
           | None -> []
           | Some (ty, shared, eqs) ->
             let own = VarSet.diff (vars_in ((ty, ty) :: eqs)) shared in
@@ -9246,8 +9251,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             | None -> typed ty call
             | Some in_arm ->
               match
-                let alone = typed ty call in
-                ignore (solution VarSet.empty (fixed @ alone)); alone
+                if calls = `Together then raise No_common_type;
+                consistent (typed ty call)
               with
               | alone -> alone
               | exception No_common_type ->
@@ -9260,19 +9265,31 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                    when the hole in [g] is filled with [s]. *)
                 let here t = shape (in_arm under t) in
                 typed (here (snd (solution VarSet.empty eqs) ty)) (here call) in
-        let rec body under cn = match ordinary_let cn, cn with
-          | Some (_, c_cn, _, cn), _ -> let eqs = body under c_cn in eqs @ body under cn
-          | None, And cns -> List.concat_map (body under) cns
-          | None, (All (_, cn) | Ex (_, cn) | Or (_, _, cn)) -> body under cn
+        let rec body calls under cn = match ordinary_let cn, cn with
+          | Some (_, c_cn, _, cn), _ ->
+            let eqs = body calls under c_cn in eqs @ body calls under cn
+          | None, And cns -> List.concat_map (body calls under) cns
+          | None, (All (_, cn) | Ex (_, cn) | Or (_, _, cn)) -> body calls under cn
           | None, Impl (prem, cn) ->
             let under = List.rev_append prem under in
             (match List.find_map (function
                 | PredVarU (i, TVar v, _) ->
                   Option.map (fun def -> i, def) (List.assoc_opt v defs)
                 | _ -> None) prem with
-             | None -> body under cn
+             | None when in_arm <> None && calls = `Alone && type_equations prem <> [] ->
+               (* Two calls of an arm can need its types only together, as when
+                  one result has the type [a] and the other [Bool]. *)
+               let around = !all in
+               let arm calls =
+                 all := [];
+                 let eqs = body calls under cn in
+                 ignore (consistent (eqs @ !all));
+                 all := !all @ around;
+                 eqs in
+               (try arm `Alone with No_common_type -> arm `Together)
+             | None -> body calls under cn
              | Some (i, (ty, shared)) ->
-               let eqs = body under cn in
+               let eqs = body calls under cn in
                let eqs = if VarSet.subset (vars_in start) shared then eqs else start @ eqs in
                all := eqs @ !all;
                let hidden = VarSet.diff (vars_in eqs) (VarSet.union shared (fvs_typ ty)) in
@@ -9281,12 +9298,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                   program does not, and that call says the rest. *)
                [])
           | None, A atoms -> List.concat_map (function
-              | PredVarU (i, call, _) -> instance under i call
+              | PredVarU (i, call, _) -> instance calls under i call
               | _ -> []) atoms
           | None, (ArmCheck _ | RigidInhab _) -> [] in
-        ignore (body [] item_cn);
-        ignore (body [] item_cn);
-        let eqs = body [] item_cn in
+        let item () = body `Alone [] item_cn in
+        ignore (item ());
+        ignore (item ());
+        let eqs = item () in
         eqs @ !all in
       (* Each written scheme's outer variables, with the types that they may
          not mention. A type that also occurs outside is not private to the

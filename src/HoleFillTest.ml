@@ -2032,6 +2032,13 @@ let f = fun u -> let rec q = fun t y -> (match t with Couple -> y | Arrow -> y) 
   ^ paired 5 ^ "let m = fun s -> Two (h 0, h 1) in 0", "k", "zero";
 ]
 
+(* The arm for [TBool] fixes the type of [x], and its two calls need that only
+   together (#1358). Inference accepts [k] in the second program alone. *)
+let calls_together_refused =
+  {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let _ = Two (g 1, g True) in let rec h = fun y -> x in let rec b = fun y -> True in match s with TBool -> (let _ = Two (h (), b ()) in True) | TInt -> True|}
+let calls_together =
+  {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let rec h = fun y -> g x in let rec b = fun y -> g True in match s with TBool -> (let _ = Two (h (), b ()) in True) | TInt -> True|}
+
 (* The program of #1210. *)
 let beside_package =
   {|let f = fun u -> (fun x -> let k = efunction y -> x in let q = (match u with True -> True | False -> True) in q) ?|}
@@ -2410,6 +2417,12 @@ let named = [
     "any type", Agrees;
     {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let rec m = fun t -> (match t with TBool -> g t | TInt -> g t) in let rec h = fun y -> x in match s with TBool -> h () | TInt -> True|},
     "any type", Agrees;
+    calls_together_refused,
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    calls_together, "any type", Agrees;
+    (* No arm gives the results of [h] and [b] one type here. *)
+    {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let rec h = fun y -> g x in let rec b = fun y -> g 1 in match s with TBool -> (let _ = Two (h (), b ()) in True) | TInt -> True|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The hole is in one arm, and what is known there does not hold in the
        other. *)
     {|let f = fun x -> let m = fun s -> (match s with TBool -> (let _ = (fun z -> z) ? in 0) | TInt -> 0) in 0|},
@@ -4057,6 +4070,9 @@ let tests = suite_name >::: [
           shared_types);
     "#1334: a filling that a call past the limit refuses" >:: (fun () ->
         List.iter check_told_apart past_the_limit);
+    "#1358: calls that need their arm's types only together" >:: (fun () ->
+        check_told_apart (calls_together_refused, "k", "0");
+        assert_equal ~printer:show_outcome Accepted (fill calls_together "k"));
     "#1317: right reports that the rule withholds" >:: (fun () ->
         List.iter (fun source ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
