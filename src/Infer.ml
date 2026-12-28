@@ -5254,8 +5254,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   (* The same with the packages that the solution opens. A guard cannot rely on
      them, because its branches can lead inference to others. Where inference
      can pack a match branch by branch, only the conditions of written packages
-     are read (#1337). *)
-  let item_reading = lazy (
+     are read (#1337). The reading is for the holes that have the opened values
+     [visible] in the types of their scope. *)
+  let read_item = lazy (
     let lets = ref VarSet.empty and openings = ref [] and inferred = ref [] in
     let plain rhs = match subst_typ sb rhs with TCons (Extype _, _) -> false | _ -> true in
     let opened rhs disjs =
@@ -5277,12 +5278,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let gives a =
       let about = about [a] in
       about <> [] && proved (index_facts about) [a] in
+    witnesses, fun visible ->
     if facts = [] then {ir_atoms = atoms; ir_lets = !lets; ir_gives = gives; ir_conditions = []}
     else
     (* The facts are no premise of what does not speak of the package's value.
        What follows the let then holds where the package has a value. Its
-       condition is what the facts say without the value (#1337). A package that
-       the item infers adds none, since its facts belong to the answer. *)
+       condition is what the facts say without the value (#1337). A value that
+       the hole's scope already has stays in the condition, since a filling can
+       compute with it. A package that the item infers adds none, since its
+       facts belong to the answer. *)
     let condition =
       let found = ref [] in
       fun dropped ->
@@ -5299,7 +5303,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 then index_facts (snd (under_condition o.op_equations)) else []) !openings in
             let parameters =
               package_parameters (List.concat_map (fun o -> o.op_equations) !openings) in
-            let inner = VarSet.diff witnesses
+            let inner = VarSet.diff (VarSet.diff witnesses visible)
                 (VarSet.diff parameters (fvs_formula equations)) in
             let phi = match Contract.project ~inner (equations @ written) with
               | Some phi -> List.filter (fun a -> not (proved (index_facts own) [a])) phi
@@ -5346,17 +5350,38 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      ir_lets = !lets; ir_gives = gives;
      ir_conditions = List.filter_map (fun (_, _, phi, a) ->
          if phi = [] then None else Some (a, phi)) atoms}) in
-  let item_atoms = lazy (
-    let reading = Lazy.force item_reading in reading.ir_atoms, reading.ir_lets) in
+  (* The opened values that a filling of [h] can compute with: those in the types
+     of its scope, as the facts there solve them, or equal to an index there. *)
+  let opened_in_scope h given_sep =
+    let free = List.fold_left (fun vs (_, sch) -> VarSet.union vs (scheme_fvs sch))
+        VarSet.empty h.hole_gamma in
+    let in_scope = fvs_typs (List.map (fun v ->
+        subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb (TVar v))))
+        (VarSet.elements free)) in
+    let equations = List.filter (function
+        | Terms.A (Num_atom (NumDefs.Eq _)) -> true | _ -> false) (sep_formula given_sep) in
+    VarSet.inter (fst (Lazy.force read_item))
+      (VarSet.union in_scope (fvs_formula (connected_by fvs_atom in_scope equations))) in
+  let per_scope read =
+    let known = ref [] in
+    fun visible ->
+      match List.find_opt (fun (vs, _) -> VarSet.equal vs visible) !known with
+      | Some (_, reading) -> reading
+      | None ->
+        let reading = read visible in
+        known := (visible, reading) :: !known; reading in
+  let item_reading = per_scope (fun visible -> snd (Lazy.force read_item) visible) in
+  (* For what does not depend on the conditions of the packages. *)
+  let item_atoms = lazy (item_reading VarSet.empty).ir_atoms in
   let solved_atom a = List.hd (tuple_package_indices [subst_atom sb a]) in
   (* Whether what a let gets from a package proves [a]. *)
-  let package_gives a = (Lazy.force item_reading).ir_gives a in
+  let package_gives a = (item_reading VarSet.empty).ir_gives a in
   (* The graph follows the program into the body of a let and does not know that
      the let opens a package. So where the item's constraint puts a condition on
      what the graph read, the requirement moves beneath the condition (#1337).
      Both have the location of an [assert false]. *)
-  let requires_of_graph h =
-    let conditions = (Lazy.force item_reading).ir_conditions in
+  let requires_of_graph h given_sep =
+    let conditions = (item_reading (opened_in_scope h given_sep)).ir_conditions in
     let condition a = Option.value ~default:[] (List.assoc_opt a conditions) in
     (* The atoms that need no condition, and the others with theirs. *)
     let rec split = function
@@ -5390,7 +5415,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      other atoms constrain. The check of a guard's branches enforces [NotEx]. *)
   let item_types = lazy (
     let eqs, rest = List.partition (function Eqty _ -> true | _ -> false)
-        (List.map (fun (_, a) -> solved_atom a) (fst (Lazy.force item_atoms))) in
+        (List.map (fun (_, a) -> solved_atom a) (Lazy.force item_atoms)) in
     match unify ~use_quants:false empty_q eqs with
     | exception (Contradiction _ | NoAnswer _) -> None
     | {cnj_typ; _} ->
@@ -5401,14 +5426,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      constraint still asserts the predicate once, of a variable that no other
      atom mentions, since the definition must have some type. *)
   let uncalled i =
-    let atoms = List.map snd (fst (Lazy.force item_atoms)) in
+    let atoms = List.map snd (Lazy.force item_atoms) in
     let mentions v a = VarSet.mem v (fvs_atom a) in
     List.for_all (function
         | Asserted _, PredVarU (j, TVar v, _) when i = j ->
           List.length (List.filter (mentions v) atoms) = 1
         | _, PredVarU (j, _, _) when i = j -> false
         | _ -> true) (List.filter (fun (pos, _) -> pos <> Premise)
-                        (fst (Lazy.force item_atoms))) in
+                        (Lazy.force item_atoms)) in
   let generalized_by i = match List.assoc_opt i chi_sb with
     | Some (vs, _) -> vars_of_list vs
     | None -> VarSet.empty in
@@ -7588,16 +7613,15 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           (go under (List.rev_append (opens cn) opened) acc sub) disjs in
     if !nodeadcode || !force_nodeadcode
     then List.sort_uniq compare (go [] [] [] item_cn) else []) in
-  let solved_item = lazy (
-    let atoms, lets = Lazy.force item_atoms in
+  let solved_item = per_scope (fun visible ->
     List.map (fun (pos, a) ->
         map_premises (fun under -> stated_premises (List.map solved_atom under)) pos,
-        solved_atom a) atoms, lets) in
+        solved_atom a) (item_reading visible).ir_atoms) in
   (* Each inferred definition of the item: the variables it generalizes, the
      formula that gives its type, that type, and its type at each call with the
      call's premise. *)
-  let definitions = lazy (
-    let atoms, _ = Lazy.force solved_item in
+  let definitions = per_scope (fun visible ->
+    let atoms = solved_item visible in
     let calls = Hashtbl.create 8 in
     List.iter (function
         | Asserted under, PredVarU (i, call, _) -> Hashtbl.add calls i (under, call)
@@ -7647,7 +7671,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      the calls of an inferred definition put on it. *)
   let item_requires ?max_rows ?(result = []) h given_sep =
     let exception Varies of string in
-    let atoms, lets = Lazy.force solved_item in
+    let visible = opened_in_scope h given_sep in
+    let atoms = solved_item visible and lets = (item_reading visible).ir_lets in
     let solve t = subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb t)) in
     let in_scope = fvs_typs (List.filter_map (function
         | _, ([], _, ty) -> Some (solve ty)
@@ -7657,7 +7682,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let instances = ref [solve h.hole_goal] in
     let raw = List.map (fun (pos, a) ->
         (), map_premises (List.map solved_atom) pos, solved_atom a)
-        (fst (Lazy.force item_atoms)) in
+        (item_reading visible).ir_atoms in
     (* [added] and the item's atoms, then what the bodies of the definitions
        outside [known] assert at each call. The third list holds the type
        of each call that a limit left out and that can have a bound. *)
@@ -7728,7 +7753,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     (* An integer has one index wherever it is used (#1151). The equations that
        do not define a call's own variable are left. *)
     let atoms, copies, definitions, one_index, solve_calls, solve_call =
-      let definitions = Lazy.force definitions in
+      let definitions = definitions visible in
       let equations = if h.hole_guard <> None then [] else
           List.concat_map (fun (_, _, _, calls) ->
               match List.filter_map (function
@@ -7863,7 +7888,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let components = List.fold_left (fun vs -> function
         | Premise, Eqty (TCons (CNam "Tuple", args), _, _) ->
           add_vars (List.filter_map var_of_typ args) vs
-        | _ -> vs) VarSet.empty (fst (Lazy.force item_atoms)) in
+        | _ -> vs) VarSet.empty (Lazy.force item_atoms) in
     let generalized v = List.exists (fun (bound, _, _, _) -> VarSet.mem v bound)
         definitions in
     let opened v = q.uni_v v && not (VarSet.mem v lets) && not (VarSet.mem v components)
@@ -8503,7 +8528,18 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             let decided = List.fold_left (fun vs a -> VarSet.union (own (fvs_atom a)) vs)
                 hole (connected_by (fun a -> own (fvs_atom a)) hole atoms) in
             let near = connected_undirected hole atoms in
-            if List.for_all (fun a -> VarSet.disjoint decided (fvs_atom a)) premise
+            (* The arm runs only where the packages opened on the way have
+               values. So the hole also decides whether it runs where it has to
+               leave one of them a value (#1337). *)
+            let packages = fst (Lazy.force read_item) in
+            let opens =
+              let through vs = VarSet.union (own vs) (VarSet.inter packages vs) in
+              let facts = subst_formula sep.cnj_typ (solve_here (List.filter (function
+                  | Terms.A _ -> true | _ -> false) opened)) in
+              List.exists (fun a -> List.mem a facts)
+                (connected_by (fun a -> through (fvs_atom a)) hole atoms) in
+            if not opens
+               && List.for_all (fun a -> VarSet.disjoint decided (fvs_atom a)) premise
                 || let rest = List.filter (fun a -> not (List.memq a near)) atoms in
                 let witnesses facts ~inner atoms =
                   Contract.has_witnesses ~facts ~chosen:VarSet.empty ~inner
@@ -8727,10 +8763,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let facts o =
       if h.hole_guard = None then observed_with_links o else observed (Lazy.force o) in
     let base_given = resolve (List.concat_map facts h.hole_scope) in
-    let base_requires, arm_requires = requires_of_graph h in
+    let base_given_sep = unify ~use_quants:false empty_q base_given in
+    let base_requires, arm_requires = requires_of_graph h base_given_sep in
     let base_requires = if h.hole_guard <> None then base_requires else
         List.filter (fun a -> not (package_gives a)) base_requires in
-    let base_given_sep = unify ~use_quants:false empty_q base_given in
     let max_rows = if plain then None else Some !GuardBudget.search_max_rows in
     let result_bounds result =
       match fst (item_requires ?max_rows ~result h base_given_sep) with
@@ -8962,7 +8998,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           Option.map (fun v ->
               let bound, ty = resolved bound phi def in
               v, (ty, VarSet.union rigid (VarSet.diff (outer_of v) bound)))
-            (var_of_typ def)) (Lazy.force definitions) in
+            (var_of_typ def)) (definitions VarSet.empty) in
       let vars_in eqs =
         let rec add vs t = match t, children t with
           | TVar v, _ -> VarSet.add v vs
@@ -9156,7 +9192,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         | _ -> false) h.hole_gamma in
   (* The patterns of the item can contradict each other's types. What an arm
      asks of the hole's type then shows in no solution. *)
-  let types_disagree = lazy (types_disagree (fst (Lazy.force item_atoms))) in
+  let types_disagree = lazy (types_disagree (Lazy.force item_atoms)) in
   (* Whether the item calls a definition for whose bounds neither the graph nor
      [item_requires] answers (#1153). These are a package whose solution was not
      read, and the call of a definition in its own body. *)
@@ -9165,7 +9201,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         not (List.mem_assoc i chi_sb || not packs_match && solved_package i <> None)
         || hides_bound chi_sb i && List.exists (function
             | PredVarU (j, _, _) -> i = j | _ -> false) under
-      | _ -> false) (fst (Lazy.force item_atoms))) in
+      | _ -> false) (Lazy.force item_atoms)) in
   (* The report of a hole of any type, unless a package decides the type of a
      variable in scope. *)
   let any_type_report h r =
@@ -9213,7 +9249,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | Holes.Unavailable _, Some (scrutinee, _) ->
       let facts = List.concat_map observed_with_links h.hole_scope in
       let chosen = lazy (picks_scrutinee h (picks_index h)
-                         || chooses_index (fst (Lazy.force item_atoms)) sb scrutinee facts) in
+                         || chooses_index (Lazy.force item_atoms) sb scrutinee facts) in
       let without_goal report =
         {report with Holes.status = r.status; goal = None; any_type = false;
                      requires = []; conditional = []} in

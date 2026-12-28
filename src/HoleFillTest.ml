@@ -3223,6 +3223,16 @@ let deciding = [
   "zero", "four";
 ]
 
+(* The arm runs only where [root x] has a value. The condition of the package
+   opened before it hides nothing of that (#1337). *)
+let deciding = deciding @ List.map (fun (source, keeps, kills) ->
+    package_functions ^ source, keeps, kills) [
+  {|let f = fun u -> (fun x -> let a = root u in let a = root x in let _ = (match u with y when u <= 3 -> 0 | _ -> 0) in 0) ?|},
+  "zero", "minus";
+  {|let f = fun u -> let (c, d) = span u in (fun x -> let _ = positive (neg x) in let a = root (c + 1) in let a = root x in let _ = (match u with y when u <= 3 -> 0 | _ -> 0) in 0) ?|},
+  "zero", "minus";
+]
+
 let check_deciding (source, keeps, kills) =
   (match report_of source with
    | None -> assert_failure ("inference does not finish " ^ source)
@@ -3418,66 +3428,74 @@ let package_reports = [
 ]
 
 (* The conditions on what follows a let whose package can have no value (#1337).
-   Each program has its report, the fillings that inference accepts, and one
-   that it does not. *)
+   Each program has its report, the fillings that inference accepts, and those
+   that it refuses. *)
 let conditional_reports = [
   (* The accepted fillings make [u] negative, or [x] positive where [u] is not. *)
   {|let f = fun u -> (fun x -> let _ = below x 3 in let a = root u in let _ = below 1 x in 0) ?|},
   "Integer k, k ≤ 3, 0 ≤ n ⟹ 1 ≤ k",
-  ["(let _ = positive (neg u + neg 1) in minus)"; "(u + 1)"; "u"], "four";
+  ["(let _ = positive (neg u + neg 1) in minus)"; "(u + 1)"; "u"], ["zero"; "four"];
   {|let f = fun u -> (fun x -> let _ = below x 3 in let a = root u in let b = a in let _ = below 1 x in 0) ?|},
   "Integer k, k ≤ 3, 0 ≤ n ⟹ 1 ≤ k",
-  ["(let _ = positive (neg u + neg 1) in minus)"; "(u + 1)"; "u"], "four";
+  ["(let _ = positive (neg u + neg 1) in minus)"; "(u + 1)"; "u"], ["zero"; "four"];
   (* [span 4] has no value, so the last bound asks for nothing. *)
   {|let f = fun u -> (fun x -> let _ = Two (x, 4) in let (a, b) = span x in let _ = Two (x, 4) in let _ = below x 3 in 0) ?|},
-  "Integer 4", ["four"], "zero";
+  "Integer 4", ["four"], ["zero"];
   {|let f = fun u -> (fun x -> let a = root u in let b = a in let (a, b) = span u in let _ = (match u with y when u <= 3 -> (let _ = positive (neg x) in 0) | _ -> 0) in 0) ?|},
-  "Integer k, n ≤ 3 ∧ 0 ≤ n ⟹ 0 ≤ -k", ["minus"; "(neg u)"], "True";
+  "Integer k, n ≤ 3 ∧ 0 ≤ n ⟹ 0 ≤ -k", ["minus"; "(neg u)"], ["1"];
   (* The second package has a value wherever the first one does. *)
   {|let f = fun u -> (fun x -> let a = root u in let b = root a in let _ = below 1 x in 0) ?|},
-  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "True";
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], ["zero"];
+  (* The filling can use [a] of the first package, so only the second one can
+     lack a value for what it computes. *)
+  {|let f = fun u -> let a = root u in (fun x -> let b = span a in let _ = below 1 x in 0) ?|},
+  "Integer k, i ≤ 3 ⟹ 1 ≤ k", ["(four + neg a)"; "(a + 1)"], ["zero"];
+  {|let f = fun u -> let a = root u in let c = a + 1 in let a = 0 in (fun x -> let b = span c in let _ = below 1 x in 0) ?|},
+  "Integer k, i ≤ 2 ⟹ 1 ≤ k", ["(four + neg c)"; "c"], ["zero"];
   (* What the first package proves of [a] asks nothing of the hole. *)
   {|let f = fun u -> (fun x -> let a = root u in let (b, c) = span u in let _ = positive a in let _ = below 1 x in 0) ?|},
-  "Integer k, n ≤ 3 ∧ 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "True";
+  "Integer k, n ≤ 3 ∧ 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], ["zero"];
   (* An equation of indices has the condition too, and [u] is not the hole. *)
   {|let f = fun u -> (fun x -> let _ = Two (x, 0) in let a = root u in let _ = positive (neg a) in let _ = Two (x, u) in 0) ?|},
-  "Integer 0", ["0"], "four";
+  "Integer 0", ["0"], ["four"];
   (* What follows the let does not show that the package has a value. What comes
      before it is asked in any case. *)
   {|let f = fun u -> (fun x -> let a = root u in let _ = positive u in let _ = below 1 x in 0) ?|},
-  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(let _ = positive (neg u + -1) in minus)"], "True";
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(let _ = positive (neg u + -1) in minus)"], ["zero"];
   {|let f = fun u -> (fun x -> let _ = below 1 x in let a = root u in let _ = below x 3 in 0) ?|},
-  "Integer k, 1 ≤ k, 0 ≤ n ⟹ k ≤ 3", ["1"; "(let _ = positive (neg u + -1) in four)"], "zero";
+  "Integer k, 1 ≤ k, 0 ≤ n ⟹ k ≤ 3", ["1"; "(let _ = positive (neg u + -1) in four)"], ["zero"];
   (* The bound holds where typing puts it, in the body of [g]. *)
   {|let f = fun u -> (fun x -> let g = fun y -> (let a = root u in below 1 x) in let _ = g 0 in 0) ?|},
-  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "True";
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], ["zero"];
   (* Beside a match that inference packs, whole and branch by branch. *)
   {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> 1) in let a = root u in let _ = below 1 x in 0) ?|},
-  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "True";
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], ["zero"];
   {|let f = fun u z -> (fun x -> let k = efunction y -> (match y with True -> pk z | False -> pk z) in let a = root u in let _ = below 1 x in 0) ?|},
-  "Integer i, 0 ≤ k ⟹ 1 ≤ i", ["four"; "(u + 1)"], "True";
+  "Integer i, 0 ≤ k ⟹ 1 ≤ i", ["four"; "(u + 1)"], ["zero"];
   {|let f : ∀n. Integer n → Bool = fun u -> (fun x -> let a = root u in let _ = below 1 x in True) ?|},
-  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "zero";
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], ["zero"];
   (* The arm can run only where [root u] has a value, and the report cannot say
      that [u + 1 <= x] is asked only there. *)
   {|let f = fun u -> (fun x -> let a = root u in match u with y when x <= u -> assert false | _ -> 0) ?|},
   "unavailable: hole requirement depends on an unresolved branch",
-  ["(u + 1)"; "(let _ = positive (neg u + -1) in u)"], "u";
+  ["(u + 1)"; "(let _ = positive (neg u + -1) in u)"], ["u"];
   (* The guard has a precondition of its own. *)
   {|external let nonneg_id : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
 let f = fun u -> (fun x -> let a = root u in match x with y when x <= nonneg_id 0 -> assert false | _ -> 1) ?|},
   "unavailable: hole requirement depends on an unresolved branch",
-  ["four"; "(u + 1)"], "zero";
+  ["four"; "(u + 1)"], ["zero"];
 ]
 
 let check_conditional_report (source, report, fit, unfit) =
   let source = package_functions ^ source in
   assert_equal ~msg:source ~printer:Fun.id report
     (Option.fold ~none:"no report" ~some:show_report (report_of source));
-  List.iter (fun filling ->
-      assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
-        (fill source filling)) fit;
-  assert_bool (unfit ^ " in " ^ source) (fill source unfit <> Accepted)
+  let check outcome filling =
+    assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome outcome
+      (fill source filling) in
+  List.iter (check Accepted) fit;
+  (* A search that gives up would not show that inference refuses the filling. *)
+  List.iter (check Out_of_range) unfit
 
 let check_package_report (source, report, filling) =
   let source = package_functions ^ source in

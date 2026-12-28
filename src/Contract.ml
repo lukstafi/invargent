@@ -92,7 +92,10 @@ let rec norm_num_typ = function
   | Alien (Num_term t) -> Alien (Num_term (norm_num_term t))
   | Alien _ as t -> t
 
-let leq_of_nonpositive t lc =
+(* [t <= 0] with a positive coefficient of each variable and no negative
+   constant, or [default] where a coefficient does not fit. *)
+let leq_of_nonpositive ?default t lc =
+  let default = Option.value default ~default:(NumDefs.Leq (t, NumDefs.Cst (0, 1), lc)) in
   match linear_of_term t with
   | Some (vars, cst) ->
     let pos, neg = List.partition (fun (_, c) -> Num.sign_num c > 0) vars in
@@ -104,8 +107,8 @@ let leq_of_nonpositive t lc =
        let lhs = term_of_linear (pos, lhs_cst)
        and rhs = term_of_linear (neg_pos, rhs_cst) in
        NumDefs.Leq (lhs, rhs, lc)
-     with NumDefs.Coefficient_overflow _ -> NumDefs.Leq (t, NumDefs.Cst (0, 1), lc))
-  | None -> NumDefs.Leq (t, NumDefs.Cst (0, 1), lc)
+     with NumDefs.Coefficient_overflow _ -> default)
+  | None -> default
 
 let is_zero_term t =
   match norm_num_term t with
@@ -782,23 +785,13 @@ let eliminate_witnesses ?(entails = fun premise goal -> unimplied_checked ~round
 let has_witnesses ?entails ~facts ~chosen ~inner ~later clauses =
   eliminate_witnesses ?entails ~facts ~chosen ~inner ~later clauses = Some []
 
-(* [0 <= n] for the row [-n <= 0] that the elimination gives. The atom stays as
-   it is where a side would need a coefficient that does not fit. *)
-let with_positive_sides a = match a with
-  | Terms.A (Num_atom (NumDefs.Leq (t1, t2, loc))) ->
-    (try
-       match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
-       | None -> a
-       | Some (vars, cst) ->
-         let open Num in
-         let zero = num_of_int 0 in
-         let side vars cst = term_of_linear (vars, max_num cst zero) in
-         let minus = List.map (fun (v, c) -> v, minus_num c) in
-         let left, right = List.partition (fun (_, c) -> c >/ zero) vars in
-         Terms.A (Num_atom (NumDefs.Leq
-                              (side left cst, side (minus right) (minus_num cst), loc)))
-     with NumDefs.Coefficient_overflow _ -> a)
-  | _ -> a
+(* [0 <= n] for the row [-n <= 0] that the elimination gives. *)
+let with_positive_sides = function
+  | Terms.A (Num_atom (NumDefs.Leq (t1, t2, lc) as a)) as atom ->
+    (match NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2] with
+     | t -> Terms.A (Num_atom (leq_of_nonpositive ~default:a t lc))
+     | exception NumDefs.Coefficient_overflow _ -> atom)
+  | a -> a
 
 (* The dark shadow can ask for more than a value needs, so the atoms have to
    prove what the elimination leaves. *)
