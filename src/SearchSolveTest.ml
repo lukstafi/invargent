@@ -2840,7 +2840,7 @@ let rec filter_map2 = fun p q r f g h ->
     ((b → c → Bool) → (b → Bool) → (c → Bool) →
        (b → c → a) → (b → a) → (c → a) →
        (List (b, n), List (c, k)) → ∃i[i ≤ n + k ∧ 0 ≤ i ∧
-       i≤max (k, n)].List (a, i))"]
+       i≤max (n, k)].List (a, i))"]
     );
 
   "list map2 with filter postfix" >::
@@ -2871,7 +2871,7 @@ let rec map2_filter = fun q r f g h ->
   δ =
     ((b → Bool) → (c → Bool) → (b → c → a) → (b → a) →
        (c → a) → (List (b, n), List (c, k)) → ∃i[0 ≤ i ∧
-       i ≤ n + k ∧ i≤max (n, k) ∧ min (n, k)≤i].List (a, i))"]
+       i ≤ n + k ∧ min (n, k)≤i ∧ i≤max (n, k)].List (a, i))"]
     );
 
   "avl_tree--height" >::

@@ -478,6 +478,7 @@ module Make
         ~retry:(st.retry_proposal <> None) ~supplier:facts.recover_caps round;
       let flags = st.flags in
       let { sol = sol1; rol = rol1 } = st.solution in
+      Quantifier.forget_places q [sol1; rol1];
       try
         let dropped_from_sol = ref false in
         let sol1 =

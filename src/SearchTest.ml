@@ -929,6 +929,53 @@ let tests = "Search" >::: [
       List.iter (fun (site, scope) ->
           assert_equal ~msg:site ~printer:var_scope_str Left_of scope) !seen);
 
+  "#1324: a pass starts without the type places that its answers do not mention" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      Terms.reset_state ();
+      Hashtbl.replace sigma (Extype 1)
+        ([delta; delta'], [PredVarB (1, tdelta, tdelta', dummy_loc)],
+         [tdelta], Extype 1, [delta']);
+      let typ name = VNam (Type_sort, name) in
+      let neg = typ "neg" in
+      let kept = typ "kept" and dropped = typ "dropped" in
+      let order v w =
+        let place v = if v = place_a then 0 else if v = place_k then 1 else 2 in
+        match compare (place v) (place w) with
+        | 0 -> Same_quant
+        | c -> if c < 0 then Left_of else Right_of in
+      let seen = ref [] in
+      let note site (q : quant_ops) =
+        seen := (site, (q.cmp_v place_k kept, q.cmp_v place_k dropped)) :: !seen in
+      let module Mock_host = struct
+        include Default_unit_host
+        let disjelim ~settings:_ q ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ?keep_indices:_ ~residuum:_ _ =
+          note "disjelim" q;
+          Ok (false, [], ([], [Eqty (tdelta, TVar kept, dummy_loc)]), [])
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ q
+            (call : Sort.abd_call) ~discard:_ _ _ =
+          if call.trace_site = "main" then note "abd" q;
+          ignore (call.settle_types (VarMap.singleton place_a
+                                       (Fun (TVar kept, TVar dropped), dummy_loc)));
+          Ok ((VarSet.empty, VarMap.empty,
+               ([], [Eqty (TVar neg, ty_unit, dummy_loc)])), empty_solver_flags)
+      end in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
+      let session = S.prepare ~settings:{ Settings.default with budget = 6 }
+          ~check_only:[] ~arms:[]
+          { empty_q with uni_v = ((=) neg); cmp_v = order }
+          [1, dummy_loc] (Hashtbl.create 1) [
+          [PredVarB (1, TVar neg, TVar (typ "p"), dummy_loc)],
+          [PredVarB (1, TVar (typ "pos"), TVar (typ "r"), dummy_loc);
+           PredVarU (1, TVar (typ "anchor"), dummy_loc)]] in
+      ignore (S.run session ());
+      let last site = List.assoc site !seen in
+      List.iter (fun site ->
+          assert_equal ~msg:site
+            ~printer:(fun (v, w) -> var_scope_str v ^ " " ^ var_scope_str w)
+            (Right_of, Left_of) (last site)) ["disjelim"; "abd"]);
+
   "#1291: an arm typed by an answer converges on what the answer says last" >:: (fun () ->
       let open Defs in
       let open Terms in
@@ -2737,6 +2784,37 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "rejects unwritten fractional atom" (not (allow other_frac));
       assert_bool "integral atom is not in written_frac allowlist" (not (allow integ)));
 
+    "#1324: a type variable keeps its place while a predicate answer mentions it" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let typ name = VNam (Type_sort, name) and m = VNam (Int_sort, "m") in
+      let a = typ "a" and k = typ "k" and v = typ "v" and w = typ "w" in
+      let op, _ =
+        let ex vs cn = Infer.Ex (vars_of_list vs, cn) in
+        Infer.prenexize
+          (ex [a] (Infer.All (VarSet.singleton k, ex [v; w; m] (Infer.A [])))) in
+      let q, _ = Quantifier.create op in
+      let pair v w = TCons (tuple, [TVar v; Fun (TVar w, TCons (integertype, [TVar m]))]) in
+      let settle t =
+        let ans = q.settle_types ~bvs:VarSet.empty (VarMap.singleton a (t, dummy_loc)) in
+        assert_equal ~msg:"the answer stays" t (fst (VarMap.find a ans)) in
+      let scopes msg expected =
+        assert_equal ~msg ~printer:(fun l -> String.concat " " (List.map var_scope_str l))
+          expected (List.map (q.cmp_v k) [v; w; m]) in
+      let answer t = Problem.Pred.Map.singleton (Problem.Pred.make ~kind:Invariant 1)
+          ([], [Eqty (tdelta, t, dummy_loc)]) in
+      scopes "before the answer" [Left_of; Left_of; Left_of];
+      settle (pair v w);
+      scopes "the answer determines all three" [Right_of; Right_of; Right_of];
+      Quantifier.forget_places q [answer (TVar v); answer (TVar w)];
+      scopes "each is mentioned, or an index" [Right_of; Right_of; Right_of];
+      Quantifier.forget_places q [answer (TVar v)];
+      scopes "nothing mentions w" [Right_of; Left_of; Right_of];
+      (* [w] takes the place that [v] has. *)
+      ignore (q.settle_types ~bvs:VarSet.empty
+                (VarMap.singleton v (Fun (TVar w, TVar w), dummy_loc)));
+      scopes "a moved variable determines w" [Right_of; Right_of; Right_of]);
+
     "#1285: an index takes the place of the type variable whose type determines it" >:: (fun () ->
       let open Defs in
       let open Terms in
@@ -2782,7 +2860,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       scope "a term that its variable cancels in" Left_of q m;
       ignore (stays "a type inside the scope of k" (settle ~var:c (TVar m)) (TVar m) m);
       ignore (stays "the type of a parameter" (settle ~var:t (TVar m)) (TVar m) m);
-      ignore (stays "a type variable" (settle (TVar later)) (TVar later) later);
+      ignore (moves "a type variable" (settle (TVar later)) (TVar later) later);
       (match settle sum with
        | q, TVar v ->
          scope "the name of a sum" Right_of q v;
