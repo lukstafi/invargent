@@ -478,6 +478,7 @@ module Make
         ~retry:(st.retry_proposal <> None) ~supplier:facts.recover_caps round;
       let flags = st.flags in
       let { sol = sol1; rol = rol1 } = st.solution in
+      Quantifier.forget_places q [sol1; rol1];
       try
         let dropped_from_sol = ref false in
         let sol1 =
@@ -770,7 +771,6 @@ module Make
             not (Pred.Map.is_empty rol1) &&
             st.retry_proposal = None &&
             facts.widen in
-          Quantifier.forget_places q [sol1; pc.g_rol];
           let abd_res =
             Host.abd ~settings ~sort_negatives:facts.sort_negatives
               ~call_inputs:st.call_inputs q.op

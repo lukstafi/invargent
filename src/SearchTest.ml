@@ -929,6 +929,53 @@ let tests = "Search" >::: [
       List.iter (fun (site, scope) ->
           assert_equal ~msg:site ~printer:var_scope_str Left_of scope) !seen);
 
+  "#1324: a pass starts without the type places that its answers do not mention" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      Terms.reset_state ();
+      Hashtbl.replace sigma (Extype 1)
+        ([delta; delta'], [PredVarB (1, tdelta, tdelta', dummy_loc)],
+         [tdelta], Extype 1, [delta']);
+      let typ name = VNam (Type_sort, name) in
+      let neg = typ "neg" in
+      let kept = typ "kept" and dropped = typ "dropped" in
+      let order v w =
+        let place v = if v = place_a then 0 else if v = place_k then 1 else 2 in
+        match compare (place v) (place w) with
+        | 0 -> Same_quant
+        | c -> if c < 0 then Left_of else Right_of in
+      let seen = ref [] in
+      let note site (q : quant_ops) =
+        seen := (site, (q.cmp_v place_k kept, q.cmp_v place_k dropped)) :: !seen in
+      let module Mock_host = struct
+        include Default_unit_host
+        let disjelim ~settings:_ q ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ?keep_indices:_ ~residuum:_ _ =
+          note "disjelim" q;
+          Ok (false, [], ([], [Eqty (tdelta, TVar kept, dummy_loc)]), [])
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ q
+            (call : Sort.abd_call) ~discard:_ _ _ =
+          if call.trace_site = "main" then note "abd" q;
+          ignore (call.settle_types (VarMap.singleton place_a
+                                       (Fun (TVar kept, TVar dropped), dummy_loc)));
+          Ok ((VarSet.empty, VarMap.empty,
+               ([], [Eqty (TVar neg, ty_unit, dummy_loc)])), empty_solver_flags)
+      end in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
+      let session = S.prepare ~settings:{ Settings.default with budget = 6 }
+          ~check_only:[] ~arms:[]
+          { empty_q with uni_v = ((=) neg); cmp_v = order }
+          [1, dummy_loc] (Hashtbl.create 1) [
+          [PredVarB (1, TVar neg, TVar (typ "p"), dummy_loc)],
+          [PredVarB (1, TVar (typ "pos"), TVar (typ "r"), dummy_loc);
+           PredVarU (1, TVar (typ "anchor"), dummy_loc)]] in
+      ignore (S.run session ());
+      let last site = List.assoc site !seen in
+      List.iter (fun site ->
+          assert_equal ~msg:site
+            ~printer:(fun (v, w) -> var_scope_str v ^ " " ^ var_scope_str w)
+            (Right_of, Left_of) (last site)) ["disjelim"; "abd"]);
+
   "#1291: an arm typed by an answer converges on what the answer says last" >:: (fun () ->
       let open Defs in
       let open Terms in
