@@ -41,6 +41,8 @@ The base revision `aa1f6983efea` ran the same 25 source variants with the same c
 
 Bounding the rounded integer retry to the shared retry pool (PR #215, starting at `a4ca6e68` and merged at `7d675245ac3b`) removes that timeout. On the same 25-variant command (Apple M4 Pro, OCaml 5.5.1, Z3 5.4.1), the hoisted existential `fft` variant reports the numeric quantifier violation again instead of hitting the 75 s limit. The other 24 verdicts are unchanged: 12 checked, 10 stopped in search, 3 were refuted by the checker, and none timed out.
 
+Since #1290 the hoisted variant no longer reports that violation. The violation blamed the index of `n4`, which `let n4 = div4 n` opens around the local functions, and a local function may now use such an index. The search goes on past that point, for two more passes in each attempt, and then exhausts its numeric budget. So the program is still refused, but the error covers all of `fft`.
+
 ## December 8: the universal contract under the integer checker
 
 The November note says that only the existential type tests floor division. That was true while the checker read every index as a real. Since #147 the checker declares an `int` index as an integer, and over the integers the band `2 k ≤ n ≤ 2 k + 1` has one solution for each `n`: for `n = 2 j` it gives `j - 1/2 ≤ k ≤ j`, and for `n = 2 j + 1` it gives `j ≤ k ≤ j + 1/2`. So `div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k` says that `div2` returns the floor, as the existential type does.

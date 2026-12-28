@@ -222,11 +222,17 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                     VarSet.for_all
                       (fun cv ->
                          not (q.uni_v cv) || VarSet.mem cv xbvs ||
-                         (postcond || VarSet.mem cv bvs
-                          || (VarSet.mem cv rigid_params && Quantifier.upward_of q cv b)) &&
                          Some cv <> prim_constr_v &&
-                         (xbvs_prim_constr && (VarSet.mem cv bvs || VarSet.mem cv rigid_params) ||
-                          q.cmp_v cv b = Left_of))
+                         (if postcond || VarSet.mem cv bvs then
+                            xbvs_prim_constr && (VarSet.mem cv bvs || VarSet.mem cv rigid_params) ||
+                            q.cmp_v cv b = Left_of
+                          else
+                            (* A variable of an enclosing written type, or one
+                               that an enclosing package or match arm opened
+                               (#1290). The prefix also puts variables of
+                               sibling definitions before [b], so its order
+                               does not show what is in scope. *)
+                            Quantifier.upward_of q cv b))
                       cvs)
                  ans0 in
              b, ans)

@@ -191,7 +191,9 @@ let split_with sorts op ~owner ~params =
   q.add_bchi owner 0 ~posi:false ~chiK:false;
   q.add_b_vs_of owner params;
   let bvs = q.get_recbvs () in
-  bvs, fun ans -> ignore (MS.split false ~avs:[] ans ~bvs q)
+  bvs, fun ans ->
+    let residuum, _, sol = MS.split false ~avs:[] ans ~bvs q in
+    residuum, List.assoc owner sol
 
 (* The installed native sorts. *)
 let split_installed_invariant = split_with SearchWiring.native_sorts
@@ -209,12 +211,13 @@ let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union
   let check_names owned foreign expected_loc =
     let root = VNam (Type_sort, "root") and owner = VNam (Type_sort, "a") in
     let bridge = VNam (sort, "bridge") in
-    let setup () =
+    let setup ?(encloses = false) () =
+      let all v body = Infer.All (VarSet.singleton v, body) in
+      let invariant = all owner (Ex (VarSet.singleton bridge, A [])) in
       let op, _ = Infer.prenexize
           (Infer.Ex (VarSet.singleton root,
-                     All (VarSet.singleton foreign,
-                          All (VarSet.singleton owner,
-                               Ex (VarSet.singleton bridge, A []))))) in
+                     if encloses then all foreign invariant
+                     else And [all foreign (A []); invariant])) in
       let bvs, split =
         split_invariant op ~owner ~params:(VarMap.singleton owned owned) in
       assert_equal Same_quant (op.cmp_v owned foreign);
@@ -223,11 +226,22 @@ let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union
          && VarSet.mem owned bvs && not (VarSet.mem foreign bvs));
       split in
     let lower = leq foreign bridge lower_loc and upper = leq bridge owned upper_loc in
-    setup () [upper];
+    ignore (setup () [upper]);
+    (* An index opened around the predicate may bound its parameter (#1290). *)
+    let residuum, (vs, answer) = setup ~encloses:true () [lower; upper] in
+    let shown = Terms.pr_to_str Terms.pr_formula in
+    (match residuum, vs with
+     | [Terms.Eqty (TVar renamed, TVar witness, _)], [parameter] ->
+       assert_equal [bridge; parameter] [renamed; witness];
+       let expected = Terms.hvsubst_formula (VarMap.singleton bridge witness)
+           [lower; upper] in
+       assert_equal ~printer:shown ~cmp:(fun a b -> Terms.(subformula a b && subformula b a))
+         expected answer
+     | _ -> assert_failure (shown residuum ^ " left of " ^ shown answer));
     let msg = String.capitalize_ascii (sort_str sort) ^ " quantifier violation" in
     let split = setup () in
     match split [lower; upper] with
-    | () -> assert_failure ("expected " ^ msg)
+    | _ -> assert_failure ("expected " ^ msg)
     | exception Terms.NoAnswer (s, m, None, lc) when s = sort && m = msg ->
       assert_equal ~printer:(fun lc ->
           Printf.sprintf "%d..%d" lc.beg_pos.pos_cnum lc.end_pos.pos_cnum)
@@ -239,6 +253,27 @@ let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union
   let owned_first, foreign_first = expected lower_loc upper_loc in
   check_names first second owned_first;
   check_names second first foreign_first
+
+(* Split an answer in the scope of an invariant whose parameter is [owned]. The
+   index [around] encloses the invariant, from the parameter's own block if
+   [same_block]. [sibling] comes as early in the prefix, and [inside] is opened
+   below the invariant. *)
+let split_opened ~same_block ~around ~owned ~sibling ~inside atoms =
+  let open Defs in
+  let owner = VNam (Type_sort, "a") and local = VNam (Type_sort, "local") in
+  let all v body = Infer.All (VarSet.singleton v, body)
+  and ex v body = Infer.Ex (VarSet.singleton v, body) in
+  let invariant = all owner (ex local (all inside (A []))) in
+  let op, _ = Infer.prenexize
+      (And [all sibling (A []);
+            all around (if same_block then invariant
+                        else ex (VNam (Type_sort, "between")) invariant)]) in
+  let _, split =
+    split_installed_invariant op ~owner ~params:(VarMap.singleton owned owned) in
+  let scope = if same_block then Same_quant else Left_of in
+  List.iter (fun v -> assert_equal ~printer:var_scope_str scope (op.cmp_v v owned))
+    [around; sibling];
+  split atoms
 
 let split_tie_tests ?order_expected ?lattice_expected name split_invariant =
   ("#385: " ^ name) >::: [
@@ -1320,6 +1355,47 @@ let check_half : ∀x. Num x → Bool = fun x ->
   split_tie_tests "installed Split" split_installed_invariant
     ~order_expected:(fun lower _ -> lower, lower)
     ~lattice_expected:(fun lower _ -> lower, lower);
+
+  "#1290: an invariant takes an atom on an index opened around it" >:: (fun () ->
+      let open Defs in
+      let index name = VNam (Int_sort, name) in
+      let sibling = index "j" and inside = index "z" in
+      (* Variables of one block are compared by name. *)
+      List.iter (fun (around, owned) ->
+          List.iter (fun same_block ->
+              let split = split_opened ~same_block ~around ~owned ~sibling ~inside in
+              let var v = NumDefs.Lin (1, 1, v) in
+              let num a = Terms.A (Num_atom a) in
+              let leq u v = num (NumDefs.Leq (u, v, dummy_loc))
+              and eq u v = num (NumDefs.Eq (u, v, dummy_loc)) in
+              let taken atom =
+                let residuum, (vs, answer) = split [atom] in
+                let shown = Terms.pr_to_str Terms.pr_formula in
+                assert_equal ~printer:shown [] residuum;
+                assert_equal ~printer:shown [atom] answer;
+                assert_bool "the invariant does not quantify the outer index"
+                  (not (List.mem around vs)) in
+              taken (leq (var owned) (var around));
+              taken (leq (var around) (var owned));
+              taken (eq (var owned) (var around));
+              taken (eq (var around) (NumDefs.Add [var owned; Cst (1, 1)]));
+              let refused why atoms =
+                match split atoms with
+                | exception Terms.NoAnswer (Int_sort, msg, _, _)
+                | exception Terms.NoAnswer (Num_sort, msg, _, _) ->
+                  assert_bool (why ^ ": " ^ msg)
+                    (List.mem msg ["Quantifier violation (numeric inequality)";
+                                   "Quantifier violation (numeric equation)";
+                                   "Escaping universal variable"])
+                | _ -> assert_failure ("accepted " ^ why) in
+              refused "a sibling's index" [leq (var owned) (var sibling)];
+              refused "an index opened inside" [leq (var owned) (var inside)];
+              refused "an atom on the outer index alone" [leq (Cst (0, 1)) (var around)];
+              refused "a sibling's index beside the outer one"
+                [leq (var owned) (NumDefs.Add [var around; var sibling])];
+              refused "a sibling's index equal to the parameter" [eq (var owned) (var sibling)])
+            [true; false])
+        [index "m", index "n"; index "n", index "m"]);
 
   "finite-domain retry bypass allows fresh lattice discard and halts on repeat" >:: (fun () ->
       let check_sorts label sorts =

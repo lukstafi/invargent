@@ -1269,14 +1269,14 @@ let assert_rejects msg expected source =
       assert_rejected msg expected (fun () -> ignore (infer_source source)))
 
 (* The type of the local [h] in the program [f body], where [scheme] has [k] for
-   its parameter and [m] for the index that it takes from outside. Inference
-   runs alone, and then the checker judges its answer. *)
+   its parameter, if it has one, and [m] for the index that it takes from
+   outside. Inference runs alone, and then the checker judges its answer. *)
 let assert_local_h f scheme body =
   let rec local_h = function
     | Terms.Letrec (_, (sch, _, _), "h", _, _, _) -> Some sch
     | Terms.Letin (_, _, _, body, _) | Terms.Letrec (_, _, _, _, body, _)
     | Terms.AssertLeq (_, _, body, _) -> local_h body
-    | Terms.Lam (_, [_, _, body], _) -> local_h body
+    | Terms.Lam (_, [_, _, body], _) | Terms.App (body, _, _) -> local_h body
     | _ -> None in
   let _, annot = infer_source ~check:false (f body ^ "let run = f 2 (Pack 3)\n") in
   check_and_run annot;
@@ -1284,14 +1284,18 @@ let assert_local_h f scheme body =
   match List.find_map (function
       | Terms.ILetVal (_, _, e, _, _, _, _, _) -> local_h e
       | _ -> None) annot with
-  | Some (([k], _, _) as sch) ->
+  | Some (([] | [_] as own, phi, ty) as sch) ->
     let outer, _ = Terms.letrec_scope ~in_scope:(fun _ -> false) sch in
-    let shown = List.fold_left (fun shown (v, name) ->
-        replace_all ~sub:(Defs.var_str v) ~by:name shown)
-        (Terms.pr_to_str Terms.pr_typscheme sch)
-        (List.map (fun m -> m, "m") (Defs.VarSet.elements outer) @ [k, "k"]) in
-    assert_equal ~msg:body ~printer:Fun.id scheme shown
-  | _ -> assert_failure ("no type of h with one parameter: " ^ body)
+    let outer = Defs.VarSet.elements outer in
+    (* The checker could pick equal values for two of them. *)
+    assert_bool ("more than one outside index in the type of h: " ^ body)
+      (List.length outer <= 1);
+    let named name = List.map (fun v -> v, Defs.VNam (Defs.var_sort v, name)) in
+    let own = named "k" own in
+    let sb = Defs.varmap_of_assoc (named "m" outer @ own) in
+    let sch = List.map snd own, Terms.hvsubst_formula sb phi, Terms.hvsubst_typ sb ty in
+    assert_equal ~msg:body ~printer:Fun.id scheme (Terms.pr_to_str Terms.pr_typscheme sch)
+  | _ -> assert_failure ("no type of h with at most one parameter: " ^ body)
 
 let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
   let prefix = match flag_label with Some label -> label | None -> msg in
@@ -11616,6 +11620,60 @@ let f : ∀n. Integer n → %s = fun x ->
         assert_bool msg (contains msg "The written type of h is a contract, \
                                        and the inferred type needs more:\n  k ≤ ")
       | _ -> assert_failure "accepted a written type without the bound");
+  "#1290: a local let rec mentions an index opened around it" >:: (fun () ->
+      let header choice =
+        "external let unknown : Bool = \"" ^ choice ^ "\"\n\
+         external let mk : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun x -> x + 1\"\n\
+         external let same : ∀n. Integer n → Integer n = \"fun x -> x\"\n\
+         datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n" in
+      let f ?(choice = "true") ?(result = "()") body =
+        header choice ^ "let f : ∀n. Integer n → P → " ^ result ^ " = fun x p -> " ^ body ^ "\n" in
+      let infers ?choice = assert_local_h (fun body -> f ?choice body) in
+      let below = "∀k[k ≤ m]. Integer k → ()" and above = "∀k[m ≤ k]. Integer k → ()" in
+      let h = "let rec h y = assert num y <= w; () in " in
+      (* The programs of the issue: a package, and a match arm. *)
+      infers below ("let w = mk x in " ^ h ^ "h x");
+      infers below ("match p with Pack z -> let w = same z in " ^ h ^ "h z");
+      infers below ("let w = mk x in " ^ h ^ "(h x; h w; h (w + (-7)))");
+      infers above "let w = mk x in let rec h y = assert num w <= y; () in h w";
+      (* Nothing separates the index of the arm from the parameter here. *)
+      infers below ("match p with Pack w -> " ^ h ^ "h w");
+      infers above "match p with Pack w -> let rec h y = assert num w <= y; () in h w";
+      infers below ("let w = mk x in let rec h : ∀k[_]. Integer k → () = \
+                     fun y -> assert num y <= w; () in h x");
+      (* Two functions stand between the index and its use. *)
+      infers below "let w = mk x in let rec h y = \
+                    (let rec g z = assert num z <= w; () in g y) in h x";
+      (* The function of the issue that returns the index. *)
+      List.iter (fun choice ->
+          List.iter (fun arms ->
+              let returns = "let rec h k = if unknown then " ^ arms ^ " in " in
+              let infers = infers ~choice "Integer (m + -1) → Integer m" in
+              infers ("let w = mk x in " ^ returns ^ "assert num x <= (h (w + (-1))); ()");
+              infers ("match p with Pack w -> " ^ returns ^ "assert num w <= (h (w + (-1))); ()"))
+            ["w else k + 1"; "k + 1 else w"])
+        ["true"; "false"];
+      let rejects ?result body = assert_rejects body Num_abduction (f ?result body) in
+      (* The index is opened after [h], inside it, or for another package. *)
+      rejects "let rec h y = assert num y <= x; () in let w = mk x in h w";
+      rejects "let rec h y = assert num y <= x; () in match p with Pack w -> h w";
+      rejects ("let rec h y = (match p with Pack w -> assert num y <= w; ()) in h 0");
+      rejects ("match p with Pack w -> " ^ h ^ "(match p with Pack v -> h v)");
+      rejects ("let w = mk x in " ^ h ^ "let v = mk (x + 1) in h v");
+      (* [h] leaves the arm, where its caller cannot name the bound. *)
+      rejects ("let g = (match p with Pack w -> " ^ h ^ "h) in g x");
+      (* The call breaks the bound or the equation. *)
+      rejects ("match p with Pack w -> " ^ h ^ "h (w + 1)");
+      let returns = "let rec h k = if unknown then w else k + 1 in " in
+      rejects ("match p with Pack w -> " ^ returns ^ "assert num w <= (h w); ()");
+      rejects ~result:"Integer n" ("match p with Pack w -> " ^ returns ^ "h (w + (-1))");
+      match infer_source ~check:false
+              (f "let w = mk x in let rec h : ∀k. Integer k → () = \
+                  fun y -> assert num y <= w; () in h x") with
+      | exception Defs.Report_toplevel (msg, _) ->
+        assert_bool msg (contains msg "The written type of h is a contract, \
+                                       and the inferred type needs more:\n  k ≤ ")
+      | _ -> assert_failure "accepted a written type without the bound");
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -12897,7 +12955,7 @@ let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
       (* A pattern outside the loop is matched once. *)
       let outside = "let f x c = match c with Box i -> " in
       offered ~caller:outside (matched "g (k - 1) (Box 5)" "i");
-      withheld Num_budget ~caller:outside (matched "g (k - 1) (Box 5)" "j");
+      withheld Not_converging ~caller:outside (matched "g (k - 1) (Box 5)" "j");
       (* An opened package binds a witness too. *)
       let header = "datatype Some\ndatacons Some : ∀n. Integer n ⟶ Some\n" in
       let opened = "match b with Some j -> " in
@@ -21067,12 +21125,17 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "#329: bench/floor existential annotated fft checks"
         "∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n";
       floor_test ["liquid_fft.existential.hoisted"]
-        "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation"
+        "#329: bench/floor existential hoisted fft exhausts the numeric search"
         (fun read_floor ->
         let fixture = read_floor "liquid_fft.existential.hoisted" in
-        assert_rejected "liquid_fft.existential.hoisted"
-          (Quantifier_violation Defs.Num_sort)
-          (fun () -> ignore (infer_floor fixture)));
+        (* Each failed candidate uses up the retry pools again. The default
+           limit of 20 adds only time: a limit of 3 gives the same passes. *)
+        let limit = SearchConfig.num_abd_fail_timeout_count in
+        let default = !limit in
+        limit := 3;
+        Fun.protect ~finally:(fun () -> limit := default) (fun () ->
+            assert_rejected "liquid_fft.existential.hoisted" Num_budget
+              (fun () -> ignore (infer_floor fixture))));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
