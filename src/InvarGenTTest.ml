@@ -1371,13 +1371,18 @@ let real_code_originals = [
   "variable_width_interval", ["0 <= r && r <= 0", "True"], Type_mismatch;
 ]
 
-(** The scheme inference gives [name], compared by its tokens. *)
-let assert_scheme ?(check=false) expected name source =
+(** The program with its inferred types, where [name] has the scheme [expected],
+    compared by its tokens. *)
+let infer_scheme ?(check=false) expected name source =
   let sigs, annot = infer_source source in
   let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
   assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
     (signature_tokens expected = signature_tokens actual);
-  if check then InvarGenT.check_annotated annot
+  if check then InvarGenT.check_annotated annot;
+  annot
+
+let assert_scheme ?check expected name source =
+  ignore (infer_scheme ?check expected name source)
 
 (** Asserts that [source] is refused under [Contract.refuse] at [expected_name]
     with a [Contract.Strengthened] verdict whose missing atoms contain
@@ -11740,9 +11745,7 @@ let f : ∀n. Integer n → %s = fun x ->
         List.iter (fun full ->
             ignore (compile_exported_ml ~funtys:full ~lettys:full annot)) [false; true] in
       let infers ?(name = "f") scheme body =
-        let source = lists ^ body ^ "\n" in
-        assert_scheme ~check:true scheme name source;
-        compile (snd (infer_source source)) in
+        compile (infer_scheme ~check:true scheme name (lists ^ body ^ "\n")) in
       (* The six programs of the issue. *)
       let issue = filter ^ "filter" in
       infers filters ("let f = " ^ issue);
