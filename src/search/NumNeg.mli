@@ -47,7 +47,8 @@ val negation_order :
     state has an integer value, unless the state has none without the guard.
     Where a product or a limit leaves that undecided, the guard is the answer
     only if no guard for the same states is proven. If the search finds neither,
-    or stops at a limit, the answer is the first choice: for each cell by
+    or stops at a limit, the answer is a guard that keeps every state over the
+    rationals, if it found one, and else the first choice: for each cell by
     itself, the negated atom that costs the fewest live states. That guard can
     lose them all. It can also be a contradiction, or admit a cell of which no
     atom can be negated in scope. *)

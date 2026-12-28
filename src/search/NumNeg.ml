@@ -428,12 +428,14 @@ let negation_elim_pre_solved
         | Some state -> satisfiable ~state formula
         | None -> satisfiable (formula @ bad) in
       match sat with Left _ -> true | Right _ -> false) neg_cns in
-  (* Asking first whether the state is certainly lost keeps a proven loss from
-     reading as undecided once the rows run out. *)
+  (* Each question has a row limit of its own, or the verdict on a state would
+     depend on how many states there are. The work of a guard search still has
+     one limit, so ask first whether the state is certainly lost: a proven loss
+     must not read as undecided once that runs out. *)
   let judge ~charge guard state =
     if contradicted state guard then Lost else
       try
-        let kept on_limit = satisfiable_sorted_charged ~charge ~on_limit
+        let kept on_limit = satisfiable_sorted_charged ~charge:(charge ()) ~on_limit
             (formula_of_state state @ guard) in
         if not (kept true) then Lost else if kept false then Kept else Undecided
       with Coefficient_overflow _ -> Undecided in
@@ -447,20 +449,27 @@ let negation_elim_pre_solved
           | Undecided -> Undecided
           | Lost -> if judge ~charge [] state = Lost then verdict else Lost)
       Kept live in
+  let rational = validated_num live res = 0 && excludes res in
   let first =
-    if validated_num live res <> 0 || not (excludes res) then Lost
+    if not rational then Lost
     else
       judge_all res
-        ~charge:(NumEnv.counted_row_charge env separating_guard_max_rows) in
+        ~charge:(fun () ->
+            NumEnv.counted_row_charge env separating_guard_max_rows) in
   if first = Kept then res else
   (* The first undecided guard is the answer only if no guard is proven. *)
   let reserve verdict guard = ref (if verdict = Undecided then Some guard else None) in
   let hold reserved verdict guard =
     if verdict = Undecided && Option.is_none !reserved then reserved := Some guard;
     verdict in
-  let charge = NumEnv.search_row_charge env "negation_elim.witness" in
+  let charge () = NumEnv.search_row_charge env "negation_elim.witness" in
   let undecided_all = reserve first res in
-  let keeps_all guard = hold undecided_all (judge_all ~charge guard) guard in
+  (* The first guard that keeps every live state over the rationals only. It
+     is a better last resort than one that contradicts a state outright. *)
+  let rational_all = ref (if rational then Some res else None) in
+  let keeps_all guard =
+    if Option.is_none !rational_all then rational_all := Some guard;
+    hold undecided_all (judge_all ~charge guard) guard in
   let gap = Terms.fresh_num_var () in
   let epsilon = Lin (1, 1, gap) and zero = Cst (0, 1) in
   let positive loc a b = Leq (Add [b; epsilon], a, loc) in
@@ -518,6 +527,7 @@ let negation_elim_pre_solved
      lose every live arm. If no separator preserves all arms, spend the
      remaining choice fuel on a guard that preserves one. *)
   let fallback () =
+    let res = Option.value ~default:res !rational_all in
     let verdicts = List.map (judge ~charge res) live in
     if !fuel <= 0 || List.mem Kept verdicts then res
     else
@@ -566,7 +576,8 @@ let negation_elim_pre_solved
                 ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc
           with Out_of_fuel -> None in
         match separator with Some guard -> guard | None -> partial ()
-  with Coefficient_overflow _ -> Option.value ~default:res !undecided_all
+  with Coefficient_overflow _ -> Option.value ~default:res
+      (match !undecided_all with None -> !rational_all | guard -> guard)
 
 let negation_elim ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in
