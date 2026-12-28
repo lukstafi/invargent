@@ -2987,6 +2987,33 @@ let keeps_domain ~opened:(_, phi, ty) (vs, phi', ty') =
   let phi = subst_formula sb phi and ty = domain (subst_typ sb ty) in
   Contract.covers_written_domain (closed_vars [] phi [ty], phi, ty) (vs, phi', domain ty')
 
+(* [filled], as in [keeps_domain], in the names of [opened], and then of
+   [at_hole]: a variable takes the name at its place in one of these types.
+   The name of another sort would say something else, as [Num x] does for
+   [Num n]. Any other variable gets a name that is neither in [opened] nor in
+   [used], so that a name shown beside both types means one thing. *)
+let named_like ~opened:(_, phi, ty) ~at_hole ~used (vs, phi', ty') =
+  let rec pair rn = function
+    | Fun (a, r), Fun (a', r') -> pair (pair rn (a, a')) (r, r')
+    | TCons (c, args), TCons (c', args')
+      when c = c' && List.compare_lengths args args' = 0 ->
+      List.fold_left pair rn (List.combine args args')
+    | t, t' ->
+      match var_of_typ t, var_of_typ t' with
+      (* The report does not name what it does not list. *)
+      | Some (VNam _ as v), Some w
+        when var_sort v = var_sort w && not (VarMap.mem w rn)
+          && not (VarMap.exists (fun _ v' -> v = v') rn) -> VarMap.add w v rn
+      | _ -> rn in
+  let used = VarSet.union used (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
+  let _, rn = List.fold_left (fun (used, rn) w ->
+      if VarMap.mem w rn then used, rn
+      else
+        let v = next_var used (var_sort w) in
+        VarSet.add v used, VarMap.add w v rn)
+      (used, pair (pair VarMap.empty (ty, ty')) (at_hole, ty')) vs in
+  List.map (fun w -> VarMap.find w rn) vs, hvsubst_formula rn phi', hvsubst_typ rn ty'
+
 let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma p e ta =
   let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
@@ -3827,6 +3854,13 @@ let rec positioned_atoms ?(pos = Asserted []) ?(plain = fun _ -> false)
 
 let scheme_fvs (vs, phi, ty) =
   VarSet.diff (VarSet.union (fvs_typ ty) (fvs_formula phi)) (vars_of_list vs)
+
+(* The variables that the report on a guard names, besides those of its scheme. *)
+let shown_vars r =
+  List.fold_left (fun vars b ->
+      if b.Holes.local then VarSet.union vars (scheme_fvs b.scheme) else vars)
+    (VarSet.union (fvs_typs (Option.to_list r.Holes.goal)) (fvs_formula (r.given @ r.requires)))
+    r.bindings
 
 (* The predicates of the definitions that hold the body of a definition in
    [loops], and its own. *)
@@ -6047,6 +6081,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | Some gh ->
       let {local_preconds; open_result; linked; calls; use_checks; identity_uses;
            shared_uses; caller_atoms; instance_vars; loop; unowned} = entry in
+      let item_type =
+        let ty = subst_typ typ_sb (subst_typ sb (hvsubst_typ inv_nice sch_ty)) in
+        norm_num_typ (hvsubst_typ rename (name_typ ty)) in
       let mk_guard outcome ~comparisons ~carriers ~else_status ~edit ~reason =
         { outer_report with
           Holes.guard = Some {
@@ -6057,6 +6094,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             else_status;
             guard_edit = edit;
             guard_reason = reason;
+            item_type;
+            scheme_without_guard = None;
           } } in
       (match guard_solver with
        | None ->
@@ -13679,6 +13718,20 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            && undeclaring (fun () ->
                all_confirmed ~driver (ordinal + 1)
                  (through_last_use (strings_of_list (bound_names item)) rest)) in
+      (* Adds to a report the type that inference without a guard has found. The
+         packages of that type exist only in the state of that inference. *)
+      let with_type_of driver = match inferred driver with
+        | None -> Fun.id
+        | Some (filled, _, _) ->
+          let state = Proposer.save () in
+          fun r -> match r.Holes.item_scheme, r.guard with
+            | None, _ | _, None -> r
+            | Some opened, Some { Holes.item_type; _ } ->
+              undeclaring (fun () ->
+                  Proposer.restore state;
+                  Holes.with_scheme_without_guard
+                    (Holes.one_line pr_typscheme
+                       (named_like ~opened ~at_hole:item_type ~used:(shown_vars r) filled)) r) in
       let holds_when_proposed p = match p.Holes.guard with
         | Some { Holes.guard_edit = Some edit; _ } ->
           let filling = comparison edit in
@@ -13709,12 +13762,15 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | Some { Holes.guard_outcome = Guard_not_needed; guard_kind; _ } ->
         (* Another guard might allow the arguments that the item loses. The
            comparison of the two types can also be inconclusive. *)
+        let show_type = ref Fun.id in
         let typed driver =
           if keeps_arguments driver then None
-          else Some (unknown guard_kind ^ " may narrow the inferred type of " ^ r.item) in
+          else (
+            show_type := with_type_of driver;
+            Some (unknown guard_kind ^ " may narrow the inferred type of " ^ r.item)) in
         let r = unless_refused ~typed (unknown guard_kind) Says_nothing
             Holes.withdraw_not_needed in
-        (match r.guard with
+        !show_type (match r.guard with
          | Some { Holes.guard_outcome = Guard_undecided; _ } ->
            Option.value ~default:r (proposal r)
          | _ -> r)
