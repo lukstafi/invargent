@@ -142,7 +142,9 @@ end) = struct
     (** The report rests on what #1153 added: the replay went past a choice or
         took a tuple apart, or the hole must falsify a dead arm's premise.
         Code that the replay does not read can then ask for more. A
-        constructor pattern can fix the hole's type there, for instance. *)
+        constructor pattern can fix the hole's type there, for instance. The
+        report also sets this when it could not read what the item requires
+        (#1334). *)
     hole_gamma : (string * typ_scheme) list;
     hole_outer : (string * typ_scheme) list;
     hole_cases : (typ * Holes.split_site) option;

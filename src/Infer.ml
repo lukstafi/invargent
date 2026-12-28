@@ -7474,6 +7474,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      Where a limit stops the reading, there is no telling whether the calls
      conflict. The answer is then [`Skipped], which says nothing about the hole,
      while [`Read] with two empty lists says that nothing was found. The answer
+     is [`Unread] when a limit left out a call that can vary or have a bound, so
+     the hole gets no report (#1334). A hole of any type gets [`Skipped] where
+     [at_calls] stops, since [admits_scope] reads its calls. The answer
      is [`Unseen] when the hole's own type has a variable that a caller chooses
      outside the hole's scope.
      The answer is [`Varies], with the reason to give, when a call of a
@@ -8018,7 +8021,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        can have another type at each (#1317). A goal that is any type is left to
        [admits_scope]. A chain ends where [at_calls] does. It stops at a type of a
        shape that it has met, so recursion adds no chains without end. At the
-       limit on visits nothing is compared, and the answer is [`Skipped]. *)
+       limit on visits nothing is compared, and the answer is [`Unread]. *)
     let chains = ref [] in
     let same_chain = List.equal (fun call call' -> changed [] (call, call') = []) in
     let disagrees vs given =
@@ -8544,6 +8547,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     with
     | Varies reason -> `Varies reason
     | Contradiction _ -> `Conflict
+    | Exit when var_of_typ goal = None -> `Unread
     | Exit | NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
     | NumDefs.Coefficient_overflow _ -> `Skipped in
     reading, leaves_out in
@@ -8646,6 +8650,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        conclusion for a fact would demand too much of the branches. *)
     | Ok (_, _ :: _, _) when h.hole_guard <> None -> refuse obs_ambiguous_msg
     | Ok (base_requires, conditional, incomplete) ->
+    (* So [report] keeps "any type" only where [admits_scope] confirms it (#1334). *)
+    if reading = `Skipped then h.hole_unproved := true;
     Option.fold ~none:Fun.id ~some:Holes.mark_incomplete incomplete @@
     let primary, alternative = match h.hole_guard with
       | Some gh -> guard_entry h gh base_given_sep base_requires
