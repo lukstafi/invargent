@@ -249,6 +249,10 @@ let sparse_separating_guard env ~variables ~live ~forbidden_states ~fuel ~accept
         | guard -> guard in
     of_size 1
 
+(* What a guard does to a live state. Integer variables need an integer point.
+   A product or a limit can leave open whether there is one. *)
+type verdict = Kept | Undecided | Lost
+
 let nonparam_uni q ~bvs v = q.uni_v v && not (VarSet.mem v bvs)
 
 let negation_order q ~bvs =
@@ -424,7 +428,39 @@ let negation_elim_pre_solved
         | Some state -> satisfiable ~state formula
         | None -> satisfiable (formula @ bad) in
       match sat with Left _ -> true | Right _ -> false) neg_cns in
-  if live = [] || (validated_num live res = 0 && excludes res) then res else
+  (* Asking first whether the state is certainly lost keeps a proven loss from
+     reading as undecided once the rows run out. *)
+  let judge ~charge guard state =
+    if contradicted state guard then Lost else
+      try
+        let kept on_limit = satisfiable_sorted_charged ~charge ~on_limit
+            (formula_of_state state @ guard) in
+        if not (kept true) then Lost else if kept false then Kept else Undecided
+      with Coefficient_overflow _ -> Undecided in
+  (* For a guard that keeps every live state over the rationals. A state
+     without an integer point of its own asks for no more than that. *)
+  let judge_all ~charge guard =
+    List.fold_left (fun verdict state ->
+        if verdict = Lost then Lost else
+          match judge ~charge guard state with
+          | Kept -> verdict
+          | Undecided -> Undecided
+          | Lost -> if judge ~charge [] state = Lost then verdict else Lost)
+      Kept live in
+  let first =
+    if validated_num live res <> 0 || not (excludes res) then Lost
+    else
+      judge_all res
+        ~charge:(NumEnv.counted_row_charge env separating_guard_max_rows) in
+  if first = Kept then res else
+  (* The first undecided guard is the answer only if no guard is proven. *)
+  let reserve verdict guard = ref (if verdict = Undecided then Some guard else None) in
+  let hold reserved verdict guard =
+    if verdict = Undecided && Option.is_none !reserved then reserved := Some guard;
+    verdict in
+  let charge = NumEnv.search_row_charge env "negation_elim.witness" in
+  let undecided_all = reserve first res in
+  let keeps_all guard = hold undecided_all (judge_all ~charge guard) guard in
   let gap = Terms.fresh_num_var () in
   let epsilon = Lin (1, 1, gap) and zero = Cst (0, 1) in
   let positive loc a b = Leq (Add [b; epsilon], a, loc) in
@@ -442,7 +478,7 @@ let negation_elim_pre_solved
           Big_int.lt_big_int (Big_int.big_int_of_int denominator)
             (lcm_big_int (denom a) (denom b))
         | _ -> true) chosen in
-  let specialize ?(accept = fun _ -> true) live chosen =
+  let specialize ~accept live chosen =
     let rec step denominator =
       let subst = VarMap.singleton gap (Cst (1, denominator)) in
       let formula = List.map (nsubst_atom subst) chosen in
@@ -452,9 +488,13 @@ let negation_elim_pre_solved
       if not (cand_scope_ok formula) then None
       else if validated_num live formula <> 0 then retry ()
       else if not (excludes formula) then None
-      else if accept formula then Some formula
-      else if !fuel <= 0 || not (smaller_gap_can_help chosen formula denominator) then None
-      else (decr fuel; retry ()) in
+      else match accept formula with
+        | Kept -> Some formula
+        | Undecided -> None
+        | Lost ->
+          if !fuel <= 0 || not (smaller_gap_can_help chosen formula denominator)
+          then None
+          else (decr fuel; retry ()) in
     step 1 in
   let exception No_margin in
   let rec choose finish states chosen = function
@@ -472,50 +512,47 @@ let negation_elim_pre_solved
                 next in
               choose finish (List.map extend states) (List.rev_append side chosen) rest
             with Terms.Contradiction _ | No_margin -> None)) alternatives in
-  let choose_for ?accept states =
-    choose (specialize ?accept states) states [] choices in
+  let choose_for ~accept states =
+    choose (specialize ~accept states) states [] choices in
   (* The picks for the single branches may contradict each other, or together
      lose every live arm. If no separator preserves all arms, spend the
      remaining choice fuel on a guard that preserves one. *)
   let fallback () =
-    let charge = NumEnv.search_row_charge env "negation_elim.witness" in
-    (* A gap between consecutive integers holds no point of an integer arm.
-       [on_limit] answers where that is undecided, as it is for a product. *)
-    let keeps ~on_limit guard state =
-      not (contradicted state guard) &&
-      satisfiable_sorted_charged ~charge ~on_limit
-        (formula_of_state state @ guard) in
-    if !fuel <= 0 || List.exists (keeps ~on_limit:true res) live then res
+    let verdicts = List.map (judge ~charge res) live in
+    if !fuel <= 0 || List.mem Kept verdicts then res
     else
+      let undecided =
+        reserve (if List.mem Undecided verdicts then Undecided else Lost) res in
       (* A guard that refutes an arm cannot be an answer, while one that
          excludes the premises of every arm still can (#605). A contradiction
          excludes them too, but any guard is better than that. *)
-      let refuted guard =
-        List.length (List.filter (fun (prem, full) ->
-            not (keeps ~on_limit:true guard full) &&
-            (try keeps ~on_limit:true guard (Lazy.force prem)
-             with Terms.Contradiction _ -> false)) verif_cns) in
-      let allowed =
-        if is_right (satisfiable res) then refuted res else List.length live in
-      let undecided = ref None in
+      let consistent = is_right (satisfiable res) in
+      let refutes guard =
+        List.exists (fun (prem, full) ->
+            judge ~charge guard full = Lost &&
+            (try judge ~charge guard (Lazy.force prem) <> Lost
+             with Terms.Contradiction _ -> false)) verif_cns in
       let witness state =
         (* Decided inside [choose], so that a rejected guard makes it try
            another side of the same forbidden cell. *)
         let accept guard =
-          keeps ~on_limit:true guard state && refuted guard <= allowed &&
-          (keeps ~on_limit:false guard state ||
-           (if Option.is_none !undecided then undecided := Some guard; false)) in
+          match judge ~charge guard state with
+          | Lost -> Lost
+          | _ when consistent && refutes guard -> Lost
+          | verdict -> hold undecided verdict guard in
         choose_for ~accept [state] in
       match find_map witness live with
       | Some guard -> guard
       | None -> Option.value ~default:res !undecided in
-  try match choose_for live with
+  let partial () =
+    match !undecided_all with Some guard -> guard | None -> fallback () in
+  try match choose_for ~accept:keeps_all live with
     | Some formula -> formula
     | None ->
       if hit_limit then (
         Option.iter (fun (budget : NumEnv.guard_hooks) -> budget.separator_limit ())
           env.guard;
-        fallback ())
+        partial ())
       else
         let variables = vars_of_map (fun (cnj, _) -> fvs_formula cnj) public in
         let loc = List.fold_left (fun lc (g, _) -> loc_union lc g.Sort.loc) dummy_loc neg_cns in
@@ -523,13 +560,13 @@ let negation_elim_pre_solved
           let chosen = List.map (fun w -> Leq (epsilon, w, loc)) forms in
           let has_margin state = match satisfiable ~state chosen with
             | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
-          if List.for_all has_margin live then specialize live chosen else None in
+          if List.for_all has_margin live then specialize ~accept:keeps_all live chosen else None in
         let separator =
           try sparse_separating_guard env ~variables ~live ~forbidden_states
                 ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc
           with Out_of_fuel -> None in
-        match separator with Some guard -> guard | None -> fallback ()
-  with Coefficient_overflow _ -> res
+        match separator with Some guard -> guard | None -> partial ()
+  with Coefficient_overflow _ -> Option.value ~default:res !undecided_all
 
 let negation_elim ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in

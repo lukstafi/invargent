@@ -2613,6 +2613,30 @@ let tests = "NumLogic" >::: [
     let guard = negation_elim q ~bvs:VarSet.empty ~verif_cns:live
         [[Leq (Lin (1, 1, x), Cst (0, 1), dummy_loc)], dummy_loc] in
     check "a gap below one" ~keeps:1 live [] guard;
+    (* Guards that keep each live state, but only at [m=1/2] or not provably. *)
+    let y = VNam (Num_sort, "y") in
+    let mixed ?(v = x) ?(facts = []) c d f = (* [c*v = d*m + 1 ∧ c*v ≤ 2] *)
+      satisfiable_exn
+        (Eq (Lin (c, 1, v), Add [Lin (d, 1, VNam (Int_sort, "m")); Cst (1, 1)],
+             dummy_loc) :: Leq (Lin (c, 1, v), Cst (2, 1), dummy_loc)
+         :: facts @ numeric_formula f) in
+    List.iter (fun (name, live) ->
+        check name ~keeps:1 [live] []
+          (negation_elim q ~bvs:VarSet.empty ~verif_cns:[live]
+             [[Leq (Lin (1, 1, x), Cst (0, 1), dummy_loc)], dummy_loc]))
+      ["a first choice that keeps no integer", mixed 2 2 "0≤m";
+       "a gap that keeps no integer", mixed 4 2 "0≤m"];
+    let nonpositive v = Leq (Lin (1, 1, v), Cst (0, 1), dummy_loc) in
+    let zero v = [Eq (Lin (1, 1, v), Cst (0, 1), dummy_loc)] in
+    let live = [mixed 4 2 "0≤m" ~facts:(zero y); mixed 4 2 "0≤m" ~v:y ~facts:(zero x)] in
+    check "a separator that keeps no integer" ~keeps:2 live []
+      (negation_elim q ~bvs:VarSet.empty ~verif_cns:live
+         [[nonpositive x; nonpositive y], dummy_loc]);
+    let live = List.map state ["i=1"; "i=0 ∧ k=0"] in
+    let guard = negation_elim q ~bvs:VarSet.empty ~verif_cns:live
+        [numeric_formula "i≤0 ∧ 0≤k * k", dummy_loc] in
+    assert_bool (Format.asprintf "an undecided first choice: got %a" pr_formula guard)
+      (implies_cnj (satisfiable_exn guard) (numeric_formula "1≤i"));
     (* Where every guard loses all states, the first choice stands. *)
     run "every state is forbidden" ~keeps:0 ["i=0 ∧ j=0"; "i=2 ∧ j=2"]
       ["i≤0 ∧ j≤0"; "1≤i ∧ 1≤j"];
@@ -2626,6 +2650,19 @@ let tests = "NumLogic" >::: [
     check "no arm refuted" ~keeps:0 (List.map snd arms) ["1≤n ∧ 1≤m"] guard;
     assert_bool "the first choice stands"
       (implies_cnj (satisfiable_exn guard) (numeric_formula "n≤0"));
+    (* The first choice [1≤i ∧ 1≤k] refutes the first arm. The guard for the
+       third arm refutes the second, and the one for the last refutes none. *)
+    let arms = List.map (fun (premise, conclusion) -> arm premise conclusion)
+        ["i=1 ∧ j=0 ∧ l=0", "k=0"; "i=0 ∧ k=1 ∧ l=0", "j=0";
+         "i=0 ∧ j=1 ∧ k=1 ∧ l=0", "j=1"; "i=2 ∧ j=0 ∧ k=0 ∧ l=0", "i=2";
+         "i=0 ∧ j=0 ∧ k=1 ∧ l=1", "l=1"] in
+    let bad = ["i≤0 ∧ j≤0 ∧ l≤0"; "k≤0"] in
+    let guard = negation_elim_pre_solved q ~verif_cns:arms
+        ~bvs:(fvs_formula (numeric_formula "i+j=k+l"))
+        (List.map (fun s -> numeric_formula s, dummy_loc, None) bad) in
+    check "another arm refuted" ~keeps:1 (List.map snd arms) bad guard;
+    assert_bool "the last arm is kept"
+      (is_right (satisfiable ~state:(snd (List.nth arms 4)) guard));
     (* [x≤1/2] keeps the second arm, but leaves the first only [m=1/2]. *)
     let m = VNam (Int_sort, "m") in
     let n1 = numeric_formula "n=1" in
