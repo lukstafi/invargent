@@ -28158,6 +28158,13 @@ let rec filter : ∀x, a[0 ≤ x]. (a → Bool) → List (a, x) → |} ^ result 
             "∀n, a[0 ≤ n]. Bool → a → List (a, n) → Bool"
             (integer ^ long ^ optional
              ^ "let g = fun b x l -> let r = f b x l in long (LCons (x, r))\n");
+          accepts "an arm whose index is half of another" "g" "∀x. Pairs (Integer 1, x) → Bool"
+            (integer ^ long ^ {|datatype Pairs : type * num
+datacons PNil : ∀a. Pairs (a, 0)
+datacons PTwice : ∀n, a[0 ≤ n]. List (a, n) ⟶ Pairs (a, 2 n)
+let half = efunction PNil -> LNil | PTwice l -> l
+let g = fun p -> let l = half p in long (LCons (1, l))
+|});
           accepts "a constructor with a rational index" "filter" fraction (rational ^ filter);
           accepts "literal lengths with a rational constructor" "f"
             "Bool → ∃x[0 ≤ x ∧ x ≤ 1].List (Integer 1, x)"

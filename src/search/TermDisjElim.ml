@@ -204,16 +204,22 @@ let disjelim_typ ~more_existential q ~bvs ~target brs =
 
 (* Whether the facts of an arm give the index [t] an integer value. Solving
    eliminates the rational variables first, so one that is left in [t] is free
-   to be a fraction. *)
+   to be a fraction. An equation between integers is left out, since it can
+   turn an integer into a fraction of another, [n] into [k/2] for [2 n = k]. *)
 let integer_index facts t =
+  let between_integers = function
+    | NumDefs.Eq _ as a ->
+      VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_atom a)
+    | _ -> false in
+  let cmp_v = NumLogic.state_cmp_v in
   is_numeric_sort (typ_sort t) &&
-  match NumLogic.satisfiable facts with
-  | Left _ | exception NumDefs.Projection_limit _ -> false
-  | Right (eqs, _, _, _) ->
-    let cmp_v = NumLogic.state_cmp_v in
-    match NumLogic.flatten_term ~cmp_v dummy_loc (NumLogic.num_of t) with
-    | row -> NumLogic.integer_w (NumLogic.subst_w ~cmp_v eqs row)
-    | exception NumDefs.Projection_limit _ -> false
+  try
+    match NumLogic.satisfiable (List.filter (not % between_integers) facts) with
+    | Left _ -> false
+    | Right (eqs, _, _, _) ->
+      NumLogic.integer_w (NumLogic.subst_w ~cmp_v eqs
+                            (NumLogic.flatten_term ~cmp_v dummy_loc (NumLogic.num_of t)))
+  with NumDefs.Projection_limit _ -> false
 
 (* Whether the equations [facts] tie the index [t] to an integer variable, such
    as the index that a constructor takes. A literal index is such a variable
@@ -221,8 +227,8 @@ let integer_index facts t =
    since a literal also has the rational sort. *)
 let tied_to_integer facts t =
   let literals = List.fold_left (fun acc -> function
-      | NumDefs.Eq _ as a when VarSet.cardinal (NumDefs.fvs_atom a) = 1 ->
-        VarSet.union acc (NumDefs.fvs_atom a)
+      | NumDefs.(Eq (Cst _, Lin (_, _, v), _) | Eq (Lin (_, _, v), Cst _, _)) ->
+        VarSet.add v acc
       | _ -> acc) VarSet.empty facts in
   let rec linked vs =
     let vs' = List.fold_left (fun vs -> function
