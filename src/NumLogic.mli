@@ -881,11 +881,15 @@ val atom_violations :
   NumDefs.atom -> 'a list list
 val integer_equalities_possible :
   ((mon * Num.num) list * Num.num * 'a) MonMap.t -> bool
-(** Whether the row equals a polynomial over integer variables with integer
-    coefficients, modulo solved equations. [false] leaves it open whether the
-    row is an integer. Raises [Projection_limit] for a polynomial that is too
-    large. *)
-val integer_row_modulo : w_subst -> w -> bool
+(** Whether a term is an integer combination of 1 and products of integer
+    variables, plus a rational combination of the equations among the facts and
+    of those that their linear bounds force. Each product is an unknown of its
+    own: no equation is multiplied, or substituted into a product. So [false]
+    leaves it open whether the term is an integer. With [x = n], this holds for
+    [x] and not for [x * x]. It does not hold for a minimum or maximum, nor for
+    [1/2 n * (n + 1)]. Raises [Projection_limit] when a product is too large to
+    expand. *)
+val integer_term_modulo : NumDefs.formula -> NumDefs.term -> bool
 val bounded_integer_cover_points : int
 val fvs_affine : 'a CombMap.t -> Defs.VarSet.t -> Defs.VarSet.t
 val fvs_linear_state :

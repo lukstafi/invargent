@@ -462,12 +462,15 @@ let distribute ~charge ~cmp_v (mons1, cst1, loc1) (mons2, cst2, loc2) =
 let factor_row ~cmp_v loc (ts, c) =
   norm_w ~cmp_v (List.map (fun (m, k) -> V m, !/k) ts, !/c, loc)
 
+let poly_of_row (ms, c, _) =
+  List.fold_left (fun acc -> function
+      | V m, k -> NumDefs.MonMap.add m k acc
+      | P _, _ -> raise (Projection_limit Expansion)) NumDefs.MonMap.empty ms, c
+
 (* A fixed sign and unit content make structural equality independent of
    rational rescaling, quantifier order and the shape of the polynomial map. *)
-let primitive_factor (ms, c, _) =
-  let poly = List.fold_left (fun acc -> function
-      | V m, k -> NumDefs.MonMap.add m k acc
-      | P _, _ -> raise (Projection_limit Expansion)) NumDefs.MonMap.empty ms in
+let primitive_factor row =
+  let poly, c = poly_of_row row in
   (* After distributing [(x+y)*u], the two terms still share [u].
      Pull out their multiset intersection before choosing the leading sign.
      A term equal to the common monomial becomes a constant. *)
@@ -2751,10 +2754,10 @@ let atom_violations positive =
                        [positive lc zero a; positive lc zero b]]
 
 
-(* Whether [target] is an integer combination of [columns]. Euclidean column
-   operations preserve that span. At each row one pivot remains and its
-   coefficient is forced. *)
-let in_integer_span columns target =
+(* Whether [target] is an integer combination of [columns] plus a rational
+   combination of [modulo]. Euclidean column operations preserve the integer
+   span. At each row one pivot remains and its coefficient is forced. *)
+let in_integer_span ?(modulo=[]) columns target =
   let zero = !/0 in
   let subtract column q pivot =
     Array.mapi (fun i a -> a -/ q */ pivot.(i)) column in
@@ -2772,7 +2775,17 @@ let in_integer_span columns target =
           let pivot,col = reduce pivot col in pivot,col::free) (first,zeros) rest in
       let q = target.(row) // pivot.(row) in
       is_integer_num q && spans (row+1) free (subtract target q pivot) in
-  spans 0 columns target
+  (* Each row of [modulo] clears its pivot from the rest. *)
+  let rec clear columns target = function
+    | [] -> spans 0 columns target
+    | row :: rows ->
+      match List.find_opt (fun i -> row.(i) <>/ zero)
+              (List.init (Array.length row) Fun.id) with
+      | None -> clear columns target rows
+      | Some i ->
+        let reduce col = subtract col (col.(i) // row.(i)) row in
+        clear (List.map reduce columns) (reduce target) (List.map reduce rows) in
+  clear columns target modulo
 
 (* After projecting to integer coordinates, an integer solution of the
    solved equalities exists iff the target lies in the integer span of
@@ -2788,45 +2801,32 @@ let integer_equalities_possible eqs =
       try List.assoc (V [v]) terms with Not_found -> zero) rows in
   in_integer_span (List.map column (VarSet.elements vars)) target
 
-(* The equations make [row] an integer when it equals, modulo them, a
-   polynomial over integer variables with integer coefficients. Their solved
-   form can state one integer as a fraction of another, [n = k/2] for
-   [2 n = k], so the polynomial is sought as an integer combination of the
-   products of the solved forms, up to the degree of the solved row. The
-   answer does not depend on the choice of pivots. Some integers are not found:
-   a row that a bound alone keeps from being a fraction, a minimum or maximum,
-   and a polynomial with fractional coefficients, [1/2 n (n + 1)]. *)
-let integer_row_modulo eqs row =
-  let monomials (vars, _, _) = List.map fst vars in
-  let cmp_v = state_cmp_v in
-  let solved = subst_w ~cmp_v eqs in
-  let target = solved row in
-  let vars = MonMap.fold (fun m w acc ->
-      VarSet.union (Coord.vars m) (VarSet.union (fvs_w w) acc))
-      eqs (VarSet.union (fvs_w row) (fvs_w target)) in
-  let integers = List.map (fun v ->
-      solved ([Coord.of_var v, !/1], !/0, dummy_loc))
-      (VarSet.elements (VarSet.filter (fun v -> var_sort v = Int_sort) vars)) in
-  let degree = List.fold_left (fun d m -> max d (Coord.degree m)) 1 (monomials target) in
-  let product_count = ref 0 in
-  (* Each product takes its factors in the order of [integers]. *)
-  let rec products degree integers acc product =
-    if degree = 0 then acc else
-      match integers with
-      | [] -> acc
-      | w :: rest ->
-        incr product_count;
-        if !product_count > max_poly_monomials then raise (Projection_limit Expansion);
-        let next = solved (mul_w ~cmp_v product w) in
-        products degree rest (products (degree-1) integers (next :: acc) next) product in
-  let one = [], !/1, dummy_loc in
-  let columns = products degree integers [one] one in
-  let coordinates = List.sort_uniq Coord.compare
-      (concat_map monomials (target :: columns)) in
-  let vector (vars, cst, _) = Array.of_list
-      (cst :: List.map (fun m ->
-           try List.assoc m vars with Not_found -> !/0) coordinates) in
-  in_integer_span (List.map vector columns) (vector target)
+(* Each product is an unknown of its own, so the test is linear and exact for
+   its claim. It works on expanded polynomials, not on the form in which the
+   solver leaves the products, which depends on its order of variables. A
+   product that occurs neither in [t] nor in an equation cannot help. *)
+let integer_term_modulo facts t =
+  let linear, products = List.partition (not % NumDefs.is_nonlinear_atom) facts in
+  match satisfiable linear with
+  | Left _ -> false
+  | Right (eqs, _, _, _) ->
+    let relations =
+      List.map poly_of_row (unsubst eqs)
+      @ Aux.map_some (function
+          | Eq (t1, t2, _) ->
+            Some (add_poly (poly_of_term t1) (scale_poly !/(-1) (poly_of_term t2)))
+          | Leq _ | Opti _ | Subopti _ -> None) products in
+    let target = poly_of_term t in
+    let monomials = List.sort_uniq compare (concat_map (fun (mons, _) ->
+        List.map fst (NumDefs.MonMap.bindings mons)) (target :: relations)) in
+    let vector (mons, cst) = Array.of_list
+        (cst :: List.map (fun m ->
+             try NumDefs.MonMap.find m mons with Not_found -> !/0) monomials) in
+    let columns = (NumDefs.MonMap.empty, !/1)
+                  :: List.map (fun m -> NumDefs.MonMap.singleton m !/1, !/0)
+                    (List.filter Mon.is_int monomials) in
+    in_integer_span ~modulo:(List.map vector relations)
+      (List.map vector columns) (vector target)
 
 let bounded_integer_cover_points = 32
 

@@ -202,18 +202,13 @@ let disjelim_typ ~more_existential q ~bvs ~target brs =
           if typ_is_type t then None else Some (Eqty (TVar v, t, lc)))) eqs in
       usb, avs, ty_ans @ eqv_ans, induced
 
-(* Whether the equations that the facts of an arm imply give the index [t] an
-   integer value. See [NumLogic.integer_row_modulo] for the integers that this
-   does not find. Their index keeps the sort of its terms. *)
+(* Whether the facts of an arm give the index [t] an integer value, as far as
+   [NumLogic.integer_term_modulo] finds it. Any other index keeps the sort of
+   its terms. *)
 let integer_index facts t =
   is_numeric_sort (typ_sort t) &&
-  match NumLogic.satisfiable facts with
-  | Left _ -> false
-  | Right (eqs, _, _, _) ->
-    (try NumLogic.integer_row_modulo eqs
-           (NumLogic.flatten_term ~cmp_v:NumLogic.state_cmp_v dummy_loc (NumLogic.num_of t))
-     with NumDefs.Projection_limit _ -> false)
-  | exception NumDefs.Projection_limit _ -> false
+  try NumLogic.integer_term_modulo facts (NumLogic.num_of t)
+  with NumDefs.Projection_limit _ -> false
 
 let rename_equations rn = List.map (fun (v, (t, lc)) ->
     (try VarMap.find v rn with Not_found -> v), (hvsubst_typ rn t, lc))

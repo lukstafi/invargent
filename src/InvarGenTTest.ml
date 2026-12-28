@@ -28208,20 +28208,30 @@ let g = fun b x l -> let r = f b x l in long (LCons (x, r))
                (halved ~use:"l" twice))
            ["with a value", "∀n, x, a[0 ≤ n ∧ x = n ∧ x + n = 2]. List (a, x) ⟶ Pairs (a, 2 n)";
             "as a literal", "∀a. List (a, 1) ⟶ Pairs (a, 2)";
-            "as a square", "∀n, x, a[0 ≤ n ∧ x = n]. List (a, x * x) ⟶ Pairs (a, x)";
-            "as a quarter of an even square",
-            "∀k, n, a[0 ≤ n ∧ k = 2 n]. List (a, 1/4 k * k) ⟶ Pairs (a, k)"]
+            "as a product", "∀n, a[0 ≤ n]. List (a, n * n) ⟶ Pairs (a, n)";
+            "as a factored product",
+            "∀n, a[0 ≤ n]. List (a, (n + 1) * (n + 2)) ⟶ Pairs (a, n)";
+            "by an equation with a product",
+            "∀n, a[2 n * n = n + 6]. List (a, 1/2 n) ⟶ Pairs (a, 2 n)";
+            "by one of two equations",
+            "∀n, x, a[0 ≤ n ∧ x = n * n ∧ 2 x = n + 6]. List (a, x) ⟶ Pairs (a, n)"]
          @ [refuses "half of any integer"
               (halved "∀k, a[0 ≤ k]. List (a, 1/2 k) ⟶ Pairs (a, k)")]
-         @ List.map (fun (label, payload, index) ->
+         (* No equation is multiplied, or substituted into a product. The first
+            three are integers all the same, and the last two need not be. *)
+         @ List.map (fun (label, twice) ->
              (label ^ " keeps the rational sort") >:: (fun () ->
-               let sigs, _ = infer_source ~check:true
-                   (halved ~use:"LNil" ("∀n, x, a[0 ≤ n ∧ 0 ≤ x]. List (a, " ^ payload
-                                        ^ ") ⟶ Pairs (a, " ^ index ^ ")")) in
+               let sigs, _ = infer_source ~check:true (halved ~use:"LNil" twice) in
                let half = Terms.pr_to_str Terms.pr_typscheme (List.assoc "half" sigs) in
                assert_bool half (contains half "List (a, y)")))
-           ["the square of a rational", "x * x", "x";
-            "a quarter of any square", "1/4 n * n", "n"]);
+           ["an equation substituted into a square",
+            "∀n, x, a[0 ≤ n ∧ x = n]. List (a, x * x) ⟶ Pairs (a, x)";
+            "an equation substituted into a quarter of a square",
+            "∀k, n, a[0 ≤ n ∧ k = 2 n]. List (a, 1/4 k * k) ⟶ Pairs (a, k)";
+            "an equation substituted into a cube",
+            "∀n, x, a[x = n ∧ n * n = 1]. List (a, x * x * x) ⟶ Pairs (a, 2 n)";
+            "the square of a rational", "∀x, a[0 ≤ x]. List (a, x * x) ⟶ Pairs (a, x)";
+            "a quarter of any square", "∀n, a[0 ≤ n]. List (a, 1/4 n * n) ⟶ Pairs (a, n)"]);
       "#1245: an external binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"
