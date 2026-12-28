@@ -40,18 +40,21 @@ val negation_order :
     bound must hold in the original forbidden branch. Equivalent bounds
     inside that branch can exclude different live arms.
 
-    The guard contradicts every forbidden cell, and it keeps every live state
-    where the search finds such a guard. Otherwise it keeps at least one, but
-    it does not trade a consistent guard for one that contradicts the
-    conclusion of an arm whose premise it admits. An integer variable of a kept
-    state has an integer value, unless the state has none without the guard.
-    Where a product or a limit leaves that undecided, the guard is the answer
-    only if no guard for the same states is proven. If the search finds neither,
-    or stops at a limit, the answer is a guard that keeps every state over the
-    rationals, if it found one, and else the first choice: for each cell by
-    itself, the negated atom that costs the fewest live states. That guard can
-    lose them all. It can also be a contradiction, or admit a cell of which no
-    atom can be negated in scope. *)
+    The first choice negates, for each cell by itself, the atom that costs the
+    fewest live states. It is the answer if it keeps every live state and
+    contradicts every cell.
+    Otherwise the search looks for another guard that keeps every live state.
+    Both read the integer variables as rationals.
+
+    If that search finds nothing and the first choice does not provably keep a
+    live state, a guard that provably keeps one replaces it. Here an integer
+    variable needs an integer value. A guard that replaces a consistent first
+    choice also refutes no arm: each arm is provably kept, or its premise is
+    provably excluded.
+
+    In every other case the first choice is the answer, also where a product or
+    a limit leaves the question open. It can then lose every live state, be a
+    contradiction, or admit a cell of which no atom can be negated in scope. *)
 val negation_elim_pre_solved :
   ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
   ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
