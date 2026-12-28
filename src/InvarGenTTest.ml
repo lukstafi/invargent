@@ -27070,6 +27070,99 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
              "∀n, k[" ^ bounds "8" ^ "]. Cell n → Cell n", abduction_failed_msg;
              "a type that forgets parity", even, "∀n[0 ≤ n]. Cell n",
              "Residual integer divisibility constraint"]));
+      "#1292: a published bound on an integer index is whole" >:::
+        (let cell = "external type Cell : int = \"int\"\n" in
+         let rational = "external type Cell : num = \"int\"\n" in
+         let external_ x scheme = "external let " ^ x ^ " : " ^ scheme ^ "\n" in
+         let source ?(result = "Cell n") bounds =
+           external_ "source" ("∀n, k[n = 2 k ∧ " ^ bounds ^ "]. () → " ^ result ^ " = \"fun _ -> 6\"") in
+         let f = "let f = fun () -> source ()\n" in
+         let package ?(name = "f") bounds =
+           external_ "source" ("() → ∃k[" ^ bounds ^ "]. Cell (2 k) = \"fun _ -> 6\"")
+           ^ "let " ^ name ^ " = efunction () -> let r = source () in r\n" in
+         List.map (fun (label, program, expected) ->
+             label >:: (fun () ->
+                 assert_scheme ~check:true expected "f" program;
+                 with_export_dir (fun dir ->
+                     let file = Filename.concat dir "p.gadt" in
+                     write_text_file file program;
+                     List.iter (fun flags ->
+                         let st, out = run_invargent_cli (flags @ ["-no_ml"; file]) in
+                         assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st)
+                       [[]; ["-verify"]])))
+           ["the issue's program", cell ^ source "1 ≤ n" ^ f, "∀k[1 ≤ k]. () → Cell (2 k)";
+            "a recursive definition", cell ^ source "1 ≤ n" ^ "let rec f = fun () -> source ()\n",
+            "∀k[1 ≤ k]. () → Cell (2 k)";
+            "a pattern", cell ^ external_ "source" "∀k[1 ≤ 2 k]. () → Cell (2 k) = \"fun _ -> 6\""
+              ^ "let f, _ = (fun () -> source ()), 1\n", "∀n[1 ≤ n]. () → Cell (2 n)";
+            "a pattern with a written type", cell ^ source "1 ≤ n"
+              ^ "let (f, _) : ∀n, k[n = 2 k ∧ 1 ≤ n]. ((() → Cell n), Integer 1) = (fun () -> source ()), 1\n",
+            "∀k[1 ≤ k]. () → Cell (2 k)";
+            "a pattern that hides an index", cell
+              ^ "datatype Pack\ndatacons Pack : ∀k[1 ≤ 2 k]. Cell (2 k) ⟶ Pack\n"
+              ^ external_ "packed" "Pack = \"Pack 6\"" ^ "let Pack f = packed\n",
+            "∃n[1 ≤ n].Cell (2 n)";
+            "a pattern that hides one integer", cell
+              ^ "datatype Pack\ndatacons Pack : ∀k[5 ≤ 2 k ∧ 2 k ≤ 7]. Cell (2 k) ⟶ Pack\n"
+              ^ external_ "packed" "Pack = \"Pack 6\"" ^ "let Pack f = packed\n",
+            "∃n[3 ≤ n ∧ n ≤ 3].Cell (2 n)";
+            "an upper bound", cell ^ source "n ≤ 7" ^ f, "∀k[k ≤ 3]. () → Cell (2 k)";
+            "a negative upper bound", cell ^ source "n ≤ -1" ^ f, "∀k[k + 1 ≤ 0]. () → Cell (2 k)";
+            "two indices", cell ^ external_ "source"
+              "∀n, k, m, i[n = 2 k ∧ m = 2 i ∧ 1 ≤ n + m]. () → (Cell n, Cell m) = \"fun _ -> 2, 0\""
+              ^ f, "∀i, j[1 ≤ i + j]. () → (Cell (2 i), Cell (2 j))";
+            "a product of indices", cell ^ external_ "source"
+              "∀n, k, m[n = 2 k * m ∧ 1 ≤ n]. (Integer k, Integer m) → Cell n = \"fun (k, m) -> 2 * k * m\""
+              ^ "let f = fun x -> source x\n",
+            "∀i, k[1 ≤ i*k]. (Integer k, Integer i) → Cell (2*i*k)";
+            "bounds that leave one integer", cell ^ source "5 ≤ n ∧ n ≤ 7" ^ f,
+            "∀k[k ≤ 3 ∧ 3 ≤ k]. () → Cell (2 k)";
+            "a written type that is solved", cell ^ source "1 ≤ n"
+              ^ "let f : ∀n, k[n = 2 k ∧ 1 ≤ n]. () → Cell n = fun () -> source ()\n",
+            "∀k[1 ≤ k]. () → Cell (2 k)";
+            "a written whole bound", cell ^ source "1 ≤ n"
+              ^ "let f : ∀k[1 ≤ 2 k]. () → Cell (2 k) = fun () -> source ()\n",
+            "∀k[1 ≤ k]. () → Cell (2 k)";
+            "a written fraction stays", cell ^ source "1 ≤ n"
+              ^ "let f : ∀k[1/2 ≤ k]. () → Cell (2 k) = fun () -> source ()\n",
+            "∀k[(1/2) ≤ k]. () → Cell (2 k)";
+            "a written fraction that is spelled in another way stays", cell
+              ^ "let f : ∀k[k ≤ -1/2]. Cell k → Cell k = fun x -> x\n",
+            "∀k[k + (1/2) ≤ 0]. Cell k → Cell k";
+            "a fraction in a partly written guard stays", cell
+              ^ external_ "take" "∀n[1 ≤ 2 n]. Cell n → Bool = \"fun _ -> true\""
+              ^ "let f : ∀n[n ≤ 7/2 ∧ _]. Cell n → Bool = fun x -> take x\n",
+            "∀n[1 ≤ n ∧ n ≤ (7/2)]. Cell n → Bool";
+            "an existential result", cell ^ package "1 ≤ 2 k", "() → ∃n[1 ≤ n].Cell (2 n)";
+            "an existential result with one instance", cell ^ package "5 ≤ 2 k ∧ 2 k ≤ 7",
+            "() → ∃n[3 ≤ n ∧ n ≤ 3].Cell (2 n)";
+            "a caller of an existential result with one instance", cell
+              ^ package ~name:"g" "5 ≤ 2 k ∧ 2 k ≤ 7" ^ "let f = fun () -> let r = g () in r\n", "() → Cell 6";
+            (* The checker accepts a function that never returns. *)
+            "an existential result that no integer meets", cell ^ package "1 ≤ 2 k ∧ 4 k ≤ 3",
+            "() → ∃n[(1/2) ≤ n ∧ n ≤ (3/4)].Cell (2 n)";
+            "a rational index", rational ^ external_ "source"
+              "∀x, y[x = 2 y ∧ 1 ≤ x]. Num y → Cell x = \"fun _ -> 6\""
+              ^ "let f = fun y -> source y\n", "∀x[(1/2) ≤ x]. Num x → Cell (2 x)";
+            "a bound with a rational index", rational ^ external_ "source"
+              "∀k, x[1 ≤ 2 k + 2 x]. Integer k → Num x → Cell x = \"fun _ _ -> 6\""
+              ^ "let f = fun k x -> source k x\n",
+            "∀n, x[(1/2) ≤ n + x]. Integer n → Num x → Cell x"]
+         @ [
+           (* Solving for [k = 3] would overflow the coefficient. *)
+           "one integer under a large coefficient" >:: (fun () ->
+             assert_scheme ~check:true "∀k[k ≤ 3 ∧ 3 ≤ k]. Cell (2000000000000000000 k) → Cell (2 k)" "f"
+               (cell ^ external_ "id" ("∀n, k[n = 2 k ∧ 5 ≤ n ∧ n ≤ 7]. Cell (2000000000000000000 k) → Cell n"
+                                       ^ " = \"fun x -> x\"") ^ "let f = fun x -> id x\n"));
+           "the exported function runs" >:: (fun () ->
+             let _, annot = infer_source ~check:true (cell ^ source "1 ≤ n" ^ f) in
+             ignore (compile_exported_ml ~run_suffix:"let () = assert (f () = 6)" annot));
+           "the checker refuses a type that no integer meets" >:: (fun () ->
+             let st, out, _ = run_cli_on_source ~streams:Merged ["-no_ml"]
+                 (cell ^ external_ "source"
+                    "∀k[1 ≤ 4 k ∧ 4 k ≤ 3]. () → Cell (4 k) = \"fun _ -> 2\"" ^ f) in
+             assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+             assert_bool out (contains out "(satisfiability of the type of f)"))]);
       "#1246: an inferred type keeps a private integer index it cannot eliminate" >:::
         (let cell = "external type Cell : int = \"int\"\n" in
          let bounds = "2 k ≤ n ∧ n ≤ 2 k + 1 ∧ 0 ≤ k ∧ 3 k ≤ n + 7" in

@@ -73,12 +73,12 @@ external val asgn : ∀a. Ref a → a → ()
 external val deref : ∀a. Ref a → a
 
 val fft :
-   ∀i, k[4 i + 1 ≤ k ∧ (1/4) ≤ i].
+   ∀i, k[4 i + 1 ≤ k ∧ 1 ≤ i].
    Array (Float, 4 i + 1) → Array (Float, k) → Integer (4 i)
 
 val ffttest :
-   ∀j1, m1[m1 = (1/2) j1 + (1/2) ∧ 0 ≤ j1]. Integer (2 j1 + 2) → Float
+   ∀j1, m1[m1 = (1/2) j1 + (1/2) ∧ 1 ≤ j1]. Integer (2 j1 + 2) → Float
 
-val loop_np : ∀k, n[2 ≤ n]. Integer k → Integer n → ()
+val loop_np : ∀k, n[4 ≤ n]. Integer k → Integer n → ()
 
 val doit : ∀a. a → ()

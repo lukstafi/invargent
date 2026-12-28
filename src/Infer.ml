@@ -2789,43 +2789,62 @@ let prefer_unreachable ~fail retry =
   if is_unreachable_arm retry.Proposer.exn && not (is_unreachable_arm fail.Proposer.exn)
   then retry else fail
 
-(* Tighten linear inequalities over purely [Int_sort] variables in a written
+(* [NumLogic.expand_atom] prints the greatest variable last. *)
+let row_order v1 v2 = compare v2 v1
+
+(* The row of a bound on integers whose constant is a fraction once its
+   coefficients are coprime: [-k + 1/2] for [1/2 ≤ k] and for [1 ≤ 2 k]. [None]
+   where a variable has the sort [num], and for an equation or an extremum. *)
+let fractional_int_row = function
+  | Terms.A (Num_atom (NumDefs.Leq _ as a)) ->
+    (match NumLogic.flatten ~cmp_v:row_order a with
+     | NumLogic.Leq_w row when NumLogic.integer_row row ->
+       let _, cst, _ as row = NumLogic.norm_by_gcd (NumLogic.norm_by_lcd row) in
+       if Num.is_integer_num cst then None else Some row
+     | _ -> None
+     | exception NumDefs.Projection_limit _ -> None)
+  | _ -> None
+
+(* [vars + cst ≤ 0] over integers says that [vars + ceiling cst ≤ 0]. *)
+let round_int_row (vars, cst, lc) =
+  try Some (Terms.A (Num_atom (NumLogic.expand_atom false (vars, Num.ceiling_num cst, lc))))
+  with NumDefs.Coefficient_overflow _ -> None
+
+(* Tighten inequalities over purely [Int_sort] variables in a written
    premise (e.g. [n ≤ 21/4] implies [n ≤ 5] over integers) so rational-only
    feasibility checks such as [check_hidden_extrema] see the integer bound (#93). *)
 let tighten_int_premise phi =
-  let extra = List.filter_map (function
-      | Terms.A (Num_atom (NumDefs.Leq (a, b, lc))) ->
-        (match Contract.linear_of_term (NumDefs.diff a b) with
-         | Some ((_ :: _ as vars), cst)
-           when List.for_all (fun (v, _) -> var_sort v = Int_sort) vars ->
-           let d = List.fold_left (fun acc (_, c) ->
-               let r = Num.ratio_of_num c in
-               Big_int.mult_big_int
-                 (Big_int.div_big_int acc (Big_int.gcd_big_int acc (Ratio.denominator_ratio r)))
-                 (Ratio.denominator_ratio r))
-               Big_int.unit_big_int vars in
-           let scale = Num.num_of_big_int d in
-           let int_coeffs = List.map (fun (v, c) ->
-               v, Ratio.numerator_ratio (Num.ratio_of_num (Num.mult_num c scale))) vars in
-           let g = List.fold_left (fun acc (_, n) ->
-               Big_int.gcd_big_int acc (Big_int.abs_big_int n))
-               Big_int.zero_big_int int_coeffs in
-           if Big_int.eq_big_int g Big_int.zero_big_int then None
-           else
-             let div_g = Num.div_num scale (Num.num_of_big_int g) in
-             let cst' = Num.mult_num cst div_g in
-             if Num.is_integer_num cst' then None
-             else
-               let vars' = List.map (fun (v, n) ->
-                   v, Num.num_of_big_int (Big_int.div_big_int n g)) int_coeffs in
-               let cst_ceil = Num.ceiling_num cst' in
-               (try
-                  let lhs = Contract.term_of_linear (vars', cst_ceil) in
-                  Some (Terms.A (Num_atom (NumDefs.Leq (lhs, NumDefs.Cst (0, 1), lc))))
-                with NumDefs.Coefficient_overflow _ -> None)
-         | _ -> None)
-      | _ -> None) phi in
+  let extra = List.filter_map (fun a -> Option.bind (fractional_int_row a) round_int_row) phi in
   if extra = [] then phi else phi @ extra
+
+(* Solving the equations of a published type can leave a fractional bound on an
+   integer index: [1 ≤ n] is [1/2 ≤ k] for [n = 2 k]. Round it (#1292). A
+   fraction that [written] spells stays. Where the whole bounds contradict each
+   other, all fractions stay: solving such a type again would stop the search,
+   and the checker is the one to judge a type that no integer meets. *)
+let round_published_bounds ?(written=[]) phi =
+  let spelled = List.filter_map (function
+      | Terms.A (Num_atom (NumDefs.Leq (t1, t2, _))) as a
+        when not (NumDefs.integer_summands t1 && NumDefs.integer_summands t2) ->
+        fractional_int_row a
+      | _ -> None) written in
+  let round a =
+    match fractional_int_row a with
+    | Some row when not (List.exists (NumLogic.equal_w ~cmp_v:row_order row) spelled) ->
+      Option.value (round_int_row row) ~default:a
+    | _ -> a in
+  let rounded = List.map round phi in
+  let numeric = List.filter_map (function
+      | Terms.A (Num_atom a) -> Some a | _ -> None) rounded in
+  if formula_diff rounded phi = [] then phi else
+    match NumLogic.satisfiable ~max_rows:!GuardBudget.search_max_rows numeric with
+    | Aux.Right _ -> rounded
+    | Aux.Left _ -> phi
+    | exception NumDefs.Projection_limit _ -> phi
+
+let round_package i =
+  let vs, phi, tys, cn, pvs = Hashtbl.find sigma (Extype i) in
+  Hashtbl.replace sigma (Extype i) (vs, round_published_bounds phi, tys, cn, pvs)
 
 let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?(rigid_without_chi=false) ?(rigid_top=false) ?(w_vs=[]) ?rigid_params ?rigid_preconds ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
   if rigid_top then begin
@@ -9311,6 +9330,7 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
             not (VarSet.is_empty (LatticeDefs.fvs_atom a))
             || not (LatticeLogic.implies_atom lposet non_ground_lat_state a)
           | _ -> true) phi) in
+  let phi = round_published_bounds ~written phi in
   (* [nice_ans] can reuse a substituted input's name for the result. An
      elimination under that name belongs after renaming and must not
      overwrite the original input's binding in [sb_res] (#594). *)
@@ -9475,7 +9495,7 @@ let rigid_answer ~w_vs ~sig_cn ~tb loc (q, residual, _predicates) =
   let sb_res = discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual in
   let q_pub = { q with uni_v = fun v -> q.uni_v v && not (VarSet.mem v written_vs) } in
   let more_sb, phi = separate_subst ~bvs:written_vs ~apply:true q_pub sig_cn in
-  let phi = filter_ground_atoms phi in
+  let phi = round_published_bounds ~written:sig_cn (filter_ground_atoms phi) in
   let sb = update_sb ~more_sb sb_res in
   let res = subst_typ more_sb tb in
   let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
@@ -12594,6 +12614,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | Some budget, Check_assertion_goals _ ->
           run_budgeted budget
         | _ -> solve () in
+      List.iter (fun (i, _) -> round_package i) packages;
       packages, solution in
     (* The latest definition of each unavailable name was skipped. Even an
        independent hole must not offer an older binding of that name. *)
@@ -13301,7 +13322,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let sb_res = discharge_rigid_residual ~written_vs ~sig_cn ~loc q phi in
                   let q_pub = { q with uni_v = fun v -> q.uni_v v && not (VarSet.mem v written_vs) } in
                   let more_sb, phi_pub = separate_subst ~bvs:written_vs ~apply:true q_pub sig_cn in
-                  let phi_pub = filter_ground_atoms phi_pub in
+                  let phi_pub =
+                    round_published_bounds ~written:sig_cn (filter_ground_atoms phi_pub) in
                   let sb_raw = update_sb ~more_sb sb_res in
                   let res = subst_typ more_sb t in
                   let gvs = VarSet.elements (VarSet.union (fvs_formula phi_pub) (fvs_typ res)) in
@@ -13311,6 +13333,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                      fix an index even when the residual leaves it free. *)
                   let sb, phi = separate_subst ~bvs:preserve ~apply:true q
                       (phi @ formula_diff sig_cn phi) in
+                  let phi = round_published_bounds ~written:sig_cn phi in
                   let res = subst_typ sb t in
                   let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
                   let nice_sb, (gvs, phi) = nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
@@ -13358,6 +13381,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 let exvs, exphi = prepare_scheme exphi res in
                 let more_sb, exphi =
                   separate_subst ~bvs:(VarSet.union exvs gvs) ~apply:true q exphi in
+                let exphi = round_published_bounds exphi in
                 let sb = update_sb ~more_sb sb in
                 let exvs = VarSet.diff exvs (vars_of_list [delta; delta']) in
                 let gvs = VarSet.diff gvs (vars_of_list [delta; delta']) in
