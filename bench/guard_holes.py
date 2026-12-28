@@ -397,9 +397,11 @@ def evaluate_site(row, source, site, tests=None):
             return "else_failed", None, None
         outcome = "index_only" if guard["status"] == "ok" else guard["status"]
         return outcome, None, None
-    if (guard["status"] != "ok" or len(guard["condition"]) != 1
+    # A report can offer an edit and still say that no guard is needed.
+    else_status = {"ok": "checks", "no_guard_needed": "unreachable"}.get(guard["status"])
+    if (else_status is None or len(guard["condition"]) != 1
             or offsets(edit) != span or not edit["text"]
-            or guard["else_status"] != (None if kind == "when" else "checks")):
+            or guard["else_status"] != (None if kind == "when" else else_status)):
         raise ValueError(f"{row[0]}: unexpected replacement at {site}: {guard}")
     a, b = offsets(edit)
     edited = masked[:a] + edit["text"].encode() + masked[b:]

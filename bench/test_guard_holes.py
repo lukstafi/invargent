@@ -544,6 +544,19 @@ test (match 0 with _ when 0 <= 1 -> True | _ -> True)
             ("unavailable", None, "hole requirement depends on an invoked local closure"),
         )
 
+    def test_edit_beside_the_claim_that_no_guard_is_needed(self):
+        source = ("external need_pos : ∀k[1 ≤ k]. Integer k → ()\n"
+                  "let f x = let rec g k = {} else () in ()\n")
+        branch = "if 1 <= k then (let rec h j = need_pos j in h k)"
+        clause = "match k with j when 1 <= j -> (let rec h i = need_pos i in h j) | _ -> ()"
+        for text, edit in ((source.format(branch), "1 <= k"),
+                           (source.replace("{} else ()", clause), "1 <= j")):
+            text = text.encode()
+            site, = gh.probe("baseline", ROW, text)
+            hole, = gh.probe("report", ROW, text[:site[0]] + b" ? " + text[site[1]:])["holes"]
+            self.assertEqual(hole["guard"]["status"], "no_guard_needed")
+            self.assertEqual(gh.evaluate_site(ROW, text, site), ("accepted", edit, None))
+
     def test_written_avl_create_accessor(self):
         source = """datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)

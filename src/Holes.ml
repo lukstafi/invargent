@@ -459,7 +459,7 @@ let pr_guard ppf g =
     fprintf ppf "  guard (%s): true (no guard needed)@\n" kind;
     pr_guard_else ppf g.else_status;
     Option.iter (fun edit ->
-        fprintf ppf "    to ask less of a local function's callers: %s@\n" (conditions ());
+        fprintf ppf "    a branch still proposes: %s@\n" (conditions ());
         pr_carriers ();
         fprintf ppf "    suggest: %s@\n" edit) g.guard_edit
   | Guard_abduced ->

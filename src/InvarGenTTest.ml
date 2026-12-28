@@ -11455,7 +11455,7 @@ let f : ∀n. Integer n → %s = fun x ->
       assert_bool shown (contains shown
         "  guard (if): true (no guard needed)\n\
         \    else branch: unreachable under negation\n\
-        \    to ask less of a local function's callers: 1 ≤ n\n\
+        \    a branch still proposes: 1 ≤ n\n\
         \    carried by: n in k : Integer n\n\
         \    suggest: 1 <= k\n");
       List.iter (fun (edit, source) -> spares edit source)

@@ -358,12 +358,12 @@ The comparison of the branches can also leave the question open. It reads the br
 
 For instance, `let f x y = if ? then x else y` needs no guard, and neither does `if ? then g (k - 1) + 1 else (let rec h j = j in h k)`. Inference stops here after 100,000 numeric charges, and the reason then ends by saying so. With `-no_check` inference is not asked, and the report stays undecided. It also stays undecided when the checker cannot answer, for instance because `z3` is not on `PATH`, and then it gives the checker's error as the reason.
 
-Inference may also accept a comparison that a branch [proposes](#a-comparison-that-a-branch-proposes). In `let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in ()`, the definition needs no guard, but without one `g` takes only positive integers. The report then gives both answers:
+Inference may also accept a comparison that a branch [proposes](#a-comparison-that-a-branch-proposes). In `let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in ()`, the definition needs no guard, but without one `g` takes only positive integers. The report then gives both answers, without checking that the guard leaves less to the callers of `g`:
 
 ```
   guard (if): true (no guard needed)
     else branch: unreachable under negation
-    to ask less of a local function's callers: 1 ≤ n
+    a branch still proposes: 1 ≤ n
     carried by: n in k : Integer n
     suggest: 1 <= k
 ```

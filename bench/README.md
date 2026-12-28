@@ -663,7 +663,7 @@ An original program qualifies when inference and `Checker.check_program` both ac
 
 Each site row gives the fixture name (`program`), the start and exclusive end byte offsets in the original source (`start`, `end`), the guard `kind`, its `outcome`, the proposed replacement text (`edit`), and `unavailable_reason`. An original-program row has `kind` set to `baseline`, the original verdict in `outcome`, and empty offsets, edit, and reason.
 
-The driver replaces one guard at a time with `?`. It splices the report's single-comparison edit at the reported byte offsets and checks the whole program again. Acceptance means the edited program typechecks. An unwritten scheme may change, and the edit may change what the program computes.
+The driver replaces one guard at a time with `?`. It splices the report's single-comparison edit at the reported byte offsets and checks the whole program again. Acceptance means the edited program typechecks. A report that offers an edit and also says that no guard is needed gets the verdict on its edit. An unwritten scheme may change, and the edit may change what the program computes.
 
 An index-only report gives a condition without a source edit. A failed `else` check has its own row outcome. An undecided guard, `else` check or edited program counts as undecided, as does a process timeout at a site. The totals list unreached holes, unsolved definitions and unavailable reports separately. A solver startup or communication error stops the run.
 
