@@ -356,7 +356,7 @@ The comparison of the branches can also leave the question open. It reads the br
 - its type asks no more of the indices of the arguments than with the hole open;
 - the checker accepts the result.
 
-For instance, `let f x y = if ? then x else y` needs no guard, and neither does `if ? then g (k - 1) + 1 else (let rec h j = j in h k)`. Inference stops here after 100,000 numeric charges. With `-no_check` it is not asked at all. The checker may also be unable to answer, for instance because `z3` is not on `PATH`. In these three cases the report does not say that no guard is needed. It still offers a comparison that a branch proposes and inference accepts. Without one it stays undecided, and its reason names the limit or the checker's error.
+For instance, `let f x y = if ? then x else y` needs no guard, and neither does `if ? then g (k - 1) + 1 else (let rec h j = j in h k)`. Inference stops here after 100,000 numeric charges. With `-no_check` it is not asked at all. The checker may also be unable to answer, for instance because `z3` is not on `PATH`. In these three cases the report does not say that no guard is needed. It still offers a comparison that a branch proposes and inference accepts. Without one it stays undecided. Its reason then names the limit or the checker's error, if one of these was the cause.
 
 Inference may also accept a comparison that a branch [proposes](#a-comparison-that-a-branch-proposes). In `let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in ()`, the definition needs no guard, but without one `g` takes only positive integers. The report then gives both answers, without checking that the guard leaves less to the callers of `g`:
 
