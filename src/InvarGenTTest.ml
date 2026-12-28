@@ -21940,6 +21940,20 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
              inside the inferred type Pack → Integer k → Bool"
             (packed "" ^ positive_and_below ^
              "let f = fun w x -> let y = (ematch w with Packed z -> z) in below y (x + 1)\n");
+          names "each pass makes the variables afresh"
+            "1 ≤ n, required of its result ∃n.Integer (n + 1)"
+            (packed "" ^ positive_and_below ^
+             "let f = fun w -> let y = (ematch w with Packed z -> z + 1) in positive (y - 2)\n");
+          names "the result is a function"
+            "3 = n, required of its result ∃n.(Integer n → Bool)"
+            (packed "" ^ positive_and_below ^
+             "let f = fun w -> let g = (ematch w with Packed z -> fun a -> below a z) in g 3\n");
+          names "the search has not inferred the package in the type yet"
+            "n ≤ k, required of its result ∃n.Integer n, \
+             inside the inferred type Pack → Integer k → ∃…"
+            (packed "" ^ positive_and_below ^
+             "let f = efunction w -> efunction x ->\n\
+             \  let y = (ematch w with Packed z -> z) in let u = below y x in y\n");
           assert_scheme "Pack → Integer 1" "f" (packed "[n ≤ 3]" ^ at_four);
           (* The answers repeat, but a later pass would do other work. *)
           keeps_advice "before the last phase" (rounds 5) (packed "" ^ at_four);

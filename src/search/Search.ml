@@ -50,29 +50,31 @@ let replace_abd_flags ~(base : solver_flags) ~(call : solver_flags) : solver_fla
 
 (* What callers require of a postcondition, and the result type that it is on,
    in the names that an interface would give them. A name from outside the
-   postcondition comes with an inferred type of [sol] that has it, if possible
-   one without packages, whose content [sol] does not show. *)
+   postcondition comes with an inferred type of [sol] that has it. A package
+   shows without its content, which [sigma] lacks until the search succeeds. *)
 let unmet_requirement sol (required, (vs, given)) =
+  let close = typ_map {
+      typ_id_map with map_exty = fun _ _ -> TCons (CNam "∃…", []) } in
   let is_result = function
     | Eqty (t1, t2, _) -> t1 = tdelta || t2 = tdelta
     | _ -> false in
   let type_of cnj = match List.find_opt is_result cnj with
-    | Some (Eqty (t1, t2, _)) -> if t1 = tdelta then t2 else t1
+    | Some (Eqty (t1, t2, _)) -> close (if t1 = tdelta then t2 else t1)
     | _ -> tdelta in
   let result = type_of given in
-  let given = List.filter (function
+  let required = map_eqty_types close required in
+  let given = map_eqty_types close (List.filter (function
       | Eqty (t1, t2, _) as a -> not (is_result a) && t1 <> tdelta' && t2 <> tdelta'
-      | _ -> true) given in
+      | _ -> true) given) in
   let own = Eqty (tdelta, result, dummy_loc) :: required @ given in
   let outside = VarSet.diff (fvs_formula own)
       (add_vars vs (vars_of_list [delta; delta'])) in
-  let packages, plain = List.partition (fun ty -> package_instances ty <> [])
-      (List.map (fun (_, (_, ans)) -> type_of ans) (Pred.Map.bindings sol)) in
-  let _, scopes = List.fold_left (fun (missing, scopes) ty ->
+  let _, scopes = List.fold_left (fun (missing, scopes) (_, (_, ans)) ->
+      let ty = type_of ans in
       let vs = fvs_typ ty in
       if VarSet.disjoint missing vs then missing, scopes
       else VarSet.diff missing vs, ty :: scopes)
-      (outside, []) (plain @ packages) in
+      (outside, []) (Pred.Map.bindings sol) in
   let scopes = List.rev scopes in
   let named = VarSet.elements (VarSet.diff (fvs_typs scopes) (vars_of_list vs)) in
   let sb, _ = nice_ans
@@ -83,15 +85,24 @@ let unmet_requirement sol (required, (vs, given)) =
       VarSet.mem v (fvs_typ result) || VarSet.mem v (fvs_formula given)) vs in
   let names = List.map (fun v ->
       var_str (try VarMap.find v sb with Not_found -> v)) bound in
-  let binder =
-    if names = [] && given = [] then ""
-    else "∃" ^ String.concat "," names
-         ^ (if given = [] then "" else "[" ^ show pr_formula (hvsubst_formula sb given) ^ "]")
-         ^ "." in
-  show pr_formula (hvsubst_formula sb required)
-  ^ ", required of its result " ^ binder ^ show_type result
+  let result =
+    if names = [] && given = [] then show_type result
+    else
+      "∃" ^ String.concat "," names
+      ^ (if given = [] then "" else "[" ^ show pr_formula (hvsubst_formula sb given) ^ "]")
+      ^ "." ^ (match result with
+          | Fun _ -> "(" ^ show_type result ^ ")"
+          | _ -> show_type result) in
+  show pr_formula (hvsubst_formula sb required) ^ ", required of its result " ^ result
   ^ (if scopes = [] then ""
      else ", inside the inferred type " ^ String.concat " and " (List.map show_type scopes))
+
+(* Whether two passes gave the same answers, up to the names of their own
+   variables, which a pass can make afresh. *)
+let same_answers =
+  Pred.Map.equal (fun ans1 ans2 ->
+    let _, (vs1, phi1) = nice_ans ans1 and _, (vs2, phi2) = nice_ans ans2 in
+    vs1 = vs2 && subformula phi1 phi2 && subformula phi2 phi1)
 
 module Make
     (L : sig val sorts : Sort.packed list end)
@@ -1004,11 +1015,10 @@ module Make
                       facts.can_try_supplier && stalled && settings.supplier_pass () in
                     (* A moving bound may still settle. Require the same
                        answers in both directions, with no one-pass inputs. *)
-                    let unchanged = stalled &&
+                    let ready_to_widen =
+                      settings.widen_on_event && stalled && not facts.widen &&
                       st.retry_proposal = None && st.call_inputs = [] &&
                       map_subformula sol1 sol2 in
-                    let ready_to_widen =
-                      settings.widen_on_event && unchanged && not facts.widen in
                     let events : Phase.events = {
                       ready_to_widen;
                       input_atoms; output_atoms;
@@ -1030,10 +1040,19 @@ module Make
                           (concat_map fst !unfinished_postcond
                            @ unfinished1 @ unfinished2 @ unfinished3) in
                       let loc = if loc = dummy_loc then formula_loc ans_res else loc in
+                      (* The next pass would get what this one got, and do the
+                         same work with it. *)
+                      let repeats =
+                        Phase.settled st.phase events
+                        && not dropped && not pc.dissoc_abdsj
+                        && st.retry_proposal = None && st.call_inputs = []
+                        && keep_indices = st.keep_indices
+                        && VarMap.equal (=) !(q.places) st.places
+                        && same_answers sol1 sol2 && same_answers rol1 rol2 in
                       let unmet =
-                        if unchanged && keep_indices = st.keep_indices
-                           && Phase.settled st.phase events
-                        then unique_sorted (List.map (unmet_requirement sol2) !unfinished_postcond)
+                        if repeats then
+                          unique_sorted
+                            (List.map (unmet_requirement sol2) !unfinished_postcond)
                         else [] in
                       Step_abort (Problem.not_converging ~unmet ~flags loc)
                     | Some { next_phase; retry_phase; refilled } ->
