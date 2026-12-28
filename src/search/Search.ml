@@ -146,14 +146,16 @@ module Make
 
   (* What the answer [ans] says of the types of [vs] and of their indices. *)
   let known_types vs ans =
-    let types = List.filter (function
-        | Eqty (TVar v, _, _) -> VarSet.mem v vs
-        | _ -> false) ans in
-    let indices = VarSet.filter (fun v -> var_sort v <> Type_sort)
-        (fvs_formula types) in
-    types @ List.filter (fun a ->
-        atom_sort a <> Type_sort
-        && not (VarSet.disjoint indices (fvs_atom a))) ans
+    if VarSet.is_empty vs then []
+    else
+      let types = List.filter (function
+          | Eqty (TVar v, _, _) -> VarSet.mem v vs
+          | _ -> false) ans in
+      let indices = VarSet.filter (fun v -> var_sort v <> Type_sort)
+          (fvs_formula types) in
+      types @ List.filter (fun a ->
+          atom_sort a <> Type_sort
+          && not (VarSet.disjoint indices (fvs_atom a))) ans
 
   type state = {
     phase : Phase.t;
