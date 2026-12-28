@@ -11674,6 +11674,41 @@ let f : ∀n. Integer n → %s = fun x ->
         assert_bool msg (contains msg "The written type of h is a contract, \
                                        and the inferred type needs more:\n  k ≤ ")
       | _ -> assert_failure "accepted a written type without the bound");
+  "#1324: a local let rec uses a type variable that a match arm picks" >:: (fun () ->
+      let header =
+        "datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n\
+         datatype E\ndatatype B : type\ndatacons Bx : ∀a. a ⟶ B a\n\
+         datacons Ex : ∀a. B a ⟶ E\n\
+         datatype List : type\ndatacons N : ∀a. List a\n\
+         datacons C : ∀a. a * List a ⟶ List a\n\
+         external let some : E = \"Obj.magic ()\"\n\
+         external let mk : ∀a. () → B a = \"fun () -> Obj.magic ()\"\n\
+         external let of_int : ∀k. Integer k → B (Integer k) = \"fun x -> Bx x\"\n\
+         external let same : ∀a. a → B a → () = \"fun _ _ -> ()\"\n" in
+      let f body = header ^ "let f : ∀n. Integer n → P → () = fun x p -> " ^ body ^ "\n" in
+      let infers = assert_local_h f in
+      let b arms = "let b = (match p with " ^ arms ^ ") in " in
+      let picked = b "Pack z -> mk ()" and h = "let rec h y = same y b in " in
+      (* The program of the issue. The type of [h] is [a → ()] for [b : B a]. *)
+      infers "m → ()" (picked ^ h ^ "()");
+      infers "m → ()" (b "Pack z when 0 <= x -> mk () | Pack z -> mk ()" ^ h ^ "()");
+      infers "m → ()" (b "Pack z -> (match p with Pack v -> mk ())" ^ h ^ "()");
+      infers "m → ()" (b "Pack z -> C (mk (), N)" ^
+                       "let rec h y = (match b with N -> () | C (c, r) -> same y c) in ()");
+      infers "m → ()" ("let rec g u = mk () in " ^ b "Pack z -> g ()" ^ h ^ "()");
+      infers "m → ()" (picked ^ "let rec h y = (let rec g w = same w b in g y) in ()");
+      infers "m → ()" ("let g = (match p with Pack z -> (fun u -> same u (mk ()))) in \
+                        let rec h y = g y in ()");
+      (* A use of [h] fixes the variable. *)
+      infers "Bool → ()" (picked ^ h ^ "h True");
+      infers "Integer 1 → ()" (picked ^ h ^ "h 1");
+      let rejects reason body = assert_rejects body reason (f body) in
+      (* The variable stands for one type, which the function does not choose. *)
+      rejects Type_mismatch (picked ^ h ^ "(h True; h 1)");
+      rejects Type_mismatch (picked ^ h ^ "(same 1 b; h True)");
+      (* The type that the arm opens does not leave it. *)
+      rejects Type_abduction ("let b = (match some with Ex c -> c) in " ^ h ^ "()");
+      rejects Num_abduction (b "Pack z -> of_int z" ^ h ^ "()"));
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\

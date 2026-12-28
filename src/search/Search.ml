@@ -770,6 +770,7 @@ module Make
             not (Pred.Map.is_empty rol1) &&
             st.retry_proposal = None &&
             facts.widen in
+          Quantifier.forget_places q [sol1; pc.g_rol];
           let abd_res =
             Host.abd ~settings ~sort_negatives:facts.sort_negatives
               ~call_inputs:st.call_inputs q.op

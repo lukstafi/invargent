@@ -2737,6 +2737,37 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "rejects unwritten fractional atom" (not (allow other_frac));
       assert_bool "integral atom is not in written_frac allowlist" (not (allow integ)));
 
+    "#1324: a type variable keeps its place while a predicate answer mentions it" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let typ name = VNam (Type_sort, name) and m = VNam (Int_sort, "m") in
+      let a = typ "a" and k = typ "k" and v = typ "v" and w = typ "w" in
+      let op, _ =
+        let ex vs cn = Infer.Ex (vars_of_list vs, cn) in
+        Infer.prenexize
+          (ex [a] (Infer.All (VarSet.singleton k, ex [v; w; m] (Infer.A [])))) in
+      let q, _ = Quantifier.create op in
+      let pair v w = TCons (tuple, [TVar v; Fun (TVar w, TCons (integertype, [TVar m]))]) in
+      let settle t =
+        let ans = q.settle_types ~bvs:VarSet.empty (VarMap.singleton a (t, dummy_loc)) in
+        assert_equal ~msg:"the answer stays" t (fst (VarMap.find a ans)) in
+      let scopes msg expected =
+        assert_equal ~msg ~printer:(fun l -> String.concat " " (List.map var_scope_str l))
+          expected (List.map (q.cmp_v k) [v; w; m]) in
+      let answer t = Problem.Pred.Map.singleton (Problem.Pred.make ~kind:Invariant 1)
+          ([], [Eqty (tdelta, t, dummy_loc)]) in
+      scopes "before the answer" [Left_of; Left_of; Left_of];
+      settle (pair v w);
+      scopes "the answer determines all three" [Right_of; Right_of; Right_of];
+      Quantifier.forget_places q [answer (TVar v); answer (TVar w)];
+      scopes "each is mentioned, or an index" [Right_of; Right_of; Right_of];
+      Quantifier.forget_places q [answer (TVar v)];
+      scopes "nothing mentions w" [Right_of; Left_of; Right_of];
+      (* [w] takes the place that [v] has. *)
+      ignore (q.settle_types ~bvs:VarSet.empty
+                (VarMap.singleton v (Fun (TVar w, TVar w), dummy_loc)));
+      scopes "a moved variable determines w" [Right_of; Right_of; Right_of]);
+
     "#1285: an index takes the place of the type variable whose type determines it" >:: (fun () ->
       let open Defs in
       let open Terms in
@@ -2782,7 +2813,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       scope "a term that its variable cancels in" Left_of q m;
       ignore (stays "a type inside the scope of k" (settle ~var:c (TVar m)) (TVar m) m);
       ignore (stays "the type of a parameter" (settle ~var:t (TVar m)) (TVar m) m);
-      ignore (stays "a type variable" (settle (TVar later)) (TVar later) later);
+      ignore (moves "a type variable" (settle (TVar later)) (TVar later) later);
       (match settle sum with
        | q, TVar v ->
          scope "the name of a sum" Right_of q v;

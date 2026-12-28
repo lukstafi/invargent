@@ -18,13 +18,13 @@ type t = {
   cmp_v : Defs.var_name -> Defs.var_name -> Defs.var_scope;
   uni_v : Defs.var_name -> bool;
   settle_types : bvs:Defs.VarSet.t -> Terms.subst -> Terms.subst;
-  (** Takes an answer to type abduction, and gives each index that the type of
-      an existential variable determines the place of that variable in the
-      prefix, unless it comes earlier. A term that has no single variable to
-      move, such as [m + n], is replaced by an index that names it.
+  (** Takes an answer to type abduction, and gives each type variable and index
+      that the type of an existential variable determines the place of that
+      variable in the prefix, unless it comes earlier. A term that has no single
+      variable to move, such as [m + n], is replaced by an index that names it.
 
-      [cmp_v], [upward_of] and [op] keep to these places from then on. Type
-      variables and the parameters [bvs] do not move. *)
+      [cmp_v], [upward_of] and [op] keep to these places from then on, up to
+      {!forget_places}. The parameters [bvs] do not move. *)
   places : places ref;
   (** The places that [settle_types] gave to the answer at hand. Each state of
       a search keeps its own, and they become current with it. *)
@@ -50,6 +50,10 @@ type t = {
 val create : Defs.quant_ops -> t * (Defs.var_name, Defs.var_name) Hashtbl.t
 
 val modify_uni : uni_vars:Defs.VarSet.t -> t -> t
+
+val forget_places : t -> Terms.answer Pred.Map.t list -> unit
+(** Drops the place of each type variable that none of the predicate answers
+    mentions. Indices keep theirs. *)
 
 val upward_of : t -> Defs.var_name -> Defs.var_name -> bool
 

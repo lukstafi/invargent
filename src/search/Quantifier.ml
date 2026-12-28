@@ -41,10 +41,10 @@ type t = {
    index takes the place of the type's variable: [∃a ∀u ∃v. a = t[v] ∧ φ]
    equals [∃a ∃v ∀u. a = t[v] ∧ φ] when [t] determines [v] (#1285).
 
+   A type variable that an arm picks moves in the same way (#1324).
+
    The places outlast the pass, since the predicate answers of later passes
-   mention the moved indices. Type variables stay where they are: a type
-   guessed from a specialised arm can equate an outer variable to one of the
-   arm's own. *)
+   mention the moved variables. *)
 let settle_types (q_ops : quant_ops) =
   let places = ref VarMap.empty and names = Hashtbl.create 8 in
   let place v = try VarMap.find v !places with Not_found -> v in
@@ -76,15 +76,18 @@ let settle_types (q_ops : quant_ops) =
   let settle ~bvs ans =
     let free v = not (q_ops.uni_v v || VarSet.mem v bvs) in
     let later a v = cmp_v a v = Left_of in
+    let move a v =
+      if free v && later a v then places := VarMap.add v (place a) !places in
     let rec index a t =
       if typ_is_type t then
         match t with
         | TCons (n, ts) -> TCons (n, List.map (index a) ts)
         | Fun (t1, t2) -> Fun (index a t1, index a t2)
-        | TVar _ | Alien _ -> t
+        | TVar v -> move a v; t
+        | Alien _ -> t
       else if not (VarSet.exists (later a) (fvs_typ t)) then t
       else match determined t with
-        | Some v -> if free v then places := VarMap.add v a !places; t
+        | Some v -> move a v; t
         | None ->
           (* The type determines the value of the term, and not its variables. *)
           let v =
@@ -92,7 +95,7 @@ let settle_types (q_ops : quant_ops) =
             with Not_found ->
               let v = fresh_var (typ_sort t) in
               Hashtbl.add names t v; v in
-          if later a v then places := VarMap.add v a !places;
+          move a v;
           TVar v in
     VarMap.mapi (fun a (t, lc) -> (if free a then index a t else t), lc) ans in
   { q_ops with cmp_v; upward_of }, places, settle
@@ -191,6 +194,20 @@ let modify_uni ~uni_vars q =
   let uni_v v = if VarSet.mem v uni_vars then true else q_uni v in
   let op = { q.op with uni_v } in
   { q with op; uni_v }
+
+(* A pass can guess the type of an outer variable from one arm, and thereby
+   move a type variable of that arm. Once a predicate answer takes the outer
+   variable for its parameter, the premise of the arm can equate the arm's
+   variable to a type that the arm opens. It then needs its own place back.
+   In [non_pointwise_zip1], [fs : List t] has [t = c → a] in the arm of
+   [Succ1]. A predicate answer that mentions the variable itself relies on
+   the place that it moved to. *)
+let forget_places q answers =
+  let mentioned = List.fold_left (fun vs answer ->
+      Pred.Map.fold (fun _ (_, phi) vs -> VarSet.union (fvs_formula phi) vs) answer vs)
+      VarSet.empty answers in
+  q.places := VarMap.filter (fun v _ ->
+      var_sort v <> Type_sort || VarSet.mem v mentioned) !(q.places)
 
 let upward_of q v1 v2 =
   let b1 = try q.find_b_of_v v1 with Not_found -> v1 in
