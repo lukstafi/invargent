@@ -597,10 +597,10 @@ let sample_rotations ~spend_first ~cmp_v samples premises goals =
   List.fold_left (fun rotations sample ->
       List.fold_left (fit sample) rotations goals) WSet.empty samples
 
-(* The row [v <= goal] or its like for a fresh [v]. {!project_rows} sorts it. The
-   search keeps [cmp_v], which remembers each variable that it compares and gets
-   slower with each one (#1363). So a variable of one projection must stay out of
-   [cmp_v], and [rank] must tell it from the others. *)
+(* The row [v <= goal], which {!project_rows} sorts. The search keeps [cmp_v],
+   which remembers each variable that it compares and gets slower with each one. So
+   the fresh [v] of a projection must stay out of [cmp_v]: only [rank] tells it
+   from the others (#1363). *)
 let row_below v goal =
   let vars, cst, loc = mult !/(-1) goal in
   (Coord.of_var v, !/1) :: vars, cst, loc
