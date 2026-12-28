@@ -295,7 +295,7 @@ Under `-holes_json`, the edit replaces only that arm, without its leading `|`. I
 
 ### Guard holes
 
-Writing a bare `?` in guard position (`if ? then e1 else e2`, `eif ? then e1 else e2`, or `| pat when ? -> e`) asks for a guard condition. Inference abduces a conjunction of integer comparisons over the indices carried by local bindings so that the guarded branch checks. For `if ?` and `eif ?` it then reports whether the `else` branch checks under the guard's negation. A guard hole gets no report when a [conditional requirement](#conditional-requirements) concerns anything but the caller's indices. One on those indices alone is left out of the report, because no guard can break it.
+Writing a bare `?` in guard position (`if ? then e1 else e2`, `eif ? then e1 else e2`, or `| pat when ? -> e`) asks for a guard condition. Inference abduces a conjunction of integer comparisons over the indices carried by local bindings so that the guarded branch checks. For `if ?` and `eif ?` it then reports whether the `else` branch checks under the guard's negation. A guard hole gets no report when a [conditional requirement](#conditional-requirements) concerns anything but the caller's indices. One on those indices alone is left out of the report, because the comparison that a report suggests asks nothing new of them. A guard that you write yourself can still break it, through the precondition of a function that it calls.
 
 In the examples below, `need_pos` takes an `Integer k` with `1 ≤ k`, and `positive` takes an `Integer n` with `0 ≤ n`.
 

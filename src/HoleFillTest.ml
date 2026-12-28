@@ -3537,9 +3537,11 @@ let conditional_reports = [
   (* The first requirement proves the second one. *)
   {|let f = fun u v -> (fun x -> let _ = positive u in let a = root v in let _ = positive u in below 1 x) ?|},
   "Integer i, 0 ≤ k, 0 ≤ n ⟹ 1 ≤ i", ["four"], ["zero"];
-  (* A guard cannot break a requirement on the caller's index. *)
-  {|let f = fun u v -> (fun x -> let a = root v in positive u) (if ? then positive v else True)|},
-  "any type", ["0 <= v"], [];
+  (* The report of a guard leaves out what is asked of [u]. The comparison that
+     it suggests cannot break that, but the precondition of a call can. *)
+  {|external let nonneg_id : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
+let f = fun u v -> (fun x -> let a = root v in positive u) (if ? then positive v else True)|},
+  "any type", ["0 <= v"], ["nonneg_id (neg u + -1) <= nonneg_id v"];
   (* What follows the let does not show that the package has a value. What comes
      before it is asked in any case. *)
   {|let f = fun u -> (fun x -> let a = root u in let _ = positive u in let _ = below 1 x in 0) ?|},

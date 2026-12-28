@@ -4896,7 +4896,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      instance, [x] may be [10 - u]. An implication on the caller's indices
      alone is returned too, since a filling can ask them for the opposite
      (#1364). It is dropped, and does not refuse the hole, where the arm must
-     not run or the hole is a guard. No guard can break it.
+     not run or the hole is a guard. The comparisons that a report suggests
+     have only operands that the facts justify, so they cannot break it.
      An [assert false] arm requires its premise to fail. That is a plain
      requirement where the facts leave one integer comparison of the premise.
      The negation of more is a disjunction, which no report states.

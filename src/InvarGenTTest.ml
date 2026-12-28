@@ -6012,6 +6012,9 @@ let arm = fun u v w -> let _ = tagged u w in
         | [after; arm] -> after, arm
         | _ -> assert_failure (string_of_int (List.length rs) ^ " reports") in
       assert_hole_goal_req "after" (Some "Integer 0") ["0 ≤ n ⟹ 0 ≤ k"] after;
+      List.iter (fun (name, shown) -> assert_equal ~msg:name ~printer:Fun.id shown
+          (Terms.pr_to_str Terms.pr_ty (monomorphic_local after name)))
+        ["u", "Integer k"; "v", "Integer n"];
       let undecided = ["n ≤ 10 ⟹ 0 ≤ k"] in
       assert_hole_goal_req "arm" (Some "Integer 0") undecided arm;
       (match arm.Holes.split with
