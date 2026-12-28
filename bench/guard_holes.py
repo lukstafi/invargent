@@ -53,6 +53,12 @@ could otherwise merge into a wrong sum.
 
 GuardProbe runs one search and refuses -auto, so a row with -auto runs with
 its settings in bench/auto_settings.tsv.
+
+--charges passes -trace to the probe that reports each hole, and reads only the
+"TRACE guard_confirmation" lines: the numeric charges and the limit of each
+inference that tests the report's claim. It prints them as # lines after the
+rows, so the rows keep their form and the run can still be compared or recorded.
+A test that a timeout cut short prints no charges.
 """
 
 import argparse
@@ -77,6 +83,8 @@ REPORT_HEADER = "program\tstart\tend\tkind\toutcome\tedit\tunavailable_reason"
 SITE_KINDS = {"if", "eif", "when"}
 PROVENANCE = ("# invargent: ", "# z3: ", "# box: ")
 FOOTER_PREFIXES = ("#", "EXECUTION SLOT ", "EXECUTION HOLD ", "EXECUTION LEG ")
+TESTED = b"TRACE guard_confirmation "
+TEST_CHARGES = re.compile(rb"charges=([0-9]+) limit=(none|[0-9]+)")
 REPORT_SUMMARY = re.compile(
     r"# eligible=[0-9]+ offered=[0-9]+ accepted=[0-9]+ index_only=[0-9]+ undecided=[0-9]+\n"
 )
@@ -288,27 +296,76 @@ def record(path):
     write_outputs(render_baseline(provenance, rows), rows, BASELINE, README)
 
 
-def probe(mode, row, source):
+def read_charges(trace):
+    """The charges and the limit of each test, in the order of the tests."""
+    tests = []
+    for line in trace.splitlines():
+        if line.startswith(TESTED):
+            test = TEST_CHARGES.fullmatch(line[len(TESTED):])
+            if test is None:
+                raise ValueError(f"unexpected charges line {line!r}")
+            tests.append((int(test[1]), None if test[2] == b"none" else int(test[2])))
+    return tests
+
+
+def limit_text(limit):
+    return "none" if limit is None else str(limit)
+
+
+def charge_lines(report, charges):
+    """The tests of each site that has any, then their totals for each limit."""
+    lines = []
+    totals = collections.defaultdict(list)
+    for key in sorted(charges, key=row_order):
+        tests = charges[key]
+        if not tests:
+            continue
+        kind, outcome, edit, _ = report[key]
+        lines.append(f"# charges {site_label(key)} {kind} {outcome}"
+                     + (" edit" if edit else "") + ": "
+                     + ", ".join(f"{used}/{limit_text(limit)}" for used, limit in tests))
+        for used, limit in tests:
+            totals[limit].append((used, key))
+    # The tests without a limit come first.
+    for limit in sorted(totals, key=lambda limit: -1 if limit is None else limit):
+        used = [count for count, _ in totals[limit]]
+        lines.append(f"# charges total: limit={limit_text(limit)} "
+                     f"sites={len({key for _, key in totals[limit]})} tests={len(used)} "
+                     f"charges={sum(used)} largest={max(used)}")
+    asked = sum(map(bool, charges.values()))
+    lines.append(f"# charges sites: tested={asked} untested={len(charges) - asked}")
+    return lines
+
+
+def probe(mode, row, source, tests=None):
+    """Run GuardProbe. A list of [tests] asks for a trace and gets its charges."""
     name, _, flags, _, _ = row
     cmd = [str(PROBE), mode, name, *flags.split(),
-           "-check_timeout", str(ev.DEFAULT_CHECK_TIMEOUT_MS)]
+           "-check_timeout", str(ev.DEFAULT_CHECK_TIMEOUT_MS),
+           *([] if tests is None else ["-trace"])]
     try:
         run = subprocess.run(cmd, input=source, capture_output=True, timeout=600,
                              check=True)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        if tests is not None:
+            # The timeout can cut the last line anywhere, even within a number.
+            trace = exc.stderr or b""
+            tests += read_charges(trace[:trace.rfind(b"\n") + 1])
         return "timeout"
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"{mode} {name}: {exc}: {exc.stderr!r}") from exc
+    if tests is not None:
+        tests += read_charges(run.stderr)
     return json.loads(run.stdout)
 
 
-def evaluate_site(row, source, site):
+def evaluate_site(row, source, site, tests=None):
     start, end, kind = site
     if not 0 <= start < end <= len(source):
         raise ValueError(f"{row[0]}: invalid guard range {site}")
     # Either delimiter may touch a parenthesised operand in the source.
     masked = source[:start] + b" ? " + source[end:]
-    report = probe("report", row, masked)
+    report = probe("report", row, masked, tests)
     if report == "timeout":
         return report, None, None
     if not isinstance(report, dict):
@@ -349,12 +406,17 @@ def evaluate_site(row, source, site):
     return probe("check", row, edited), edit["text"], None
 
 
-def evaluate_fixture(row):
+def evaluate_fixture(row, charges=None):
+    """The original verdict and the sites. A dictionary of [charges] gets the tests of each site."""
     source = (Path(ev.EXAMPLES) / (row[0] + ".gadt")).read_bytes()
     sites = probe("baseline", row, source)
     if isinstance(sites, str):
         return sites, []
-    return "accepted", [(site, *evaluate_site(row, source, site)) for site in sites]
+    results = []
+    for site in sites:
+        tests = None if charges is None else charges.setdefault((row[0], *site[:2]), [])
+        results.append((site, *evaluate_site(row, source, site, tests)))
+    return "accepted", results
 
 
 def check_unique(rows):
@@ -372,13 +434,14 @@ def slice_rows(rows, part):
     return selected
 
 
-def run(rows, jobs):
+def run(rows, jobs, *, trace_charges=False):
     check_unique(rows)
     baselines = collections.Counter()
     outcomes = collections.Counter()
     unavailable_reasons = collections.Counter()
     offered = 0
     report = {}
+    charges = {} if trace_charges else None
 
     def emit(key, *row):
         report[key] = row
@@ -390,7 +453,8 @@ def run(rows, jobs):
         print(prefix + value)
     print(REPORT_HEADER)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for row, (baseline, results) in zip(rows, pool.map(evaluate_fixture, rows)):
+        for row, (baseline, results) in zip(rows, pool.map(
+                lambda row: evaluate_fixture(row, charges), rows)):
             baselines[baseline] += 1
             emit((row[0], None, None), "baseline", baseline, "", "")
             for (start, end, kind), outcome, edit, reason in results:
@@ -404,6 +468,8 @@ def run(rows, jobs):
     print("# baselines", json.dumps(baselines, sort_keys=True))
     print("# sites", json.dumps(outcomes, sort_keys=True))
     print("# unavailable reasons", json.dumps(unavailable_reasons, sort_keys=True))
+    if charges is not None:
+        print(*charge_lines(report, charges), sep="\n")
     print(f"# eligible={sum(outcomes.values())} offered={offered} "
           f"accepted={outcomes['accepted']} index_only={outcomes['index_only']} "
           f"undecided={outcomes['undecided'] + outcomes['timeout']}")
@@ -416,6 +482,9 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, help="parallel probes (default: 2)")
     parser.add_argument("--slice", type=ev.parse_slice, metavar="K/N",
                         help="run the K-th of N slices that together cover the manifest")
+    parser.add_argument("--charges", action="store_true",
+                        help="also print the numeric charges and the limit of each inference "
+                             "that tests a site's report, with totals")
     modes = parser.add_mutually_exclusive_group()
     # A repeated --compare or --head adds reports: replacing them would skip a pair unseen.
     modes.add_argument("--compare", nargs="+", action="extend", metavar="REPORT",
@@ -439,8 +508,9 @@ def main(argv=None):
     if args.compare and not args.head and len(args.compare) != 2:
         parser.error("--compare takes two reports, or the base's parts with --head and the head's")
     if (args.compare or args.record or args.readme) and (
-            args.programs or args.slice or args.jobs is not None):
-        parser.error("--compare, --record and --readme take no programs, no --slice and no --jobs")
+            args.programs or args.slice or args.charges or args.jobs is not None):
+        parser.error("--compare, --record and --readme take no programs, no --slice, "
+                     "no --charges and no --jobs")
     if args.slice and args.programs:
         parser.error("--slice divides the whole manifest and takes no programs")
     try:
@@ -465,7 +535,8 @@ def main(argv=None):
         selection = (slice_rows(manifest, args.slice) if args.slice
                      else ev.select_programs(manifest, args.programs))
         ev.dune_build("src/GuardProbe.exe", check=True)
-        head = run(selection, 2 if args.jobs is None else args.jobs)
+        head = run(selection, 2 if args.jobs is None else args.jobs,
+                   trace_charges=args.charges)
         if base is None:
             return 0
         if args.programs:

@@ -261,7 +261,7 @@ class CommittedBaseline(unittest.TestCase):
         for target, name, value in (
                 (gh, "BASELINE", self.root / "guard_holes.tsv"),
                 (gh, "README", self.root / "README.md"),
-                (gh, "evaluate_fixture", lambda row: self.answers[row[0]]),
+                (gh, "evaluate_fixture", lambda row, charges: self.answers[row[0]]),
                 (gh.subprocess, "run", lambda *args, **kwargs: None),
                 (gh.ev, "load_programs",
                  lambda: [[name, "sprint", "", "", ""] for name in self.answers]),
@@ -277,7 +277,7 @@ class CommittedBaseline(unittest.TestCase):
         rows = []
         with patch.object(gh.ev, "load_programs", lambda: [["capped_pair", "sprint", "-auto", "", ""]]), \
              patch.object(gh, "evaluate_fixture",
-                          lambda row: rows.append(row) or self.answers["alpha"]):
+                          lambda row, charges: rows.append(row) or self.answers["alpha"]):
             self.main()
         self.assertEqual([row[2] for row in rows], ["-iterations_timeout 24"])
 
@@ -366,6 +366,7 @@ class CommittedBaseline(unittest.TestCase):
                 (["--slice", "3/3"], "slice 3/3 selects no programs"),
                 (["--slice", "1/2", "alpha"], "takes no programs"),
                 (["--slice", "1/2", "--readme"], "no --slice"),
+                (["--charges", "--readme"], "no --charges"),
                 (["--compare", "a", "b", "c"], "--compare takes two reports"),
                 (["--compare", "a"], "--compare takes two reports"),
                 (["--baseline", "--head", "a"], "--head requires --compare")):
@@ -637,11 +638,11 @@ let at_zero = only (Pick 0)
         original = gh.probe
         checks = []
 
-        def refute(mode, row, source):
+        def refute(mode, row, source, *tests):
             if mode == "check":
                 checks.append(source)
                 return "refuted"
-            return original(mode, row, source)
+            return original(mode, row, source, *tests)
 
         output = io.StringIO()
         with patch.object(gh, "probe", refute), contextlib.redirect_stdout(output):
@@ -659,6 +660,72 @@ let at_zero = only (Pick 0)
         self.assertEqual(site[4:], ["refuted", "b <= a", ""])
         self.assertEqual(tally, "# unavailable reasons {}")
         self.assertIn("eligible=1 offered=1 accepted=0", summary)
+
+    def test_charges_of_each_site(self):
+        # An edit, two claims that no guard is needed, and a report with nothing to test.
+        source = """external need_pos : ∀k[1 ≤ k]. Integer k → ()
+external need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → ()
+let edit : ∀n. Integer n → () = fun x -> if 1 <= x then need_pos x else ()
+let same : ∀n. Integer n → Integer n = fun x -> if 1 <= x then x else x
+let plain = fun x y -> if x <= 0 then x else y
+let band : ∀n. Integer n → () = fun x -> if 0 <= x && x <= 5 then need_band x else ()
+""".encode()
+
+        def report(*options):
+            output = io.StringIO()
+            with patch.object(gh.ev, "load_programs", return_value=[ROW]), \
+                 patch.object(gh.ev, "dune_build"), \
+                 patch.object(Path, "read_bytes", return_value=source), \
+                 contextlib.redirect_stdout(output):
+                self.assertEqual(gh.main([*options, ROW[0]]), 0)
+            return output.getvalue().splitlines()
+
+        plain, charged = report(), report("--charges")
+        self.assertEqual([line for line in charged if not line.startswith("# charges ")], plain)
+        starts = [line.split("\t")[1:3] for line in plain if "\tif\t" in line]
+        lines = [line for line in charged if line.startswith("# charges ")]
+        patterns = [
+            r"# charges example \[%s,%s\) if accepted edit: ([1-9][0-9]*)/none" % tuple(starts[0]),
+            r"# charges example \[%s,%s\) if no_guard_needed: ([0-9]+)/1000000" % tuple(starts[1]),
+            r"# charges example \[%s,%s\) if no_guard_needed: ([0-9]+)/100000" % tuple(starts[2])]
+        used = [re.fullmatch(pattern, line)[1] for pattern, line in zip(patterns, lines)]
+        self.assertEqual(lines[3:], [
+            *(f"# charges total: limit={limit} sites=1 tests=1 charges={n} largest={n}"
+              for limit, n in (("none", used[0]), ("100000", used[2]), ("1000000", used[1]))),
+            "# charges sites: tested=3 untested=1"])
+
+    def test_charges_are_added_up_for_each_limit(self):
+        report = {("p", 1, 4): ("if", "undecided", "", ""), ("p", 5, 8): ("when", "accepted", "a <= b", ""),
+                  ("q", 1, 4): ("if", "index_only", "", "")}
+        self.assertEqual(gh.charge_lines(report, {
+            ("q", 1, 4): [], ("p", 5, 8): [(7, None)],
+            ("p", 1, 4): [(3, None), (2, None), (0, 0), (90, 100)]}), [
+            "# charges p [1,4) if undecided: 3/none, 2/none, 0/0, 90/100",
+            "# charges p [5,8) when accepted edit: 7/none",
+            "# charges total: limit=none sites=2 tests=3 charges=12 largest=7",
+            "# charges total: limit=0 sites=1 tests=1 charges=0 largest=0",
+            "# charges total: limit=100 sites=1 tests=1 charges=90 largest=90",
+            "# charges sites: tested=2 untested=1"])
+
+    def test_a_timeout_keeps_the_finished_tests(self):
+        finished = b"TRACE item f guard_confirmation\nTRACE guard_confirmation charges=5 limit=none\n"
+        for cut in (b"", b"TRACE guard_confirmation charges=7 lim", b"TRACE guard_confirmation charges=7 limit=10"):
+            tests = []
+            timeout = subprocess.TimeoutExpired("probe", 600, stderr=finished + cut)
+            with self.subTest(cut=cut), patch.object(gh.subprocess, "run", side_effect=timeout):
+                self.assertEqual(gh.probe("report", ROW, b"", tests), "timeout")
+                self.assertEqual(tests, [(5, None)])
+
+    def test_every_test_of_a_trace_is_read(self):
+        # A branch's proposal is tested on its definition, then on each later one that uses it.
+        self.assertEqual(gh.read_charges(
+            b"TRACE guard_confirmation charges=6 limit=none\n"
+            b"TRACE item g guard_confirmation\nTRACE pass=1 t=0.001s\n"
+            b"TRACE guard_confirmation charges=40 limit=100\n"), [(6, None), (40, 100)])
+
+    def test_an_unknown_charges_line_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "unexpected charges line"):
+            gh.read_charges(b"TRACE guard_confirmation charges=5 limit=none t=0.1s\n")
 
     def test_every_compiler_option_is_honoured_or_refused(self):
         help_text = subprocess.run([gh.PROBE, "-help"], capture_output=True, text=True,

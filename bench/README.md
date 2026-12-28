@@ -636,6 +636,15 @@ An index-only report gives a condition without a source edit. A failed `else` ch
 
 An `unavailable` site's `unavailable_reason` column carries the hole report's explanation as a JSON string. The field is empty on other rows. The `# unavailable reasons` line counts sites by exact explanation.
 
+`--charges` also prints what it cost to test each report. Before the compiler offers an edit, or says that no guard is needed, it infers the definition again to confirm that. Each site with such tests gets a line after the rows, which lists the numeric charges of each test and their limit. A charge is mostly an inequality that a projection derives, the unit of `-num_search_rows`:
+
+```
+# charges binomial_heap [1760,1766) when accepted edit: 6796/none
+# charges binomial_heap [1860,1866) when undecided: 41455/100000
+```
+
+The test of an edit has the limit `none`, and so has the test of a guard that a branch proposes for an undecided report. The word `edit` marks a site whose report offers one. The totals add up the tests under each limit. A test that a timeout cut short prints no charges. The rows keep their form, so `--charges` works together with `--baseline`, and `--record` and `--compare` read the saved run.
+
 Save two runs as TSV and pass them to `python3 -B bench/guard_holes.py --compare base.tsv head.tsv`. The comparison pairs rows by program and byte offsets, using empty offsets for baseline rows. It reports changes in baseline verdicts, edit text and site outcomes, as well as rows unique to either report. Exit 0 means agreement, exit 1 means a difference, and exit 2 means invalid input such as a duplicate key or conflicting guard kinds.
 
 For fresh captures, add `--strict` before `--compare`. The reports come directly after `--compare`:
