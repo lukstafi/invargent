@@ -214,6 +214,7 @@ module Make
     allow_fractional : NumDefs.atom -> bool;
     init_solution : solution;
     mutable last_round : int;
+    mutable misses_parameters : bool;
   }
 
   let session_loc s fallback =
@@ -443,6 +444,7 @@ module Make
       allow_fractional;
       init_solution;
       last_round = -1;
+      misses_parameters = false;
     }
 
   let quantifier s = s.q
@@ -451,17 +453,13 @@ module Make
   let is_rec_exchi s = s.is_rec_exchi
   let last_round s = s.last_round
   let set_last_round s r = s.last_round <- r
+  let misses_parameters s = s.misses_parameters
 
   (* Whether an arm that returns into the packages [own] opens another package
      of a definition that is not recursive. *)
   let opens_other (s : session) own (u : chiK_use) =
     own <> [] && not (s.is_rec_exchi (Pred.id u.pred))
     && not (List.exists (fun (v : chiK_use) -> Pred.equal v.pred u.pred) own)
-
-  let links_packages (s : session) =
-    List.exists (fun (br : u_subst_branch) ->
-        List.exists (opens_other s br.chiK_pos) br.chiK_neg)
-      (Quantifier.sb_brs_PredU s.q Pred.Map.empty s.branches)
 
   let run_with (s : session) ~branches initial_state =
     let settings = s.settings in
@@ -575,6 +573,11 @@ module Make
                 List.map (fun (p, ans) -> p, ans, []) (Pred.Map.bindings rol1);
             }
           else
+            let () =
+              if not settings.link_packages
+              && List.exists (fun (br : subst_branch) ->
+                  List.exists (opens_other s br.chiK_pos) br.chiK_neg) verif_brs
+              then s.misses_parameters <- true in
             let g_collect broad =
               collect (concat_map (fun (br : subst_branch) ->
                   if (br.is_nonrec || broad)

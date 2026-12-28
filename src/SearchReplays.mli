@@ -1,6 +1,6 @@
 (** Driver-level replays ([call_inputs], [guardless_callers],
-    [export_precondition], and the [-keep_assert_false] earlier-guard-schedule
-    retry) over the rewritten search loop (#349, #963).
+    [export_precondition], [linked_packages], and the [-keep_assert_false]
+    earlier-guard-schedule retry) over the rewritten search loop (#349, #963).
 
     Lives outside [invargent_search], keeping solver diagnostic flags as data
     until the final exit write.
@@ -12,8 +12,10 @@
     {!SearchWiring.Host}. When [settings] is omitted, snapshots current globals
     via {!SearchWiring.settings_of_globals} and enables one fallback retry with
     {!SearchWiring.earlier_guard_schedule} if a reachable-assertion refusal
-    occurs with active search negatives; an explicit [settings] is authoritative
-    with no fallback schedule. Wraps the full replay sequence in
+    occurs with active search negatives, and another with
+    {!SearchWiring.linked_packages} if a pass missed the parameters of a
+    package that an arm opens; an explicit [settings] is authoritative with no
+    fallback. Wraps the full replay sequence in
     {!SearchConfig.with_assertion_settings}, invokes the selected settings'
     begin/end observers once, commits existential packages to
     {!Terms.val-sigma} on success, and syncs {!Defs.solver_flags} and
@@ -95,6 +97,7 @@ module For_tests : sig
   val solve_with_earlier_guard :
     settings:Invargent_search.Settings.t ->
     earlier_guard_settings:Invargent_search.Settings.t option ->
+    ?linked_packages_settings:Invargent_search.Settings.t ->
     ?check_only:Defs.loc list ->
     ?arms:Infer.arm_premise list ->
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->

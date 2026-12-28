@@ -167,6 +167,9 @@ let earlier_guard_schedule (settings : Settings.t) : Settings.t option =
   then Some { settings with sort_negatives_after = base }
   else None
 
+let linked_packages (settings : Settings.t) : Settings.t =
+  { settings with link_packages = true }
+
 let trace_solve_end = Trace.solve_end ~active_work:GuardBudget.active_guard_work
 
 let settings_of_globals () : Settings.t = {
