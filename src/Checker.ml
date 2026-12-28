@@ -285,6 +285,9 @@ let index_witness_eq_atom st what loc v t =
      check_order_consts_typ st.order loc t;
      check_lattice_consts_typ st.lattice loc t
    with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
+  (* The constructor of a term does not show the sorts of its variables. *)
+  if not (VarSet.for_all (fun w -> var_sort w = var_sort v) (fvs_typ t))
+  then malformed what loc;
   match order_term_of t, lattice_term_of t with
   | Some ot, _ when var_sort v = Order_sort ->
     A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, ot, loc)))

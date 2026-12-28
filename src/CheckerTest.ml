@@ -4872,7 +4872,18 @@ let a, b = (fun x -> need x), 1
              let malformed = "the search's witness for the type of a is malformed" in
              refutes "a variable of no scheme" [malformed]
                (set (TVar ph) [ph, WScope stranger]);
-             refutes "a variable without a reference" [malformed] (set (TVar ph) [])))
+             refutes "a variable without a reference" [malformed] (set (TVar ph) []);
+             (* An index term around a variable of another sort. *)
+             let num = VNam (Int_sort, "k") and ph = VNam (Int_sort, "k9") in
+             let wrapped = match sort with
+               | Order_sort -> Alien (Order_term (OrderDefs.OVar ph))
+               | _ -> Alien (Lattice_term (LatticeDefs.LVar ph)) in
+             refutes "a variable of another sort" [malformed]
+               (List.map (function
+                    | ILetVal (d, p, e, s, ss, ch, prov, l) ->
+                      ILetVal (d, p, e, s, List.map (fun (x, (vs, phi, ty)) ->
+                          x, ((if x = "a" then num :: vs else vs), phi, ty)) ss, ch, prov, l)
+                    | item -> item) (set wrapped [ph, WScope num]))))
          ["order", Order_sort, "o"; "lattice", Lattice_sort, "e"]
        @ ["a local function over a compound index" >:: (fun () ->
            let items = infer_source {|
