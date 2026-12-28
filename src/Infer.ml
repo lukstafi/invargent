@@ -2818,33 +2818,24 @@ let tighten_int_premise phi =
   if extra = [] then phi else phi @ extra
 
 (* Solving the equations of a published type can leave a fractional bound on an
-   integer index: [1 ≤ n] is [1/2 ≤ k] for [n = 2 k]. Round it (#1292). A
-   fraction that [written] spells stays. The solution [sb] can move it to
-   another index, so it is looked for there.
+   integer index: [1 ≤ n] is [1/2 ≤ k] for [n = 2 k]. Round it (#1292).
    Whoever reads the type solves it again, and whole bounds can be harder to
    solve. They can contradict each other, or fix an index of [types] whose value
    overflows a coefficient, as [3 ≤ k ∧ k ≤ 3] does under [2000000000000000000 k].
    All fractions stay then. *)
-let round_published_bounds ?(written=[]) ?(sb=VarMap.empty) types phi =
-  let spelled = List.filter_map (function
-      | Terms.A (Num_atom (NumDefs.Leq (t1, t2, _))) as a
-        when not (NumDefs.integer_summands t1 && NumDefs.integer_summands t2) ->
-        (try fractional_int_row (subst_atom sb a)
-         with NumDefs.Coefficient_overflow _ -> None)
-      | _ -> None) written in
-  let round a =
-    match fractional_int_row a with
-    | Some row when not (List.exists (NumLogic.equal_w ~cmp_v:row_order row) spelled) ->
-      round_int_row row
-    | _ -> None in
-  let bounds = List.map (fun a -> a, round a) phi in
+let round_published_bounds types phi =
+  let bounds = List.map (fun a -> a, Option.bind (fractional_int_row a) round_int_row) phi in
   let unchanged = List.filter_map (fun (a, whole) -> if whole = None then Some a else None) bounds in
   if List.compare_lengths unchanged phi = 0 then phi else
     let rounded = List.rev (List.fold_left (fun acc -> function
         | a, None -> a :: acc
         | _, Some whole when List.exists (eq_atom whole) (unchanged @ acc) -> acc
         | _, Some whole -> whole :: acc) [] bounds) in
+    let numeric = List.filter_map (function
+        | Terms.A (Num_atom a) -> Some a | _ -> None) rounded in
     try
+      (* Unlike [separate_subst], this tries the arms of [min] and [max]. *)
+      ignore (NumLogic.satisfiable_exn ~max_rows:!GuardBudget.search_max_rows numeric);
       let solution, _ =
         separate_subst ~bvs:(fvs_formula rounded) ~apply:true empty_q rounded in
       List.iter (fun t -> ignore (subst_typ solution t)) types;
@@ -9346,7 +9337,7 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
     VarMap.fold (fun _ name sb -> VarMap.remove name sb) nice_sb more_sb in
   let sb = update_sb ~more_sb:before_renaming sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
-  let phi = round_published_bounds ~written ~sb:more_sb [res] phi in
+  let phi = round_published_bounds [res] phi in
   let free = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
   let escaping,gvs = List.partition (fun v -> not (List.mem v vs) && q.uni_v v) free in
   if escaping <> [] then raise (Report_toplevel
@@ -9506,7 +9497,7 @@ let rigid_answer ~w_vs ~sig_cn ~tb loc (q, residual, _predicates) =
   let more_sb, phi = separate_subst ~bvs:written_vs ~apply:true q_pub sig_cn in
   let sb = update_sb ~more_sb sb_res in
   let res = subst_typ more_sb tb in
-  let phi = round_published_bounds ~written:sig_cn ~sb:more_sb [res] (filter_ground_atoms phi) in
+  let phi = round_published_bounds [res] (filter_ground_atoms phi) in
   let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
   VarMap.empty, sb_res, more_sb, sb, (gvs, phi, res)
 
@@ -13333,8 +13324,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let more_sb, phi_pub = separate_subst ~bvs:written_vs ~apply:true q_pub sig_cn in
                   let sb_raw = update_sb ~more_sb sb_res in
                   let res = subst_typ more_sb t in
-                  let phi_pub = round_published_bounds ~written:sig_cn ~sb:more_sb [res]
-                      (filter_ground_atoms phi_pub) in
+                  let phi_pub = round_published_bounds [res] (filter_ground_atoms phi_pub) in
                   let gvs = VarSet.elements (VarSet.union (fvs_formula phi_pub) (fvs_typ res)) in
                   VarMap.empty, sb_raw, sb_raw, gvs, phi_pub, res
                 else
@@ -13343,7 +13333,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let sb, phi = separate_subst ~bvs:preserve ~apply:true q
                       (phi @ formula_diff sig_cn phi) in
                   let res = subst_typ sb t in
-                  let phi = round_published_bounds ~written:sig_cn ~sb [res] phi in
+                  let phi = round_published_bounds [res] phi in
                   let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
                   let nice_sb, (gvs, phi) = nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
                   let sb_raw = sb in

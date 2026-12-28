@@ -17316,7 +17316,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k,-k) ≤ -1]. " ^
            "Integer i → Bool = \"fun _ -> true\"\nlet f = fun s -> need s"));
       "#93: an annotated binding exports the surviving cell of its residual" >:: (fun () ->
-        assert_scheme ~check:true "∀n[n ≤ (21/4)]. Integer n → Bool" "f"
+        assert_scheme ~check:true "∀n[n ≤ 5]. Integer n → Bool" "f"
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k + -5,6 + -k) ≤ 0]. " ^
            "Integer i → Bool = \"fun _ -> true\"\n" ^
            "let f : ∀n[n ≤ 21/4]. Integer n → Bool = fun s -> need s\nlet good = f 5"));
@@ -27086,6 +27086,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
          let large_package =
            external_ "source" ("() → ∃k[5 ≤ 2 k ∧ 2 k ≤ 7]. " ^ large ^ " = \"fun _ -> 6\"")
            ^ "let g = efunction () -> let r = source () in r\n" in
+         let hidden extremum =
+           "datatype Pack\ndatacons Pack : ∀k[1 ≤ 2 k ∧ 2 k ≤ 5 ∧ " ^ extremum ^ "]. Cell (2 k) ⟶ Pack\n"
+           ^ external_ "packed" "Pack = \"Pack 2\"" ^ "let Pack f = packed\n" in
          let package ?(name = "f") bounds =
            external_ "source" ("() → ∃k[" ^ bounds ^ "]. Cell (2 k) = \"fun _ -> 6\"")
            ^ "let " ^ name ^ " = efunction () -> let r = source () in r\n" in
@@ -27132,27 +27135,34 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             "a written whole bound", cell ^ source "1 ≤ n"
               ^ "let f : ∀k[1 ≤ 2 k]. () → Cell (2 k) = fun () -> source ()\n",
             "∀k[1 ≤ k]. () → Cell (2 k)";
-            "a written fraction stays", cell ^ source "1 ≤ n"
+            "a written fraction", cell ^ source "1 ≤ n"
               ^ "let f : ∀k[1/2 ≤ k]. () → Cell (2 k) = fun () -> source ()\n",
-            "∀k[(1/2) ≤ k]. () → Cell (2 k)";
-            "a written fraction that is spelled in another way stays", cell
+            "∀k[1 ≤ k]. () → Cell (2 k)";
+            "a written negative fraction", cell
               ^ "let f : ∀k[k ≤ -1/2]. Cell k → Cell k = fun x -> x\n",
-            "∀k[k + (1/2) ≤ 0]. Cell k → Cell k";
-            "written fractions on two names of one index stay", cell
+            "∀k[k + 1 ≤ 0]. Cell k → Cell k";
+            "written fractions on two names of one index", cell
               ^ "let f : ∀n, k[n = k ∧ 1/2 ≤ n ∧ k ≤ 7/2]. Cell n → Cell k = fun x -> x\n",
-            "∀k[(1/2) ≤ k ∧ k ≤ (7/2)]. Cell k → Cell k";
-            "a written fraction on an index that is solved stays", cell
+            "∀k[1 ≤ k ∧ k ≤ 3]. Cell k → Cell k";
+            "a written fraction on an index that is solved", cell
               ^ "let f : ∀n, k[n = 2 k ∧ n ≤ 7/2]. Cell n → Cell n = fun x -> x\n",
-            "∀k[k ≤ (7/4)]. Cell (2 k) → Cell (2 k)";
-            "a written fraction on a solved index of a pattern stays", cell
+            "∀k[k ≤ 1]. Cell (2 k) → Cell (2 k)";
+            "a written fraction on a solved index of a pattern", cell
               ^ "let (f, _) : ∀n, k[n = 2 k ∧ n ≤ 7/2]. ((Cell n → Cell n), Integer 1) = (fun x -> x), 1\n",
-            "∀k[k ≤ (7/4)]. Cell (2 k) → Cell (2 k)";
-            "a fraction on a solved index in a partly written guard stays", cell ^ take
+            "∀k[k ≤ 1]. Cell (2 k) → Cell (2 k)";
+            "a fraction on a solved index in a partly written guard", cell ^ take
               ^ "let f : ∀n, k[n = 2 k ∧ n ≤ 7/2 ∧ _]. Cell n → Bool = fun x -> take x\n",
-            "∀k[1 ≤ k ∧ k ≤ (7/4)]. Cell (2 k) → Bool";
-            "a fraction on a solved index in a partly written pattern type stays", cell ^ take
+            "∀k[1 ≤ k ∧ k ≤ 1]. Cell (2 k) → Bool";
+            "a fraction on a solved index in a partly written pattern type", cell ^ take
               ^ "let (f, _) : ∀n, k[n = 2 k ∧ n ≤ 7/2 ∧ _]. ((Cell n → Bool), Integer 1) = (fun x -> take x), 1\n",
-            "∀k[1 ≤ k ∧ k ≤ (7/4)]. Cell (2 k) → Bool";
+            "∀k[1 ≤ k ∧ k ≤ 1]. Cell (2 k) → Bool";
+            "a bound that solving moves from a rational index", cell
+              ^ "let f : ∀x, k[x = 2 k ∧ 1 ≤ x]. Cell k → Cell k = fun x -> x\n",
+            "∀k[1 ≤ k]. Cell k → Cell k";
+            "a written fraction beside large coefficients that cancel", cell
+              ^ "let f : ∀n, k[n = 2 k ∧ 2305843009213693952 n ≤ 4611686018427387903 k + 7/2]. "
+              ^ "Cell k → Cell k = fun x -> x\n",
+            "∀k[k ≤ 3]. Cell k → Cell k";
             "a whole bound stands beside its double", cell
               ^ "let f : ∀k[1 ≤ k ∧ 1 ≤ 2 k]. Cell k → Cell k = fun x -> x\n",
             "∀k[1 ≤ k]. Cell k → Cell k";
@@ -27162,9 +27172,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             "two bounds round to one", cell
               ^ "let f : ∀k[1 ≤ 2 k ∧ 3 ≤ 4 k]. Cell k → Cell k = fun x -> x\n",
             "∀k[1 ≤ k]. Cell k → Cell k";
-            "a fraction in a partly written guard stays", cell
+            "a fraction in a partly written guard", cell
               ^ take ^ "let f : ∀n[n ≤ 7/2 ∧ _]. Cell n → Bool = fun x -> take x\n",
-            "∀n[1 ≤ n ∧ n ≤ (7/2)]. Cell n → Bool";
+            "∀n[1 ≤ n ∧ n ≤ 3]. Cell n → Bool";
             "an existential result", cell ^ package "1 ≤ 2 k", "() → ∃n[1 ≤ n].Cell (2 n)";
             "an existential result with one instance", cell ^ package "5 ≤ 2 k ∧ 2 k ≤ 7",
             "() → ∃n[3 ≤ n ∧ n ≤ 3].Cell (2 n)";
@@ -27173,6 +27183,13 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             (* The checker accepts a function that never returns. *)
             "an existential result that no integer meets", cell ^ package "1 ≤ 2 k ∧ 4 k ≤ 3",
             "() → ∃n[(1/2) ≤ n ∧ n ≤ (3/4)].Cell (2 n)";
+            (* No whole [k] from 1 to 2 meets the extremum. *)
+            "a pattern whose minimum no integer meets", cell
+              ^ hidden "min (2 k, 6 + -2 k) ≤ 1",
+            "∃n[(1/2) ≤ n ∧ n ≤ (5/2) ∧ min (n + (-1/2), -n + (5/2)) ≤ 0].Cell (2 n)";
+            "a pattern whose equation with a minimum no integer meets", cell
+              ^ hidden "1 = min (2 k, 6 + -2 k)",
+            "∃n[(1/2) ≤ n ∧ n ≤ (5/2) ∧ 0=max (-n + (1/2), n + (-5/2))].Cell (2 n)";
             "one integer under a large coefficient", cell ^ large_source ^ "let f = g\n",
             "∀k[k ≤ (7/2) ∧ (5/2) ≤ k]. " ^ large ^ " → Cell (2 k)";
             "a caller of a function on one integer under a large coefficient",
