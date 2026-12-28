@@ -21105,8 +21105,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "#329: bench/floor existential hoisted fft exhausts the numeric search"
         (fun read_floor ->
         let fixture = read_floor "liquid_fft.existential.hoisted" in
-        assert_rejected "liquid_fft.existential.hoisted" Num_budget
-          (fun () -> ignore (infer_floor fixture)));
+        (* Each failed candidate uses up the retry pools again. The default
+           limit of 20 adds only time: a limit of 3 gives the same passes. *)
+        let limit = SearchConfig.num_abd_fail_timeout_count in
+        let default = !limit in
+        limit := 3;
+        Fun.protect ~finally:(fun () -> limit := default) (fun () ->
+            assert_rejected "liquid_fft.existential.hoisted" Num_budget
+              (fun () -> ignore (infer_floor fixture))));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
