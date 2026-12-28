@@ -1269,14 +1269,14 @@ let assert_rejects msg expected source =
       assert_rejected msg expected (fun () -> ignore (infer_source source)))
 
 (* The type of the local [h] in the program [f body], where [scheme] has [k] for
-   its parameter and [m] for the index that it takes from outside. Inference
-   runs alone, and then the checker judges its answer. *)
+   its parameter, if it has one, and [m] for the index that it takes from
+   outside. Inference runs alone, and then the checker judges its answer. *)
 let assert_local_h f scheme body =
   let rec local_h = function
     | Terms.Letrec (_, (sch, _, _), "h", _, _, _) -> Some sch
     | Terms.Letin (_, _, _, body, _) | Terms.Letrec (_, _, _, _, body, _)
     | Terms.AssertLeq (_, _, body, _) -> local_h body
-    | Terms.Lam (_, [_, _, body], _) -> local_h body
+    | Terms.Lam (_, [_, _, body], _) | Terms.App (body, _, _) -> local_h body
     | _ -> None in
   let _, annot = infer_source ~check:false (f body ^ "let run = f 2 (Pack 3)\n") in
   check_and_run annot;
@@ -1284,14 +1284,15 @@ let assert_local_h f scheme body =
   match List.find_map (function
       | Terms.ILetVal (_, _, e, _, _, _, _, _) -> local_h e
       | _ -> None) annot with
-  | Some (([k], _, _) as sch) ->
+  | Some (([] | [_] as own, _, _) as sch) ->
     let outer, _ = Terms.letrec_scope ~in_scope:(fun _ -> false) sch in
     let shown = List.fold_left (fun shown (v, name) ->
         replace_all ~sub:(Defs.var_str v) ~by:name shown)
         (Terms.pr_to_str Terms.pr_typscheme sch)
-        (List.map (fun m -> m, "m") (Defs.VarSet.elements outer) @ [k, "k"]) in
+        (List.map (fun m -> m, "m") (Defs.VarSet.elements outer)
+         @ List.map (fun k -> k, "k") own) in
     assert_equal ~msg:body ~printer:Fun.id scheme shown
-  | _ -> assert_failure ("no type of h with one parameter: " ^ body)
+  | _ -> assert_failure ("no type of h with at most one parameter: " ^ body)
 
 let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
   let prefix = match flag_label with Some label -> label | None -> msg in
@@ -11612,6 +11613,59 @@ let f : ∀n. Integer n → %s = fun x ->
       match infer_source ~check:false
               (f (picked ^ "let rec h : ∀k. Integer k → () = \
                             fun y -> assert num y <= r; () in ()")) with
+      | exception Defs.Report_toplevel (msg, _) ->
+        assert_bool msg (contains msg "The written type of h is a contract, \
+                                       and the inferred type needs more:\n  k ≤ ")
+      | _ -> assert_failure "accepted a written type without the bound");
+  "#1290: a local let rec mentions an index opened around it" >:: (fun () ->
+      let header choice =
+        "external let unknown : Bool = \"" ^ choice ^ "\"\n\
+         external let mk : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun x -> x + 1\"\n\
+         external let same : ∀n. Integer n → Integer n = \"fun x -> x\"\n\
+         datatype P\ndatacons Pack : ∀k. Integer k ⟶ P\n" in
+      let f ?(choice = "true") ?(result = "()") body =
+        header choice ^ "let f : ∀n. Integer n → P → " ^ result ^ " = fun x p -> " ^ body ^ "\n" in
+      let infers ?choice = assert_local_h (fun body -> f ?choice body) in
+      let below = "∀k[k ≤ m]. Integer k → ()" and above = "∀k[m ≤ k]. Integer k → ()" in
+      let h = "let rec h y = assert num y <= w; () in " in
+      (* The programs of the issue: a package, and a match arm. *)
+      infers below ("let w = mk x in " ^ h ^ "h x");
+      infers below ("match p with Pack z -> let w = same z in " ^ h ^ "h z");
+      infers below ("let w = mk x in " ^ h ^ "(h x; h w; h (w + (-7)))");
+      infers above "let w = mk x in let rec h y = assert num w <= y; () in h w";
+      (* Nothing separates the index of the arm from the parameter here. *)
+      infers below ("match p with Pack w -> " ^ h ^ "h w");
+      infers above "match p with Pack w -> let rec h y = assert num w <= y; () in h w";
+      infers below ("let w = mk x in let rec h : ∀k[_]. Integer k → () = \
+                     fun y -> assert num y <= w; () in h x");
+      (* Two functions stand between the index and its use. *)
+      infers below "let w = mk x in let rec h y = \
+                    (let rec g z = assert num z <= w; () in g y) in h x";
+      (* The function of the issue that returns the index. *)
+      List.iter (fun choice ->
+          List.iter (fun arms ->
+              let returns = "let rec h k = if unknown then " ^ arms ^ " in " in
+              let infers = infers ~choice "Integer (m + -1) → Integer m" in
+              infers ("let w = mk x in " ^ returns ^ "assert num x <= (h (w + (-1))); ()");
+              infers ("match p with Pack w -> " ^ returns ^ "assert num w <= (h (w + (-1))); ()"))
+            ["w else k + 1"; "k + 1 else w"])
+        ["true"; "false"];
+      let rejects ?result body = assert_rejects body Num_abduction (f ?result body) in
+      (* The index is opened after [h], inside it, or for another package. *)
+      rejects "let rec h y = assert num y <= x; () in let w = mk x in h w";
+      rejects "let rec h y = assert num y <= x; () in match p with Pack w -> h w";
+      rejects ("let rec h y = (match p with Pack w -> assert num y <= w; ()) in h 0");
+      rejects ("match p with Pack w -> " ^ h ^ "(match p with Pack v -> h v)");
+      (* [h] leaves the arm, where its caller cannot name the bound. *)
+      rejects ("let g = (match p with Pack w -> " ^ h ^ "h) in g x");
+      (* The call breaks the bound or the equation. *)
+      rejects ("match p with Pack w -> " ^ h ^ "h (w + 1)");
+      let returns = "let rec h k = if unknown then w else k + 1 in " in
+      rejects ("match p with Pack w -> " ^ returns ^ "assert num w <= (h w); ()");
+      rejects ~result:"Integer n" ("match p with Pack w -> " ^ returns ^ "h (w + (-1))");
+      match infer_source ~check:false
+              (f "let w = mk x in let rec h : ∀k. Integer k → () = \
+                  fun y -> assert num y <= w; () in h x") with
       | exception Defs.Report_toplevel (msg, _) ->
         assert_bool msg (contains msg "The written type of h is a contract, \
                                        and the inferred type needs more:\n  k ≤ ")

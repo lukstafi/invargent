@@ -79,6 +79,17 @@ let tests = "Infer" >::: [
     assert_equal Left_of (q.cmp_v k n);
     assert_bool "k encloses n" (q.upward_of k n));
 
+  "#1290: a universal encloses the ones below it in its block" >:: (fun () ->
+    let open Defs in
+    let index name = VNam (Int_sort, name) in
+    let outer = index "outer" and inner = index "inner" and sibling = index "sibling" in
+    let all v body = All (VarSet.singleton v, body) in
+    let q, _ = prenexize (And [all sibling (And []); all outer (all inner (And []))]) in
+    List.iter (fun v -> assert_equal Same_quant (q.cmp_v v inner)) [outer; sibling];
+    assert_bool "outer encloses inner" (q.upward_of outer inner);
+    assert_bool "inner does not enclose outer" (not (q.upward_of inner outer));
+    assert_bool "a sibling encloses nothing" (not (q.upward_of sibling inner)));
+
   "#149: recursive_answer publishes held nonlinear residual equations on the interface" >::
     (fun () ->
       Terms.reset_state ();
