@@ -97,12 +97,25 @@ let unmet_requirement sol (required, (vs, given)) =
   ^ (if scopes = [] then ""
      else ", inside the inferred type " ^ String.concat " and " (List.map show_type scopes))
 
-(* Whether two passes gave the same answers, up to the names of their own
-   variables, which a pass can make afresh. *)
-let same_answers =
-  Pred.Map.equal (fun ans1 ans2 ->
-    let _, (vs1, phi1) = nice_ans ans1 and _, (vs2, phi2) = nice_ans ans2 in
-    vs1 = vs2 && subformula phi1 phi2 && subformula phi2 phi1)
+let same_solution (before : solution) (after : solution) =
+  (* A pass can make the witnesses of a postcondition afresh. Its parameters,
+     like the variables of an invariant, stand for one variable each. *)
+  let same ~witness (vs1, phi1) (vs2, phi2) =
+    let split (vs, phi) =
+      let named, shared = List.partition (witness phi) vs in
+      let _, (named, phi) = nice_ans (named, phi) in
+      vars_of_list shared, named, phi in
+    let shared1, named1, phi1 = split (vs1, phi1)
+    and shared2, named2, phi2 = split (vs2, phi2) in
+    VarSet.equal shared1 shared2 && named1 = named2
+    && subformula phi1 phi2 && subformula phi2 phi1 in
+  let not_parameter phi =
+    let parameters = fvs_formula (List.filter (function
+        | Eqty (t1, t2, _) -> t1 = tdelta' || t2 = tdelta'
+        | _ -> false) phi) in
+    fun v -> not (VarSet.mem v parameters) in
+  Pred.Map.equal (same ~witness:(fun _ _ -> false)) before.sol after.sol
+  && Pred.Map.equal (same ~witness:not_parameter) before.rol after.rol
 
 module Make
     (L : sig val sorts : Sort.packed list end)
@@ -1048,7 +1061,7 @@ module Make
                         && st.retry_proposal = None && st.call_inputs = []
                         && keep_indices = st.keep_indices
                         && VarMap.equal (=) !(q.places) st.places
-                        && same_answers sol1 sol2 && same_answers rol1 rol2 in
+                        && same_solution st.solution { sol = sol2; rol = rol2 } in
                       let unmet =
                         if repeats then
                           unique_sorted

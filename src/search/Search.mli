@@ -9,6 +9,10 @@
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
+(** Whether two solutions agree up to the names of the witnesses in their
+    postconditions. A changed parameter is a difference. *)
+val same_solution : Problem.solution -> Problem.solution -> bool
+
 module Make
     (L : sig val sorts : Sort.packed list end)
     (Host : Sort.HOST) : sig

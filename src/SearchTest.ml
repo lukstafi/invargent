@@ -559,6 +559,30 @@ let tests = "Search" >::: [
       List.iter (fun ph -> unchanged settings ph phase_events)
         [p9; p10; advance p10 phase_events]);
 
+  "Search.same_solution renames witnesses and keeps parameters" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let v n = VId (Num_sort, n)
+      and pred = Problem.Pred.(make ~kind:Postcondition 1) in
+      let index n = TCons (numtype, [TVar (v n)]) in
+      let solution ~parameter ~witness ~bound =
+        let post = [v witness; v parameter],
+                   [Eqty (tdelta', TCons (tuple, [TVar (v parameter)]), dummy_loc);
+                    Eqty (tdelta, index witness, dummy_loc)]
+        and pre = [v bound], [Eqty (tdelta, index bound, dummy_loc)] in
+        ({ sol = Problem.Pred.Map.singleton pred pre;
+           rol = Problem.Pred.Map.singleton pred post } : Problem.solution) in
+      let same expected msg after =
+        assert_equal ~msg ~printer:string_of_bool expected
+          (Search.same_solution (solution ~parameter:101 ~witness:102 ~bound:103) after) in
+      same true "the same names" (solution ~parameter:101 ~witness:102 ~bound:103);
+      same true "a fresh witness" (solution ~parameter:101 ~witness:104 ~bound:103);
+      same false "another parameter" (solution ~parameter:104 ~witness:102 ~bound:103);
+      same false "a witness in place of the parameter"
+        (solution ~parameter:102 ~witness:102 ~bound:103);
+      same false "another variable of an invariant"
+        (solution ~parameter:101 ~witness:102 ~bound:104));
+
   "Phase.settled holds only when repeated events repeat the facts" >:: (fun () ->
       let settings = { Settings.default with budget = 40 } in
       let restart = { phase_events with postcond_restarted = true } in
