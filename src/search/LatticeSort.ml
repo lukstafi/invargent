@@ -121,7 +121,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
     if VarSet.is_empty uni_vars then [] else
     let out = ref [] in
     VarSet.iter (fun u ->
-        let to_elim = VarSet.filter (fun w -> q.cmp_v w u = Right_of) all_vars in
+        let to_elim = VarSet.filter (QuantScope.later q u) all_vars in
         let proj = LatticeLogic.project_consequences poset ~vars:to_elim next_atoms in
         List.iter (fun a ->
             if not (LatticeLogic.implies_atom poset state a) then

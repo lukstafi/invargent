@@ -324,7 +324,8 @@ type wref =
       annotated program. *)
   | WOpened of pat * string * int list
   (** The variable at the path in the type of a program variable bound by
-      the opening of a package at the pattern (compared physically). *)
+      the pattern (compared physically) of a package's opening or of an
+      enclosing match arm. *)
 
 (** The definition of a hidden variable of an instantiated scheme. *)
 type wdef =

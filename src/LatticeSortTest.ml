@@ -400,6 +400,33 @@ let tests = "LatticeSort" >::: [
         QuantScope.Refused (QuantScope.ownership q_ex ~permitted:(VarSet.singleton u1) (VarSet.of_list [u1; u2]));
       assert_equal ~msg:"tied universals with both permitted is Permitted" ~printer:pr_ownership
         QuantScope.Permitted (QuantScope.ownership q_ex ~permitted:(VarSet.of_list [u1; u2]) (VarSet.of_list [u1; u2]));
+      (* Enclosure breaks a tie, and only in the direction that keeps the foreign
+         universal in scope (#1356). *)
+      List.iter (fun (outer, inner, verdict, may_pair) ->
+          let q = { q_ex with upward_of = fun x y -> x = outer && y = inner } in
+          let bvs = VarSet.singleton u1 in
+          assert_equal ~printer:pr_ownership verdict
+            (QuantScope.ownership q ~permitted:bvs (VarSet.of_list [u1; u2]));
+          List.iter (fun (x, y) ->
+              assert_equal ~printer:string_of_bool may_pair
+                (QuantScope.pair_ok q ~bvs ~upward_of:q.upward_of x y))
+            [u1, u2; u2, u1])
+        [u2, u1, QuantScope.Permitted, true; u1, u2, QuantScope.Refused, false];
+      (* A bound on the parameter can bound the enclosing index too, which the
+         invariant may not do. An index of an earlier block is no different. *)
+      LatticeDefs.with_lattice empty_poset (fun () ->
+          List.iter (fun scope ->
+              let q = make_q ~uni_v:(fun _ -> true)
+                  ~upward_of:(fun x y -> x = u2 && y = u1)
+                  ~cmp_v:(fun x y ->
+                      if x = y || scope = Same_quant then Same_quant
+                      else if x = u2 then Left_of else Right_of) () in
+              let valid = N.validate_candidate q ~bvs:(VarSet.singleton u1) in
+              let below = Leq (LVar u2, LVar u1, at 1) in
+              assert_bool "a bound by the enclosing index" (valid [below] <> None);
+              assert_bool "a bound on the enclosing index"
+                (valid [below; Leq (LVar u1, Bot, at 2)] = None))
+            [Same_quant; Left_of]);
 
       LatticeDefs.with_lattice (poset_exn [["A"]]) (fun () ->
           let ex_early = v "e_early" and u = v "e_u" and ex_late = v "e_late" in

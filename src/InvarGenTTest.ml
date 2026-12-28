@@ -11794,6 +11794,67 @@ let f : ∀n. Integer n → %s = fun x ->
       rejects Num_abduction ("let f = " ^ filter ^ "fun p l -> let ys = filter p l in hd ys");
       rejects Type_mismatch
         ("let f : ∀n, a. (a → Bool) → List (a, n) → List (a, n) = " ^ issue));
+  "#1356: a local let rec uses an order or lattice index that a match arm opens" >:: (fun () ->
+      let check ~decl ~sort ~o ~p failed =
+        let bound_by outer = Printf.sprintf "∀%s, %s[%s]. Lev %s → Lev %s → ()" o p outer p o in
+        let header = String.concat "\n" [
+          decl; "datatype Lev : " ^ sort; "datacons A : Lev Low"; "datacons B : Lev High";
+          "datatype P"; "datacons Pack : ∀" ^ o ^ ". Lev " ^ o ^ " ⟶ P";
+          "datatype Box : " ^ sort; "datacons MkBox : ∀" ^ o ^ ". Lev " ^ o ^ " ⟶ Box " ^ o;
+          "datatype Q"; "datacons PackBox : ∀" ^ o ^ ". Box " ^ o ^ " ⟶ Q";
+          "external let q : Q = \"PackBox (MkBox A)\"";
+          "external let unknown : Bool = \"true\"";
+          "external let leq : " ^ bound_by (p ^ " ≤ " ^ o) ^ " = \"fun _ _ -> ()\"";
+          "external let mk : ∀" ^ o ^ ". Lev " ^ o ^ " → ∃" ^ p ^ "[" ^ o ^ " ≤ " ^ p ^ "]. Lev "
+          ^ p ^ " = \"fun x -> x\""; ""] in
+        let f body = header ^ "let f = fun p -> " ^ body ^ "\n" in
+        let infers = assert_local_h ~run:"f (Pack B)" ~interface:"val f : P → ()" f in
+        let below = "∀k[k ≤ m]. Lev k → ()" and above = "∀k[m ≤ k]. Lev k → ()" in
+        let h = "let rec h y = leq y w in " in
+        (* The program of the issue. *)
+        infers below ("match p with Pack w -> " ^ h ^ "h w");
+        infers below ("match p with Pack w -> " ^ h ^ "(h w; h w)");
+        infers above "match p with Pack w -> let rec h y = leq w y in h w";
+        infers below ("match p with Pack w -> let rec h : ∀" ^ o ^ "[_]. Lev " ^ o
+                      ^ " → () = fun y -> leq y w in h w");
+        (* Two functions stand between the index and its use. *)
+        infers below "match p with Pack w -> let rec h y = (let rec g z = leq z w in g y) in h w";
+        infers "Lev m → Lev m"
+          "match p with Pack w -> let rec h k = if unknown then w else k in leq w (h w)";
+        (* The inner of two arms, and an arm whose index equals one outside it. *)
+        infers below ("match p with Pack v -> (match p with Pack w -> " ^ h ^ "h w)");
+        infers below ("match p with Pack v -> (match q with PackBox b -> (match b with MkBox w -> "
+                      ^ h ^ "h w))");
+        (* These patterns give [y] a type variable for its type, which has no index. *)
+        infers below "match p with Pack w -> (match (w, w) with (v, y) -> \
+                      let rec h z = leq z y in h v)";
+        infers below "match p with Pack w -> let y = w in let rec h z = leq z y in h y";
+        let rejects ?(reason = failed) body = assert_rejects body reason (f body) in
+        (* The index is opened after [h], or by another arm. *)
+        rejects "match p with Pack v -> let rec h y = leq y v in (match p with Pack w -> h w)";
+        rejects ("match p with Pack w -> " ^ h ^ "(match p with Pack v -> h v)");
+        rejects "match p with Pack v -> (match p with Pack w -> let rec h y = leq y w in h v)";
+        (* The index is opened inside [h]. *)
+        rejects "let rec h y = (match p with Pack w -> leq y w) in h B";
+        (* [h] leaves the arm, where its caller cannot name the bound. *)
+        rejects ("let g = (match p with Pack w -> " ^ h ^ "h) in g B");
+        (* The call breaks the bound. *)
+        rejects ("match p with Pack w -> " ^ h ^ "h B");
+        rejects ("match p with Pack w -> " ^ h ^ "let v = mk w in h v");
+        rejects ~reason:(Source "The written type of h is a contract")
+          ("match p with Pack w -> let rec h : ∀" ^ o ^ ". Lev " ^ o
+           ^ " → () = fun y -> leq y w in h w") in
+      check ~decl:"order Low ≤ Mid ≤ High" ~sort:"order" ~o:"o" ~p:"p" Order_abduction;
+      check ~decl:"lattice Low ≤ High, Mid" ~sort:"lattice" ~o:"f" ~p:"g" Lattice_abduction;
+      (* The index of [w] equals [f ⊔ Mid], and no type shows [f] alone. *)
+      assert_local_h ~run:"f (Pack (MkBox B))" ~interface:"val f : P → ()" (fun body ->
+          "lattice Low ≤ High, Mid\ndatatype Lev : lattice\ndatacons B : Lev (High ⊔ Mid)\n\
+           datatype Box : lattice\ndatacons MkBox : ∀f. Lev f ⟶ Box f\n\
+           datatype P\ndatacons Pack : ∀f. Box (f ⊔ Mid) ⟶ P\n\
+           external let leq : ∀f, g[g ≤ f]. Lev g → Lev f → () = \"fun _ _ -> ()\"\n\
+           let f = fun p -> " ^ body ^ "\n")
+        "∀k[k ≤ m]. Lev k → ()"
+        "match p with Pack b -> (match b with MkBox w -> let rec h y = leq y w in h w)");
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\

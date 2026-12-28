@@ -120,6 +120,10 @@ let create q_ops =
   let param_renaming v = Hashtbl.mem param_ren v in
   let find_b i = Hashtbl.find_all chi_b i in
   let find_b_of_v v = Hashtbl.find v_b v in
+  (* A parameter is enclosed by what encloses its predicate variable. *)
+  let owner v = try find_b_of_v v with Not_found -> v in
+  let q_ops = { q_ops with
+                upward_of = fun v1 v2 -> q_ops.upward_of (owner v1) (owner v2) } in
   let find_chi b = Hashtbl.find b_chi b in
   let rec add_bchi b i ~posi ~chiK =
     Hashtbl.replace v_b b b;
@@ -209,10 +213,7 @@ let forget_places q answers =
   q.places := VarMap.filter (fun v _ ->
       var_sort v <> Type_sort || VarSet.mem v mentioned) !(q.places)
 
-let upward_of q v1 v2 =
-  let b1 = try q.find_b_of_v v1 with Not_found -> v1 in
-  let b2 = try q.find_b_of_v v2 with Not_found -> v2 in
-  q.op.upward_of b1 b2
+let upward_of q = q.op.upward_of
 
 let pred_of_id q i =
   let kind = if q.is_chiK i then Pred.Postcondition else Pred.Invariant in

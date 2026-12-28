@@ -10,14 +10,20 @@ type ownership =
   | Permitted  (** Every maximal universal belongs to the permitted set. *)
   | Refused    (** At least one maximal universal lies outside the permitted set. *)
 
+(** [later q v w]: [w] lies [Right_of] [v] in the prefix, or it ties with [v]
+    and [v] encloses it. A match arm can open an index in the same block as the
+    parameter that the index bounds (#1356). *)
+val later : Defs.quant_ops -> Defs.var_name -> Defs.var_name -> bool
+
 (** Classify the free variables [vs] of a derived consequence against
     [permitted].
 
-    A variable of [vs] is maximal when no other variable of [vs] lies
-    [Right_of] it. Maximality is decided over all variables before universals
-    are selected, so a later existential shields an earlier universal. Every
-    maximal universal must belong to [permitted]: a tie under [Same_quant] or
-    [Same_params] gets the same decision in either name order (#385). *)
+    A variable of [vs] is maximal when no other variable of [vs] is {!later}.
+    Maximality is decided over all variables before universals are selected, so
+    a later existential shields an earlier universal. Every maximal universal
+    must belong to [permitted]: a tie under [Same_quant] or [Same_params] that
+    enclosure does not break gets the same decision in either name order
+    (#385). *)
 val ownership :
   Defs.quant_ops -> permitted:Defs.VarSet.t -> Defs.VarSet.t -> ownership
 
@@ -25,7 +31,10 @@ val ownership :
 val var_ok : Defs.quant_ops -> bvs:Defs.VarSet.t -> Defs.var_name -> bool
 
 (** Whether a pair of distinct variables may appear together in an abduction
-    candidate for [bvs] under [upward_of]. *)
+    candidate for [bvs]. A universal outside [bvs] has to enclose the other
+    variable, as [upward_of] tells. The prefix does not show that: it also puts
+    the universals of siblings first, and an enclosing one can share the block of
+    the other variable (#1356). *)
 val pair_ok :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
