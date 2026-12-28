@@ -486,11 +486,12 @@ let parameters body =
 
 (* The {!parameters} of a definition of the type [ty], and those of the
    functions that its result shows, such as [k] in [((fun k -> ?), True)]
-   (#1267), each with its type in [ty]. *)
+   (#1267), each with its type in [ty]. A function that does not hold the hole is
+   left out, since the report does not show its parameters. *)
 let parameter_types body ty =
   let bound = bound_names body in
   let rec visit local e ty = match e, ty with
-    | Terms.(Lam (_, [PVar (v, _), [], body], _), Fun (a, b)) ->
+    | Terms.(Lam (_, [PVar (v, _), [], body], _), Fun (a, b)) when Terms.expr_holes body <> [] ->
       ((if List.length (List.filter ((=) v) bound) = 1 then Some v else None), a)
       :: visit local body b
     | Terms.(Letin (_, PVar (h, _), e, rest, _) | Letrec (_, _, h, e, rest, _)), _ ->
@@ -3000,6 +3001,11 @@ let claims_in_a_local_function =
     (* The two parameters [k] have nothing to do with each other. *)
     {|let f = fun u -> let rec h = fun k -> (fun x -> let _ = neg x in x) ? in let rec c = fun k -> below (h k) 3 in let _ = h 5 in 0|},
     [any "k"], [at_most_3], "k k+1 k-1 -k 4-k";
+    (* The inner [k] is no parameter that the hole can use. Nothing asks for an
+       integer here, so all these fillings fit. *)
+    {|let f = fun k -> let _ = k + 1 in let rec g = fun a -> (?, (fun k -> if k then 0 else 0)) in g True|},
+    [any "a"; "k", Terms.(TCons (CNam "Integer", [num (NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, "m")))]))],
+    [], "bool pair fun a";
   ]
 
 let claimed ?(requires = []) parameters goal r =
