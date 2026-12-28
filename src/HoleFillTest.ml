@@ -1364,7 +1364,6 @@ let reachable = "#1151: an arm that a filling can make unreachable"
 let package_beside = "#1210: a package that the definition infers"
 let packed_match = "#1254: a match in a package, which inference can also pack branch by branch"
 let packed_apart_match = "#1318: a package whose branches have no common type"
-let empty_package = "a bound beneath a let whose package can have no value"
 let package_choice = "#1210: a package whose other content inference takes for the hole's"
 let other_call = "#1267: a recursive call whose result has another index"
 let local_call = "#1317: a call of a local function at another type"
@@ -1673,17 +1672,8 @@ let families = [
     callers = false;
     generate = (fun g ->
       package_functions ^ sp "let f = fun u -> (fun x -> %s) ?" (package_calls g));
-    marks = "=rrr-rr---=r=rr-!!!--rr-rrr-r=";
-    known = [
-      empty_package, List.map (fun (source, verdict) -> package_functions ^ source, verdict) [
-        {|let f = fun u -> (fun x -> let _ = below x 3 in let a = root u in let b = a in let _ = below 1 x in 0) ?|},
-        Excludes "u+1";
-        {|let f = fun u -> (fun x -> let _ = Two (x, 4) in let (a, b) = span x in let _ = Two (x, 4) in let _ = below x 3 in 0) ?|},
-        Excludes "4 u u+1 u-1 -u 4-u";
-        {|let f = fun u -> (fun x -> let a = root u in let b = a in let (a, b) = span u in let _ = (match u with y when u <= 3 -> (let _ = positive (neg x) in 0) | _ -> 0) in 0) ?|},
-        Excludes "-u";
-      ];
-    ] };
+    marks = "=rrr-rr---=r=rr-===--rr-rrr-r=";
+    known = [] };
   { name = "a package of a parameter"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       package_functions ^ sp "let f = fun u v z -> (fun x -> %s) ?" (packed_apart g));
@@ -3344,6 +3334,11 @@ let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | Fals
   {|let f = fun u -> (fun x -> let k = efunction y -> (let r = root x in let _ = Two (x, 4) in r) in 0) ?|},
   "minus";
   {|let f = fun u -> (fun x -> let (a, b) = span (neg x) in let _ = Two (x, 4) in 0) ?|}, "(neg four)";
+  (* Nor does [u] have to be 0, or [v] to be 4, in any of these (#1337). *)
+  {|let f = fun u -> (fun x -> let a = root u in let _ = Two (u, 0) in 0) ?|},
+  "(let _ = positive (neg u + -1) in 0)";
+  {|let f = fun u v -> (fun x -> let _ = v + 1 in let a = root u in let _ = Two (v, 4) in 0) ?|},
+  "(let _ = positive (neg u + -1) in let _ = positive (neg v) in 0)";
 ]
 
 (* A function in scope that returns a package changes no report. *)
@@ -3387,6 +3382,31 @@ let package_reports = [
   "Integer 4", "four";
   {|let f = fun u -> (fun x -> let _ = Two (x, 4) in let y = root x in let z = root y in let _ = Two (x, 4) in 0) ?|},
   "Integer 4", "four";
+  (* The same for bounds and for the type of [u] (#1337). *)
+  {|let f = fun u -> (fun x -> let (a, b) = pk u in let _ = below 1 x in 0) ?|},
+  "Integer k, 1 ≤ k", "four";
+  {|let f = fun u -> (fun x -> let a = upz u in let _ = below 1 x in 0) ?|},
+  "Integer k, 1 ≤ k", "four";
+  {|let f = fun u -> (fun x -> let _ = positive u in let a = root u in let _ = below 1 x in 0) ?|},
+  "Integer k, 1 ≤ k, 0 ≤ n", "four";
+  {|let f = fun u -> (fun x -> let _ = positive u in let a = root u in let _ = Two (u, 0) in 0) ?|},
+  "any type", "True";
+  {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> (fun x -> let a = root u in let _ = below 1 x in True) ?|},
+  "Integer k, 1 ≤ k", "four";
+  (* Inference packs the branches of [k], which open packages that always have a
+     value. *)
+  {|let f = fun u v z -> (fun x -> let k = efunction y -> (match y with True -> pk z | False -> pk z) in let _ = z + 1 in let _ = Two (x, z) in positive z) ?|},
+  "Integer n, 0 ≤ n", "z";
+  (* The hole runs only where [a] has a value, and [u] is 0 there. *)
+  {|let f = fun u -> let a = root u in let _ = Two (u, 0) in ?|}, "any type", "True";
+  (* The hole can count on the value of [a], and [x] follows no let that opens
+     a package in the other two. *)
+  {|let f = fun u -> let a = root u in (fun x -> let _ = below 1 x in 0) ?|},
+  "Integer k, 1 ≤ k", "four";
+  {|let f = fun u -> (fun x -> let _ = (let a = root u in 0) in let _ = below 1 x in 0) ?|},
+  "Integer k, 1 ≤ k", "four";
+  {|let f = fun u -> (fun x -> let g = fun y -> below 1 x in let a = root u in g 0) ?|},
+  "Integer k, 1 ≤ k", "four";
   (* The program itself fixes the types of [u], [c] and [d]. *)
   {|let f : ∀n. Integer n → Bool = fun u -> (fun x -> let k = efunction y -> u in let r = k True in let _ = below u r in let _ = Two (x, 0) in True) ?|},
   "Integer 0", "zero";
@@ -3396,6 +3416,68 @@ let package_reports = [
   {|let f = fun u z -> let k = efunction y -> (match y with True -> 0 | False -> (match u with True -> z | False -> 1)) in let z = True in ?|},
   "any type", "z";
 ]
+
+(* The conditions on what follows a let whose package can have no value (#1337).
+   Each program has its report, the fillings that inference accepts, and one
+   that it does not. *)
+let conditional_reports = [
+  (* The accepted fillings make [u] negative, or [x] positive where [u] is not. *)
+  {|let f = fun u -> (fun x -> let _ = below x 3 in let a = root u in let _ = below 1 x in 0) ?|},
+  "Integer k, k ≤ 3, 0 ≤ n ⟹ 1 ≤ k",
+  ["(let _ = positive (neg u + neg 1) in minus)"; "(u + 1)"; "u"], "four";
+  {|let f = fun u -> (fun x -> let _ = below x 3 in let a = root u in let b = a in let _ = below 1 x in 0) ?|},
+  "Integer k, k ≤ 3, 0 ≤ n ⟹ 1 ≤ k",
+  ["(let _ = positive (neg u + neg 1) in minus)"; "(u + 1)"; "u"], "four";
+  (* [span 4] has no value, so the last bound asks for nothing. *)
+  {|let f = fun u -> (fun x -> let _ = Two (x, 4) in let (a, b) = span x in let _ = Two (x, 4) in let _ = below x 3 in 0) ?|},
+  "Integer 4", ["four"], "zero";
+  {|let f = fun u -> (fun x -> let a = root u in let b = a in let (a, b) = span u in let _ = (match u with y when u <= 3 -> (let _ = positive (neg x) in 0) | _ -> 0) in 0) ?|},
+  "Integer k, n ≤ 3 ∧ 0 ≤ n ⟹ 0 ≤ -k", ["minus"; "(neg u)"], "True";
+  (* The second package has a value wherever the first one does. *)
+  {|let f = fun u -> (fun x -> let a = root u in let b = root a in let _ = below 1 x in 0) ?|},
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "True";
+  (* What the first package proves of [a] asks nothing of the hole. *)
+  {|let f = fun u -> (fun x -> let a = root u in let (b, c) = span u in let _ = positive a in let _ = below 1 x in 0) ?|},
+  "Integer k, n ≤ 3 ∧ 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "True";
+  (* An equation of indices has the condition too, and [u] is not the hole. *)
+  {|let f = fun u -> (fun x -> let _ = Two (x, 0) in let a = root u in let _ = positive (neg a) in let _ = Two (x, u) in 0) ?|},
+  "Integer 0", ["0"], "four";
+  (* What follows the let does not show that the package has a value. What comes
+     before it is asked in any case. *)
+  {|let f = fun u -> (fun x -> let a = root u in let _ = positive u in let _ = below 1 x in 0) ?|},
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(let _ = positive (neg u + -1) in minus)"], "True";
+  {|let f = fun u -> (fun x -> let _ = below 1 x in let a = root u in let _ = below x 3 in 0) ?|},
+  "Integer k, 1 ≤ k, 0 ≤ n ⟹ k ≤ 3", ["1"; "(let _ = positive (neg u + -1) in four)"], "zero";
+  (* The bound holds where typing puts it, in the body of [g]. *)
+  {|let f = fun u -> (fun x -> let g = fun y -> (let a = root u in below 1 x) in let _ = g 0 in 0) ?|},
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "True";
+  (* Beside a match that inference packs, whole and branch by branch. *)
+  {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> 0 | False -> 1) in let a = root u in let _ = below 1 x in 0) ?|},
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "True";
+  {|let f = fun u z -> (fun x -> let k = efunction y -> (match y with True -> pk z | False -> pk z) in let a = root u in let _ = below 1 x in 0) ?|},
+  "Integer i, 0 ≤ k ⟹ 1 ≤ i", ["four"; "(u + 1)"], "True";
+  {|let f : ∀n. Integer n → Bool = fun u -> (fun x -> let a = root u in let _ = below 1 x in True) ?|},
+  "Integer k, 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], "zero";
+  (* The arm can run only where [root u] has a value, and the report cannot say
+     that [u + 1 <= x] is asked only there. *)
+  {|let f = fun u -> (fun x -> let a = root u in match u with y when x <= u -> assert false | _ -> 0) ?|},
+  "unavailable: hole requirement depends on an unresolved branch",
+  ["(u + 1)"; "(let _ = positive (neg u + -1) in u)"], "u";
+  (* The guard has a precondition of its own. *)
+  {|external let nonneg_id : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
+let f = fun u -> (fun x -> let a = root u in match x with y when x <= nonneg_id 0 -> assert false | _ -> 1) ?|},
+  "unavailable: hole requirement depends on an unresolved branch",
+  ["four"; "(u + 1)"], "zero";
+]
+
+let check_conditional_report (source, report, fit, unfit) =
+  let source = package_functions ^ source in
+  assert_equal ~msg:source ~printer:Fun.id report
+    (Option.fold ~none:"no report" ~some:show_report (report_of source));
+  List.iter (fun filling ->
+      assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
+        (fill source filling)) fit;
+  assert_bool (unfit ^ " in " ^ source) (fill source unfit <> Accepted)
 
 let check_package_report (source, report, filling) =
   let source = package_functions ^ source in
@@ -3800,6 +3882,8 @@ let tests = suite_name >::: [
         List.iter check_escape escapes);
     "#1318: reports that hold beside a package" >:: (fun () ->
         List.iter check_package_report package_reports);
+    "#1337: what holds only where a package has a value" >:: (fun () ->
+        List.iter check_conditional_report conditional_reports);
     "#1211: a let that could open a package" >:: (fun () ->
         List.iter check_let_report let_reports;
         check_opened_let ());

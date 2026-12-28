@@ -192,6 +192,8 @@ In `let f : ∀n. Integer n → Bool = fun u -> let p = ? in assert num p <= u; 
 
 A requirement can also hold only on some inputs. In `fun u -> (fun x -> match u with y when u <= 10 -> positive x | _ -> True) ?`, where `positive` takes an `Integer n` with `0 ≤ n`, the hole must be nonnegative only when `u` is at most 10. The report then has the line `conditionally requires: n ≤ 10 ⟹ 0 ≤ k`, where `n` is the index of `u` and `k` that of the hole, and `10 + -1 * u` fills the hole.
 
+The same holds after a `let` that opens an existential type which can be empty. With `root : ∀n. Integer n → ∃k[0 ≤ k ∧ k ≤ n]. Integer k`, a negative argument gives no result, so what follows `let a = root u in` can only fail where `0 ≤ n`. In `fun u -> (fun x -> let a = root u in positive x) ?` the report has `conditionally requires: 0 ≤ n ⟹ 0 ≤ k`. If the program asks for `0 ≤ n` before the `let`, the requirement needs no condition. Where the condition cannot be stated exactly, the hole gets no report.
+
 Under `-holes_json`, such implications are listed in `conditional_requires`, each with a `premise` and a `conclusion`, and never in `requires`. The field is absent when there are none.
 
 An arm `assert false` must not run. So in `fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?` the report has `requires: 1 ≤ n`, where `n` is the index of the hole. When the known facts leave more than one comparison of the arm's condition open, the hole gets no report.

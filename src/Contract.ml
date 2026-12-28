@@ -621,19 +621,20 @@ let integer_row (vars, cst) =
     then ceiling_num cst else cst in
   vars, rounded, rounded =/ cst
 
-(* Whether [chosen] and [inner] have values that meet every clause, whatever
-   values that meet [facts] the other variables take. A clause is an atom with
-   its premise. A value of an [inner] variable may depend on all the others,
-   and that of a [chosen] one on all but [later].
+(* What is left to show for [chosen] and [inner] to have values that meet every
+   clause, whatever values that meet [facts] the other variables take. A clause
+   is an atom with its premise. A value of an [inner] variable may depend on all
+   the others, and that of a [chosen] one on all but [later].
 
    Each variable is eliminated only by a step that leaves it a value: an
    equation defines it, or each of its lower bounds is paired with each of its
    upper bounds. An integer has to fit between them. For [x <= a v] and
    [b v <= y] over the integers, one does where [(a-1) (b-1) <= a y - b x]
    (the dark shadow of the Omega test), and with [a] or [b] equal to 1 only
-   there. The clauses left must follow from [facts]. The answer is [false]
-   whenever such a step is missing or a solver stops at a limit. *)
-let has_witnesses ?(entails = fun premise goal -> unimplied_checked ~round_int:true premise goal)
+   there. The answer has the clauses left that [facts] do not prove. Where they
+   hold, the values exist. It is [None] whenever such a step is missing or a
+   solver stops at a limit. *)
+let eliminate_witnesses ?(entails = fun premise goal -> unimplied_checked ~round_int:true premise goal)
     ~facts ~chosen ~inner ~later clauses =
   let open Num in
   let zero = num_of_int 0 and one = num_of_int 1 in
@@ -775,8 +776,41 @@ let has_witnesses ?(entails = fun premise goal -> unimplied_checked ~round_int:t
     if List.exists (fun (prem, a) ->
         mentions chosen a && not (VarSet.disjoint later (fvs_formula (a :: prem)))) clauses
     then raise Undecided;
-    List.fold_left eliminate clauses (VarSet.elements chosen) = []
-  with Undecided | NumDefs.Coefficient_overflow _ -> false
+    Some (List.fold_left eliminate clauses (VarSet.elements chosen))
+  with Undecided | NumDefs.Coefficient_overflow _ -> None
+
+let has_witnesses ?entails ~facts ~chosen ~inner ~later clauses =
+  eliminate_witnesses ?entails ~facts ~chosen ~inner ~later clauses = Some []
+
+(* [0 <= n] for the row [-n <= 0] that the elimination gives. The atom stays as
+   it is where a side would need a coefficient that does not fit. *)
+let with_positive_sides a = match a with
+  | Terms.A (Num_atom (NumDefs.Leq (t1, t2, loc))) ->
+    (try
+       match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
+       | None -> a
+       | Some (vars, cst) ->
+         let open Num in
+         let zero = num_of_int 0 in
+         let side vars cst = term_of_linear (vars, max_num cst zero) in
+         let minus = List.map (fun (v, c) -> v, minus_num c) in
+         let left, right = List.partition (fun (_, c) -> c >/ zero) vars in
+         Terms.A (Num_atom (NumDefs.Leq
+                              (side left cst, side (minus right) (minus_num cst), loc)))
+     with NumDefs.Coefficient_overflow _ -> a)
+  | _ -> a
+
+(* The dark shadow can ask for more than a value needs, so the atoms have to
+   prove what the elimination leaves. *)
+let project ~inner atoms =
+  match eliminate_witnesses ~facts:[] ~chosen:VarSet.empty ~inner ~later:VarSet.empty
+          (List.map (fun a -> [], a) atoms) with
+  | None -> None
+  | Some clauses ->
+    let left = List.map snd clauses in
+    match unimplied_checked ~round_int:true atoms left with
+    | Unimplied [] | Unsat_premise -> Some (List.map with_positive_sides left)
+    | Unimplied _ | Limit _ -> None
 
 (* Whether integers for the [inner] variables exist wherever rational ones do,
    at integer values of the other variables. Each side of an atom has to be a
