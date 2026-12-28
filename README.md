@@ -244,13 +244,15 @@ The hole's value can depend on the variables in its scope. In `fun u -> (fun x -
 
 An arm can also need a type that the goal does not show. In `fun u -> (fun x -> match u with TBool -> (let _ = Two (x, True) in 0) | _ -> 0) ?`, where `TBool` has the type `Tag Bool` and `Two` takes two values of one type, only a Boolean in the hole keeps the first arm reachable. Such a hole is reported as unavailable.
 
+So is a hole in an arm whose pattern fixes a type that nothing else determines. In `fun x -> let m = fun s -> (match s with TBool -> (let _ = Two (x, ?) in 0) | TInt -> 0) in 0`, the goal would be the type of `x`. But `True` fits too: nothing uses `m`, so inference can give `s` the type `Tag a` where `x` has the type `a`. With `let rec m`, whose type is general, or with a signature that says what `s` is, the hole has its report.
+
 With `-allow_dead_code`, the check is off and no report has the note.
 
 #### Holes of any type
 
 A hole that nothing constrains has any type, and then the types of the variables in its scope fit too. In `fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)`, where `Two` takes two values of one type, `0` fills the hole but `k` does not, since it is an integer in one call and a boolean in the other. The report therefore says that the hole is unavailable.
 
-To decide this, `invargent` tries fillings built from the scope. Where the check cannot tell, the report stays "any type". This is so where two arms of a `match` contradict each other's types. If the compiler has also [stopped following calls](#the-result-of-a-local-function), the hole is unavailable.
+To decide this, `invargent` tries fillings built from the scope. Where the check cannot tell, the report stays "any type". This is so where two patterns give one type different shapes that contain type variables, such as `(a, b)` and `a → b`. If the compiler has also [stopped following calls](#the-result-of-a-local-function), the hole is unavailable.
 
 The types of the fillings can grow exponentially, as when `fun t -> g (g t)` is itself composed in the same way a few times over. As it tries the fillings for one hole, the check walks at most a million type constructors and variables. Past that, it reports the hole as unavailable. The count leaves out two kinds of copies: the types of the variables in scope, which the check copies once beforehand, and the types at the calls, which it copies once in each of its passes over the definition.
 
