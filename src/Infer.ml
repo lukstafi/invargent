@@ -13638,10 +13638,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       | TCons ((Extype _ as k), _) when List.mem x packed_vars ->
                         Cons (k, [Var (x, loc)], loc)
                       | _ -> Var (x, loc)) typ_schs in
-                  let gvs, phi = List.fold_left (fun (gvs, phi) (_, (vs, psi, _)) ->
-                      add_vars vs gvs,
-                      phi @ List.filter (fun a -> not (List.mem a phi)) psi)
-                      (VarSet.empty, []) typ_schs in
+                  (* [phi] can relate the indices of two variables, which their
+                     own schemes need not mention. *)
+                  let gvs = List.fold_left (fun gvs (_, (vs, _, _)) -> add_vars vs gvs)
+                      (fvs_formula phi) typ_schs in
                   let tys = List.map (fun (_, (_, _, ty)) -> ty) typ_schs in
                   let vars = List.map (fun (x, _) -> PVar (x, loc)) typ_schs in
                   let p', body, ty = match vars, packed, tys with

@@ -27453,6 +27453,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            ^ "external let same : ∀i. Cell i → Cell i → Bool = \"fun _ _ -> true\"\n"
            ^ "external let small : ∀i[i ≤ 5]. () → Cell i = \"fun _ -> 5\"\n"
            ^ "external let three : Cell 3 = \"3\"\nexternal let four : Cell 4 = \"4\"\n" in
+         let pair = "external let pair : ∀i, j[i ≤ j]. (Cell i, Cell j) = \"(1, 2)\"\n" in
          let issue = "let a, b = (fun x -> need (dbl x)), 1\n" in
          List.map (fun (label, program, expected) ->
              label >:: (fun () ->
@@ -27482,6 +27483,11 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               ^ "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\n"
               ^ "let (Hid w, a) = (Hid 1, (fun x -> need (dbl x)))\n",
             ["w", "∃a.a"; "a", "∀k[k ≤ 3]. Cell k → Bool"];
+            "a pair whose indices are related", cell ^ pair ^ "let (a, b) = pair\n",
+            ["a", "∀n. Cell n"; "b", "∀k. Cell k"];
+            "a pattern that hides a type beside related indices", cell ^ pair
+              ^ "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet (Hid w, (a, b)) = (Hid 1, pair)\n",
+            ["w", "∃a.a"; "a", "∀n. Cell n"; "b", "∀k. Cell k"];
             "a bound between two scaled indices", cell
               ^ "let a, b = (fun x y -> le (dbl x) (dbl y)), 1\n",
             ["a", "∀i, j[2 i ≤ 2 j]. Cell i → Cell j → Bool"];
