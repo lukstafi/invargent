@@ -1670,7 +1670,7 @@ let families = [
       let written = pick g [""; ""; " : ∀n, k. Integer n → Integer k → Bool";
                             " : ∀a, b. a → b → Bool"] in
       sp "let f%s = fun u z -> %s" written (packed_branches g));
-    marks = "-r--r---=-r-=--=-=----=--r-=r!";
+    marks = "-r--r---=rr-=--=-=----=--r-=r!";
     known = [
       packed_match, [
         (* Any type fits the hole, but the branches make [z] 0. *)

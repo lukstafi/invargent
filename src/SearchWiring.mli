@@ -46,3 +46,7 @@ val settings_of_globals : unit -> Invargent_search.Settings.t
     [settings.sort_negatives_after] does not match it. *)
 val earlier_guard_schedule :
   Invargent_search.Settings.t -> Invargent_search.Settings.t option
+
+(** The settings for retrying after a pass missed the parameters of a package
+    that an arm opens (#1355). *)
+val linked_packages : Invargent_search.Settings.t -> Invargent_search.Settings.t

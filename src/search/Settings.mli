@@ -80,6 +80,9 @@ type t = {
       [budget] while visiting semantically new states. *)
   nodeadcode : bool;
   (** Reject unreachable source arms when no observer callback overrides it. *)
+  link_packages : bool;
+  (** Let an arm that opens a package use the parameters of the package, and
+      wait for its initial answer (#1355). A second attempt sets it. *)
   supplier_pass : unit -> bool;
   (** Whether the supplier-pass strategy is enabled, queried without marking
       it reached; numeric convergence marks reach when tighter supplier caps

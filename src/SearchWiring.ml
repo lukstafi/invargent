@@ -167,6 +167,9 @@ let earlier_guard_schedule (settings : Settings.t) : Settings.t option =
   then Some { settings with sort_negatives_after = base }
   else None
 
+let linked_packages (settings : Settings.t) : Settings.t =
+  { settings with link_packages = true }
+
 let trace_solve_end = Trace.solve_end ~active_work:GuardBudget.active_guard_work
 
 let settings_of_globals () : Settings.t = {
@@ -204,6 +207,7 @@ let settings_of_globals () : Settings.t = {
   check_negatives = !SearchConfig.neg_constrns;
   pure_lattice_bypass = !SearchConfig.pure_lattice_budget_bypass;
   nodeadcode = !Defs.nodeadcode;
+  link_packages = false;
   supplier_pass = (fun () -> Strategy.is_enabled Strategy.supplier_pass);
   hidden_extremum_rows = max 20_000 !GuardBudget.search_max_rows;
   integer_witnesses = (fun ~facts ~inner clauses ->

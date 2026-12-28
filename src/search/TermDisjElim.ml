@@ -6,7 +6,9 @@ open Defs
 open Terms
 open Aux
 
-let antiunif ~more_existential q ~bvs ts =
+(* A branch open at a type variable takes the head of the others. It also takes
+   an index of theirs that satisfies [borrow], and a fresh one otherwise. *)
+let antiunif ?(borrow = fun _ -> false) ~more_existential q ~bvs ts =
   let is_uni =
     if more_existential then q.uni_v
     else (fun v -> q.uni_v v && not (VarSet.mem v bvs)) in
@@ -63,15 +65,23 @@ let antiunif ~more_existential q ~bvs ts =
              (function TCons (n2, _) when Some n2=n -> true
                      | TVar v -> not (is_uni v) | _ -> false) ts
         then
-          let n, args = unsome
-              (find_map (function TCons (n, a) -> Some (n,a)
-                                | _ -> None) ts) in
+          let fields = List.filter_map (function
+              | TCons (_, args) -> Some args | _ -> None) ts in
+          let borrowed t = not (typ_is_type t) && borrow t in
+          let args =
+            try List.find
+                  (List.for_all (fun t -> typ_is_type t || borrow t)) fields
+            with Not_found -> List.hd fields in
+          let n = unsome n in
           let usb, avs = List.fold_left
               (fun (sb, avs as acc) -> function
                  | TVar v ->
-                   let vs = List.map
-                       (fun t -> fresh_var (typ_sort t)) args in
-                   let t = TCons (n, List.map (fun v->TVar v) vs) in
+                   let vs, args = List.fold_right (fun t (vs, args) ->
+                       if borrowed t then vs, t :: args
+                       else
+                         let v = fresh_var (typ_sort t) in
+                         v :: vs, TVar v :: args) args ([], []) in
+                   let t = TCons (n, args) in
                    let usb =
                      update_sb
                        ~more_sb:(VarMap.singleton v (t, dummy_loc))
@@ -130,7 +140,7 @@ module EqsSet =
 let eqs_of_list l =
   List.fold_right EqsSet.add l EqsSet.empty
 
-let disjelim_typ ~more_existential q ~bvs ~target brs =
+let disjelim_typ ?borrow ~more_existential q ~bvs ~target brs =
   let cmp_k (v1,_) (v2,_) = compare v1 v2 in
   let brs = List.map (List.sort cmp_k) brs in
   let empty_brs = List.map (fun _ -> []) brs in
@@ -154,7 +164,7 @@ let disjelim_typ ~more_existential q ~bvs ~target brs =
       let usb, gs = fold_map
         (fun usb (v,(ts,lcs)) ->
           let ts = List.map (subst_typ usb) ts in
-          let gvs,gt,usb',tss = antiunif ~more_existential q ~bvs ts in
+          let gvs,gt,usb',tss = antiunif ?borrow ~more_existential q ~bvs ts in
           update_sb ~more_sb:usb' usb, (v, gvs, gt, tss, lcs))
         VarMap.empty gs in
       let avs = concat_map (fun (_,vs,_,_, _) -> vs) gs in
@@ -323,10 +333,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       let residuum =
         solve ~use_quants:false q residuum in
 
+      (* When the branches differ in an index, the answer has a new name for it,
+         and an open branch has none to keep. It takes the index of another
+         branch, which meets every demand that the other one meets (#1355). *)
+      let borrow t = keep_indices && VarSet.for_all up_of_anchor (fvs_typ t) in
       (* [avs] contains variables introduced by anti-unification, also
          of sorts other than "type" *)
       let usb, avs, ty_ans, eqs =
-        disjelim_typ ~more_existential:settings.Settings.more_existential q ~bvs ~target
+        disjelim_typ ~borrow
+          ~more_existential:settings.Settings.more_existential q ~bvs ~target
           (List.map (fun (_, br) -> varmap_to_assoc br.cnj_typ) brs) in
       let target_vs =
         try fvs_typ (fst (List.assoc target ty_ans))

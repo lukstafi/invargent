@@ -70,6 +70,7 @@ type u_subst_branch = {
 type subst_branch = {
   is_nonrec : bool;
   chi_pos : chi_use list;
+  chiK_neg : chiK_use list;
   chiK_pos : chiK_use list;
   prem : Terms.formula;
   concl : Terms.formula;

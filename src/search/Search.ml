@@ -214,6 +214,7 @@ module Make
     allow_fractional : NumDefs.atom -> bool;
     init_solution : solution;
     mutable last_round : int;
+    mutable misses_parameters : bool;
   }
 
   let session_loc s fallback =
@@ -443,6 +444,7 @@ module Make
       allow_fractional;
       init_solution;
       last_round = -1;
+      misses_parameters = false;
     }
 
   let quantifier s = s.q
@@ -451,6 +453,13 @@ module Make
   let is_rec_exchi s = s.is_rec_exchi
   let last_round s = s.last_round
   let set_last_round s r = s.last_round <- r
+  let misses_parameters s = s.misses_parameters
+
+  (* Whether an arm that returns into the packages [own] opens another package
+     of a definition that is not recursive. *)
+  let opens_other (s : session) own (u : chiK_use) =
+    own <> [] && not (s.is_rec_exchi (Pred.id u.pred))
+    && not (List.exists (fun (v : chiK_use) -> Pred.equal v.pred u.pred) own)
 
   let run_with (s : session) ~branches initial_state =
     let settings = s.settings in
@@ -531,6 +540,26 @@ module Make
             else Some { br with concl = allconcl }) brs1 in
         let guard =
           Pred.Map.fold (fun _ (_, cnj) acc -> acc @ cnj) sol1 [] in
+        (* What an arm opens is a package of the enclosing definition, and all
+           uses of the package have the parameters of its postcondition. The
+           constraints say so only through the type of the [efunction], in
+           branches that the arm does not reach (#1355). In a recursive
+           definition an arm can open another instance of the package. *)
+        let opened (br : subst_branch) =
+          if not settings.link_packages then []
+          else List.filter_map (fun (u : chiK_use) ->
+              if opens_other s br.chiK_pos u then
+                Option.map (fun (_, post) -> u, post) (Pred.Map.find_opt u.pred rol1)
+              else None) br.chiK_neg in
+        let own_params br = concat_map (fun ((u : chiK_use), post) ->
+            List.filter_map (function
+                | Eqty (v, tpar, _) when v = tdelta' ->
+                  Some (Eqty (u.param, tpar, u.loc))
+                | _ -> None) post) (opened br) in
+        (* The initial answer for a package joins the arms whose type is known.
+           An arm that opens a package without an answer waits for it. *)
+        let opens_unknown br = List.exists (fun (_, post) ->
+            not (VarSet.mem delta (fvs_formula post))) (opened br) in
         let bvs = Quantifier.bparams q in
         let pc_step_res : (postcond_step, failure) result =
           if not facts.postconditions then
@@ -544,11 +573,18 @@ module Make
                 List.map (fun (p, ans) -> p, ans, []) (Pred.Map.bindings rol1);
             }
           else
+            let () =
+              if not settings.link_packages
+              && List.exists (fun (br : subst_branch) ->
+                  List.exists (opens_other s br.chiK_pos) br.chiK_neg) verif_brs
+              then s.misses_parameters <- true in
             let g_collect broad =
               collect (concat_map (fun (br : subst_branch) ->
-                  if br.is_nonrec || broad then
+                  if (br.is_nonrec || broad)
+                  && not (facts.initial && opens_unknown br) then
                     List.map (fun (u : chiK_use) ->
-                        let phi = Eqty (tdelta, u.arg, u.loc) :: br.prem @ br.concl in
+                        let phi = Eqty (tdelta, u.arg, u.loc)
+                                  :: own_params br @ br.prem @ br.concl in
                         Pred.id u.pred, (br.prem, phi)) br.chiK_pos
                   else []) verif_brs) in
             let g_rol_map = g_collect (not facts.initial) in
@@ -1018,8 +1054,20 @@ module Make
                   st.arm_types = [] ||
                   try MS.implies q (Lazy.force res_state) st.arm_types
                   with Contradiction _ -> false in
+                (* Likewise for the parameters that the arms relied on. *)
+                let own_params_hold () = List.for_all (fun br ->
+                    match own_params br with
+                    | [] -> true
+                    | params ->
+                      (* An arm that no value reaches relies on nothing. *)
+                      match MS.satisfiable q (Lazy.force res_state) br.prem with
+                      | exception Contradiction _ -> true
+                      | state ->
+                        try MS.implies q state params
+                        with Contradiction _ -> false) brs1 in
                 let reproduced =
-                  repeated && not pc.dissoc_abdsj && arm_types_hold in
+                  repeated && not pc.dissoc_abdsj && arm_types_hold
+                  && own_params_hold () in
                 (* An arm that returns an outer variable looks open when the
                    uses that type the variable stand under a further premise,
                    such as an unpacked result. Its index is then fresh in
@@ -1036,13 +1084,19 @@ module Make
                 (* When only dissociated indices keep this pass from converging,
                    the next one would repeat it. The answer states an index
                    for an open branch, which the branch can take when no atom
-                   constrains its own, for as long as the answer stands. *)
+                   constrains its own, for as long as the answer stands. A
+                   caller's demand on the result can be unmet only because the
+                   open branch had an index of its own. The pass that takes the
+                   index then meets the demand, and its answer can differ from
+                   the last one. *)
                 let keep_indices =
-                  finished2 && finished3 && not !postcond_restarted
-                  && (st.keep_indices
-                      || not facts.initial && repeated && pc.dissoc_abdsj
-                         && not flags.unfinished_postcond
-                         && unconstrained_indices pc.abdsjelim ans_res) in
+                  not !postcond_restarted
+                  && (finished2 && finished3
+                      && (st.keep_indices
+                          || not facts.initial && repeated && pc.dissoc_abdsj
+                             && unconstrained_indices pc.abdsjelim ans_res)
+                      || st.keep_indices && finished1
+                         && not flags.unfinished_postcond) in
                 let finished = reproduced && not flags.unfinished_postcond in
                 if not facts.initial && finished then
                   Step_converged {

@@ -82,7 +82,8 @@ module Make
   (** [Backtrack (f, d)] lets the caller cut a discard and retry with
       [d]'s remaining budget. Only [Backtrack] triggers driver replays.
       [Abort (f, d)] bypasses these retries. Only the reachable-assert
-      and term-abduction retry guards intercept it. *)
+      and term-abduction retry guards intercept it, and the fresh attempt for a
+      session that {!misses_parameters} (#1355). *)
   type run_outcome =
     | Run_ok of converged
     | Backtrack of Problem.failure * descent
@@ -132,6 +133,12 @@ module Make
   val quantifier : session -> Quantifier.t
   val branches : session -> Problem.raw_branch list
   val has_search_negatives : session -> bool
+
+  (** Whether a pass of the session computed the postcondition of a package
+      from an arm that opens another one, without [Settings.link_packages].
+      Until such a pass the setting changes nothing. *)
+  val misses_parameters : session -> bool
+
   val is_rec_exchi : session -> int -> bool
   val last_round : session -> int
   val set_last_round : session -> int -> unit

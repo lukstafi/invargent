@@ -15398,6 +15398,22 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
             (cns_str cn) (var_str v) exty; *]*)
           cn = Extype exty
         | _ -> true) in
+  (* The package that [v] stands for. Without [aliases] only what [v_exty] has
+     of [v] itself counts, and the disjunction can wait for more. A choice that
+     is forced cannot wait. It then counts what is known of any variable that
+     [sb] equates with [v]: the result of a use of an [efunction] is equal to
+     the result of the [efunction], and only the latter may be known (#1355). *)
+  let package_of ~aliases sb v =
+    let package = function
+      | Some (i, (None | Some 0)) -> Some i
+      | _ -> None in
+    match Hashtbl.find_opt v_exty v with
+    | None when aliases ->
+      let t = subst_typ sb (TVar v) in
+      Hashtbl.fold (fun w known found ->
+          if found = None && subst_typ sb (TVar w) = t
+          then package (Some known) else found) v_exty None
+    | known -> package known in
   (* Takes the result of [flat_dsj], returns the [sol] part of one
      of the disjuncts as Left (calls trigger first), or the filtered
      disjuncts as Right. *)
@@ -15433,6 +15449,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
       (List.length dsjs) pr_subst sb; *]*)
     let first_exn = ref None in
     let check_branch sb cnj =
+      let forced = !forced in
       let {cnj_typ=sb'; cnj_so=so; _} = unify ~sb cnj in
       (*[* Format.printf "dsj-test: br@ sb'=%a@\n%!"
         pr_subst sb'; *]*)
@@ -15443,12 +15460,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                      (Type_sort, "Should not be existential",
                       Some (t, t), loc))
           | NotEx (TVar v as t, loc) ->
-            (match Hashtbl.find_opt v_exty v with
-             | Some (i, (None | Some 0)) ->
+            (match package_of ~aliases:forced sb' v with
+             | Some i ->
                raise (Contradiction
                         (Type_sort, "Should not be existential",
                          Some (t, TCons (Extype i, [])), loc))
-             | _ -> ())
+             | None -> ())
           | _ -> ())
         so;
       (*[* let res = *]*) check_chi_exty sb' (*[* in

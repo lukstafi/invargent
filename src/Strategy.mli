@@ -31,7 +31,7 @@
 
     {1 Sites that cannot follow the proposal rule}
 
-    Seven mode-retry sites cannot separate a proposal check from running the
+    Eight mode-retry sites cannot separate a proposal check from running the
     retry itself, because re-running inference or abduction in the recovery
     mode is the only way to discover whether it changes the answer. Each marks
     its switch when its gated retry begins:
@@ -61,6 +61,9 @@
     - {!keep_discarded_retry} ([NumAbdBranches.abd_branches]): replays abduction with
       [discard_dead = false] when [check_discarded] raises [Contradiction].
       The retry search is itself the proposal.
+    - {!linked_packages} ([SearchReplays.solve]): replays a failed search in
+      which a pass missed the parameters of a package that an arm opens. No
+      separate proposal exists before the replay.
 
     Four sites also mark reach on resource-limit paths that can fire before any
     proposal or refutation, because disabling the switch skips the budget or
@@ -154,6 +157,7 @@ val exclude_bands : t
 val call_inputs : t
 val guardless_callers : t
 val export_precondition : t
+val linked_packages : t
 val supplier_pass : t
 val recover_caller : t
 

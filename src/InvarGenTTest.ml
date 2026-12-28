@@ -21802,6 +21802,70 @@ let f = fun u -> let x = succ u in let j = efunction True -> x | False -> x in j
             assert_rejects "r <= 4" Num_abduction
               (any ^ below ^ "let f = " ^ two ^ "j\nlet main = (let r = f 5 True in below r 4)"));
         ]);
+      "#1355: a package whose arms return an outer parameter" >::: (
+        let below = {|external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun x y -> assert (x <= y); true"
+|} in
+        let some = below ^ {|external let some : ∀a. Bool → a = "fun _ -> Obj.magic 3"
+datatype Arm
+datacons A : Arm
+datacons B : Arm
+datacons C : Arm
+|} in
+        let j = "let j = efunction True -> u | False -> u in "
+        and k = "let k = efunction True -> 3 | False -> u in " in
+        let accepts label ?main scheme source =
+          label >:: (fun () ->
+            assert_scheme ~check:true scheme "f" source;
+            Option.iter (fun main ->
+                check_neighbour_main label (source ^ "\nlet main = " ^ main)) main) in [
+          accepts "the result in a sum" ~main:"(let _ = below (f 5) 6 in below 6 (f 5))"
+            "∀n. Integer (n + -1) → Integer n"
+            (below ^ "let f = fun u -> " ^ j ^ "let s = j True in s + 1");
+          accepts "two results in a sum" "∀n. Integer n → Integer (2 n)"
+            ("let f = fun u -> " ^ j ^ "let s = j True in let t = j False in s + t");
+          accepts "a caller's bound on the result" "∀n[n ≤ 5]. Integer n → Bool"
+            (below ^ "let f = fun u -> " ^ j ^ "let s = j True in below s 5");
+          accepts "a payload" "∀n. Box (Integer (n + -1)) → Integer n"
+            ({|datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
+let f = fun u -> |} ^ j ^ "let s = j True in match s with Box x -> x + 1");
+          "a sum that an arm changes is refused" >:: (fun () ->
+            assert_rejects "s ≤ u" Not_converging
+              (below ^ "let f = fun u -> let j = efunction True -> u | False -> u + 1 in let s = j True in below s u"));
+          accepts "beside a package with a constant arm" ~main:"f 5" "∀n. Integer n → Bool"
+            (below ^ "let f = fun u -> " ^ k ^ j ^ "let r = k True in let s = j True in below s u");
+          accepts "both results used" "∀n[3 ≤ n]. Integer n → Bool"
+            (below ^ "let f : ∀n[3 ≤ n]. Integer n → Bool = fun u -> " ^ k ^ j ^ "let r = k True in let s = j True in (let _ = below s u in below r u)");
+          accepts "a package from a function" "∀n. Integer n → Bool"
+            (below ^ "let f = fun u -> " ^ k ^ "let j = fun x -> (efunction True -> u | False -> u) in let g = j 1 in let r = k True in let s = g True in below s u");
+          accepts "a function that returns no package" "∀k, n[n ≤ k]. Integer k → (Bool → Integer n) → Bool"
+            (below ^ "let f = fun u g -> " ^ k ^ j ^ "let r = k True in let s = g True in below s u");
+          accepts "an arm returns an opened package" "∀a. a → Bool → ∃.a"
+            ("let f = fun u -> " ^ j ^ "let l = efunction True -> j True | False -> u in l");
+          accepts "an arm of an ematch returns an opened package" "∀a. a → Bool → ∃.a"
+            ("let f = fun u -> " ^ j ^ "fun b -> ematch b with True -> j True | False -> u");
+          accepts "an arm under a written type returns an opened package" ~main:"(let r = f 5 True in True)"
+            "∀n. Integer n → Bool → ∃k.Integer k"
+            ("let f : ∀n. Integer n → Bool → ∃k. Integer k = fun u -> " ^ j ^ "efunction True -> j True | False -> u");
+          (* The base typed this one as [∃a.∃.a]. *)
+          accepts "both arms return an opened package" "∀a. a → Bool → ∃.a"
+            ("let f = fun u -> " ^ j ^ "let l = efunction True -> j True | False -> j False in l");
+          accepts "the result of an arm that opens a package in a sum" ~main:"(let _ = below (f 5) 6 in below 6 (f 5))"
+            "∀n. Integer (n + -1) → Integer n"
+            (below ^ "let f = fun u -> " ^ j ^ "let l = efunction True -> j True | False -> u in let s = l True in s + 1");
+          accepts "the opened package has bounds" ~main:"f 3 5" "∀k, n[k ≤ n]. Integer k → Integer n → Bool"
+            (below ^ "let g : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = fun u v -> let j = efunction True -> u | False -> v in let l = efunction True -> j True | False -> u in let s = l True in below s v\nlet f = g");
+          "a use beyond the bounds of the opened package is refused" >:: (fun () ->
+            assert_rejects "v ≤ u" (Source "The written type of g is a contract, and the inferred type needs more:\n  m = n")
+              (below ^ "let g : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = fun u v -> let j = efunction True -> u | False -> v in let l = efunction True -> j True | False -> u in let s = l True in below s u"));
+          accepts "a constrained and an unconstrained open arm" ~main:"f 5" "∀n. Integer n → Bool"
+            (some ^ "let f : ∀n. Integer n → Bool = fun u -> let x = some True in let z = some True in let k = efunction A -> x | B -> z | C -> u in let r = k A in (let _ = below x u in below r u)");
+          accepts "the constrained arm has its type before the package" "∀n. Integer n → Bool"
+            (some ^ "let f : ∀n. Integer n → Bool = fun u -> let x = some True in let _ = below x u in let z = some True in let k = efunction A -> x | B -> z | C -> u in let r = k A in below r u");
+          "an open arm hides no arm beyond the bound" >:: (fun () ->
+            assert_rejects "4 ≤ 3" Num_abduction
+              (some ^ "let f = fun u -> let x = some True in let z = some True in let k = efunction A -> x | B -> z | C -> 4 in let r = k A in (let _ = below x 3 in below r 3)"));
+        ]);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
           let source =

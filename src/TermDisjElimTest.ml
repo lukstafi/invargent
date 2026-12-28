@@ -240,4 +240,32 @@ let tests = "TermDisjElim" >::: [
       let dissociated, index = run ~keep_indices:true (TVar inner) in
       assert_bool "a variable out of scope is not" (not dissociated && fresh index));
 
+  "an open arm takes an index in scope of another arm on request (#1355)" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let lc = dummy_loc in
+      let open_ty = VNam (Type_sort, "open")
+      and inner = VNam (Int_sort, "inner")
+      and outer = VNam (Int_sort, "outer") in
+      let q = { q with uni_v = (fun v -> v = inner) } in
+      let arm t = [], [Eqty (tdelta, t, lc)] in
+      let integer v = TCons (integertype, [TVar v]) in
+      let run ~keep_indices =
+        match SearchWiring.Host.disjelim
+            ~settings:(SearchWiring.settings_of_globals ())
+            q ~previous:[] ~initstep:false
+            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~up_of_anchor:(fun v -> v <> inner) ~do_num:true ~guess:true
+            ~keep_indices ~residuum:[]
+            [arm (integer inner); arm (TVar open_ty); arm (integer outer)] with
+        | Error (exn, _) -> raise exn
+        | Ok (dissociated, abd, _, _) ->
+          dissociated, List.exists (function
+              | Eqty (TVar v, t, _) -> v = open_ty && t = integer outer
+              | _ -> false) abd in
+      let printer (dissociated, taken) =
+        Printf.sprintf "dissociated %b, taken %b" dissociated taken in
+      assert_equal ~printer (true, false) (run ~keep_indices:false);
+      assert_equal ~printer (false, true) (run ~keep_indices:true));
+
 ]

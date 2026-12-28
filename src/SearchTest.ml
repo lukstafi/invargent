@@ -1068,6 +1068,55 @@ let tests = "Search" >::: [
       ignore (converged (S.resume seed ()));
       expect "a resumed run keeps it" [Some (known settled)]);
 
+  "#1355: an arm that opens a package relies on the package's parameters" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let typ name = VNam (Type_sort, name) in
+      let outer = typ "outer" and param = typ "param" in
+      let run ~answered =
+        Terms.reset_state ();
+        List.iter (fun i ->
+            Hashtbl.replace sigma (Extype i)
+              ([delta; delta'], [PredVarB (i, tdelta, tdelta', dummy_loc)],
+               [tdelta], Extype i, [delta'])) [1; 2];
+        let anchor = typ "anchor" in
+        let given = ref [] in
+        let module Mock_host = struct
+          include Default_unit_host
+          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ?keep_indices:_ ~residuum:_ brs =
+            List.iter (fun (_, phi) -> List.iter (function
+                | Eqty (TVar v, TCons (_, [TVar w]), _) when v = param ->
+                  given := w :: !given
+                | _ -> ()) phi) brs;
+            Ok (false, [], ([], [Eqty (tdelta, TVar outer, dummy_loc)]), [])
+          let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
+            let ans = List.map (fun (v, ty) -> Eqty (TVar v, ty, dummy_loc)) answered in
+            Ok ((VarSet.empty, VarMap.empty, ([], ans)), empty_solver_flags)
+        end in
+        let module S = Search.Make (Empty_sorts) (Mock_host) in
+        let session = S.prepare
+            ~settings:{ Settings.default with link_packages = true } ~check_only:[] ~arms:[]
+            { empty_q with upward_of = (fun v _ -> v = outer) }
+            [1, dummy_loc; 2, dummy_loc] (Hashtbl.create 1) [
+            [], [PredVarB (1, TVar (typ "whole"), TVar (typ "p"), dummy_loc);
+                 PredVarU (1, TVar anchor, dummy_loc)];
+            [PredVarB (1, TVar (typ "opened"), TVar param, dummy_loc)],
+            [PredVarB (2, TVar (typ "arm"), TVar (typ "r"), dummy_loc);
+             PredVarU (2, TVar (typ "anchor2"), dummy_loc)]] in
+        let converged = match S.run session () with
+          | S.Run_ok _ -> true
+          | S.Backtrack _ | S.Abort _ -> false in
+        converged, List.mem outer !given in
+      let printer (converged, given) =
+        Printf.sprintf "converged %b, given the parameter %b" converged given in
+      assert_equal ~printer (true, true) (run ~answered:[param, TCons (tuple, [TVar outer])]);
+      assert_equal ~msg:"the answer does not say what the parameter is"
+        ~printer (false, true) (run ~answered:[]);
+      assert_equal ~msg:"the answer says that the parameter is something else"
+        ~printer (false, true) (run ~answered:[
+            param, TCons (tuple, [TCons (CNam "Int", [])]); outer, TCons (CNam "Bool", [])]));
+
   "Host.abd captures solver flags into results and leaves global refs untouched" >:: (fun () ->
       let saved_cand = !SearchConfig.num_abd_candidates_count
       and saved_flags = Defs.save_solver_flags () in
@@ -3199,6 +3248,67 @@ let check_half : ∀x. Num x → Bool = fun x ->
             refused;
           assert_bool "disabled export_precondition must stay unreached"
             (not (List.memq Strategy.export_precondition (Strategy.reached ())))));
+
+    "#1355: linked_packages keeps to the settings and to the passes that need it" >:: (fun () ->
+      let source =
+        "let f = fun u -> let j = efunction True -> u | False -> u in " ^
+        "let l = efunction True -> j True | False -> u in l" in
+      let saved_budget = !SearchConfig.iterations_timeout
+      and saved_bypass = !SearchConfig.pure_lattice_budget_bypass in
+      let run ?settings () =
+        Strategy.without [] (fun () ->
+            let accepted, trace = Trace.capture (fun () ->
+                match infer_source_with ?settings ~check:false source with
+                | _ -> true
+                | exception Terms.NoAnswer (_, "Answers do not converge", _, _) -> false) in
+            accepted,
+            List.exists (String.starts_with ~prefix:"TRACE solve retry=linked_packages") trace,
+            List.memq Strategy.linked_packages (Strategy.reached ())) in
+      let printer (accepted, retried, reached) =
+        Printf.sprintf "accepted %b, retried %b, reached %b" accepted retried reached in
+      assert_equal ~msg:"no settings" ~printer (true, true, true) (run ());
+      let settings = SearchWiring.settings_of_globals () in
+      assert_equal ~msg:"explicit settings without the packages' parameters" ~printer
+        (false, false, false) (run ~settings ());
+      assert_equal ~msg:"explicit settings with the packages' parameters" ~printer
+        (true, false, false) (run ~settings:(SearchWiring.linked_packages settings) ());
+      Fun.protect ~finally:(fun () ->
+          SearchConfig.iterations_timeout := saved_budget;
+          SearchConfig.pure_lattice_budget_bypass := saved_bypass) (fun () ->
+          SearchConfig.iterations_timeout := 0;
+          SearchConfig.pure_lattice_budget_bypass := false;
+          assert_equal ~msg:"a budget that ends before the first postcondition" ~printer
+            (false, false, false) (run ()));
+      (* The retry of a reachable assertion reports the limit that it hits. *)
+      let refusal linked_packages_settings =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let check_excluded check_only ?written ?rigid_params ~uses_pos_assertions
+            ~new_ex_types ~preserve cn =
+          let q_ops, _, cn = Infer.prenexize_with_prefix cn in
+          let rigid_inhabs = ref [] in
+          let exty_res_of_chi, brs, arms =
+            Infer.normalize_with_arms ~rigid_inhabs q_ops cn in
+          SearchReplays.For_tests.solve_with_earlier_guard
+            ~settings ~earlier_guard_settings:None ?linked_packages_settings
+            ~check_only ~arms ?written ?rigid_params ~rigid_inhabs:!rigid_inhabs
+            ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi
+            (Infer.simplify preserve q_ops brs) in
+        match InvarGenT.infer ~check_excluded ~check:false
+                (Infer.normalize_program (InvarGenT.parse (Lexing.from_string (
+                     "let f = fun u b -> " ^
+                     "let j = efunction True -> u | False -> u in " ^
+                     "let l = efunction True -> j True | False -> u in " ^
+                     "match b with True -> l | False -> assert false")))) with
+        | _ -> "accepted"
+        | exception Terms.NoAnswer (_, msg, _, _) -> msg in
+      let printer = Fun.id in
+      assert_equal ~printer Problem.reachable_assert_msg (refusal None);
+      assert_equal ~msg:"a retry with a budget" ~printer Problem.reachable_assert_msg
+        (refusal (Some (SearchWiring.linked_packages settings)));
+      assert_equal ~msg:"a retry without a budget" ~printer "Answers do not converge"
+        (refusal (Some { (SearchWiring.linked_packages settings) with
+                         budget = 0; pure_lattice_bypass = false })));
 
     "#349 PR2: ReplayHelpers behavior" >:: (fun () ->
       let open Defs in

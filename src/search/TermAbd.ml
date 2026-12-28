@@ -172,6 +172,23 @@ let connecteds_vs tvs sb =
        then VarSet.add v acc else acc)
     sb tvs
 
+(* The premise can equate several parameters of predicates, and the conclusion
+   then gives one type to all of them. The search drops candidates from the front
+   and keeps the last. That should be the outermost parameter: an equation on a
+   parameter that a package opened is a demand on the postcondition of the
+   package, which only repeats the type of an outer variable and cannot meet
+   it (#1355). *)
+let outermost_last q ~bvs prem cands =
+  let swaps = concat_map (fun (_, equal) ->
+      let last = List.hd (List.rev equal) in
+      let outermost = List.fold_left (fun (v, _ as best) (w, _ as cand) ->
+          if q.cmp_v w v = Left_of then cand else best) last equal in
+      if outermost == last then [] else [last, outermost; outermost, last])
+      (collect (List.filter_map (fun (v, (t, _) as cand) ->
+           if VarSet.mem v bvs then Some ((t, subst_typ prem (TVar v)), cand)
+           else None) cands)) in
+  List.map (fun cand -> try List.assq cand swaps with Not_found -> cand) cands
+
 module Make (L : sig val sorts : Sort.packed list end) = struct
   module MS = Sorts.Make (L)
 
@@ -329,6 +346,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 let c = typ_size t2 - typ_size t1 in
                 if c=0 then Stdlib.compare (v1,t1) (v2,t2) else c)
             init_cand in
+        let init_cand = outermost_last q ~bvs prem.cnj_typ init_cand in
         let filter_cand = List.filter
             (fun (v,(t,_)) ->
                not (VarSet.mem v bvs) ||
