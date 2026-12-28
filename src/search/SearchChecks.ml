@@ -237,16 +237,14 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
           | PredVarU _ | PredVarB _ | NotEx _ | RetType _ | CFalse _ -> false
           | _ -> true)
         residual in
+    (* [vs] with every set of [groups] that shares a variable with it, directly
+       or through other sets. *)
+    let rec component groups vs =
+      let vs' = List.fold_left (fun vs group ->
+          if VarSet.disjoint vs group then vs else VarSet.union vs group) vs groups in
+      if VarSet.equal vs vs' then vs else component groups vs' in
     let pull_ex_residual seed =
-      let rec expand vs =
-        let vs' =
-          List.fold_left (fun acc a ->
-              let a_ex = ex_fvs_atom a in
-              if VarSet.is_empty (VarSet.inter acc a_ex) then acc
-              else VarSet.union acc a_ex)
-            vs usable_res in
-        if VarSet.cardinal vs' = VarSet.cardinal vs then vs else expand vs' in
-      let reach = expand seed in
+      let reach = component (List.map ex_fvs_atom usable_res) seed in
       if VarSet.is_empty reach then []
       else
         List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (ex_fvs_atom a))))
@@ -421,15 +419,6 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
             (NumDefs.fvs_atom a) in
         let all_concl_ex_atoms =
           List.map ex_vars_of_atom (lin_concl @ concl_extrema) in
-        let expand_ex_comp seed =
-          let rec go vs =
-            let vs' =
-              List.fold_left (fun acc avs ->
-                  if VarSet.is_empty (VarSet.inter acc avs) then acc
-                  else VarSet.union acc avs)
-                vs all_concl_ex_atoms in
-            if VarSet.cardinal vs' = VarSet.cardinal vs then vs else go vs' in
-          go seed in
         (* Check whether an allowed extremum witness [k] participates in any
            inequality in [ineqs] coupled to another existential variable with a
            non-unit coefficient, fractional constant, non-Int sort, or multiple
@@ -471,7 +460,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
                (List.filter (function (NumLogic.V [v], _) -> not (is_uni v) | _ -> false) mons) <= 1 in
         List.iter (fun a ->
             let lc = Terms.formula_loc (NumLogic.formula_of_sort [a]) in
-            let comp = expand_ex_comp (ex_vars_of_atom a) in
+            let comp = component all_concl_ex_atoms (ex_vars_of_atom a) in
             if ex_num_in_vs comp && ex_int_in_vs comp then
               fail_unsupported lc;
             if NumDefs.is_nonlinear_atom a then (
@@ -547,11 +536,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
         let existentials a = VarSet.filter (fun v -> not (is_uni v)) (NumDefs.fvs_atom a) in
         let mentions vs a = not (VarSet.disjoint vs (NumDefs.fvs_atom a)) in
         let tied = List.concat_map (fun (_, concl) -> List.map existentials concl) live in
-        let rec component vs =
-          let vs' = List.fold_left (fun vs own ->
-              if VarSet.disjoint vs own then vs else VarSet.union vs own) vs tied in
-          if VarSet.equal vs vs' then vs else component vs' in
-        let inner = component (VarSet.singleton k) in
+        let inner = component tied (VarSet.singleton k) in
         let around v =
           is_uni v && VarSet.for_all (Quantifier.upward_of q v) inner in
         (* Values that meet the conclusion meet the branch, whatever its premise
@@ -572,6 +557,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
             let prem = List.filter (fun a ->
                 not (among facts a) && VarSet.for_all around (NumDefs.fvs_atom a)) prem in
             List.map (fun a -> prem, a) concl) live in
+        inner,
         List.for_all (fun (_, a) ->
             VarSet.for_all around (VarSet.diff (NumDefs.fvs_atom a) inner)) clauses
         && integer_witnesses ~facts ~inner clauses in
@@ -579,8 +565,9 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
         match Hashtbl.find_opt answers k with
         | Some answer -> answer
         | None ->
-          let answer = decide k in
-          Hashtbl.add answers k answer; answer in
+          let inner, answer = decide k in
+          VarSet.iter (fun v -> Hashtbl.replace answers v answer) inner;
+          answer in
     List.iter (fun branch ->
         match Lazy.force branch with
         | None -> ()

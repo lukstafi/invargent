@@ -27548,6 +27548,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                    let accepted (st, out, _) =
                      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st in
                    accepted (run_cli ~streams:Merged ["-no_ml"; file]);
+                   (* [-verify] checks only the items that the interface lists. *)
+                   let interface = input_file (Filename.concat dir "p.gadti") in
+                   assert_bool interface (contains interface "\nval f :");
                    accepted (run_cli ~streams:Merged ["-verify"; "-no_ml"; file]);
                    let verify written =
                      verify_interface ~streams:Merged dir ["-no_ml"] program
