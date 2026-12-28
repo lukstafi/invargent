@@ -1342,6 +1342,23 @@ let refining g x =
       sp "let _ = (match v with True -> (let _ = %s in 0) | False -> 0) in " x] in
   if g.int 2 = 0 then under ^ beside else beside ^ under
 
+(* A match on [s] with a hole in an arm that fixes a type, beside an arm that
+   fixes it in another way. The other arm can use [x] too, so it can ask
+   something of the hole (#1358). The hole is the whole arm only where [f] is
+   [written]. Otherwise inference can finish a program with a split in the hole
+   and not the program with [?]. *)
+let refining_arms ~written g =
+  let use = pick g [
+      "?"; "id ?"; "(fun z -> z) ?"; "(fun b -> b ?) (fun z -> z)"; "Two (?, True)";
+      "Two (x, ?)"; "Two (?, x)"; "(fun z -> Two (z, x)) ?"; "(fun b -> b ?) (fun z -> Two (z, x))"] in
+  let beside = pick g [
+      ""; ""; "let _ = Two (x, True) in "; "let _ = Two (x, 0) in "; "let _ = Two (x, v) in ";
+      "let _ = (fun z -> Two (z, True)) x in "; "let _ = (match x with True -> 0 | False -> 0) in ";
+      "let _ = (match x with TBool -> 0 | _ -> 0) in "; "let _ = positive x in "] ^ "0" in
+  let hole = if written && g.int 3 = 0 then "?" else sp "let _ = %s in 0" use in
+  let bool, int = if g.int 2 = 0 then hole, beside else beside, hole in
+  sp "(match s with TBool -> (%s) | TInt -> (%s))" bool int
+
 (* Uses of [h], the value of a split on [s : Signed n], beside [u : Integer n].
    Some hold only where a guard on [u] or a second match on [s] says so, and
    the facts of an arm can prove, contradict or leave open what they need. *)
@@ -1359,9 +1376,8 @@ let split_uses g =
   let first = use () in
   if g.int 2 = 0 then first ^ use () else first
 
-(* The causes of the known disagreements. Those that name no issue are wider
-   refusals that the header of [HoleObs.ml] states as its boundary. *)
-let wide_refusal = "a refusal wider than needed"
+(* The causes of the known disagreements. *)
+let wide_refusal = "#1358: a refusal wider than needed"
 let correct = "a correct report, which a fix must keep"
 let item_use = "#1100: a use that only the item's constraint shows"
 let callers_choose = "#1151: callers that choose an index"
@@ -1702,27 +1718,23 @@ let families = [
       | 1 -> sp "let f = fun u v -> let rec h = ? in %s0" (refining g "h")
       | 2 -> sp "let f = fun u v -> (fun x -> %s0) ?" (refining g "x")
       | _ -> sp "let f = fun u v -> let rec g = fun k -> ? in %s0" (refining g "(g 0)"));
-    marks = "rrr!r!!rrrrrrrrrrrrrrrr!r!=!!!";
-    known = [
-      wide_refusal, [
-        {|let f = fun u v -> let rec g = fun k -> ? in let _ = (match v with True -> (let _ = (g 0) in 0) | False -> 0) in let m = fun s -> (match s with TBool -> (let _ = (fun b -> b (g 0)) (fun z -> z) in 0) | TInt -> 0) in 0|},
-        Refuses_needlessly;
-        {|let f = fun u v -> let rec h = ? in let _ = (match v with True -> (let _ = h in 0) | False -> 0) in let rec m = fun s -> (match s with TBool -> (let _ = (fun b -> b h) (fun z -> z) in 0) | TInt -> 0) in let _ = m TInt in 0|},
-        Refuses_needlessly;
-        {|let f = fun u v -> let h = ? in let rec m = fun s -> (match s with TBool -> (let _ = (fun b -> b h) (fun z -> z) in 0) | TInt -> 0) in let _ = m TInt in let _ = (match v with True -> (let _ = h in 0) | False -> 0) in 0|},
-        Refuses_needlessly;
-        {|let f = fun u v -> let h = ? in let m = fun s -> (match s with TBool -> (let _ = (fun b -> b h) (fun z -> z) in 0) | TInt -> 0) in let _ = (fun z -> (z, 0)) h in 0|},
-        Refuses_needlessly;
-        {|let f = fun u v -> (fun x -> let _ = (match v with True -> (let _ = x in 0) | False -> 0) in let rec m = fun s -> (match s with TBool -> (let _ = (fun b -> b x) (fun z -> z) in 0) | TInt -> 0) in let _ = m TInt in 0) ?|},
-        Refuses_needlessly;
-        {|let f = fun u v -> let rec g = fun k -> ? in let m = fun s -> (match s with TBool -> (let _ = (fun b -> b (g 0)) (fun z -> z) in 0) | TInt -> 0) in let _ = (fun z -> (z, 0)) (g 0) in 0|},
-        Refuses_needlessly;
-        {|let f = fun u v -> let rec g = fun k -> ? in let rec m = fun s -> (match s with TBool -> (let _ = (fun b -> b (g 0)) (fun z -> z) in 0) | TInt -> 0) in let _ = m TInt in let _ = (match v with True -> (let _ = (g 0) in 0) | False -> 0) in 0|},
-        Refuses_needlessly;
-        {|let f = fun u v -> let rec h = ? in let rec m = fun s -> (match s with TBool -> (let _ = (fun b -> b h) (fun z -> z) in 0) | TInt -> 0) in let _ = m TInt in let _ = (fun z -> (z, 0)) h in 0|},
-        Refuses_needlessly;
-      ];
-    ] };
+    marks = "rrr=r==rrrrrrrrrrrrrrrr=r=====";
+    known = [] };
+  { name = "a hole in a type-refining arm"; numeric_guard = false; open_fillings = [];
+    callers = false;
+    generate = (fun g ->
+      let shape = g.int 4 in
+      let arms = refining_arms ~written:(shape = 3) g in
+      let beneath = pick g [
+          format_of_string "let m = fun s -> %s in 0"; "let rec m = fun s -> %s in m TInt";
+          "let rec m = fun s -> %s in m TBool"; "(fun s -> %s) u"] in
+      match shape with
+      | 0 -> sp "let f = fun u v x -> %s" (sp beneath arms)
+      | 1 -> sp "let f = fun u v -> let rec h = fun x -> %s in 0" (sp beneath arms)
+      | 2 -> sp "let f = fun u v -> (fun x -> %s) v" (sp beneath arms)
+      | _ -> sp "let f : ∀a, b. a → Tag a → b → Integer 0 = fun v s x -> %s" arms);
+    marks = "r=r-==-=r=====rrr-rr==rrrrrr==";
+    known = [] };
   { name = "a signature"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
       let facts = pick g [""; ""; "[0 ≤ n]"; "[n ≤ 3]"] in
@@ -2007,11 +2019,25 @@ let past_the_limit = [
   (* No call changes an argument here. *)
   {|let f = fun u -> let rec h = fun () -> (fun x -> let _ = neg x in x) ? in |}
   ^ paired ~argument:"()" 5 ^ "let rec c = fun x -> positive (h ()) in 0", "minus", "zero";
-  (* The arms of [q] contradict each other's types, so the check of the scope
-     does not tell which types the hole can have. *)
-  {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun () -> ? in |}
+  (* The patterns of [q] give one type two shapes that have variables of their
+     own, so the check of the scope does not tell which types the hole can have. *)
+  {|datatype Shape : type
+datacons Couple : ∀a, b. Shape (a, b)
+datacons Arrow : ∀a, b. Shape (a → b)
+let f = fun u -> let rec q = fun t y -> (match t with Couple -> y | Arrow -> y) in let rec h = fun () -> ? in |}
   ^ paired ~argument:"()" 5 ^ "let _ = h () + 1 in 0", "True", "zero";
+  (* The arms of [q] fix its type in different ways (#1358). With [k] in the
+     hole, the calls of [h] give one type two indices. *)
+  {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun k -> ? in |}
+  ^ paired 5 ^ "let m = fun s -> Two (h 0, h 1) in 0", "k", "zero";
 ]
+
+(* The arm for [TBool] fixes the type of [x], and its two calls need that only
+   together (#1358). Inference accepts [k] in the second program alone. *)
+let calls_together_refused =
+  {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let _ = Two (g 1, g True) in let rec h = fun y -> x in let rec b = fun y -> True in match s with TBool -> (let _ = Two (h (), b ()) in True) | TInt -> True|}
+let calls_together =
+  {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let rec h = fun y -> g x in let rec b = fun y -> g True in match s with TBool -> (let _ = Two (h (), b ()) in True) | TInt -> True|}
 
 (* The program of #1210. *)
 let beside_package =
@@ -2172,6 +2198,12 @@ let named = [
     integer_result ^ paired 4 ^ "0", "Integer n", Agrees;
     (* The check of the scope reads all the calls. *)
     {|let f = fun u -> let rec h = fun k -> ? in |} ^ paired 5 ^ "0", "any type", Agrees;
+    (* It does so too where two patterns fix a type in different ways (#1358). *)
+    {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun () -> ? in |}
+    ^ paired ~argument:"()" 5 ^ "let _ = h () + 1 in 0",
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun k -> ? in |}
+    ^ paired 5 ^ "let m = fun s -> Two (h 0, h 0) in 0", "any type", Agrees;
   ];
   other_call, List.map (fun (source, _) -> source, other_result, Refused) other_instances @ [
     (* The report shows [a : Integer n], and [a + 1] fits too. *)
@@ -2262,6 +2294,12 @@ let named = [
     {|let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | False -> 3) in let r = k True in let _ = positive r in x) ?|},
     "unavailable: hole requirement may restrict an index or a type that a caller chooses", Refused;
   ];
+  packed_apart_match, [
+    (* Inference gives both branches the type of [neg z], and with it the hole. *)
+    {|let f = fun u z -> (fun x -> let k = efunction y -> (match y with True -> x | False -> neg z) in let _ = below z 3 in positive (neg z)) ?|},
+    "unavailable: hole requirement may restrict an index or a type that a caller chooses",
+    Refuses_needlessly;
+  ];
   packed_match, [
     (* One package around the match would make [x] 0. With a package in each
        branch, any type fits. The programs where only some fillings refute the
@@ -2351,6 +2389,61 @@ let named = [
     (* No arm uses the hole. *)
     {|let f = fun u v -> let rec g = fun k -> ? in let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in 0|},
     "any type", Agrees;
+  ];
+  "#1358: patterns that fix a type in different ways", [
+    (* The call [m TInt] does not enter the arm for [TBool]. *)
+    {|let f = fun u -> (fun x -> let rec m = fun s -> (match s with TBool -> (fun z -> 0) x | TInt -> 0) in m TInt) ?|},
+    "any type", Agrees;
+    (* The definition of [m] still has to type that arm. *)
+    {|let f = fun u -> (fun x -> let rec m = fun s -> (match s with TBool -> (let _ = Two (x, True) in 0) | TInt -> 0) in m TInt) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    {|let f = fun u -> (fun x -> let rec m = fun s y -> (match s with TBool -> (let _ = (fun b -> b x) (fun z -> Two (z, y)) in 0) | TInt -> 0) in m TBool True) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    {|let f = fun u -> (fun x -> let rec m = fun s -> (match s with TBool -> (let _ = (fun b -> b x) (fun z -> z) in 0) | TInt -> (let _ = (fun b -> b x) (fun z -> Two (z, True)) in 0)) in m TBool) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* [x] is a Boolean in the arm for [TBool], and [h] has its type there. The
+       calls of [g] refuse a hole that is filled with [k]. *)
+    {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let _ = Two (g 1, g True) in let rec h = fun y -> x in match s with TBool -> h () | TInt -> True|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    (* Each arm gives [s] another type at its call, and any filling fits. *)
+    {|let f : ∀a. Tag a → Bool = fun s -> let rec g = fun k -> fun z -> ? in match s with TBool -> (let _ = g s in True) | TInt -> (let _ = g s in True)|},
+    "any type", Agrees;
+    (* Here both calls need one type, also when the hole is filled with [s]. *)
+    {|let f : ∀a. Tag a → Bool = fun s -> let rec g = fun k -> fun z -> ? in let _ = (match s with TBool -> g 1 | TInt -> g 1) in True|},
+    "any type", Agrees;
+    (* The calls of [g] need one type again, but [h ()] is a Boolean only with
+       what its arm fixes. *)
+    {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let _ = (match s with TBool -> g 1 | TInt -> g 1) in let rec h = fun y -> x in match s with TBool -> h () | TInt -> True|},
+    "any type", Agrees;
+    {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let rec m = fun t -> (match t with TBool -> g t | TInt -> g t) in let rec h = fun y -> x in match s with TBool -> h () | TInt -> True|},
+    "any type", Agrees;
+    calls_together_refused,
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    calls_together, "any type", Agrees;
+    (* No arm gives the results of [h] and [b] one type here. *)
+    {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let rec h = fun y -> g x in let rec b = fun y -> g 1 in match s with TBool -> (let _ = Two (h (), b ()) in True) | TInt -> True|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* The hole is in one arm, and what is known there does not hold in the
+       other. *)
+    {|let f = fun x -> let m = fun s -> (match s with TBool -> (let _ = (fun z -> z) ? in 0) | TInt -> 0) in 0|},
+    "any type", Agrees;
+    {|let f : ∀a. a → Tag a → Bool = fun u s -> match s with TBool -> ? | TInt -> True|},
+    "Bool", Agrees;
+    {|let f : ∀a. a → Tag a → a = fun u s -> match s with TBool -> ? | TInt -> u|},
+    "Bool", Agrees;
+    {|let f = fun u -> let rec m = fun s -> (match s with TBool -> (let _ = below ? u in 0) | TInt -> 0) in 0|},
+    "Integer k, k ≤ n", Agrees;
+    (* The goal would be [Bool] or the type of [x]. But nothing uses [m], so
+       inference can give [s] the type [Tag a] where [x] has the type [a]. Then
+       [x] fits, and so does [True]. *)
+    {|let f = fun u v x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, True) in 0) | TInt -> 0) in 0|},
+    refused_arm, Refused;
+    {|let f = fun u v x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, x) in 0) | TInt -> 0) in 0|},
+    refused_arm, Refused;
+    (* The first arm lets [x] have the type [a] of [u : Tag a], and inference
+       takes it. With [x] in the hole, [x] is a Boolean. *)
+    {|let f = fun u v -> let rec h = fun x -> (fun s -> (match s with TBool -> (let _ = Two (x, True) in 0) | TInt -> (let _ = Two (?, True) in 0))) u in 0|},
+    refused_arm, Refused;
   ];
   reachable, [
     (* [4] makes the first arm unreachable. *)
@@ -3977,6 +4070,9 @@ let tests = suite_name >::: [
           shared_types);
     "#1334: a filling that a call past the limit refuses" >:: (fun () ->
         List.iter check_told_apart past_the_limit);
+    "#1358: calls that need their arm's types only together" >:: (fun () ->
+        check_told_apart (calls_together_refused, "k", "0");
+        assert_equal ~printer:show_outcome Accepted (fill calls_together "k"));
     "#1317: right reports that the rule withholds" >:: (fun () ->
         List.iter (fun source ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
