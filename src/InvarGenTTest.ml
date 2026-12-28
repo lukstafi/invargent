@@ -27077,6 +27077,15 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
          let source ?(result = "Cell n") bounds =
            external_ "source" ("∀n, k[n = 2 k ∧ " ^ bounds ^ "]. () → " ^ result ^ " = \"fun _ -> 6\"") in
          let f = "let f = fun () -> source ()\n" in
+         let take = external_ "take" "∀n[1 ≤ 2 n]. Cell n → Bool = \"fun _ -> true\"" in
+         (* The whole bounds fix [k = 3], and its value overflows this index. *)
+         let large = "Cell (2000000000000000000 k)" in
+         let large_source =
+           external_ "id" ("∀n, k[n = 2 k ∧ 5 ≤ n ∧ n ≤ 7]. " ^ large ^ " → Cell n = \"fun x -> x\"")
+           ^ "let g = fun x -> id x\n" in
+         let large_package =
+           external_ "source" ("() → ∃k[5 ≤ 2 k ∧ 2 k ≤ 7]. " ^ large ^ " = \"fun _ -> 6\"")
+           ^ "let g = efunction () -> let r = source () in r\n" in
          let package ?(name = "f") bounds =
            external_ "source" ("() → ∃k[" ^ bounds ^ "]. Cell (2 k) = \"fun _ -> 6\"")
            ^ "let " ^ name ^ " = efunction () -> let r = source () in r\n" in
@@ -27129,9 +27138,32 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             "a written fraction that is spelled in another way stays", cell
               ^ "let f : ∀k[k ≤ -1/2]. Cell k → Cell k = fun x -> x\n",
             "∀k[k + (1/2) ≤ 0]. Cell k → Cell k";
+            "written fractions on two names of one index stay", cell
+              ^ "let f : ∀n, k[n = k ∧ 1/2 ≤ n ∧ k ≤ 7/2]. Cell n → Cell k = fun x -> x\n",
+            "∀k[(1/2) ≤ k ∧ k ≤ (7/2)]. Cell k → Cell k";
+            "a written fraction on an index that is solved stays", cell
+              ^ "let f : ∀n, k[n = 2 k ∧ n ≤ 7/2]. Cell n → Cell n = fun x -> x\n",
+            "∀k[k ≤ (7/4)]. Cell (2 k) → Cell (2 k)";
+            "a written fraction on a solved index of a pattern stays", cell
+              ^ "let (f, _) : ∀n, k[n = 2 k ∧ n ≤ 7/2]. ((Cell n → Cell n), Integer 1) = (fun x -> x), 1\n",
+            "∀k[k ≤ (7/4)]. Cell (2 k) → Cell (2 k)";
+            "a fraction on a solved index in a partly written guard stays", cell ^ take
+              ^ "let f : ∀n, k[n = 2 k ∧ n ≤ 7/2 ∧ _]. Cell n → Bool = fun x -> take x\n",
+            "∀k[1 ≤ k ∧ k ≤ (7/4)]. Cell (2 k) → Bool";
+            "a fraction on a solved index in a partly written pattern type stays", cell ^ take
+              ^ "let (f, _) : ∀n, k[n = 2 k ∧ n ≤ 7/2 ∧ _]. ((Cell n → Bool), Integer 1) = (fun x -> take x), 1\n",
+            "∀k[1 ≤ k ∧ k ≤ (7/4)]. Cell (2 k) → Bool";
+            "a whole bound stands beside its double", cell
+              ^ "let f : ∀k[1 ≤ k ∧ 1 ≤ 2 k]. Cell k → Cell k = fun x -> x\n",
+            "∀k[1 ≤ k]. Cell k → Cell k";
+            "a whole bound stands after its double", cell
+              ^ "let f : ∀k[1 ≤ 2 k ∧ 1 ≤ k]. Cell k → Cell k = fun x -> x\n",
+            "∀k[1 ≤ k]. Cell k → Cell k";
+            "two bounds round to one", cell
+              ^ "let f : ∀k[1 ≤ 2 k ∧ 3 ≤ 4 k]. Cell k → Cell k = fun x -> x\n",
+            "∀k[1 ≤ k]. Cell k → Cell k";
             "a fraction in a partly written guard stays", cell
-              ^ external_ "take" "∀n[1 ≤ 2 n]. Cell n → Bool = \"fun _ -> true\""
-              ^ "let f : ∀n[n ≤ 7/2 ∧ _]. Cell n → Bool = fun x -> take x\n",
+              ^ take ^ "let f : ∀n[n ≤ 7/2 ∧ _]. Cell n → Bool = fun x -> take x\n",
             "∀n[1 ≤ n ∧ n ≤ (7/2)]. Cell n → Bool";
             "an existential result", cell ^ package "1 ≤ 2 k", "() → ∃n[1 ≤ n].Cell (2 n)";
             "an existential result with one instance", cell ^ package "5 ≤ 2 k ∧ 2 k ≤ 7",
@@ -27141,6 +27173,16 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             (* The checker accepts a function that never returns. *)
             "an existential result that no integer meets", cell ^ package "1 ≤ 2 k ∧ 4 k ≤ 3",
             "() → ∃n[(1/2) ≤ n ∧ n ≤ (3/4)].Cell (2 n)";
+            "one integer under a large coefficient", cell ^ large_source ^ "let f = g\n",
+            "∀k[k ≤ (7/2) ∧ (5/2) ≤ k]. " ^ large ^ " → Cell (2 k)";
+            "a caller of a function on one integer under a large coefficient",
+            cell ^ large_source ^ "let f = fun x -> g x\n",
+            "∀k[k ≤ (7/2) ∧ (5/2) ≤ k]. " ^ large ^ " → Cell (2 k)";
+            "an existential result under a large coefficient", cell ^ large_package ^ "let f = g\n",
+            "() → ∃n[(5/2) ≤ n ∧ n ≤ (7/2)].Cell (2000000000000000000 n)";
+            "a caller of an existential result under a large coefficient", cell ^ large_package
+              ^ "let f = efunction () -> let r = g () in r\n",
+            "() → ∃n[n ≤ (7/2) ∧ (5/2) ≤ n].Cell (2000000000000000000 n)";
             "a rational index", rational ^ external_ "source"
               "∀x, y[x = 2 y ∧ 1 ≤ x]. Num y → Cell x = \"fun _ -> 6\""
               ^ "let f = fun y -> source y\n", "∀x[(1/2) ≤ x]. Num x → Cell (2 x)";
@@ -27149,11 +27191,6 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               ^ "let f = fun k x -> source k x\n",
             "∀n, x[(1/2) ≤ n + x]. Integer n → Num x → Cell x"]
          @ [
-           (* Solving for [k = 3] would overflow the coefficient. *)
-           "one integer under a large coefficient" >:: (fun () ->
-             assert_scheme ~check:true "∀k[k ≤ 3 ∧ 3 ≤ k]. Cell (2000000000000000000 k) → Cell (2 k)" "f"
-               (cell ^ external_ "id" ("∀n, k[n = 2 k ∧ 5 ≤ n ∧ n ≤ 7]. Cell (2000000000000000000 k) → Cell n"
-                                       ^ " = \"fun x -> x\"") ^ "let f = fun x -> id x\n"));
            "the exported function runs" >:: (fun () ->
              let _, annot = infer_source ~check:true (cell ^ source "1 ≤ n" ^ f) in
              ignore (compile_exported_ml ~run_suffix:"let () = assert (f () = 6)" annot));
