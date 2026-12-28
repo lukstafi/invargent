@@ -684,6 +684,28 @@ let c2_disjelim_and_neg_tests =
              Terms.pr_to_str NumDefs.pr_formula rec_ans)
             (NumLogic.implies_cnj (NumLogic.satisfiable_exn rec_ans) cap)));
 
+    "#1306: disjelim counts the rows of the premises and of the shared caps" >:: (fun () ->
+      let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in
+      let result = vars_of_list [i; j] in
+      let counted affine brs =
+        let count = ref 0 in
+        let env = { NumEnv.default_env with
+                    fits = { NumEnv.default_env.fits with affine };
+                    count_charge = (fun n -> count := !count + n) } in
+        ignore (NumDisjElim.disjelim_indexed env q ~target_vs:result ~preserve:result
+                  ~bvs:result ~param_bvs:VarSet.empty ~guess:false ~initstep:false
+                  (List.map (fun (prem, br) -> prem, parse_num_formula br) brs));
+        !count in
+      let printer = string_of_int in
+      let points premise = [premise, "i = 0 ∧ j = 0"; [], "i = 1 ∧ j = 1"] in
+      assert_equal ~msg:"no rows" ~printer 0 (counted NumDefs.Ordinary (points []));
+      assert_equal ~msg:"a premise" ~printer 1
+        (counted NumDefs.Ordinary (points (parse_num_formula "0 <= k ∧ k <= 5")));
+      let simplex = [[], "0 <= i ∧ i <= 5 ∧ j = 0"; [], "i = 0 ∧ 0 <= j ∧ j <= 7"] in
+      (* Six of them are in the caps' own projections. *)
+      assert_equal ~msg:"the caps of two results" ~printer 46
+        (counted NumDefs.Recover simplex - counted NumDefs.Ordinary simplex));
+
     "c2: disjelim knob plumbing (disjelim_rotations, max_opti_postcond, max_subopti_postcond, subopti_of_cst)" >:: (fun () ->
       let has_opti = List.exists (function Opti _ -> true | _ -> false) in
       let has_subopti = List.exists (function Subopti _ -> true | _ -> false) in
