@@ -154,28 +154,32 @@ and pr_fun_ty ppf ty = match ty with
     fprintf ppf "(%a)" pr_ty ty
   | _ -> pr_ty ppf ty
 
-let pr_typscheme ppf ((vs, phi, ty), nested_free_vars) =
+let has_type_params (vs, _, _) =
+  List.exists (fun v -> var_sort v = Type_sort) vs
+
+(* The variables that OCaml binds, with the rest of the quantifier in comments. *)
+let pr_type_params ppf (vs, phi) =
+  let pr_param ppf v =
+    if var_sort v = Type_sort then pr_tyvar ppf v
+    else fprintf ppf "(*%a*)" pr_tyvar v in
+  pp_print_list ~pp_sep:(fun ppf () -> pp_print_char ppf ' ') pr_param ppf vs;
+  if phi<>[] then fprintf ppf " (*%a*)" pr_formula phi
+
+let pr_typscheme ppf ((vs, phi, ty as tysch), nested_free_vars) =
   assert (not (!altsyn && nested_free_vars));
-  let haspms = List.exists (fun v->var_sort v = Type_sort) vs in
+  let haspms = has_type_params tysch in
   if (phi=[] && vs=[]) then pr_ty ppf ty
   else (
     if haspms && not !altsyn then fprintf ppf "@[<0>type "
     else if vs<>[] && not !altsyn then fprintf ppf "(*@[<0>type "
     else if haspms then fprintf ppf "@[<0>"
     else fprintf ppf "(*@[<0>";
-    List.iter
-      (fun v->
-         if var_sort v=Type_sort || not haspms
-         then fprintf ppf "%a " pr_tyvar v
-         else fprintf ppf "(*%a*) " pr_tyvar v)
-      vs;
-    if phi<>[]
-    then
-      if haspms then fprintf ppf "(*%a*). " pr_formula phi
-      else fprintf ppf "[%a].*) " pr_formula phi
-    else
-      if haspms then fprintf ppf ". "
-      else fprintf ppf ".*) ";
+    if haspms then
+      fprintf ppf "%a%s. " pr_type_params (vs, phi) (if phi=[] then " " else "")
+    else (
+      List.iter (fprintf ppf "%a " pr_tyvar) vs;
+      if phi<>[] then fprintf ppf "[%a].*) " pr_formula phi
+      else fprintf ppf ".*) ");
     fprintf ppf "%a@]" pr_ty ty)
 
 let pr_typsig ppf (vs, phi, ty) =
@@ -1378,15 +1382,23 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
       collect_pat_annots ctx ~shadowable ~pat_annots:top_pat_annots
         IntMap.empty None p;
     let export_pat_type = lookup_owner !top_pat_annots in
+    let pr_body ppf = pr_expr ctx ~cons_annots ~pat_annots funtys lettys ppf e in
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
-    fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %a@]@\n"
-      (pr_export_pat ~export_var:value_name ~export_pat_type
-         ~export_cons_name:(constructor_name ctx) bools) p
-      (if vdef then "" else "(*")
-      pr_typscheme (tysch, false) (if vdef then "" else "*)")
-      (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) e;
+    (match p, tysch with
+     | One _, (vs, phi, ty) when has_type_params tysch ->
+       (* OCaml allows [type a .] only on a variable. The body still needs the
+          names: its annotations can use them, and a GADT match refines them. *)
+       fprintf ppf "@[<2>let _ =@ fun (type %a) ->@ (%t :@ %a)@]@\n"
+         pr_type_params (vs, phi) pr_body pr_ty ty
+     | _ ->
+       fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %t@]@\n"
+         (pr_export_pat ~export_var:value_name ~export_pat_type
+            ~export_cons_name:(constructor_name ctx) bools) p
+         (if vdef then "" else "(*")
+         pr_typscheme (tysch, false) (if vdef then "" else "*)")
+         pr_body);
     assert (CNames.is_empty defining);
     let bound_env =
       List.map (fun (x, s) -> x, (scheme_to_oscheme ctx s, vdef)) bound_schs in

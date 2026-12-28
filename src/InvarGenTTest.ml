@@ -22677,6 +22677,62 @@ datacons Q : P ⟶ T
 let x = UU|} in
         ignore (compile_exported_ml
                   ~run_suffix:"let () = assert (Q [x] = Q [UU])" annot));
+      "#1312: a polymorphic value bound to a wildcard compiles" >::: (
+        let ty = {|datatype Ty : type
+datacons TInt : Ty Int
+datacons TBool : Ty Bool
+external let succ : Int → Int = "succ"
+external let negate : Bool → Bool = "not"
+|} in
+        let list = {|datatype List : type * num
+datacons LNil : ∀a. List (a, 0)
+datacons LCons : ∀n,a[0≤n]. a * List (a, n) ⟶ List (a, n+1)
+|} in
+        List.map (fun (label, source, binding) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              List.iter (fun (funtys, lettys) ->
+                  let rendered =
+                    compile_exported_ml ~funtys ~lettys ~run_suffix:"let () = ()" annot in
+                  assert_bool ("no " ^ binding ^ " in\n" ^ rendered)
+                    (contains rendered binding))
+                [false, false; true, false; true, true]))
+          [ "function", "let _ = fun x -> x", "let _ = fun (type a) ->";
+            "efunction", "let _ = efunction x -> (x, 1)", "let _ = fun (type a) ->";
+            (* OCaml rejects each of the next four without the names. *)
+            "GADT match", ty ^
+            "let _ = fun t x -> match t with TInt -> succ x | TBool -> negate x",
+            "let _ = fun (type a) ->";
+            "annotated GADT match", ty ^
+            "let _ : ∀a. Ty a → a → a = function TInt -> succ | TBool -> negate",
+            "let _ = fun (type a) ->";
+            "GADT match in an efunction", ty ^
+            "let _ = efunction (TInt, x) -> (succ x, 1) | (TBool, x) -> (negate x, 2)",
+            "let _ = fun (type a) ->";
+            "local annotation that uses an outer type", list ^
+            {|let _ = fun x l0 ->
+  let rec app = function LNil -> LCons (x, LNil) | LCons (y, l) -> LCons (y, app l) in
+  app l0|}, "let _ = fun (type ";
+            "type equality", {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+let _ = fun Refl x -> x|}, "let _ = fun (type a b c) ->";
+            "polymorphic recursion", {|datatype Nest : type
+datacons Flat : ∀a. Nest a
+datacons Deeper : ∀a. a * Nest ((a, a)) ⟶ Nest a
+let _ =
+  let rec flat : ∀a. Nest a → Bool = function Flat -> True | Deeper (_, r) -> flat r in
+  fun x n -> (flat n, x)|}, "let _ = fun (type a b) ->";
+            "constrained parameter", list ^
+            "let _ : ∀n,a[1≤n]. List (a, n) → a = function LCons (x, _) -> x",
+            "let _ = fun (type (*n*) a (*1 ≤ n*)) ->";
+            "constrained result", list ^
+            {|let _ =
+  let rec tail : ∀n,a. List (a, n) → ∃k[0≤k ∧ k≤n]. List (a, k) =
+    efunction LNil -> LNil | LCons (_, l) -> l in
+  tail|}, "let _ = fun (type (*n*) a) ->";
+            (* These keep their annotation: they bind no type variable. *)
+            "numeric scheme", "let _ = fun x -> x + 1", "let _ : (*type n .*)";
+            "no scheme", "let _ = 1", "let _ : (* 1 *) integer = 1" ]);
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
