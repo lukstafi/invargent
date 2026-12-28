@@ -2026,6 +2026,10 @@ datacons Couple : ∀a, b. Shape (a, b)
 datacons Arrow : ∀a, b. Shape (a → b)
 let f = fun u -> let rec q = fun t y -> (match t with Couple -> y | Arrow -> y) in let rec h = fun () -> ? in |}
   ^ paired ~argument:"()" 5 ^ "let _ = h () + 1 in 0", "True", "zero";
+  (* The arms of [q] fix its type in different ways (#1358). With [k] in the
+     hole, the calls of [h] give one type two indices. *)
+  {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun k -> ? in |}
+  ^ paired 5 ^ "let m = fun s -> Two (h 0, h 1) in 0", "k", "zero";
 ]
 
 (* The program of #1210. *)
@@ -2191,6 +2195,8 @@ let named = [
     {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun () -> ? in |}
     ^ paired ~argument:"()" 5 ^ "let _ = h () + 1 in 0",
     "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun k -> ? in |}
+    ^ paired 5 ^ "let m = fun s -> Two (h 0, h 0) in 0", "any type", Agrees;
   ];
   other_call, List.map (fun (source, _) -> source, other_result, Refused) other_instances @ [
     (* The report shows [a : Integer n], and [a + 1] fits too. *)
