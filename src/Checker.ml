@@ -209,8 +209,8 @@ type state = {
   ren : var_name VarMap.t;
   (* The search's choices in this definition. *)
   choices : choices;
-  (* What the packages opened so far bind: the pattern of the opening, and
-     the program variables with their types. *)
+  (* What the patterns of the enclosing openings and match arms bind: the
+     pattern, and the program variables with their types. *)
   opened_envs : (pat * (string * typ) list) list;
   ctx : ctx;
   (* The index bounds derived from datatype constructors. *)
@@ -685,9 +685,9 @@ and gen_clause ?(arm=true) ?(receives=false) ?opening st env t1 t2 (p, guards, e
       let facts = List.concat_map (value_facts st.invariants loc) tys in
       if facts <> [] then st.assumed := true;
       prem @ facts in
-  let st = match opening with
-    | None -> st
-    | Some key -> {st with opened_envs = (key, penv) :: st.opened_envs} in
+  let st =
+    let key = Option.value opening ~default:p in
+    {st with opened_envs = (key, penv) :: st.opened_envs} in
   let env = List.map mono penv @ env in
   let gvs, checks, conds = List.fold_right (fun (e1, e2) (gvs, checks, conds) ->
       let a1 = fresh Int_sort and a2 = fresh Int_sort in

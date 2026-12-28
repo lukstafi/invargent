@@ -4373,9 +4373,8 @@ external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
         let inhab_witnessed, _ = attach_solved_index_witnesses inhab_items in
         Checker.check_program inhab_witnessed;
 
-        (* Free local let rec variable equated to an unreferenceable GADT pattern
-           variable must stay unwitnessed so one_point eliminates it instead of
-           emitting a bogus Bot witness. *)
+        (* A free variable of a local let rec that equals the index of a match
+           arm. The witness names that index by the arm's pattern (#1356). *)
         let gadt_decls = annotated {|
 lattice A
 datatype Cap : lattice
@@ -4396,9 +4395,24 @@ datacons MkBox : ∀e. Cap e ⟶ Box
           ILetRecVal (None, "unbox_local", body, ([], [], Fun (TCons (CNam "Box", []), bool_typ)),
                       [], no_choices, Written, dummy_loc) in
         let gadt_witnessed, _ = attach_solved_index_witnesses (gadt_decls @ [gadt_item]) in
-        assert_equal ~msg:"GADT pattern-variable local let rec emits no bogus definition witness"
-          ~printer:string_of_int 0 (List.length (defs_of gadt_witnessed));
         Checker.check_program gadt_witnessed;
+        let arm = PCons (CNam "MkBox", [PVar ("x", dummy_loc)], dummy_loc) in
+        (match defs_of gadt_witnessed with
+         | [("h", _), ([{wvar; wdef = WEq (TVar ph)}], [ph', WOpened (p, "x", [0])])] ->
+           assert_equal e_v wvar;
+           assert_equal ph ph';
+           assert_equal arm p;
+           (* The checker compares patterns physically, so an equal one of an arm
+              that does not enclose [h] names nothing. *)
+           let with_ref r = with_defs
+               [("h", loc_h), ([{wvar; wdef = WEq (TVar ph)}], [ph, r])]
+               gadt_witnessed in
+           Checker.check_program (with_ref (WOpened (p, "x", [0])));
+           List.iter (fun r ->
+               expect_refuted "a reference outside the enclosing arms"
+                 "witness for local h is malformed" (with_ref r))
+             [WOpened (arm, "x", [0]); WOpened (p, "y", [0]); WOpened (p, "x", [1])]
+         | _ -> assert_failure "expected one witness for h, the index of the arm");
 
         (* 3. Guarded local MkL / MkC bindings with dead numeric arm: constant
               dead guard (0 <= 0) and outer-guard-implied dead arm (x <= 0 under

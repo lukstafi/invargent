@@ -211,33 +211,40 @@ let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union
   let check_names owned foreign expected_loc =
     let root = VNam (Type_sort, "root") and owner = VNam (Type_sort, "a") in
     let bridge = VNam (sort, "bridge") in
-    let setup ?(encloses = false) () =
+    let setup ?encloses () =
       let all v body = Infer.All (VarSet.singleton v, body) in
       let invariant = all owner (Ex (VarSet.singleton bridge, A [])) in
       let op, _ = Infer.prenexize
           (Infer.Ex (VarSet.singleton root,
-                     if encloses then all foreign invariant
-                     else And [all foreign (A []); invariant])) in
+                     match encloses with
+                     | Some `Same_block -> all foreign invariant
+                     | Some `Earlier_block ->
+                       let between = VNam (Type_sort, "between") in
+                       all foreign (Ex (VarSet.singleton between, invariant))
+                     | None -> And [all foreign (A []); invariant])) in
       let bvs, split =
         split_invariant op ~owner ~params:(VarMap.singleton owned owned) in
-      assert_equal Same_quant (op.cmp_v owned foreign);
+      assert_equal (if encloses = Some `Earlier_block then Right_of else Same_quant)
+        (op.cmp_v owned foreign);
       assert_bool "only the predicate parameter belongs to bvs"
         (op.uni_v owned && op.uni_v foreign
          && VarSet.mem owned bvs && not (VarSet.mem foreign bvs));
       split in
     let lower = leq foreign bridge lower_loc and upper = leq bridge owned upper_loc in
     ignore (setup () [upper]);
-    (* An index opened around the predicate may bound its parameter (#1290). *)
-    let residuum, (vs, answer) = setup ~encloses:true () [lower; upper] in
+    (* An index opened around the predicate may bound its parameter (#1290). The
+       predicate takes the bound that the two edges give, and the edges stay with
+       the bridge. It does not matter if the index shares the block of the
+       parameter, as that of a match arm does (#1356). *)
     let shown = Terms.pr_to_str Terms.pr_formula in
-    (match residuum, vs with
-     | [Terms.Eqty (TVar renamed, TVar witness, _)], [parameter] ->
-       assert_equal [bridge; parameter] [renamed; witness];
-       let expected = Terms.hvsubst_formula (VarMap.singleton bridge witness)
-           [lower; upper] in
-       assert_equal ~printer:shown ~cmp:(fun a b -> Terms.(subformula a b && subformula b a))
-         expected answer
-     | _ -> assert_failure (shown residuum ^ " left of " ^ shown answer));
+    let same = assert_equal ~printer:shown
+        ~cmp:(fun a b -> Terms.(subformula a b && subformula b a)) in
+    List.iter (fun encloses ->
+        let residuum, (vs, answer) = setup ~encloses () [lower; upper] in
+        assert_equal [] vs;
+        same [leq foreign owned dummy_loc] answer;
+        same [lower; upper] residuum)
+      [`Same_block; `Earlier_block];
     let msg = String.capitalize_ascii (sort_str sort) ^ " quantifier violation" in
     let split = setup () in
     match split [lower; upper] with
@@ -1473,6 +1480,48 @@ let check_half : ∀x. Num x → Bool = fun x ->
               refused "a sibling's index equal to the parameter" [eq (var owned) (var sibling)])
             [true; false])
         [index "m", index "n"; index "n", index "m"]);
+
+  "#1356: an invariant takes an order or lattice atom on an index opened around it" >:: (fun () ->
+      let open Defs in
+      let check sort leq eq =
+        let index name = VNam (sort, name) in
+        let sibling = index "j" and inside = index "z" in
+        List.iter (fun (around, owned) ->
+            List.iter (fun same_block ->
+                let split = split_opened ~same_block ~around ~owned ~sibling ~inside in
+                let shown = Terms.pr_to_str Terms.pr_formula in
+                List.iter (fun atom ->
+                    let residuum, (vs, answer) = split [atom] in
+                    assert_equal ~printer:shown [] residuum;
+                    assert_equal ~printer:shown [atom] answer;
+                    assert_bool "the invariant does not quantify the outer index"
+                      (not (List.mem around vs)))
+                  [leq (Some owned) (Some around); leq (Some around) (Some owned); eq owned around];
+                let refused why atoms =
+                  match split atoms with
+                  | exception Terms.NoAnswer (s, msg, _, _) when s = sort ->
+                    assert_bool (why ^ ": " ^ msg)
+                      (List.mem msg [String.capitalize_ascii (sort_str sort) ^ " quantifier violation";
+                                     "Escaping universal variable"])
+                  | _ -> assert_failure ("accepted " ^ why) in
+                refused "a sibling's index" [leq (Some owned) (Some sibling)];
+                refused "an index opened inside" [leq (Some owned) (Some inside)];
+                refused "an atom on the outer index alone" [leq (Some around) None];
+                refused "a sibling's index beside the outer one"
+                  [leq (Some owned) (Some around); leq (Some around) (Some sibling)];
+                refused "a sibling's index equal to the parameter" [eq owned sibling])
+              [true; false])
+          [index "m", index "n"; index "n", index "m"] in
+      OrderDefs.with_order OrderDefs.empty_poset (fun () ->
+          let term = function Some v -> OrderDefs.OVar v | None -> OrderDefs.Bot in
+          check Order_sort
+            (fun u v -> Terms.A (Order_atom (OrderDefs.Leq (term u, term v, dummy_loc))))
+            (fun u v -> Terms.A (Order_atom (OrderDefs.Eq (OVar u, OVar v, dummy_loc)))));
+      LatticeDefs.with_lattice LatticeDefs.empty_poset (fun () ->
+          let term = function Some v -> LatticeDefs.LVar v | None -> LatticeDefs.Bot in
+          check Lattice_sort
+            (fun u v -> Terms.A (Lattice_atom (LatticeDefs.Leq (term u, term v, dummy_loc))))
+            (fun u v -> Terms.A (Lattice_atom (LatticeDefs.Eq (LVar u, LVar v, dummy_loc))))));
 
   "finite-domain retry bypass allows fresh lattice discard and halts on repeat" >:: (fun () ->
       let check_sorts label sorts =
