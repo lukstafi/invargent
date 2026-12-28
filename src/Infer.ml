@@ -7763,7 +7763,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | exception (Contradiction _ | NoAnswer _) -> None
     | {cnj_typ; _} -> Some (
         (fun t -> subst_typ cnj_typ (tuple_package_typ (subst_typ sb t))),
-        fun under -> subst_typ (in_arm (type_equations (List.map solved_atom under))))) in
+        Some (fun under -> subst_typ (in_arm (type_equations (List.map solved_atom under)))))) in
   (* A type without its indices. *)
   let rec shape = function
     | TCons (c, args) -> TCons (c, List.map shape args)
@@ -9202,6 +9202,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         VarSet.diff (vars_in bound) (vars_in outer), shape (solve (subst_typ cnj_typ ty)) in
       let types = VarSet.filter (fun v -> var_sort v = Type_sort) in
       let rigid = types (vars_of (VarSet.union (rigid_around h) rigid_params)) in
+      let written_type v = TCons (CNam ("written " ^ var_str v), []) in
+      let fixed = List.map (fun v -> TVar v, written_type v) (VarSet.elements rigid) in
       (* The variables that occur outside the scheme, or the definition, that
          binds [v]. *)
       let outer_of v = types (vars_of (types (outside_scheme_of v item_cn))) in
@@ -9237,11 +9239,27 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             let own = VarSet.diff (vars_in ((ty, ty) :: eqs)) shared in
             let vs, ren = freshening (VarSet.elements own) in
             let ren = hvsubst_typ ren in
-            (* What the definition shares with the arm has the arm's types too. *)
-            let here t = shape (in_arm under t) in
-            solved (vars_of_list vs)
-              ((here (ren ty), here (solve call))
-               :: List.map (fun (a, b) -> here (ren a), here (ren b)) eqs) in
+            let ty = ren ty and call = shape (solve call)
+            and eqs = List.map (fun (a, b) -> ren a, ren b) eqs in
+            let typed ty call = solved (vars_of_list vs) ((ty, call) :: eqs) in
+            match in_arm with
+            | None -> typed ty call
+            | Some in_arm ->
+              match
+                let alone = typed ty call in
+                ignore (solution VarSet.empty (fixed @ alone)); alone
+              with
+              | alone -> alone
+              | exception No_common_type ->
+                (* The call needs what its arm fixes. What the definition's type
+                   shares with the arm then has the arm's types too. The
+                   definition's equations also say something about variables
+                   outside the arm, so they stay as they are.
+                   In [match s with TBool -> g 1 | TInt -> g 1], where
+                   [s : Tag a], neither call needs it. Both then have one type
+                   when the hole in [g] is filled with [s]. *)
+                let here t = shape (in_arm under t) in
+                typed (here (snd (solution VarSet.empty eqs) ty)) (here call) in
         let rec body under cn = match ordinary_let cn, cn with
           | Some (_, c_cn, _, cn), _ -> let eqs = body under c_cn in eqs @ body under cn
           | None, And cns -> List.concat_map (body under) cns
@@ -9270,8 +9288,6 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         ignore (body [] item_cn);
         let eqs = body [] item_cn in
         eqs @ !all in
-      let written_type v = TCons (CNam ("written " ^ var_str v), []) in
-      let fixed = List.map (fun v -> TVar v, written_type v) (VarSet.elements rigid) in
       (* Each written scheme's outer variables, with the types that they may
          not mention. A type that also occurs outside is not private to the
          scheme. It can come from a precondition such as [b = (a, a)] with an
@@ -9305,25 +9321,20 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               Some (hvsubst_typ (snd (freshening (VarSet.elements bound))) ty))
             h.hole_gamma in
         Some (fill (TCons (tuple, new_type :: in_scope))) in
-    let admits ?(indices = false) (solve, _ as types) = match var_of_typ (solve h.hole_goal) with
+    let admits ~indices (solve, _ as types) = match var_of_typ (solve h.hole_goal) with
       | None -> None
       | Some goal ->
         try check ~indices types goal with
         | Contradiction _ | NoAnswer _ -> None
         | Exit -> Some false in
     match Lazy.force item_types with
-    | Some (solve, _) -> admits (solve, fun _ -> Fun.id)
+    | Some (solve, _) -> admits ~indices:false (solve, None)
     | None ->
-      Option.bind (Lazy.force types_by_arm) (fun (solve, _ as types) ->
-          (* A call can also be typed without what its arm fixes. In
-             [match s with TBool -> g 1 | TInt -> g 1], where [s : Tag a],
-             this gives both calls one type when the hole in [g] is filled
-             with [s]. *)
-          let ways = [types; (solve, fun _ -> Fun.id)] in
-          if List.exists (fun way -> admits ~indices:true way = Some true) ways
-          then Some true
-          else if List.exists (fun way -> admits way = Some true) ways then None
-          else admits types) in
+      Option.bind (Lazy.force types_by_arm) (fun types ->
+          if admits ~indices:true types = Some true then Some true
+          else match admits ~indices:false types with
+            | Some true -> None
+            | answer -> answer) in
   (* Where the graph cannot follow a use of the hole (#1153), or the use is of
      a recursive call's result, which has its own instance of the hole's type
      (#1099), the item's constraint still holds that use. It clears only a hole

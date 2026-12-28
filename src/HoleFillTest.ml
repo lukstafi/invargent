@@ -2404,6 +2404,12 @@ let named = [
     (* Here both calls need one type, also when the hole is filled with [s]. *)
     {|let f : ∀a. Tag a → Bool = fun s -> let rec g = fun k -> fun z -> ? in let _ = (match s with TBool -> g 1 | TInt -> g 1) in True|},
     "any type", Agrees;
+    (* The calls of [g] need one type again, but [h ()] is a Boolean only with
+       what its arm fixes. *)
+    {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let _ = (match s with TBool -> g 1 | TInt -> g 1) in let rec h = fun y -> x in match s with TBool -> h () | TInt -> True|},
+    "any type", Agrees;
+    {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let rec m = fun t -> (match t with TBool -> g t | TInt -> g t) in let rec h = fun y -> x in match s with TBool -> h () | TInt -> True|},
+    "any type", Agrees;
     (* The hole is in one arm, and what is known there does not hold in the
        other. *)
     {|let f = fun x -> let m = fun s -> (match s with TBool -> (let _ = (fun z -> z) ? in 0) | TInt -> 0) in 0|},
