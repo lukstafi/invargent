@@ -94,6 +94,13 @@ let with_fits (fits : NumDefs.fits) f =
         guard_choice := prev_guard)
     f
 
+let let_reading = ref NumDefs.Ordinary
+
+let with_let_reading reading f =
+  let prev = !let_reading in
+  let_reading := reading;
+  Fun.protect ~finally:(fun () -> let_reading := prev) f
+
 let save ?(include_constructors = false) () =
   let all_ex_types = !Terms.all_ex_types in
   (* An expanded guard can register the same package more than once.

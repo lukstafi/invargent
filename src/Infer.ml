@@ -11180,6 +11180,7 @@ type problem = {
   expr : Terms.uexpr;
   tests : Terms.uexpr list;
   fits : NumDefs.fits;
+  lets : NumDefs.search_mode;
   bounds : guard_bounds;
   assertion_goals : assertion_goals;
   calls : call_policy;
@@ -13142,6 +13143,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         expr;
         tests;
         fits = NumDefs.ordinary_fits;
+        lets = NumDefs.Ordinary;
         bounds = Observe_comparisons (ref false);
         assertion_goals = No_assertion_goals;
         calls = No_call_policy;
@@ -13233,7 +13235,30 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          | LetVal (_, _, _, Some { scheme = (_, sig_cn, _); flexible = false }, loc) ->
            ignore (check_rigid_inhabited loc sig_cn)
          | _ -> ());
+      (* Outermost layer: [plain_lets]. It follows every other strategy, so it
+         cannot change the type of a definition that one of them types. *)
+      let plain_lets_layer =
+        Proposer.(make_layer
+          ~on_enter:(fun p ->
+              { p with lets = NumDefs.Observe (ref NumDefs.Unseen) })
+          [
+            {
+              switch = Some Strategy.plain_lets;
+              ask = On_failure (fun p fail ->
+                  match p.lets, fail.exn with
+                  | NumDefs.Observe { contents = NumDefs.Possible }, exn
+                    when fail.refuted
+                      || (match exn with NoAnswer _ | Contradiction _ -> true | _ -> false) ->
+                    Some (fun () ->
+                        Problem ({ p with lets = NumDefs.Recover },
+                                 function
+                                 | Ok ans -> Keep ans
+                                 | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
+                  | _ -> None);
+            };
+          ]) in
       let item_reporting ~leaf ~layers p =
+        let layers = layers @ [plain_lets_layer] in
         if reports_holes || checks_written then (
           let produced = ref [] in
           let finish ans =
@@ -13440,6 +13465,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   | NoAnswer _ | Contradiction _ -> false) in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
+          Proposer.with_let_reading p.lets @@ fun () ->
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let sig_cn, t = match p.contract with
@@ -13778,6 +13804,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let base_p = make_base_problem source remaining e [] None in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
+          Proposer.with_let_reading p.lets @@ fun () ->
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let package_openings = ref [] in
@@ -15642,17 +15669,23 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
      of [v] itself counts, and the disjunction can wait for more. A choice that
      is forced cannot wait. It then counts what is known of any variable that
      [sb] equates with [v]: the result of a use of an [efunction] is equal to
-     the result of the [efunction], and only the latter may be known (#1355). *)
+     the result of the [efunction], and only the latter may be known (#1355).
+     Some definitions type only when the package stays closed, so [plain_lets]
+     can turn this off (#1395). *)
   let package_of ~aliases sb v =
     let package = function
       | Some (i, (None | Some 0)) -> Some i
       | _ -> None in
     match Hashtbl.find_opt v_exty v with
-    | None when aliases ->
+    | None when aliases && !Proposer.let_reading <> NumDefs.Recover ->
       let t = subst_typ sb (TVar v) in
-      Hashtbl.fold (fun w known found ->
+      let found = Hashtbl.fold (fun w known found ->
           if found = None && subst_typ sb (TVar w) = t
-          then package (Some known) else found) v_exty None
+          then package (Some known) else found) v_exty None in
+      (match !Proposer.let_reading with
+       | NumDefs.Observe seen when found <> None -> seen := NumDefs.Possible
+       | _ -> ());
+      found
     | known -> package known in
   (* Takes the result of [flat_dsj], returns the [sol] part of one
      of the disjuncts as Left (calls trigger first), or the filtered
