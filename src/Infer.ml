@@ -9352,25 +9352,46 @@ let package_witnesses package_openings q res_sb scopes elim =
          with Not_found -> None)
       | _ -> None) selected
     
-let prepare_scheme ?(indirect=false) phi res =
+let atoms_over vs phi =
+  List.filter
+    (fun a ->
+       let avs = fvs_atom a in
+       not (VarSet.disjoint vs avs)
+       || (match a with
+           | Terms.A (Lattice_atom _) -> VarSet.is_empty avs
+           | _ -> false))
+    phi
+
+let prepare_scheme phi res =
   let rvs = fvs_typ res in
-  (* A written field guard can reach a bound through a second index,
-     as in [n ≤ k ∧ k ≤ 0] for a field of type [Integer n]. *)
-  let relevant =
-    if indirect then
-      let _, guard = connected (VarSet.elements rvs) ([], phi) in
-      VarSet.union rvs (fvs_formula guard)
-    else rvs in
-  let phi = List.filter
-      (fun a ->
-         let avs = fvs_atom a in
-         not (VarSet.is_empty (VarSet.inter relevant avs))
-         || (match a with
-             | Terms.A (Lattice_atom _) -> VarSet.is_empty avs
-             | _ -> false))
-      phi in
-  let vs = fvs_formula phi in
-  VarSet.union vs rvs, phi
+  let phi = atoms_over rvs phi in
+  VarSet.union (fvs_formula phi) rvs, phi
+
+(* What [phi] asks of the indices [vs], directly or through other indices. *)
+let reachable_guard vs phi =
+  atoms_over (VarSet.union vs (fvs_formula (connected_undirected vs phi))) phi
+
+(* The scheme of one variable of a pattern. The guard [phi] of the pattern can
+   bound an index of [res] through one that [res] does not mention, as in
+   [k = (1/2) n ∧ n ≤ 7] for [Cell k → Bool] (#1353). State the bound without
+   that index where the integers allow it, and keep the index otherwise. *)
+let field_scheme phi res =
+  let rvs = fvs_typ res in
+  let phi = reachable_guard rvs phi in
+  let through, direct = List.partition (function
+      | Terms.A (Num_atom _) as a -> not (VarSet.subset (fvs_atom a) rvs)
+      | _ -> false) phi in
+  let inner = VarSet.diff (fvs_formula through) rvs in
+  let phi =
+    if through = [] then phi else
+      match Contract.project ~inner through with
+      | None -> phi
+      | Some bounds ->
+        let bounds = match Contract.unimplied_checked ~round_int:true direct bounds with
+          | Contract.Unimplied bounds -> bounds
+          | Contract.Unsat_premise | Contract.Limit _ -> bounds in
+        round_published_bounds [res] (direct @ bounds) in
+  VarSet.union (fvs_formula phi) rvs, phi
 
 (* The indices that a definition's constraint asks for whatever its arguments
    are. An arm whose premise mentions an index asks for its own only where that
@@ -13567,7 +13588,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
                 || snd (prepare_scheme exphi res) <> [] in
               let packed_vars = List.map fst (List.filter hides env) in
-              let field_scheme = prepare_scheme ~indirect:(sig_cn <> []) phi in
+              let field_scheme = field_scheme phi in
               let plain (x, res) =
                 let res' = subst_typ exsb res in
                 let gvs, phi = field_scheme res' in
@@ -13620,10 +13641,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       | TCons ((Extype _ as k), _) when List.mem x packed_vars ->
                         Cons (k, [Var (x, loc)], loc)
                       | _ -> Var (x, loc)) typ_schs in
-                  let gvs, phi = List.fold_left (fun (gvs, phi) (_, (vs, psi, _)) ->
-                      add_vars vs gvs,
-                      phi @ List.filter (fun a -> not (List.mem a phi)) psi)
-                      (VarSet.empty, []) typ_schs in
+                  let gvs = List.fold_left (fun gvs (_, (vs, _, _)) -> add_vars vs gvs)
+                      VarSet.empty typ_schs in
+                  (* [phi] can relate the indices of two variables, which their
+                     own schemes need not mention. An index that no variable
+                     reaches stays out: the checker would need a witness for it. *)
+                  let phi = reachable_guard gvs phi in
+                  let gvs = VarSet.union gvs (fvs_formula phi) in
                   let tys = List.map (fun (_, (_, _, ty)) -> ty) typ_schs in
                   let vars = List.map (fun (x, _) -> PVar (x, loc)) typ_schs in
                   let p', body, ty = match vars, packed, tys with
