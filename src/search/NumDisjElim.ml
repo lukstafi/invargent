@@ -145,6 +145,12 @@ let aggregate_result_caps (env : NumEnv.t) ~cmp_v ~uni_v ~result_indices ~param_
 let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_bvs
     ~guess ~initstep brs =
   let knobs = env.knobs in
+  (* The hull has no row limit of its own, and on unrelated branches it can take
+     minutes. The test of a guard report has to count that work (#1306). *)
+  let count = env.count_charge in
+  let solve ?(charge = count) = solve ~charge
+  and implies_case ?(charge = count) = implies_case ~charge
+  and implies ?(charge = count) = implies ~charge in
   let cmp_v = make_cmp q in
   (* Move preserved variables to the front of parameters but behind
      variables that should be eliminated. *)

@@ -119,6 +119,9 @@ val integral_bounds : inner:Defs.VarSet.t -> Terms.formula -> bool
     The checker proves both implications before export. *)
 val simplify_package : premise:Terms.formula -> Terms.typ_scheme -> Terms.typ_scheme option
 
+(** Whether an existential package occurs anywhere in the scheme. *)
+val scheme_has_extype : Terms.typ_scheme -> bool
+
 (** Compare [written] against [published] under enclosing facts [ambient].
     Returns [(outcome, sigma, goal)] where [sigma] maps original binders of
     [published] to terms in [written]'s variables and [goal] holds the

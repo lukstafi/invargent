@@ -326,6 +326,10 @@ let either_way seconds = List.concat_map (fun written ->
     List.map (fun second -> written, second) seconds) [true; false]
 let on_both_sides definition = [definition ^ "\n", ""; "", "\n" ^ definition]
 
+(* An [eif] that takes its result type from its arms, alone, under a [let] and
+   in a loop, with a later definition or none (#1306). *)
+let unwritten choice place later = put place ("(eif ? then " ^ choice ^ ")") ^ later
+
 let caller = "", "\nlet later () = f 0 3"
 let plain_definition = "let h : ∀n. Integer n → () = fun x -> if x <= 0 then () else ()"
 (* This [assert false] needs no assertion goal. *)
@@ -520,6 +524,18 @@ let families = [
     programs = combine beside_definition [1, -1, 1; 1, -1, 0] needing_choices
         (either_way (on_both_sides goal_definition));
     marks = "rr=";
+    known = [] };
+  { name = "an eif without a written type"; step = 7;
+    programs = combine unwritten
+        ["x else x"; "x else 0"; "x else x + 1"; "(need_pos x; x) else 0"; "x else (need_pos x; x)";
+         "x else ()"; "x else (eif x <= 0 then 0 else x)"; "(eif x <= 0 then x else 0) else x";
+         "x else (let rec h j = j in h x)"; "(let y = x + 1 in eif unknown then y else x) else 0";
+         "x else (ematch x with y when y <= 0 -> 0 | y -> y)"]
+        ["let f x = @"; "let f : ∀n. Integer n → ∃k. Integer k = fun x -> let y = @ in y";
+         "let f x = let y = @ in y"; "let rec f = efunction x -> @";
+         "let f x = let rec g x = @ in let y = g x in y"]
+        [""; "\nlet later x = f x"; "\nlet later x = let y = f x in need_pos y"; "\nlet later () = f 0"];
+    marks = "=r==r==rr=rrr==r=rr==rr=r=rrr=rr";
     known = [] };
 ]
 
