@@ -4891,16 +4891,20 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   (* Decide what the arms of a choice require of the hole (#1032). An arm
      whose premise already holds binds the hole as straight-line code does.
      Elsewhere the hole must satisfy an implication. It is dropped when the
-     premise proves the conclusion or when it does not depend on the hole, and
-     is returned beside the plain requirements otherwise (#1101). Under
-     [when u <= 10 -> positive x], for instance, [x] may be [10 - u].
+     premise proves the conclusion, and is returned beside the plain
+     requirements otherwise (#1101). Under [when u <= 10 -> positive x], for
+     instance, [x] may be [10 - u]. An implication on the caller's indices
+     alone is returned too, since a filling can ask them for the opposite
+     (#1364). It is dropped, and does not refuse the hole, where the arm must
+     not run or the hole is a guard. The comparisons that a report suggests
+     have only operands that the facts justify, so they cannot break it.
      An [assert false] arm requires its premise to fail. That is a plain
      requirement where the facts leave one integer comparison of the premise.
      The negation of more is a disjunction, which no report states.
      [None] refuses the hole: the premise is unknown, the hole decides whether
      such an arm runs in a way that is not stated, or the implication is not
      between index facts on variables that the report shows. [on_settled] takes
-     each implication that is dropped because it does not depend on the hole.
+     each implication on the caller's indices that is dropped.
      [on_negated] is called for each premise that the hole must falsify. *)
   let settle_arm_requires ?max_rows h given_sep ?(on_settled = ignore)
       ?(on_negated = ignore) requires groups =
@@ -5005,7 +5009,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let sides = fvs_formula (refined @ assumed @ shapes @ rest) in
         if rest = [] && shapes = [] then None
         else if r.ar_premise = None then raise Unstated
-        else if VarSet.subset sides settled then begin
+        else if VarSet.subset sides settled && (h.hole_guard <> None || dead <> []) then begin
           on_settled {Holes.premise = refined @ assumed; conclusion = shapes @ rest}; None
         end
         else if refined <> [] || shapes <> [] || dead <> [] then raise Unstated
@@ -5196,7 +5200,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let conditional = List.fold_left (fun acc c ->
         let plain = map_sides (List.map (replace_loc_atom dummy_loc)) in
         if List.mem (plain [c]) (List.map (fun c -> plain [c]) acc) then acc
-        else c :: acc) [] (map_sides rn conditional) |> List.rev in
+        else c :: acc) [] (map_sides (fun phi -> unique_atoms (rn phi)) conditional)
+      |> List.rev in
     let scrut_shown = Option.map rn_typ nice_scrut in
     let locals = List.rev_map (fun b ->
         let vs, phi, ty = b.Holes.scheme in

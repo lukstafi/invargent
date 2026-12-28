@@ -194,6 +194,8 @@ A requirement can also hold only on some inputs. In `fun u -> (fun x -> match u 
 
 The same holds after a `let` that opens an existential type which can be empty. With `root : ∀n. Integer n → ∃k[0 ≤ k ∧ k ≤ n]. Integer k`, a negative argument gives no result, so what follows `let a = root u in` can only fail where `0 ≤ n`. In `fun u -> (fun x -> let a = root u in positive x) ?` the report has `conditionally requires: 0 ≤ n ⟹ 0 ≤ k`. If the program asks for `0 ≤ n` before the `let`, the requirement needs no condition. Where the condition cannot be stated exactly, the hole gets no report.
 
+A conditional requirement can name only the caller's indices. In `fun u v -> (fun x -> let a = root v in positive u) ?` the hole can have any type, and the report has `conditionally requires: 0 ≤ n ⟹ 0 ≤ k`, where `k` is the index of `u` and `n` that of `v`. A filling can break this requirement as well. Inference refuses `let _ = positive (-1 + -1 * u) in 0`, which asks for a negative `u`.
+
 Under `-holes_json`, such implications are listed in `conditional_requires`, each with a `premise` and a `conclusion`, and never in `requires`. The field is absent when there are none.
 
 An arm `assert false` must not run. So in `fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?` the report has `requires: 1 ≤ n`, where `n` is the index of the hole. When the known facts leave more than one comparison of the arm's condition open, the hole gets no report.
@@ -293,7 +295,7 @@ Under `-holes_json`, the edit replaces only that arm, without its leading `|`. I
 
 ### Guard holes
 
-Writing a bare `?` in guard position (`if ? then e1 else e2`, `eif ? then e1 else e2`, or `| pat when ? -> e`) asks for a guard condition. Inference abduces a conjunction of integer comparisons over the indices carried by local bindings so that the guarded branch checks. For `if ?` and `eif ?` it then reports whether the `else` branch checks under the guard's negation. A guard hole with a [conditional requirement](#conditional-requirements) gets no report.
+Writing a bare `?` in guard position (`if ? then e1 else e2`, `eif ? then e1 else e2`, or `| pat when ? -> e`) asks for a guard condition. Inference abduces a conjunction of integer comparisons over the indices carried by local bindings so that the guarded branch checks. For `if ?` and `eif ?` it then reports whether the `else` branch checks under the guard's negation. A guard hole gets no report when a [conditional requirement](#conditional-requirements) concerns anything but the caller's indices. One on those indices alone is left out of the report, because the comparison that a report suggests asks nothing new of them. A guard that you write yourself can still break it, through the precondition of a function that it calls.
 
 In the examples below, `need_pos` takes an `Integer k` with `1 ≤ k`, and `positive` takes an `Integer n` with `0 ≤ n`.
 
