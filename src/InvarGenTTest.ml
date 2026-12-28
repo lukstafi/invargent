@@ -21530,8 +21530,54 @@ let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let x = some True in let k 
                 check_neighbour_main label (source ^ "\nlet main = " ^ main)) main) in [
           accepts "the issue's program" ~main:"(let r = f 5 False in below r 5)"
             "∀n. Integer n → Bool → ∃.Integer n" (any ^ below ^ "let f = " ^ two ^ "j");
-          accepts "the first package beside the second" "∀n. Integer n → Bool → ∃n.Integer n"
-            (any ^ "let f = " ^ two ^ "k");
+          (* The checker accepts the program with [j] declared to have the
+             parameters [(n, n)], since [j] has no use. *)
+          "the first package beside an unused second one" >:: (fun () ->
+            let source = any ^ "let f = " ^ two ^ "k" in
+            assert_scheme ~check:true "∀n. Integer n → Bool → ∃n.Integer n" "f" source;
+            let _, annot = infer_source source in
+            let declared = List.filter_map (function
+                | Terms.ITypConstr (_, Terms.Extype _, sorts, _) -> Some sorts
+                | _ -> None) annot in
+            assert_equal ~msg:"the sorts of the parameters of k and j"
+              [[]; [Defs.Int_sort]] (List.sort compare declared));
+          accepts "both packages" "∀n. Integer n → ((Bool → ∃.Integer n), (Bool → ∃n.Integer n))"
+            (any ^ "let f = " ^ two ^ "(j, k)");
+          accepts "both packages in the other order" "∀n. Integer n → ((Bool → ∃n.Integer n), (Bool → ∃.Integer n))"
+            (any ^ "let f = " ^ two ^ "(k, j)");
+          accepts "the arms of the first package swapped" "∀n. Integer n → Bool → ∃.Integer n"
+            (any ^ "let f = fun u -> let x = any True in let k = efunction True -> u | False -> x in let j = efunction True -> u | False -> u in j");
+          accepts "under let rec" "∀n. Integer n → Bool → ∃.Integer n"
+            (any ^ "let rec f = " ^ two ^ "j");
+          accepts "beside a recursive call" "∀n. Integer n → Nat → Bool → ∃.Integer n"
+            (any ^ {|datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+let rec f = fun u -> function Z -> (let x = any True in |} ^ arms ^ "j) | S m -> f u m");
+          "a definition without a name" >:: (fun () ->
+            let _, annot = infer_source
+                (any ^ "let _ = let f = " ^ two ^ "j in f") in
+            check_and_run annot);
+          accepts "three packages, the second one used" "∀n. Integer n → Bool → ∃.Integer n"
+            (any ^ "let f = " ^ two ^ "let l = efunction True -> u | False -> u in j");
+          accepts "a rational index" "∀x. Num x → Bool → ∃.Num x"
+            ({|external let any : ∀x. Bool → Num x = "fun _ -> 3."
+let f = |} ^ two ^ "j");
+          accepts "a function whose result has the index" "∀n. (Bool → Integer n) → Bool → ∃.(Bool → Integer n)"
+            (any ^ "let f = fun u -> let x = any True in let k = efunction True -> x | False -> u True in let j = efunction True -> u | False -> u in j");
+          accepts "two type parameters" "∀a, b. P (a, b) → Bool → ∃.P (a, b)"
+            ({|datatype P : type * type
+datacons P : ∀a, b. a * b ⟶ P (a, b)
+external let any : ∀a, b. Bool → P (a, b) = "fun _ -> Obj.magic 0"
+let f = |} ^ two ^ "j");
+          accepts "a multiple of the index" "∀n. Integer n → Bool → ∃.Integer (2 n)"
+            (any ^ {|external let double : ∀k. Integer k → Integer (k + k) = "fun x -> x + x"
+let f = fun v -> let x = any True in let u = double v in |} ^ arms ^ "j");
+          accepts "a sum of two indices" "∀k, n. Integer k → Integer n → Bool → ∃.Integer (k + n)"
+            (any ^ {|external let add : ∀k, n. Integer k → Integer n → Integer (k + n) = "fun x y -> x + y"
+let f = fun v w -> let x = any True in let u = add v w in |} ^ arms ^ "j");
+          accepts "beside an eif" "∀n. Integer n → Bool → ∃.Integer n"
+            (any ^ "let f = fun u b -> let x = any True in let k = efunction True -> x | False -> u in eif b then u else u");
           accepts "three packages" ~main:"(let r = f 5 False in below r 5)"
             "∀n. Integer n → Bool → ∃.Integer n"
             (any ^ below ^ "let f = " ^ two ^ "let l = efunction True -> u | False -> u in l");

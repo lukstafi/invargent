@@ -1514,8 +1514,8 @@ module Make
             | [TCons (t, targs)], Some (_, _, _, params) when t = tuple ->
               TCons (Extype ex_i, match params with
                 | Some (own, _) when List.compare_lengths own targs = 0 ->
-                  List.concat (List.map2 (fun own targ ->
-                      if own = None then [] else [targ]) own targs)
+                  map_some2 (fun param targ ->
+                      Option.map (fun _ -> targ) param) own targs
                 | _ -> targs)
             | _ -> TCons (Extype ex_i, args);
         } in
