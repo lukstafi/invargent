@@ -135,8 +135,10 @@ val merge_num_abd_flags :
   Defs.solver_flags -> Defs.solver_flags -> Defs.solver_flags
 
 (** Construct the iteration-budget exhaustion failure at [loc], setting
-    [iter_timeout] on [flags] and marking [limit = true]. *)
-val not_converging : flags:Defs.solver_flags -> Defs.loc -> failure
+    [iter_timeout] on [flags] and marking [limit = true]. [unmet] becomes
+    [unmet_postcond]: give it only when more passes would repeat the last. *)
+val not_converging :
+  ?unmet:string list -> flags:Defs.solver_flags -> Defs.loc -> failure
 
 (** Whether an exception reports a reachable [assert false] branch. *)
 val reachable_assert_msg : string

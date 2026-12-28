@@ -312,6 +312,16 @@ let next (settings : Settings.t) st events =
                        measure = spend measure; elapsed; entries } in
     Some { next_phase; retry_phase = st; refilled }
 
+let settled st events =
+  let h = st.heuristics in
+  st.before_sort_negatives = 0
+  && h.guessing_left <= 0 && h.before_forcing <= 0 && not h.drop_crossparams
+  && st.supplier <> Now && not events.request_supplier
+  && match st.stage with
+  | Widening _ -> not events.postcond_restarted
+  | Restart_base _ -> events.postcond_restarted
+  | No_postconditions | Nonrecursive_branches | Strengthening _ -> false
+
 let retry ~allow_finite_retry st ~after_failure =
   if after_failure.measure.rounds_left <= 0 && not allow_finite_retry then None
   else

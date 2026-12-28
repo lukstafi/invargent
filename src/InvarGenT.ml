@@ -1662,11 +1662,13 @@ let run_cli (cli, {run; dead_code_helps}) =
      | _ -> ());
     if !Defs.num_abd_fail_flag then Format.printf
         "Perhaps increase the -num_abduction_fail parameter.@\n%!";
-    if !Defs.iter_timeout_flag then Format.printf
+    let unmet = !Defs.unmet_postcond_flag in
+    if !Defs.iter_timeout_flag && unmet = [] then Format.printf
         "Perhaps increase the -iterations_timeout parameter or try one \
          of the options: \
          -more_existential, -prefer_guess, -prefer_bound_to_local.@\n%!";
-    if !Defs.unfinished_postcond_flag then Format.printf
+    List.iter (Format.printf "Perhaps some definition does not ensure %s.@\n%!") unmet;
+    if !Defs.unfinished_postcond_flag && unmet = [] then Format.printf
         "Perhaps some definition is used with requirements on@ its \
          inferred postcondition not warranted by the definition.@\n%!";
     exit 2

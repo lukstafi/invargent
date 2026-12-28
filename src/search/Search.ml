@@ -38,14 +38,60 @@ let map_eqty_types f = List.map (function
     | a -> a)
 
 (* Each [Abduction.abd] attempt resets its own abduction flags; preserve
-   loop-level flags ([deadcode], [iter_timeout], [unfinished_postcond]) while
+   loop-level flags ([deadcode], [iter_timeout] and the postcondition ones) while
    replacing the seven per-attempt abduction flags with the latest attempt's. *)
 let replace_abd_flags ~(base : solver_flags) ~(call : solver_flags) : solver_flags = {
   call with
   deadcode = base.deadcode || call.deadcode;
   iter_timeout = base.iter_timeout || call.iter_timeout;
   unfinished_postcond = base.unfinished_postcond || call.unfinished_postcond;
+  unmet_postcond = unique_sorted (base.unmet_postcond @ call.unmet_postcond);
 }
+
+(* What callers require of a postcondition, and the result type that it is on,
+   in the names that an interface would give them. A name from outside the
+   postcondition comes with an inferred type of [sol] that has it, if possible
+   one without packages, whose content [sol] does not show. *)
+let unmet_requirement sol (required, (vs, given)) =
+  let is_result = function
+    | Eqty (t1, t2, _) -> t1 = tdelta || t2 = tdelta
+    | _ -> false in
+  let type_of cnj = match List.find_opt is_result cnj with
+    | Some (Eqty (t1, t2, _)) -> if t1 = tdelta then t2 else t1
+    | _ -> tdelta in
+  let result = type_of given in
+  let given = List.filter (function
+      | Eqty (t1, t2, _) as a -> not (is_result a) && t1 <> tdelta' && t2 <> tdelta'
+      | _ -> true) given in
+  let own = Eqty (tdelta, result, dummy_loc) :: required @ given in
+  let outside = VarSet.diff (fvs_formula own)
+      (add_vars vs (vars_of_list [delta; delta'])) in
+  let packages, plain = List.partition (fun ty -> package_instances ty <> [])
+      (List.map (fun (_, (_, ans)) -> type_of ans) (Pred.Map.bindings sol)) in
+  let _, scopes = List.fold_left (fun (missing, scopes) ty ->
+      let vs = fvs_typ ty in
+      if VarSet.disjoint missing vs then missing, scopes
+      else VarSet.diff missing vs, ty :: scopes)
+      (outside, []) (plain @ packages) in
+  let scopes = List.rev scopes in
+  let named = VarSet.elements (VarSet.diff (fvs_typs scopes) (vars_of_list vs)) in
+  let sb, _ = nice_ans
+      (vs @ named, own @ List.map (fun ty -> Eqty (ty, ty, dummy_loc)) scopes) in
+  let show pr x = one_line (pr_to_str pr x) in
+  let show_type ty = show pr_ty (hvsubst_typ sb ty) in
+  let bound = List.filter (fun v ->
+      VarSet.mem v (fvs_typ result) || VarSet.mem v (fvs_formula given)) vs in
+  let names = List.map (fun v ->
+      var_str (try VarMap.find v sb with Not_found -> v)) bound in
+  let binder =
+    if names = [] && given = [] then ""
+    else "∃" ^ String.concat "," names
+         ^ (if given = [] then "" else "[" ^ show pr_formula (hvsubst_formula sb given) ^ "]")
+         ^ "." in
+  show pr_formula (hvsubst_formula sb required)
+  ^ ", required of its result " ^ binder ^ show_type result
+  ^ (if scopes = [] then ""
+     else ", inside the inferred type " ^ String.concat " and " (List.map show_type scopes))
 
 module Make
     (L : sig val sorts : Sort.packed list end)
@@ -786,7 +832,7 @@ module Make
                       let dans = List.concat dans in
                       if dans <> [] then (
                         postcond_flags := { !postcond_flags with unfinished_postcond = true };
-                        unfinished_postcond := dans @ !unfinished_postcond;
+                        unfinished_postcond := (dans, (dvs, g_ans)) :: !unfinished_postcond;
                         let dvs_set = vars_of_list dvs in
                         let uvs = VarSet.diff dvs_set recbvs in
                         let q' = Quantifier.modify_uni ~uni_vars:uvs q in
@@ -958,10 +1004,11 @@ module Make
                       facts.can_try_supplier && stalled && settings.supplier_pass () in
                     (* A moving bound may still settle. Require the same
                        answers in both directions, with no one-pass inputs. *)
-                    let ready_to_widen =
-                      settings.widen_on_event && stalled && not facts.widen &&
+                    let unchanged = stalled &&
                       st.retry_proposal = None && st.call_inputs = [] &&
                       map_subformula sol1 sol2 in
+                    let ready_to_widen =
+                      settings.widen_on_event && unchanged && not facts.widen in
                     let events : Phase.events = {
                       ready_to_widen;
                       input_atoms; output_atoms;
@@ -980,9 +1027,15 @@ module Make
                       let unfinished2 = map_diff rol2 rol1 in
                       let unfinished3 = map_diff rol1 rol2 in
                       let loc = formula_loc
-                          (!unfinished_postcond @ unfinished1 @ unfinished2 @ unfinished3) in
+                          (concat_map fst !unfinished_postcond
+                           @ unfinished1 @ unfinished2 @ unfinished3) in
                       let loc = if loc = dummy_loc then formula_loc ans_res else loc in
-                      Step_abort (Problem.not_converging ~flags loc)
+                      let unmet =
+                        if unchanged && keep_indices = st.keep_indices
+                           && Phase.settled st.phase events
+                        then unique_sorted (List.map (unmet_requirement sol2) !unfinished_postcond)
+                        else [] in
+                      Step_abort (Problem.not_converging ~unmet ~flags loc)
                     | Some { next_phase; retry_phase; refilled } ->
                       (* Snapshots compare finite projections only. A numeric
                          drop can make an old projection worth visiting again. *)

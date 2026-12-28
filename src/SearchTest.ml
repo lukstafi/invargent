@@ -559,6 +559,34 @@ let tests = "Search" >::: [
       List.iter (fun ph -> unchanged settings ph phase_events)
         [p9; p10; advance p10 phase_events]);
 
+  "Phase.settled holds only when repeated events repeat the facts" >:: (fun () ->
+      let settings = { Settings.default with budget = 40 } in
+      let restart = { phase_events with postcond_restarted = true } in
+      let supplier = { phase_events with request_supplier = true } in
+      let settled = Hashtbl.create 3 in
+      let rec repeats ev facts ph n =
+        n = 0 || match advance_phase settings ph ev with
+        | None -> true
+        | Some ph -> Phase.facts ph = facts && repeats ev facts ph (n - 1) in
+      List.iter (fun before ->
+          let rec go ph =
+            if ph.Phase.elapsed < 16 then (
+              List.iter (fun ev ->
+                  if Phase.settled ph ev then (
+                    Hashtbl.replace settled (ev, (Phase.facts ph).is_restart) ();
+                    assert_bool (Printf.sprintf "facts change after pass %d" ph.elapsed)
+                      (repeats ev (Phase.facts ph) ph 20)))
+                [phase_events; restart; supplier];
+              go (Option.get (advance_phase settings ph (before ph.elapsed)))) in
+          go (Phase.initial settings))
+        [(fun _ -> phase_events);
+         (fun pass -> if pass = 9 then supplier else phase_events);
+         (fun pass -> if pass = 4 then restart else phase_events);
+         (fun pass -> if pass >= 3 then restart else phase_events)];
+      assert_equal ~msg:"widening settles on no event, a restart on restarts"
+        [phase_events, false; restart, true]
+        (List.sort compare (Hashtbl.fold (fun k () acc -> k :: acc) settled [])));
+
   "Phase.next spends exactly settings.budget advances without a drop" >:: (fun () ->
       List.iter (fun budget ->
           let settings = { Settings.default with budget } in

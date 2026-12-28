@@ -30,6 +30,7 @@ val order_abd_timeout_flag : bool ref
 val order_abd_fail_flag : bool ref
 val iter_timeout_flag : bool ref
 val unfinished_postcond_flag : bool ref
+val unmet_postcond_flag : string list ref
 
 (** Diagnostic flags set by abduction and invariant search, read by the CLI
     after a failure unwinds. Kept in {!Defs} so [Proposer], [SearchReplays],
@@ -45,6 +46,10 @@ type solver_flags = {
   order_fail : bool;
   iter_timeout : bool;
   unfinished_postcond : bool;
+  unmet_postcond : string list;
+  (** What the search stopped on when a higher iteration limit cannot help:
+      each requirement on an inferred result that no later pass would meet, as
+      text. Empty when the limit can be to blame. *)
 }
 val empty_solver_flags : solver_flags
 val save_solver_flags : unit -> solver_flags

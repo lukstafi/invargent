@@ -68,6 +68,7 @@ let forbidden_flag_names = [
   "order_abd_fail_flag";
   "iter_timeout_flag";
   "unfinished_postcond_flag";
+  "unmet_postcond_flag";
   "save_solver_flags";
   "restore_solver_flags";
   "clear_solver_flags";
