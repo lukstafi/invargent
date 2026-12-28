@@ -1823,8 +1823,7 @@ let families = [
 (* Judging one of these programs can take over half a minute: inference tries
    thousands of answers before it refuses a filling (#1363). So {!programs} draws
    half as many of them, and {!sweeps} gives them no second pass, which would take
-   longer than the ten minutes that OUnit allows a family. The hole is an argument,
-   as in {!families}, so the checks of splits leave these out. *)
+   longer than the ten minutes that OUnit allows a family. *)
 let costly_families = [
   { name = "an argument beneath an opened package"; numeric_guard = true; open_fillings = [];
     callers = true;
@@ -2706,7 +2705,7 @@ let sweeps = [
     again = Some (fun { callers; _ } source -> judge_again ~callers source) };
   { title = "#1100: wide sweep"; swept = costly_families;
     judge = judge_filled Expression; keep = (fun _ -> true); site = Expression; again = None };
-  { title = "#1171: wide sweep of splits"; swept = families;
+  { title = "#1171: wide sweep of splits"; swept = families @ costly_families;
     judge = judge_filled Split; keep = can_split; site = Split; again = None };
   { title = "#1207: wide sweep of arms"; swept = arm_families;
     judge = judge_filled_arms; keep = (fun _ -> true); site = Expression; again = None };
@@ -3979,7 +3978,7 @@ let tests = suite_name >::: [
         family.name >:: (fun () -> check_family (judge_filled Expression) family))
         (families @ costly_families);
     "#1171: a split reports what the hole reports" >::: List.map (fun family ->
-        family.name >:: (fun () -> check_family_splits family)) families;
+        family.name >:: (fun () -> check_family_splits family)) (families @ costly_families);
     "#1207: fixed run of arms" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family judge_filled_arms family)) arm_families;
     "#1243: an open split is accepted like a filled one" >:: check_open_splits;

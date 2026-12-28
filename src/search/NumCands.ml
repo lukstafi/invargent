@@ -607,7 +607,9 @@ let row_below v goal =
 
 let project_rows (env : NumEnv.t) ~cmp_v ~rank ~eqn ~ineqn =
   let order x y =
-    let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
+    let k = compare (rank x) (rank y) in
+    (* Two rows can start with the same fresh variable. *)
+    if k <> 0 then k else if x = y then 0 else cmp_v x y in
   let reorder = List.map (norm_w ~cmp_v:order) in
   let _, bounds, _, _ =
     solve ~charge:(NumEnv.search_row_charge env "abd_simple.solve")

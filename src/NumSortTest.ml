@@ -472,6 +472,12 @@ let wrapper_and_routing_tests =
       assert_bool "j <= h follows from i <= h and j <= i"
         (same [leq j i] (NumCands.projected_goal_bounds env ~cmp_v ~hidden:((=) h)
                            ~eqn:[] ~ineqn:[leq i h] (leq j h)));
+      let bounds = NumCands.projected_goal_bounds env ~cmp_v ~hidden:((=) h)
+          ~eqn:[] ~ineqn:[leq i h; leq k h] (leq j h) in
+      assert_equal ~msg:"one bound from each premise" ~printer:string_of_int 2 (List.length bounds);
+      List.iter (fun row ->
+          assert_bool "j <= h follows from k <= h and j <= k too"
+            (List.exists (equal_w ~cmp_v row) bounds)) [leq j i; leq j k];
       let tried = ref [] in
       ignore (NumCands.try_projected_subopti env ~spend_first:ignore ~cmp_v
                 ~qcmp_v:(fun _ _ -> Same_quant) ~uni_v:((=) h) ~bvs:VarSet.empty
