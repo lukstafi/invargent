@@ -23065,6 +23065,107 @@ let _ : ∀begin. begin → Var_begin → begin = fun x B -> x|},
             (* These keep their annotation: they bind no type variable. *)
             "numeric scheme", "let _ = fun x -> x + 1", "let _ : (*type n .*)";
             "no scheme", "let _ = 1", "let _ : (* 1 *) integer = 1" ]);
+      "#1359: a value bound to a compound pattern compiles" >::: (
+        let ty = {|datatype Ty : type
+datacons TInt : Ty Int
+datacons TBool : Ty Bool
+external let succ : Int → Int = "succ"
+external let negate : Bool → Bool = "not"
+external let one : Int = "1"
+|} in
+        let list = {|datatype List : type
+datacons LNil : ∀a. List a
+datacons LCons : ∀a. a * List a ⟶ List a
+|} in
+        let box = ty ^ {|datatype Box : type
+datacons Box : ∀a, b. a * (a → b) ⟶ Box b
+|} in
+        let gadt = "(function (TInt, x) -> x | (TBool, x) -> x)" in
+        let both f = "let () = assert (" ^ f ^ " (TInt, 1) = 1 && " ^ f ^ " (TBool, true))" in
+        (* OCaml infers no type for a GADT match, so such a program compiles
+           only with the annotations of the driver's second attempt. *)
+        let always = [false, false; true, false; true, true] in
+        let annotated = [true, false; true, true] in
+        List.map (fun (label, source, binding, modes, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              List.iter (fun (funtys, lettys) ->
+                  let rendered = compile_exported_ml ~funtys ~lettys ~run_suffix annot in
+                  assert_bool ("no " ^ binding ^ " in\n" ^ rendered)
+                    (contains rendered binding))
+                modes))
+          [ "local function that uses an outer type", list ^
+            {|let (f, _) = ((fun x l0 ->
+  let rec app = function LNil -> LCons (x, LNil) | LCons (y, l) -> LCons (y, app l) in
+  app l0), 1)|}, "let (f, _) = fun (type a) ->", always,
+            {|let () = assert (f 1 LNil = LCons (1, LNil) && f true LNil = LCons (true, LNil))|};
+            "GADT match", ty ^ "let (f, _) = (" ^ gadt ^ ", 1)",
+            "let (f, _) = fun (type a b) ->", annotated, both "f";
+            "written type", ty ^
+            {|let (f, g) : ∀a, b. ((Ty a → a → a), (b → b)) =
+  ((function TInt -> succ | TBool -> negate), (fun x -> x))|},
+            "let (f, g) = fun (type a b) ->", annotated,
+            "let () = assert (f TInt 1 = 2 && f TBool false && g 1 = 1 && g true)";
+            "alias", ty ^ "let (f as g) = " ^ gadt,
+            "let f as g = fun (type a b) ->", annotated, both "f" ^ both " g";
+            "constructor pattern", ty ^ {|datatype P : type * type
+datacons P : ∀a, b. a * b ⟶ P (a, b)
+let (P (f, _)) = P (|} ^ gadt ^ ", 1)",
+            "fun (type a b) ->", annotated, both "f";
+            "reserved word beside a datatype", ty ^ {|datatype Var_begin
+datacons B : Var_begin
+let (f, _) : ∀begin. (((Ty begin, begin) → begin), Var_begin) = (|} ^ gadt ^ ", B)",
+            "let (f, _) = fun (type var_begin') ->", annotated, both "f";
+            (* The export publishes the packed variables alone. The body names
+               the types of the component that the pattern drops. *)
+            "hidden type, dropped component", box ^
+            "let (Box (v, k), _) = (Box (one, succ), " ^
+            "(fun x -> let rec h = fun y -> (x, y) in h 1))",
+            "let (v, k) (*: (ex1 * ex2)*) = fun (type a) ->", always, "let () = ()";
+            "hidden type, one variable", box ^
+            "let (Box (v, _), _) = (Box (one, succ), " ^ gadt ^ ")",
+            "let v : ex1 = fun (type a b) ->", annotated, "let () = ()";
+            "hidden type, kept and dropped components", box ^
+            "let (Box (v, _), f, _) = (Box (one, succ), " ^ gadt ^ ", " ^ gadt ^ ")",
+            "let (v, f) = fun (type a b) -> (fun (type c r) ->", annotated, both "f";
+            (* These compiled with the type in a comment, and keep their text. *)
+            "no annotation", "let (f, g) = ((fun x -> x), (fun x y -> x))",
+            "let (f, g) (*: type a b c . ((a -> a) * (c -> b -> c))*) =", always,
+            "let () = assert (f 1 = 1 && f true && g true 1)";
+            "local function with a type of its own",
+            "let (f, _) = ((fun x -> let rec id = fun y -> y in (id 1, id x)), 1)",
+            "* (* 1 *) integer)*) =\n  ((fun x ->", always,
+            "let () = assert (f true = (1, true))" ]);
+      "#1359: a declaration's type variable gets a name that OCaml reads" >::: (
+        List.map (fun (label, source, text, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              let rendered = compile_exported_ml ~run_suffix annot in
+              assert_bool ("no " ^ text ^ " in\n" ^ rendered) (contains rendered text)))
+          [ "external let", {|external let g : ∀begin. begin → begin = "fun x -> x"|},
+            "let g : ('var_begin -> 'var_begin) =", "let () = assert (g 1 = 1 && g true)";
+            "external", {|external g : ∀begin. begin → begin = "%identity"|},
+            "external g : ('var_begin -> 'var_begin) =", "let () = assert (g 1 = 1 && g true)";
+            "datacons", {|datatype L : type
+datacons N : ∀begin. begin ⟶ L begin|},
+            "'var_begin -> 'var_begin l", "let _ = [N 1], [N true]";
+            "existential datacons", {|datatype L : type
+datacons N : ∀struct, a. struct * (struct → a) ⟶ L a|},
+            "'var_struct * ('var_struct -> 'a) -> 'a l", "let _ = [N (1, succ); N (true, fun _ -> 1)]";
+            "package", {|external let g : ∀begin. begin → ∃n[0≤n]. (begin, Integer n) = "fun x -> (x, 1)"|},
+            "let g : ('var_begin -> 'var_begin ex1) =", "let _ = g 1, g true";
+            "every reserved word that names a type variable",
+            {|external let k : ∀asr, begin, class, constraint, sig, struct, to, true, try.
+  asr → begin → class → constraint → sig → struct → to → true → try → asr =
+  "fun x _ _ _ _ _ _ _ _ -> x"|},
+            "'var_try -> 'var_asr) =", "let () = assert (k 1 () () () () () () () () = 1)";
+            "primed reserved word", {|external let g : ∀begin'. begin' → begin' = "fun x -> x"|},
+            "let g : ('begin' -> 'begin') =", "let () = assert (g 1 = 1 && g true)";
+            (* OCaml reads ['a'] as a character. *)
+            "primed letter", {|external let g : ∀a', b''. a' → b'' → a' = "fun x _ -> x"
+datatype L : type
+datacons N : ∀a'. a' ⟶ L a'|},
+            "let g : (' a' -> ' b'' -> ' a') =", "let () = assert (g 1 true = 1 && N 1 = N 1)" ]);
       "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
         let _, annot = infer_source ~check:true {|
 let test_wrap n =
