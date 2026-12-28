@@ -894,6 +894,61 @@ let tests = "Search" >::: [
       List.iter (fun (site, scope) ->
           assert_equal ~msg:site ~printer:var_scope_str Left_of scope) !seen);
 
+  "#1291: an arm typed by an answer converges on what the answer says last" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      Terms.reset_state ();
+      Hashtbl.replace sigma (Extype 1)
+        ([delta; delta'], [PredVarB (1, tdelta, tdelta', dummy_loc)],
+         [tdelta], Extype 1, [delta']);
+      let typ name = VNam (Type_sort, name) in
+      let neg = typ "neg" and arm = typ "arm" and anchor = typ "anchor" in
+      let settled = 5 in
+      let known round = TCons (CNam (Printf.sprintf "T%d" (min round settled)), []) in
+      let seen = ref [] in
+      let module Mock_host = struct
+        include Default_unit_host
+        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ?keep_indices:_ ~residuum:_ brs =
+          let given = List.find_map (function
+              | Eqty (TVar v, t, _) when v = arm -> Some t
+              | _ -> None) (List.concat_map snd brs) in
+          seen := given :: !seen;
+          let ans = [], [Eqty (tdelta, ty_unit, dummy_loc)] in
+          match given with
+          | Some _ -> Ok (false, [], ans, [])
+          | None ->
+            let index = TVar (fresh_var Int_sort) in
+            Ok (true, [Eqty (TVar arm, TCons (CNam "Indexed", [index]), dummy_loc)], ans, [])
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _
+            ({ round; _ } : Sort.abd_call) ~discard:_ _ _ =
+          Ok ((VarSet.empty, VarMap.empty,
+               ([], [Eqty (TVar neg, ty_unit, dummy_loc);
+                     Eqty (TVar arm, known round, dummy_loc)])), empty_solver_flags)
+      end in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
+      let session = S.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
+          { empty_q with uni_v = ((=) neg) } [1, dummy_loc] (Hashtbl.create 1) [
+          [PredVarB (1, TVar neg, TVar (typ "p"), dummy_loc)],
+          [PredVarB (1, TVar arm, TVar (typ "r"), dummy_loc);
+           PredVarU (1, TVar anchor, dummy_loc)]] in
+      let converged = function
+        | S.Run_ok c -> c
+        | S.Backtrack _ | S.Abort _ -> assert_failure "expected the run to converge" in
+      let show = Option.fold ~none:"open" ~some:(pr_to_str pr_ty) in
+      let expect label given =
+        assert_equal ~msg:label ~printer:(String.concat ", ")
+          (List.map show given) (List.rev_map show !seen);
+        seen := [] in
+      let first = converged (S.run session ()) in
+      expect "each pass takes what the answer before it says"
+        [None; None; Some (known 2); Some (known 3); Some (known 4); Some (known settled)];
+      let seed = match S.resume_seed first with
+        | Some seed -> seed
+        | None -> assert_failure "expected rounds left" in
+      ignore (converged (S.resume seed ()));
+      expect "a resumed run keeps it" [Some (known settled)]);
+
   "Host.abd captures solver flags into results and leaves global refs untouched" >:: (fun () ->
       let saved_cand = !SearchConfig.num_abd_candidates_count
       and saved_flags = Defs.save_solver_flags () in

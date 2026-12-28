@@ -30,6 +30,10 @@ module Make
     (** Whether only dissociated indices, which nothing constrains, kept an
         earlier pass from converging on the present postconditions.
         {!Sort.HOST.disjelim} then keeps the indices it can. *)
+    arm_types : Terms.formula;
+    (** What the last answer says of the types of [efunction] arms that looked
+        open, though the answers constrained their indices. The arms take it as
+        given. A cut and a resumed run treat it like [places]. *)
     places : Quantifier.places;
     (** The places that the answers of the earlier passes gave. A cut returns
         to a state with its own places, and a resumed run starts from those of

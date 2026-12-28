@@ -140,6 +140,21 @@ module Make
     VarSet.subset indices (fvs_formula types)
     && VarSet.disjoint indices (fvs_formula atoms)
 
+  let typed_vars cnj = vars_of_list (List.filter_map (function
+      | Eqty (TVar v, _, _) -> Some v
+      | _ -> None) cnj)
+
+  (* What the answer [ans] says of the types of [vs] and of their indices. *)
+  let known_types vs ans =
+    let types = List.filter (function
+        | Eqty (TVar v, _, _) -> VarSet.mem v vs
+        | _ -> false) ans in
+    let indices = VarSet.filter (fun v -> var_sort v <> Type_sort)
+        (fvs_formula types) in
+    types @ List.filter (fun a ->
+        atom_sort a <> Type_sort
+        && not (VarSet.disjoint indices (fvs_atom a))) ans
+
   type state = {
     phase : Phase.t;
     discard : Host.discard;
@@ -150,6 +165,7 @@ module Make
     seen_finite_states : Sorts.finite_history;
     call_inputs : Terms.sep_formula list;
     keep_indices : bool;
+    arm_types : formula;
     places : Quantifier.places;
   }
 
@@ -207,6 +223,7 @@ module Make
     residual : formula;
     solution : solution;
     flags : solver_flags;
+    arm_types : formula;
     places : Quantifier.places;
   }
 
@@ -242,6 +259,7 @@ module Make
     solution : solution;
     phase : Phase.t;
     flags : solver_flags;
+    arm_types : formula;
     places : Quantifier.places;
   }
 
@@ -252,6 +270,7 @@ module Make
           solution = conv.solution;
           phase;
           flags = Option.value ~default:conv.flags flags;
+          arm_types = conv.arm_types;
           places = conv.places;
         }) (Phase.resume s.settings conv.phase)
 
@@ -531,6 +550,8 @@ module Make
                     let cnjs =
                       try List.assoc i g_rol_map
                       with Not_found -> List.assoc i (Lazy.force g_rol_all) in
+                    let cnjs = List.map (fun (prem, phi) ->
+                        prem, st.arm_types @ phi) cnjs in
                     let param_bvs =
                       VarSet.filter (fun v ->
                           let b1 =
@@ -956,7 +977,28 @@ module Make
                 let finished2 = map_subformula rol2 rol1 in
                 let finished3 = map_subformula rol1 rol2 in
                 let repeated = not dropped && finished1 && finished2 && finished3 in
-                let reproduced = repeated && not pc.dissoc_abdsj in
+                (* The arms took their types from an earlier answer, so the
+                   present one has to imply them. It can say more: the fields
+                   of a type can alternate between a variable and its value. *)
+                let arm_types_hold =
+                  st.arm_types = [] ||
+                  try MS.implies q (Lazy.force res_state) st.arm_types
+                  with Contradiction _ -> false in
+                let reproduced =
+                  repeated && not pc.dissoc_abdsj && arm_types_hold in
+                (* An arm that returns an outer variable looks open when the
+                   uses that type the variable stand under a further premise,
+                   such as an unpacked result. Its index is then fresh in
+                   each pass, and the answer constrains it each time. The
+                   next pass gives the arm the type that the answer found,
+                   and the postcondition covers it like any other arm. *)
+                let stalled_arms =
+                  if not (repeated && pc.dissoc_abdsj)
+                  || flags.unfinished_postcond then VarSet.empty
+                  else typed_vars (List.filter (fun a ->
+                      not (unconstrained_indices [a] ans_res)) pc.abdsjelim) in
+                let arm_types = known_types
+                    (VarSet.union (typed_vars st.arm_types) stalled_arms) ans_res in
                 (* When only dissociated indices keep this pass from converging,
                    the next one would repeat it. The answer states an index
                    for an open branch, which the branch can take when no atom
@@ -976,6 +1018,7 @@ module Make
                     residual = ans_res;
                     solution = { sol = sol2; rol = rol2 };
                     flags;
+                    arm_types;
                     places = !(q.places);
                   }
                 else
@@ -1006,6 +1049,7 @@ module Make
                       seen_finite_states = st.seen_finite_states;
                       call_inputs = [];
                       keep_indices;
+                      arm_types;
                       places = !(q.places);
                     }
                   | None ->
@@ -1060,6 +1104,8 @@ module Make
                         && not dropped && not pc.dissoc_abdsj
                         && st.retry_proposal = None && st.call_inputs = []
                         && keep_indices = st.keep_indices
+                        && subformula arm_types st.arm_types
+                        && subformula st.arm_types arm_types
                         && VarMap.equal (=) !(q.places) st.places
                         && same_solution st.solution { sol = sol2; rol = rol2 } in
                       let unmet =
@@ -1093,6 +1139,7 @@ module Make
                           seen_finite_states = next_history;
                           call_inputs = [];
                           keep_indices;
+                          arm_types;
                           places = !(q.places);
                         };
                         retry_phase;
@@ -1229,6 +1276,7 @@ module Make
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
       keep_indices = false;
+      arm_types = [];
       places = VarMap.empty;
     } in
     run_with s ~branches initial_state
@@ -1249,6 +1297,7 @@ module Make
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
       keep_indices = false;
+      arm_types = seed.arm_types;
       places = seed.places;
     } in
     run_with s ~branches initial_state
