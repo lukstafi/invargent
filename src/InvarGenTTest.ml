@@ -28127,6 +28127,12 @@ let rec filter : ∀x, a[0 ≤ x]. (a → Bool) → List (a, x) → |} ^ result 
              List.iter (fun needle ->
                  assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
                    (contains out needle)) ["Checker: [refuted]"; "does not follow (type)"]) in
+         let halved twice =
+           integer ^ long ^ "datatype Pairs : type * num\ndatacons PNil : ∀a. Pairs (a, 0)\n"
+           ^ "datacons PTwice : " ^ twice ^ {|
+let half = efunction PNil -> LNil | PTwice l -> l
+let g = fun p -> let l = half p in long (LCons (1, l))
+|} in
          let whole = "∀x, a. (a → Bool) → List (a, x) → ∃n[n ≤ x ∧ 0 ≤ n].List (a, n)"
          and fraction = "∀x, a. (a → Bool) → List (a, x) → ∃y[y ≤ x ∧ 0 ≤ y].List (a, y)" in
          [accepts "the issue's program" "filter" whole (integer ^ filter)
@@ -28158,13 +28164,6 @@ let rec filter : ∀x, a[0 ≤ x]. (a → Bool) → List (a, x) → |} ^ result 
             "∀n, a[0 ≤ n]. Bool → a → List (a, n) → Bool"
             (integer ^ long ^ optional
              ^ "let g = fun b x l -> let r = f b x l in long (LCons (x, r))\n");
-          accepts "an arm whose index is half of another" "g" "∀x. Pairs (Integer 1, x) → Bool"
-            (integer ^ long ^ {|datatype Pairs : type * num
-datacons PNil : ∀a. Pairs (a, 0)
-datacons PTwice : ∀n, a[0 ≤ n]. List (a, n) ⟶ Pairs (a, 2 n)
-let half = efunction PNil -> LNil | PTwice l -> l
-let g = fun p -> let l = half p in long (LCons (1, l))
-|});
           accepts "a constructor with a rational index" "filter" fraction (rational ^ filter);
           accepts "literal lengths with a rational constructor" "f"
             "Bool → ∃x[0 ≤ x ∧ x ≤ 1].List (Integer 1, x)"
@@ -28183,8 +28182,24 @@ let g = fun p -> let l = half p in long (LCons (1, l))
 let g = fun b x l -> let r = f b x l in long (LCons (x, r))
 |});
           refuses "a recursion that mixes both steps"
-            (half_step ^ filter ^ halves ^ "LHalf (x, ys)\n");
-         ]);
+            (half_step ^ filter ^ halves ^ "LHalf (x, ys)\n")]
+         (* The sort does not depend on how a constructor writes its equations. *)
+         @ List.map (fun (label, twice) ->
+             accepts ("an integer length, " ^ label) "g" "∀x. Pairs (Integer 1, x) → Bool"
+               (halved twice))
+           ["as the variable", "∀n, a[0 ≤ n]. List (a, n) ⟶ Pairs (a, 2 n)";
+            "through a rational variable",
+            "∀k, n, x, a[0 ≤ n ∧ x = 2 n ∧ x = k]. List (a, n) ⟶ Pairs (a, x)";
+            "by two bounds",
+            "∀k, n, a[0 ≤ n ∧ k ≤ 2 n ∧ 2 n ≤ k]. List (a, n) ⟶ Pairs (a, k)";
+            "as half of an even number",
+            "∀k, n, a[0 ≤ n ∧ k = 2 n]. List (a, 1/2 k) ⟶ Pairs (a, k)";
+            "between two equal bounds",
+            "∀n, x, a[0 ≤ n ∧ n ≤ x ∧ x ≤ n]. List (a, x) ⟶ Pairs (a, 2 n)";
+            "as a third of a multiple of three",
+            "∀k, n, x, a[0 ≤ n ∧ x = 1/3 k ∧ 2 k = 3 n]. List (a, x) ⟶ Pairs (a, k)"]
+         @ [refuses "half of any integer"
+              (halved "∀k, a[0 ≤ k]. List (a, 1/2 k) ⟶ Pairs (a, k)")]);
       "#1245: an external binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"

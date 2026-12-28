@@ -202,42 +202,43 @@ let disjelim_typ ~more_existential q ~bvs ~target brs =
           if typ_is_type t then None else Some (Eqty (TVar v, t, lc)))) eqs in
       usb, avs, ty_ans @ eqv_ans, induced
 
-(* Whether the facts of an arm give the index [t] an integer value. Solving
-   eliminates the rational variables first, so one that is left in [t] is free
-   to be a fraction. An equation between integers is left out, since it can
-   turn an integer into a fraction of another, [n] into [k/2] for [2 n = k]. *)
-let integer_index facts t =
-  let between_integers = function
-    | NumDefs.Eq _ as a ->
-      VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_atom a)
-    | _ -> false in
-  let cmp_v = NumLogic.state_cmp_v in
-  is_numeric_sort (typ_sort t) &&
-  try
-    match NumLogic.satisfiable (List.filter (not % between_integers) facts) with
-    | Left _ -> false
-    | Right (eqs, _, _, _) ->
-      NumLogic.integer_w (NumLogic.subst_w ~cmp_v eqs
-                            (NumLogic.flatten_term ~cmp_v dummy_loc (NumLogic.num_of t)))
-  with NumDefs.Projection_limit _ -> false
+(* The equations that the facts of an arm imply, solved. *)
+let solved_equations facts =
+  match NumLogic.satisfiable facts with
+  | Right (eqs, _, _, _) -> Some eqs
+  | Left _ | exception NumDefs.Projection_limit _ -> None
 
-(* Whether the equations [facts] tie the index [t] to an integer variable, such
-   as the index that a constructor takes. A literal index is such a variable
-   too, with an equation of its own that gives its value. It ties nothing,
-   since a literal also has the rational sort. *)
+(* Whether the facts of an arm give the index [t] an integer value. *)
+let integer_index facts t =
+  is_numeric_sort (typ_sort t) &&
+  match solved_equations facts with
+  | None -> false
+  | Some eqs ->
+    try NumLogic.integer_row_modulo eqs
+          (NumLogic.flatten_term ~cmp_v:NumLogic.state_cmp_v dummy_loc (NumLogic.num_of t))
+    with NumDefs.Projection_limit _ -> false
+
+(* Whether the facts of an arm tie the index [t] by equations to an integer
+   variable, such as the index that a constructor takes. A literal index is
+   such a variable too, with an equation that gives its value. It ties nothing,
+   since a literal also has the rational sort. Facts about a single variable
+   are left out: a value that an early pass gives to a variable would replace
+   it in the solved equations, and hide what it is tied to. *)
 let tied_to_integer facts t =
   let literals = List.fold_left (fun acc -> function
       | NumDefs.(Eq (Cst _, Lin (_, _, v), _) | Eq (Lin (_, _, v), Cst _, _)) ->
         VarSet.add v acc
       | _ -> acc) VarSet.empty facts in
-  let rec linked vs =
-    let vs' = List.fold_left (fun vs -> function
-        | NumDefs.Eq _ as a when not (VarSet.disjoint vs (NumDefs.fvs_atom a)) ->
-          VarSet.union vs (NumDefs.fvs_atom a)
-        | _ -> vs) vs facts in
-    if VarSet.equal vs vs' then vs else linked vs' in
-  VarSet.exists (fun v -> var_sort v = Int_sort && not (VarSet.mem v literals))
-    (linked (fvs_typ t))
+  let relations = List.filter (fun a ->
+      VarSet.cardinal (NumDefs.fvs_atom a) > 1) facts in
+  match solved_equations relations with
+  | None -> false
+  | Some eqs ->
+    VarSet.exists (fun v -> var_sort v = Int_sort && not (VarSet.mem v literals))
+      (NumLogic.close_vs_with_components (NumLogic.eq_components eqs) (fvs_typ t))
+
+let rename_equations rn = List.map (fun (v, (t, lc)) ->
+    (try VarMap.find v rn with Not_found -> v), (hvsubst_typ rn t, lc))
 
 let dissociate ~keep cnj_typ =
   let alien_vs = ref [] in
@@ -386,10 +387,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           let rn = varmap_of_assoc
               (List.map (fun v -> v, fresh_var Int_sort) integers) in
           let rename v = try VarMap.find v rn with Not_found -> v in
-          let rename_all sb = List.map (fun (v, (t, lc)) ->
-              rename v, (hvsubst_typ rn t, lc)) sb in
-          VarMap.map (fun (t, lc) -> hvsubst_typ rn t, lc) usb,
-          List.map rename avs, rename_all ty_ans,
+          hvsubst_sb rn usb, List.map rename avs, rename_equations rn ty_ans,
           List.map (hvsubst_formula rn) eqs in
       let target_vs =
         try fvs_typ (fst (List.assoc target ty_ans))
@@ -403,10 +401,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           (VarSet.elements lift_vs) in
       let avs = map_append snd lift_rn avs in
       let lift_rn = varmap_of_assoc lift_rn in
-      let ty_ans = List.map
-        (fun (v, (t, lc)) ->
-          (try VarMap.find v lift_rn with Not_found -> v),
-          (hvsubst_typ lift_rn t, lc)) ty_ans in
+      let ty_ans = rename_equations lift_rn ty_ans in
       (* The answer states a constant, or a variable in scope, as it is. No
          later pass would relate the open branch's fresh variable to it. A
          variable out of scope gets a new name in the answer, and the open

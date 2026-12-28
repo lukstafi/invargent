@@ -2751,20 +2751,15 @@ let atom_violations positive =
                        [positive lc zero a; positive lc zero b]]
 
 
-(* After projecting to integer coordinates, an integer solution of the
-   solved equalities exists iff the target lies in the integer span of
-   their coefficient columns. Euclidean column operations preserve that
-   span. At each row one pivot remains and its coefficient is forced. *)
-let integer_equalities_possible eqs =
-  let equations = unsubst eqs and zero = !/0 in
-  if List.exists w_has_nonlinear equations then raise Nonlinear_elimination;
-  List.for_all (fun (_,c,_) -> c =/ zero) equations ||
-  let rows = Array.of_list (List.map norm_by_lcd equations) in
-  let target = Array.map (fun (_,c,_) -> minus_num c) rows in
+(* Whether [target] is an integer combination of [columns]. Euclidean column
+   operations preserve that span. At each row one pivot remains and its
+   coefficient is forced. *)
+let in_integer_span columns target =
+  let zero = !/0 in
   let subtract column q pivot =
     Array.mapi (fun i a -> a -/ q */ pivot.(i)) column in
   let rec spans row columns target =
-    if row = Array.length rows then true else
+    if row = Array.length target then true else
     let zeros,nonzeros = List.partition (fun col -> col.(row) =/ zero) columns in
     match nonzeros with
     | [] -> target.(row) =/ zero && spans (row+1) zeros target
@@ -2777,10 +2772,41 @@ let integer_equalities_possible eqs =
           let pivot,col = reduce pivot col in pivot,col::free) (first,zeros) rest in
       let q = target.(row) // pivot.(row) in
       is_integer_num q && spans (row+1) free (subtract target q pivot) in
+  spans 0 columns target
+
+(* After projecting to integer coordinates, an integer solution of the
+   solved equalities exists iff the target lies in the integer span of
+   their coefficient columns. *)
+let integer_equalities_possible eqs =
+  let equations = unsubst eqs and zero = !/0 in
+  if List.exists w_has_nonlinear equations then raise Nonlinear_elimination;
+  List.for_all (fun (_,c,_) -> c =/ zero) equations ||
+  let rows = Array.of_list (List.map norm_by_lcd equations) in
+  let target = Array.map (fun (_,c,_) -> minus_num c) rows in
   let vars = Array.fold_left (fun vars row -> VarSet.union vars (fvs_w row)) VarSet.empty rows in
   let column v = Array.map (fun (terms,_,_) ->
       try List.assoc (V [v]) terms with Not_found -> zero) rows in
-  spans 0 (List.map column (VarSet.elements vars)) target
+  in_integer_span (List.map column (VarSet.elements vars)) target
+
+(* The equations make [row] an integer when it equals an integer combination
+   of 1 and integer monomials modulo them. Their solved form can state one
+   integer as a fraction of another, [n = k/2] for [2 n = k], so the
+   combination is sought among the solved forms of all these monomials. The
+   answer does not depend on the choice of pivots. *)
+let integer_row_modulo eqs row =
+  let monomials (vars, _, _) = List.map fst vars in
+  let integers = List.sort_uniq Coord.compare (List.filter Coord.is_int
+      (monomials row @ MonMap.fold (fun m w acc -> m :: monomials w @ acc) eqs [])) in
+  let solved = subst_w ~cmp_v:state_cmp_v eqs in
+  let target = solved row in
+  let columns = ([], !/1, dummy_loc)
+                :: List.map (fun m -> solved ([m, !/1], !/0, dummy_loc)) integers in
+  let coordinates = List.sort_uniq Coord.compare
+      (concat_map monomials (target :: columns)) in
+  let vector (vars, cst, _) = Array.of_list
+      (cst :: List.map (fun m ->
+           try List.assoc m vars with Not_found -> !/0) coordinates) in
+  in_integer_span (List.map vector columns) (vector target)
 
 let bounded_integer_cover_points = 32
 
