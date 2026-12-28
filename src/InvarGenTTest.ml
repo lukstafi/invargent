@@ -25210,7 +25210,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_nonparallel =
               "external let need_band : ∀n, k[n ≤ 2 * k ∧ 3 * k ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n[n ≤ 0]. Integer n → Bool = fun x -> need_band x\n" in
-            let loud_nonparallel =
+            let ok_nonparallel =
               "external let need_band : ∀n, k[n ≤ 2 * k ∧ 3 * k ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n[n ≤ -2]. Integer n → Bool = fun x -> need_band x\n" in
             let ok_even =
@@ -25240,13 +25240,13 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_coupled_cong =
               "external let need_cong : ∀n, k, j, l[2 * k = l + n ∧ 2 * j = l + n + 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_cong v\n" in
-            let loud_coupled_cong =
+            let ok_coupled_cong =
               "external let need_cong : ∀n, k, j, l[2 * k = l + n ∧ 2 * j = l + n + 2]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer n → Bool = fun v -> need_cong v\n" in
             let bad_eq_bounded_ex =
               "external let need_mod3 : ∀n, k, l[3 * k = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_mod3 v\n" in
-            let loud_eq_bounded_ex =
+            let ok_eq_bounded_ex =
               "external let need_mod2 : ∀n, k, l[2 * k = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer n → Bool = fun v -> need_mod2 v\n" in
             let loud_opti_prem_even =
@@ -25300,6 +25300,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "ok_crown", ok_crown;
                 "ok_even", ok_even;
                 "ok_parallel_half", ok_parallel_half;
+                "ok_nonparallel", ok_nonparallel;
+                "ok_coupled_cong", ok_coupled_cong;
+                "ok_eq_bounded_ex", ok_eq_bounded_ex;
                 "ok_num_pinned", ok_num_pinned;
                 "ok_num_int_bound", ok_num_int_bound;
                 "ok_num_ex_absorb", ok_num_ex_absorb;
@@ -25335,9 +25338,6 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_real_ineq_extremum", bad_real_ineq_extremum;
                 (* Loud out-of-boundary cases pinned as fail-closed refusals;
                    deferred to a follow-up issue. *)
-                "loud_nonparallel", loud_nonparallel;
-                "loud_coupled_cong", loud_coupled_cong;
-                "loud_eq_bounded_ex", loud_eq_bounded_ex;
                 "loud_opti_prem_even", loud_opti_prem_even;
                 "loud_num_unit_band", loud_num_unit_band;
                 "loud_concl_extremum", loud_concl_extremum;
@@ -27531,6 +27531,94 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                (run (cell ^ even ^ plus "1"
                      ^ "let rec f = fun x -> if even x then f (plus x) else True\n")));
          ]);
+      "#1246: -verify accepts an inferred type with private integer indices" >:::
+        (let cell = "external type Cell : int = \"int\"\n" in
+         let bounds slack = "2 k ≤ n ∧ n ≤ 2 k + 1 ∧ 0 ≤ k ∧ 3 k ≤ n + " ^ slack in
+         let external_ x scheme = "external let " ^ x ^ " : " ^ scheme ^ "\n" in
+         let either call = "let f = efunction\n  | True -> let r = " ^ call ^ " in r\n"
+                           ^ "  | False -> let r = " ^ call ^ " in r\n" in
+         let congruence = "outside supported congruence shapes" in
+         let divisibility = "Residual integer divisibility constraint" in
+         List.map (fun (label, program, right, wrong) ->
+             label >:: (fun () ->
+               with_export_dir ~prefix:"invargent_1246_" (fun dir ->
+                   let program = cell ^ program in
+                   let file = Filename.concat dir "p.gadt" in
+                   write_text_file file program;
+                   let accepted (st, out, _) =
+                     assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st in
+                   accepted (run_cli ~streams:Merged ["-no_ml"; file]);
+                   (* [-verify] checks only the items that the interface lists. *)
+                   let interface = input_file (Filename.concat dir "p.gadti") in
+                   assert_bool interface (contains interface "\nval f :");
+                   accepted (run_cli ~streams:Merged ["-verify"; "-no_ml"; file]);
+                   let verify written =
+                     verify_interface ~streams:Merged dir ["-no_ml"] program
+                       ("val f : " ^ written ^ "\n") in
+                   List.iter (fun written -> accepted (verify written)) right;
+                   (* The search refuses these, before the checker runs. *)
+                   List.iter (fun (written, needle) ->
+                       let st, out, _ = verify written in
+                       assert_equal ~msg:(written ^ ":\n" ^ out) ~printer:pr_process_status
+                         (Unix.WEXITED 2) st;
+                       assert_bool (Printf.sprintf "expected %S for %s in:\n%s" needle written out)
+                         (contains out needle)) wrong)))
+           ["an alias with an existential result",
+            external_ "source" ("∀n, k[" ^ bounds "7" ^ "]. Cell n → ∃m[m ≤ n]. Cell m = \"fun x -> x\"")
+            ^ "let f = source\n",
+            ["∀n[0 ≤ n ∧ n ≤ 15]. Cell n → ∃m[m ≤ n]. Cell m"],
+            ["∀n[0 ≤ n ∧ n ≤ 17]. Cell n → ∃m[m ≤ n]. Cell m", congruence;
+             "∀n, k[" ^ bounds "8" ^ "]. Cell n → ∃m[m ≤ n]. Cell m", abduction_failed_msg;
+             "∀n, k[" ^ bounds "7" ^ "]. Cell n → ∃m[m ≤ n - 1]. Cell m", abduction_failed_msg];
+            "a function that returns the value",
+            external_ "source" ("∀n, k[" ^ bounds "7" ^ "]. Cell n = \"6\"")
+            ^ "let f = fun () -> source\n",
+            ["∀n[0 ≤ n ∧ n ≤ 15]. () → Cell n";
+             (* The private index may be one larger. *)
+             "∀n, k[2 k ≤ n + 2 ∧ n + 1 ≤ 2 k ∧ 1 ≤ k ∧ 3 k ≤ n + 10]. () → Cell n"],
+            ["∀n[0 ≤ n ∧ n ≤ 17]. () → Cell n", congruence;
+             "∀n, k[" ^ bounds "8" ^ "]. () → Cell n", abduction_failed_msg];
+            "two arms with a private half",
+            external_ "source" "∀n, k[n = 2 k ∧ 1 ≤ n]. () → Cell n = \"fun _ -> 6\""
+            ^ either "source ()",
+            (* The arms choose the index. *)
+            ["Bool → ∃k[1 ≤ k]. Cell (2 k)"; "Bool → ∃n[3 ≤ n ∧ n ≤ 4]. Cell n"],
+            ["Bool → ∃n[3 ≤ n ∧ n ≤ 3]. Cell n", divisibility;
+             "Bool → ∃k[1 ≤ k]. Cell (2 k + 1)", divisibility];
+            "two arms that open a package",
+            external_ "source" "() → ∃n, k[n = 2 k ∧ 1 ≤ n]. Cell n = \"fun _ -> 6\""
+            ^ either "source ()",
+            ["Bool → ∃n[2 ≤ n]. Cell n"; "Bool → ∃k[1 ≤ k]. Cell (2 k)"],
+            ["Bool → ∃n[3 ≤ n]. Cell n", abduction_failed_msg;
+             "Bool → ∃k[1 ≤ k]. Cell (4 k)", divisibility];
+            "an index that an arm opens",
+            "datatype B : int\ndatacons Z : B 0\ndatacons S : ∀n[1 ≤ n]. Cell n ⟶ B n\n"
+            ^ external_ "zero" "Cell 0 = \"0\""
+            ^ external_ "source" ("∀n, k[" ^ bounds "7" ^ "]. Cell n → Cell n = \"fun x -> x\"")
+            ^ "let f = function Z -> source zero | S x -> source x\n",
+            ["∀n[0 ≤ n ∧ n ≤ 15]. B n → Cell n"],
+            ["∀n[0 ≤ n ∧ n ≤ 16]. B n → Cell n", congruence]]
+         @ [
+           (* [LCons] takes an integer length, and this result can have [1/2]. *)
+           "a rational result where a constructor needs an integer is refused" >:: (fun () ->
+             let filter result =
+               {|datatype List : type * num
+datacons LNil : ∀a. List(a, 0)
+datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
+let rec filter : ∀x, a[0 ≤ x]. (a → Bool) → List (a, x) → |} ^ result ^ {| = fun f ->
+  efunction LNil -> LNil
+    | LCons (x, xs) ->
+      eif f x then
+          let ys = filter f xs in
+          LCons (x, ys)
+      else filter f xs
+|} in
+             let run = run_cli_on_source ~streams:Merged ["-no_ml"] in
+             let st, out, _ = run (filter "∃k[k ≤ x ∧ 0 ≤ k]. List (a, k)") in
+             assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st;
+             let st, out, _ = run (filter "∃y[y ≤ x ∧ 0 ≤ y]. List (a, y)") in
+             assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+             assert_bool out (contains out congruence))]);
       "#1245: an external binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"

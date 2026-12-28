@@ -2882,7 +2882,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let concl = [A (Num_atom (NumDefs.Eq
                                     (Lin (1, 1, k), Add [Lin (1, a, n); Lin (1, b, m)], dummy_loc)))] in
         let br : Problem.raw_branch = {is_nonrec = true; prem = []; concl} in
-        match SearchChecks.check_rigid_branches q ~max_rows:1000 ~brs:[br]
+        match SearchChecks.check_rigid_branches q ~max_rows:1000
+                ~integer_witnesses:Settings.default.integer_witnesses ~brs:[br]
                 ~rol:Problem.Pred.Map.empty ~sol:Problem.Pred.Map.empty [] with
         | () -> assert_failure (label ^ ": expected a refusal")
         | exception NoAnswer (Num_sort, found, None, _) ->
@@ -2891,6 +2892,39 @@ let check_half : ∀x. Num x → Bool = fun x ->
       refused "small modulus" 2 3 msg;
       (* The modulus is the product of the coprime denominators. *)
       refused "overflowing modulus" (1 lsl 40) ((1 lsl 40) - 1) msg);
+
+    "#1246: an integer witness serves every branch and the indices around it" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let var s = VNam (Int_sort, s) in
+      let n = var "n" and m = var "m" and k = var "k" in
+      let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
+      let times c v = NumDefs.Lin (c, 1, v) and int c = NumDefs.Cst (c, 1) in
+      let after = Infer.(All (vars_of_list [n; m], Ex (VarSet.singleton k, A [])))
+      and before = Infer.(Ex (VarSet.singleton k, All (vars_of_list [n; m], A []))) in
+      (* These bounds leave a [k] at every [n] up to 15. *)
+      let near n = [leq (times 1 n) (NumDefs.add (times 2 k) (int 1));
+                    leq (times 3 k) (NumDefs.add (times 1 n) (int 7))] in
+      let small n = [leq (int 0) (times 1 n); leq (times 1 n) (int 15)] in
+      List.iter (fun (label, accepted, prefix, branches) ->
+          let op, _ = Infer.prenexize prefix in
+          let q, _ = Quantifier.create op in
+          let brs = List.map (fun (prem, concl) : Problem.raw_branch ->
+              {is_nonrec = true; prem; concl}) branches in
+          match SearchChecks.check_rigid_branches q ~max_rows:1000
+                  ~integer_witnesses:(SearchWiring.settings_of_globals ()).integer_witnesses
+                  ~brs ~rol:Problem.Pred.Map.empty ~sol:Problem.Pred.Map.empty [] with
+          | () -> assert_bool (label ^ ": expected a refusal") accepted
+          | exception NoAnswer (Num_sort, msg, None, _) ->
+            assert_bool (label ^ ": " ^ msg) (not accepted))
+        ["one branch", true, after, [small n, near n];
+         "an index chosen before the others", false, before, [small n, near n];
+         "a branch at a larger index", false, after, [small n, near n; [], near n];
+         "two branches with one premise", true, after, [small n, near n; small n, near n];
+         "two branches with other indices", false, after,
+         [small n @ small m, near n; small n @ small m, near m];
+         "a branch that cannot run", true, after,
+         [small n, near n; [leq (times 1 n) (int (-1)); leq (int 0) (times 1 n)], near m]]);
 
     "#349 PR2: SearchChecks.check_recursive_guards refutes leaving step and preserves fresh IDs" >:: (fun () ->
       let open Defs in

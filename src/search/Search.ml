@@ -1415,6 +1415,7 @@ module Make
         if s.has_rigid then
           SearchChecks.check_rigid_branches s.q
             ~max_rows:s.settings.hidden_extremum_rows
+            ~integer_witnesses:s.settings.integer_witnesses
             ~brs:s.branches ~rol ~sol ans_res;
         Ok { converged = conv; residual_state }
     with

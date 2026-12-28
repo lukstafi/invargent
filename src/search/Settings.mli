@@ -90,8 +90,16 @@ type t = {
       (matches [max 20_000 !GuardBudget.search_max_rows]). The single-clause
       non-alternating {!NumQuery.common_result_possible} fast path stays
       unbounded for parity with the legacy checker. *)
+  integer_witnesses :
+    facts:NumDefs.formula -> inner:Defs.VarSet.t ->
+    (NumDefs.formula * NumDefs.atom) list -> bool;
+  (** Whether the [inner] variables have values that meet every clause, a
+      premise with its atom, wherever the others meet [facts]. A [false] can
+      also mean that it was not decided.
+      The driver connects it to [Contract.has_witnesses]. *)
 }
 
 (** Default settings matching the old search's defaults, with [supplier_pass]
-    always enabled. The observers do nothing and [answers_traced] is false. *)
+    always enabled. The observers do nothing, [answers_traced] is false and
+    [integer_witnesses] proves nothing. *)
 val default : t
