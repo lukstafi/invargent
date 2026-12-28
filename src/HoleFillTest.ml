@@ -29,7 +29,7 @@
     takes (#1335). The test does not know this for a [fun] or a [let] inside the
     definition, so there it misses some wrong reports.
 
-    {!named} and {!families} list the known disagreements by cause. A case
+    {!named}, {!families} and {!costly_families} list the known disagreements by cause. A case
     fails when a program disagrees and its entry does not say so, and when an
     entry's program no longer disagrees that way. A fix therefore removes the
     entries it closes. Each family also pins the {!mark} of every program it
@@ -1283,9 +1283,9 @@ let packed_branches g =
 
 (* The argument [x] goes to functions that return packages, so what follows can
    hold only where the packages have a value (#1318). *)
-let package_calls g =
+let package_calls ?(arguments = ["x"; "x"; "x"; "(x + 1)"; "(neg x)"; "u"]) g =
   let call () =
-    let argument = pick g ["x"; "x"; "x"; "(x + 1)"; "(neg x)"; "u"] in
+    let argument = pick g arguments in
     match g.int 4 with
     | 0 | 1 -> sp "let a = root %s in let b = a in " argument
     | 2 -> sp "let (a, b) = span %s in " argument
@@ -1300,6 +1300,15 @@ let package_calls g =
   let calls = if g.int 4 = 0 then call () ^ call () else call () in
   let body = before ^ calls ^ use () ^ (if g.int 2 = 0 then use () else "") in
   if g.int 5 = 0 then sp "let g = fun _ -> (%s0) in g 0" body else body ^ "0"
+
+(* The same calls, where a package opened around the hole gives [c] and [d]. The
+   conditions of the report then depend on values that a filling can use, which no
+   family above has (#1363). *)
+let package_calls_beneath g =
+  let around = pick g ["let c = root u in "; "let c = root u in let d = c + 1 in ";
+                       "let (c, d) = span u in "; "let (c, d) = pk u in "] in
+  sp "%s(fun x -> %s) ?" around
+    (package_calls ~arguments:["c"; "c"; "(c + 1)"; "(neg c)"; "x"; "u"] g)
 
 (* A package whose branches have different types, so that inference packs each
    one. What they share then says more of a parameter than the program does
@@ -1367,6 +1376,7 @@ let packed_apart_match = "#1318: a package whose branches have no common type"
 let package_choice = "#1210: a package whose other content inference takes for the hole's"
 let other_call = "#1267: a recursive call whose result has another index"
 let local_call = "#1317: a call of a local function at another type"
+let opened_around = "#1363: a value of a package that is opened around the hole"
 
 (* What a recursive call can ask of a function inside its result (#1267). *)
 let demands = {|external let same_zero : ((Integer 0 → Integer 0), Bool) → Bool = "fun _ -> true"
@@ -1808,6 +1818,24 @@ let families = [
       | _ -> sp "let f = fun u -> %slet rec g = fun k -> ? in %s0" helper (call "(g 0)"));
     marks = "=r========r===rr====r===rr=r=r";
     known = [] };
+]
+
+(* Judging one of these programs can take over half a minute: inference tries
+   thousands of answers before it refuses a filling (#1363). So {!programs} draws
+   half as many of them, and {!sweeps} gives them no second pass, which would take
+   longer than the ten minutes that OUnit allows a family. *)
+let costly_families = [
+  { name = "an argument beneath an opened package"; numeric_guard = true; open_fillings = [];
+    callers = true;
+    generate = (fun g ->
+      package_functions ^ sp "let f = fun u -> %s" (package_calls_beneath g));
+    marks = "=r--=r--r=r!---";
+    known = [
+      opened_around, [
+        package_functions ^ {|let f = fun u -> let (c, d) = pk u in (fun x -> let (a, b) = pk c in let _ = positive (neg a) in 0) ?|},
+        Refuses_needlessly;
+      ];
+    ] };
 ]
 
 (* The hole of each program is a split on [s : Signed n]. The function has a
@@ -2532,13 +2560,35 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     {|let f = fun u -> (fun x -> let m = (match u with True -> x | False -> 0) in positive m) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
   ];
+  opened_around, List.map (fun (source, report, verdict) ->
+      package_functions ^ source, report, verdict) [
+    (* The condition keeps the index of [c], since a filling can use [c]. A report
+       of [0 ≤ k] alone would exclude [four + neg c] (#1337). *)
+    {|let f = fun u -> let c = root u in (fun x -> let (a, b) = span c in let _ = positive x in 0) ?|},
+    "Integer k, i ≤ 3 ⟹ 0 ≤ k", Agrees;
+    (* With [minus], [root x] has no value and nothing reaches the match (#1337).
+       The report can only hint at that. *)
+    {|let f = fun u -> let (c, d) = pk u in (fun x -> let _ = positive (neg x) in let a = root c in let b = a in let a = root x in let b = a in let _ = (match u with y when u <= 3 -> (let _ = Two (x, 0) in 0) | _ -> 0) in 0) ?|},
+    "Integer (-k), 0 ≤ k, " ^ decides_arm, Incomplete;
+    (* Neither requirement speaks of the hole. The first one is a precondition of
+       [f], which the report states where the program asks it of [u]. The second
+       one always holds. *)
+    {|let f = fun u -> let (c, d) = pk u in (fun x -> let _ = positive c in 0) ?|},
+    "unavailable: hole requirement may restrict an index or a type that a caller chooses",
+    Refuses_needlessly;
+    {|let f = fun u -> let (c, d) = span u in (fun x -> let a = root c in let _ = below a 3 in 0) ?|},
+    "unavailable: hole requirement may restrict an index or a type that a caller chooses",
+    Refuses_needlessly;
+  ];
 ]
 
 (* A family draws from a state of its own, so that a change to one leaves the
    others' programs alone. A new compiler may change what [Random] draws or
    the order it evaluates arguments in, and then the lists need their new
-   programs. A family that runs dry draws fewer than [count] programs. *)
-let programs ~seed ~count { name; numeric_guard; generate; _ } =
+   programs. A family that runs dry draws fewer than [count] programs, and one
+   of {!costly_families} draws half of them. *)
+let programs ~seed ~count ({ name; numeric_guard; generate; _ } as family) =
+  let count = if List.memq family costly_families then (count + 1) / 2 else count in
   let state = Random.State.make [| seed; Hashtbl.hash name |] in
   let g = { int = Random.State.int state; numeric_guard } in
   let seen = Hashtbl.create count in
@@ -2644,15 +2694,18 @@ type sweep = {
   keep : string -> bool;  (** Whether to judge this program. *)
   site : site;  (** What the judge puts at the hole of a drawn program. *)
   again : (family -> string -> string list option) option;
-  (** The second pass, as {!judge_again}. A split reports what its hole reports, and the arms have
-      fillings of their own, so only the first sweep has one. *)
+  (** The second pass, as {!judge_again}. A split reports what its hole reports, the arms have
+      fillings of their own, and {!costly_families} would take too long, so only the first
+      sweep has one. *)
 }
 
 let sweeps = [
   { title = "#1100: wide sweep"; swept = families;
     judge = judge_filled Expression; keep = (fun _ -> true); site = Expression;
     again = Some (fun { callers; _ } source -> judge_again ~callers source) };
-  { title = "#1171: wide sweep of splits"; swept = families;
+  { title = "#1100: wide sweep"; swept = costly_families;
+    judge = judge_filled Expression; keep = (fun _ -> true); site = Expression; again = None };
+  { title = "#1171: wide sweep of splits"; swept = families @ costly_families;
     judge = judge_filled Split; keep = can_split; site = Split; again = None };
   { title = "#1207: wide sweep of arms"; swept = arm_families;
     judge = judge_filled_arms; keep = (fun _ -> true); site = Expression; again = None };
@@ -2892,7 +2945,8 @@ let check_rows () =
     Some (Raised "Not_found"), "!", {x|"Raised {|Not_found|}"|x}, {|"raised Not_found"|};
   ];
   assert_equal ~printer:(String.concat "\n")
-    [{|"let f = fun u -> positive ?"|}; {|"let f = fun u -> positive (match True with ?)"|};
+    [{|"let f = fun u -> positive ?"|}; {|"let f = fun u -> positive ?"|};
+     {|"let f = fun u -> positive (match True with ?)"|};
      {|"let f = fun u -> positive ?"|}; {|"let f = fun u -> positive ?"|}]
     (List.map (fun { site; _ } ->
          List.assoc "program" (sweep_row site (({|let f = fun u -> positive ?|}, Some Agrees), true)))
@@ -2931,7 +2985,7 @@ let check_conclusion () =
     ])
 
 let check_named cause (source, report, verdict) =
-  match judge ~callers:(cause = callers_choose) source with
+  match judge ~callers:(List.mem cause [callers_choose; opened_around]) source with
   | None -> assert_failure ("inference does not finish " ^ source)
   | Some found ->
     assert_equal ~msg:(cause ^ "\n" ^ source)
@@ -3094,6 +3148,18 @@ let check_refuted_claim ?incomplete (source, u, index, requires, verdict) =
   | None -> assert_failure ("inference does not finish " ^ source)
   | Some (_, found) ->
     assert_equal ~msg:source ~printer:show_verdict verdict found
+
+(* The filling [four + neg c] computes with a value that the package picked, so a
+   report must admit it at every such value. The judge of the family must see that
+   the report without its condition does not (#1363). *)
+let check_opened_value () =
+  let { callers; _ } = List.hd costly_families in
+  let claim r = Holes.{ r with conditional = []; requires =
+      r.requires @ List.concat_map (fun c -> c.conclusion) r.conditional } in
+  let source = package_functions
+               ^ {|let f = fun u -> let c = root u in (fun x -> let (a, b) = span c in let _ = positive x in 0) ?|} in
+  assert_equal ~printer:(Option.fold ~none:"no report" ~some:show_verdict)
+    (Some (Excludes "4-c")) (Option.map snd (judge ~callers ~claim source))
 
 (* A report that lost the requirement of the second arm, with and without the
    note that an arm can become unreachable. The note explains why inference
@@ -3869,6 +3935,7 @@ let tests = suite_name >::: [
     "#1335: a filling refutes a report in a local function" >:: (fun () ->
         List.iter check_claim_in_a_local_function claims_in_a_local_function;
         List.iter check_kept_in_a_local_function kept_in_a_local_function);
+    "#1363: a filling refutes a report beneath an opened package" >:: check_opened_value;
     "#1254: fillings of the second pass that refute a wrong report" >:: (fun () ->
         List.iter check_refuted_again claims_refuted_again;
         check_kept_again ());
@@ -3908,9 +3975,10 @@ let tests = suite_name >::: [
     "#1211: splits that have a report again" >:: (fun () ->
         List.iter check_split_report split_reports);
     "#1100: fixed run" >::: List.map (fun family ->
-        family.name >:: (fun () -> check_family (judge_filled Expression) family)) families;
+        family.name >:: (fun () -> check_family (judge_filled Expression) family))
+        (families @ costly_families);
     "#1171: a split reports what the hole reports" >::: List.map (fun family ->
-        family.name >:: (fun () -> check_family_splits family)) families;
+        family.name >:: (fun () -> check_family_splits family)) (families @ costly_families);
     "#1207: fixed run of arms" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family judge_filled_arms family)) arm_families;
     "#1243: an open split is accepted like a filled one" >:: check_open_splits;

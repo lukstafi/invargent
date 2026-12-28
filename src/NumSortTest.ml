@@ -454,6 +454,40 @@ let wrapper_and_routing_tests =
       let cmp3 = clone () in
       assert_equal ~printer:string_of_int (cmp1 a b) (cmp3 a b));
 
+    "#1363: a projection keeps its own variable out of the search's order" >:: (fun () ->
+      let open NumLogic in
+      let i = iv "i" and j = iv "j" and k = iv "k" and h = iv "h" in
+      (* The search's order remembers each variable that it compares. *)
+      let cmp_v x y =
+        List.iter (fun v ->
+            assert_bool (var_str v ^ " reaches the order") (List.mem v [i; j; k; h])) [x; y];
+        compare x y in
+      let env = NumEnv.default_env in
+      (* The row [x <= y]. *)
+      let leq x y =
+        let one = Num.num_of_int 1 in
+        norm_w ~cmp_v ([Coord.of_var x, one; Coord.of_var y, Num.minus_num one],
+                       Num.num_of_int 0, dummy_loc) in
+      let same = List.equal (equal_w ~cmp_v) in
+      assert_bool "j <= h follows from i <= h and j <= i"
+        (same [leq j i] (NumCands.projected_goal_bounds env ~cmp_v ~hidden:((=) h)
+                           ~eqn:[] ~ineqn:[leq i h] (leq j h)));
+      let bounds = NumCands.projected_goal_bounds env ~cmp_v ~hidden:((=) h)
+          ~eqn:[] ~ineqn:[leq i h; leq k h] (leq j h) in
+      assert_equal ~msg:"one bound from each premise" ~printer:string_of_int 2 (List.length bounds);
+      List.iter (fun row ->
+          assert_bool "j <= h follows from k <= h and j <= k too"
+            (List.exists (equal_w ~cmp_v row) bounds)) [leq j i; leq j k];
+      let tried = ref [] in
+      ignore (NumCands.try_projected_subopti env ~spend_first:ignore ~cmp_v
+                ~qcmp_v:(fun _ _ -> Same_quant) ~uni_v:((=) h) ~bvs:VarSet.empty
+                ~eqs_acc0:MonMap.empty ~d_eqn':[] ~d_ineqn':[leq i h]
+                ~try_trans_a:(fun a -> tried := a :: !tried) (leq j h, leq k h));
+      List.iter (fun row ->
+          assert_bool "one of j <= h and k <= h follows from either row"
+            (List.exists (function Leq_w w -> equal_w ~cmp_v row w | _ -> false) !tried))
+        [leq j i; leq k i]);
+
     "knob plumbing: non-default strong_int_pruning and drop_csts" >:: (fun () ->
       let guard = parse_num_formula "0 ≤ j ∧ j ≤ 1 ∧ 0 ≤ k ∧ k ≤ 1 ∧ 0 ≤ n ∧ n ≤ 1" in
       let goal = parse_num_formula "n = max(j, k)" in

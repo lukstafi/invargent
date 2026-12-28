@@ -597,9 +597,19 @@ let sample_rotations ~spend_first ~cmp_v samples premises goals =
   List.fold_left (fun rotations sample ->
       List.fold_left (fit sample) rotations goals) WSet.empty samples
 
+(* The row [v <= goal], which {!project_rows} sorts. The search keeps [cmp_v],
+   which remembers each variable that it compares and gets slower with each one. So
+   the fresh [v] of a projection must stay out of [cmp_v]: only [rank] tells it
+   from the others (#1363). *)
+let row_below v goal =
+  let vars, cst, loc = mult !/(-1) goal in
+  (Coord.of_var v, !/1) :: vars, cst, loc
+
 let project_rows (env : NumEnv.t) ~cmp_v ~rank ~eqn ~ineqn =
   let order x y =
-    let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
+    let k = compare (rank x) (rank y) in
+    (* Two rows can start with the same fresh variable. *)
+    if k <> 0 then k else if x = y then 0 else cmp_v x y in
   let reorder = List.map (norm_w ~cmp_v:order) in
   let _, bounds, _, _ =
     solve ~charge:(NumEnv.search_row_charge env "abd_simple.solve")
@@ -607,11 +617,10 @@ let project_rows (env : NumEnv.t) ~cmp_v ~rank ~eqn ~ineqn =
       ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false) in
   bounds
 
-let projected_goal_bounds (env : NumEnv.t) ~cmp_v ~hidden ~eqn ~ineqn ((_, _, loc) as goal) =
+let projected_goal_bounds (env : NumEnv.t) ~cmp_v ~hidden ~eqn ~ineqn goal =
   let margin = Terms.fresh_num_var () in
   let rank v = if v = margin then 1 else if hidden v then 0 else 2 in
-  let below = diff ~cmp_v ([Coord.of_var margin, !/1], !/0, loc) goal in
-  let bounds = project_rows env ~cmp_v ~rank ~eqn ~ineqn:(below :: ineqn) in
+  let bounds = project_rows env ~cmp_v ~rank ~eqn ~ineqn:(row_below margin goal :: ineqn) in
   try let _, upper = MonMap.find (Coord.of_var margin) bounds in
     List.map (norm_w ~cmp_v) (affine_to_ineqn upper)
   with Not_found -> []
@@ -619,8 +628,7 @@ let projected_goal_bounds (env : NumEnv.t) ~cmp_v ~hidden ~eqn ~ineqn ((_, _, lo
 let projected_subopti_bounds (env : NumEnv.t) ~spend_first ~cmp_v ~elim ~eqn ~ineqn (g1, g2) =
   let d = Terms.fresh_num_var () in
   let rank v = if v = d then 2 else if elim v then 0 else 1 in
-  let strict (_, _, lc as g) = diff ~cmp_v ([Coord.of_var d, !/1], !/0, lc) g in
-  match project_rows env ~cmp_v ~rank ~eqn ~ineqn:(strict g1 :: strict g2 :: ineqn) with
+  match project_rows env ~cmp_v ~rank ~eqn ~ineqn:(row_below d g1 :: row_below d g2 :: ineqn) with
   | exception Terms.Contradiction _ -> `Taut
   | bounds ->
     let has_elim vs =
