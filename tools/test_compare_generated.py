@@ -9,9 +9,12 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -30,7 +33,7 @@ cp Main _build/default/src/Main.exe
 # A compiler that looks up what to do for each program. It writes a line into
 # `runs` beside itself, so that a test can count the runs.
 MAIN = f"""#!{sys.executable}
-import os, signal, sys, time
+import os, signal, subprocess, sys, time
 if "-holes_json" in sys.argv:
     sys.exit(0)
 assert sys.argv[1:] == ["-check_timeout", "0", "p.gadt"], sys.argv
@@ -41,6 +44,9 @@ with open(__file__ + ".runs", "a", encoding="utf-8") as runs:
     runs.write(source)
 answer = ANSWERS.get(source.strip(), "val f : Bool")
 if answer == "sleep":
+    child = subprocess.Popen(["sleep", "60"])
+    with open("../../../child", "w", encoding="utf-8") as out:
+        out.write(str(child.pid))
     time.sleep(60)
 if answer == "die":
     os.kill(os.getpid(), signal.SIGKILL)
@@ -163,6 +169,37 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(status, 3, out)
         self.assertIn("   new: undecided: no answer in 2 s\n", out)
         self.assertIn("3 with the same type, 0 lost", out)
+        self.assert_child_is_dead()
+
+    def test_a_terminated_run_leaves_no_compiler(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        cg.unwind_on_sigterm()
+        slow = self.compiler(p2="sleep")
+
+        def terminate():
+            for _ in range(600):
+                if list(self.root.glob("out*/child")):
+                    break
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        thread = threading.Thread(target=terminate)
+        thread.start()
+        with self.assertRaises(SystemExit):
+            self.compare(slow, slow)
+        thread.join()
+        self.assert_child_is_dead()
+
+    def assert_child_is_dead(self):
+        """The process that the compiler started ends with it."""
+        pid = int((self.root / f"out{self.runs}" / "child").read_text(encoding="utf-8"))
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail(f"process {pid} still runs")
 
     def test_an_undecided_program_is_neither_the_same_nor_lost(self):
         killed = self.compiler(p2="die")
@@ -182,11 +219,24 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(status, 1, out)
         self.assertLess(out.index("-- LOST"), out.index("-- UNDECIDED"))
 
-    def test_a_base_that_types_nothing_is_an_error(self):
+    def test_a_base_that_refuses_everything_is_an_error(self):
         nothing = self.compiler(**{f"p{i}": "No answer in type: a" for i in range(4)})
         status, out = self.compare(nothing, nothing)
         self.assertEqual(status, 2, out)
-        self.assertIn("the base gives no type for any of the 4 programs", out)
+        self.assertIn("the base refuses all 4 programs", out)
+
+    def test_a_base_that_never_answers_is_undecided(self):
+        killed = self.compiler(p0="die", p1="die", p2="die", p3="No answer in type: a")
+        status, out = self.compare(killed, killed)
+        self.assertEqual(status, 3, out)
+        self.assertIn("0 lost, 0 with another type, 3 undecided", out)
+
+    def test_an_internal_error_does_not_look_like_a_loss(self):
+        commit = self.compiler()
+        with mock.patch.object(cg, "compare", side_effect=KeyError("a bug")):
+            status, out = self.compare(commit, commit)
+        self.assertEqual(status, 2, out)
+        self.assertIn("a bug", out)
 
     def test_a_compiler_without_the_option_is_an_error(self):
         status, out = self.compare(self.compiler(), self.compiler(p1="Main: unknown option '-x'."))
@@ -202,7 +252,8 @@ class CompareGeneratedTest(Repository):
 
     def test_a_failing_generator_is_an_error(self):
         commit = self.compiler()
-        for text in ("program = 3\n", "", "def program(rnd):\n    return rnd.nothing\n", "import\n"):
+        for text in ("program = 3\n", "", "def program(rnd):\n    return rnd.nothing\n", "import\n",
+                     "def program(rnd):\n    pass\n"):
             with self.subTest(text=text):
                 self.generator.write_text(text, encoding="utf-8")
                 status, out = self.compare(commit, commit)
@@ -212,9 +263,9 @@ class CompareGeneratedTest(Repository):
     def test_a_generator_may_have_fewer_programs(self):
         commit = self.compiler()
         with mock.patch.object(cg, "REPEATS", 100):
-            status, out = self.compare(commit, commit, seeds=("7/2", "8/9"))
+            status, out = self.compare(commit, commit, seeds=("7/2", "8/9", "07/2"))
         self.assertEqual(status, 0, out)
-        self.assertIn("seed 7/2: 2 programs\nseed 8/9: 2 programs\n", out)
+        self.assertIn("seed 7: 2 programs\nseed 8: 2 programs\nbase: ", out)
 
     def test_only_changed_and_undecided_programs_run_again(self):
         base = self.compiler(p1="No answer in type: a")
@@ -238,6 +289,10 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(self.compare(base, lost, "--reuse", self.root / f"out{self.runs}")[0], 1)
         self.assertEqual(self.ran(), [0, 0])
         self.assertEqual(before, {path: path.read_bytes() for path in first.rglob("*") if path.is_file()})
+        # `ocamlc` reads this variable.
+        with mock.patch.dict(os.environ, {"OCAMLPARAM": "w=+a,_"}):
+            self.assertEqual(self.compare(base, lost, "--reuse", first)[0], 1)
+        self.assertEqual(self.ran(), [4, 4])
         # Another z3 may give other verdicts.
         self.script("bin/z3", "#!/bin/sh\necho 2.0\n")
         self.assertEqual(self.compare(base, lost, "--reuse", first)[0], 1)
@@ -263,8 +318,9 @@ class CompareGeneratedTest(Repository):
         self.assertIn("to reuse", out)
 
     def test_the_packages_generator_repeats_itself(self):
-        cases = cg.draw(cg.GENERATOR, ["3/20"])
-        self.assertEqual(cases, cg.draw(cg.GENERATOR, ["3/20"]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            cases = cg.draw(cg.GENERATOR, ["3/20"])
+            self.assertEqual(cases, cg.draw(cg.GENERATOR, ["3/20"]))
         self.assertEqual(len({case.source for case in cases}), 20)
         # The program of #1395 is the first of this seed, but for its last line.
         self.assertIn("  let a = efunction True -> some True | False -> some True in\n"

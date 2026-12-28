@@ -100,8 +100,8 @@ ROOT = Path(__file__).resolve().parent.parent
 JUDGE = ("src/HoleFillTest.ml", "src/GuardFillTest.ml")
 # The tests that `sweep` runs.
 SWEEPS = ("-only-name", "wide sweep")
-# Variables that change how an OCaml program or z3 runs.
-RUNTIME = ("OCAMLRUNPARAM", "CAMLRUNPARAM", "LD_", "DYLD_")
+# Variables that change how an OCaml program, `ocamlc` or z3 runs.
+RUNTIME = ("OCAML", "CAML", "LD_", "DYLD_")
 MARKS = {"-": "no verdict", "=": "agree", "i": "incomplete", "?": "unsettled",
          "r": "refused", "!": "disagree"}
 

@@ -50,7 +50,7 @@ Exit codes:
   0  NEW gives every program that BASE types the same type
   1  a program is lost or has another type
   2  usage error, a build that fails, or programs that show nothing because BASE
-     types none
+     refuses them all
   3  no program is lost or changed, but some are undecided
 """
 
@@ -62,8 +62,10 @@ import os
 from pathlib import Path
 import random
 import runpy
+import signal
 import subprocess
 import sys
+import traceback
 from typing import NamedTuple
 
 import compare_hole_sweeps as sweeps
@@ -89,15 +91,42 @@ class Result(NamedTuple):
     text: str  # The file that the compiler wrote, or why there is none.
 
 
+# The compilers that run now. Each leads a process group with its z3 and `ocamlc`.
+running = set()
+
+
+def kill(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass  # It has ended. For a group of zombies, macOS gives the second error.
+
+
+def run_compiler(command, log, directory, timeout):
+    """The exit status of `command`, whose output goes to the new file `log`, or
+    None at the time limit."""
+    with open(log, "xb") as out:
+        process = subprocess.Popen(command, cwd=directory, env=sweeps.environment(),
+                                   stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+    running.add(process)
+    try:
+        return process.wait(timeout)
+    except subprocess.TimeoutExpired:
+        kill(process)
+        process.wait()
+        return None
+    finally:
+        running.discard(process)
+
+
 def run_case(compiler, case, directory, written, timeout):
     """Run `compiler` in the new `directory`. Its answer is the file `written`."""
     directory.mkdir(parents=True)
     (directory / "p.gadt").write_text(case.source, encoding="utf-8")
     log = directory / "log"
-    try:
-        status = sweeps.logged([compiler, *case.options, "p.gadt"], log, cwd=directory,
-                               env=sweeps.environment(), timeout=timeout)
-    except subprocess.TimeoutExpired:
+    status = run_compiler([compiler, *case.options, "p.gadt"], log, directory, timeout)
+    if status is None:
         return Result(UNDECIDED, f"no answer in {timeout:g} s")
     if status < 0:
         return Result(UNDECIDED, f"killed by signal {-status}")
@@ -146,7 +175,9 @@ def run_side(name, tree, cases, written, args):
         try:
             results = [future.result() for future in futures]
         except BaseException:
-            pool.shutdown(cancel_futures=True)
+            pool.shutdown(wait=False, cancel_futures=True)
+            for process in list(running):
+                kill(process)
             raise
     if args.reuse:
         reused = sum((case.source, case.options) in known for case in cases)
@@ -201,9 +232,8 @@ def print_difference(case, before, after, found, show_source):
 
 def compare(cases, base, new, noun, show_source):
     """Print the differences and the counts. Return the exit status."""
-    if not any(result.kind == ANSWER for result in base):
-        raise ToolError(f"the base gives no {noun} for any of the {len(cases)} programs, "
-                        "so they show nothing")
+    if all(result.kind == REFUSED for result in base):
+        raise ToolError(f"the base refuses all {len(cases)} programs, so they show nothing")
     counts = dict.fromkeys(("same", "LOST", "CHANGED", "UNDECIDED", "gained", "not in the base"), 0)
     for wanted in ("LOST", "CHANGED", "UNDECIDED"):
         for case, before, after in zip(cases, base, new):
@@ -220,24 +250,34 @@ def compare(cases, base, new, noun, show_source):
     return 3 if counts["UNDECIDED"] else 0
 
 
+def compare_sides(cases, trees, written, noun, args, show_source=False):
+    """Run both compilers and print what differs. Return the exit status."""
+    results = [run_side(name, tree, cases, written, args)
+               for name, tree in zip(("base", "new"), trees)]
+    status = compare(cases, *results, noun, show_source)
+    print(f"The results are in {args.dir}/*.results.json, and the files of the programs that ran "
+          "in *.programs/ there")
+    return status
+
+
 def draw(generator, seeds):
     """The cases of all seeds, without repeated programs."""
     try:
         program = runpy.run_path(str(generator))["program"]
         cases, seen = [], set()
-        for seed in dict.fromkeys(seeds):
-            number, count = map(int, seed.split("/"))
+        for number, count in dict.fromkeys(tuple(map(int, seed.split("/"))) for seed in seeds):
             rnd, found, repeats = random.Random(number), 0, 0
             while found < count and repeats < REPEATS:
                 source = program(rnd)
+                if not isinstance(source, str):
+                    raise TypeError(f"a program is a string, not {source!r}")
                 if source in seen:
                     repeats += 1
                     continue
                 seen.add(source)
                 found, repeats = found + 1, 0
                 cases.append(Case(f"{number}-{count}/{found}", source, ("-check_timeout", "0")))
-            print(f"seed {seed}: {found} programs")
-    # Its exit status would otherwise be that of a lost program.
+            print(f"seed {number}: {found} programs")
     except Exception as exc:
         raise ToolError(f"{generator} fails: {type(exc).__name__}: {exc}") from exc
     return cases
@@ -251,12 +291,7 @@ def run(args):
     trees = sweeps.tree_paths(args.dir, commits)
     for commit, tree in zip(commits, trees):
         sweeps.build(commit, tree, "Main")
-    results = [run_side(name, tree, cases, "p.gadti", args)
-               for name, tree in zip(("base", "new"), trees)]
-    status = compare(cases, *results, "type", True)
-    print(f"The results are in {args.dir}/*.results.json, and the files of the programs that ran "
-          "in *.programs/ there")
-    return status
+    return compare_sides(cases, trees, "p.gadti", "type", args, show_source=True)
 
 
 def arguments(doc):
@@ -272,18 +307,32 @@ def arguments(doc):
     return parser
 
 
+def finish(name, run, args):
+    """The exit status of `run`. An error gives 2, since 1 says that something is
+    lost or changed."""
+    try:
+        return run(args)
+    except Exception as exc:
+        if not isinstance(exc, (OSError, ValueError, subprocess.CalledProcessError, ToolError)):
+            traceback.print_exc()
+        print(f"{name}: {exc}", file=sys.stderr)
+        return 2
+
+
 def main(argv=None):
     parser = arguments(__doc__)
     parser.add_argument("seeds", nargs="+", type=sweeps.seed_and_count, metavar="SEED/COUNT")
     parser.add_argument("--generator", type=Path, default=GENERATOR, metavar="FILE",
                         help="a Python file whose `program(rnd)` returns a program")
-    args = parser.parse_args(argv)
-    try:
-        return run(args)
-    except (OSError, ValueError, subprocess.CalledProcessError, ToolError) as exc:
-        print(f"compare_generated: {exc}", file=sys.stderr)
-        return 2
+    return finish("compare_generated", run, parser.parse_args(argv))
+
+
+# A signal to the tool does not reach the compilers' process groups, so the tool
+# has to unwind and kill them.
+def unwind_on_sigterm():
+    signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
 
 
 if __name__ == "__main__":
+    unwind_on_sigterm()
     sys.exit(main())
