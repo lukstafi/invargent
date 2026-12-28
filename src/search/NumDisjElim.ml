@@ -115,7 +115,7 @@ let aggregate_result_caps (env : NumEnv.t) ~cmp_v ~uni_v ~result_indices ~param_
       let upper (eqs, ineqs) = match subst_w ~cmp_v eqs direction with
         | [], c, _ -> c
         | _ ->
-          let solved, bounds, _, _ = solve ~eqn:(definition :: unsubst eqs)
+          let solved, bounds, _, _ = solve ~charge:env.count_charge ~eqn:(definition :: unsubst eqs)
               ~ineqn:(unsolve ineqs) ~cmp_v:last ~cmp_w:(order_rows last) uni_v in
           if MonMap.mem (Coord.of_var value) solved then
             match MonMap.find (Coord.of_var value) solved with [], c, _ -> c | _ -> raise Not_found
@@ -211,7 +211,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                      the branch and its premise under the chosen equalities.
                      The empty product represents a branch without a split. *)
                   let charge = match opti_subopti with
-                    | [] -> ignore
+                    | [] -> count
                     | _ -> NumEnv.traced_row_charge env "disjelim.region" in
                   (* Prune LP-redundant pending rows per split region. If any
                      dropped row could rely on a premise later removed by

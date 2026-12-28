@@ -12257,6 +12257,29 @@ let f : ∀n. Integer n → %s = fun x ->
           let f x = Box (eif ? then x else 0)\n\
           let later x = match f x with Box y -> let z = y in nonneg z"];
       guard_not_needed ~guards:["unknown"] (header ^ "let f x = eif ? then x else 0\nlet later x = f x");
+      (* The same goes for a [when] clause beside a package. *)
+      let clause = header ^ "let f x = ematch x with y when ? -> y | _ -> 0" in
+      guard_not_needed ~guards:["0 <= 0"] clause;
+      let used = clause ^ "\nlet later x = let y = f x in nonneg y" in
+      guard_types used "0 <= y";
+      guard_refused used ("0 <= 0", Num_abduction);
+      expect_guard_without_edit Holes.Guard_undecided
+        (Some (unproved "Quantifier violation")) used;
+      (* Here the package stays in [f]. The arms still say more of the arguments
+         than inference sees with the hole open. *)
+      let same = "external let same : ∀a. a → a → () = \"fun _ _ -> ()\"\n" in
+      List.iter (fun (reason, source, fits, clashes) ->
+          let calling call = header ^ same ^ source ^ "\nlet later () = " ^ call in
+          guard_not_needed ~guards:["unknown"] (calling fits);
+          let source = calling clashes in
+          let _, g = single_guard ~reports:refused_guard_reports source in
+          assert_equal ~msg:source Holes.Guard_undecided g.Holes.guard_outcome;
+          assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+            (Some reason) g.guard_reason;
+          assert_rejects source Type_mismatch (splice_guard source "unknown"))
+        [no_type, "let f x = let _ = eif ? then x else x + 1 in ()", "f 1", "f True";
+         unproved "Quantifier violation", "let f x y = let _ = eif ? then same x y else () in ()",
+         "f True False", "f True 0"];
       (* No guard changes a written package. *)
       let _, g = single_guard ~reports:refused_guard_reports
           (header ^ "let f : ∀n. Integer n → ∃k. Integer k = fun x -> eif ? then x \
@@ -12382,27 +12405,28 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         let saved = List.map (!) limits in
         List.iter (fun r -> r := limit) limits;
         Fun.protect ~finally:(fun () -> List.iter2 (:=) limits saved) f in
-      (* The only report on [source], and the charges of its test. *)
-      let tested source =
+      (* The only report on [source], and the charges of its test. The test asks
+         inference about [items] definitions, and has the limit for each. *)
+      let tested ?(items = 1) source =
         let (_, g), lines = Trace.capture (fun () -> single_guard source) in
         match List.filter_map (fun line ->
             try Scanf.sscanf line "TRACE guard_confirmation charges=%d limit=%d%!"
                   (fun used _ -> Some used)
             with Scanf.Scan_failure _ | Failure _ | End_of_file -> None) lines with
-        | [used] -> g, used
+        | used when List.length used = items -> g, List.fold_left max 0 used
         | found -> assert_failure (Printf.sprintf "%d tests for %s" (List.length found) source) in
       let header = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
-      let stopped = "inference does not type f with an unknown Boolean for the guard: \
-                     the search stopped at this test's limit on numeric work" in
+      let stopped item = "inference does not type " ^ item ^ " with an unknown Boolean for the guard: \
+                          the search stopped at this test's limit on numeric work" in
       let printer = Option.value ~default:"none" in
       (* Wherever the budget ends, in a probe or a retry too, the report says so
          and the work that did not fit is not counted. *)
-      let stops_below ?own used source =
-        let stopped = String.concat "; " (Option.to_list own @ [stopped]) in
+      let stops_below ?own ?items ?(at = "f") used source =
+        let stopped = String.concat "; " (Option.to_list own @ [stopped at]) in
         assert_bool source (used > 0);
         for limit = 0 to used - 1 do
           with_limit limit (fun () ->
-              let g, charged = tested source in
+              let g, charged = tested ?items source in
               let msg = Printf.sprintf "%d of %d: %s" limit used source in
               assert_bool msg (charged <= limit);
               assert_equal ~msg ~printer (Some stopped) g.Holes.guard_reason;
@@ -12425,6 +12449,14 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          (* The charges come from the postcondition (#1306). *)
          Some "unwritten eif has no written existential result type",
          "let f x = eif ? then x else x + 1"];
+      (* Only the later definition has numeric work here. *)
+      let own = "unwritten eif has no written existential result type" in
+      let source = header ^ "external unknown : Bool\nlet f x = eif ? then x else x\n\
+                             let later x = let y = f x in eif unknown then y else y + 1" in
+      let g, used = tested ~items:2 source in
+      assert_equal ~msg:source Holes.Guard_not_needed g.Holes.guard_outcome;
+      stops_below ~own ~items:2 ~at:"later" used source;
+      with_limit used (fun () -> guard_not_needed ~guards:[] source);
       (* The limit where the comparison is undecided leaves its claims alone. *)
       with_limit ~limits:[GuardBudget.undecided_confirmation_limit] 0 (fun () ->
           guard_not_needed ~guards:[]

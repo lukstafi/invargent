@@ -23,7 +23,7 @@ val abd_timeout_count : int ref
     less than half of it. The tests that it stops there would take from nearly
     two to about fifty times as much, and none of them would end in a claim.
     The test of an edit has no limit (#1309): stopping it would withhold a guard
-    that may be right, and no edit of the corpus takes more than 154,304 charges. *)
+    that may be right, and no edit of the corpus takes more than 154,320 charges. *)
 val confirmation_limit : int ref
 
 (** The lower limit where the comparison of the branches left the report
