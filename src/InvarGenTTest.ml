@@ -27488,6 +27488,12 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             "a pattern that hides a type beside related indices", cell ^ pair
               ^ "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet (Hid w, (a, b)) = (Hid 1, pair)\n",
             ["w", "∃a.a"; "a", "∀n. Cell n"; "b", "∀k. Cell k"];
+            "a written order index that no variable reaches",
+            "order Low ≤ Mid ≤ High\ndatatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet Hid w : ∀o[o ≤ Mid]. Hid = Hid 1\n",
+            ["w", "∃a.a"];
+            "a written lattice index that no variable reaches",
+            "lattice A ≤ B\ndatatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet Hid w : ∀e[e ≤ A]. Hid = Hid 1\n",
+            ["w", "∃a.a"];
             "a bound between two scaled indices", cell
               ^ "let a, b = (fun x y -> le (dbl x) (dbl y)), 1\n",
             ["a", "∀i, j[2 i ≤ 2 j]. Cell i → Cell j → Bool"];

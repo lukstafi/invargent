@@ -9367,14 +9367,17 @@ let prepare_scheme phi res =
   let phi = atoms_over rvs phi in
   VarSet.union (fvs_formula phi) rvs, phi
 
+(* What [phi] asks of the indices [vs], directly or through other indices. *)
+let reachable_guard vs phi =
+  atoms_over (VarSet.union vs (fvs_formula (connected_undirected vs phi))) phi
+
 (* The scheme of one variable of a pattern. The guard [phi] of the pattern can
    bound an index of [res] through one that [res] does not mention, as in
    [k = (1/2) n ∧ n ≤ 7] for [Cell k → Bool] (#1353). State the bound without
    that index where the integers allow it, and keep the index otherwise. *)
 let field_scheme phi res =
   let rvs = fvs_typ res in
-  let phi = atoms_over
-      (VarSet.union rvs (fvs_formula (connected_undirected rvs phi))) phi in
+  let phi = reachable_guard rvs phi in
   let through, direct = List.partition (function
       | Terms.A (Num_atom _) as a -> not (VarSet.subset (fvs_atom a) rvs)
       | _ -> false) phi in
@@ -13638,10 +13641,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       | TCons ((Extype _ as k), _) when List.mem x packed_vars ->
                         Cons (k, [Var (x, loc)], loc)
                       | _ -> Var (x, loc)) typ_schs in
-                  (* [phi] can relate the indices of two variables, which their
-                     own schemes need not mention. *)
                   let gvs = List.fold_left (fun gvs (_, (vs, _, _)) -> add_vars vs gvs)
-                      (fvs_formula phi) typ_schs in
+                      VarSet.empty typ_schs in
+                  (* [phi] can relate the indices of two variables, which their
+                     own schemes need not mention. An index that no variable
+                     reaches stays out: the checker would need a witness for it. *)
+                  let phi = reachable_guard gvs phi in
+                  let gvs = VarSet.union gvs (fvs_formula phi) in
                   let tys = List.map (fun (_, (_, _, ty)) -> ty) typ_schs in
                   let vars = List.map (fun (x, _) -> PVar (x, loc)) typ_schs in
                   let p', body, ty = match vars, packed, tys with
