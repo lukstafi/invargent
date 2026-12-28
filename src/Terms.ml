@@ -1327,7 +1327,8 @@ type wref =
   (** A variable of the scheme instantiated at the use. *)
   | WScope of var_name
   (** A variable of an enclosing definition's scheme, by its name in the
-      annotated program. *)
+      annotated program. In a witness for the type of a toplevel pattern's
+      variable, a variable of the scheme published for it. *)
   | WOpened of pat * string * int list
   (** The variable at the path in the type of a program variable bound by
       the pattern (compared physically) of a package's opening or of an
@@ -1358,9 +1359,10 @@ type package_views = (string * (typ * typ_scheme) list) list
 (** The choices of the search in one toplevel definition: which package
     each [let ... in] opens, the parameters of an opened package, the
     witnesses at uses of variables or constructors keyed by name and
-    location, and the witnesses for free order or lattice variables
-    introduced at local [let rec] definitions keyed by bound name and
-    definition location. *)
+    location, and the witnesses for order or lattice variables that a
+    definition leaves open, keyed by bound name and definition location:
+    the free variables of a local [let rec]'s scheme, and the instance of a
+    toplevel pattern's scheme that gives one of its variables its type. *)
 type choices = {
   views : package_views;
   opened : (pat * int option) list;
@@ -1385,6 +1387,10 @@ let rec var_at_path t path =
     var_at_path (List.nth args i) rest
   | Fun (a, _), 0 :: rest -> var_at_path a rest
   | Fun (_, r), 1 :: rest -> var_at_path r rest
+  | Alien (Lattice_term (LatticeDefs.(Join (a, _) | Meet (a, _)))), 0 :: rest ->
+    var_at_path (Alien (Lattice_term a)) rest
+  | Alien (Lattice_term (LatticeDefs.(Join (_, b) | Meet (_, b)))), 1 :: rest ->
+    var_at_path (Alien (Lattice_term b)) rest
   | _ -> None
 
 let letrec_scope ~in_scope (vs, phi, ty) =

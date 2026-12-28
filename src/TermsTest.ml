@@ -736,7 +736,15 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_equal None (var_at_path (Alien (Num_term (NumDefs.Lin (1, 2, n)))) []);
       assert_equal None (var_at_path (Alien (Num_term (NumDefs.Cst (1, 1)))) []);
       assert_equal None (var_at_path (Alien (Order_term (OrderDefs.Const "A"))) []);
-      assert_equal None (var_at_path (Alien (Lattice_term (LatticeDefs.Const "A"))) []));
+      assert_equal None (var_at_path (Alien (Lattice_term (LatticeDefs.Const "A"))) []);
+      (* A path leads into a compound lattice index, but not into a numeric one. *)
+      let open LatticeDefs in
+      let compound = TCons (CNam "T", [
+          Alien (Lattice_term (Join (Const "A", Meet (LVar e, Const "B"))));
+          Alien (Num_term (NumDefs.Add [NumDefs.Lin (1, 1, n); NumDefs.Cst (1, 1)]))]) in
+      assert_equal (Some e) (var_at_path compound [0; 1; 0]);
+      List.iter (fun path -> assert_equal None (var_at_path compound path))
+        [[0]; [0; 0]; [0; 1]; [0; 1; 1]; [0; 1; 2]; [0; -1]; [0; 1; 0; 0]; [1]; [1; 0]]);
 
   "#338: num_term_of and numeric_guard_atom match numeric sorts without polynomial expansion" >::
     (fun () ->

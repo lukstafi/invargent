@@ -11572,6 +11572,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
      existentials across [Letin]/[Lam]/[Letrec] scopes, and solves connected
      components of surviving [Order_sort] and [Lattice_sort] variables jointly
      via [OrderLogic.find_witness] and [SearchConfig.find_lattice_witness].
+   - With [bound = (p, schs, loc)], also witnesses the instance of [scheme]
+     that gives each variable of a toplevel pattern [p] its scheme, as
+     [Checker.bound_schemes] asks.
    - Emits only references accepted by [Checker.resolve_refs]: [WScope] for
      variables in [st.ren], [WOpened] for the bindings of enclosing package
      openings and match arms, and [WScheme] for unwitnessed parameters of a
@@ -11662,7 +11665,7 @@ type witness_formula =
   | WScope_frame of var_name VarMap.t * witness_formula
 
 let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
-    ~elim_extypes ~pkg_ws ~scheme ~e ?(tests = []) ?on_guarded_trial () =
+    ~elim_extypes ~pkg_ws ~scheme ~e ?(tests = []) ?bound ?on_guarded_trial () =
   let extra_sorts = Hashtbl.create 4 and extra_cns = Hashtbl.create 4 in
   List.iter (function
       | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
@@ -12319,6 +12322,9 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       | Fun (a, r) ->
         let acc = walk_ty acc (0 :: path) a in
         walk_ty acc (1 :: path) r
+      | Alien (Lattice_term (LatticeDefs.(Join (a, b) | Meet (a, b)))) ->
+        let acc = walk_ty acc (0 :: path) (Alien (Lattice_term a)) in
+        walk_ty acc (1 :: path) (Alien (Lattice_term b))
       | Alien _ -> acc in
     List.fold_left (fun acc (p, penv) ->
         List.fold_left (fun acc (x, ty) ->
@@ -12912,20 +12918,38 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         | _ -> ()) children
     end in
 
+  let solve_closed = solve_wf ~ren:VarMap.empty ~opened_envs:[]
+      ~univ_vars:VarSet.empty ~prem_num:[] ~prem_ord:[] ~prem_lat:[]
+      ~sb_outer:VarMap.empty ~forced_ty:VarMap.empty in
   let base_env = List.map (fun (x, sch) -> x, WPoly (close sch)) gamma in
-  let vs, phi, ty = close scheme in
+  let (vs, phi, ty) as closed = close scheme in
   let ws, own = renaming vs in
   let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
   let body_wf = WScope_frame (own, WAll (ws, phi', None, gen own [] base_env e ty')) in
-  solve_wf ~ren:VarMap.empty ~opened_envs:[] ~univ_vars:VarSet.empty
-    ~prem_num:[] ~prem_ord:[] ~prem_lat:[]
-    ~sb_outer:VarMap.empty ~forced_ty:VarMap.empty body_wf;
+  solve_closed body_wf;
   List.iter (fun test ->
       let test_wf = WScope_frame (VarMap.empty,
                                   gen VarMap.empty [] base_env test (TCons (booltype, []))) in
-      solve_wf ~ren:VarMap.empty ~opened_envs:[] ~univ_vars:VarSet.empty
-        ~prem_num:[] ~prem_ord:[] ~prem_lat:[]
-        ~sb_outer:VarMap.empty ~forced_ty:VarMap.empty test_wf) tests;
+      solve_closed test_wf) tests;
+  (* The obligations of [Checker.bound_schemes]. *)
+  Option.iter (fun (p, schs, loc) ->
+      let schs = List.map (fun (x, s) -> x, close s) schs in
+      if scheme_has_idx closed then
+        List.iter (fun (x, (xvs, xphi, xty)) ->
+            let xws, xsb = renaming xvs and us, usb = renaming vs in
+            let bs, prem, penv = pat_binds p (hvsubst_typ usb ty) in
+            let site = { ws_id = fresh_site_id (); ws_kind = Def_site; ws_key = x; ws_loc = loc;
+                         ws_orig_vs = vs; ws_orig_params = VarSet.empty;
+                         ws_inst_sb = usb; ws_phi = [] } in
+            Option.iter (fun xt ->
+                let instance = WConj [
+                    WAtoms (hvsubst_formula usb phi);
+                    WAll (bs, prem, None, WAtoms [Eqty (xt, hvsubst_typ xsb xty, loc)])] in
+                solve_closed
+                  (WScope_frame (xsb, WAll (xws, hvsubst_formula xsb xphi, None,
+                                            WEx (us, [site], instance)))))
+              (List.assoc_opt x penv))
+          (nonidentity_bound_schemes p closed schs)) bound;
   { opened = elim_extypes; packages = pkg_ws; uses = !uses; definitions = !definitions;
     views = [] }
 
@@ -13928,7 +13952,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 else
                   solved_index_witnesses ~typ_sorts ~cns_table
                     ~extra_items:(ex_items @ List.rev !more_items)
-                    ~gamma:p.ctx.gamma ~elim_extypes ~pkg_ws ~scheme:top_sch ~e () in
+                    ~gamma:p.ctx.gamma ~elim_extypes ~pkg_ws ~scheme:top_sch ~e
+                    ~bound:(pat, typ_schs, loc) () in
               let prov = if defsig <> None then Written else Inferred in
               let choices = with_views prov (ex_items @ List.rev !more_items) typ_schs choices in
               let hole_reports = lazy (with_numeric_range_error p.expr @@ fun () ->
