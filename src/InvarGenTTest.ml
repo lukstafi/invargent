@@ -23065,7 +23065,8 @@ let (f, _) : ∀begin. (((Ty begin, begin) → begin), Var_begin) = (|} ^ gadt ^
             "let () = assert (f 1 = 1 && f true && g true 1)";
             "local function with a type of its own",
             "let (f, _) = ((fun x -> let rec id = fun y -> y in (id 1, id x)), 1)",
-            "let (f, _) (*: type a . (", always, "let () = assert (f true = (1, true))" ]);
+            "* (* 1 *) integer)*) =\n  ((fun x ->", always,
+            "let () = assert (f true = (1, true))" ]);
       "#1359: a declaration's type variable gets a name that OCaml reads" >::: (
         List.map (fun (label, source, text, run_suffix) ->
             label >:: (fun () ->
