@@ -716,6 +716,13 @@ let band : ∀n. Integer n → () = fun x -> if 0 <= x && x <= 5 then need_band 
                 self.assertEqual(gh.probe("report", ROW, b"", tests), "timeout")
                 self.assertEqual(tests, [(5, None)])
 
+    def test_every_test_of_a_trace_is_read(self):
+        # A branch's proposal is tested on its definition, then on each later one that uses it.
+        self.assertEqual(gh.read_charges(
+            b"TRACE guard_confirmation charges=6 limit=none\n"
+            b"TRACE item g guard_confirmation\nTRACE pass=1 t=0.001s\n"
+            b"TRACE guard_confirmation charges=40 limit=100\n"), [(6, None), (40, 100)])
+
     def test_an_unknown_charges_line_is_refused(self):
         with self.assertRaisesRegex(ValueError, "unexpected charges line"):
             gh.read_charges(b"TRACE guard_confirmation charges=5 limit=none t=0.1s\n")
