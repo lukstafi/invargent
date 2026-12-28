@@ -2608,6 +2608,11 @@ let tests = "NumLogic" >::: [
        state only [i=1 ∧ k=1/2]. *)
     run "between two integers" ~keeps:1 ["0≤i ∧ i≤2 ∧ i=2 k ∧ j=0"; "i=0 ∧ j=0"]
       ["i≤0 ∧ j≤0"; "2≤i ∧ 1≤j"];
+    (* Twenty states ask twenty questions, and each has the row limit alone. *)
+    with_search_rows 20 (fun () ->
+        run "a row limit for each question" ~keeps:20
+          ("i=0 ∧ j=0" :: List.init 20 (fun _ -> "0≤i ∧ i≤2 ∧ i=2 k ∧ j=0"))
+          ["i≤0 ∧ j≤0"; "2≤i ∧ 1≤j"]);
     (* The second state is forbidden. A unit gap would lose the first too. *)
     let x = VNam (Num_sort, "x") in
     let at n d = [Eq (Lin (1, 1, x), Cst (n, d), dummy_loc)] in
@@ -2653,6 +2658,21 @@ let tests = "NumLogic" >::: [
         (List.map (fun s -> numeric_formula s, dummy_loc, None) product) in
     assert_bool (Format.asprintf "an arm that may be refuted: got %a" pr_formula guard)
       (implies_cnj (satisfiable_exn guard) (numeric_formula "1≤j ∧ i≤0"));
+    (* Without a conclusion there is nothing to refute, so [j≤0 ∧ 1≤i] will do. *)
+    let guard = negation_elim q ~bvs:VarSet.empty
+        ~verif_cns:(List.map state ["i=1 ∧ j=0"; "i=1 ∧ j=0 ∧ 5≤k * k";
+                                    "i=0 ∧ j=1"; "i=0 ∧ j=1"])
+        (List.map (fun s -> numeric_formula s, dummy_loc) product) in
+    assert_bool (Format.asprintf "no conclusion to refute: got %a" pr_formula guard)
+      (implies_cnj (satisfiable_exn guard) (numeric_formula "1≤i ∧ j≤0"));
+    (* The first choice is the contradiction [1≤i ∧ i≤0]. The product stops the
+       separator [i+j=1], and either guard for one arm refutes the other. *)
+    let arms = List.map (arm "0≤i ∧ i≤1 ∧ 0≤j ∧ j≤1") ["i=1 ∧ j=0"; "i=0 ∧ j=1"]
+    and bad = ["i≤0 ∧ j≤0"; "1≤i ∧ 1≤j"; "6≤i ∧ i * k≤3"] in
+    check "in place of a contradiction" ~keeps:1 (List.map snd arms) bad
+      (negation_elim_pre_solved q ~verif_cns:arms
+         ~bvs:(fvs_formula (numeric_formula "i+j=k"))
+         (List.map (fun s -> numeric_formula s, dummy_loc, None) bad));
     (* The first choice [1≤i ∧ 1≤k] refutes the first arm. The guard for the
        third arm refutes the second, and the one for the last refutes none. *)
     let arms = List.map (fun (premise, conclusion) -> arm premise conclusion)
