@@ -23,12 +23,26 @@ let type_names = ref CNameMap.empty
 let rec available_name taken name =
   if taken name then available_name taken (name ^ "'") else name
 
+(* OCaml 5.5 reserves word operators as well as keywords. *)
+let reserved_word = function
+  | "and" | "as" | "assert" | "asr" | "begin" | "class" | "constraint"
+    | "do" | "done" | "downto" | "effect" | "else" | "end" | "exception"
+    | "external" | "false" | "for" | "fun" | "function" | "functor" | "if"
+    | "in" | "include" | "inherit" | "initializer" | "land" | "lazy" | "let"
+    | "lor" | "lsl" | "lsr" | "lxor" | "match" | "method" | "mod" | "module"
+    | "mutable" | "new" | "nonrec" | "object" | "of" | "open" | "or"
+    | "private" | "rec" | "sig" | "struct" | "then" | "to" | "true" | "try"
+    | "type" | "val" | "virtual" | "when" | "while" | "with" -> true
+  | _ -> false
+
 (* Locally abstract types and concrete type constructors share OCaml's
    namespace. Map a, a', ... to the successive available names in that
-   sequence so an escape cannot collide with another binder. *)
+   sequence so an escape cannot collide with another binder. A reserved word
+   is not available. *)
 let local_type_name name =
   let available = available_name (fun n ->
-      n = "unit" || CNameMap.exists (fun _ concrete -> n = concrete) !type_names) in
+      n = "unit" || reserved_word n
+      || CNameMap.exists (fun _ concrete -> n = concrete) !type_names) in
   let rec escape name =
     let n = String.length name in
     if n > 0 && name.[n-1] = '\'' then
@@ -47,18 +61,6 @@ let pr_tyvar ppf v =
   | VId _ ->
     assert (not !altsyn);
     fprintf ppf "_"
-
-(* OCaml 5.5 reserves word operators as well as keywords. *)
-let reserved_word = function
-  | "and" | "as" | "assert" | "asr" | "begin" | "class" | "constraint"
-    | "do" | "done" | "downto" | "effect" | "else" | "end" | "exception"
-    | "external" | "false" | "for" | "fun" | "function" | "functor" | "if"
-    | "in" | "include" | "inherit" | "initializer" | "land" | "lazy" | "let"
-    | "lor" | "lsl" | "lsr" | "lxor" | "match" | "method" | "mod" | "module"
-    | "mutable" | "new" | "nonrec" | "object" | "of" | "open" | "or"
-    | "private" | "rec" | "sig" | "struct" | "then" | "to" | "true" | "try"
-    | "type" | "val" | "virtual" | "when" | "while" | "with" -> true
-  | _ -> false
 
 (* Ordinary datatype names and locally abstract types start with a letter,
    so a leading [_] keeps Match distinct from Match_ and Match'. *)
