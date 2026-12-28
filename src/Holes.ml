@@ -151,7 +151,8 @@ let withdraw_not_needed reason r =
         { g with guard_outcome = Guard_undecided; else_status = None;
                  guard_reason = Some reason }) r.guard }
 
-(** An undecided report that says, after all, that no guard is needed (#1155). *)
+(** The report with the claim that no guard is needed (#1155). If it offers an
+    edit, it keeps it (#1308). *)
 let claim_not_needed r =
   { r with guard = Option.map (fun g ->
         { g with guard_outcome = Guard_not_needed; guard_reason = None;
@@ -436,6 +437,15 @@ let pr_guard_else ppf =
 let pr_guard ppf g =
   let open Format in
   let kind = guard_kind_str g.guard_kind in
+  let conditions () =
+    String.concat " ∧ " (List.map (one_line NumDefs.pr_atom) g.comparisons) in
+  let pr_carriers () =
+    if g.carriers <> [] then (
+      let fmt_carrier c =
+        let bs = List.map (fun (n, ty) -> n ^ " : " ^ one_line pr_ty ty) c.carrier_bindings in
+        var_str c.carrier_var ^ " in " ^ String.concat ", " bs in
+      fprintf ppf "    carried by: %s@\n"
+        (String.concat "; " (List.map fmt_carrier g.carriers))) in
   match g.guard_outcome with
   | Guard_failed ->
     (match g.guard_reason with
@@ -447,16 +457,14 @@ let pr_guard ppf g =
      | None -> fprintf ppf "  guard (%s): undecided@\n" kind)
   | Guard_not_needed ->
     fprintf ppf "  guard (%s): true (no guard needed)@\n" kind;
-    pr_guard_else ppf g.else_status
+    pr_guard_else ppf g.else_status;
+    Option.iter (fun edit ->
+        fprintf ppf "    to ask less of a local function's callers: %s@\n" (conditions ());
+        pr_carriers ();
+        fprintf ppf "    suggest: %s@\n" edit) g.guard_edit
   | Guard_abduced ->
-    let conds = List.map (one_line NumDefs.pr_atom) g.comparisons in
-    fprintf ppf "  guard (%s): %s@\n" kind (String.concat " ∧ " conds);
-    if g.carriers <> [] then (
-      let fmt_carrier c =
-        let bs = List.map (fun (n, ty) -> n ^ " : " ^ one_line pr_ty ty) c.carrier_bindings in
-        var_str c.carrier_var ^ " in " ^ String.concat ", " bs in
-      fprintf ppf "    carried by: %s@\n"
-        (String.concat "; " (List.map fmt_carrier g.carriers)));
+    fprintf ppf "  guard (%s): %s@\n" kind (conditions ());
+    pr_carriers ();
     pr_guard_else ppf g.else_status;
     (match g.guard_edit, g.guard_reason with
      | Some edit, _ -> fprintf ppf "    suggest: %s@\n" edit

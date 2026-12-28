@@ -317,7 +317,7 @@ If the second inference refuses, or assertion goals would be lost, the report st
 
 Inference first types the program without its guarded branches, and the search keeps the types found there. When the branch does not check at those types, another choice of types might still work, so the report is undecided unless a branch proposes a guard that inference accepts.
 
-A branch proposes the comparison that it asks for by itself, whatever the enclosing inferred definitions ask of it: the guarded branch proposes what it needs, and the `else` branch the opposite of what it needs. In `let rec g k m = if ? then (need_pos k; g (k - 1) m + 1) else k + m`, for instance, the guarded branch asks for `1 <= k`.
+A branch proposes the comparison that it asks for by itself, whatever the enclosing inferred definitions ask of it: the guarded branch proposes what it needs, and the `else` branch the opposite of what it needs. In `let rec g k m = if ? then (need_pos k; g (k - 1) m + 1) else k + m`, for instance, the guarded branch asks for `1 <= k`. When a branch calls a function that it defines itself, the call asks for what the body of the function asks of its argument, so the branch `(let rec h j = need_pos j in h k)` asks for `1 <= k` too. Such a body's calls to its own function are ignored. A branch proposes nothing if following the calls takes more than 64 copies of the bodies.
 
 The report suggests such a comparison under three conditions, besides the one on assertion goals above:
 
@@ -350,13 +350,25 @@ In each of these cases the report shows both types, so that you can see which ar
 
 The second type names the index of an argument as the report's list of variables does, here `x : Integer n`. Under `-holes_json`, the field `scheme_without_guard` of the guard holds the second type, and the field `scheme` of the hole holds the first. When the report has no such type, `scheme_without_guard` is absent.
 
-The comparison of the branches can also leave the question open. It reads the branches at the types that inference finds without them, and it does not know what a recursive function that a branch defines returns. When inference also accepts no comparison that a branch [proposes](#a-comparison-that-a-branch-proposes), and the definition has no other hole, `invargent` asks inference and the checker. The report says that no guard is needed if three things hold:
+The comparison of the branches can also leave the question open. It reads the branches at the types that inference finds without them, and it does not know what a recursive function that a branch defines returns. When the definition has no other hole, `invargent` then asks inference and the checker. The report says that no guard is needed if three things hold:
 
 - the definition types with a guard that says nothing;
 - its type asks no more of the indices of the arguments than with the hole open;
 - the checker accepts the result.
 
 For instance, `let f x y = if ? then x else y` needs no guard, and neither does `if ? then g (k - 1) + 1 else (let rec h j = j in h k)`. Inference stops here after 100,000 numeric charges, and the reason then ends by saying so. With `-no_check` inference is not asked, and the report stays undecided. It also stays undecided when the checker cannot answer, for instance because `z3` is not on `PATH`, and then it gives the checker's error as the reason.
+
+Inference may also accept a comparison that a branch [proposes](#a-comparison-that-a-branch-proposes). In `let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in ()`, the definition needs no guard, but without one `g` takes only positive integers. The report then gives both answers:
+
+```
+  guard (if): true (no guard needed)
+    else branch: unreachable under negation
+    to ask less of a local function's callers: 1 ≤ n
+    carried by: n in k : Integer n
+    suggest: 1 <= k
+```
+
+Under `-holes_json`, the guard's `status` is then `no_guard_needed`, and `condition`, `carriers` and `replacement` hold the comparison.
 
 Only indices are compared. With the hole open, the branches do not take part in inference, so an argument can turn out to be an `Integer`, and two arguments can turn out to share one type, as in `let f x y = if ? then x else y`. A later `f True 0` then fails, but it fails under every guard. With `(let rec h j = (need_pos j; j) in h y)` as the `else` branch, the definition types only for a positive argument, and the report stays undecided.
 

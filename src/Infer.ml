@@ -3793,6 +3793,52 @@ and freshen_binders ren vs =
       let w = freshen_var v in VarSet.add w vs, VarMap.add v w ren)
     vs (VarSet.empty, ren)
 
+(* [cn] with the body of each inferred definition that [own] accepts in place of
+   its calls, so that what the body asks of its argument becomes a requirement
+   of the call (#1308). A call inside the body to the definition itself says
+   nothing, so the result may miss requirements. A chain of definitions that
+   each call the last one twice doubles the copies, and past [limit] of them
+   [cn] is returned as it is. *)
+let unfold_definitions ?(limit = 64) ~own cn =
+  let definitions = ref [] and around = ref [] and copies = ref 0 in
+  let call = function
+    | PredVarU (i, t, loc) when List.mem_assoc i !definitions ->
+      let anchor, body, contained = List.assoc i !definitions in
+      copies := !copies + 1 + contained;
+      if !copies > limit then raise_notrace Exit;
+      let w = freshen_var anchor in
+      Either.Right (Ex (VarSet.singleton w,
+                        And [A [Eqty (TVar w, t, loc)];
+                             freshen_cnstrnt (VarMap.singleton anchor w) body]))
+    | PredVarU (i, _, _) when List.mem i !around -> Either.Right (And [])
+    | atom -> Either.Left atom in
+  let rec unfold = function
+    | All (vs, Impl ([PredVarU (i, TVar b, _)], body)) when own i && VarSet.mem b vs ->
+      let before = !copies in
+      around := i :: !around;
+      let body = unfold body in
+      around := List.tl !around;
+      definitions := (i, (b, body, !copies - before)) :: !definitions;
+      And []
+    (* A definition has to have some argument. The solver cannot choose one that
+       the body then compares, so what this asks is left out too. *)
+    | Ex (vs, A [PredVarU (i, TVar a, _)]) when own i && VarSet.mem a vs -> And []
+    | A atoms ->
+      (match List.partition_map call atoms with
+       | _, [] -> A atoms
+       | rest, bodies -> And (A rest :: bodies))
+    (* A definition comes before its calls. *)
+    | And cns -> And (List.rev (List.fold_left (fun acc cn -> unfold cn :: acc) [] cns))
+    | Impl (prem, cn) -> Impl (prem, unfold cn)
+    | All (vs, cn) -> All (vs, unfold cn)
+    | Ex (vs, cn) -> Ex (vs, unfold cn)
+    | Or (b0, disjs, cn) ->
+      let disjs = List.map (fun (bs, c_cn, entered, tr) ->
+          bs, unfold c_cn, entered, tr) disjs in
+      Or (b0, disjs, unfold cn)
+    | ArmCheck _ | RigidInhab _ as cn -> cn in
+  try unfold cn with Exit -> cn
+
 (* [cn] with ordinary lets read that way, so that a let's continuation stays
    in the clause around it. The check that a let's type opens no package is
    dropped. *)
@@ -7383,13 +7429,22 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                ~else_status ~edit ~reason in
            (* What a branch asks of the indices in scope, with the calls of
               inferred definitions left out: inference may give these other
-              types once the branch is there. The guard asks this for the
+              types once the branch is there. A call of the branch's own
+              definition asks what its body does. The guard asks this for the
               [then] branch, or denies it for the [else] branch. Only
               inference can tell whether the comparison is enough. *)
            let propose () =
-             let asked cn chis =
+             let asked cn (chi_lo, chi_hi as chis) =
+               let cn = unfold_definitions ~own:(fun i -> chi_lo < i && i <= chi_hi) cn in
                let arm = resolve_branch_cn ~skip_calls:true
                    ~chi_sb:calls ~typ_sb ~local_chis:chis cn in
+               (* The solver does not follow a definition's argument to the one
+                  that the call passes, where the definition compares it. *)
+               let types = List.filter (function Eqty _ -> true | _ -> false)
+                   (arm_facts [] (fst arm)) in
+               let sb = Option.value ~default:VarMap.empty (solve_facts ~known:outer types) in
+               let arm = map_asserted ~premise:(subst_formula sb)
+                   (fun phi -> A (subst_formula sb phi)) (fst arm), snd arm in
                match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
                        (wrap_body ~use_checks:[] arm) with
                | Guard_abduced [comp] -> Some comp
@@ -13838,15 +13893,16 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        (#1201). The proposal can still give an argument a narrower type, such as
        an integer where any type would do. Many right guards do, so it must leave
        the later definitions that use the item well typed.
-       Where no proposal holds, inference is asked whether a guard is needed at
-       all (#1155, #1240). The comparison may not have settled that, since it
-       reads the branches at the types that inference finds without them, and
-       does not know what a recursive function that a branch defines returns.
+       Then inference is asked whether a guard is needed at all (#1155, #1240).
+       The comparison may not have settled that, since it reads the branches at
+       the types that inference finds without them, and does not know what a
+       recursive function that a branch defines returns.
        Nothing has then shown that the branches agree, and inference alone can
        accept two that differ. So the claim also needs the checker, which takes
-       no other hole. Without the checker there is nothing to ask. The question
-       comes last because a definition can type without a guard and still leave a
-       local function with a requirement that a proposal removes. *)
+       no other hole. Without the checker there is nothing to ask. A definition
+       can type without a guard and still leave a local function with a
+       requirement that a proposal removes, so a report can hold both the claim
+       and the proposal's edit (#1308). *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
       let first_line msg = List.hd (String.split_on_char '\n' msg) in
       (* [typed] gets the values in scope of the item, and the driver that has
@@ -14000,8 +14056,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          | _ -> r)
       | Some { Holes.guard_outcome = Guard_undecided; guard_kind; guard_reason; _ } ->
         (match proposal r with
-         | Some proposed -> proposed
-         | None -> ask_undecided guard_kind guard_reason)
+         | None -> ask_undecided guard_kind guard_reason
+         | Some proposed ->
+           match (ask_undecided guard_kind guard_reason).guard with
+           | Some { Holes.guard_outcome = Guard_not_needed; _ } ->
+             Holes.claim_not_needed proposed
+           | _ -> proposed)
       | Some { Holes.guard_edit = Some edit; _ } ->
         unless_refused "this guard" (comparison edit) Holes.withhold_edit
       | _ -> r in

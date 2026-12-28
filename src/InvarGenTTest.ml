@@ -2495,11 +2495,13 @@ let guard_follows_else source good bad =
   guard_refused source bad
 
 (* A branch proposes the edit, which the types inferred without it do not
-   support (#1201). *)
-let guard_proposed source edit =
+   support (#1201). Without [needed], the report also says that the definition
+   types with no guard (#1308). *)
+let guard_proposed ?(needed = true) source edit =
   let _, g = single_guard source in
   assert_equal ~msg:source ~printer:(Option.value ~default:"none") (Some edit) g.Holes.guard_edit;
-  assert_equal ~msg:source (Holes.Guard_abduced, None) (g.guard_outcome, g.guard_reason);
+  assert_equal ~msg:source ((if needed then Holes.Guard_abduced else Guard_not_needed), None)
+    (g.guard_outcome, g.guard_reason);
   InvarGenT.check_annotated (snd (infer_source (apply_guard source)))
 
 let no_guard_reason ~proved msg =
@@ -11325,11 +11327,16 @@ let f : ∀n. Integer n → %s = fun x ->
         assert_scheme scheme "f" (splice_guard source "unknown") in
       let needs = "if ? then k else (let rec h j = (need_pos j; j) in h k)" in
       let loop body = "let f x = let rec g k = " ^ body ^ " in g x" in
-      narrowed own "∀n[1 ≤ n]. Integer n → Integer n" (loop needs);
+      assert_scheme "∀n[1 ≤ n]. Integer n → Integer n" "f"
+        (splice_guard (header ^ loop needs) "unknown");
+      (* The body of [h] shows the guard that gives [f] every integer (#1308). *)
+      guard_proposed (header ^ loop needs) "k <= 0";
       let unproved = "the branch does not check at the types inferred without it: \
                       Quantifier violation" in
-      narrowed unproved "∀k, n[1 ≤ k + n]. Integer n → Integer k → ()"
-        "let f x y = if ? then () else (let rec h j = need_pos (j + y) in h x)";
+      let sum = "let f x y = if ? then () else (let rec h j = need_pos (j + y) in h x)" in
+      assert_scheme "∀k, n[1 ≤ k + n]. Integer n → Integer k → ()" "f"
+        (splice_guard (header ^ sum) "unknown");
+      guard_proposed (header ^ sum) "y + x <= 0";
       narrowed unproved "∀n. Integer n → Integer n → Integer n"
         "let f x y = if ? then x + 0 else (let rec h j = j + 0 in h y)";
       (* Two arguments can come to share a type, though not an index. Only the
@@ -11426,7 +11433,60 @@ let f : ∀n. Integer n → %s = fun x ->
          requirement [1 ≤ k]. *)
       let local = header ^ "let f x = let rec g = function | k when ? -> need_pos k | _ -> () in ()" in
       ignore (infer_source (splice_guard local "0 <= 0"));
-      guard_proposed local "1 <= k");
+      guard_proposed ~needed:false local "1 <= k");
+  "#1308 guard: a branch's own definition asks for a guard" >:: (fun () ->
+      let header = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (k > 0)\"\n\
+                    external let unknown : Bool = \"true\"\n" in
+      let in_loop ?(use = "()") body = header ^ "let f x = let rec g k = " ^ body ^ " in " ^ use in
+      let own ?(call = "h k") definition =
+        in_loop ("if ? then (let rec h j = " ^ definition ^ " in " ^ call ^ ") else ()") in
+      (* The definition types without the guard, and [g] then asks for [1 ≤ k]. *)
+      let spares ?(unguarded = "unknown") edit source =
+        guard_types source unguarded;
+        guard_proposed ~needed:false source edit in
+      let program = own "need_pos j" in
+      spares "1 <= k" program;
+      let called guard = splice_guard (in_loop ~use:"g 0"
+          "if ? then (let rec h j = need_pos j in h k) else ()") guard in
+      check_and_run (snd (infer_source (called "1 <= k")));
+      assert_rejects "a call of g with 0" Num_abduction (called "unknown");
+      let r, _ = single_guard program in
+      let shown = Format.asprintf "%a" (Holes.pr_report ~source:program) r in
+      assert_bool shown (contains shown
+        "  guard (if): true (no guard needed)\n\
+        \    else branch: unreachable under negation\n\
+        \    to ask less of a local function's callers: 1 ≤ n\n\
+        \    carried by: n in k : Integer n\n\
+        \    suggest: 1 <= k\n");
+      List.iter (fun (edit, source) -> spares edit source)
+        ["0 <= k", own ~call:"h (k + 1)" "need_pos j";
+         "2 <= k", own ~call:"(h k; h (k - 1))" "need_pos j";
+         "1 <= k", own ~call:"h 0" "need_pos k";
+         "1 <= k", own "(let rec l i = need_pos i in l j)";
+         (* A call inside the body says nothing, but the rest of it does. *)
+         "1 <= k", own "(need_pos j; if j <= 1 then () else h (j - 1))";
+         (* The [else] branch proposes the opposite of what it needs. *)
+         "k <= 0", in_loop "if ? then () else (let rec h j = need_pos j in h k)"];
+      spares ~unguarded:"0 <= 0" "1 <= j"
+        (in_loop "match k with j when ? -> (let rec h i = need_pos i in h j) | _ -> ()");
+      (* Without the guard, [f] takes only positive integers. *)
+      List.iter (fun (edit, source) -> guard_proposed (header ^ source) edit)
+        ["1 <= k", "let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in g x";
+         "1 <= x", "let f x = if ? then (let rec h j = need_pos j in h x) else ()"];
+      (* Nothing here falls on the callers of [g]. *)
+      List.iter (guard_not_needed ~guards:["unknown"])
+        [own "()"; own "(let _ = j + 1 in ())"; own ~call:"h 3" "need_pos j";
+         own ~call:"()" "need_pos j"; own "if j <= 0 then () else need_pos j";
+         header ^ "let f x = need_pos x; let rec g k = \
+                   if ? then (let rec h j = need_pos j in h x) else () in ()"];
+      (* Each definition calls the one before it twice. The report stops
+         following the calls, and it still answers. *)
+      let doubled levels =
+        own ~call:(Printf.sprintf "h%d k" levels) ("() in let rec h0 j = need_pos j in "
+          ^ String.concat " in " (List.init levels (fun i ->
+              Printf.sprintf "let rec h%d j = (h%d j; h%d j)" (i + 1) i i))) in
+      spares "1 <= k" (doubled 3);
+      guard_not_needed ~guards:["unknown"; "1 <= k"] (doubled 5));
   "#1200 guard: no claim that inference refuses to confirm" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -13388,8 +13448,9 @@ external put : ∀n, k, a[0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Integer k →
       List.iter (fun body ->
           guard_proposed ("external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" ^ body ^ "\n") "1 <= k")
         ["let f k = if ? then need_pos k else ()";
-         "let f : ∀a[_]. a → () = fun x -> let rec g k = if ? then need_pos k else () in g x; ()";
-         "let f x = let rec g = function | k when ? -> need_pos k | _ -> () in ()"];
+         "let f : ∀a[_]. a → () = fun x -> let rec g k = if ? then need_pos k else () in g x; ()"];
+      guard_proposed ~needed:false "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n\
+                      let f x = let rec g = function | k when ? -> need_pos k | _ -> () in ()\n" "1 <= k";
       let written_result = guard
           "let f x = let rec h : ∀k,m. Integer k → Integer m = fun y -> if ? then y else y in h x" in
       assert_equal Holes.Guard_undecided written_result.guard_outcome;
