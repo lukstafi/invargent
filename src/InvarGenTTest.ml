@@ -27441,6 +27441,83 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                     "∀k[1 ≤ 4 k ∧ 4 k ≤ 3]. () → Cell (4 k) = \"fun _ -> 2\"" ^ f) in
              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
              assert_bool out (contains out "(satisfiability of the type of f)"))]);
+      "#1353: a pattern states every bound that its functions need" >:::
+        (let external_ x scheme = "external let " ^ x ^ " : " ^ scheme ^ " = \"fun x -> x\"\n" in
+         let cell =
+           "external type Cell : int = \"int\"\n"
+           ^ "external let need : ∀n[n ≤ 7]. Cell n → Bool = \"fun _ -> true\"\n"
+           ^ external_ "dbl" "∀n. Cell n → Cell (2 n)"
+           ^ external_ "trip" "∀n. Cell n → Cell (3 n)"
+           ^ external_ "shift" "∀n. Cell n → Cell (n + 1)"
+           ^ "external let le : ∀i, j[i ≤ j]. Cell i → Cell j → Bool = \"fun _ _ -> true\"\n"
+           ^ "external let same : ∀i. Cell i → Cell i → Bool = \"fun _ _ -> true\"\n"
+           ^ "external let small : ∀i[i ≤ 5]. () → Cell i = \"fun _ -> 5\"\n"
+           ^ "external let three : Cell 3 = \"3\"\nexternal let four : Cell 4 = \"4\"\n" in
+         let issue = "let a, b = (fun x -> need (dbl x)), 1\n" in
+         List.map (fun (label, program, expected) ->
+             label >:: (fun () ->
+                 List.iter (fun (x, scheme) -> assert_scheme ~check:true scheme x program) expected))
+           ["the issue's program", cell ^ issue,
+            ["a", "∀k[k ≤ 3]. Cell k → Bool"; "b", "Integer 1"];
+            "an index that is shifted", cell ^ "let a, b = (fun x -> need (shift x)), 1\n",
+            ["a", "∀n[n ≤ 7]. Cell (n + -1) → Bool"];
+            "a rational index", "external type Cell : num = \"float\"\n"
+              ^ "external let need : ∀x[x ≤ 7]. Cell x → Bool = \"fun _ -> true\"\n"
+              ^ external_ "dbl" "∀x. Cell x → Cell (2 x)" ^ issue,
+            ["a", "∀x[x ≤ 7]. Cell ((1/2) x) → Bool"];
+            "two functions", cell
+              ^ "let a, b = (fun x -> need (dbl x)), (fun x -> need (dbl (dbl x)))\n",
+            ["a", "∀k[k ≤ 3]. Cell k → Bool"; "b", "∀m[m ≤ 1]. Cell m → Bool"];
+            "a function that needs no bound", cell
+              ^ "let a, b = (fun x -> dbl x), (fun x -> need (dbl x))\n",
+            ["a", "∀n. Cell n → Cell (2 n)"; "b", "∀i[i ≤ 3]. Cell i → Bool"];
+            "a nested pattern", cell
+              ^ "let (a, c), b = ((fun x -> need (dbl x)), (fun x y -> need (dbl y))), 1\n",
+            ["a", "∀k[k ≤ 3]. Cell k → Bool"; "c", "∀j, a[j ≤ 3]. a → Cell j → Bool"];
+            "a pattern with a name", cell ^ "let (a, b) as p = (fun x -> need (dbl x)), 1\n",
+            ["a", "∀k[k ≤ 3]. Cell k → Bool"; "p", "∀k[k ≤ 3]. ((Cell k → Bool), Integer 1)"];
+            "a variable with a name", cell ^ "let a as c = fun x -> need (dbl x)\n",
+            ["a", "∀k[k ≤ 3]. Cell k → Bool"; "c", "∀k[k ≤ 3]. Cell k → Bool"];
+            "a pattern that hides a type", cell
+              ^ "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\n"
+              ^ "let (Hid w, a) = (Hid 1, (fun x -> need (dbl x)))\n",
+            ["w", "∃a.a"; "a", "∀k[k ≤ 3]. Cell k → Bool"];
+            "a bound between two scaled indices", cell
+              ^ "let a, b = (fun x y -> le (dbl x) (dbl y)), 1\n",
+            ["a", "∀i, j[2 i ≤ 2 j]. Cell i → Cell j → Bool"];
+            "a bound through an index that the type does not mention", cell
+              ^ "let a, b = (fun x -> le (dbl x) (small ())), 1\n",
+            ["a", "∀i[i ≤ 2]. Cell i → Bool"];
+            "an equation that no index solves", cell
+              ^ "let a, b = (fun x y -> match same (dbl x) (trip y) with "
+              ^ "| True -> need (dbl x) | False -> False), 1\n",
+            ["a", "∀i, k[3 i + -2 k = 0 ∧ k ≤ 3]. Cell k → Cell i → Bool"];
+            (* Without [n] the type would admit [Cell 1 → Cell 1], where no
+               even number lies between. *)
+            "an index that integers need", cell
+              ^ "external let even : ∀i, j, n[i ≤ 2 n ∧ 2 n ≤ j]. Cell i → Cell j → Bool = \"fun _ _ -> true\"\n"
+              ^ "let a, b = (fun x y -> even x y), 1\n",
+            ["a", "∀i, k, n[2 i ≤ k ∧ n ≤ 2 i ∧ n ≤ k]. Cell n → Cell k → Bool"]]
+         @ [
+           "a call within the bound runs" >:: (fun () ->
+             let _, annot = infer_source (cell ^ issue ^ "let r = a three\n") in
+             check_and_run annot);
+           "a call outside the bound is refused" >:: (fun () ->
+             assert_rejects "8 exceeds the bound of [need]" Num_abduction
+               (cell ^ issue ^ "let r = a four\n"));
+           (* The checker finds no witness for the order index of a pattern's
+              field, so inference alone runs here. *)
+           "an order index" >:: (fun () ->
+             let sigs, _ = infer_source ~check:false {|
+order Low ≤ Mid ≤ High
+datatype Level : order
+external let flow : ∀o, p[o ≤ p]. Level o → Level p → Bool = "fun _ _ -> true"
+external let some : ∀o[o ≤ Mid]. () → Level o = "fun _ -> assert false"
+let a, b = (fun x -> flow x (some ())), 1
+|} in
+             assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+               "∀o, p[p ≤ Mid ∧ o ≤ p]. Level o → Bool"
+               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "a" sigs)))]);
       "#1246: an inferred type keeps a private integer index it cannot eliminate" >:::
         (let cell = "external type Cell : int = \"int\"\n" in
          let bounds = "2 k ≤ n ∧ n ≤ 2 k + 1 ∧ 0 ≤ k ∧ 3 k ≤ n + 7" in
