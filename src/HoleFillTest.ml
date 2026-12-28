@@ -3521,9 +3521,25 @@ let conditional_reports = [
   (* What the first package proves of [a] asks nothing of the hole. *)
   {|let f = fun u -> (fun x -> let a = root u in let (b, c) = span u in let _ = positive a in let _ = below 1 x in 0) ?|},
   "Integer k, n ≤ 3 ∧ 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], ["zero"];
-  (* An equation of indices has the condition too, and [u] is not the hole. *)
+  (* An equation of indices has the condition too. It names only [u], and a
+     filling can still ask for a positive one (#1364). *)
   {|let f = fun u -> (fun x -> let _ = Two (x, 0) in let a = root u in let _ = positive (neg a) in let _ = Two (x, u) in 0) ?|},
-  "Integer 0", ["0"], ["four"];
+  "Integer 0, 0 ≤ n ⟹ 0 = n",
+  ["0"; "(let _ = positive (neg u + -1) in 0)"], ["four"; "(let _ = positive (u + -1) in 0)"];
+  {|let f = fun u v -> (fun x -> let _ = Two (x, 0) in let a = root v in positive u) ?|},
+  "Integer 0, 0 ≤ n ⟹ 0 ≤ k",
+  ["0"; "(let _ = positive (neg v + -1) in let _ = positive (neg u + -1) in 0)"],
+  ["(let _ = positive (neg u + -1) in 0)"];
+  (* The same in a match arm, which has to stay reachable. *)
+  {|let f = fun u v -> (fun x -> let _ = Two (x, 0) in match v with y when v <= 3 -> positive u | _ -> True) ?|},
+  "Integer 0, n ≤ 3 ⟹ 0 ≤ k",
+  ["0"; "(let _ = positive (u + v) in 0)"], ["(let _ = positive (neg u + -1) in 0)"];
+  (* The first requirement proves the second one. *)
+  {|let f = fun u v -> (fun x -> let _ = positive u in let a = root v in let _ = positive u in below 1 x) ?|},
+  "Integer i, 0 ≤ k, 0 ≤ n ⟹ 1 ≤ i", ["four"], ["zero"];
+  (* A guard cannot break a requirement on the caller's index. *)
+  {|let f = fun u v -> (fun x -> let a = root v in positive u) (if ? then positive v else True)|},
+  "any type", ["0 <= v"], [];
   (* What follows the let does not show that the package has a value. What comes
      before it is asked in any case. *)
   {|let f = fun u -> (fun x -> let a = root u in let _ = positive u in let _ = below 1 x in 0) ?|},

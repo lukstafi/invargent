@@ -5762,7 +5762,7 @@ let f = fun u v -> (fun x -> |hole} ^ body ^ ") " ^ filling ^ "\n" in
      None;
      "guard and requirement on another parameter",
      "let _ = positive x in match u with y when u <= 10 -> positive v | _ -> True",
-     Some ("i", ["0 ≤ i"]);
+     Some ("i", ["0 ≤ i"; "k ≤ 10 ⟹ 0 ≤ n"]);
      "refutable second arm",
      "match u with y when 0 <= 1 -> True | True -> positive x | False -> True",
      Some ("n", ["0 ≤ n"]);
@@ -5995,6 +5995,36 @@ let f : ∀n. Integer n → Tag n → Bool = fun u w ->
       List.iter (fun part -> assert_bool json (contains json part)) [
         {|"requires": [], "conditional_requires": [{"premise": ["n ≤ 10"], "conclusion": ["0 ≤ k"]}], "variables"|};
         {|"requires": ["0 ≤ k"], "variables"|}]);
+  "#1364: a report states when the caller's index is constrained" >:: (fun () ->
+      let source = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let need : ∀n. Integer n → Integer n → Bool = "fun _ _ -> true"
+external let root : ∀n. Integer n → ∃k[0 ≤ k ∧ k ≤ n]. Integer k = "fun x -> x"
+datatype Tag : int
+datacons Low : ∀n[n ≤ 10]. Tag n
+datacons High : ∀n. Tag n
+let after = fun u v -> (fun x -> let _ = need x 0 in let a = root v in positive u) ?
+external let tagged : ∀n. Integer n → Tag n → Bool = "fun _ _ -> true"
+let arm = fun u v w -> let _ = tagged u w in
+  (fun x -> let _ = need x 0 in match u with y when u <= 10 -> positive v | _ -> True) (match w with ?)
+|hole} in
+      let rs, _ = run_hole_obs_test source in
+      let after, arm = match rs with
+        | [after; arm] -> after, arm
+        | _ -> assert_failure (string_of_int (List.length rs) ^ " reports") in
+      assert_hole_goal_req "after" (Some "Integer 0") ["0 ≤ n ⟹ 0 ≤ k"] after;
+      let undecided = ["n ≤ 10 ⟹ 0 ≤ k"] in
+      assert_hole_goal_req "arm" (Some "Integer 0") undecided arm;
+      (match arm.Holes.split with
+       | Some {Holes.arms = [_, Holes.Open low; _, Holes.Open high]; _} ->
+         (* [Low] proves the premise. *)
+         assert_hole_goal_req "Low" (Some "Integer 0") ["0 ≤ k"] low;
+         assert_hole_goal_req "High" (Some "Integer 0") undecided high
+       | _ -> assert_failure "not two open arms");
+      let text = Format.asprintf "%a" (Holes.pr_report ~source) after in
+      assert_bool text (contains text "\n  conditionally requires: 0 ≤ n ⟹ 0 ≤ k\n");
+      let json = Holes.to_json ~source ~file:"f" rs in
+      assert_bool json (contains json
+        {|"conditional_requires": [{"premise": ["0 ≤ n"], "conclusion": ["0 ≤ k"]}]|}));
   "#1171: a case split states what later code requires of its arms" >:: (fun () ->
       let split (what, body, goal, requires, arms) =
         let source = "datatype B\ndatacons L : B\ndatacons R : B\n\
