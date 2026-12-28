@@ -134,6 +134,10 @@ type transition = {
     omitted rounds and leave [retry_phase] at the last of them. *)
 val next : Settings.t -> t -> events -> transition option
 
+(** Whether every later pass has the {!type-facts} of this one for as long as
+    each ends with the same events. *)
+val settled : t -> events -> bool
+
 (** Transition for retrying the current stage after a deeper pass failed with
     [after_failure]. Spends one round from [after_failure.measure], keeping
     its minimum. Increments [after_failure.entries], preserving the retried

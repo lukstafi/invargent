@@ -559,6 +559,58 @@ let tests = "Search" >::: [
       List.iter (fun ph -> unchanged settings ph phase_events)
         [p9; p10; advance p10 phase_events]);
 
+  "Search.same_solution renames witnesses and keeps parameters" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let v n = VId (Num_sort, n)
+      and pred = Problem.Pred.(make ~kind:Postcondition 1) in
+      let index n = TCons (numtype, [TVar (v n)]) in
+      let solution ~parameter ~witness ~bound =
+        let post = [v witness; v parameter],
+                   [Eqty (tdelta', TCons (tuple, [TVar (v parameter)]), dummy_loc);
+                    Eqty (tdelta, index witness, dummy_loc)]
+        and pre = [v bound], [Eqty (tdelta, index bound, dummy_loc)] in
+        ({ sol = Problem.Pred.Map.singleton pred pre;
+           rol = Problem.Pred.Map.singleton pred post } : Problem.solution) in
+      let same expected msg after =
+        assert_equal ~msg ~printer:string_of_bool expected
+          (Search.same_solution (solution ~parameter:101 ~witness:102 ~bound:103) after) in
+      same true "the same names" (solution ~parameter:101 ~witness:102 ~bound:103);
+      same true "a fresh witness" (solution ~parameter:101 ~witness:104 ~bound:103);
+      same false "another parameter" (solution ~parameter:104 ~witness:102 ~bound:103);
+      same false "a witness in place of the parameter"
+        (solution ~parameter:102 ~witness:102 ~bound:103);
+      same false "another variable of an invariant"
+        (solution ~parameter:101 ~witness:102 ~bound:104));
+
+  "Phase.settled holds only when repeated events repeat the facts" >:: (fun () ->
+      let settings = { Settings.default with budget = 40 } in
+      let restart = { phase_events with postcond_restarted = true } in
+      let supplier = { phase_events with request_supplier = true } in
+      let settled = Hashtbl.create 3 in
+      let rec repeats ev facts ph n =
+        n = 0 || match advance_phase settings ph ev with
+        | None -> true
+        | Some ph -> Phase.facts ph = facts && repeats ev facts ph (n - 1) in
+      List.iter (fun before ->
+          let rec go ph =
+            if ph.Phase.elapsed < 16 then (
+              List.iter (fun ev ->
+                  if Phase.settled ph ev then (
+                    Hashtbl.replace settled (ev, (Phase.facts ph).is_restart) ();
+                    assert_bool (Printf.sprintf "facts change after pass %d" ph.elapsed)
+                      (repeats ev (Phase.facts ph) ph 20)))
+                [phase_events; restart; supplier];
+              go (Option.get (advance_phase settings ph (before ph.elapsed)))) in
+          go (Phase.initial settings))
+        [(fun _ -> phase_events);
+         (fun pass -> if pass = 9 then supplier else phase_events);
+         (fun pass -> if pass = 4 then restart else phase_events);
+         (fun pass -> if pass >= 3 then restart else phase_events)];
+      assert_equal ~msg:"widening settles on no event, a restart on restarts"
+        [phase_events, false; restart, true]
+        (List.sort compare (Hashtbl.fold (fun k () acc -> k :: acc) settled [])));
+
   "Phase.next spends exactly settings.budget advances without a drop" >:: (fun () ->
       List.iter (fun budget ->
           let settings = { Settings.default with budget } in

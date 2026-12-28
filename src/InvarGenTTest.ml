@@ -21905,6 +21905,67 @@ let f = efunction Packed y -> any True | Packed x -> x|}));
               "line 11, characters 12-22:\nNo answer in type: Answers do not converge");
           (* Only the failure without a location sets this limit's flag. *)
           assert_bool out (contains out "Perhaps increase the -num_abduction_fail parameter."));
+        "#1325: a refusal that a higher round limit cannot help names the unmet requirement" >:: (fun () ->
+          let refusal flags source =
+            let status, out =
+              run_invargent_cli_on_source ("-no_ml" :: "-no_check" :: flags) source in
+            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_bool out (contains out "No answer in type: Answers do not converge");
+            let rec hints = function
+              | line :: _ as lines when String.starts_with ~prefix:"Perhaps" line ->
+                String.concat "\n" lines
+              | _ :: lines -> hints lines
+              | [] -> assert_failure ("no hint:\n" ^ out) in
+            hints (String.split_on_char '\n' out) in
+          let rounds n = ["-iterations_timeout"; string_of_int n] in
+          let capped = "Perhaps increase the -iterations_timeout parameter" in
+          let keeps_advice label flags source =
+            let hints = refusal flags source in
+            assert_bool (label ^ ":\n" ^ hints)
+              (String.starts_with ~prefix:capped hints && not (contains hints "does not ensure")) in
+          let packed guard = "datatype Pack\ndatacons Packed : ∀n" ^ guard ^ ". Integer n ⟶ Pack\n" in
+          let at_four = "let f = fun w -> (fun x -> let y = (ematch w with Packed z -> z) in\n\
+             \  match x with z when x <= y -> assert false | _ -> 1) 4\n" in
+          let names label expected source =
+            List.iter (fun flags ->
+                assert_equal ~msg:label ~printer:(fun s -> s)
+                  ("Perhaps some definition does not ensure " ^ expected ^ ".\n")
+                  (refusal flags source)) [[]; rounds 30] in
+          names "the search settles"
+            "n ≤ 3, required of its result ∃n.Integer n" (packed "" ^ at_four);
+          names "the search restarts from the same answers"
+            "n ≤ 3, required of its result ∃n[0 ≤ n].Integer n" (packed "[0 ≤ n]" ^ at_four);
+          names "the requirement has a name from outside"
+            "n ≤ k + 1, required of its result ∃n.Integer n, \
+             inside the inferred type Pack → Integer k → Bool"
+            (packed "" ^ positive_and_below ^
+             "let f = fun w x -> let y = (ematch w with Packed z -> z) in below y (x + 1)\n");
+          names "each pass makes the variables afresh"
+            "1 ≤ n, required of its result ∃n.Integer (n + 1)"
+            (packed "" ^ positive_and_below ^
+             "let f = fun w -> let y = (ematch w with Packed z -> z + 1) in positive (y - 2)\n");
+          names "the result is a function"
+            "3 = n, required of its result ∃n.(Integer n → Bool)"
+            (packed "" ^ positive_and_below ^
+             "let f = fun w -> let g = (ematch w with Packed z -> fun a -> below a z) in g 3\n");
+          names "the search has not inferred the package in the type yet"
+            "n ≤ k, required of its result ∃n.Integer n, \
+             inside the inferred type Pack → Integer k → ∃…"
+            (packed "" ^ positive_and_below ^
+             "let f = efunction w -> efunction x ->\n\
+             \  let y = (ematch w with Packed z -> z) in let u = below y x in y\n");
+          assert_scheme "Pack → Integer 1" "f" (packed "[n ≤ 3]" ^ at_four);
+          (* The answers repeat, but a later pass would do other work. *)
+          keeps_advice "before the last phase" (rounds 5) (packed "" ^ at_four);
+          keeps_advice "the answers still change in the last phase" (rounds 8)
+            (nat ^ positive_and_below ^
+             "let rec g = efunction Z -> 0 | S t ->\n\
+             \  let r = g t in let u = below r 7 in r + 1\n");
+          let capped_pair = input_file (example_path "capped_pair" ^ ".gadt") in
+          keeps_advice "a higher limit helps" [] capped_pair;
+          let status, out = run_invargent_cli_on_source
+              ("-no_ml" :: "-no_check" :: rounds 24) capped_pair in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
         "#1202: -allow_dead_code is suggested only when it helps" >:: (fun () ->
           let run flags source = run_invargent_cli_on_source ("-no_ml" :: flags) source in
           let hinted msg expected out =

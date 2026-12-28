@@ -17,6 +17,7 @@ let order_abd_timeout_flag = ref false
 let order_abd_fail_flag = ref false
 let iter_timeout_flag = ref false
 let unfinished_postcond_flag = ref false
+let unmet_postcond_flag = ref []
 
 type solver_flags = {
   deadcode : bool;
@@ -29,6 +30,7 @@ type solver_flags = {
   order_fail : bool;
   iter_timeout : bool;
   unfinished_postcond : bool;
+  unmet_postcond : string list;
 }
 
 let empty_solver_flags = {
@@ -42,6 +44,7 @@ let empty_solver_flags = {
   order_fail = false;
   iter_timeout = false;
   unfinished_postcond = false;
+  unmet_postcond = [];
 }
 
 let save_solver_flags () = {
@@ -55,6 +58,7 @@ let save_solver_flags () = {
   order_fail = !order_abd_fail_flag;
   iter_timeout = !iter_timeout_flag;
   unfinished_postcond = !unfinished_postcond_flag;
+  unmet_postcond = !unmet_postcond_flag;
 }
 
 let restore_solver_flags f =
@@ -67,7 +71,8 @@ let restore_solver_flags f =
   order_abd_timeout_flag := f.order_timeout;
   order_abd_fail_flag := f.order_fail;
   iter_timeout_flag := f.iter_timeout;
-  unfinished_postcond_flag := f.unfinished_postcond
+  unfinished_postcond_flag := f.unfinished_postcond;
+  unmet_postcond_flag := f.unmet_postcond
 
 let clear_solver_flags () = restore_solver_flags empty_solver_flags
 
@@ -75,7 +80,8 @@ let clear_abduction_flags () =
   restore_solver_flags
     { empty_solver_flags with
       iter_timeout = !iter_timeout_flag;
-      unfinished_postcond = !unfinished_postcond_flag }
+      unfinished_postcond = !unfinished_postcond_flag;
+      unmet_postcond = !unmet_postcond_flag }
 
 let clear_num_abd_flags () =
   num_abd_timeout_flag := false;

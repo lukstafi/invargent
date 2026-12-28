@@ -1165,7 +1165,9 @@ numbers (or other sorts to come in the future).
   during those initial iterations, or if a bound below 2 is reached before
   iteration 1 stabilizes. Once non-lattice constraints have converged,
   pure-lattice progress may continue past this limit until the finite lattice
-  state space stabilizes or repeats.
+  state space stabilizes or repeats. When more iterations would only repeat the
+  same answers, the error does not suggest a higher limit. It names what a use
+  requires of an inferred result that the definition does not ensure.
 
   \item[\tmverbatim{-richer\_answers}] Keep some equations in term abduction
   answers even if redundant. Try keeping an initial guess out of a list of

@@ -132,6 +132,7 @@ let merge_flags (a : Defs.solver_flags) (b : Defs.solver_flags) : Defs.solver_fl
   order_fail = a.order_fail || b.order_fail;
   iter_timeout = a.iter_timeout || b.iter_timeout;
   unfinished_postcond = a.unfinished_postcond || b.unfinished_postcond;
+  unmet_postcond = Aux.unique_sorted (a.unmet_postcond @ b.unmet_postcond);
 }
 
 let merge_num_abd_flags (saved : Defs.solver_flags) (retry : Defs.solver_flags) : Defs.solver_flags = {
@@ -141,8 +142,8 @@ let merge_num_abd_flags (saved : Defs.solver_flags) (retry : Defs.solver_flags) 
   num_fail = saved.num_fail || retry.num_fail;
 }
 
-let not_converging ~(flags : Defs.solver_flags) loc =
-  let flags = { flags with iter_timeout = true } in
+let not_converging ?(unmet = []) ~(flags : Defs.solver_flags) loc =
+  let flags = { flags with iter_timeout = true; unmet_postcond = unmet } in
   let exn = Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", None, loc) in
   { sort = Defs.Type_sort; exn; flags; limit = true }
 

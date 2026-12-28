@@ -38,14 +38,84 @@ let map_eqty_types f = List.map (function
     | a -> a)
 
 (* Each [Abduction.abd] attempt resets its own abduction flags; preserve
-   loop-level flags ([deadcode], [iter_timeout], [unfinished_postcond]) while
+   loop-level flags ([deadcode], [iter_timeout] and the postcondition ones) while
    replacing the seven per-attempt abduction flags with the latest attempt's. *)
 let replace_abd_flags ~(base : solver_flags) ~(call : solver_flags) : solver_flags = {
   call with
   deadcode = base.deadcode || call.deadcode;
   iter_timeout = base.iter_timeout || call.iter_timeout;
   unfinished_postcond = base.unfinished_postcond || call.unfinished_postcond;
+  unmet_postcond = unique_sorted (base.unmet_postcond @ call.unmet_postcond);
 }
+
+(* What callers require of a postcondition, and the result type that it is on,
+   in the names that an interface would give them. A name from outside the
+   postcondition comes with an inferred type of [sol] that has it. A package
+   shows without its content, which [sigma] lacks until the search succeeds. *)
+let unmet_requirement sol (required, (vs, given)) =
+  let close = typ_map {
+      typ_id_map with map_exty = fun _ _ -> TCons (CNam "∃…", []) } in
+  let is_result = function
+    | Eqty (t1, t2, _) -> t1 = tdelta || t2 = tdelta
+    | _ -> false in
+  let type_of cnj = match List.find_opt is_result cnj with
+    | Some (Eqty (t1, t2, _)) -> close (if t1 = tdelta then t2 else t1)
+    | _ -> tdelta in
+  let result = type_of given in
+  let required = map_eqty_types close required in
+  let given = map_eqty_types close (List.filter (function
+      | Eqty (t1, t2, _) as a -> not (is_result a) && t1 <> tdelta' && t2 <> tdelta'
+      | _ -> true) given) in
+  let own = Eqty (tdelta, result, dummy_loc) :: required @ given in
+  let outside = VarSet.diff (fvs_formula own)
+      (add_vars vs (vars_of_list [delta; delta'])) in
+  let _, scopes = List.fold_left (fun (missing, scopes) (_, (_, ans)) ->
+      let ty = type_of ans in
+      let vs = fvs_typ ty in
+      if VarSet.disjoint missing vs then missing, scopes
+      else VarSet.diff missing vs, ty :: scopes)
+      (outside, []) (Pred.Map.bindings sol) in
+  let scopes = List.rev scopes in
+  let named = VarSet.elements (VarSet.diff (fvs_typs scopes) (vars_of_list vs)) in
+  let sb, _ = nice_ans
+      (vs @ named, own @ List.map (fun ty -> Eqty (ty, ty, dummy_loc)) scopes) in
+  let show pr x = one_line (pr_to_str pr x) in
+  let show_type ty = show pr_ty (hvsubst_typ sb ty) in
+  let bound = List.filter (fun v ->
+      VarSet.mem v (fvs_typ result) || VarSet.mem v (fvs_formula given)) vs in
+  let names = List.map (fun v ->
+      var_str (try VarMap.find v sb with Not_found -> v)) bound in
+  let result =
+    if names = [] && given = [] then show_type result
+    else
+      "∃" ^ String.concat "," names
+      ^ (if given = [] then "" else "[" ^ show pr_formula (hvsubst_formula sb given) ^ "]")
+      ^ "." ^ (match result with
+          | Fun _ -> "(" ^ show_type result ^ ")"
+          | _ -> show_type result) in
+  show pr_formula (hvsubst_formula sb required) ^ ", required of its result " ^ result
+  ^ (if scopes = [] then ""
+     else ", inside the inferred type " ^ String.concat " and " (List.map show_type scopes))
+
+let same_solution (before : solution) (after : solution) =
+  (* A pass can make the witnesses of a postcondition afresh. Its parameters,
+     like the variables of an invariant, stand for one variable each. *)
+  let same ~witness (vs1, phi1) (vs2, phi2) =
+    let split (vs, phi) =
+      let named, shared = List.partition (witness phi) vs in
+      let _, (named, phi) = nice_ans (named, phi) in
+      vars_of_list shared, named, phi in
+    let shared1, named1, phi1 = split (vs1, phi1)
+    and shared2, named2, phi2 = split (vs2, phi2) in
+    VarSet.equal shared1 shared2 && named1 = named2
+    && subformula phi1 phi2 && subformula phi2 phi1 in
+  let not_parameter phi =
+    let parameters = fvs_formula (List.filter (function
+        | Eqty (t1, t2, _) -> t1 = tdelta' || t2 = tdelta'
+        | _ -> false) phi) in
+    fun v -> not (VarSet.mem v parameters) in
+  Pred.Map.equal (same ~witness:(fun _ _ -> false)) before.sol after.sol
+  && Pred.Map.equal (same ~witness:not_parameter) before.rol after.rol
 
 module Make
     (L : sig val sorts : Sort.packed list end)
@@ -786,7 +856,7 @@ module Make
                       let dans = List.concat dans in
                       if dans <> [] then (
                         postcond_flags := { !postcond_flags with unfinished_postcond = true };
-                        unfinished_postcond := dans @ !unfinished_postcond;
+                        unfinished_postcond := (dans, (dvs, g_ans)) :: !unfinished_postcond;
                         let dvs_set = vars_of_list dvs in
                         let uvs = VarSet.diff dvs_set recbvs in
                         let q' = Quantifier.modify_uni ~uni_vars:uvs q in
@@ -980,9 +1050,24 @@ module Make
                       let unfinished2 = map_diff rol2 rol1 in
                       let unfinished3 = map_diff rol1 rol2 in
                       let loc = formula_loc
-                          (!unfinished_postcond @ unfinished1 @ unfinished2 @ unfinished3) in
+                          (concat_map fst !unfinished_postcond
+                           @ unfinished1 @ unfinished2 @ unfinished3) in
                       let loc = if loc = dummy_loc then formula_loc ans_res else loc in
-                      Step_abort (Problem.not_converging ~flags loc)
+                      (* The next pass would get what this one got, and do the
+                         same work with it. *)
+                      let repeats =
+                        Phase.settled st.phase events
+                        && not dropped && not pc.dissoc_abdsj
+                        && st.retry_proposal = None && st.call_inputs = []
+                        && keep_indices = st.keep_indices
+                        && VarMap.equal (=) !(q.places) st.places
+                        && same_solution st.solution { sol = sol2; rol = rol2 } in
+                      let unmet =
+                        if repeats then
+                          unique_sorted
+                            (List.map (unmet_requirement sol2) !unfinished_postcond)
+                        else [] in
+                      Step_abort (Problem.not_converging ~unmet ~flags loc)
                     | Some { next_phase; retry_phase; refilled } ->
                       (* Snapshots compare finite projections only. A numeric
                          drop can make an old projection worth visiting again. *)
