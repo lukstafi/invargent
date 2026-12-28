@@ -12951,7 +12951,7 @@ let f : ∀n. Integer n → () = fun x -> |hole} ^ before) in
       (* A pattern outside the loop is matched once. *)
       let outside = "let f x c = match c with Box i -> " in
       offered ~caller:outside (matched "g (k - 1) (Box 5)" "i");
-      withheld Num_budget ~caller:outside (matched "g (k - 1) (Box 5)" "j");
+      withheld Not_converging ~caller:outside (matched "g (k - 1) (Box 5)" "j");
       (* An opened package binds a witness too. *)
       let header = "datatype Some\ndatacons Some : ∀n. Integer n ⟶ Some\n" in
       let opened = "match b with Some j -> " in
@@ -21098,11 +21098,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "#329: bench/floor existential annotated fft checks"
         "∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n";
       floor_test ["liquid_fft.existential.hoisted"]
-        "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation"
+        "#329: bench/floor existential hoisted fft exhausts the numeric search"
         (fun read_floor ->
         let fixture = read_floor "liquid_fft.existential.hoisted" in
-        assert_rejected "liquid_fft.existential.hoisted"
-          (Quantifier_violation Defs.Num_sort)
+        assert_rejected "liquid_fft.existential.hoisted" Num_budget
           (fun () -> ignore (infer_floor fixture)));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =

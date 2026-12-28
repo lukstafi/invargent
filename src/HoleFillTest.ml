@@ -1760,7 +1760,7 @@ let families = [
                                    "let h = ? in ", ""; "let rec h = ? in ", ""] in
       sp "let f = fun b -> %smatch b with Packed u -> %s%sTrue"
         before inside (uses_beside g "h" "u"));
-    marks = "-=rr?-===-=-r=--r=rrr?--rr?rr-";
+    marks = "-=rr=-===-=-r=--r=rrr=--rr?rr-";
     known = [] };
   { name = "a let beside a package"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
